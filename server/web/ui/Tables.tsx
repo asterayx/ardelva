@@ -7,7 +7,7 @@ import { canMakeApp, openApps } from "../lib/lightApps";
 import { MailCampaigns } from "./MailCampaigns";
 import {paintStyle,useTablePaint,type PaintTarget} from "./TablePaint";
 import type {PaintMap} from "../../src/tables/paint";
-import {TablePage, TableGrid, useGridDensity, defaultWidth} from "./TableGrid";
+import {TablePage, TableGrid, useGridDensity, defaultWidth, type GridDensity} from "./TableGrid";
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
 // 每张表可以有几个视图（筛选、排序、隐藏的列、列宽），改了自动保存。点行首的展开按钮在弹框里看整行（手机上主要用它）。
@@ -16,7 +16,7 @@ import { memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
-  Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
+  Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2, SlidersHorizontal,
   Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
@@ -236,7 +236,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (v !== null) setViewId(v);
   }, [urlSearch]);
   const [colDialog, setColDialog] = useState<{ column?: Column; before?:string; after?: string } | null>(null);
-  const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
+  const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields" | "format"; anchor: HTMLElement } | null>(null);
   const [move,setMove]=useState<string|null>(null);
   const [moving,setMoving]=useState(false);
   const [fxVersion,bumpFx]=useState(0);
@@ -371,7 +371,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (patch.paint) persist();
     else saveTimer.current=setTimeout(persist,500);
   };
-  const paint=useTablePaint(view?.paint,next=>setView({paint:next}),selected);
+  const paint=useTablePaint(view?.paint,next=>setView({paint:next}),selected,()=>{setSelecting(false);setMerging(false);});
   const setViews = async (views: TableView[], select?: string): Promise<boolean> => {
     if (!meta) return false;
     // The new snapshot already includes pending width/filter changes.
@@ -532,7 +532,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const arrange=useArrange({id,table:meta,columns,rows,total,selected,
     ordered:!view?.sorts.length&&!view?.filters.length&&!search.trim(),open:setRowDialog,
     remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta});
-  useEffect(()=>{setMerging(false)},[view?.id,viewKey,search]);
+  useEffect(()=>{setMerging(false);paint.setActive(false);},[view?.id,viewKey,search]);
   if (missing) {
     return <>
       <TopBar menu={menu} title={t("表格")} />
@@ -545,6 +545,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const filterLabel=filterCount ? t("{n} 个筛选", { n: filterCount }) : t("筛选");
   const sortLabel=sortCount ? t("{n} 个排序", { n: sortCount }) : t("排序");
   const hiddenLabel=hiddenCount ? t("隐藏了 {n} 列", { n: hiddenCount }) : t("列");
+  const toggleMerge = () => {
+    const next = !merging;
+    if (next) { setSelecting(false); paint.setActive(false); }
+    setMerging(next);
+  };
 
   return (
     <>
@@ -579,7 +584,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         <div className="dt-controls">
         <div className="dt-views">
           <button className="btn ghost sm dt-select-mode" aria-pressed={selecting||!!selected.size}
-            onClick={()=>{setSelecting(!selecting&&!selected.size);setSelected(new Set());}}>
+            onClick={()=>{
+              const next=!selecting&&!selected.size;
+              if(next){setMerging(false);paint.setActive(false);}
+              setSelecting(next);
+              setSelected(new Set());
+            }}>
             {selecting||selected.size?t("完成选择"):t("选择行")}
           </button>
           {meta.views.map((v) => (
@@ -603,14 +613,16 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             {search && <button className="icon-btn xs" onClick={() => setSearch("")} aria-label={t("清除")}><X size={12} /></button>}
           </div>
           <span className="dt-space" />
-          <button className="icon-btn" aria-label={t("合并或拆分单元格")} title={t("合并或拆分单元格")}
-            aria-pressed={merging} onClick={()=>setMerging(!merging)}><Combine size={16}/></button>
-          {paint.control}
-          {density.control}
+          {merging && <button className="icon-btn dt-active" aria-label={t("合并或拆分单元格")} title={t("合并或拆分单元格")} aria-pressed={true} onClick={()=>setMerging(false)}><Combine size={16}/></button>}
+          {paint.active && <button className="icon-btn dt-paint" aria-label={t("颜色与对齐")} title={t("颜色与对齐")} aria-pressed={true} onClick={()=>paint.setActive(false)}><Palette size={16}/></button>}
+          <button aria-label={t("格式")} title={t("格式")} aria-expanded={pop?.kind === "format"}
+            className={`btn sm ${merging || paint.active || density.mode !== "standard" ? "dt-active" : "ghost"}`}
+            onClick={(e) => setPop(pop?.kind === "format" ? null : { kind: "format", anchor: e.currentTarget })}>
+            <SlidersHorizontal size={14} /><span className="dt-tool-label">{t("格式")}</span>
+          </button>
           {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
           {selected.size > 0 && <button className="btn sm danger" disabled={deleting} aria-busy={deleting} onClick={()=>void deleteSelected()}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
-          <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
           {!tableHost.agent && tableHost.askAgent && <button className="icon-btn ai-btn" title={t("问助理")} aria-label={t("问助理")}
             onClick={() => {
@@ -635,7 +647,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         {paint.dialog}
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        {(loaded || !rowError) && <Grid total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
+        {(loaded || !rowError) && <Grid density={density.mode} total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
           ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} rowMenu={arrange.rowMenu} drop={arrange.drop} onAddRow={addRow}
           inserted={inserted} doneInsert={()=>setInserted("")}
@@ -663,15 +675,16 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           ])}
           onAddColumn={() => setColDialog({})}
           onResize={(colId, w) => setView({ widths: { ...(view.widths ?? {}), [colId]: w } })} />}
-        <div className="dt-foot" role="status">
-          {rowError && <div className="error-text" role="alert">{rowError.message}{" "}
-            <button className="btn sm" disabled={paging} onClick={() => void loadRows(rowError.append ? { rows, seq: sourceSeq } : undefined)}>{t("重试")}</button>
-          </div>}
-          {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
-          {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
-          {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
-        </div>
-        <SheetTabs current={meta} sheets={sheets} refresh={setMeta} />
+        <SheetTabs current={meta} sheets={sheets} refresh={setMeta} status={
+          <div className="dt-foot" role="status">
+            {rowError && <div className="error-text" role="alert">{rowError.message}{" "}
+              <button className="btn sm" disabled={paging} onClick={() => void loadRows(rowError.append ? { rows, seq: sourceSeq } : undefined)}>{t("重试")}</button>
+            </div>}
+            {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
+            {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
+            {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
+          </div>
+        } />
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
       {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}
@@ -682,6 +695,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>
         <FieldsEditor moveTo={ids=>{setPop(null);arrange.moveTo(ids)}} table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
+      </Popover>}
+      {pop?.kind === "format" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={248}>
+        <div className="dt-editor">
+          <div className="field" style={{ margin: 0 }}>
+            <span>{t("行高")}</span>
+            {density.picker}
+          </div>
+          <div className="dt-picker-list">
+            <button type="button" className="dt-picker-item" aria-pressed={paint.active} onClick={() => { setPop(null); paint.trigger(); }}>
+              <Palette size={15} /><span>{t("颜色与对齐")}</span>
+            </button>
+            <button type="button" className="dt-picker-item" aria-pressed={merging} onClick={() => { setPop(null); toggleMerge(); }}>
+              <Combine size={15} /><span>{t("合并或拆分单元格")}</span>
+            </button>
+            <button type="button" className="dt-picker-item" onClick={() => { setPop(null); setChartOpen(true); }}>
+              <BarChart3 size={15} /><span>{t("图表")}</span>
+            </button>
+          </div>
+        </div>
       </Popover>}
       {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} before={colDialog.before} after={colDialog.after} onClose={() => setColDialog(null)}
         onSaved={(m) => { setMeta(m); setColDialog(null); refreshSchema(n=>n+1); }} />}
@@ -733,7 +765,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 // MARK: 网格
 
 type GridProps={
-  painting:boolean;openPaint:(x:PaintTarget)=>void;
+  density:GridDensity;painting:boolean;openPaint:(x:PaintTarget)=>void;
   total:number; paging:boolean; more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
@@ -764,7 +796,7 @@ function Grid(props:GridProps){
   }),[]);
   return <GridWindow {...props} {...actions} more={props.more?actions.more:undefined}/>;
 }
-const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
+const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
   const [editing, setEditing] = useState<{ row: string; col: string } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
   const spans=useMemo(()=>spanIndex(view.merges,rows,columns),[view.merges,rows,columns]);
@@ -1015,7 +1047,7 @@ const GridWindow=memo(function GridWindow({ total,paging,painting,openPaint,more
       <span>{corner?t("再点选对角的单元格完成合并"):t("点选两个对角单元格合并，或点已合并区域拆分")}</span>
       <button className="btn sm ghost" onClick={()=>finishMerge()}>{t("取消")}</button>
     </div>}
-    <div className="dt-wrap" data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??(columns[0]?defaultWidth(columns[0],true):0))+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
+    <div className="dt-wrap" data-density={density} data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??(columns[0]?defaultWidth(columns[0],true):0))+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
       >
       {/* Keep a stable scroll extent while React swaps the spacer and the
           visible rows. WebKit otherwise clamps the offset to the shorter

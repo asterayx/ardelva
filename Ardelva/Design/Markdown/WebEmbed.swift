@@ -291,6 +291,15 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+        guard let host = Self.presenter(webView) else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { _ in cont.resume() })
+            host.present(alert, animated: true)
+        }
+    }
+
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
         guard let host = Self.presenter(webView) else { return false }
         return await withCheckedContinuation { cont in

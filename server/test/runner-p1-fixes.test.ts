@@ -29,6 +29,7 @@ function makeHarness(initialMessages: ChatMessage[], initialRun: RunRecord) {
       deleteQueued: () => undefined,
       conversation: () => ({ id: "c1", title: "测试会话", createdAt: 1, updatedAt: 1 }),
       saveRunLog: () => undefined,
+      pruneRunLogs: () => undefined,
     } as unknown as RunHost["store"],
     emit: (ev: unknown) => { emitted.push(ev); },
     discardOutputs: (files: OutputFile[]) => { discarded.push(...files.map(f => f.id)); },

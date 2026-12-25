@@ -8,6 +8,7 @@ import { dailyPath, formatDate, addDays, type NoteSettings } from "../../../src/
 import { api, auth } from "../../lib/api";
 import { useTablesVersion } from "../../lib/tables";
 import { t } from "../../lib/i18n";
+import { askConfirm } from "../common";
 import { today } from "./Templates";
 import "./table-activity.css";
 
@@ -67,7 +68,7 @@ function ActivityList({ day, noteId }: { day: string; noteId:string }) {
     } catch { setError(true); }
   }
   async function change(clear: boolean) {
-    if (!page || busy || (clear && !window.confirm(t("清除当天的表格动态？原表、修改历史和手帐正文都会保留。")))) return;
+    if (!page || busy || (clear && !(await askConfirm(t("清除当天的表格动态？原表、修改历史和手帐正文都会保留。"), { confirm: t("清除"), danger: true })))) return;
     setBusy(true);
     try {
       setPage(await api<ActivityPage>(clear ? "DELETE" : "POST", url, clear ? undefined : { enabled: !page.enabled }));

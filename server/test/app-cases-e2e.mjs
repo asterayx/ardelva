@@ -144,8 +144,8 @@ try {
   if(process.env.APP_CASE_DIR)await writeFile(process.env.APP_CASE_DIR+"/weekly.md",md);
   await click("关闭");
   await page.getByRole("button",{name:"我的应用",exact:true}).last().click();
-  page.once("dialog",dialog=>dialog.accept());
   await modal.locator(".la-choice").filter({hasText:"行政周报"}).getByRole("button",{name:"删除应用"}).click();
+  await page.getByRole("dialog").last().getByRole("button",{name:"删除",exact:true}).click();
   await modal.getByText("行政周报",{exact:true}).waitFor({state:"detached"});
   assert.equal((await dev.api("GET","/light-apps")).items.length,1);
   await click("关闭");

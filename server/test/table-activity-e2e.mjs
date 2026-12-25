@@ -47,8 +47,8 @@ try {
   }
   await panel.getByRole("checkbox").click();
   await page.waitForFunction(() => document.querySelector(".journal-tables input")?.checked === false);
-  page.once("dialog", d => d.accept());
   await panel.getByText("清除当天动态").click();
+  await page.getByRole("dialog").getByRole("button", { name: "清除", exact: true }).click();
   await panel.getByText("这一天还没有表格动态").waitFor();
   assert.equal((await dev.api("GET","/tables")).tables.find(t=>t.id===table.id).rows,48);
   assert.equal(await readText(),original);

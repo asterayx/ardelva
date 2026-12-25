@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { t } from "../lib/i18n";
 import { Tables, type TableMeta } from "../lib/tables";
 import { Modal, errorText, toast, useConfirm, useContextMenu } from "./common";
 
-export function SheetTabs({ current, sheets, refresh }: {
-  current: TableMeta; sheets: TableMeta[]; refresh: (table: TableMeta) => void;
+export function SheetTabs({ current, sheets, refresh, status }: {
+  current: TableMeta; sheets: TableMeta[]; refresh: (table: TableMeta) => void; status?: ReactNode;
 }) {
   const [, navigate] = useLocation();
   const ctx = useContextMenu();
@@ -56,6 +56,7 @@ export function SheetTabs({ current, sheets, refresh }: {
           <button key={s.id} onClick={()=>navigate("/tables/"+s.id)}><span>{label(s)}</span></button>)}
       </div>
       <button className="icon-btn" title={t("新建工作表")} aria-label={t("新建工作表")} onClick={()=>begin("new")}><Plus size={18}/></button>
+      {status}
     </nav>
     {edit && <Modal title={edit==="new"?t("新建工作表"):t("重命名工作表")} onClose={()=>{if(!busy)setEdit(undefined)}} actions={<>
       <button className="btn ghost" disabled={busy} onClick={()=>setEdit(undefined)}>{t("取消")}</button>

@@ -657,6 +657,7 @@ function SheetEditor({
       ) : (
         <div
           className="team-table"
+          data-density={density.mode}
           ref={grid}
           style={{"--dt-height":density.height+"px"} as React.CSSProperties}
           onScroll={(e) => scrolled(Math.floor(e.currentTarget.scrollTop/density.height))}

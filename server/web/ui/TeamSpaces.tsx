@@ -274,6 +274,7 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
 
   const [all, setAll] = useState(false);
   const [code, setCode] = useState("");
+  const [spaceModal, setSpaceModal] = useState<"create" | "request">();
   const { run, busy, failure } = useAction();
   const [initial, selectItem] = useState(route.item);
   const [query, setQuery] = useState("");
@@ -337,7 +338,17 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
       {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
         {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
       </details>}
-      {!demoReader&&<TeamDirectory {...{ base, refresh }} />}
+      {!demoReader&&(
+        <div className="team-line">
+          <button type="button" className="btn sm primary" onClick={() => setSpaceModal("create")}>
+            <Plus size={15} />{t("新建空间")}
+          </button>
+          <TeamDirectory {...{ base, refresh }} />
+          <button type="button" className="btn sm" onClick={() => setSpaceModal("request")}>
+            {t("申请访问空间")}
+          </button>
+        </div>
+      )}
       {!!data?.spaces.length && (
         <form
           className="team-line"
@@ -408,65 +419,81 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
           </button>
         ))}
       </div>
-      {!demoReader&&<>
-      <form
-        className="team-card"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void run(async () => {
-            const s = await api<{ id: string }>("POST", base, { name, all });
-            rename("");
-            setAll(false);
-            open(s.id);
-          });
-        }}
-      >
-        <h3>{t("新建空间")}</h3>
-
-        <div className="team-line">
+      {!demoReader && spaceModal === "create" && (
+        <Modal
+          title={t("新建空间")}
+          onClose={() => { if (!busy) setSpaceModal(undefined); }}
+          actions={<>
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => setSpaceModal(undefined)}>{t("取消")}</button>
+            <button type="submit" form="create-space-form" className="btn primary" disabled={busy || !name.trim()}>
+              <Plus size={16} />{t("创建空间")}
+            </button>
+          </>}
+        >
+          <form
+            id="create-space-form"
+            className="app-copy"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!name.trim()) return;
+              void run(async () => {
+                const s = await api<{ id: string }>("POST", base, { name, all });
+                rename("");
+                setAll(false);
+                setSpaceModal(undefined);
+                open(s.id);
+              });
+            }}
+          >
+            <input
+              className="input"
+              autoFocus
+              aria-label={t("空间名称")}
+              placeholder={t("空间名称")}
+              required
+              maxLength={100}
+              value={name}
+              onChange={(e) => rename(e.target.value)}
+            />
+            <label>
+              <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />{" "}
+              {t("允许全体组织成员阅读")}
+            </label>
+          </form>
+        </Modal>
+      )}
+      {!demoReader && spaceModal === "request" && (
+        <Modal
+          title={t("申请访问空间")}
+          onClose={() => { if (!busy) setSpaceModal(undefined); }}
+          actions={<>
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => setSpaceModal(undefined)}>{t("取消")}</button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy || !code || data?.requests.includes(code)}
+              onClick={() =>
+                run(async () => {
+                  await api("POST", base + "/" + encodeURIComponent(code) + "/request", {});
+                  refresh();
+                  setSpaceModal(undefined);
+                })
+              }
+            >
+              {data?.requests.includes(code) ? t("等待审批") : t("申请访问")}
+            </button>
+          </>}
+        >
           <input
             className="input"
-            aria-label={t("空间名称")}
-            placeholder={t("空间名称")}
-            required
-            maxLength={100}
-            value={name}
-            onChange={(e) => rename(e.target.value)}
-          />
-          <button className="btn primary" disabled={busy}>
-            <Plus size={16} />
-            {t("创建空间")}
-          </button>
-        </div>
-        <label>
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />{" "}
-          {t("允许全体组织成员阅读")}
-        </label>
-      </form>
-      <details className="team-card">
-        <summary>{t("申请访问空间")}</summary>
-        <div className="team-line">
-          <input
-            className="input"
+            autoFocus
+            aria-label={t("空间编号")}
             placeholder={t("空间编号")}
             value={code}
             onChange={(e) => setCode(e.target.value.trim())}
           />
-          <button
-            className="btn"
-            disabled={busy || !code || data?.requests.includes(code)}
-            onClick={() =>
-              run(async () => {
-                await api("POST", base + "/" + encodeURIComponent(code) + "/request", {});
-                refresh();
-              })
-            }
-          >
-            {data?.requests.includes(code) ? t("等待审批") : t("申请访问")}
-          </button>
-        </div>
-      </details>
-      </>}
+        </Modal>
+      )}
     </>
   );
 }

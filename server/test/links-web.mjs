@@ -30,6 +30,53 @@ try {
     const button = (name, p = page) => p.getByRole("button", { name, exact: true });
     const click = name => button(name).click();
     const fits = async (p, selector) => assert.ok(await p.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1));
+    const activeRequests = new Set();
+    let lastApiActivity = Date.now();
+    const trackedApi = r => r.resourceType() !== "websocket" && r.url().startsWith(dev.base + "/api/") && !r.url().includes("/api/ws");
+    page.on("request", r => { if (trackedApi(r)) { activeRequests.add(r); lastApiActivity = Date.now(); } });
+    const finishApi = r => { if (activeRequests.delete(r)) lastApiActivity = Date.now(); };
+    page.on("requestfinished", finishApi);
+    page.on("requestfailed", finishApi);
+    page.on("framenavigated", f => { if (f === page.mainFrame()) { activeRequests.clear(); lastApiActivity = Date.now(); } });
+    const waitApiIdle = async (quietMs = 350) => {
+      const deadline = Date.now() + 15000;
+      while (activeRequests.size > 0 || Date.now() - lastApiActivity < quietMs) {
+        if (Date.now() > deadline) {
+          throw new Error("api requests still inflight: " + [...activeRequests].map(r => r.method() + " " + r.url()).join(", "));
+        }
+        await new Promise(r => setTimeout(r, 40));
+      }
+    };
+    // Forced full-page navigation can cancel WebKit requests before pagehide
+    // and emit console/pageerror logs. Wait for idle /api/ traffic and a
+    // completed replica pass before replacing an authenticated page.
+    const settle = async () => {
+      await page.waitForLoadState("networkidle");
+      await waitApiIdle();
+      await page.evaluate(async () => {
+        const { auth } = await import("/web/lib/api.ts");
+        if (!auth.syncedLibrary) return;
+        const { useReplica } = await import("/web/lib/personalSync.ts");
+        await new Promise((resolve, reject) => {
+          let quiet;
+          const end = err => {
+            clearTimeout(quiet);
+            clearTimeout(limit);
+            unsubscribe();
+            if (err) reject(err); else resolve();
+          };
+          const check = ({ phase, last, pendingItems }) => {
+            clearTimeout(quiet);
+            if (phase === "failed") end(new Error("replica sync failed"));
+            if (phase === "synced" && last > 0 && pendingItems === 0) quiet = setTimeout(() => end(), 600);
+          };
+          const limit = setTimeout(() => end(new Error("replica still busy")), 15000);
+          const unsubscribe = useReplica.subscribe(check);
+          check(useReplica.getState());
+        });
+      });
+      await waitApiIdle();
+    };
     await page.goto(dev.base + "/notes/" + note.id);
     await page.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
@@ -55,7 +102,7 @@ try {
     await anon.reload();
     await anon.getByText(/v2/).waitFor();
     await page.setViewportSize({ width: 1200, height: 800 });
-    await page.waitForLoadState("networkidle");
+    await settle();
     await page.goto(dev.base + "/settings");
     await page.getByRole("tab",{name:"我的分享"}).click();
     await click("访问设置");
@@ -71,7 +118,7 @@ try {
     await page.getByText("链接已撤销").waitFor();
     await anon.reload();
     await anon.getByText(/链接可能已撤销/).waitFor();
-    await page.waitForLoadState("networkidle");
+    await settle();
     await page.goto(dev.base + "/c/" + chat.id);
     await button("更多", page.locator(".main .topbar")).click();
     await click("链接分享");
@@ -81,13 +128,13 @@ try {
     await click("预览分享内容");
     await click("创建链接");
     const chatUrl = await page.getByLabel("分享地址").inputValue();
-    await page.waitForLoadState("networkidle");
+    await settle();
     await page.goto(chatUrl);
     await click("复制到我的对话并继续");
     await page.waitForURL("**/c/*");
     assert.ok(!page.url().endsWith(chat.id));
     await page.getByText("需要准备什么？").first().waitFor();
-    await page.waitForLoadState("networkidle");
+    await settle();
     await page.goto(dev.base + "/settings");
     await page.getByRole("tab",{name:"我的分享"}).click();
     await click("撤销链接");
@@ -99,6 +146,7 @@ try {
     const ref = { kind: "note", source: sample.note.id };
     const { revision } = await dev.api("POST", "/links/preview", ref);
     const { link } = await dev.api("POST", "/links", { ...ref, mode: "fixed", revision, public: true });
+    await settle();
     await page.goto(dev.base + "/notes/" + ref.source);
     // The server created this file while the local replica was on another
     // page. Wait for its own menu, not the library menu shown during sync.
@@ -121,6 +169,7 @@ try {
     assert.equal(await hasSnapshot(), false);
     const table = await dev.api("POST", "/tables", { name: "行程", columns: [{ name: "地点", type: "text" }] });
     await dev.api("POST", "/tables/" + table.id + "/rows", { rows: [{ 地点: "老桥" }] });
+    await settle();
     await page.goto(dev.base + "/tables/" + table.id);
     await page.getByText("老桥", { exact: true }).first().waitFor();
     await page.locator('button[title="更多"]').click();
