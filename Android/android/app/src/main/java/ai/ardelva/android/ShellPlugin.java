@@ -61,14 +61,22 @@ public class ShellPlugin extends Plugin {
         void run(String server) throws Exception;
     }
 
-    /** 在主线程检查发起调用的页面（只能用 WebView 当前地址判断），符合要求再执行 */
+    /** 在主线程检查发起调用的顶层页面源与顶层注入令牌，防止子帧借桥越权调用 */
     private void fromPage(PluginCall call, boolean serverPage, Action action) {
         getBridge()
             .executeOnMainThread(() -> {
+                MainActivity act = activity();
+                if (act == null) {
+                    call.reject("界面尚未就绪");
+                    return;
+                }
                 String origin = Shell.originOf(getBridge().getWebView().getUrl());
-                String server = activity().server();
-                boolean ok = serverPage ? server != null && server.equals(origin) : server == null && LOCAL_ORIGIN.equals(origin);
-                if (!ok) {
+                String server = act.server();
+                String expectedToken = act.bridgeToken();
+                String providedToken = call.getString("__shellToken", "");
+                boolean tokenOk = expectedToken == null || expectedToken.equals(providedToken);
+                boolean originOk = serverPage ? server != null && server.equals(origin) : server == null && LOCAL_ORIGIN.equals(origin);
+                if (!originOk || !tokenOk) {
                     call.reject("这个页面不能调用壳的命令");
                     return;
                 }
@@ -148,6 +156,10 @@ public class ShellPlugin extends Plugin {
                         call.reject("文件内容为空");
                         return;
                     }
+                    if (!Shell.withinSaveBase64Limit(base64)) {
+                        call.reject("文件超过 50 MB 保存上限");
+                        return;
+                    }
                     io.execute(() -> {
                         try {
                             byte[] bytes = Base64.getDecoder().decode(base64);
@@ -215,14 +227,31 @@ public class ShellPlugin extends Plugin {
     }
 
     /**
-     * 网页直接跳到 /auth/login（还不认识壳的旧版网页，或者别的入口）时也改走系统浏览器 + PKCE：
-     * 不能在 WebView 里登录，否则 IdP 的页面被 Capacitor 交给外部浏览器，
-     * 回调时那边没有 WebView 里设置的登录状态 cookie，显示「登录状态已失效」。
+     * 1. 内置错误提示页（offline.html）里的 `ardelva://reload`、`ardelva://change-server` 在壳内直接处理，不暴露给外部浏览器；
+     * 2. 连接页（server == null）禁止在 WebView 主帧内加载非内置源页面；
+     * 3. 网页直接跳到 /auth/login 时改走系统浏览器 + PKCE。
      */
     @Override
     public Boolean shouldOverrideLoad(Uri url) {
+        if (url == null) return null;
+        if ("ardelva".equals(url.getScheme())) {
+            String currentUrl = getBridge().getWebView().getUrl();
+            boolean fromOfflinePage = currentUrl != null && currentUrl.startsWith(LOCAL_ORIGIN + "/offline.html");
+            if (fromOfflinePage && "reload".equals(url.getHost())) {
+                MainActivity.restart(getContext(), false);
+                return true;
+            }
+            if (fromOfflinePage && "change-server".equals(url.getHost())) {
+                MainActivity.restart(getContext(), true);
+                return true;
+            }
+            return true;
+        }
         String server = activity().server();
-        if (server == null || !server.equals(Shell.originOf(url.toString())) || !"/auth/login".equals(url.getPath())) return null;
+        if (server == null) {
+            return LOCAL_ORIGIN.equals(Shell.originOf(url.toString())) ? null : true;
+        }
+        if (!server.equals(Shell.originOf(url.toString())) || !"/auth/login".equals(url.getPath())) return null;
         String client = url.getQueryParameter("client");
         if (client != null && !client.equals("web")) return null;
         try {

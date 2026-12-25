@@ -6,8 +6,8 @@
   <title>Ardelva</title>
   <!-- 服务器连不上或返回错误时壳显示的提示页（Capacitor errorPath）。这里没有桥，按钮用 ardelva:// 链接交给壳 -->
   <style>
-    :root { color-scheme: light dark; --bg: #FBFAF7; --fg: #1f1f1f; --muted: #6b6b6b; --line: #e4e1da; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #161618; --fg: #ececec; --muted: #9a9a9a; --line: #2e2e31; } }
+    :root { color-scheme: light dark; --bg: #fcfbf8; --card: #ffffff; --fg: #1a2d34; --muted: #627176; --line: #dfe5e3; --accent: #14657a; --accent-fg: #ffffff; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121b21; --card: #1e2b33; --fg: #edf2ef; --muted: #a6b7bd; --line: #2d3e46; --accent: #81d5da; --accent-fg: #121b21; } }
     body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
       font: 15px/1.5 system-ui, "Noto Sans CJK SC", sans-serif; }
     .card { width: min(420px, 88vw); text-align: center; }
@@ -15,8 +15,8 @@
     h1 { font-size: 20px; margin: 12px 0 4px; }
     p { color: var(--muted); margin: 0 0 20px; }
     a.button { display: block; margin-top: 10px; height: 44px; line-height: 44px; border-radius: 8px; text-decoration: none; font-weight: 600; }
-    .primary { background: var(--fg); color: var(--bg); }
-    .secondary { border: 1px solid var(--line); color: var(--fg); }
+    .primary { background: var(--accent); color: var(--accent-fg); }
+    .secondary { border: 1px solid var(--line); background: var(--card); color: var(--fg); }
   </style>
 </head>
 <body>

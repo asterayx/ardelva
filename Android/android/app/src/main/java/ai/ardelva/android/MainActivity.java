@@ -46,6 +46,8 @@ public class MainActivity extends BridgeActivity {
 
     /** 这次加载的服务器源；null 表示显示连接页 */
     private String server;
+    /** 仅注入顶层受信源页面的桥接凭证，防止 iframe 子帧借桥调用壳命令 */
+    private String bridgeToken;
 
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -57,6 +59,10 @@ public class MainActivity extends BridgeActivity {
 
     String server() {
         return server;
+    }
+
+    String bridgeToken() {
+        return bridgeToken;
     }
 
     /** 重新启动界面：change 为 true 时显示连接页，否则打开保存的服务器 */
@@ -79,7 +85,8 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(ShellPlugin.class);
         Intent intent = getIntent();
-        boolean change = intent != null && intent.getBooleanExtra(EXTRA_CHANGE_SERVER, false);
+        boolean browsable = intent != null && intent.hasCategory(Intent.CATEGORY_BROWSABLE);
+        boolean change = intent != null && !browsable && intent.getBooleanExtra(EXTRA_CHANGE_SERVER, false);
         server = change ? null : savedServer(this);
         CapConfig.Builder b = new CapConfig.Builder(this)
             .setAppendedUserAgentString("Ardelva-Android/" + versionName(this))
@@ -94,13 +101,41 @@ public class MainActivity extends BridgeActivity {
         if (bridge == null) return;
 
         WebView webView = bridge.getWebView();
-        if (server != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            // 网页据此知道自己在壳里（server/web/lib/shell.ts），只注入服务器那个源
+        android.webkit.WebSettings settings = webView.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setGeolocationEnabled(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            bridgeToken = Shell.randomVerifier();
+            // 任何 iframe 子帧在脚本执行前立刻冻结并屏蔽 Capacitor 原生桥，杜绝跨源或沙盒子帧越权调用
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                "if(window!==window.top){try{Object.defineProperty(window,'androidBridge',{value:null,configurable:false,writable:false});}catch(_){}}",
+                Collections.singleton("*")
+            );
+            String allowedOrigin = server != null ? server : "https://localhost";
+            String shellProp = server != null
+                ? "if(!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{value:Object.freeze({platform:'android',version:" +
+                  Shell.js(versionName(this)) +
+                  "})});"
+                : "";
             String script =
-                "if(!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{value:Object.freeze({platform:'android',version:" +
-                Shell.js(versionName(this)) +
-                "})});";
-            WebViewCompat.addDocumentStartJavaScript(webView, script, Collections.singleton(server));
+                "if(window===window.top){" +
+                shellProp +
+                "const b=window.androidBridge;" +
+                "if(b&&typeof b.postMessage==='function'){" +
+                "const raw=b.postMessage.bind(b),tok=" +
+                Shell.js(bridgeToken) +
+                ";" +
+                "try{Object.defineProperty(window,'androidBridge',{configurable:false,writable:false,value:Object.freeze({postMessage:function(m){" +
+                "try{const d=JSON.parse(m);if(d&&d.pluginId==='ArdelvaShell'){d.options=Object.assign({},d.options,{__shellToken:tok});return raw(JSON.stringify(d));}}catch(_){}" +
+                "return raw(m);}})});}catch(_){}" +
+                "}}";
+            WebViewCompat.addDocumentStartJavaScript(webView, script, Collections.singleton(allowedOrigin));
         }
 
         // 直链下载（Content-Disposition: attachment）交给系统 DownloadManager，仅同源携带 Cookie
@@ -163,9 +198,10 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         // 启动时 BridgeActivity 也会用启动它的 Intent 调这里，那时已经按它打开了，不再重启
         boolean launch = intent == getIntent();
+        boolean browsable = intent != null && intent.hasCategory(Intent.CATEGORY_BROWSABLE);
         Uri data = intent == null ? null : intent.getData();
-        boolean ardelva = data != null && "ardelva".equals(data.getScheme());
-        if (!launch && intent != null) {
+        boolean ardelva = data != null && !browsable && "ardelva".equals(data.getScheme());
+        if (!launch && intent != null && !browsable) {
             if (intent.getBooleanExtra(EXTRA_CHANGE_SERVER, false) || (ardelva && "change-server".equals(data.getHost()))) {
                 restart(this, true);
                 return;
