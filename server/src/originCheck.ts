@@ -12,7 +12,7 @@ type KeyEnv = { MASTER_KEY?: string; AUTH_TOKENS?: string; AUTH_TOKEN_DIGESTS?: 
 
 /// 健康检查里的 proof。没有任何服务器密钥（只有开发环境会这样）或随机数不合格时返回 null
 export async function probeProof(env: KeyEnv, nonce: string | null): Promise<string | null> {
-  const secret = env.MASTER_KEY || env.AUTH_TOKENS || env.AUTH_TOKEN_DIGESTS || env.OIDC_CLIENT_SECRET;
+  const secret = env.MASTER_KEY || env.AUTH_TOKENS || env.OIDC_CLIENT_SECRET;
   if (!secret || !nonce || !PROBE_NONCE.test(nonce)) return null;
   const key = await crypto.subtle.importKey("raw", enc.encode("ardelva-origin-probe:" + secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(nonce)));
@@ -51,6 +51,16 @@ export function checkOrigin(env: KeyEnv & { PUBLIC_URL?: string }, opts: { force
 /// 测试用
 export function resetOriginCheck() { cached = null; running = null; }
 
+function sanitizeRedirectTarget(location: string | null, status: number): string {
+  if (!location) return String(status);
+  try {
+    const u = new URL(location);
+    return u.origin + u.pathname;
+  } catch {
+    return location.split(/[?#]/)[0] || String(status);
+  }
+}
+
 async function run(env: KeyEnv & { PUBLIC_URL?: string }, fetcher: typeof fetch, now: () => number): Promise<OriginCheck> {
   const configured = env.PUBLIC_URL?.trim() || null;
   const done = (result: OriginResult, detail?: string): OriginCheck => ({ configured, result, ...(detail ? { detail: detail.slice(0, 200) } : {}), checkedAt: now() });
@@ -65,7 +75,7 @@ async function run(env: KeyEnv & { PUBLIC_URL?: string }, fetcher: typeof fetch,
   } catch (e) {
     return done("unreachable", (e as Error).name === "TimeoutError" ? "timeout" : String((e as Error).message || e));
   }
-  if (res.status >= 300 && res.status < 400) return done("redirect", res.headers.get("location") ?? String(res.status));
+  if (res.status >= 300 && res.status < 400) return done("redirect", sanitizeRedirectTarget(res.headers.get("location"), res.status));
   if (!res.ok) return done("unreachable", "HTTP " + res.status);
   const body = await res.json().catch(() => null) as { service?: string; origin?: string; proof?: string } | null;
   if (body?.service !== "ardelva-agent") return done("foreign");
