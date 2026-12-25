@@ -100,7 +100,7 @@ private struct StartView: View {
                 Button("录音") { Task { await recorder.start(title: title) } }
                     .disabled(recorder.busy)
             }
-            let others = store.recent.filter { m in !store.events.contains { "cal:\($0.id)" == m.eventKey } }
+            let others = store.recent.filter { m in !store.events.contains { "cal:\($0.meetingKey ?? $0.id)" == m.eventKey } }
             if !others.isEmpty {
                 Text("最近的会议").font(.caption).foregroundStyle(.secondary)
                 ForEach(others.prefix(3)) { m in RecentMeetingRow(meeting: m) }
