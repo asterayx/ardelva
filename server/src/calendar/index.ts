@@ -14,7 +14,7 @@ import type { AgentToolDef, ToolOutput } from "../tool";
 import { ToolError, argString } from "../tool";
 import { tr, type Lang, type Vars } from "../i18n";
 import { localParts, parseLocalDateTime } from "../tasks";
-import { completeStructured } from "../llm/structured";
+import { completeStructured, StructuredValidationError } from "../llm/structured";
 import { addMissingColumns } from "../schema";
 import { canCreate, type CreationAccess } from "./access";
 import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
@@ -731,6 +731,10 @@ export class CalendarService {
       }
       return result;
     } catch (e) {
+      if (e instanceof StructuredValidationError) {
+        if (e.causeError instanceof DraftError) throw new CalendarError(e.causeError.message, e.causeError.status);
+        throw new CalendarError("助理没有给出能用的结果，请换个说法再试", 502);
+      }
       if (e instanceof SyntaxError) throw new CalendarError("助理没有给出能用的结果，请换个说法再试", 502);
       if (e instanceof DraftError) throw new CalendarError(e.message, e.status);
       throw e;
@@ -1027,8 +1031,8 @@ export class CalendarService {
           });
           return json(a);
         } catch (err) {
-          if (err instanceof CalendarError) throw err;
-          throw new CalendarError("请重新尝试", 422);
+          if (err instanceof StructuredValidationError) throw new CalendarError("请重新尝试", 422);
+          throw err;
         }
       }
       if (sub === "accounts" && m === "GET") {

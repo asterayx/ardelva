@@ -51,9 +51,21 @@ export class DelegateToClient extends Error {
 
 export class ToolError extends Error {}
 
+const LOCAL_ONLY_TOOL_ERROR_RE =
+  /^(?:执行出错：|工具执行出错：)?(?:query 为空|需要有效的 http\(s\) url|Jina 地址无效|Firecrawl 地址无效|无效的地址：|「[^」]+」不是搜索服务|还没有配置搜索服务|默认搜索暂时不可用|INVALID_JSON|工具参数不是合法|权限或前置校验失败|已拦截潜在外泄风险|只读探索不可使用工具|未知工具|当前客户端暂不支持|这是定时任务|not configured|invalid url)/i;
+
+/** Returns true only for deterministic local config/validation errors that cannot contain untrusted external response bodies. */
+export function isLocalOnlyToolError(text: string): boolean {
+  return LOCAL_ONLY_TOOL_ERROR_RE.test(text.trim());
+}
+
+export type ExploreDomain = "library" | "enterprise" | "mail" | "attachment" | "web";
+
 export interface AgentToolDef {
   /** Built-in sandbox operations that cannot issue network requests. */
   offline?: boolean;
+  /** Explicit data domain for read-only Explore subagent scope isolation (decoupled from untrusted). */
+  exploreDomain?: ExploreDomain;
   name: string;
   description: string;
   /// JSON Schema（type: object）

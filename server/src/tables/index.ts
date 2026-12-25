@@ -22,7 +22,7 @@ import type { AgentToolDef, ToolContext } from "../tool";
 import type { MessageContext } from "../protocol";
 import { type ToolOutput, ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
-import { completeStructured } from "../llm/structured";
+import { completeStructured, StructuredValidationError } from "../llm/structured";
 import { makeXlsx,WorkbookCell } from "../export/xlsx";
 import {ExcelStyles} from "../export/xlsxStyles";
 import {resolvePaint} from "./paint";
@@ -2028,6 +2028,7 @@ export class TablesService extends TableReader {
           try {
             return await complete(sys, usr, sig);
           } catch (e) {
+            if ((e as { code?: string })?.code === "model_required") throw e;
             const st = (e as { status?: number }).status;
             throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
           }
@@ -2042,9 +2043,11 @@ export class TablesService extends TableReader {
       });
       return plan;
     } catch (e) {
-      if (e instanceof TableError) throw e;
-      const reason = e instanceof SyntaxError ? "不是合法的 JSON" : (e instanceof Error ? e.message : String(e));
-      throw new TableError(`没能整理出可用的方案（${reason}）`, 422);
+      if (e instanceof StructuredValidationError) {
+        const reason = e.kind === "parse" ? "不是合法的 JSON" : e.message;
+        throw new TableError(`没能整理出可用的方案（${reason}）`, 422);
+      }
+      throw e;
     }
   }
 
@@ -2233,6 +2236,7 @@ export class TablesService extends TableReader {
           try {
             return await complete(sys, usr, sig);
           } catch (e) {
+            if ((e as { code?: string })?.code === "model_required") throw e;
             const st = (e as { status?: number }).status;
             throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
           }
@@ -2252,9 +2256,11 @@ export class TablesService extends TableReader {
       });
       return value;
     } catch (e) {
-      if (e instanceof TableError && e.status !== 400 && !e.message.includes("公式")) throw e;
-      const reason = e instanceof SyntaxError ? "没有给出公式" : (e instanceof Error ? e.message : String(e));
-      throw new TableError(`没能写出可用的公式（${reason}），换个说法试试`, 422);
+      if (e instanceof StructuredValidationError) {
+        const reason = e.kind === "parse" ? "没有给出公式" : e.message;
+        throw new TableError(`没能写出可用的公式（${reason}），换个说法试试`, 422);
+      }
+      throw e;
     }
   }
 

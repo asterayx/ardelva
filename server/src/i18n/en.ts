@@ -251,6 +251,9 @@ const run: Record<string, string> = {
   "调用工具 {name}…": "Running {name}…",
   // 对话里的提示
   "这个对话已经有任务在进行": "A task is already running in this chat",
+  "当前任务正在其他模式下运行，请等任务结束或先停止后再切换模式": "A task is already running in a different mode. Wait for it to finish or stop it before switching modes",
+  "这个问题已在其他设备处理": "This question was already answered on another device",
+  "该工具请求已结束或失效": "This tool request has already expired or completed",
   "任务已经结束": "The task has already ended",
   "任务出错：{error}": "The task failed: {error}",
   "请先在 设置 > 模型服务 中添加服务商。": "Add a model provider first in Settings > Model providers.",

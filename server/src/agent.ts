@@ -116,7 +116,10 @@ export class UserAgent extends DurableObject<Env> {
       sql: this.ctx.storage.sql,
       tables: () => this.tables,
       messages: id => this.store.conversation(id) ? this.store.messages(id) : [],
-      complete: (system, user) => complete(this.assistDeps(), { system, user, label: "轻应用", effort: "low" }, () => undefined, signal),
+      complete: (system, user, sig) => {
+        const combined = sig ? AbortSignal.any([signal, sig]) : signal;
+        return complete(this.assistDeps(), { system, user, label: "轻应用", effort: "low" }, () => undefined, combined);
+      },
     });
   }
   private shareService?: Shares;
@@ -1992,7 +1995,7 @@ export class UserAgent extends DurableObject<Env> {
           case "tool-results": {
             const b = await req.json<ToolResultBody>();
             const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null }, b.requestId);
-            return "error" in r ? fail(r.error, 409) : json(r);
+            return "error" in r ? json({ error: r.error, ...(r.code ? { code: r.code } : {}) }, 409) : json(r);
           }
           case "approvals": {
             const b = await req.json<ApprovalBody>();

@@ -12,7 +12,14 @@ type Block = Record<string, any>;
 
 /// 报错里拒绝过 output_config.format（json_schema）的 Anthropic 兼容服务（地址 + 模型）
 const learnedAnthropicFormatUnsupported = new Set<string>();
-const ANTHROPIC_FORMAT_ERR_RE = /output_config|format|json_schema|structured/i;
+const ANTHROPIC_SCHEMA_BUG_RE = /invalid schema|additionalProperties.*required/i;
+const ANTHROPIC_FORMAT_MENTION_RE = /output_config|output_format|json_schema|structured[_ ]output/i;
+const ANTHROPIC_FORMAT_UNSUPPORTED_RE = /not supported|unsupported|unknown|unrecognized|extra inputs|unexpected|invalid|not permitted|does not support|doesn't support/i;
+
+function isAnthropicFormatUnsupported(message: string): boolean {
+  if (ANTHROPIC_SCHEMA_BUG_RE.test(message)) return false;
+  return ANTHROPIC_FORMAT_MENTION_RE.test(message) && ANTHROPIC_FORMAT_UNSUPPORTED_RE.test(message);
+}
 
 export function resetLearnedAnthropicFormatForTest() {
   learnedAnthropicFormatUnsupported.clear();
@@ -73,14 +80,14 @@ export class AnthropicClient implements LLMClient {
     try {
       resp = await request();
     } catch (error) {
-      if (useSchemaFormat && error instanceof LLMError && (error.status === 400 || error.status === 422) && ANTHROPIC_FORMAT_ERR_RE.test(error.message)) {
-        learnedAnthropicFormatUnsupported.add(formatKey);
+      if (useSchemaFormat && error instanceof LLMError && (error.status === 400 || error.status === 422) && isAnthropicFormatUnsupported(error.message)) {
         const cfg = body.output_config as Record<string, unknown> | undefined;
         if (cfg) {
           delete cfg.format;
           if (!Object.keys(cfg).length) delete body.output_config;
         }
         resp = await request();
+        learnedAnthropicFormatUnsupported.add(formatKey);
       } else {
         throw error;
       }

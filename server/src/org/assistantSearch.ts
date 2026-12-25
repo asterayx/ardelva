@@ -48,7 +48,7 @@ export class CompanySearch {
   tools(): AgentToolDef[] {
     if (!orgsEnabled(this.env) || this.env.ORG_SINGLE !== "on") return [];
     return [{
-      name: "company_search", where: "server", sideEffect: false, untrusted: true,
+      name: "company_search", where: "server", sideEffect: false, untrusted: true, exploreDomain: "enterprise",
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；个人笔记用 note_search。",
       schema: Schema.object({query: Schema.string("检索内容，1 至 500 个字，用具体的名词和关键词")}, ["query"]),
       run: async (args, ctx) => {

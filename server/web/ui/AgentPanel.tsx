@@ -137,9 +137,15 @@ export function AgentPanel({ journalDay, visible = true, subject, selection, onC
   const sel = withSel ? selection.trim() : "";
   const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }, inline = false, executionMode?: ChatMessage["executionMode"]) => {
     if (sending || pending) return false;
-    const out = inline ? "note" : over?.output ?? output;
-    const here = !over && (withNote || inline) && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
-    const useSel = here ? here.text.trim() : over?.selection ?? sel;
+    const rawOut = inline ? "note" : over?.output ?? output;
+    const rawHere = !over && (withNote || inline) && !isFile && rawOut === "note" && anchor && onAnswer ? anchor : null;
+    // P0-02: Plan mode is strictly read-only; Confirm mode disallows unconfirmed direct-anchor or local auto-writeback.
+    const blockDirectWrite =
+      executionMode === "plan"
+      || (executionMode === "confirm" && (!!rawHere || (auth.localLibrary && (rawOut === "note" || rawOut === "new_note"))));
+    const out: AgentOutput = blockDirectWrite ? "answer" : rawOut;
+    const here = blockDirectWrite ? null : rawHere;
+    const useSel = rawHere ? rawHere.text.trim() : over?.selection ?? sel;
     if (here && (here.text.length > 8000 || (here.text && !useSel))) {
       setProblem(t("请选择 1 至 8000 个非空白字符，较长的内容请分段修改"));
       return false;

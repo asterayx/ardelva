@@ -779,6 +779,7 @@ export class MailService {
         }),
         where: "server",
         untrusted: true,
+        exploreDomain: "mail",
         run: async (a) => {
           const o: MailQuery = {
             query: argString(a, "query")?.trim() || "", from: argString(a, "from")?.trim() || "",
@@ -816,6 +817,7 @@ export class MailService {
         schema: Schema.object({ id: Schema.string("mail_search 返回的 id（方括号里的）") }, ["id"]),
         where: "server",
         untrusted: true,
+        exploreDomain: "mail",
         run: async (a) => ({ text: await this.readMessage(argString(a, "id")?.trim() ?? "") }),
       },
     ];

@@ -280,8 +280,12 @@ export class SkillsService {
       try {
         const box = getter(ctx.env, sandboxName(ctx.userId, ctx.convId));
         const dir = `${WORKDIR}/skills/${s.folder}`;
-        await this.sandboxSync.sync(box, ctx.convId, dir, copies, ctx.signal);
-        lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。说明里写的脚本路径按这个目录理解；要交给用户的文件照常存到 output/。`);
+        const syncRes = await this.sandboxSync.sync(box, ctx.convId, dir, copies, ctx.signal);
+        if (syncRes.cleanupFailed || syncRes.listingTruncated) {
+          lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。注意：沙盒中可能仍有旧文件未能完整枚举或清理，执行脚本时请核对目标路径；要交给用户的文件照常存到 output/。`);
+        } else {
+          lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。说明里写的脚本路径按这个目录理解；要交给用户的文件照常存到 output/。`);
+        }
       } catch (e) {
         if (ctx.signal.aborted) throw e;
         lines.push("", `注意：技能文件没能复制进沙盒（${(e as Error).message}），需要脚本时可以用 skill_load 的 file 参数读出来再在 run_python 里写出。`);
