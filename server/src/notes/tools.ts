@@ -3,6 +3,7 @@ import { fmtSize } from "./formatSize";
 import type { AgentToolDef } from "../tool";
 import { pageParams } from "../tools/pagination";
 import { documentParams, readDocument } from "../tools/document";
+import { diagnoseEditMismatch } from "../tools/edit-match";
 import { ToolError, argString } from "../tool";
 import { withParent, pageResultText } from "./pages";
 import { BUILTIN_TYPES } from "./pagetypes";
@@ -284,7 +285,12 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         const old = argString(a, "old_text");
         if (old !== undefined && old !== "") {
           const n = cur.split(old).length - 1;
-          if (n !== 1) throw new ToolError(n ? `old_text 出现了 ${n} 次，请包含更多上下文` : "笔记里没有找到 old_text，请先用 note_read 读取原文");
+          if (n !== 1) {
+            throw new ToolError(diagnoseEditMismatch(cur, old, n, {
+              notFoundBase: "笔记里没有找到 old_text，请核对原文或用 note_read 读取原文",
+              multipleBase: (count) => `old_text 出现了 ${count} 次，请包含更多上下文`,
+            }));
+          }
           const nt = await notes.embedChatFiles(argString(a, "new_text") ?? "", ctx);
           text = cur.replace(old, () => nt);
         } else if (typeof a.content === "string") text = await notes.embedChatFiles(a.content, ctx);

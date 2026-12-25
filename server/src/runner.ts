@@ -16,7 +16,7 @@ import type {
 } from "./types";
 import { newMessage } from "./types";
 import type { Store } from "./store";
-import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject, withContext } from "./llm";
+import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { restricted } from "./org/overlay";
@@ -29,6 +29,14 @@ import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
 import { retryPlan } from "./retry";
+import {
+  buildCompactionPrompt, estimateTextTokens, estimateTokens, shouldProactivelyCompact, shrinkOldToolResults,
+} from "./runner-compact";
+import {
+  appendMiddlewareNotices, defaultRunnerMiddlewares, runBeforeModel, runBeforeStep, type RunnerMiddleware,
+} from "./runner-middleware";
+
+export { estimateTokens, shrinkOldToolResults };
 
 export function resumeModel(config: UserConfig, route: string): Provider | undefined {
   if (!route) return;
@@ -125,7 +133,7 @@ export class Runner {
   private batches = new Map<string, RunRecord>();
   private currentRun(convId: string): RunRecord | null { return this.batches.get(convId) ?? this.store.run(convId); }
 
-  constructor(private h: RunHost) {}
+  constructor(private h: RunHost, private middlewares: RunnerMiddleware[] = defaultRunnerMiddlewares()) {}
 
   private get store() { return this.h.store; }
   private get config(): UserConfig { return this.store.config(); }
@@ -632,31 +640,59 @@ export class Runner {
     let hasUploads = canReadUploads && uploads.size > 0;
 
     let stepRetries = 0;
+    let compactedAfterStepIndex = 0;
     for (;;) {
       if (signal.aborted) return;
       run = this.store.run(convId);
       if (!run || run.state !== "running") return;
       if (Date.now() > this.sliceDeadline) return; // 让出，下一次 alarm 继续
-      if (run.step >= maxSteps) {
-        this.note(convId, `已达到最大步数（${maxSteps}），任务暂停。可以回复“继续”。`, "max_steps");
-        return this.finish(convId, "max_steps");
+      const runLog = this.store.runLog(run.logId ?? "");
+      const language = langOf(this.config.settings) === "en" ? "en" : "zh";
+      const stepStop = await runBeforeStep(this.middlewares, { convId, run, maxSteps, runLog, language });
+      if (stepStop) {
+        this.note(convId, stepStop.note, stepStop.noteKind);
+        return this.finish(convId, stepStop.status, stepStop.status === "error" ? stepStop.note : undefined);
       }
       // 插话：用户在任务进行中追加的消息，在这一步请求模型之前插入对话
       this.drainQueued(convId);
 
       this.setStatus(run, "思考中…");
       stepNo += 1;
-      const { history, system, attachments } = await span(`第 ${stepNo} 步：组装请求`, async () => {
-        const history = await this.context(convId, provider, signal, trigger?.id);
+      const lastStep = runLog?.stepDetails?.at(-1);
+      const lastActualInput = lastStep && lastStep.index > compactedAfterStepIndex && lastStep.inputTokens > 0 ? lastStep.inputTokens : null;
+      const { history, system, attachments, compacted } = await span(`第 ${stepNo} 步：组装请求`, async () => {
+        const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput);
+        const history = ctxRes.history;
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
         hasUploads ||= canReadUploads && history.some(m => m.attachments?.some(isUpload));
-        return { history, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, tools.some(t => t.name === "table_create")),
+        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, tools.some(t => t.name === "table_create")),
           attachments: await this.attachmentCache(history, pageCache, provider, hasUploads) };
       });
+      if (compacted) compactedAfterStepIndex = lastStep?.index ?? compactedAfterStepIndex;
+      let turnStart = trigger ? history.findIndex((m) => m.id === trigger.id) : -1;
+      if (turnStart < 0) {
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i].role === "user" && !history[i].isNote) { turnStart = i; break; }
+        }
+      }
+      const turnMessages = turnStart >= 0 ? history.slice(turnStart) : history;
+      const estimatedTokens = Math.max(
+        estimateTokens(history) + estimateTextTokens(system),
+        !compacted && lastActualInput ? lastActualInput : 0,
+      );
+      const mw = await runBeforeModel(this.middlewares, {
+        convId, run, maxSteps, provider, history, turnMessages, estimatedTokens, runLog, language,
+      });
+      if (mw.stop) {
+        this.note(convId, mw.stop.note, mw.stop.noteKind);
+        return this.finish(convId, mw.stop.status, mw.stop.status === "error" ? mw.stop.note : undefined);
+      }
+      const modelMessages = appendMiddlewareNotices(history, mw.injections);
+      const modelTools = mw.disableTools ? [] : (hasUploads ? specs : withoutUploads);
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.store.lastUserMessage(convId);
       this.setStatus(run, "思考中…");
@@ -678,7 +714,7 @@ export class Runner {
       let firstToken: number | null = null;
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
-          system, messages: history, tools: hasUploads ? specs : withoutUploads, attachments, signal, effort,
+          system, messages: modelMessages, tools: modelTools, attachments, signal, effort,
           budgetTurn: run?.budgetTurn, pageCache, cacheKey: convId, beforeSend: checkRoute,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
@@ -1408,12 +1444,29 @@ Time zone: ${this.timeZone()}`;
   }
 
   /// 组装发给模型的历史：摘要之后的消息；超出预算时把较早部分压缩成摘要
-  private async context(convId: string, provider: Provider, signal: AbortSignal, triggerId?: string): Promise<ChatMessage[]> {
+  private async context(
+    convId: string,
+    provider: Provider,
+    signal: AbortSignal,
+    triggerId?: string,
+    lastActualInputTokens?: number | null,
+  ): Promise<{ history: ChatMessage[]; compacted: boolean }> {
     const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
     let rows = this.store.indexedMessages(convId, sum.upto);
     let history = prepare(rows.map((r) => r.message));
-    if (estimateTokens(history) <= budget) return shrinkOldToolResults(history, budget);
+    const systemTokens = 1500
+      + estimateTextTokens(sum.text ?? "")
+      + estimateTextTokens(this.h.memory.coreSection())
+      + estimateTextTokens(this.config.settings.systemPrompt || "");
+    if (!shouldProactivelyCompact({
+      historyTokens: estimateTokens(history),
+      systemTokens,
+      lastActualInputTokens,
+      budget,
+    })) {
+      return { history: shrinkOldToolResults(history, budget), compacted: false };
+    }
 
     // 压缩：保留最近约 40% 预算的消息（在用户消息处切开，保证工具调用和结果成对）
     const run = this.store.run(convId);
@@ -1432,6 +1485,7 @@ Time zone: ${this.timeZone()}`;
     // A queued follow-up never splits the running task or removes its tool calls.
     const current = rows.findIndex(row => row.message.id === triggerId);
     if (current >= 0) cut = Math.min(cut, current);
+    let compacted = false;
     if (cut > 0 && cut < rows.length) {
       const old = prepare(rows.slice(0, cut).map((r) => r.message));
       try {
@@ -1441,6 +1495,7 @@ Time zone: ${this.timeZone()}`;
         sum = this.store.summary(convId);
         rows = rows.slice(cut);
         history = prepare(rows.map((r) => r.message));
+        compacted = true;
       } catch (e) {
         console.error("summarize failed", e);
         this.note(convId, "较早内容压缩失败，本轮仅携带最近消息");
@@ -1448,20 +1503,14 @@ Time zone: ${this.timeZone()}`;
         history = prepare(rows.slice(cut).map((r) => r.message));
       }
     }
-    return shrinkOldToolResults(history, budget);
+    return { history: shrinkOldToolResults(history, budget), compacted };
   }
 
   private async summarize(previous: string | null, msgs: ChatMessage[], signal: AbortSignal): Promise<string> {
     const p = this.memoryProvider();
     if (!p) throw new Error("没有可用的模型");
-    const transcript = msgs.map((m) => {
-      if (m.role === "tool") return `[工具 ${m.toolName ?? ""} 结果] ${m.text.slice(0, 800)}`;
-      const calls = m.toolCalls.length ? `\n[调用工具] ${m.toolCalls.map((c) => `${c.name}(${c.arguments.slice(0, 200)})`).join("; ")}` : "";
-      const atts = m.attachments?.length ? `\n[附件] ${m.attachments.map((a) => a.filename).join("、")}` : "";
-      return `${m.role === "user" ? "用户" : "助理"}：${m.text}${atts}${calls}`;
-    }).join("\n\n");
-    const system = "你在为一段长对话写工作摘要，供助理在后续对话中参考。保留：用户的目标和要求、已确认的事实和数字、做过的决定、已完成和未完成的事项、生成过的文件名、重要的工具结果。用中文，条目式，尽量精炼（不超过 800 字）。只输出摘要。";
-    const user = (previous ? `## 之前的摘要\n${previous}\n\n` : "") + `## 需要并入摘要的对话\n${transcript.slice(0, 60000)}`;
+    const language = langOf(this.config.settings) === "en" ? "en" : "zh";
+    const { system, user } = buildCompactionPrompt(previous, msgs, language);
     // 摘要在这一轮开始前同步生成，用户在等：用 low
     return (await completeText(p, await this.h.secret(`provider.${p.id}`), system, user, signal, "low")).trim();
   }
@@ -1734,45 +1783,6 @@ export function prepare(msgs: ChatMessage[]): ChatMessage[] {
       const r = results.find((x) => x.toolCallId === call.id);
       out.push(r ?? newMessage("tool", { text: "工具调用已取消，未执行。", toolCallId: call.id, toolName: call.name, isError: true }));
     }
-  }
-  return out;
-}
-
-/// 粗略估算 token：中日韩字符约 1 个 token，其他字符约 4 个一个 token；图片按 1500
-export function estimateTokens(msgs: ChatMessage[]): number {
-  let n = 0;
-  const count = (s: string) => {
-    let cjk = 0;
-    for (const ch of s) if (ch.charCodeAt(0) > 0x2e80) cjk++;
-    return cjk + Math.ceil((s.length - cjk) / 4);
-  };
-  for (const m of msgs) {
-    n += 4 + count(m.role === "user" ? withContext(m) : m.text);
-    for (const c of m.toolCalls) n += count(c.arguments) + 10;
-    for (const a of m.attachments ?? []) n += (a.kind === "image" ? 1500 : 3000) + (a.imageKeys?.length ?? 0) * 1500;
-  }
-  return n;
-}
-
-const TOOL_RESULT_KEEP = 2000;
-const shortResult = (m: ChatMessage): ChatMessage =>
-  ({ ...m, text: m.text.slice(0, TOOL_RESULT_KEEP) + `\n…[较早的工具结果已截断，原长度 ${m.text.length} 字符]` });
-
-/// 以前各轮的工具结果只保留开头；当前这一轮（最后一条用户消息之后）的完整保留。
-/// 这样同一轮的工具循环里，已经发给模型的内容不会再变，服务商的前缀缓存每一步都能命中；
-/// 只有当前这一轮自己就超出预算时，才退回到「只完整保留最近两步」。
-export function shrinkOldToolResults(history: ChatMessage[], budget = Infinity): ChatMessage[] {
-  let turn = 0;
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i].role === "user" && !history[i].isNote) { turn = i; break; }
-  }
-  const out = history.map((m, i) => (i < turn && m.role === "tool" && m.text.length > TOOL_RESULT_KEEP ? shortResult(m) : m));
-  if (estimateTokens(out) <= budget) return out;
-  let assistantSeen = 0;
-  for (let i = out.length - 1; i >= turn; i--) {
-    const m = out[i];
-    if (m.role === "assistant") assistantSeen++;
-    if (m.role === "tool" && assistantSeen >= 2 && m.text.length > TOOL_RESULT_KEEP) out[i] = shortResult(m);
   }
   return out;
 }
