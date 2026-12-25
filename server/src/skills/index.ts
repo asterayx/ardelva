@@ -11,6 +11,7 @@ import { isMarkdown, normalizePath, parseLinks, pathKey, MAX_ATTACHMENT_BYTES } 
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText, type BuiltinLang } from "./builtin";
 import { brandHasContent, brandTheme, LOGO_TYPES, withDefaultFonts, type BrandConfig, type LogoRef } from "../notes/brand";
+import { limitedBody } from "../requestLimit";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
@@ -446,7 +447,9 @@ export class SkillsService {
     if (!res.ok) throw new SkillError(`GitHub 返回 ${res.status}`, 502);
     const len = Number(res.headers.get("content-length") ?? 0);
     if (len > MAX_IMPORT_BYTES) throw new SkillError(`仓库压缩包太大（${Math.round(len / 1024 / 1024)} MB），请指到具体的技能文件夹`);
-    const data = new Uint8Array(await res.arrayBuffer());
+    const buf = await limitedBody(res, MAX_IMPORT_BYTES);
+    if (!buf) throw new SkillError(`仓库压缩包超过 ${Math.round(MAX_IMPORT_BYTES / 1024 / 1024)} MB 上限，请指到具体的技能文件夹`, 413);
+    const data = new Uint8Array(buf);
     const ref = g.ref ?? "HEAD";
     return this.importZip(data, g.display, device, g.sub, (root) => `https://github.com/${g.owner}/${g.repo}/tree/${ref}${root ? `/${root}` : ""}`);
   }

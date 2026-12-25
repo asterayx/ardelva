@@ -482,6 +482,7 @@ pub fn run() {
 
             create_main_window(&handle)?;
             setup_tray(&handle)?;
+            device::restore_reminders(&handle);
             Ok(())
         })
         .on_window_event(|window, event| {

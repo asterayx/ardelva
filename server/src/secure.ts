@@ -8,10 +8,22 @@ const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (u: Uint8Array) => b64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 export function bytesToBase64(u: Uint8Array): string {
-  // 大数组分段转换，避免参数过多
+  if (typeof Buffer !== "undefined") return Buffer.from(u.buffer, u.byteOffset, u.byteLength).toString("base64");
+  // 浏览器/无 Buffer 环境分段转换，避免参数过多
   let s = "";
   for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+export function base64ToBytes(s: string): Uint8Array {
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(s, "base64");
+    return new Uint8Array(buf);
+  }
+  const raw = atob(s);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
 }
 
 const warned = new Set<string>();

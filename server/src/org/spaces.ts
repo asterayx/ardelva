@@ -8,7 +8,7 @@ import { ZipWriter } from "../export/zip";
 import { bytesToBase64 } from "../secure";
 import { organizationTemplates } from "./templates";
 import {presentation} from "../tables/presentation";
-import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
+import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess, readableSpaceIds } from "./documentAccess";
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
 import { parseIconProp, parseTags } from "../notes/paths";
 import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
@@ -306,8 +306,10 @@ export class Spaces {
   }
   /// 这个人当前能读的全部未归档空间（每次检索都重新算，不缓存授权）
   readableRooms(actor:string, manager:boolean) {
-    return this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray()
-      .filter(s=>manager || this.rank(s,actor)>=0);
+    const all = this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray();
+    if (manager) return all;
+    const allowed = readableSpaceIds(this.db, actor);
+    return all.filter(s => allowed.has(s.id));
   }
   knowledgeRooms(actor:string, manager:boolean, current:string, scope:string, chosen:unknown) {
     check(["current","common","custom","all"].includes(scope),"无效的知识范围",400);
@@ -444,16 +446,27 @@ export class Spaces {
       // Name filtering happens on the device. Never send personal search terms
       // to the organization. Document content is authorized again when opened.
       const templates=space==="templates";
-      const result=[];
-      for(const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0")){
-        if(!manager && this.rank(room,actor)<0)continue;
-        const hidden=new Set(this.hidden(actor,manager,room.id));
-        const rows=db.exec<ItemRow>("SELECT * FROM space_items WHERE space=? AND deleted=0"+
-          (templates?" AND kind='note' AND title LIKE '模板/%'":"")+" ORDER BY title",room.id);
-        for(const row of rows){
-          if(hidden.has(row.id))continue;
-          const {title,id,filename,kind,tags,builtinSkill}=meta(row);
-          result.push({space:room.id,room:room.name,title,id,filename,kind,tags,builtinSkill});
+      const rooms = this.readableRooms(actor, manager);
+      if (!rooms.length) return [];
+      const roomById = new Map(rooms.map(r => [r.id, r]));
+      const hidden = new Set(this.hidden(actor, manager));
+      const rows = db.exec<ItemRow & { space: string }>(
+        "SELECT * FROM space_items WHERE deleted=0 AND space IN (SELECT value FROM json_each(?))" +
+        (templates ? " AND kind='note' AND title LIKE '模板/%'" : "") + " ORDER BY title",
+        JSON.stringify(rooms.map(r => r.id)),
+      ).toArray();
+      const byRoom = new Map<string, typeof rows>();
+      for (const row of rows) {
+        if (hidden.has(row.id)) continue;
+        const list = byRoom.get(row.space);
+        if (list) list.push(row);
+        else byRoom.set(row.space, [row]);
+      }
+      const result = [];
+      for (const room of rooms) {
+        for (const row of byRoom.get(room.id) ?? []) {
+          const { title, id, filename, kind, tags, builtinSkill } = meta(row);
+          result.push({ space: room.id, room: roomById.get(room.id)!.name, title, id, filename, kind, tags, builtinSkill });
         }
       }
       return result;

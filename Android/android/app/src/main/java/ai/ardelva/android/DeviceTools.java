@@ -11,6 +11,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -21,9 +22,11 @@ import android.webkit.WebView;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.time.ZoneId;
@@ -96,6 +99,12 @@ public final class DeviceTools {
     public static String saveFile(Context c, String rawFilename, String rawMime, byte[] bytes) throws IOException {
         if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("文件内容为空");
         if (bytes.length > Shell.MAX_SAVE_BYTES) throw new IllegalArgumentException("文件超过 50 MB 上限");
+        return saveFile(c, rawFilename, rawMime, new ByteArrayInputStream(bytes));
+    }
+
+    /** 流式保存导出文件（避免在内存中再整份拷贝一份 byte[]），并返回 MediaStore/文件系统实际写入的文件名 */
+    public static String saveFile(Context c, String rawFilename, String rawMime, InputStream in) throws IOException {
+        if (in == null) throw new IllegalArgumentException("文件内容为空");
         String filename = Shell.sanitizeFilename(rawFilename, "download");
         String mime = Shell.safeMimeType(rawMime);
         Uri savedUri;
@@ -110,27 +119,59 @@ public final class DeviceTools {
             if (savedUri == null) throw new IOException("无法创建下载文件");
             try (OutputStream out = resolver.openOutputStream(savedUri)) {
                 if (out == null) throw new IOException("无法写入下载文件");
-                out.write(bytes);
-            } catch (IOException e) {
+                copyBounded(in, out);
+            } catch (IOException | IllegalArgumentException e) {
                 resolver.delete(savedUri, null, null);
                 throw e;
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.Downloads.IS_PENDING, 0);
             resolver.update(savedUri, done, null, null);
+            filename = queryDisplayName(resolver, savedUri, filename);
         } else {
             File dir = c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
             if (dir == null) throw new IOException("无法访问下载目录");
             if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建下载目录");
             File target = uniqueFile(dir, filename);
             try (FileOutputStream out = new FileOutputStream(target)) {
-                out.write(bytes);
+                copyBounded(in, out);
+            } catch (IOException | IllegalArgumentException e) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                throw e;
             }
             filename = target.getName();
             savedUri = FileProvider.getUriForFile(c, c.getPackageName() + ".fileprovider", target);
         }
         notifyDownload(c, filename, savedUri, mime);
         return filename;
+    }
+
+    private static void copyBounded(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[16 * 1024];
+        long total = 0;
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > Shell.MAX_SAVE_BYTES) throw new IllegalArgumentException("文件超过 50 MB 上限");
+            out.write(buf, 0, n);
+        }
+        if (total == 0) throw new IllegalArgumentException("文件内容为空");
+    }
+
+    private static String queryDisplayName(ContentResolver resolver, Uri uri, String fallback) {
+        try (Cursor cursor = resolver.query(uri, new String[] { MediaStore.Downloads.DISPLAY_NAME }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int col = cursor.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME);
+                if (col >= 0) {
+                    String actual = cursor.getString(col);
+                    if (actual != null && !actual.isEmpty()) return actual;
+                }
+            }
+        } catch (Exception ignored) {
+            // 回退到请求的文件名
+        }
+        return fallback;
     }
 
     private static File uniqueFile(File dir, String filename) {

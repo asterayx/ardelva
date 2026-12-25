@@ -195,6 +195,8 @@ export class Engine {
   private rowCache = new Map<string, Map<string, TableRow>>();
   private compiled = new Map<string, Compiled>();
   private memo = new Map<string, Val>();
+  private rangeCache = new Map<string, Val[]>();
+  private titleIndex = new Map<string, Map<string, string>>();
   private remainingText = 2_000_000;
   private busy = new Set<string>();
 
@@ -207,6 +209,20 @@ export class Engine {
       this.rowCache.set(tableId, m);
     }
     return m;
+  }
+
+  /// 按小写标题哈希查找目标表行 ID，消除导入/关联解析的 O(N*M) 线性扫描
+  findByTitle(t: TableMeta, lowerTitle: string): string | null {
+    let idx = this.titleIndex.get(t.id);
+    if (!idx) {
+      idx = new Map<string, string>();
+      for (const r of this.rowsOf(t.id).values()) {
+        const key = this.title(t, r).trim().toLowerCase();
+        if (!idx.has(key)) idx.set(key, r.id);
+      }
+      this.titleIndex.set(t.id, idx);
+    }
+    return idx.get(lowerTitle) ?? null;
   }
 
   compile(t: TableMeta, c: Column): Compiled {
@@ -353,9 +369,22 @@ export class Engine {
     const target = this.src.table(rel.target.table);
     const tc = target?.columns.find((c) => c.id === targetId);
     if (!target || !tc) return [];
+    if (rel.sheetRange) {
+      const rk = `${target.id}:${tc.id}`;
+      const cached = this.rangeCache.get(rk);
+      if (cached) return cached;
+      const rows = this.rowsOf(target.id);
+      const out: Val[] = [];
+      for (const r of rows.values()) {
+        const v = this.value(target, r, tc);
+        if (Array.isArray(v)) out.push(...v); else out.push(v);
+      }
+      this.rangeCache.set(rk, out);
+      return out;
+    }
     const rows = this.rowsOf(target.id);
-    const ids = rel.sheetRange ? rows.keys() : Array.isArray(row.values[relId]) ? row.values[relId] as string[] : [];
-    if(Array.isArray(ids) && !ids.length && formulaLink(t,rel))return [{err:"#REF!"}];
+    const ids = Array.isArray(row.values[relId]) ? row.values[relId] as string[] : [];
+    if (!ids.length && formulaLink(t, rel)) return [{ err: "#REF!" }];
     const out: Val[] = [];
     for (const id of ids) {
       const r = rows.get(id);

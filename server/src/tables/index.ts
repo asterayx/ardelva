@@ -236,6 +236,7 @@ export class TablesService extends TableReader {
         id TEXT PRIMARY KEY, table_id TEXT NOT NULL, ord REAL NOT NULL, data TEXT NOT NULL, rev INTEGER NOT NULL, seq INTEGER NOT NULL,
         created INTEGER NOT NULL, mtime INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, device TEXT
       )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_tables_seq ON tbl_tables(seq)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_source_changes ON tbl_rows(table_id,seq)");
@@ -369,9 +370,23 @@ export class TablesService extends TableReader {
 
   rowsOf(tableId: string): TableRow[] {
     let rows = this.cache.get(tableId);
-    if (!rows) {
-      rows = this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE table_id = ? AND deleted = 0 ORDER BY ord, created", tableId).toArray().map(parseRow);
+    if (rows) {
+      // LRU 提升访问顺序
+      this.cache.delete(tableId);
       this.cache.set(tableId, rows);
+      return rows;
+    }
+    rows = this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE table_id = ? AND deleted = 0 ORDER BY ord, created", tableId).toArray().map(parseRow);
+    this.cache.set(tableId, rows);
+    const MAX_CACHED_ROWS = 50_000;
+    let total = 0;
+    for (const r of this.cache.values()) total += r.length;
+    if (total > MAX_CACHED_ROWS) {
+      for (const [k, v] of this.cache) {
+        if (k === tableId || total <= MAX_CACHED_ROWS) break;
+        this.cache.delete(k);
+        total -= v.length;
+      }
     }
     return rows;
   }
@@ -1019,9 +1034,7 @@ export class TablesService extends TableReader {
     if (!target) return null;
     const rows = eng.rowsOf(target.id);
     if (rows.has(k)) return k;
-    const lower = k.toLowerCase();
-    for (const r of rows.values()) if (eng.title(target, r).trim().toLowerCase() === lower) return r.id;
-    return null;
+    return eng.findByTitle(target, k.toLowerCase());
   }
 
   /// 把一行某个关联列设成 ids，对方的反向列跟着改
@@ -1067,9 +1080,16 @@ export class TablesService extends TableReader {
     const touched = new Set<string>();
     const updated: string[] = [];
     const eng = opts.log ? this.engine() : null;
-    for (const [key, { tableId, row, isNew, before }] of w.rows) {
-      const json = JSON.stringify(row.values);
+    const entries: { key: string; tableId: string; row: TableRow; isNew: boolean; before?: Record<string, CellValue>; json: string }[] = [];
+    for (const [key, item] of w.rows) {
+      const json = JSON.stringify(item.row.values);
       if (json.length > 256_000) throw new TableError("这一行的内容太多了");
+      entries.push({ key, ...item, json });
+    }
+    // 一次性分配连续序号段，避免逐行读写 tbl_meta
+    let seqCursor = this.nextSeq(entries.length) - entries.length;
+    const inserts: unknown[][] = [];
+    for (const { key, tableId, row, isNew, before, json } of entries) {
       if (opts.log?.keys.has(key)) {
         const t = this.get(tableId);
         const title = t ? eng!.title(t, row).slice(0, 200) : "";
@@ -1080,10 +1100,9 @@ export class TablesService extends TableReader {
           if (d) this.log(tableId, row.id, "update", opts.log.actor, title, d.before, d.after, null, now);
         }
       }
-      const seq = this.nextSeq();
+      const seq = ++seqCursor;
       if (isNew) {
-        this.d.sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0)",
-          row.id, tableId, (row as TableRow & { ord?: number }).ord ?? now, json, seq, row.created, now);
+        inserts.push([row.id, tableId, (row as TableRow & { ord?: number }).ord ?? now, json, seq, row.created, now]);
       } else {
         this.d.sql.exec("UPDATE tbl_rows SET data = ?, rev = rev + 1, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", json, seq, now, row.id, tableId);
       }
@@ -1091,6 +1110,15 @@ export class TablesService extends TableReader {
       row.mtime = now;
       if (!isNew) row.rev++;
       touched.add(tableId);
+    }
+    // 批量多行 INSERT（每批 12 行 × 7 参数 = 84 <= DO SQLite 100 参数上限）
+    for (let i = 0; i < inserts.length; i += 12) {
+      const batch = inserts.slice(i, i + 12);
+      const placeholders = batch.map(() => "(?, ?, ?, ?, 1, ?, ?, ?, 0)").join(",");
+      this.d.sql.exec(
+        `INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES ${placeholders}`,
+        ...batch.flat(),
+      );
     }
     for (const id of touched) this.cache.delete(id);
     this.metaCache = null;
@@ -1333,6 +1361,35 @@ export class TablesService extends TableReader {
       base,now,JSON.stringify(gone),t.id);
     this.cache.delete(t.id);
     this.metaCache = null;
+    // 清理视图里引用已删行的合并区域与着色，防止残影合并阻塞后续框选合并
+    const freshTable = this.get(t.id);
+    if (freshTable) {
+      let viewsDirty = false;
+      const nextViews = freshTable.views.map((v) => {
+        let merges = v.merges;
+        let paint = v.paint;
+        if (merges?.length) {
+          const kept = merges.filter((m) => !m.rows.some((rid) => goneSet.has(rid)));
+          if (kept.length !== merges.length) { merges = kept.length ? kept : undefined; viewsDirty = true; }
+        }
+        if (paint) {
+          let paintDirty = false;
+          const nextPaint: typeof paint = {};
+          for (const [k, val] of Object.entries(paint)) {
+            const parts = k.split("/");
+            if ((parts[0] === "r" || parts[0] === "s") && goneSet.has(parts[1])) { paintDirty = true; continue; }
+            nextPaint[k] = val;
+          }
+          if (paintDirty) { paint = Object.keys(nextPaint).length ? nextPaint : undefined; viewsDirty = true; }
+        }
+        if (!viewsDirty) return v;
+        const out = { ...v };
+        if (merges) out.merges = merges; else delete out.merges;
+        if (paint) out.paint = paint; else delete out.paint;
+        return out;
+      });
+      if (viewsDirty) this.saveTable({ ...freshTable, views: nextViews });
+    }
     this.d.changed(t.id, this.seq());
     this.adjustReferences(t.id,previous,undefined,goneSet);
     if (gone.length) this.journal?.record(this.seq(), t.id, { delete: gone }, by, conv);
@@ -1696,12 +1753,19 @@ export class TablesService extends TableReader {
 
   /// 关联到某篇笔记的行
   backlinks(noteId: string): { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] {
+    if (!noteId) return [];
     const out: { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] = [];
     const eng = this.engine();
     for (const t of this.list()) {
-      for (const c of t.columns) {
-        if (c.type !== "relation" || !c.target || !("note" in c.target)) continue;
-        const rows = [...eng.rowsOf(t.id).values()].filter((r) => Array.isArray(r.values[c.id]) && (r.values[c.id] as string[]).includes(noteId));
+      const noteCols = t.columns.filter((c) => c.type === "relation" && c.target && "note" in c.target);
+      if (!noteCols.length) continue;
+      const candidates = this.d.sql.exec<RowDB>(
+        "SELECT * FROM tbl_rows WHERE table_id = ? AND deleted = 0 AND instr(data, ?) > 0 ORDER BY ord, created",
+        t.id, noteId,
+      ).toArray().map(parseRow);
+      if (!candidates.length) continue;
+      for (const c of noteCols) {
+        const rows = candidates.filter((r) => Array.isArray(r.values[c.id]) && (r.values[c.id] as string[]).includes(noteId));
         if (rows.length) out.push({ table: t.id, tableName: t.name, column: c.id, columnName: c.name, rows: rows.slice(0, 200).map((r) => ({ id: r.id, title: eng.title(t, r) })) });
       }
     }

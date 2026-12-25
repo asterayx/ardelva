@@ -114,7 +114,7 @@ export class TeamEngine {
       if (!room) return null;
       this.folderRole ??= folderRank(this.db,room,this.actor);
       const inherited = room.inherit || room.owner===this.actor ? this.folderRole : -1;
-      if (inherited < 0 && (this.admin || grant(this.db,id,this.actor)<0)) {
+      if (inherited < 0 && grant(this.db,id,this.actor)<0) {
         this.denied.add(id);
         return null;
       }

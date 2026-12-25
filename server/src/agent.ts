@@ -80,7 +80,7 @@ import { autoUsable, selectBrand, type BrandSource, type PublishedBrand } from "
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef } from "./notes/brand";
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
-import { refreshQuote } from "./tables/rates";
+import { hydrateQuote, refreshQuote } from "./tables/rates";
 import { usesQuote } from "./tables/special";
 import { TablesService } from "./tables";
 import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
@@ -2319,8 +2319,12 @@ export class UserAgent extends DurableObject<Env> {
           pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
         }, this.lang === "en"));
       }
-      if (seg[1] && ["query","export","rows"].includes(seg[2]) && tables.get(seg[1])?.columns.some(c=>c.sheetOps) &&
-          usesQuote(tables.get(seg[1])!)) await refreshQuote(this.store);
+      hydrateQuote(this.store);
+      const targetTable = seg[1] && ["query", "export", "rows"].includes(seg[2]) ? tables.get(seg[1]) : null;
+      const needsQuote = targetTable
+        ? tables.sheets(targetTable).some((s) => s.columns.some((c) => c.sheetOps) && usesQuote(s))
+        : (seg[1] === "view" && tables.list().some((s) => s.columns.some((c) => c.sheetOps) && usesQuote(s)));
+      if (needsQuote) await refreshQuote(this.store);
       return tables.handleHTTP(req, seg, url);
     }
     if (seg[0] === "memory") {

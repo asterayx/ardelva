@@ -21,22 +21,50 @@ export interface XlsxSheet {
   header?: boolean;
 }
 
+class SharedStrings {
+  private index = new Map<string, number>();
+  private list: string[] = [];
+  count = 0;
+  add(s: string): number {
+    this.count += 1;
+    const existing = this.index.get(s);
+    if (existing !== undefined) return existing;
+    const id = this.list.length;
+    this.index.set(s, id);
+    this.list.push(s);
+    return id;
+  }
+  get uniqueCount(): number { return this.list.length; }
+  render(): string {
+    const parts: string[] = [
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${this.count}" uniqueCount="${this.list.length}">`,
+    ];
+    for (const s of this.list) parts.push(`<si><t xml:space="preserve">${xmlEscape(s)}</t></si>`);
+    parts.push("</sst>");
+    return parts.join("");
+  }
+}
+
 export function makeXlsx(input: XlsxSheet[], title: string, extra?:{styles:ExcelStyles;archive?:object}): Uint8Array {
   const sheets = uniqueNames(input.length === 0 ? [{ name: "Sheet1", rows: [] }] : input);
   const zip = new ZipWriter();
+  const sst = new SharedStrings();
   const parts:Record<string,number>={};
   function add(path:string,xml:string){
     const data=new TextEncoder().encode(xml);
     if(extra?.archive)parts[path]=crc32(data);
     zip.add(path,data);
   }
-  const types=contentTypes(sheets.length);
+  const sheetXmls = sheets.map((s) => sheetXML(s, sst));
+  const hasShared = sst.uniqueCount > 0;
+  const types=contentTypes(sheets.length, hasShared);
   zip.add("[Content_Types].xml",extra?.archive?types.replace("</Types>",'<Override PartName="/ardelva/workbook.json" ContentType="application/json"/></Types>'):types);
   zip.add("_rels/.rels", rootRels);
   zip.add("docProps/core.xml", coreXML(title));
   add("xl/workbook.xml", workbook(sheets));
-  add("xl/_rels/workbook.xml.rels", workbookRels(sheets.length));
-  sheets.forEach((s, i) => add(`xl/worksheets/sheet${i + 1}.xml`, sheetXML(s)));
+  add("xl/_rels/workbook.xml.rels", workbookRels(sheets.length, hasShared));
+  sheetXmls.forEach((xml, i) => add(`xl/worksheets/sheet${i + 1}.xml`, xml));
+  if (hasShared) add("xl/sharedStrings.xml", sst.render());
   add("xl/styles.xml", extra?.styles.render(styles)??styles);
   if(extra?.archive)zip.add("ardelva/workbook.json",JSON.stringify({...extra.archive,parts}));
   return zip.finish();
@@ -131,7 +159,7 @@ function text(v: unknown): string | null {
 
 const numberPattern = /^-?(0|[1-9][0-9]{0,14})(\.[0-9]+)?$/;
 
-function cell(v: unknown, ref: string, style: number): string {
+function cell(v: unknown, ref: string, style: number, sst: SharedStrings): string {
   const s = style > 0 ? ` s="${style}"` : "";
   if (v === null || v === undefined) return "";
   if (typeof v === "boolean") return `<c r="${ref}" t="b"${s}><v>${v ? 1 : 0}</v></c>`;
@@ -145,8 +173,8 @@ function cell(v: unknown, ref: string, style: number): string {
       const type = typeof x === "number" ? "" : typeof x === "boolean" ? ' t="b"' : ' t="str"';
       return `<c r="${ref}"${type}${s}><f>${xmlEscape(v.formula)}</f><v>${xmlEscape(typeof x === "boolean" ? String(+x) : String(x))}</v></c>`;
     }
-    if (typeof x !== "string") return cell(x,ref,style);
-    return `<c r="${ref}" t="inlineStr"${s}><is><t xml:space="preserve">${xmlEscape(x)}</t></is></c>`;
+    if (typeof x !== "string") return cell(x, ref, style, sst);
+    return `<c r="${ref}" t="s"${s}><v>${sst.add(x)}</v></c>`;
   }
   const str = text(v);
   if (str === null || str === "") return "";
@@ -154,10 +182,10 @@ function cell(v: unknown, ref: string, style: number): string {
     return `<c r="${ref}"${s}><f>${xmlEscape(str.slice(1))}</f></c>`;
   }
   if (numberPattern.test(str)) return `<c r="${ref}"${s}><v>${str}</v></c>`;
-  return `<c r="${ref}" t="inlineStr"${s}><is><t xml:space="preserve">${xmlEscape(str)}</t></is></c>`;
+  return `<c r="${ref}" t="s"${s}><v>${sst.add(str)}</v></c>`;
 }
 
-function sheetXML(sheet: Required<XlsxSheet>): string {
+function sheetXML(sheet: Required<XlsxSheet>, sst: SharedStrings): string {
   const rows = sheet.rows.slice(0, 100_000).map((r) => (Array.isArray(r) ? r : []));
   const cols = Math.min(rows.reduce((m, r) => Math.max(m, r.length), 0), 16384);
   const widths: number[] = new Array(cols).fill(8);
@@ -168,56 +196,67 @@ function sheetXML(sheet: Required<XlsxSheet>): string {
     });
   }
 
-  let s = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`;
+  const out: string[] = [
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
+  ];
   if (sheet.header && rows.length > 1) {
-    s += `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`;
+    out.push(`<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`);
   } else {
-    s += `<sheetViews><sheetView workbookViewId="0"/></sheetViews>`;
+    out.push(`<sheetViews><sheetView workbookViewId="0"/></sheetViews>`);
   }
-  s += `<sheetFormatPr defaultRowHeight="16"/>`;
+  out.push(`<sheetFormatPr defaultRowHeight="16"/>`);
   if (cols > 0) {
-    s += "<cols>";
-    widths.forEach((w, i) => { s += `<col min="${i + 1}" max="${i + 1}" width="${sheet.widths[i]||w}" customWidth="1"/>`; });
-    s += "</cols>";
+    out.push("<cols>");
+    widths.forEach((w, i) => { out.push(`<col min="${i + 1}" max="${i + 1}" width="${sheet.widths[i] || w}" customWidth="1"/>`); });
+    out.push("</cols>");
   }
-  s += "<sheetData>";
-  rows.forEach((row, r) => {
-    s += `<row r="${r + 1}">`;
+  const colNames = Array.from({ length: cols }, (_, c) => columnName(c));
+  out.push("<sheetData>");
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    const rowNum = r + 1;
+    out.push(`<row r="${rowNum}">`);
     const style = sheet.header && r === 0 ? 1 : 0;
-    row.slice(0, cols).forEach((v, c) => { s += cell(v, `${columnName(c)}${r + 1}`, style||sheet.style(r-1,c)); });
-    s += "</row>";
-  });
-  s+="</sheetData>";
-  if(sheet.merges.length){
-    const offset=sheet.header?2:1;
-    s+=`<mergeCells count="${sheet.merges.length}">`;
-    for(const {top,left,bottom,right} of sheet.merges)
-      s+=`<mergeCell ref="${columnName(left)}${top+offset}:${columnName(right)}${bottom+offset}"/>`;
-    s+="</mergeCells>";
+    const limit = Math.min(row.length, cols);
+    for (let c = 0; c < limit; c++) {
+      const xml = cell(row[c], `${colNames[c]}${rowNum}`, style || sheet.style(r - 1, c), sst);
+      if (xml) out.push(xml);
+    }
+    out.push("</row>");
   }
-  s += `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`;
-  if (sheet.lists.length || sheet.relations.length) s+="<extLst>";
+  out.push("</sheetData>");
+  if (sheet.merges.length) {
+    const offset = sheet.header ? 2 : 1;
+    out.push(`<mergeCells count="${sheet.merges.length}">`);
+    for (const { top, left, bottom, right } of sheet.merges)
+      out.push(`<mergeCell ref="${columnName(left)}${top + offset}:${columnName(right)}${bottom + offset}"/>`);
+    out.push("</mergeCells>");
+  }
+  out.push(`<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`);
+  if (sheet.lists.length || sheet.relations.length) out.push("<extLst>");
   if (sheet.lists.length) {
-    s+='<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">';
-    s+='<x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="'+sheet.lists.length+'">';
+    out.push('<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">');
+    out.push('<x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="' + sheet.lists.length + '">');
     for (const rule of sheet.lists)
-      s+=`<x14:dataValidation type="list" allowBlank="1" showErrorMessage="1"><x14:formula1><xm:f>${xmlEscape(rule.formula)}</xm:f></x14:formula1><xm:sqref>${xmlEscape(rule.sqref)}</xm:sqref></x14:dataValidation>`;
-    s+="</x14:dataValidations></ext>";
+      out.push(`<x14:dataValidation type="list" allowBlank="1" showErrorMessage="1"><x14:formula1><xm:f>${xmlEscape(rule.formula)}</xm:f></x14:formula1><xm:sqref>${xmlEscape(rule.sqref)}</xm:sqref></x14:dataValidation>`);
+    out.push("</x14:dataValidations></ext>");
   }
   if (sheet.relations.length) {
-    s += '<ext uri="{043355A0-33CF-477C-AC30-6F11AC28CDF3}" xmlns:ard="urn:ardelva:workbook:v1">';
-    for (const r of sheet.relations) s += `<ard:relation col="${r.col}" target="${xmlEscape(r.target)}" single="${+r.single}" inverse="${r.inverse}"/>`;
-    s += "</ext>";
+    out.push('<ext uri="{043355A0-33CF-477C-AC30-6F11AC28CDF3}" xmlns:ard="urn:ardelva:workbook:v1">');
+    for (const r of sheet.relations) out.push(`<ard:relation col="${r.col}" target="${xmlEscape(r.target)}" single="${+r.single}" inverse="${r.inverse}"/>`);
+    out.push("</ext>");
   }
-  if (sheet.lists.length || sheet.relations.length) s+="</extLst>";
-  s += "</worksheet>";
-  return s;
+  if (sheet.lists.length || sheet.relations.length) out.push("</extLst>");
+  out.push("</worksheet>");
+  return out.join("");
 }
 
-function contentTypes(n: number): string {
+function contentTypes(n: number, hasShared: boolean): string {
   let s = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>`;
+  if (hasShared) {
+    s += `<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>`;
+  }
   for (let i = 1; i <= n; i++) {
     s += `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`;
   }
@@ -233,13 +272,16 @@ function workbook(sheets: Required<XlsxSheet>[]): string {
   return s + `</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`;
 }
 
-function workbookRels(n: number): string {
+function workbookRels(n: number, hasShared: boolean): string {
   let s = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`;
   for (let i = 1; i <= n; i++) {
     s += `<Relationship Id="rId${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i}.xml"/>`;
   }
   s += `<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`;
+  if (hasShared) {
+    s += `<Relationship Id="rId${n + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>`;
+  }
   return s + "</Relationships>";
 }
 

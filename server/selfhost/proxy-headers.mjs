@@ -19,11 +19,17 @@ export function buildForwardHeaders(req, internalHost, env = process.env) {
   const fromLocalProxy = !denyProxy && LOOPBACK.has(remote);
 
   if (!trustCloudflare) delete headers["cf-connecting-ip"];
-  if (!trustAll && !fromLocalProxy) delete headers["x-real-ip"];
+  if (!trustAll) delete headers["x-real-ip"];
 
   const incomingXff = typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].trim() : "";
-  if ((trustAll || fromLocalProxy) && incomingXff) {
+  if (trustAll && incomingXff) {
     headers["x-forwarded-for"] = incomingXff;
+  } else if (fromLocalProxy && incomingXff) {
+    // 本机反向代理追加的最右侧条目才是真实对端，防止客户端伪造左侧 X-Forwarded-For 绕过限流
+    const rightmost = incomingXff.split(",").map((s) => s.trim()).filter(Boolean).at(-1);
+    if (rightmost) headers["x-forwarded-for"] = rightmost;
+    else if (remote) headers["x-forwarded-for"] = remote;
+    else delete headers["x-forwarded-for"];
   } else if (remote) {
     headers["x-forwarded-for"] = remote;
   } else {
