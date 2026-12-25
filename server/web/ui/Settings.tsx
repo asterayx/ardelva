@@ -15,6 +15,7 @@ import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
 import { OrgSection } from "./Org";
 import { OriginStatus } from "./OriginStatus";
+import { BuildVersions } from "./BuildVersions";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
@@ -30,6 +31,8 @@ const tabs = [
   ["providers", t("模型服务商"), Boxes], ["services", t("外部服务"), Plug],
   ["tools", t("自定义工具"), Wrench], ["mcp", "MCP", Network],
 ] as const;
+
+const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
 
 type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
 
@@ -72,33 +75,38 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
       <div className="page">
         <div className="page-inner settings-page">
           <h1 className="page-title">{t("设置")}</h1>
-          <div className="settings-tabs" role="tablist" aria-label={t("设置")}>
-            {tabs.map(([id, label, Icon], index) =>
-              <button key={id} role="tab" id={"tab-" + id} aria-controls={"settings-" + id}
-                aria-selected={active === id} tabIndex={active === id ? 0 : -1}
-                onClick={() => select(index)}
-                onKeyDown={(e) => {
-                  const grid = e.currentTarget.parentElement!;
-                  const cols = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
-                  const keys: Record<string, number> = {
-                    ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - cols,
-                    ArrowDown: index + cols, Home: 0, End: tabs.length - 1,
-                  };
-                  if (!Object.hasOwn(keys, e.key)) return;
-                  e.preventDefault();
-                  const next = (keys[e.key] + tabs.length) % tabs.length;
-                  (grid.children[next] as HTMLElement).focus();
-                  select(next);
-                }}>
-                <Icon size={19} aria-hidden="true" />{label}
-              </button>)}
+          <div className="settings-shell">
+            <div className="settings-tabs" role="tablist" aria-label={t("设置")}>
+              {tabs.map(([id, label, Icon], index) =>
+                <button key={id} role="tab" id={"tab-" + id} aria-controls={"settings-" + id}
+                  aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+                  data-group-start={GROUP_STARTS.has(id) ? "1" : undefined}
+                  onClick={() => select(index)}
+                  onKeyDown={(e) => {
+                    const grid = e.currentTarget.parentElement!;
+                    const cols = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
+                    const keys: Record<string, number> = {
+                      ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - cols,
+                      ArrowDown: index + cols, Home: 0, End: tabs.length - 1,
+                    };
+                    if (!Object.hasOwn(keys, e.key)) return;
+                    e.preventDefault();
+                    const next = (keys[e.key] + tabs.length) % tabs.length;
+                    (grid.children[next] as HTMLElement).focus();
+                    select(next);
+                  }}>
+                  <Icon size={17} strokeWidth={1.75} aria-hidden="true" /><span>{label}</span>
+                </button>)}
+            </div>
+            <div className="settings-content">
+              {/* Keep drafts when switching tabs. Only the active panel runs effects such as loading account data. */}
+              {tabs.map(([id]) =>
+                <div key={id} id={"settings-" + id} role="tabpanel" aria-labelledby={"tab-" + id}
+                  hidden={active !== id} tabIndex={0}>
+                  <Activity mode={active === id ? "visible" : "hidden"}>{content(id)}</Activity>
+                </div>)}
+            </div>
           </div>
-          {/* Keep drafts when switching tabs. Only the active panel runs effects such as loading account data. */}
-          {tabs.map(([id]) =>
-            <div key={id} id={"settings-" + id} role="tabpanel" aria-labelledby={"tab-" + id}
-              hidden={active !== id} tabIndex={0}>
-              <Activity mode={active === id ? "visible" : "hidden"}>{content(id)}</Activity>
-            </div>)}
         </div>
       </div>
     </>
@@ -234,7 +242,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{me?.name || me?.email || (legacy ? t("访问令牌") : "…")}</div>
-            <div className="row-meta">{me?.email && me.name && <span>{me.email}</span>}{me && <span className="mono">{me.userId}</span>}</div>
+            <div className="row-meta">{me?.email && me.name && <span>{me.email}</span>}{me && <span className="mono">{me.userId}</span>}<BuildVersions className="account-ver" /></div>
           </div>
           <button className="btn sm" onClick={async () => { try { await onLogout(); } catch (e) { setError(errorText(e)); } }}><LogOut size={14} />{t("退出登录")}</button>
         </div>
