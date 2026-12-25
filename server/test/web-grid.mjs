@@ -31,18 +31,24 @@ try {
     await first.waitFor();
     assert.equal((await first.boundingBox()).height, height);
   };
-  await checkHeight(28);
+  await checkHeight(32);
   assert.equal((await first.boundingBox()).width,156);
   assert.equal((await grid.locator("td.t-number").first().boundingBox()).width,100);
-  const checkFont=async()=>{
-    for(const cell of [first,grid.locator(".dt-th").first(),grid.locator(".t-number").first()])
-      assert.equal(await cell.evaluate(el=>getComputedStyle(el).fontSize),"12px");
+  const checkFont=async(cellPx="13px")=>{
+    assert.equal(await grid.locator(".dt-th").first().evaluate(el=>getComputedStyle(el).fontSize),"12px");
+    for(const cell of [first,grid.locator(".t-number").first()])
+      assert.equal(await cell.evaluate(el=>getComputedStyle(el).fontSize),cellPx);
   };
   await checkFont();
   const controls=page.locator(".dt-controls");
   assert.ok((await controls.boundingBox()).height<56);
+  const format=async(action,close=false)=>{
+    await button("格式").click();
+    await page.locator(".dt-pop").getByRole("button",{name:action,exact:true}).click();
+    if(close)await page.keyboard.press("Escape");
+  };
   const tint=async(scope,kind,color)=>{
-    await button("颜色与对齐").click();
+    await format("颜色与对齐");
     await first.click();
     const dialog=page.getByRole("dialog");
     await dialog.getByRole("button",{name:scope,exact:true}).click();
@@ -79,11 +85,16 @@ try {
   },id);
   await page.reload();
   await checkPaint();
-  await grid.evaluate(el=>el.scrollTop=560);
-  await button("切换宽松行高").click();
+  await grid.evaluate(el=>el.scrollTop=640);
+  await format("宽松",true);
   await page.waitForFunction(()=>Math.abs(document.querySelector(".dt-wrap").scrollTop-800)<2);
-  await button("切换紧凑行高").click();
+  await format("紧凑",true);
   await grid.evaluate(el=>el.scrollTop=0);
+  await checkHeight(28);
+  await checkFont("12px");
+  await format("标准",true);
+  await checkHeight(32);
+  await checkFont("13px");
   await grid.getByText("记录 1",{exact:true}).waitFor();
   assert.ok(await grid.locator("tbody tr").count() < 55);
   await first.focus();
@@ -202,13 +213,13 @@ try {
   await page.mouse.move(x + 34, y + 8, { steps: 8 });
   await page.mouse.up();
   assert.equal(await width(), old + 40);
-  await button("切换宽松行高").click();
+  await format("宽松", true);
   await checkHeight(40);
   await page.setViewportSize({ width: 390, height: 844 });
   await button("选择行").click();
   await first.waitFor();
   await checkHeight(50);
-  await checkFont();
+  await checkFont("13px");
   const trace = page.context().tracing;
   await trace.start({ screenshots: true, snapshots: true });
   try {
@@ -230,8 +241,9 @@ try {
   await page.reload();
   await checkHeight(50);
   assert.equal(await width(), old + 40);
-  await button("切换紧凑行高").click();
+  await format("紧凑", true);
   await checkHeight(38);
+  await checkFont("12px");
   await grid.evaluate(el => { el.scrollTop = el.scrollHeight; el.scrollLeft = 80; });
   await grid.getByText("记录 86", { exact: true }).waitFor();
   assert.ok(Math.abs((await grid.locator("th.dt-first").boundingBox()).y - (await grid.boundingBox()).y) < 2);
@@ -301,7 +313,7 @@ try {
     const cell=(y,x)=>grid.locator(`[data-grid-row="${y}"] ~ [data-grid-col="${x}"]`);
     const rowMenu=i=>grid.locator(".dt-num").nth(i).click();
     const item=name=>page.getByRole("menuitem",{name,exact:true}).click();
-    const merge=()=>button("合并或拆分单元格").click();
+    const merge=()=>format("合并或拆分单元格");
     await cell(0,0).waitFor();
     await merge();await cell(0,0).click();await cell(1,1).click();
     await grid.locator('td[rowspan="2"][colspan="2"]').waitFor();

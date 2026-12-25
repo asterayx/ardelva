@@ -9,7 +9,7 @@ import { createRoot } from "react-dom/client";
 import { Route, Router, Switch } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { TablesPage } from "../ui/Tables";
-import { ToastHost } from "../ui/common";
+import { ConfirmHost, ToastHost } from "../ui/common";
 import { tableHost, useTablesVersion } from "../lib/tables";
 import { applyLook, post, type Look } from "./bridge";
 import { apiReply, deviceOnlyTables, installFetchShim, saveTable } from "./apiBridge";
@@ -81,6 +81,7 @@ function App() {
         <Route><TablesPage menu={null} /></Route>
       </Switch>
       <ToastHost />
+      <ConfirmHost />
     </Router>
   );
 }

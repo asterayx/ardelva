@@ -31,7 +31,7 @@ try {
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
     await p.locator(".team-scope").getByText("云杉工作室", {exact:true}).waitFor();
-    await p.getByPlaceholder("空间名称").waitFor();
+    await btn("新建空间").waitFor();
     await p.locator(".mtabs [aria-label=知识库][aria-current=page]").waitFor();
     assert.equal(await p.locator(".mtabs [aria-label=团队]").count(),0);
     assert.equal(await p.locator(".mtabs [aria-current=page]").count(),1);
@@ -40,8 +40,9 @@ try {
     await click("组织通讯录");
     await dialog.getByPlaceholder("搜索成员或部门").waitFor();
     await click("关闭", dialog);
-    await p.getByPlaceholder("空间名称").fill(project);
-    await click("创建空间");
+    await click("新建空间");
+    await dialog.getByPlaceholder("空间名称").fill(project);
+    await click("创建空间", dialog);
     await btn("新建内容").waitFor();
     await fit();
     await click("新建内容");

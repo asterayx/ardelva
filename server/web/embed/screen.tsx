@@ -32,7 +32,7 @@ import { BrandSection } from "../ui/BrandSettings";
 import { TodoPanel } from "../ui/notes/Todos";
 import { openTask } from "../ui/Plan";
 import type { TaskItem } from "../lib/todo";
-import { ToastHost } from "../ui/common";
+import { ConfirmHost, ToastHost } from "../ui/common";
 import { useStore } from "../lib/store";
 import { useNotes, type NoteMeta } from "../lib/notes";
 import { DocumentPreview } from "../ui/notes/DocumentPreview";
@@ -166,6 +166,7 @@ function App() {
     <Router hook={useLocation} searchHook={mem.searchHook}>
       {bare(path).startsWith("/org/") ? <OrgPage id={bare(path).slice(5)} menu={null}/> : screen?.()}
       <ToastHost />
+      <ConfirmHost />
     </Router>
   );
 }

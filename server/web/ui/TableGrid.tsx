@@ -4,10 +4,17 @@ import type { Column, TableView } from "../../src/tables/types";
 import { t } from "../lib/i18n";
 import { TYPE_ICON } from "./TableCells";
 
-const DENSITY = "ardelva.grid.relaxed";
+export type GridDensity = "compact" | "standard" | "relaxed";
+const DENSITY_KEY = "ardelva.grid.density";
+const LEGACY_RELAXED = "ardelva.grid.relaxed";
 export function useGridDensity(){
-  const [relaxed, setRelaxed]=useState(()=>{
-    try { return localStorage.getItem(DENSITY)==="1"; } catch { return false; }
+  const [mode, setModeState]=useState<GridDensity>(()=>{
+    try {
+      const saved = localStorage.getItem(DENSITY_KEY);
+      if (saved === "compact" || saved === "standard" || saved === "relaxed") return saved;
+      if (localStorage.getItem(LEGACY_RELAXED)==="1") return "relaxed";
+    } catch { /* session only */ }
+    return "standard";
   });
   const [touch,setTouch]=useState(()=>matchMedia("(max-width:820px), (pointer:coarse)").matches);
   useEffect(()=>{
@@ -16,13 +23,25 @@ export function useGridDensity(){
     media.addEventListener("change",sync);
     return ()=>media.removeEventListener("change",sync);
   },[]);
-  const toggle=()=>{
-    setRelaxed(!relaxed);
-    try {localStorage.setItem(DENSITY,relaxed?"0":"1");} catch { /* session only */ }
+  const setMode=(next:GridDensity)=>{
+    setModeState(next);
+    try {
+      localStorage.setItem(DENSITY_KEY,next);
+      localStorage.setItem(LEGACY_RELAXED,next==="relaxed"?"1":"0");
+    } catch { /* session only */ }
   };
-  const label=relaxed?t("切换紧凑行高"):t("切换宽松行高");
-  const Icon=relaxed?Rows4:Rows3;
-  return {height:(touch?38:28)+(relaxed?12:0),
+  const toggle=()=>setMode(mode==="standard"?"relaxed":mode==="relaxed"?"compact":"standard");
+  const label=mode==="relaxed"?t("切换紧凑行高"):t("切换宽松行高");
+  const Icon=mode==="relaxed"?Rows4:Rows3;
+  const height=touch ? (mode==="compact"?38:mode==="relaxed"?50:42) : (mode==="compact"?28:mode==="relaxed"?40:32);
+  const picker=(
+    <div className="segmented" role="group" aria-label={t("行高")}>
+      {([["compact",t("紧凑")],["standard",t("标准")],["relaxed",t("宽松")]] as const).map(([k,name])=>(
+        <button key={k} type="button" className={mode===k?"on":""} aria-pressed={mode===k} onClick={()=>setMode(k)}>{name}</button>
+      ))}
+    </div>
+  );
+  return {mode,setMode,height,picker,
     control:<button className="icon-btn dt-density" type="button" title={label} aria-label={label} onClick={toggle}><Icon size={16}/></button>};
 }
 

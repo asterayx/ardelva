@@ -30,7 +30,7 @@ import {
 import { pinMenuItem, usePins } from "../lib/pins";
 import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
-import { auth, saveBlob, saveBlobUrl } from "../lib/api";
+import { auth, openAppTab, saveBlob, saveBlobUrl } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
 import { InspirationTask } from "./notes/InspirationTask";
 import { TranslateNote } from "./notes/TranslateNote";
@@ -125,7 +125,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       if (h && !(await h.saveNow())) throw new Error(t("笔记还没保存好，没有导出。请稍后再试"));
       const job = await PdfExportsAPI.submit(n.id, force);
       if (!job) {
-        if (!window.open(`/print/${n.id}`, "_blank")) location.assign(`/print/${n.id}`);
+        openAppTab(`/print/${n.id}`);
         return;
       }
       if (job.status === "done") void PdfExportsAPI.download(job);
@@ -754,7 +754,7 @@ function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, o
       try {
         if (!await save()) return toast(t("请先保存笔记"));
         const url="/print/"+encodeURIComponent(note.id);
-        if (!window.open(url,"_blank")) location.assign(url);
+        openAppTab(url);
       } catch(e) { toast(errorText(e)); }
     }}] : undefined}
     download={md ? () => {void NotesAPI.read(note.id).then(r=>saveBlob(new Blob([r.content??""],{type:"text/markdown"}),note.path.split("/").pop()!))} : () => downloadFile(note)}

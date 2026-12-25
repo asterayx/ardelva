@@ -502,12 +502,21 @@ export function previewType(blobType: string, filename: string): string | null {
   return /^text\/plain/i.test(type) && !/charset=/i.test(type) ? "text/plain; charset=utf-8" : type;
 }
 
+export function openAppTab(url: string) {
+  if (shell || !window.open(url, "_blank")) location.assign(url);
+}
+
 export function openBlob(blob: Blob, filename: string) {
   const type = previewType(blob.type, filename);
-  if (!type) return saveBlob(new Blob([blob], { type: "application/octet-stream" }), filename);
+  if (!type || shell) return saveBlob(new Blob([blob], { type: type ?? "application/octet-stream" }), filename);
   const url = URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  if (!window.open(url, "_blank", "noopener")) saveBlob(blob, filename);
+  const w = window.open(url, "_blank");
+  if (w) {
+    try { w.opener = null; } catch { /* cross-process opener already cleared */ }
+  } else {
+    saveBlob(blob, filename);
+  }
 }
 
 /// 浏览器里下载一个 Blob
