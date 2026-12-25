@@ -7,11 +7,11 @@ export interface PageDraft {
 
 // Edits are resolved against the last successful export, never model-supplied archive paths.
 export function revisePages(args: Record<string,unknown>, previous?: PageDraft): string[] {
-  if (args.edits === undefined) {
+  if (args.edits == null) {
     validatePages(args.pages);
     return args.pages;
   }
-  if (!previous || args.pages !== undefined || !Array.isArray(args.edits) || !args.edits.length || args.edits.length > 100)
+  if (!previous || args.pages != null || !Array.isArray(args.edits) || !args.edits.length || args.edits.length > 100)
     throw new ToolError("首次请传 pages；校对时只传 edits 数组，一次提交 1–100 处修改");
   const pages = previous.pages.slice();
   for (const edit of args.edits) {
@@ -90,7 +90,7 @@ def render(number, page):
     image.save(data, 'PNG')
     return ''.join(svg) + '</svg>', data.getvalue()
 
-# Only reuse the exact pair saved on the previous successful call in this turn.
+# Only reuse the exact pair saved on the previous successful call in this conversation.
 def reusable():
     if not reuse: return {}
     cached = {}
@@ -112,14 +112,14 @@ rendered = []
 with tempfile.TemporaryDirectory(dir='.') as temp:
     with zipfile.ZipFile(temp+'/svg.zip','w',zipfile.ZIP_DEFLATED) as svgs, zipfile.ZipFile(temp+'/png.zip','w') as pngs:
         for n, page in enumerate(pages, 1):
-            if (n,'svg') in cached:
+            if (n,'svg') in cached and (n,'png') in cached:
                 svg, png = cached[n,'svg'], cached[n,'png']
             else:
                 svg, png = render(n, page)
                 rendered.append(n)
-            ET.fromstring(svg)
-            with Image.open(io.BytesIO(png)) as check:
-                check.verify()
+                ET.fromstring(svg)
+                with Image.open(io.BytesIO(png)) as check:
+                    check.verify()
             svgs.writestr(f'{n:02}.svg', svg)
             pngs.writestr(f'{n:02}.png', png)
     for ext in ('svg','png'):

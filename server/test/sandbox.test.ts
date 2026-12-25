@@ -336,3 +336,93 @@ test("图集校对限定本轮，按页精确替换，失败不覆盖上一版",
   await run({pages:["首页","新$&译文"]},ctx);
   assert.match(calls.at(-1)!, /reuse = json.loads\("\[\]"\)/);
 });
+
+test("图集跨轮追问校对、null 可选参数、同秒同大小收集与半成品零残留", async () => {
+  const { renderPagesTool } = await import("../src/tools/sandbox");
+  const turn1 = makeCtx();
+  turn1.ctx.convId = "C2-multiturn";
+  let draft1 = "";
+  turn1.ctx.draft = { get: () => draft1, set: (_, value) => { draft1 = value ?? ""; } };
+  let mode: "normal" | "partial" | "same-mtime" = "normal";
+  const calls: string[] = [];
+  const box = new FakeSandbox((b, code) => {
+    calls.push(code);
+    if (mode === "partial") {
+      b.put("/workspace/output/pages-svg.zip", "ONLY_SVG");
+      b.files.delete("/workspace/output/pages-png.zip");
+      return {};
+    }
+    if (mode === "same-mtime") {
+      for (const ext of ["svg", "png"]) {
+        const key = `/workspace/output/pages-${ext}.zip`;
+        const prev = b.files.get(key)!;
+        // 保持字节长度和 mtime 完全不变，只改内容：也必须重新采集并计算最新 SHA-256
+        const next = new Uint8Array(prev.data.byteLength);
+        next.fill(ext === "svg" ? 65 : 66);
+        b.files.set(key, { data: next, mtime: prev.mtime });
+      }
+      return {};
+    }
+    for (const ext of ["svg", "png"]) b.put(`/workspace/output/pages-${ext}.zip`, "ZIP_V1_DATA");
+    return {};
+  });
+  const run = renderPagesTool(tool(box)).run!;
+
+  // 严格 JSON Schema 下模型常将未填可选字段传为 null
+  const r1 = await run({ pages: ["第一页\n原译文", "第二页\n保持不变"], edits: null }, turn1.ctx);
+  assert.ok(!r1.isError);
+  assert.equal(turn1.saved.length, 2);
+
+  // 另一会话不能串读草稿
+  const other = makeCtx();
+  other.ctx.convId = "C3-isolated";
+  await assert.rejects(run({ edits: [{ page: 1, find: "原", replace: "改" }] }, other.ctx), /首次/);
+
+  // 缺少其中一个压缩包时报错，不写入任何 R2 文件，也不覆盖草稿
+  mode = "partial";
+  const turnFail = makeCtx();
+  turnFail.ctx.convId = "C2-multiturn";
+  turnFail.ctx.draft = { get: () => "", set: () => {} };
+  const bad = await run({ pages: null, edits: [{ page: 1, find: "原译文", replace: "坏改动" }] }, turnFail.ctx);
+  assert.equal(bad.isError, true);
+  assert.equal(bad.files, undefined);
+  assert.equal(turnFail.saved.length, 0);
+
+  // 下一轮新消息（run.drafts 为空）仍可对上一轮成功版本提交增量 edits，且同大小同 mtime 仍被完整采集
+  for (const ext of ["svg", "png"]) box.put(`/workspace/output/pages-${ext}.zip`, "ZIP_V1_DATA");
+  mode = "same-mtime";
+  const turn2 = makeCtx();
+  turn2.ctx.convId = "C2-multiturn";
+  let draft2 = "";
+  turn2.ctx.draft = { get: () => draft2, set: (_, value) => { draft2 = value ?? ""; } };
+  const r2 = await run({ pages: null, edits: [{ page: 1, find: "原译文", replace: "新译文" }] }, turn2.ctx);
+  assert.ok(!r2.isError);
+  assert.equal(turn2.saved.length, 2);
+  assert.deepEqual(JSON.parse(draft2).pages, ["第一页\n新译文", "第二页\n保持不变"]);
+  assert.match(calls.at(-1)!, /reuse = json.loads\("\[2\]"\)/);
+});
+
+test("图集元数据复用大小写无关与 /i/status 兜底，无协议头与中文紧邻链接也能识别整组图片请求", async () => {
+  const { galleryMetadata } = await import("../src/tools/http");
+  const { requestedGallery } = await import("../src/tools/web");
+
+  const base = "https://api.fxtwitter.com";
+  const named = { "gallery:987:Alice_Dev": "共 8 张" };
+  assert.equal(galleryMetadata({ url: "https://API.fxtwitter.com/alice_dev/status/987/" }, base, named), "共 8 张");
+  assert.equal(galleryMetadata({ url: `${base}/2/status/987` }, base, named), "共 8 张");
+  assert.equal(galleryMetadata({ url: `${base}/i/status/987` }, base, named), "共 8 张");
+  assert.equal(galleryMetadata({ url: `${base}/bob/status/987` }, base, named), undefined);
+
+  // 用户通过 /i/status/<id> 打开原帖时，后续按具体作者 handle 或 /i/web/status 查询也命中本地缓存
+  const generic = { "gallery:654:i": "共 4 张" };
+  assert.equal(galleryMetadata({ url: `${base}/RealAuthor/status/654` }, base, generic), "共 4 张");
+  assert.equal(galleryMetadata({ url: `${base}/i/web/status/654/` }, base, generic), "共 4 张");
+
+  const post = new URL("https://x.com/alice/status/321");
+  assert.equal(requestedGallery(post, "x.com/alice/status/321 把全部图片翻译成中文"), true);
+  assert.equal(requestedGallery(post, "把https://x.com/i/status/321里的所有页面抽出来"), true);
+  assert.equal(requestedGallery(post, "（mobile.twitter.com/alice/status/321）all slides"), true);
+  assert.equal(requestedGallery(post, "https://evilx.com/alice/status/321 所有图片"), false);
+  assert.equal(requestedGallery(post, "https://example.com/x.com/alice/status/321 所有图片"), false);
+});
+

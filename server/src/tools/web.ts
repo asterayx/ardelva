@@ -276,8 +276,9 @@ export function webTool(config: UserConfig): AgentToolDef {
 export function requestedGallery(url: URL, text: string): boolean {
   const id = xStatusId(url);
   if (!id || !/(?:所有|每[一]?|全部|逐|整套|全[部套]?)\s*(?:的)?(?:页面?|图[片集]?|张)|\b(?:all|every)\s+(?:the\s+)?(?:pages?|images?|photos?|slides?)\b/i.test(text)) return false;
-  return (text.match(/https?:\/\/[^\s<>"']+/gi) ?? []).some(raw => {
-    try { return xStatusId(new URL(raw)) === id; } catch { return false; }
+  const candidates = text.match(/(?<![A-Za-z0-9._@/-])(?:https?:\/\/)?(?:(?:www|mobile)\.)?(?:x|twitter)\.com\/[A-Za-z0-9_\/]+/gi) ?? [];
+  return candidates.some(raw => {
+    try { return xStatusId(new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)) === id; } catch { return false; }
   });
 }
 
@@ -311,7 +312,8 @@ async function gallery(photos: string[], ctx: ToolContext, text: string, post: U
   if (!missing.length) {
     const id = xStatusId(post);
     const summary = `帖子 ${id} 的接口已返回全部 ${photos.length} 张照片，已按顺序附上。图内标注的总页数可能与实际附件数不同；处理本帖时请以附件为准，无需重复查询帖子或补写缺页。`;
-    ctx.draft?.set(`gallery:${id}:${post.pathname.split("/")[1]}`, summary);
+    const account = (post.pathname.split("/")[1] || "i").toLowerCase();
+    ctx.draft?.set(`gallery:${id}:${account}`, summary);
     return { attachments, text: text + "\n" + summary };
   }
   return { attachments, text: text + `\n已按原帖顺序附上 ${attachments.length}/${photos.length} 张图片。直接使用附件，无需再次获取。`

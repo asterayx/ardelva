@@ -49,11 +49,26 @@ export const httpTool: AgentToolDef = {
 export function galleryMetadata(args: Record<string, unknown>, api?: string, drafts?: Record<string,string>) {
   if (!drafts || !api || typeof args.url !== "string" || methodOf(args) !== "GET" ||
       Object.keys(args).some(key => key !== "method" && key !== "url")) return;
-  const prefix = api.trim().replace(/\/+$/, "") + "/";
-  if (!args.url.startsWith(prefix)) return;
-  const match = /^([a-zA-Z0-9_]{1,15})\/status\/(\d{1,25})$/.exec(args.url.slice(prefix.length));
+  let base: URL, target: URL;
+  try {
+    base = new URL(api.trim());
+    target = new URL(args.url);
+  } catch {
+    return;
+  }
+  if (target.origin !== base.origin || target.search || target.hash || target.username || target.password) return;
+  const basePath = base.pathname.replace(/\/+$/, "") + "/";
+  if (!target.pathname.startsWith(basePath)) return;
+  const match = /^([a-zA-Z0-9_]{1,15}|i\/web)\/status(?:es)?\/(\d{1,25})\/?$/i.exec(target.pathname.slice(basePath.length));
   if (!match) return;
-  const [, account, id] = match;
-  const key = account === "2" ? Object.keys(drafts).find(k => k.startsWith(`gallery:${id}:`)) : `gallery:${id}:${account}`;
-  if (key && Object.hasOwn(drafts,key)) return drafts[key];
+  const [, rawAccount, id] = match;
+  const account = rawAccount.toLowerCase();
+  const prefix = `gallery:${id}:`;
+  const key = account === "2" || account === "i" || account === "i/web"
+    ? Object.keys(drafts).find(k => k.toLowerCase().startsWith(prefix))
+    : Object.keys(drafts).find(k => {
+        const lower = k.toLowerCase();
+        return lower === `${prefix}${account}` || lower === `${prefix}i`;
+      });
+  if (key && Object.hasOwn(drafts, key)) return drafts[key];
 }
