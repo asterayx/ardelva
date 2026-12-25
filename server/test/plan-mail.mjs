@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {startDevServer, launchBrowser} from "./embed/host.mjs";
+import {startDevServer, launchBrowser, waitUntil} from "./embed/host.mjs";
 
 const dev = await startDevServer(19286,"plan-mail");
 const {api} = dev;
@@ -92,7 +92,7 @@ try {
 
     await item.locator("input.cm-task").click();
     await page.locator(".todo-row.done",{hasText:label}).waitFor();
-    await page.waitForFunction(async label=>{
+    await waitUntil(page, async label=>{
       const {useTodos}=await import("/web/lib/todo.ts");
       return useTodos.getState().tasks.some(t=>t.text.includes(label) && t.done && t.raw.includes("[x]"));
     },label);
