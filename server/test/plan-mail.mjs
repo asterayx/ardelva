@@ -63,6 +63,7 @@ try {
   assert.ok(await mail.evaluate(el=>el.querySelector(".todo-meta").clientWidth>=el.querySelector(".todo-meta").scrollWidth));
   await mail.locator(".todo-text").click();
   await page.waitForURL("**/notes/"+detail.id);
+  await page.waitForLoadState("networkidle");
   await api("DELETE","/notes/file?id="+detail.id+"&baseRev=1");
   const state=await tasks();
   const done=state.tasks.filter(t=>t.done);
@@ -70,6 +71,7 @@ try {
   assert.equal(done[0].doneDate,today);
   assert.equal(done[0].noteId,list.id);
   assert.match(done[0].text,/回复报价/);
+  await page.waitForLoadState("networkidle");
   await page.goto(dev.base+"/plan/mail");
   await page.locator(".todo-row.done",{hasText:"回复报价"}).waitFor();
   await row("跟进合同").waitFor();
@@ -77,39 +79,68 @@ try {
   // the authoritative refresh should take the viewport along with it.
   await save("工作/批量/邮件待办.md",Array.from({length:90},(_,i)=>
     `- [ ] 批量邮件${i}号 [[工作/批量/内容${i}|详情]] 📅 ${today}`).join("\n"));
-  for(const width of [390,1366]){
-    await page.setViewportSize({width,height:800});
-    await page.goto(dev.base+"/plan/mail");
-    const label=width===390?"批量邮件42号":"批量邮件55号";
-    const item=row(label);
-    await item.waitFor();
-    const scroller=page.locator(width===390?".plan-page":".plan-split > .todo-panel");
-    await scroller.waitFor();
-    await item.evaluate(el=>el.scrollIntoView({block:"center"}));
-    const top=await scroller.evaluate(el=>el.scrollTop);
-    assert.ok(top>500);
-    const active=await page.locator(".todo-row.selected").allTextContents();
-
-    await item.locator("input.cm-task").click();
-    await page.locator(".todo-row.done",{hasText:label}).waitFor();
+  const future=new Date(Date.parse(today)+14*86400000).toISOString().slice(0,10);
+  await save("批量任务.md",Array.from({length:96},(_,i)=>
+    `- [ ] 计划第${i}项 📅 ${i<90?today:future}`).join("\n"));
+  const settled=async label=>{
     await waitUntil(page, async label=>{
       const {useTodos}=await import("/web/lib/todo.ts");
       return useTodos.getState().tasks.some(t=>t.text.includes(label) && t.done && t.raw.includes("[x]"));
     },label);
     await page.waitForLoadState("networkidle");
-    assert.deepEqual(await page.locator(".todo-row.selected").allTextContents(),active);
-    const after=await scroller.evaluate(el=>el.scrollTop);
-    assert.ok(Math.abs(after-top)<2,`mail scroll at ${width}: ${top} -> ${after}`);
-    console.log("PASS mail completion",width,top,after);
-    if(width===1366){
-      await row("批量邮件56号").locator(".todo-main").click();
-      await row("批量邮件56号").locator("input.cm-task").click();
-      await page.locator(".todo-row.selected",{hasText:"批量邮件57号"}).waitFor();
+  };
+  await page.waitForLoadState("networkidle");
+  await page.reload();
+  await row("批量邮件42号").waitFor();
+  for(const width of [390,1366]){
+    await page.setViewportSize({width,height:800});
+    for(const path of ["/plan/mail","/plan/todo","/plan"]){
+      if(new URL(page.url()).pathname!==path) await tab(path==="/plan"?"今天":path==="/plan/mail"?"邮件":"待办");
+      const label=path==="/plan/mail" ? (width===390?"批量邮件42号":"批量邮件55号")
+        : `计划第${(width===390?40:50)+(path==="/plan"?1:0)}项`;
+      const item=row(label);
+      await item.waitFor();
+      const scroller=page.locator(width===390||path==="/plan"?".plan-page":".plan-split > .todo-panel");
+      await scroller.waitFor();
+      await item.evaluate(el=>el.scrollIntoView({block:"center"}));
+      const top=await scroller.evaluate(el=>el.scrollTop);
+      assert.ok(top>500,`${path} ${width} top=${top}`);
+      const active=await page.locator(".todo-row.selected").allTextContents();
+      await item.locator("input.cm-task").click();
+      await settled(label);
+      assert.deepEqual(await page.locator(".todo-row.selected").allTextContents(),active);
+      const after=await scroller.evaluate(el=>el.scrollTop);
+      assert.ok(Math.abs(after-top)<2,`${path} scroll at ${width}: ${top} -> ${after}`);
+      console.log("PASS completion",path,width,top,after);
+      if(path==="/plan/mail" && width===1366){
+        await row("批量邮件56号").locator(".todo-main").click();
+        await row("批量邮件56号").locator("input.cm-task").click();
+        await page.locator(".todo-row.selected",{hasText:"批量邮件57号"}).waitFor();
+        await settled("批量邮件56号");
+        assert.ok(Math.abs(await scroller.evaluate(el=>el.scrollTop)-top)<2);
+        await scroller.focus();
+        await page.keyboard.press("ArrowDown");
+        await page.locator(".todo-row.selected",{hasText:"批量邮件58号"}).waitFor();
+      }
+    }
+    await page.evaluate(date=>history.pushState(null,"","/plan/calendar?date="+date),future);
+    const view=name=>page.locator(".cal-head .segmented").getByRole("button",{name,exact:true}).click();
+    const grid=page.locator(".cal-scroll");
+    for(const [index,name] of ["日","周","月"].entries()){
+      await view(name);
+      const label=`计划第${(width===390?90:93)+index}项`;
+      const chip=page.locator(".cal-todo",{hasText:label});
+      await chip.waitFor();
       await page.waitForLoadState("networkidle");
-      assert.ok(Math.abs(await scroller.evaluate(el=>el.scrollTop)-top)<2);
-      await scroller.focus();
-      await page.keyboard.press("ArrowDown");
-      await page.locator(".todo-row.selected",{hasText:"批量邮件58号"}).waitFor();
+      const position=el=>[el.getBoundingClientRect().top,el.scrollTop];
+      if(index<2)await grid.evaluate(el=>el.scrollTop=350);
+      const before=index<2?await grid.evaluate(position):null;
+      await chip.locator("input").click();
+      await chip.waitFor({state:"detached"});
+      await settled(label);
+      if(before)assert.deepEqual(await grid.evaluate(position),before);
+      else await page.locator(".cal-mcell").first().waitFor();
+      console.log("PASS calendar",width,name,before);
     }
   }
   assert.deepEqual(errors,[]);

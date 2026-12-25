@@ -222,7 +222,7 @@ final class NotesStore {
 
     /// 只更新刚写过的这一项（编辑器每次自动保存都会走到这里，笔记多时重扫整个文件夹要一秒多）。
     /// 是新文件、或者对不上已有的条目（大小写不同等）时退回整个重扫
-    private func refreshItem(_ path: String) {
+    private func refreshItem(_ path: String, taskOnly: Bool, updatedTasks: [NoteTodo.Task]?) {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         guard let p = NotePaths.normalize(path.precomposedStringWithCanonicalMapping),
               let i = items.firstIndex(where: { $0.path == p }),
@@ -231,8 +231,12 @@ final class NotesStore {
         scanGeneration += 1
         items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast, created: v.creationDate)
         childIndex = nil
+        // Install the derived rows only after the atomic write, before any
+        // observer reads the new revision. Also invalidate same-timestamp edits.
+        if let updatedTasks { taskCache[p] = (items[i].modified, updatedTasks) }
+        else { taskCache.removeValue(forKey: p) }
         LocalNotesAPI.revision = scanGeneration
-        NotificationCenter.default.post(name: .localNotesChanged, object: nil)
+        NotificationCenter.default.post(name: .localNotesChanged, object: nil, userInfo: ["taskOnly": taskOnly])
         refreshTagIndex()
     }
 
@@ -694,8 +698,14 @@ final class NotesStore {
     /// 勾选 / 取消勾选（重复的在上面生成下一次）
     func toggleTask(_ t: NoteTodo.Task) throws {
         let text = read(t.path)
-        guard let r = NoteTodo.toggle(text, line: try taskLine(text, t), today: NoteTodo.today()) else { throw NotesError.taskMoved }
-        try write(t.path, r.text)
+        let line = try taskLine(text, t)
+        guard let r = NoteTodo.toggle(text, line: line, today: NoteTodo.today()) else { throw NotesError.taskMoved }
+        var rows: [NoteTodo.Task]?
+        if let cached = taskCache[t.path], cached.0 == items.first(where: { $0.path == t.path })?.modified,
+           cached.0 == (try? url(t.path).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+            rows = NoteTodo.afterToggle(cached.1, task: t, line: line, change: r)
+        }
+        try saveContent(t.path, r.text, sync: true, taskOnly: true, updatedTasks: rows)
         bump(t.path)
         let name = TodoRow.plain(t.text)
         remember(TaskUndo(path: t.path, before: text, after: r.text,
@@ -736,7 +746,7 @@ final class NotesStore {
     func undoTask(_ u: TaskUndo) throws {
         if lastTaskUndo?.id == u.id { lastTaskUndo = nil }
         guard read(u.path) == u.after else { throw NotesError.taskMoved }
-        try write(u.path, u.before)
+        try saveContent(u.path, u.before, sync: true, taskOnly: true)
         bump(u.path)
     }
 
@@ -854,10 +864,14 @@ final class NotesStore {
     }
 
     func write(_ path: String, _ content: String, sync: Bool = true) throws {
+        try saveContent(path, content, sync: sync, taskOnly: false)
+    }
+
+    private func saveContent(_ path: String, _ content: String, sync: Bool, taskOnly: Bool, updatedTasks: [NoteTodo.Task]? = nil) throws {
         let u = url(path)
         try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
         try mutate(path) { try Data(content.utf8).write(to: u, options: .atomic) }
-        refreshItem(path)
+        refreshItem(path, taskOnly: taskOnly, updatedTasks: updatedTasks)
         if sync { scheduleSync(after: 2) }
     }
 

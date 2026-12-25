@@ -74,14 +74,42 @@ export const localToday = () => {
 
 let inflight: Promise<void> | null = null;
 let again = false;
+let readingSeq: number | undefined;
 
 // Only rebase across acknowledged edits from this page. A different device's
 // revision is never inferred from the latest list or silently adopted.
 type NoteQueue = { tail: Promise<void>; edits: Map<number, TaskUndo>; idle?: boolean; noteId: string };
 const writes = new Map<string, NoteQueue>();
+// Several mounted plan panels can observe the same notification. Wait for
+// this library's queued edits before reconciling, including edits to different
+// notes. Never let a read started before a click undo optimistic feedback.
+let editGeneration = 0;
+let reconcile: ReturnType<typeof setTimeout> | undefined;
+function editing() {
+  for (const [key,q] of writes) {
+    if (!q.idle && key===JSON.stringify([auth.userId, auth.localLibraryId, q.noteId])) return true;
+  }
+  return false;
+}
+
+function reuseTasks(previous: TaskItem[], incoming: TaskItem[]) {
+  const byLine = new Map(previous.map(t=>[JSON.stringify([t.noteId,t.line]), t]));
+  let same = previous.length===incoming.length;
+  const rows = incoming.map((task,i)=>{
+    const old = byLine.get(JSON.stringify([task.noteId,task.line]));
+    // The raw Markdown determines all parsed fields except optimistic flags.
+    const row = old && old.rev===task.rev && old.path===task.path && old.raw===task.raw &&
+      old.status===task.status && old.doneDate===task.doneDate ? old : task;
+    if (previous[i]!==row) same=false;
+    return row;
+  });
+  return same ? previous : rows;
+}
+
 function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
   const key = JSON.stringify([auth.userId, auth.localLibraryId, item.noteId]);
   const queue: NoteQueue = writes.get(key) ?? { tail: Promise.resolve(), edits: new Map(), noteId: item.noteId };
+  editGeneration++;
   queue.idle = false;
   writes.set(key, queue);
   const save = queue.tail.then(async () => {
@@ -101,11 +129,14 @@ function changeTask(item: TaskItem, action: "date" | "toggle", fields = {}) {
     return result;
   });
   const tail = queue.tail = save.then(() => {}, () => {});
-  void tail.then(async () => {
+  void tail.then(() => {
     // One reconciliation after the last queued edit of this note.
     if (tail !== queue.tail) return;
     queue.idle = true;
-    await useTodos.getState().refresh();
+    if (!editing()) {
+      clearTimeout(reconcile);
+      reconcile=setTimeout(()=>void useTodos.getState().refresh(),80);
+    }
   });
   return save;
 }
@@ -122,29 +153,33 @@ export const useTodos = create<TodoState>((set, get) => ({
   error: null,
   seq: -1,
   refresh: async () => {
+    clearTimeout(reconcile);
+    if (editing()) return; // the final writer schedules a fresh read
     if (inflight) { again = true; return inflight; }
     inflight = (async () => {
       try {
         do {
           again = false;
+          const generation = editGeneration;
           const seq = useNotes.getState().seq;
+          readingSeq = seq;
           try {
             const r = await api<{ today: string; tasks: TaskItem[] }>("GET", "/notes/tasks?all=1");
             // 请求期间有新的写入时等待下一次结果，避免先前的列表覆盖新状态。
-            if (!again) {
+            if (!again && generation===editGeneration) {
               // 列表读取失败或仍停在旧版本时，下一条勾选仍需沿用已确认的行号变更。
               for (const [key, queue] of writes) {
                 if (!queue.idle) continue;
                 if (key !== JSON.stringify([auth.userId, auth.localLibraryId, queue.noteId])) continue;
                 if (!r.tasks.some(task => task.noteId === queue.noteId && queue.edits.has(task.rev))) writes.delete(key);
               }
-              set({ today: r.today, tasks: r.tasks, loaded: true, seq, error: null });
+              set({ today: r.today, tasks: reuseTasks(get().tasks,r.tasks), loaded: true, seq, error: null });
             }
           } catch (e) {
-            set({ error: e instanceof Error ? e.message : String(e) });
+            if (!again && generation===editGeneration) set({ error: e instanceof Error ? e.message : String(e) });
           }
         } while (again);
-      } finally { inflight = null; }
+      } finally { inflight = null; readingSeq = undefined; }
     })();
     return inflight;
   },
@@ -174,7 +209,7 @@ export function useTodoSync() {
     if (useTodos.getState().seq === seq && !useTodos.getState().error) return;
     const t = setTimeout(() => {
       const current = useTodos.getState();
-      if (current.seq !== seq || current.error) void current.refresh();
+      if (readingSeq !== seq && (current.seq !== seq || current.error)) void current.refresh();
     }, 300);
     return () => clearTimeout(t);
   }, [seq]);
