@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
-import { coordinateSync } from "./syncLease";
+import { coordinateSync, UnloadingAbort, isPageUnloading } from "./syncLease";
 import { syncTables } from "./deviceService";
 import { syncDocuments } from "./replicaNotes";
 import { warmOfflineShell } from "./offlineShell";
@@ -74,7 +74,15 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     // 普通请求 45 秒不回算超时。附件按大小放宽（最慢按 16 KiB/s 算，50 MiB 约 53 分钟）：
     // 否则上行慢的网络上几 MB 的附件每一轮都在 45 秒被掐断，一直传不上去也不报错
     const transfer=init.body instanceof Blob ? init.body.size : path.startsWith("/notes/raw?") ? MAX_ATTACHMENT_BYTES : 0;
-    const res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
+    let res: Response;
+    try {
+      res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
+    } catch (e) {
+      if (isPageUnloading() || /due to access control checks/i.test(String((e as Error)?.message ?? e))) {
+        throw new UnloadingAbort();
+      }
+      throw e;
+    }
     check();
     if (res.status===401) unauthorized.dispatchEvent(new Event("401"));
     return res;
