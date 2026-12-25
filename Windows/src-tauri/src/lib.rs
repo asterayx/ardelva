@@ -37,10 +37,10 @@ const MAIN: &str = "main";
 /// 开机启动时带这个参数：只在托盘里，不弹窗口
 const BACKGROUND_ARG: &str = "--background";
 
-/// 每个页面加载前注入：网页据此知道自己在壳里（`server/web/lib/shell.ts`）
+/// 每个页面加载前注入：网页据此知道自己在壳里（`server/web/lib/shell.ts`），仅注入顶层窗口
 fn init_script(version: &str) -> String {
     format!(
-        "if(!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{{value:Object.freeze({{platform:'windows',version:{}}})}});",
+        "if(window===window.top&&!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{{value:Object.freeze({{platform:'windows',version:{}}})}});",
         serde_json::to_string(version).unwrap_or_else(|_| "\"\"".into())
     )
 }
@@ -167,9 +167,9 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .initialization_script(init_script(&app.package_info().version.to_string()))
         // 缩到托盘时网页照常运行：WebSocket 保持连接，任务完成能弹通知、设备工具能执行
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
-        // 只在窗口里打开服务器和连接页，其他地址交给系统浏览器
+        // 只在窗口里打开服务器和连接页，其他地址（含顶层 data: 页面）交给系统浏览器或拦截
         .on_navigation(move |url| {
-            if is_local(url) || matches!(url.scheme(), "about" | "data" | "blob") {
+            if is_local(url) || matches!(url.scheme(), "about" | "blob") {
                 return true;
             }
             if server(&nav).is_some_and(|s| same_origin(url, &s)) {
@@ -184,6 +184,33 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             NewWindowResponse::Deny
         })
         .build()
+}
+
+/// 站内路径（以 `/` 开头、不是 `//` 或 `/\`，且不含控制字符），防止 WHATWG URL 将 `/\evil.com` 解析为外部域名跳转
+fn site_path(path: Option<&str>) -> Option<&str> {
+    path.filter(|p| {
+        p.starts_with('/')
+            && !p.starts_with("//")
+            && !p.starts_with("/\\")
+            && !p.bytes().any(|b| b < 0x20 || b == 0x7f)
+    })
+}
+
+fn ensure_server_caller(app: &AppHandle, webview: &tauri::Webview) -> Result<String, String> {
+    let configured = server(app).ok_or("还没有设置服务器地址")?;
+    let current = webview.url().map_err(|e| e.to_string())?;
+    if !same_origin(&current, &configured) {
+        return Err("这个页面不能调用壳的命令".into());
+    }
+    Ok(configured)
+}
+
+fn ensure_local_caller(webview: &tauri::Webview) -> Result<(), String> {
+    let current = webview.url().map_err(|e| e.to_string())?;
+    if !is_local(&current) {
+        return Err("这个页面不能调用壳的命令".into());
+    }
+    Ok(())
 }
 
 fn random_verifier() -> String {
@@ -216,8 +243,8 @@ fn http() -> reqwest::Client {
 
 /// 服务器网页的「登录 / 注册」：用系统浏览器打开登录页（PKCE），结果从 ardelva://auth 回来
 #[tauri::command]
-fn shell_login(app: AppHandle, return_to: Option<String>) -> Result<(), String> {
-    let server = server(&app).ok_or("还没有设置服务器地址")?;
+fn shell_login(app: AppHandle, webview: tauri::Webview, return_to: Option<String>) -> Result<(), String> {
+    let server = ensure_server_caller(&app, &webview)?;
     let verifier = random_verifier();
     let mut url = Url::parse(&format!("{server}/auth/login")).map_err(|e| e.to_string())?;
     url.query_pairs_mut()
@@ -225,19 +252,21 @@ fn shell_login(app: AppHandle, return_to: Option<String>) -> Result<(), String> 
         .append_pair("challenge", &challenge_for(&verifier))
         .append_pair("device", &device_name());
     // 只接受站内路径，和服务器的 return 参数规则一致
-    let return_to = return_to.filter(|r| r.starts_with('/') && !r.starts_with("//")).unwrap_or_else(|| "/".into());
+    let return_to = site_path(return_to.as_deref()).unwrap_or("/").to_string();
     *app.state::<Shell>().pending.lock().unwrap() = Some(PendingLogin { verifier, server, return_to });
     app.opener().open_url(url.as_str(), None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn shell_get_server(app: AppHandle) -> Option<String> {
-    server(&app)
+fn shell_get_server(app: AppHandle, webview: tauri::Webview) -> Result<Option<String>, String> {
+    ensure_local_caller(&webview)?;
+    Ok(server(&app))
 }
 
 /// 连接页：检查地址上确实是 Ardelva 服务器（/api/health），保存后打开它
 #[tauri::command]
-async fn shell_set_server(app: AppHandle, url: String) -> Result<String, String> {
+async fn shell_set_server(app: AppHandle, webview: tauri::Webview, url: String) -> Result<String, String> {
+    ensure_local_caller(&webview)?;
     let origin = normalize_server(&url)?;
     let res = http()
         .get(format!("{origin}/api/health"))
@@ -267,9 +296,9 @@ async fn shell_set_server(app: AppHandle, url: String) -> Result<String, String>
 pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
     show_main(app);
     let (Some(w), Some(server)) = (main_window(app), server(app)) else { return };
-    if !path.starts_with('/') || path.starts_with("//") {
+    let Some(path) = site_path(Some(path)) else {
         return;
-    }
+    };
     match w.url() {
         Ok(current) if same_origin(&current, &server) => {
             let _ = w.eval(format!(
@@ -280,7 +309,9 @@ pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
         // 窗口里不是服务器网页（比如在连接页）：直接打开那个地址
         _ => {
             if let Ok(url) = Url::parse(&server).and_then(|u| u.join(path)) {
-                let _ = w.navigate(url);
+                if same_origin(&url, &server) {
+                    let _ = w.navigate(url);
+                }
             }
         }
     }
@@ -288,13 +319,16 @@ pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
 
 /// 网页在窗口不在前台时请求的系统通知（任务完成、需要确认），点了打开 path
 #[tauri::command]
-fn shell_notify(app: AppHandle, title: String, body: String, path: Option<String>) -> Result<(), String> {
-    device::notify(&app, &title, &body, path)
+fn shell_notify(app: AppHandle, webview: tauri::Webview, title: String, body: String, path: Option<String>) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    let safe_path = site_path(path.as_deref()).map(str::to_string);
+    device::notify(&app, &title, &body, safe_path)
 }
 
 /// 服务器交给这台设备的工具调用，返回给模型的结果文字
 #[tauri::command]
-async fn shell_device_tool(app: AppHandle, name: String, arguments: String) -> Result<String, String> {
+async fn shell_device_tool(app: AppHandle, webview: tauri::Webview, name: String, arguments: String) -> Result<String, String> {
+    let _ = ensure_server_caller(&app, &webview)?;
     device::run(&app, &name, &arguments).await
 }
 
@@ -486,5 +520,15 @@ mod tests {
     fn local_urls_are_local() {
         assert!(is_local(&local_url("index.html")));
         assert!(!is_local(&Url::parse("https://agent.ardelva.ai/").unwrap()));
+    }
+
+    #[test]
+    fn filters_site_paths_against_open_redirects() {
+        assert_eq!(site_path(Some("/c/123?tab=1")), Some("/c/123?tab=1"));
+        assert_eq!(site_path(Some("//evil.example")), None);
+        assert_eq!(site_path(Some("/\\evil.example")), None);
+        assert_eq!(site_path(Some("/c/1\nSet-Cookie: x")), None);
+        assert_eq!(site_path(Some("https://evil.example")), None);
+        assert_eq!(site_path(None), None);
     }
 }

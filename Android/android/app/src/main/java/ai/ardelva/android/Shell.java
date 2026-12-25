@@ -59,9 +59,14 @@ public final class Shell {
         return scheme + "://" + host + (defaultPort ? "" : ":" + port);
     }
 
-    /** 站内路径（以 / 开头、不是 //）；不是时返回 fallback，和服务器 return 参数的规则一致 */
+    /** 站内路径（以 / 开头、不是 // 或 /\，且不含控制字符）；不是时返回 fallback，和服务器 return 参数的规则一致 */
     public static String sitePath(String path, String fallback) {
-        return path != null && path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\") ? path : fallback;
+        if (path == null || !path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return fallback;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c < 0x20 || c == 0x7f) return fallback;
+        }
+        return path;
     }
 
     public static String randomVerifier() {
@@ -129,6 +134,13 @@ public final class Shell {
 
     /** 单个文件保存上限（50 MB，避免桥接传超大 base64 撑爆内存） */
     public static final int MAX_SAVE_BYTES = 50 * 1024 * 1024;
+
+    /** 解码前按 Base64 字符长度快速拦截超限数据，防止 Base64.getDecoder().decode 分配超大数组导致 OOM */
+    public static boolean withinSaveBase64Limit(String base64) {
+        if (base64 == null) return false;
+        long maxChars = ((long) (MAX_SAVE_BYTES + 2) / 3) * 4;
+        return base64.length() <= maxChars;
+    }
 
     /** 清洗文件名：去掉路径分隔符、控制字符和开头的点，限制长度，空时退回 fallback */
     public static String sanitizeFilename(String raw, String fallback) {
