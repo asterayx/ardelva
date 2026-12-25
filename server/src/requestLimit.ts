@@ -1,7 +1,10 @@
-// Enforce the same bound on streamed requests that omit Content-Length.
-export async function limitedBody(req: Request, max: number): Promise<ArrayBuffer | null> {
-  if (Number(req.headers.get("content-length")) > max) return null;
-  const reader = req.body?.getReader();
+// Enforce the same bound on streamed requests and responses that omit Content-Length.
+export async function limitedBody(
+  msg: { headers: Headers; body: ReadableStream<Uint8Array> | null },
+  max: number,
+): Promise<ArrayBuffer | null> {
+  if (Number(msg.headers.get("content-length")) > max) return null;
+  const reader = msg.body?.getReader();
   if (!reader) return new ArrayBuffer(0);
   const chunks: Uint8Array[] = [];
   let size = 0;

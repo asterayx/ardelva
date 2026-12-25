@@ -153,7 +153,13 @@ const server = http.createServer((req, res) => {
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
     headers: buildForwardHeaders(req, INTERNAL_HOST),
   }, (r) => {
-    res.writeHead(r.statusCode ?? 502, r.headers);
+    const outHeaders = { ...r.headers };
+    if (!outHeaders["x-content-type-options"]) outHeaders["x-content-type-options"] = "nosniff";
+    if (!outHeaders["referrer-policy"]) outHeaders["referrer-policy"] = "no-referrer";
+    if (!path.startsWith("/api/preview") && !outHeaders["content-security-policy"]) {
+      outHeaders["content-security-policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+    }
+    res.writeHead(r.statusCode ?? 502, outHeaders);
     r.pipe(res);
   });
   const abortUpstream = () => { if (!up.destroyed) up.destroy(); };
@@ -171,15 +177,17 @@ const server = http.createServer((req, res) => {
 // 放宽到 1 小时；请求头仍然要在 headersTimeout（默认 60 秒）内到齐，请求体大小由 Worker 的 MAX_REQUEST_MB 管。
 server.requestTimeout = 60 * 60 * 1000;
 
-// WebSocket：把升级请求原样转给 Worker，之后双向转发字节
+// WebSocket：经 buildForwardHeaders 清理不可信代理头后转给 Worker，之后双向转发字节
 server.on("upgrade", (req, socket, head) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
+  const fwd = buildForwardHeaders(req, INTERNAL_HOST);
   const up = net.connect(INTERNAL_PORT, "127.0.0.1", () => {
     const lines = [`${req.method} ${path} HTTP/1.1`];
-    lines.push(`Host: ${INTERNAL_HOST}`);
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      if (req.rawHeaders[i].toLowerCase() !== "host") lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    for (const [k, v] of Object.entries(fwd)) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) for (const item of v) lines.push(`${k}: ${item}`);
+      else lines.push(`${k}: ${v}`);
     }
     up.write(lines.join("\r\n") + "\r\n\r\n");
     if (head?.length) up.write(head);

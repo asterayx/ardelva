@@ -110,7 +110,8 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             if path.hasPrefix("/assets/") {
                 headers["Cache-Control"] = "public, max-age=31536000, immutable"
             }
-            if path == "/reader.html" || path == "/editor.html" { headers["Content-Security-Policy"] = Self.pageCSP }
+            let ext = file?.pathExtension.lowercased()
+            if ext == "html" || ext == "htm" { headers["Content-Security-Policy"] = Self.pageCSP }
         }
         guard let file, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             task.didFailWithError(URLError(.fileDoesNotExist))

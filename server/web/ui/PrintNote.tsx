@@ -245,7 +245,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       const w = /^w=(\d+)$/.exec(alt ?? "")?.[1];
       return <img src={src} alt={w ? "" : alt ?? ""} style={w ? { width: `${Math.min(Number(w) * 0.75, 600)}pt` } : undefined} />;
     },
-    a: ({ href, children }) => <a href={href}>{children}</a>,
+    a: ({ href, children }) => <a href={href} rel="noopener noreferrer">{children}</a>,
   }), [blocks]);
 
   // 内容排好后（字体、图片都加载完）用 paged.js 分页
