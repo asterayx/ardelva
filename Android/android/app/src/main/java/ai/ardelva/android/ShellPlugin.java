@@ -161,9 +161,8 @@ public class ShellPlugin extends Plugin {
                         return;
                     }
                     io.execute(() -> {
-                        try {
-                            byte[] bytes = Base64.getDecoder().decode(base64);
-                            String saved = DeviceTools.saveFile(getContext(), filename, mime, bytes);
+                        try (InputStream decoded = Base64.getDecoder().wrap(new java.io.ByteArrayInputStream(base64.getBytes(StandardCharsets.US_ASCII)))) {
+                            String saved = DeviceTools.saveFile(getContext(), filename, mime, decoded);
                             JSObject r = new JSObject();
                             r.put("value", saved);
                             call.resolve(r);

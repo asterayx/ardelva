@@ -2,11 +2,20 @@
 //! 以及系统通知本身。网页在 WebSocket hello 里上报能执行的工具（`server/web/lib/shellTools.ts`），
 //! 服务器把调用交给这台设备时网页调用 `shell_device_tool`，结果文字交回服务器给模型看。
 
-use std::time::Duration;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Url};
+use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,6 +23,108 @@ use tauri_plugin_opener::OpenerExt;
 const CLIPBOARD_LIMIT: usize = 20_000;
 /// 本地通知最多能排到多久以后
 const MAX_DELAY: Duration = Duration::from_secs(30 * 86_400);
+/// 应用重启时，若提醒刚错过不超过 5 分钟则立即补发，超过则视为已过期清理
+const MISSED_GRACE_MS: i64 = 5 * 60 * 1000;
+
+static REMINDER_LOCK: Mutex<()> = Mutex::new(());
+static REMINDER_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedReminder {
+    id: String,
+    title: String,
+    body: String,
+    fire_at_ms: i64,
+}
+
+fn reminders_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("reminders.json"))
+}
+
+fn load_reminders(path: &PathBuf) -> Vec<PersistedReminder> {
+    fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_reminders(path: &PathBuf, list: &[PersistedReminder]) {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(list) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+fn persist_add(app: &AppHandle, item: PersistedReminder) {
+    let Some(path) = reminders_path(app) else { return };
+    let _g = REMINDER_LOCK.lock().unwrap();
+    let mut list = load_reminders(&path);
+    list.push(item);
+    save_reminders(&path, &list);
+}
+
+fn persist_remove(app: &AppHandle, id: &str) {
+    let Some(path) = reminders_path(app) else { return };
+    let _g = REMINDER_LOCK.lock().unwrap();
+    let mut list = load_reminders(&path);
+    let before = list.len();
+    list.retain(|r| r.id != id);
+    if list.len() != before {
+        save_reminders(&path, &list);
+    }
+}
+
+/// 将已持久化的提醒按当前时间分成（未来待触发、刚错过需补发、已过期丢弃）
+fn partition_reminders(
+    list: Vec<PersistedReminder>,
+    now_ms: i64,
+) -> (Vec<PersistedReminder>, Vec<PersistedReminder>) {
+    let mut future = Vec::new();
+    let mut fire_now = Vec::new();
+    for r in list {
+        if r.fire_at_ms > now_ms {
+            future.push(r);
+        } else if now_ms - r.fire_at_ms <= MISSED_GRACE_MS {
+            fire_now.push(r);
+        }
+    }
+    (future, fire_now)
+}
+
+fn spawn_reminder(app: AppHandle, item: PersistedReminder, delay: Duration) {
+    tauri::async_runtime::spawn(async move {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let _ = notify(&app, &item.title, &item.body, None);
+        persist_remove(&app, &item.id);
+    });
+}
+
+/// 启动时恢复上次退出前尚未触发的提醒（刚错过 5 分钟内的立即补发，更早的清理）
+pub fn restore_reminders(app: &AppHandle) {
+    let Some(path) = reminders_path(app) else { return };
+    let now_ms = Local::now().timestamp_millis();
+    let (future, fire_now) = {
+        let _g = REMINDER_LOCK.lock().unwrap();
+        let existing = load_reminders(&path);
+        if existing.is_empty() {
+            return;
+        }
+        let (future, fire_now) = partition_reminders(existing, now_ms);
+        save_reminders(&path, &future);
+        (future, fire_now)
+    };
+    for item in fire_now {
+        let _ = notify(app, &item.title, &item.body, None);
+    }
+    for item in future {
+        let wait_ms = (item.fire_at_ms - now_ms).max(0) as u64;
+        spawn_reminder(app.clone(), item, Duration::from_millis(wait_ms));
+    }
+}
 
 pub async fn run(app: &AppHandle, name: &str, arguments: &str) -> Result<String, String> {
     let args: Value = serde_json::from_str(if arguments.trim().is_empty() { "{}" } else { arguments })
@@ -57,14 +168,17 @@ pub async fn run(app: &AppHandle, name: &str, arguments: &str) -> Result<String,
                 return Err("最多只能安排 30 天以内的提醒".into());
             }
             let when = now + chrono::Duration::from_std(delay).unwrap_or_default();
-            let handle = app.clone();
-            let t = title.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(delay).await;
-                let _ = notify(&handle, &t, &body, None);
-            });
+            let seq = REMINDER_SEQ.fetch_add(1, Ordering::Relaxed);
+            let item = PersistedReminder {
+                id: format!("{}-{seq}", now.timestamp_millis()),
+                title: title.clone(),
+                body,
+                fire_at_ms: when.timestamp_millis(),
+            };
+            persist_add(app, item.clone());
+            spawn_reminder(app.clone(), item, delay);
             Ok(format!(
-                "已安排在 {} 提醒「{title}」（这台电脑上的 Ardelva 要保持运行，关掉窗口缩在托盘里也可以）。",
+                "已安排在 {} 提醒「{title}」（重启 Ardelva 后会自动恢复未触发的提醒）。",
                 when.format("%Y-%m-%d %H:%M")
             ))
         }
@@ -95,7 +209,6 @@ fn parse_local_time(s: &str) -> Option<DateTime<Local>> {
 /// 系统通知；path 不为空时点通知打开服务器网页上的这个页面
 #[cfg(windows)]
 pub fn notify(app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
-    use tauri::Manager;
     use tauri_winrt_notification::Toast;
     // 安装后开始菜单快捷方式带着应用标识（AUMID）；开发时借用 PowerShell 的标识，否则通知不显示
     let app_id = if tauri::is_dev() { Toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
@@ -143,5 +256,20 @@ mod tests {
     fn truncates_long_clipboard() {
         assert_eq!(truncate("abc", 5), "abc");
         assert!(truncate(&"字".repeat(10), 3).starts_with("字字字\n"));
+    }
+
+    #[test]
+    fn partitions_persisted_reminders_by_grace_window() {
+        let now = 1_000_000;
+        let list = vec![
+            PersistedReminder { id: "old".into(), title: "old".into(), body: "".into(), fire_at_ms: now - MISSED_GRACE_MS - 1 },
+            PersistedReminder { id: "recent".into(), title: "recent".into(), body: "".into(), fire_at_ms: now - 60_000 },
+            PersistedReminder { id: "future".into(), title: "future".into(), body: "".into(), fire_at_ms: now + 60_000 },
+        ];
+        let (future, fire_now) = partition_reminders(list, now);
+        assert_eq!(future.len(), 1);
+        assert_eq!(future[0].id, "future");
+        assert_eq!(fire_now.len(), 1);
+        assert_eq!(fire_now[0].id, "recent");
     }
 }

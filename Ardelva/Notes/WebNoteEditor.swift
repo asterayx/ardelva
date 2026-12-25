@@ -89,7 +89,7 @@ struct WebNoteEditor: UIViewRepresentable {
             c.page.call("look", look, sticky: "look")
         }
         var hasher = Hasher()
-        hasher.combine(notes.items)
+        hasher.combine(notes.structureGeneration)
         hasher.combine(notes.aliasVersion)
         let sig = hasher.finalize()
         if c.opened != path {
