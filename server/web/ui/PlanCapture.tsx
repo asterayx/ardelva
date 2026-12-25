@@ -30,8 +30,11 @@ export function usePlanCapture(read: () => PlanSource | Promise<PlanSource>, onC
 
   async function schedule(refresh = false) {
     if (busy) return;
-    const account = auth.userId;
-    const current = () => alive.current && account === auth.userId;
+    let account = auth.userId;
+    const current = () => {
+      if (!account && auth.userId) account = auth.userId;
+      return alive.current && account === auth.userId;
+    };
     setBusy(true);
     setNeedsModel(false);
     try {

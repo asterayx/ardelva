@@ -639,3 +639,60 @@ test("#180 lost CalDAV receipt never retries PUT or switches targets", async () 
   await assert.rejects(s.create("internal", input), /目标已变化/);
   assert.equal(puts, 1);
 });
+
+test("ics：跨时区修改事件与自定义 VTIMEZONE 时，写回的钟点严格匹配 TZID（不把调用方时区钟点贴上原 TZID）", async () => {
+  const { editWhole, deleteOccurrence } = await import("../src/calendar/ics");
+  const nyIcs = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VEVENT",
+    "UID:ny-1@test",
+    "DTSTART;TZID=America/New_York:20261207T090000",
+    "DTEND;TZID=America/New_York:20261207T100000",
+    "SUMMARY:Cross-TZ Sync",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  // 上海用户把会议改到北京时间 2026-12-07 23:00（对应纽约冬令时 2026-12-07 10:00，UTC 15:00）
+  const newStartMs = sh(2026, 12, 7, 23, 0);
+  const newEndMs = sh(2026, 12, 8, 0, 0);
+  const updated = editWhole(nyIcs, "ny-1@test", {
+    start: { ms: newStartMs, tz: SH, local: { y: 2026, m: 12, d: 7, h: 23, min: 0, s: 0 } },
+    end: { ms: newEndMs, tz: SH, local: { y: 2026, m: 12, d: 8, h: 0, min: 0, s: 0 } },
+  })!;
+  assert.match(updated, /DTSTART;TZID=America\/New_York:20261207T100000/);
+  assert.match(updated, /DTEND;TZID=America\/New_York:20261207T110000/);
+  const parsed = occurrences(parseICS(updated)!, sh(2026, 12, 7), sh(2026, 12, 9), SH);
+  assert.equal((parsed[0].start as { ms: number }).ms, newStartMs);
+  assert.equal((parsed[0].end as { ms: number }).ms, newEndMs);
+
+  // 自定义 VTIMEZONE（非 IANA 名字，偏移 +05:30）修改时间与删除单次重复均保持 +05:30 本地钟点与原 TZID
+  const customVtzIcs = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VTIMEZONE",
+    "TZID:Custom-IST",
+    "BEGIN:STANDARD",
+    "TZOFFSETFROM:+0530",
+    "TZOFFSETTO:+0530",
+    "DTSTART:19700101T000000",
+    "END:STANDARD",
+    "END:VTIMEZONE",
+    "BEGIN:VEVENT",
+    "UID:ist-1@test",
+    "DTSTART;TZID=Custom-IST:20261207T093000",
+    "DTEND;TZID=Custom-IST:20261207T103000",
+    "RRULE:FREQ=DAILY;COUNT=3",
+    "SUMMARY:IST Standup",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  // 2026-12-08 09:30 (+05:30) == 2026-12-08T04:00:00Z
+  const afterDel = deleteOccurrence(customVtzIcs, "ist-1@test", "20261208T040000Z", SH)!;
+  assert.match(afterDel, /EXDATE;TZID=Custom-IST:20261208T093000/);
+  const rem = occurrences(parseICS(afterDel)!, sh(2026, 12, 7), sh(2026, 12, 11), SH);
+  assert.equal(rem.length, 2);
+});
+

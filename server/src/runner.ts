@@ -260,10 +260,6 @@ export class Runner {
     if (run) {
       // 已经拿到的结果照常写入；没有结果的调用由 prepare() 补「已取消」
       this.flushResults(run, true);
-      this.releaseOutputs(run);
-      this.store.deleteRun(convId);
-      this.deviceInputs.delete(convId);
-      this.appendQueued(convId);
       if (!silent && !hadLive) {
         const last = this.store.messages(convId).at(-1);
         const noReplyYet = last && (
@@ -272,6 +268,11 @@ export class Runner {
         );
         if (noReplyYet) this.note(convId, "已停止生成", "cancelled");
       }
+      if (run.stagedOutputs?.length) this.salvageOutputs(convId, run);
+      this.releaseOutputs(run, this.store.messages(convId).flatMap(m => m.files ?? []));
+      this.store.deleteRun(convId);
+      this.deviceInputs.delete(convId);
+      this.appendQueued(convId);
       this.endLog(run, "cancelled");
       this.h.emit({ type: "run", convId, run: null });
       this.h.finished(run, "cancelled", "");
@@ -555,7 +556,7 @@ export class Runner {
     if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`, "error", true); return this.finish(convId, "error", "没有模型 ID"); }
     const snapshot = this.modelRoute(provider);
     const client = llmClient(provider, "");
-    const maxSteps = Math.max(1, this.config.settings.maxSteps || 20);
+    const maxSteps = effectiveMaxSteps(this.config.settings.maxSteps);
     const checkRoute = async (headers: Headers) => {
       const key = await this.h.secret("provider." + provider.id);
       const current = resumeModel(this.config, snapshot);
@@ -747,10 +748,14 @@ export class Runner {
         anthropicContent: result.rawAnthropicContent ?? null,
         sourceFormat: provider.format,
       };
-      const final = !result.toolCalls.length && !result.notice && result.stopReason !== "pause_turn"
-        && result.stopReason !== "refusal" && !signal.aborted && !this.store.queued(convId).length;
-      if (final && run.stagedOutputs?.length) msg.files = finalOutputs(run, msg.text);
+      const turnDone = !result.toolCalls.length && result.stopReason !== "pause_turn"
+        && result.stopReason !== "refusal" && !signal.aborted;
+      if (turnDone && run.stagedOutputs?.length) {
+        const published = finalOutputs(run, msg.text);
+        if (published.length) msg.files = published;
+      }
       this.store.upsertMessage(convId, msg);
+      if (turnDone && run.stagedOutputs?.length) this.commitOutputs(run, msg.files ?? []);
       // 这一步的回复已经存进库：内存里流式的那份不用留了（之后等工具确认、取消都不经过上面的出错路径）
       this.dropLive(convId, placeholder.id);
       this.h.emit({ type: "message", convId, message: msg });
@@ -1032,8 +1037,12 @@ export class Runner {
       if (!r && !cancelled) continue;
       // Only server-side generators are staged. Device and third-party attachments keep their own lifecycle.
       const staged = !r?.requestId && ["run_python", "render_pages", "create_file"].includes(c.name);
-      if (staged && r?.files?.length && !r.isError) {
-        for (const file of r.files) (run.stagedOutputs ??= []).push({ tool: c.name, file });
+      if (staged && r?.files?.length) {
+        if (!r.isError) {
+          for (const file of r.files) (run.stagedOutputs ??= []).push({ tool: c.name, file });
+        } else {
+          this.h.discardOutputs?.(r.files);
+        }
       }
       const m = newMessage("tool", {
         text: r?.text ?? "工具调用已取消，未执行。",
@@ -1057,8 +1066,42 @@ export class Runner {
     if (unused.length) this.h.discardOutputs?.(unused);
   }
 
+  private commitOutputs(run: RunRecord, published: OutputFile[]) {
+    this.releaseOutputs(run, published);
+    run.stagedOutputs = undefined;
+    this.store.saveRun(run);
+  }
+
+  /// 任务因最大步数、总结报错或用户停止而提前结束时，保留前序步骤已成功生成的成品文件，不再随任务结束误删
+  private salvageOutputs(convId: string, run: RunRecord) {
+    const salvaged = finalOutputs(run, "");
+    if (!salvaged.length) return;
+    const msgs = this.store.messages(convId);
+    const already = new Set(msgs.flatMap(m => m.files ?? []).map(f => f.id));
+    const missing = salvaged.filter(f => !already.has(f.id));
+    if (!missing.length) return;
+    let start = 0;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "user" && !msgs[i].isNote) { start = i + 1; break; }
+    }
+    let target: ChatMessage | undefined;
+    for (let i = msgs.length - 1; i >= start; i--) {
+      const m = msgs[i];
+      if (m.role === "assistant" || (m.role === "tool" && ["run_python", "render_pages", "create_file"].includes(m.toolName ?? "") && !m.isError)) {
+        target = m;
+        break;
+      }
+    }
+    if (target) {
+      const updated: ChatMessage = { ...target, files: [...(target.files ?? []), ...missing] };
+      this.store.upsertMessage(convId, updated);
+      this.h.emit({ type: "message", convId, message: updated });
+    }
+  }
+
   private finish(convId: string, status: RunStatus, error?: string) {
     const run = this.store.run(convId);
+    if (run && status !== "refused" && run.stagedOutputs?.length) this.salvageOutputs(convId, run);
     this.store.deleteRun(convId);
     this.deviceInputs.delete(convId);
     this.toolCache.delete(convId);
@@ -1602,16 +1645,27 @@ const abortableSleep = (ms: number, signal: AbortSignal) => new Promise<void>((r
   signal.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); }, { once: true });
 });
 
+export const MAX_AGENT_STEPS = 100;
+
+export function effectiveMaxSteps(configured?: number): number {
+  const n = Number.isFinite(configured) && configured ? Math.floor(configured) : 20;
+  return Math.min(MAX_AGENT_STEPS, Math.max(1, n));
+}
+
+const isTempInspectionImage = (name: string) =>
+  /^(?:test|preview|temp|tmp|draft|debug)[-_.]/i.test(name) && /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(name);
+
 // A rendered gallery declares its output set. Sandbox checks may replace one or both
 // archives without publishing their temporary screenshots or other inspection files.
 export function finalOutputs(run: RunRecord, reply: string): OutputFile[] {
   const outputs = run.stagedOutputs ?? [];
   const rendered = new Set(outputs.filter(o => o.tool === "render_pages").map(o => o.file.filename));
+  const hasPrimary = outputs.some(o => o.tool !== "run_python" || !isTempInspectionImage(o.file.filename));
   const latest = new Map<string, OutputFile>();
   for (const { tool, file } of outputs) {
     const name = file.filename;
     if (tool === "run_python" && !reply.includes(name) &&
-        ((rendered.size && !rendered.has(name)) || /^(?:test|preview|temp|tmp|draft|debug)[-_.]/i.test(name))) continue;
+        ((rendered.size && !rendered.has(name)) || (hasPrimary && isTempInspectionImage(name)))) continue;
     latest.set(name, file);
   }
   return [...latest.values()];
