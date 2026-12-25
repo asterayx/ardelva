@@ -33,34 +33,96 @@ function warnOnce(kind: string, message: string) {
   console.warn("[secrets] " + message);
 }
 
-/// 用 MASTER_KEY 加密保存 API Key；没有配置 MASTER_KEY 时原样保存（前缀区分）
+const HKDF_SALT = enc.encode("ardelva-secretbox-v2");
+
+async function deriveHkdfKey(secret: string, domain: string): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: HKDF_SALT, info: enc.encode(domain) },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+async function deriveLegacyKey(secret: string): Promise<CryptoKey> {
+  const h = await crypto.subtle.digest("SHA-256", enc.encode(secret));
+  return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+export interface SecretBoxOptions {
+  /// HKDF 子域隔离标识（例如 "default"、"browser-session"）
+  domain?: string;
+  /// 严格模式：缺少主密钥时拒绝静默降级为明文 "p:"
+  strict?: boolean;
+}
+
+/// 用 MASTER_KEY 加密保存 API Key；支持逗号分隔的多版本密钥轮换（首项加密，所有项参与解密）与 HKDF-SHA256 分域派生
 export class SecretBox {
-  private key?: Promise<CryptoKey>;
-  constructor(master?: string) {
-    if (master) {
-      this.key = crypto.subtle.digest("SHA-256", enc.encode(master))
-        .then((h) => crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]));
+  private v2Keys: Promise<CryptoKey>[] = [];
+  private legacyKeys: Promise<CryptoKey>[] = [];
+  private strict: boolean;
+
+  constructor(master?: string, opts?: SecretBoxOptions) {
+    this.strict = !!opts?.strict;
+    const domain = opts?.domain || "default";
+    const secrets = (master ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    for (const s of secrets) {
+      this.v2Keys.push(deriveHkdfKey(s, domain));
+      this.legacyKeys.push(deriveLegacyKey(s));
     }
   }
-  async seal(plain: string): Promise<string> {
-    if (!this.key) { warnOnce("plain", "没有配置 MASTER_KEY：API Key 等密钥以明文保存。请在部署配置里设置 MASTER_KEY"); return "p:" + plain; }
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await this.key, enc.encode(plain)));
-    return `g:${b64(iv)}:${bytesToBase64(ct)}`;
+
+  get configured(): boolean {
+    return this.v2Keys.length > 0;
   }
+
+  async seal(plain: string): Promise<string> {
+    if (!this.v2Keys.length) {
+      if (this.strict) throw new Error("缺少 MASTER_KEY，拒绝明文保存密钥");
+      warnOnce("plain", "没有配置 MASTER_KEY：API Key 等密钥以明文保存。请在部署配置里设置 MASTER_KEY");
+      return "p:" + plain;
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await this.v2Keys[0], enc.encode(plain)));
+    return `g:v2:${b64(iv)}:${bytesToBase64(ct)}`;
+  }
+
   async open(stored: string | null): Promise<string> {
     if (!stored) return "";
     if (stored.startsWith("p:")) return stored.slice(2);
-    if (stored.startsWith("g:") && this.key) {
-      const [, iv, ct] = stored.split(":");
-      try {
-        const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, await this.key, unb64(ct));
-        return dec.decode(pt);
-      } catch {
-        // 返回空串（调用方当作没配置这个密钥），但要在日志里说清楚原因，不然只会看到「没有 API Key」
-        warnOnce("decrypt", "保存的密钥解不开：MASTER_KEY 和保存时用的不一样（更换过或配置丢失）。恢复原来的 MASTER_KEY，或在设置里重新填写各个 API Key");
-        return "";
+    if (stored.startsWith("g:v2:") && this.v2Keys.length) {
+      const parts = stored.split(":");
+      if (parts.length !== 4) return "";
+      const iv = unb64(parts[2]);
+      const ct = base64ToBytes(parts[3]);
+      for (const kp of this.v2Keys) {
+        try {
+          const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await kp, ct);
+          return dec.decode(pt);
+        } catch {
+          // 尝试轮换链里的下一个旧密钥
+        }
       }
+      warnOnce("decrypt", "保存的密钥解不开：MASTER_KEY 和保存时用的不一样（更换过或配置丢失）。恢复原来的 MASTER_KEY，或在设置里重新填写各个 API Key");
+      return "";
+    }
+    if (stored.startsWith("g:") && this.legacyKeys.length) {
+      const parts = stored.split(":");
+      if (parts.length !== 3) return "";
+      const iv = unb64(parts[1]);
+      const ct = base64ToBytes(parts[2]);
+      for (const kp of this.legacyKeys) {
+        try {
+          const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await kp, ct);
+          return dec.decode(pt);
+        } catch {
+          // 尝试轮换链里的下一个旧密钥
+        }
+      }
+      warnOnce("decrypt", "保存的密钥解不开：MASTER_KEY 和保存时用的不一样（更换过或配置丢失）。恢复原来的 MASTER_KEY，或在设置里重新填写各个 API Key");
+      return "";
     }
     if (stored.startsWith("g:")) warnOnce("nokey", "有加密保存的密钥，但现在没有配置 MASTER_KEY，无法读取");
     return "";

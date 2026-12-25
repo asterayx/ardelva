@@ -235,8 +235,8 @@ const setCookie = (url: URL, name: string, value: string, maxAge: number, sameSi
 type Auth = { userId: string; sessionId: string; secret: string } | { error: string; status: number };
 
 function sessionBox(env: Env) {
-  const key = env.MASTER_KEY || env.AUTH_TOKENS || env.AUTH_TOKEN_DIGESTS;
-  return key ? new SecretBox("ardelva-browser-v1:" + key) : null;
+  const key = env.MASTER_KEY || env.AUTH_TOKENS;
+  return key ? new SecretBox(key, { domain: "ardelva-browser-v1", strict: true }) : null;
 }
 
 async function fixedSession(env: Env, token: string) {
@@ -475,8 +475,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   // 退出：吊销当前会话
   if (path === "/auth/logout" && req.method === "POST") {
     const raw = cookies(req)[COOKIE] ?? (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    if (cookies(req)[COOKIE]) {
+      if (req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
+      const origin = req.headers.get("origin");
+      if (origin && origin !== url.origin) return Response.json({ error: "跨站请求被拒绝" }, { status: 403 });
+    }
     const t = await browserSession(env, raw);
-    if (cookies(req)[COOKIE] && req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
     if (t) {
       const expected = req.headers.get("x-ardelva-user");
       if (expected !== null && expected !== encodeURIComponent(t.userId)) return new Response(null, { status: 401 });
