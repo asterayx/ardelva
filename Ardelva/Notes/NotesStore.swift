@@ -203,6 +203,8 @@ final class NotesStore {
         guard gen == scanGeneration else { return }
         setItems(found)
     }
+    /// 文件增删/重命名/全量重载时递增；单篇自动保存只改 modified/size 时不变，避免编辑器每 0.8s 重传全库元数据
+    private(set) var structureGeneration = 0
     @ObservationIgnored private var scanGeneration = 0
 
     private func setItems(_ found: [String: Item]) {
@@ -211,6 +213,7 @@ final class NotesStore {
             .map { recovery.appendingPathComponent($0.path) }.sorted { $0.path < $1.path }
         pendingChanges = state.pending?.items ?? [:]
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        structureGeneration &+= 1
         childIndex = nil
         LocalNotesAPI.revision = scanGeneration
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
