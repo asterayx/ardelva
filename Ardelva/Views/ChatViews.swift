@@ -17,7 +17,7 @@ struct ChatHost {
     var accessory: AnyView?
     /// 自己的空白页（笔记助理：页面类型和快捷指令）；没有就用标题 + 说明
     var welcome: AnyView? = nil
-    var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
+    var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?, _ executionMode: String?) -> Void
     /// 嵌在别的页面里（Mac / iPad 笔记右侧的助理栏）：不设导航标题和工具栏，免得占了那个页面的
     var embedded = false
     /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
@@ -87,6 +87,8 @@ struct ChatView: View {
     @State private var input = ""
     /// 思考强度选择，记在本机，下次沿用
     @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
+    /// 执行模式选择（默认 / 只读规划 / 写前确认），记在本机，下次沿用
+    @AppStorage("executionModeChoice") private var executionModeRaw = ExecutionModeChoice.default.rawValue
     @State private var pending: [Attachment] = []
     @State private var showLinks = false
     @State private var savingNote: NoteDraft?
@@ -170,6 +172,9 @@ struct ChatView: View {
         .sheet(item: $markdownFile) { MarkdownFileScreen(file: $0, files: allFiles()).environment(cloud) }
         .sheet(item: approvalBinding) { req in
             ApprovalView(request: req, otherConversation: otherConversationTitle(req)) { ok in runner.answerApproval(ok, id: req.id) }
+        }
+        .sheet(item: questionBinding) { req in
+            QuestionSheetView(request: req, otherConversation: otherConversationTitle(req)) { ans in runner.answerQuestion(ans, id: req.id) }
         }
         // 语音对话全屏显示；它打开时确认框由语音对话页自己弹出（见 VoiceModeView），这里不再弹
         .fullScreenCover(isPresented: $showVoice) {
@@ -324,9 +329,23 @@ struct ChatView: View {
                        set: { if $0 == nil, let id = shown?.id { runner.answerApproval(false, id: id) } })
     }
 
-    /// 确认请求来自别的对话时，弹框上写明是哪个对话（免得以为是这里的操作）
+    private var questionBinding: Binding<QuestionRequest?> {
+        let shown = showVoice ? nil : runner.pendingQuestion
+        return Binding(get: { shown },
+                       set: { if $0 == nil, let id = shown?.id { runner.answerQuestion(.skipped, id: id) } })
+    }
+
+    /// 确认或提问请求来自别的对话时，弹框上写明是哪个对话（免得以为是这里的操作）
     private func otherConversationTitle(_ req: ApprovalRequest) -> String? {
-        guard let c = req.convID, c != conversationID else { return nil }
+        otherConversationTitle(for: req.convID)
+    }
+
+    private func otherConversationTitle(_ req: QuestionRequest) -> String? {
+        otherConversationTitle(for: req.convID)
+    }
+
+    private func otherConversationTitle(for convID: UUID?) -> String? {
+        guard let c = convID, c != conversationID else { return nil }
         return store.conversations.first { $0.id == c }?.title ?? String(localized: "另一个对话")
     }
 
@@ -354,6 +373,7 @@ struct ChatView: View {
                 HStack(spacing: 0) {
                     attachMenu
                     if store.currentProvider?.supportsEffort == true { effortMenu }
+                    executionModeMenu
                 }
                 inputField
                     .padding(.horizontal, inputFocused ? 10 : 4)
@@ -489,6 +509,41 @@ struct ChatView: View {
         .accessibilityLabel("思考强度：\(effort.label)")
     }
 
+    private var executionMode: ExecutionModeChoice {
+        ExecutionModeChoice(rawValue: executionModeRaw) ?? .default
+    }
+
+    /// 输入框里：执行模式（默认 / 只读规划 / 写前确认）。非默认时图标变成强调色
+    private var executionModeMenu: some View {
+        Menu {
+            Picker("执行模式", selection: Binding(get: { executionMode.rawValue }, set: { executionModeRaw = $0 })) {
+                ForEach(ExecutionModeChoice.allCases) { m in
+                    Label {
+                        Text(m.label)
+                        Text(m.hint)
+                    } icon: {
+                        Image(systemName: m.symbol)
+                    }
+                    .tag(m.rawValue)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: executionMode.symbol)
+                .iconFont(.md, weight: .regular)
+                .foregroundStyle(executionMode == .default ? Theme.secondaryInk : Color.accentColor)
+                .frame(width: 32, height: 32)
+                .background(executionMode == .default ? Color.clear : Color.accentColor.opacity(0.12), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("执行模式：\(executionMode.label)")
+    }
+
     /// 输入框里右侧：语音输入（听写）
     @ViewBuilder
     private var fieldTrailingButton: some View {
@@ -609,10 +664,11 @@ struct ChatView: View {
 
     private func submit(_ t: String, _ atts: [Attachment]) {
         let e = store.currentProvider?.supportsEffort == true ? effort.messageValue : nil
+        let mode = executionMode.messageValue
         if let host {
-            host.onSend(t, atts, e)
+            host.onSend(t, atts, e, mode)
         } else {
-            runner.send(t, attachments: atts, effort: e, in: conversationID)
+            runner.send(t, attachments: atts, effort: e, executionMode: mode, in: conversationID)
         }
     }
 
@@ -1046,8 +1102,9 @@ struct MessageRow: View {
                     .appFont(.caption, weight: .medium)
                     .foregroundStyle(Theme.tertiaryInk)
             }
-            if let e = EffortChoice.label(for: message.effort) {
-                Text(e)
+            let meta = [ExecutionModeChoice.label(for: message.executionMode), EffortChoice.label(for: message.effort)].compactMap { $0 }.joined(separator: " · ")
+            if !meta.isEmpty {
+                Text(meta)
                     .appFont(.caption, weight: .medium)
                     .foregroundStyle(Theme.tertiaryInk)
             }
@@ -1570,6 +1627,128 @@ struct ApprovalView: View {
                     Text("允许").appFont(.body, weight: .semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.large)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .interactiveDismissDisabled()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// 助理发起的结构化追问卡片（ask_user_question），与网页版 QuestionCard.tsx 交互一致
+struct QuestionSheetView: View {
+    let request: QuestionRequest
+    var otherConversation: String? = nil
+    let answer: (AskUserQuestionAnswer) -> Void
+
+    @State private var selected: [String] = []
+    @State private var customText = ""
+
+    private var payload: AskUserQuestionPayload { request.payload }
+    private var trimmedCustom: String { customText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSubmit: Bool { !selected.isEmpty || !trimmedCustom.isEmpty }
+
+    private func toggle(_ option: String) {
+        if payload.multiSelect {
+            if let idx = selected.firstIndex(of: option) {
+                selected.remove(at: idx)
+            } else {
+                selected.append(option)
+            }
+        } else {
+            selected = selected.first == option ? [] : [option]
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("向你确认")
+                        .appFont(.caption, weight: .medium)
+                        .foregroundStyle(Theme.tertiaryInk)
+                    if let other = otherConversation {
+                        Label("来自对话「\(other)」", systemImage: "bubble.left.and.bubble.right")
+                            .appFont(.footnote, weight: .medium)
+                            .foregroundStyle(Theme.warn)
+                    }
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: ToolPresentation.icon(AskUserQuestionPayload.toolName))
+                            .iconFont(.lg, weight: .regular)
+                            .foregroundStyle(Theme.ink)
+                            .frame(width: 36, height: 36)
+                            .cardBackground(radius: 9)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(payload.question)
+                                .appFont(.title3, .serif, weight: .semibold)
+                                .foregroundStyle(Theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(payload.multiSelect ? String(localized: "可多选，也可以补充说明") : String(localized: "请选择一项，或补充说明"))
+                                .appFont(.footnote)
+                                .foregroundStyle(Theme.secondaryInk)
+                        }
+                    }
+                    VStack(spacing: 8) {
+                        ForEach(payload.options, id: \.self) { option in
+                            let active = selected.contains(option)
+                            Button { toggle(option) } label: {
+                                HStack(alignment: .center, spacing: 10) {
+                                    Image(systemName: payload.multiSelect
+                                          ? (active ? "checkmark.square.fill" : "square")
+                                          : (active ? "largecircle.fill.circle" : "circle"))
+                                        .iconFont(.md, weight: .medium)
+                                        .foregroundStyle(active ? Color.accentColor : Theme.tertiaryInk)
+                                    Text(option)
+                                        .appFont(.body)
+                                        .foregroundStyle(Theme.ink)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    active ? Color.accentColor.opacity(0.08) : Theme.surface,
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                                        .strokeBorder(active ? Color.accentColor : Theme.hairline, lineWidth: active ? 1 : 0.5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if payload.allowCustom {
+                        TextField(String(localized: "其他想法或补充（选填）…"), text: $customText, axis: .vertical)
+                            .appFont(.body)
+                            .lineLimit(1...3)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                            .onChange(of: customText) { _, next in
+                                if next.count > 300 { customText = String(next.prefix(300)) }
+                            }
+                    }
+                }
+                .padding(20)
+            }
+            HStack(spacing: 10) {
+                Button { answer(.skipped) } label: {
+                    Text("跳过").appFont(.body, weight: .medium).frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(Theme.ink)
+                Button {
+                    answer(.submitted(selected: selected, custom: trimmedCustom))
+                } label: {
+                    Text("提交").appFont(.body, weight: .semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSubmit)
             }
             .controlSize(.large)
             .padding(.horizontal, 20)

@@ -128,4 +128,44 @@ final class SharedLogicTests: XCTestCase {
         XCTAssertEqual(SpeechFix.apply("华南医疗", []), "华南医疗")
         XCTAssertEqual(SpeechFix.apply("", fixes), "")
     }
+
+    func testExecutionModeAndCloudMessageRoundTrip() throws {
+        XCTAssertNil(ExecutionModeChoice.default.messageValue)
+        XCTAssertEqual(ExecutionModeChoice.plan.messageValue, "plan")
+        XCTAssertEqual(ExecutionModeChoice.confirm.messageValue, "confirm")
+        XCTAssertNil(ExecutionModeChoice.label(for: nil))
+        XCTAssertNil(ExecutionModeChoice.label(for: "default"))
+        XCTAssertNotNil(ExecutionModeChoice.label(for: "plan"))
+        XCTAssertNotNil(ExecutionModeChoice.label(for: "confirm"))
+
+        var msg = ChatMessage(role: .user, text: "先分析不修改")
+        msg.executionMode = "plan"
+        let data = try JSONEncoder().encode(CloudMessage(msg))
+        let decoded = try JSONDecoder().decode(CloudMessage.self, from: data).toLocal(existing: nil)
+        XCTAssertEqual(decoded.executionMode, "plan")
+
+        let hello = CloudHello(lastSeq: 12, device: .init(tools: [], timeZone: "Asia/Shanghai", capabilities: [AskUserQuestionPayload.toolName]))
+        let helloJSON = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(hello)) as? [String: Any]
+        let device = helloJSON?["device"] as? [String: Any]
+        XCTAssertEqual(device?["capabilities"] as? [String], ["ask_user_question"])
+    }
+
+    func testAskUserQuestionParseAndAnswerFormatting() {
+        XCTAssertNil(AskUserQuestionPayload.parse(arguments: "{}"))
+        XCTAssertNil(AskUserQuestionPayload.parse(arguments: #"{"question":"选一个","options":["唯一"]}"#))
+        XCTAssertNil(AskUserQuestionPayload.parse(arguments: #"{"question":"选一个","options":["A","A"]}"#))
+
+        let parsed = AskUserQuestionPayload.parse(arguments: #"{"question":"  输出哪种格式？ ","options":[" Markdown ","Word","Word"],"multi_select":true,"allow_custom":false}"#)
+        XCTAssertEqual(parsed, AskUserQuestionPayload(question: "输出哪种格式？", options: ["Markdown", "Word"], multiSelect: true, allowCustom: false))
+
+        let submitted = AskUserQuestionAnswer.submitted(selected: ["Markdown", "Word"], custom: " 附目录 ").toolResultPayload
+        XCTAssertEqual(submitted?.isError, false)
+        XCTAssertEqual(submitted?.text, "用户选择：Markdown、Word\n补充说明：附目录")
+
+        let skipped = AskUserQuestionAnswer.skipped.toolResultPayload
+        XCTAssertEqual(skipped?.isError, true)
+        XCTAssertTrue(skipped?.text.contains("跳过") == true)
+
+        XCTAssertNil(AskUserQuestionAnswer.dismissed.toolResultPayload)
+    }
 }

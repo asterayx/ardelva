@@ -356,6 +356,7 @@
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
+"其他想法或补充（选填）…" = "Other thoughts or details (optional)…";
 "其他笔记里指向它的 [[链接]] 会自动更新。" = "[[Links]] to it in other notes will be updated automatically.";
 "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" = "It will also be deleted on your other devices. Deleted items go to the Trash and can be restored.";
 "其他邮箱" = "other mailbox";
@@ -374,6 +375,7 @@
 "写入表格" = "Add to table";
 "写到%@" = "Write to %@";
 "写到这里" = "Write here";
+"写前确认" = "Confirm";
 "写成博客" = "Write a blog post";
 "写进这篇" = "Write into this note";
 "写进页面" = "Add to page";
@@ -508,7 +510,11 @@
 "只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
 "只在本机的笔记删除后不能恢复。" = "Notes stored only on this device can't be restored after deletion.";
+"只读规划" = "Plan";
+"只调研与出方案，禁止写入与有副作用的工具" = "Read-only research & planning; blocks all write and side-effect tools";
 "可以补充要求（选填），或者直接点「开始」" = "Add instructions (optional), or just click Start";
+"可多选，也可以补充说明" = "Select one or more options, or add a note";
+"可逆笔记与表格自动保存，删除与外部操作需确认" = "Reversible notes & tables auto-save; destructive or external actions ask first";
 "可选填 Key 提高额度" = "Optional key for higher limits";
 "合并" = "Merge";
 "合并冲突副本" = "Merge conflict copies";
@@ -837,6 +843,7 @@
 "成功：%lld KB 音频，用时 %lld 毫秒，正在播放" = "Success: %1$lld KB of audio in %2$lld ms, now playing";
 "我" = "Me";
 "我的分享" = "My shared links";
+"所有修改操作执行前逐项确认" = "Ask for confirmation before every write or modifying tool";
 "所有者" = "Owner";
 "手动修改" = "Edited manually";
 "手动删除" = "Deleted manually";
@@ -863,6 +870,8 @@
 "打开链接" = "Open link";
 "打开链接/App" = "Open links/apps";
 "打断" = "Interrupt";
+"执行模式" = "Execution mode";
+"执行模式：%@" = "Execution mode: %@";
 "找不到「%@」。" = "Couldn't find \"%@\".";
 "找不到声音输出设备" = "No audio output device found";
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
@@ -903,6 +912,7 @@
 "接着录这场会议" = "Resume recording";
 "推送" = "Push";
 "描述：告诉模型这个工具做什么、何时使用" = "Description: tell the model what this tool does and when to use it";
+"提交" = "Submit";
 "提取" = "Extraction";
 "提取待办" = "Extract tasks";
 "提取记忆失败：%@" = "Memory extraction failed: %@";
@@ -1629,6 +1639,7 @@
 "请求头（每行 Header: value）" = "Headers (one per line, Header: value)";
 "请等待上一次修改完成" = "Wait for the previous edit to finish.";
 "请选择 1 至 8000 个非空白字符，较长的内容请分段修改" = "Select up to 8,000 characters including some text. Split longer edits into sections.";
+"请选择一项，或补充说明" = "Choose an option, or add a note";
 "请重新发送这条消息" = "Please send this message again";
 "请重新登录后录音" = "Sign in again to record";
 "读不了这个文件" = "Can't read this file";
@@ -1661,6 +1672,7 @@
 "超过每天上限，没分析" = "Over daily limit, not analyzed";
 "跟随当前服务商" = "Same as current provider";
 "跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。" = "Sign in with Google and grant \"View your email messages\" (read-only; can't send or delete email). Google Workspace accounts work too, with no 2-Step Verification or app password needed.";
+"跳过" = "Skip";
 "转写中" = "Transcribing";
 "转写中 %lld 段" = "Transcribing %lld segments";
 "转写完就删" = "Delete after transcription";
@@ -1861,6 +1873,7 @@
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
 "麦克风：%@；输出：%@" = "Microphone: %1$@; output: %2$@";
+"默认" = "Default";
 "默认从第二页开始；第一页标题上面放大的 Logo（有浅色背景用的 Logo 时）。" = "By default the header starts on page 2; page 1 shows a larger logo above the title (when a light-background logo is set).";
 "默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。" = "Default font spec: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. A field left empty is filled back with the default when you save. Use the font's system name; in PDF exports, Noto stands in for fonts that aren't installed.";
 "默认搜索" = "Default search";

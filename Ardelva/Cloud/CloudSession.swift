@@ -219,6 +219,7 @@ final class CloudSession {
         unsent.removeAll()
         inFlight.removeAll()
         for id in Array(askingApproval.keys) { dismissApproval(for: id) }
+        for id in Array(askingQuestion.keys) { dismissQuestion(for: id) }
         runs = [:]
         sending = [:]
         queuedHints = [:]
@@ -551,8 +552,9 @@ final class CloudSession {
         sending[id] = nil
         runs[id] = run
         if let run {
-            // 正在弹的确认已经不在等待了（在别的设备上处理了）：收起
+            // 正在弹的确认或提问已经不在等待了（在别的设备上处理了）：收起
             if let asking = askingApproval[id], !(run.pending ?? []).contains(where: { ($0.requestId ?? $0.callId) == asking }) { dismissApproval(for: id) }
+            if let asking = askingQuestion[id], !(run.pending ?? []).contains(where: { ($0.requestId ?? $0.callId) == asking }) { dismissQuestion(for: id) }
             for call in run.pending ?? [] { handleCall(call, convID: id) }
             // 重连、重启后恢复插话提示：服务端还在排队的消息
             for q in run.queued ?? []
@@ -563,6 +565,7 @@ final class CloudSession {
             }
         } else {
             dismissApproval(for: id)
+            dismissQuestion(for: id)
             scheduleStoreSave()
             tts?.runEnded(convID: id)
         }
@@ -574,6 +577,11 @@ final class CloudSession {
     /// 任务结束或取消时，关掉这个对话还在等待的确认框
     private func dismissApproval(for id: UUID) {
         if let p = runner?.pendingApproval, p.convID == id { runner?.answerApproval(false) }
+    }
+
+    /// 任务结束或在别的设备上处理完时，关掉这个对话还在等待的提问卡片（不回传结果）
+    private func dismissQuestion(for id: UUID) {
+        if let q = runner?.pendingQuestion, q.convID == id { runner?.answerQuestion(.dismissed) }
     }
 
     // MARK: 对话镜像
@@ -934,6 +942,8 @@ final class CloudSession {
     private static let handledKey = "cloud.handledCalls"
     /// 每个对话正在弹框请用户确认的调用
     @ObservationIgnored private var askingApproval: [UUID: String] = [:]
+    /// 每个对话正在弹出提问卡片的调用
+    @ObservationIgnored private var askingQuestion: [UUID: String] = [:]
 
     private func isHandled(_ callID: String) -> Bool {
         let d = UserDefaults.standard.dictionary(forKey: Self.handledKey) as? [String: Double] ?? [:]
@@ -953,7 +963,6 @@ final class CloudSession {
         // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
         // 确认也一样：服务器交给了发出这轮消息的设备时，别的设备不弹框（那台断开后服务器会改成不指定，再发一次）
         if let target = call.deviceId, target != sessionID { return }
-        if !call.isApproval && call.name == "ask_user_question" { return }
         let key = "\(syncKey)/\(convID.uuidString)/\(call.kind)/\(call.requestId ?? call.callId)"
         guard !inFlight.contains(key) else { return }
         if unsent[key] != nil {
@@ -966,7 +975,7 @@ final class CloudSession {
         inFlight.insert(key)
         let epoch = accountEpoch
         Task {
-            guard self.accountEpoch == epoch else { return }
+            guard self.accountEpoch == epoch else { self.inFlight.remove(key); return }
             let result: CallResult
             if call.isApproval {
                 self.askingApproval[convID] = call.requestId ?? call.callId
@@ -976,10 +985,30 @@ final class CloudSession {
                                                         detail: call.detail ?? JSONText.pretty(call.arguments),
                                                         convID: convID) ?? false
                 result = .approval(CloudApprovalBody(requestId: call.requestId, callId: call.callId, approved: ok))
+            } else if call.name == AskUserQuestionPayload.toolName {
+                guard let payload = AskUserQuestionPayload.parse(arguments: call.arguments) else {
+                    result = .tool(CloudToolResultBody(requestId: call.requestId, callId: call.callId,
+                                                       text: "问题参数格式无效，请改为直接文字询问。", isError: true, files: nil))
+                    guard self.accountEpoch == epoch else { self.inFlight.remove(key); return }
+                    self.markHandled(key)
+                    self.unsent[key] = (convID, result)
+                    await self.deliver(key)
+                    return
+                }
+                self.askingQuestion[convID] = call.requestId ?? call.callId
+                defer { self.askingQuestion[convID] = nil }
+                self.bringToFront(convID)
+                let answer = await self.runner?.askQuestion(payload, convID: convID) ?? .dismissed
+                guard self.accountEpoch == epoch, let out = answer.toolResultPayload else {
+                    self.inFlight.remove(key)
+                    return
+                }
+                result = .tool(CloudToolResultBody(requestId: call.requestId, callId: call.callId,
+                                                   text: out.text, isError: out.isError, files: nil))
             } else {
                 result = .tool(await self.execute(call, convID: convID))
             }
-            guard self.accountEpoch == epoch else { return }
+            guard self.accountEpoch == epoch else { self.inFlight.remove(key); return }
             self.markHandled(key)
             self.unsent[key] = (convID, result)
             await self.deliver(key)
@@ -1199,17 +1228,22 @@ final class CloudSession {
 
     // MARK: 设备信息
 
+    private static let supportedCapabilities = [AskUserQuestionPayload.toolName]
+
     private func deviceInfo() -> (info: CloudHello.Device, toolsData: Data?)? {
         let tools = CloudClientTools.specs(store: store)
-        return (CloudHello.Device(tools: tools, timeZone: TimeZone.current.identifier), try? CloudAPI.encoder(sorted: true).encode(tools))
+        return (
+            CloudHello.Device(tools: tools, timeZone: TimeZone.current.identifier, capabilities: Self.supportedCapabilities),
+            try? CloudAPI.encoder(sorted: true).encode(tools)
+        )
     }
 
     /// 关掉 / 打开了某个内置工具等：把新的工具列表告诉服务端
     private func sendDeviceIfChanged() {
         guard connection == .connected, let socket, let device = deviceInfo(), device.toolsData != lastDeviceTools else { return }
         lastDeviceTools = device.toolsData
-        struct Msg: Encodable { var type = "device"; var tools: [ClientToolSpec]; var timeZone: String }
-        guard let d = try? JSONEncoder().encode(Msg(tools: device.info.tools, timeZone: device.info.timeZone)),
+        struct Msg: Encodable { var type = "device"; var tools: [ClientToolSpec]; var timeZone: String; var capabilities: [String]? }
+        guard let d = try? JSONEncoder().encode(Msg(tools: device.info.tools, timeZone: device.info.timeZone, capabilities: device.info.capabilities)),
               let text = String(data: d, encoding: .utf8) else { return }
         Task { try? await socket.send(.string(text)) }
     }

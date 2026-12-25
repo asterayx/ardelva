@@ -123,6 +123,8 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var origin: String?
     /// 用户消息：手动指定的思考强度（low / medium / high），nil = 自动
     var effort: String?
+    /// 用户消息：本轮执行模式（plan / confirm），nil = 默认
+    var executionMode: String?
     /// 用户消息带的页面上下文（在哪篇笔记旁边发的、选中的文字、结果放哪）。云端由服务器读笔记生成给模型的说明
     var context: MessageContext?
 }
@@ -205,6 +207,39 @@ enum EffortChoice: String, CaseIterable, Identifiable {
         return ladder[i...].first(where: choices.contains) ?? ladder[..<i].last(where: choices.contains) ?? self
     }
     static func label(for value: String?) -> String? { value.flatMap { EffortChoice(rawValue: $0) }?.label }
+}
+
+/// 输入框旁的执行模式选择（与网页版 ExecutionMode.tsx 一致）
+enum ExecutionModeChoice: String, CaseIterable, Identifiable {
+    case `default`, plan, confirm
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .default: String(localized: "默认")
+        case .plan: String(localized: "只读规划")
+        case .confirm: String(localized: "写前确认")
+        }
+    }
+    var hint: String {
+        switch self {
+        case .default: String(localized: "可逆笔记与表格自动保存，删除与外部操作需确认")
+        case .plan: String(localized: "只调研与出方案，禁止写入与有副作用的工具")
+        case .confirm: String(localized: "所有修改操作执行前逐项确认")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .default: "slider.horizontal.3"
+        case .plan: "map"
+        case .confirm: "checkmark.shield"
+        }
+    }
+    /// 随消息发送的值：默认模式不带
+    var messageValue: String? { self == .default ? nil : rawValue }
+    static func label(for value: String?) -> String? {
+        guard let value, let mode = ExecutionModeChoice(rawValue: value), mode != .default else { return nil }
+        return mode.label
+    }
 }
 
 /// App 生成的文件，保存在 Documents/导出/ 下，在「文件」App 里也能看到

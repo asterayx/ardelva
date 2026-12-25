@@ -15,11 +15,12 @@ export interface SessionInfo {
   expires?: number;
   timeZone: string | null;
   tools: string[];
+  capabilities?: string[];
 }
 
 export interface Profile { sub: string; email: string | null; name: string | null; emailVerified?: boolean }
 
-type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; expires: number | null; tools: string | null; time_zone: string | null };
+type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; expires: number | null; tools: string | null; time_zone: string | null; capabilities: string | null };
 
 export const isTestSession = (id: string) => id.startsWith("TEST-");
 const TEST_HOURS = new Set([1, 24, 168, 720]);
@@ -39,7 +40,7 @@ export class Sessions {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, platform TEXT NOT NULL, name TEXT NOT NULL,
-        created INTEGER NOT NULL, last_seen INTEGER NOT NULL, tools TEXT, time_zone TEXT, parent TEXT, expires INTEGER
+        created INTEGER NOT NULL, last_seen INTEGER NOT NULL, tools TEXT, time_zone TEXT, parent TEXT, expires INTEGER, capabilities TEXT
       );
       CREATE TABLE IF NOT EXISTS auth_codes (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, challenge TEXT NOT NULL, name TEXT NOT NULL, expires INTEGER NOT NULL
@@ -49,7 +50,7 @@ export class Sessions {
       );
     `);
     // 从 App 跳过来的网页会话记下 App 的会话：App 退出登录时一起退出
-    addMissingColumns(this.sql, "sessions", ["parent TEXT", "expires INTEGER"]);
+    addMissingColumns(this.sql, "sessions", ["parent TEXT", "expires INTEGER", "capabilities TEXT"]);
   }
 
   async create(platform: string, name: string, parent: string | null = null) {
@@ -137,10 +138,14 @@ export class Sessions {
     return this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE parent = ?", id).toArray().map((r) => r.id);
   }
 
-  /// hello 里设备报告的工具和时区
-  setDevice(id: string, tools: ClientToolSpec[] | null, timeZone: string | null) {
-    this.sql.exec("UPDATE sessions SET tools = ?, time_zone = ?, last_seen = ? WHERE id = ?",
-      tools ? JSON.stringify(tools) : null, timeZone, Date.now(), id);
+  /// hello 里设备报告的工具、时区和扩展能力
+  setDevice(id: string, tools: ClientToolSpec[] | null, timeZone: string | null, capabilities?: string[] | null) {
+    this.sql.exec("UPDATE sessions SET tools = ?, time_zone = ?, capabilities = ?, last_seen = ? WHERE id = ?",
+      tools ? JSON.stringify(tools) : null,
+      timeZone,
+      capabilities?.length ? JSON.stringify(capabilities) : null,
+      Date.now(),
+      id);
   }
 
   /// 所有设备能执行的工具，每个工具带上能执行它的设备（最近活跃的在前）。
@@ -229,5 +234,18 @@ export class Sessions {
 function toInfo(r: Row): SessionInfo {
   let tools: string[] = [];
   try { tools = r.tools ? (JSON.parse(r.tools) as ClientToolSpec[]).map((t) => t.name) : []; } catch { /* 坏数据 */ }
-  return { id: r.id, platform: r.platform, name: r.name, created: r.created, ...(r.expires == null ? {} : {expires:r.expires}), lastSeen: r.last_seen, timeZone: r.time_zone, tools };
+  let capabilities: string[] | undefined;
+  try {
+    const parsed = r.capabilities ? JSON.parse(r.capabilities) : null;
+    if (Array.isArray(parsed)) {
+      const list = parsed.filter((c): c is string => typeof c === "string" && c.length > 0);
+      if (list.length) capabilities = list;
+    }
+  } catch { /* 坏数据 */ }
+  return {
+    id: r.id, platform: r.platform, name: r.name, created: r.created,
+    ...(r.expires == null ? {} : { expires: r.expires }),
+    lastSeen: r.last_seen, timeZone: r.time_zone, tools,
+    ...(capabilities ? { capabilities } : {}),
+  };
 }

@@ -580,3 +580,19 @@
 "删除并停用任务" = "Delete and pause tasks";
 "删除并保留任务运行" = "Delete and keep tasks running";
 "对话及附件将永久删除。关联的定时任务将使用新的空对话：%@" = "Chats and attachments will be permanently deleted. These scheduled tasks will start fresh chats: %@";
+
+// 执行模式与结构化追问卡片（与网页 server/web/i18n/en/chat.ts 一致）
+"默认" = "Default";
+"只读规划" = "Plan";
+"写前确认" = "Confirm";
+"可逆笔记与表格自动保存，删除与外部操作需确认" = "Reversible notes & tables auto-save; destructive or external actions ask first";
+"只调研与出方案，禁止写入与有副作用的工具" = "Read-only research & planning; blocks all write and side-effect tools";
+"所有修改操作执行前逐项确认" = "Ask for confirmation before every write or modifying tool";
+"执行模式" = "Execution mode";
+"执行模式：%@" = "Execution mode: %@";
+"可多选，也可以补充说明" = "Select one or more options, or add a note";
+"请选择一项，或补充说明" = "Choose an option, or add a note";
+"其他想法或补充（选填）…" = "Other thoughts or details (optional)…";
+"跳过" = "Skip";
+"提交" = "Submit";
+
