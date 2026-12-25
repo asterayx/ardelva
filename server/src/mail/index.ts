@@ -18,6 +18,7 @@ import {
 } from "./triage";
 import { safeFileName } from "../notes/paths";
 import { toggleTask } from "../notes/todo";
+import { completeStructured } from "../llm/structured";
 
 /// 笔记上限是 1 MB：邮件追加的笔记超过这个大小就另起一篇（或清掉已完成的待办）
 const NOTE_ROLLOVER = 800_000;
@@ -602,10 +603,28 @@ export class MailService {
       const take = group.slice(0, budget);
       let verdicts: (Verdict | null)[];
       try {
-        const out = await this.d.complete(system, triageUser(take.map((g): TriageInput => ({ m: g.m, account: a.email })), fmt), signal);
-        verdicts = parseVerdicts(out, take.length);
+        const res = await completeStructured({
+          label: "邮件分拣",
+          system,
+          user: triageUser(take.map((g): TriageInput => ({ m: g.m, account: a.email })), fmt),
+          expected: "array",
+          signal,
+          call: (sys, usr, sig) => this.d.complete(sys, usr, sig),
+          validate: (_parsed, raw) => {
+            const list = parseVerdicts(raw, take.length);
+            if (take.length > 0 && list.every((v) => v === null)) {
+              throw new Error("未解析出任何有效的邮件判断对象");
+            }
+            return list;
+          },
+        });
+        verdicts = res.value;
       } catch (e) {
-        return { todos, processed, lastUid, error: `模型判断失败：${(e as Error).message.slice(0, 200)}（下次检查时重试）` };
+        if (e instanceof SyntaxError || (e instanceof Error && e.message === "未解析出任何有效的邮件判断对象")) {
+          verdicts = Array(take.length).fill(null);
+        } else {
+          return { todos, processed, lastUid, error: `模型判断失败：${(e as Error).message.slice(0, 200)}（下次检查时重试）` };
+        }
       }
       budget -= take.length;
       for (let k = 0; k < group.length; k++) {

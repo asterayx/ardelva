@@ -22,6 +22,7 @@ import type { AgentToolDef, ToolContext } from "../tool";
 import type { MessageContext } from "../protocol";
 import { type ToolOutput, ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
+import { completeStructured } from "../llm/structured";
 import { makeXlsx,WorkbookCell } from "../export/xlsx";
 import {ExcelStyles} from "../export/xlsxStyles";
 import {resolvePaint} from "./paint";
@@ -2015,27 +2016,36 @@ export class TablesService extends TableReader {
     };
     const system = `${PLAN_SYSTEM}\n${this.d.lang?.() === "en" ? "Write note in English; keep column names in the file's language unless they are unreadable." : "note 用中文。"}`;
     const base = planPrompt(clean);
-    let user = base;
-    let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let text: string;
-      try { text = await complete(system, user, signal); } catch (e) {
-        const st = (e as { status?: number }).status;
-        throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
-      }
-      try {
-        const raw = JSON.parse((/\{[\s\S]*\}/.exec(text) ?? [""])[0]);
-        const plan = checkPlan(raw, clean.totalRows, clean.width);
-        // 模型漏掉的列补上（不要）；名字没给就用原来的
-        for (const c of clean.plan?.columns ?? []) if (!plan.columns.some((x) => x.source === c.source)) plan.columns.push({ ...c, keep: false });
-        if (!plan.name) plan.name = clean.plan?.name ?? "";
-        return plan;
-      } catch (e) {
-        lastError = e instanceof SyntaxError ? "不是合法的 JSON" : (e as Error).message;
-      }
-      user = `${base}\n\n上次给的是：${text.trim().slice(0, 2000)}\n问题：${lastError}。请改正，只输出 JSON。`;
+    try {
+      const { value: plan } = await completeStructured({
+        label: "表格导入方案",
+        system,
+        user: base,
+        expected: "object",
+        responseFormat: { type: "json_object" },
+        signal,
+        call: async (sys, usr, sig) => {
+          try {
+            return await complete(sys, usr, sig);
+          } catch (e) {
+            const st = (e as { status?: number }).status;
+            throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
+          }
+        },
+        validate: (raw) => {
+          const plan = checkPlan(raw, clean.totalRows, clean.width);
+          // 模型漏掉的列补上（不要）；名字没给就用原来的
+          for (const c of clean.plan?.columns ?? []) if (!plan.columns.some((x) => x.source === c.source)) plan.columns.push({ ...c, keep: false });
+          if (!plan.name) plan.name = clean.plan?.name ?? "";
+          return plan;
+        },
+      });
+      return plan;
+    } catch (e) {
+      if (e instanceof TableError) throw e;
+      const reason = e instanceof SyntaxError ? "不是合法的 JSON" : (e instanceof Error ? e.message : String(e));
+      throw new TableError(`没能整理出可用的方案（${reason}）`, 422);
     }
-    throw new TableError(`没能整理出可用的方案（${lastError}）`, 422);
   }
 
   /// 往已有的表里追加（按列名对应，没有对应的列跳过）；值不合格的格子留空，返回跳过的格子数
@@ -2197,36 +2207,55 @@ export class TablesService extends TableReader {
       "只能引用表里已有的列，列名照抄。不要发明函数。",
       en ? "Write name and explain in English." : "name 和 explain 用中文。",
     ].join("\n");
-    let user = parts.join("\n\n");
-    let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let text: string;
-      try { text = await complete(system, user, opts.signal); } catch (e) {
-        const st = (e as { status?: number }).status;
-        throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
-      }
-      let parsed: { formula?: unknown; name?: unknown; explain?: unknown } | null = null;
-      try { parsed = JSON.parse((/\{[\s\S]*\}/.exec(text) ?? [""])[0]); } catch { parsed = null; }
-      const formula = typeof parsed?.formula === "string" ? parsed.formula.trim().replace(/^=/, "") : "";
-      if (!formula) {
-        lastError = "没有给出公式";
-      } else {
-        const tmp: Column = { id: editing?.id ?? "__suggest", name: editing?.name ?? this.uniqueColumnName(t, typeof parsed!.name === "string" ? parsed!.name : this.word("新列")), type: "formula", formula };
-        const next = { ...t, columns: editing ? t.columns.map((c) => (c.id === editing.id ? { ...c, formula } : c)) : [...t.columns, tmp] };
-        try {
+    const baseUser = parts.join("\n\n");
+    try {
+      const { value } = await completeStructured({
+        label: "表格公式生成",
+        system,
+        user: baseUser,
+        expected: "object",
+        responseFormat: {
+          type: "json_schema",
+          name: "table_formula",
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["formula", "name", "explain"],
+            properties: {
+              formula: { type: "string" },
+              name: { type: "string" },
+              explain: { type: "string" },
+            },
+          },
+        },
+        signal: opts.signal,
+        call: async (sys, usr, sig) => {
+          try {
+            return await complete(sys, usr, sig);
+          } catch (e) {
+            const st = (e as { status?: number }).status;
+            throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
+          }
+        },
+        validate: (raw) => {
+          const parsed = raw as { formula?: unknown; name?: unknown; explain?: unknown };
+          const formula = typeof parsed?.formula === "string" ? parsed.formula.trim().replace(/^=/, "") : "";
+          if (!formula) throw new Error("没有给出公式");
+          const tmp: Column = { id: editing?.id ?? "__suggest", name: editing?.name ?? this.uniqueColumnName(t, typeof parsed.name === "string" ? parsed.name : this.word("新列")), type: "formula", formula };
+          const next = { ...t, columns: editing ? t.columns.map((c) => (c.id === editing.id ? { ...c, formula } : c)) : [...t.columns, tmp] };
           this.checkFormulas(next);
           const eng = this.engine();
           const col = next.columns.find((c) => c.id === tmp.id)!;
           const preview = [...eng.rowsOf(t.id).values()].slice(0, 5).map((r) => ({ title: eng.title(next, r), value: eng.display(next, col, eng.value(next, r, col)) }));
-          return { formula, name: typeof parsed!.name === "string" && parsed!.name.trim() ? parsed!.name.trim().slice(0, 100) : tmp.name, explain: typeof parsed!.explain === "string" ? parsed!.explain.trim().slice(0, 300) : "", preview };
-        } catch (e) {
-          if (!(e instanceof TableError)) throw e;
-          lastError = e.message;
-        }
-      }
-      user = `${parts.join("\n\n")}\n\n上次写的是：${text.trim().slice(0, 1000)}\n问题：${lastError}。请改正，只输出 JSON。`;
+          return { formula, name: typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim().slice(0, 100) : tmp.name, explain: typeof parsed.explain === "string" ? parsed.explain.trim().slice(0, 300) : "", preview };
+        },
+      });
+      return value;
+    } catch (e) {
+      if (e instanceof TableError && e.status !== 400 && !e.message.includes("公式")) throw e;
+      const reason = e instanceof SyntaxError ? "没有给出公式" : (e instanceof Error ? e.message : String(e));
+      throw new TableError(`没能写出可用的公式（${reason}），换个说法试试`, 422);
     }
-    throw new TableError(`没能写出可用的公式（${lastError}），换个说法试试`, 422);
   }
 
   private relTargetName(c: Column): string {

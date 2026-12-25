@@ -194,6 +194,7 @@ export async function noteEdit(
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
   deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
+    noStream?: boolean; responseFormat?: import("./llm/core").ResponseFormat;
     /// 模型的思考过程（有的模型先想再写，期间没有正文）：只用来报进度
     onReasoning?: (text: string) => void },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
@@ -201,7 +202,7 @@ export async function complete(
   const p = providerFor(deps.config(), req.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
   const configured = resolveEffort(p, () => req.effort ?? "medium");
-  const direct = req.directLookup && configured==="low" && autoEffort(p) &&
+  const direct = !req.noStream && !req.responseFormat && req.directLookup && configured==="low" && autoEffort(p) &&
     p.format==="openai" && /^inkling-2-small$/i.test(p.model);
   let started=false;
   const first=new AbortController();
@@ -209,6 +210,8 @@ export async function complete(
   const generate=(quick:boolean)=>completeAnswer(client, {
     beforeSend: req.beforeSend ?? req.directLookup,
     system: req.system, messages: [userMessage(req.user)], tools: [],
+    noStream: req.noStream,
+    responseFormat: req.responseFormat,
     signal:quick?AbortSignal.any([signal,first.signal]):signal,
     effort:quick?"none":configured, thinkingTokenBudget:quick?32:undefined,
     onDelta: d => {

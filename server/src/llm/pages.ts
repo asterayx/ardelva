@@ -1,6 +1,7 @@
 import type { ChatMessage } from "../types";
 import { newMessage } from "../types";
 import type { CompleteOptions, LLMClient, LLMUsage } from "./core";
+import { parseJsonValue } from "./structured";
 
 export const DIRECT_IMAGE_LIMIT = 6;
 
@@ -48,12 +49,13 @@ export async function readPages(client: LLMClient, opts: CompleteOptions, progre
         usage.input+=result.usage?.input??0;
         usage.output+=result.usage?.output??0;
         if (result.notice) throw Error(result.notice);
-        const data = JSON.parse(result.text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,""));
+        const parsed = parseJsonValue<Array<{ page?: unknown; text?: unknown }>>(result.text, "array");
+        const data = parsed.ok ? parsed.value : null;
         if (!Array.isArray(data) || data.length !== count ||
           !pageNumbers.every((n,i)=>data[i]?.page === n && typeof data[i].text==="string" && data[i].text.trim()))
           throw Error("返回的页码或内容不完整");
         indices.forEach((index, i) => {
-          const text = data[i].text.trim();
+          const text = (data[i].text as string).trim();
           pages[index] = text;
         });
       } catch (e) {

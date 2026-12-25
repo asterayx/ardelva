@@ -10,6 +10,28 @@ import { nearestEffort, sendableEffort } from "./effort";
 /// 报错里说过只接受哪几档 reasoning_effort 的服务（地址 + 模型 → 接受的档位）。
 /// 已知的（Inkling）在 effort.ts 里写好，不用先被拒；这里只记其他服务，在内存里，进程重启后再被拒一次就又记上
 const learnedEffortLevels = new Map<string, string[]>();
+/// 报错里拒绝过 response_format 的服务（地址 + 模型 → 降级级别：schema 表示不支持 json_schema 退到 json_object；all 表示完全不传 response_format）
+const learnedResponseFormatFallback = new Map<string, "schema" | "all">();
+const RESPONSE_FORMAT_ERR_RE = /response_format|json_schema|json_object|structured|additionalProperties|strict/i;
+
+export function resetLearnedResponseFormatForTest() {
+  learnedResponseFormatFallback.clear();
+}
+
+function buildOpenAIResponseFormat(
+  rf: CompleteOptions["responseFormat"],
+  fallback: "schema" | "all" | undefined,
+): Record<string, unknown> | undefined {
+  if (!rf || fallback === "all") return undefined;
+  if (rf.type === "json_schema") {
+    if (fallback === "schema") return { type: "json_object" };
+    return {
+      type: "json_schema",
+      json_schema: { name: rf.name, schema: rf.schema, strict: rf.strict ?? true },
+    };
+  }
+  return { type: "json_object" };
+}
 
 export class OpenAIClient implements LLMClient {
   constructor(private p: Provider, private apiKey: string) {}
@@ -32,6 +54,9 @@ export class OpenAIClient implements LLMClient {
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
+    } else if (o.responseFormat) {
+      const rf = buildOpenAIResponseFormat(o.responseFormat, learnedResponseFormatFallback.get(effortKey));
+      if (rf) settings.response_format = rf;
     }
     if (stream) {
       settings.stream = true;
@@ -46,19 +71,37 @@ export class OpenAIClient implements LLMClient {
     const request = () => fetchWithRetry(rootBase(p) + "/chat/completions",
       { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
     let resp: Response;
-    try {
-      resp = await request();
-    } catch (error) {
-      // 别的兼容服务也可能只接受某几档：报错里列出了接受的档位时，记下来，换成最接近的一档重发一次
-      const allowed = error instanceof LLMError && error.status === 400
-        ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
-          .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
-        : undefined;
-      const retry = effort && allowed?.length && !allowed.includes(effort) ? nearestEffort(effort, allowed) : null;
-      if (!retry || !allowed?.includes(retry)) throw error;
-      learnedEffortLevels.set(effortKey, allowed);
-      body.reasoning_effort = retry;
-      resp = await request();
+    for (let retryRound = 0; ; retryRound++) {
+      try {
+        resp = await request();
+        break;
+      } catch (error) {
+        if (retryRound >= 2 || !(error instanceof LLMError) || (error.status !== 400 && error.status !== 422)) throw error;
+        // 1. 兼容服务只接受某几档 reasoning_effort：记下来换成最接近的一档重发
+        const allowed = error.status === 400
+          ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
+            .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
+          : undefined;
+        const retryEffort = effort && allowed?.length && !allowed.includes(effort) ? nearestEffort(effort, allowed) : null;
+        if (retryEffort && allowed?.includes(retryEffort) && body.reasoning_effort !== retryEffort) {
+          learnedEffortLevels.set(effortKey, allowed);
+          body.reasoning_effort = retryEffort;
+          continue;
+        }
+        // 2. 第三方网关不支持 json_schema 或 response_format：自动降级并记住
+        const curRF = body.response_format as { type?: string } | undefined;
+        if (curRF && RESPONSE_FORMAT_ERR_RE.test(error.message)) {
+          if (curRF.type === "json_schema" && !/response_format.*not supported|unsupported.*response_format/i.test(error.message)) {
+            learnedResponseFormatFallback.set(effortKey, "schema");
+            body.response_format = { type: "json_object" };
+          } else {
+            learnedResponseFormatFallback.set(effortKey, "all");
+            delete body.response_format;
+          }
+          continue;
+        }
+        throw error;
+      }
     }
 
     if (!stream) {
