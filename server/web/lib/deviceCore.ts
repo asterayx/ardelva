@@ -327,7 +327,12 @@ export async function executeLocalCore(
     },
     async delete(keys: string | string[]) { for (const k of [keys].flat()) writes.set(k, null); },
   };
-  const changes = new Map<string, string | null>();
+  const changes = new Map<string, Set<string | null>>();
+  const recordChange = (kind: string, id?: string | null) => {
+    let set = changes.get(kind);
+    if (!set) { set = new Set(); changes.set(kind, set); }
+    set.add(id ?? null);
+  };
   const events: [string, string | null][] = [];
   let response: Response | undefined;
   let failed = false;
@@ -351,7 +356,7 @@ export async function executeLocalCore(
       request,
       sqlAdapter(db!),
       bucket,
-      (kind, id) => changes.set(kind, id ?? null),
+      (kind, id) => recordChange(kind, id),
       timeZone,
       store.nativePages,
       apps,
@@ -381,7 +386,10 @@ export async function executeLocalCore(
       writes.set("sqlite", db!.export());
       await commitLocal(store, db!, writes, path.startsWith("/tables") || changes.has("tables"));
       committedSqlite = true;
-      for (const [kind, id] of changes) events.push([kind, id]);
+      for (const [kind, ids] of changes) {
+        if (ids.has(null) || ids.size > 8) events.push([kind, null]);
+        else for (const id of ids) events.push([kind, id]);
+      }
     }
     return { response, events };
   } catch (e) {

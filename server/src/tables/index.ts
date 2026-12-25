@@ -1333,6 +1333,35 @@ export class TablesService extends TableReader {
       base,now,JSON.stringify(gone),t.id);
     this.cache.delete(t.id);
     this.metaCache = null;
+    // 清理视图里引用已删行的合并区域与着色，防止残影合并阻塞后续框选合并
+    const freshTable = this.get(t.id);
+    if (freshTable) {
+      let viewsDirty = false;
+      const nextViews = freshTable.views.map((v) => {
+        let merges = v.merges;
+        let paint = v.paint;
+        if (merges?.length) {
+          const kept = merges.filter((m) => !m.rows.some((rid) => goneSet.has(rid)));
+          if (kept.length !== merges.length) { merges = kept.length ? kept : undefined; viewsDirty = true; }
+        }
+        if (paint) {
+          let paintDirty = false;
+          const nextPaint: typeof paint = {};
+          for (const [k, val] of Object.entries(paint)) {
+            const parts = k.split("/");
+            if ((parts[0] === "r" || parts[0] === "s") && goneSet.has(parts[1])) { paintDirty = true; continue; }
+            nextPaint[k] = val;
+          }
+          if (paintDirty) { paint = Object.keys(nextPaint).length ? nextPaint : undefined; viewsDirty = true; }
+        }
+        if (!viewsDirty) return v;
+        const out = { ...v };
+        if (merges) out.merges = merges; else delete out.merges;
+        if (paint) out.paint = paint; else delete out.paint;
+        return out;
+      });
+      if (viewsDirty) this.saveTable({ ...freshTable, views: nextViews });
+    }
     this.d.changed(t.id, this.seq());
     this.adjustReferences(t.id,previous,undefined,goneSet);
     if (gone.length) this.journal?.record(this.seq(), t.id, { delete: gone }, by, conv);

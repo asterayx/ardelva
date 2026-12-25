@@ -28,7 +28,14 @@ export function changeMerge(first:CellKey|undefined,last:CellKey,regions:Merge[]
   const region={rows:rows.slice(Math.min(...y),Math.max(...y)+1).map(r=>r.id),
     columns:columns.slice(Math.min(...x),Math.max(...x)+1).map(c=>c.id)};
   if(region.rows.length*region.columns.length<2)throw Error(t("请至少选择两个单元格"));
-  const next=[...regions,region];
+  const rowSet = new Set(region.rows);
+  const colSet = new Set(region.columns);
+  const cleaned = regions.filter((m) => {
+    const overlaps = m.rows.some((r) => rowSet.has(r)) && m.columns.some((c) => colSet.has(c));
+    if (!overlaps) return true;
+    return projectMerges([m], rows, columns).length > 0;
+  });
+  const next=[...cleaned,region];
   if(!validMerges(next))throw Error(t("合并区域不能重叠，每个视图最多合并 20000 个单元格"));
   return next;
 }
