@@ -849,5 +849,7 @@ export const en: Record<string, string> = {
   "PDF 生成失败": "PDF generation failed.",
   "操作失败": "Operation failed",
 
+  "已开启「写前确认」模式，请确认是否执行本次修改。": "Confirm mode is enabled. Please approve this write action.",
+  "探索资料中…": "Exploring sources…",
   "请保留一条 Markdown 待办（- [ ]）": "Keep a Markdown task line (- [ ]).",
   "请选择一位负责人": "Choose one assignee.", ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables, ...org };

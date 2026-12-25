@@ -202,6 +202,9 @@ export interface OutputFile {
   remoteKey?: string | null;
 }
 
+export const EXECUTION_MODES = ["default", "plan", "confirm"] as const;
+export type ExecutionMode = (typeof EXECUTION_MODES)[number];
+
 export interface ChatMessage {
   appRun?: { id:string; version:number; run:string; filename?:string };
   id: string;
@@ -232,6 +235,8 @@ export interface ChatMessage {
   deviceId?: string | null;
   /// 用户消息：用户手动指定的思考强度（输入框旁的选择）。不填 = 按问题自动（见 llm/effort.ts）
   effort?: "low" | "medium" | "high" | "max" | null;
+  /// 用户消息：本轮执行模式（default = 默认；plan = 只读规划；confirm = 写前逐项确认）
+  executionMode?: ExecutionMode | null;
   /// 仅服务端使用：发送时附在这条用户消息前面的动态上下文（当时的时间、召回的记忆）。
   /// 固定保存在消息里，之后每次请求原样发送，保证请求前缀不变、模型服务的前缀缓存能命中
   contextBlock?: string | null;
@@ -434,6 +439,8 @@ export interface RunRecord {
   convId: string;
   state: RunState;
   step: number;
+  /// 本轮执行模式（默认 default；plan = 只读规划；confirm = 写前逐项确认）
+  executionMode?: ExecutionMode;
   /// 本轮已经读过不可信内容（网页、MCP、分享内容），之后有副作用的工具需要确认
   tainted: boolean;
   /// 给用户看的状态，例如「思考中…」

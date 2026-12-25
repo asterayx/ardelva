@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
+import { ExecutionModePicker, executionModeLabel, executionModeToSend, useExecutionMode } from "./ExecutionMode";
 import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
@@ -51,6 +52,7 @@ export function selectionLabel(t: string, n: number): string {
 export async function sendChat(o: {
   localEvidence?: string; onMessage?:(id:string)=>void;
   id?: string; text: string; attachments: Attachment[]; effort: ChatMessage["effort"];
+  executionMode?: ChatMessage["executionMode"];
   context?: MessageContext | null; subject?: ConversationSubject | null; onCreated?: (id: string) => void;
   onAccepted?: (convId: string, messageId: string) => void;
   prepare?: () => Promise<{ context?: MessageContext | null; subject?: ConversationSubject | null; newConversation?: boolean } | void>;
@@ -58,7 +60,9 @@ export async function sendChat(o: {
   let convId = o.id ?? newID();
   let msg: ChatMessage = {
     id: newID(), role: "user", text: o.text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
-    attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null, context: o.context ?? null,
+    attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null,
+    ...(o.executionMode && o.executionMode !== "default" ? { executionMode: o.executionMode } : {}),
+    context: o.context ?? null,
   };
   o.onMessage?.(msg.id);
   const st = useStore.getState();
@@ -442,7 +446,11 @@ const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { 
     return (
       <div className="msg-user">
         {m.origin === "scheduled" && <div className="msg-label"><AlarmClock size={12} />{t("定时任务")}</div>}
-        {effortLabel(m.effort) && <div className="msg-label">{effortLabel(m.effort)}</div>}
+        {(effortLabel(m.effort) || executionModeLabel(m.executionMode)) && (
+          <div className="msg-label">
+            {[executionModeLabel(m.executionMode), effortLabel(m.effort)].filter(Boolean).join(" · ")}
+          </div>
+        )}
         {images.length > 0 && <div className="thumbs">{images.map((a) => <AuthImage key={a.id} k={a.fileKey!} className="thumb" alt={a.filename} onClick={onImage} />)}</div>}
         {others.length > 0 && <div className="files" style={{ justifyContent: "flex-end" }}>{others.map((a) => <AttachmentCard key={a.id} a={a} />)}</div>}
         {m.text && <div className="bubble">{m.text}</div>}
@@ -866,7 +874,7 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
 
 export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
   textOnly?: boolean; disabled?: boolean; maxLength?: number;
-  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void | boolean>; onStop: () => void;
+  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"], executionMode?: ChatMessage["executionMode"]) => Promise<void | boolean>; onStop: () => void;
   draftId?: string;
   starter?: Ref<(prompt: string) => void>;
   placeholder?: string;
@@ -880,6 +888,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
 }) {
   const [effort, setEffort] = useEffortChoice();
   const effortChoices = useEffortChoices();
+  const [executionMode, setExecutionMode] = useExecutionMode();
   const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
   const [text, setText] = useState(() => slot?.read() ?? "");
   const [editing, setEditing] = useState(false);
@@ -974,7 +983,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     setDrafts([]);
     setNotice(null);
     try {
-      if (await onSend(t, atts, effortToSend(effort, effortChoices)) === false) throw new DOMException("", "AbortError");
+      if (await onSend(t, atts, effortToSend(effort, effortChoices), executionModeToSend(executionMode)) === false) throw new DOMException("", "AbortError");
     } catch (e) {
       // A preflight can reject before a message reaches the outbox.
       setText(next => next ? t + "\n" + next : t);
@@ -1031,6 +1040,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             {!textOnly && <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>}
             <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
             {!textOnly && effortChoices && <EffortPicker value={effort} choices={effortChoices} onChange={setEffort} />}
+            {!textOnly && <ExecutionModePicker value={executionMode} onChange={setExecutionMode} />}
             {bottom}
             <div className="spacer" />
             {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
