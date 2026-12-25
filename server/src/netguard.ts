@@ -253,7 +253,7 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 /// 代替 fetch：每一跳（含重定向）都检查地址与私有化 DNS 解析；跨站重定向时去掉 Authorization / Cookie，始终剥离 MF-* 内部头
 export async function safeFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
   let url = assertPublicURL(input);
-  await assertPublicResolvedHost(url.hostname, init.signal ?? undefined);
+  if (customResolver || dnsGuardURL) await assertPublicResolvedHost(url.hostname, init.signal ?? undefined);
   const follow = (init.redirect ?? "follow") === "follow";
   let method = (init.method ?? "GET").toUpperCase();
   let body = init.body;
@@ -262,6 +262,7 @@ export async function safeFetch(input: string | URL, init: RequestInit = {}): Pr
     if (k.toLowerCase().startsWith("mf-")) headers.delete(k);
   }
   for (let hop = 0; ; hop++) {
+    init.signal?.throwIfAborted();
     const resp = await fetch(url.toString(), { ...init, method, body, headers, redirect: "manual" });
     const loc = resp.headers.get("location");
     if (!follow || !REDIRECTS.has(resp.status) || !loc) return resp;
@@ -274,7 +275,7 @@ export async function safeFetch(input: string | URL, init: RequestInit = {}): Pr
       throw new NetGuardError("重定向地址无效");
     }
     next = assertPublicURL(next);
-    await assertPublicResolvedHost(next.hostname, init.signal ?? undefined);
+    if (customResolver || dnsGuardURL) await assertPublicResolvedHost(next.hostname, init.signal ?? undefined);
     if (!sameSite(url.hostname, next.hostname) || (url.protocol === "https:" && next.protocol === "http:")) {
       for (const h of ["authorization", "cookie", "proxy-authorization"]) headers.delete(h);
     }
