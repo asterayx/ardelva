@@ -2,7 +2,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Search, Globe, Clock, MapPin, Calendar, Bell, ListChecks, ClipboardCopy, FileText, ArrowUpDown, Brain,
-  Code2, AlarmClock, Puzzle, Table2,
+  Code2, AlarmClock, Puzzle, Table2, HelpCircle,
 } from "lucide-react";
 import { locale, t } from "./i18n";
 
@@ -26,7 +26,7 @@ const titles: Record<string, string> = {
   note_daily_append: "写入今日手帐", note_tasks: "查看待办", note_task_update: "更新待办",
   mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据",
   apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", skill_load: "加载技能",
-  explore: "深入探索资料",
+  explore: "深入探索资料", ask_user_question: "向你确认",
 };
 
 export function toolTitle(name: string): string {
@@ -37,6 +37,7 @@ export function toolTitle(name: string): string {
 
 export function toolIcon(name: string): LucideIcon {
   if (name === "search_web" || name === "company_search" || name === "explore") return Search;
+  if (name === "ask_user_question") return HelpCircle;
   if (name === "fetch_webpage" || name === "open_url") return Globe;
   if (name === "get_current_datetime") return Clock;
   if (["get_current_location", "search_places", "geocode", "travel_time"].includes(name)) return MapPin;

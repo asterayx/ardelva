@@ -953,6 +953,7 @@ final class CloudSession {
         // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
         // 确认也一样：服务器交给了发出这轮消息的设备时，别的设备不弹框（那台断开后服务器会改成不指定，再发一次）
         if let target = call.deviceId, target != sessionID { return }
+        if !call.isApproval && call.name == "ask_user_question" { return }
         let key = "\(syncKey)/\(convID.uuidString)/\(call.kind)/\(call.requestId ?? call.callId)"
         guard !inFlight.contains(key) else { return }
         if unsent[key] != nil {

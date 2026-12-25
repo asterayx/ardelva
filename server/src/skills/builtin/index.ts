@@ -116,6 +116,16 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
     description: { zh: "根据知识库起草 Newsletter，准备订阅分群、校样和投递复盘。", en: "Draft newsletters from notes, prepare subscriber segments, review proofs and measure results." },
     sources: lang => [`newsletter/${lang}/`],
   },
+  {
+    id: "ardelva-guide",
+    folder: { zh: "助理指南", en: "ardelva-guide" },
+    title: { zh: "助理指南", en: "Ardelva guide" },
+    description: {
+      zh: "让助理准确回答关于 Ardelva 自身功能、执行模式（默认 / 只读规划 / 写前确认）、知识库与表格、技能、代码沙盒、审批与设备工具的使用与排查问题。",
+      en: "Helps the assistant accurately answer questions about Ardelva's own features, execution modes (Default / Plan / Confirm), knowledge base & tables, skills, sandbox, approvals, and device tools.",
+    },
+    sources: (lang) => [`ardelva-guide/${lang}/`],
+  },
 ];
 
 export function builtinSkill(id: string): BuiltinSkill | undefined {

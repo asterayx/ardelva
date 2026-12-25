@@ -17,6 +17,7 @@ import {
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
 import { ExecutionModePicker, executionModeLabel, executionModeToSend, useExecutionMode } from "./ExecutionMode";
+import { QuestionCard } from "./QuestionCard";
 import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
@@ -516,8 +517,9 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   );
 }
 
-/// 等用户点「允许」的调用（已经点过、还没收到服务器更新的不算）
-const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, true>) => (p.kind === "approval" || p.confirm) && !handled[callKey(run, p)];
+/// 等用户点「允许」或回答提问卡片的调用（已经提交、还没收到服务器更新的不算）
+const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, true>) =>
+  (p.kind === "approval" || p.confirm || p.name === "ask_user_question") && !handled[callKey(run, p)];
 
 function QuietTime({ run, last }: { run: RunRecord; last?: ChatMessage }) {
   const [seconds, setSeconds] = useState(0);
@@ -773,7 +775,9 @@ function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: s
     <>
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
-        : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
+        : p.name === "ask_user_question"
+          ? <QuestionCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
+          : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
       {showStatus && pending.length === 0 && <div className="working"><i />{liveStatus(run)}</div>}
     </>
   );

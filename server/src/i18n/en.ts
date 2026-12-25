@@ -851,5 +851,6 @@ export const en: Record<string, string> = {
 
   "已开启「写前确认」模式，请确认是否执行本次修改。": "Confirm mode is enabled. Please approve this write action.",
   "探索资料中…": "Exploring sources…",
+  "助理需要你确认一个问题，点开选择": "Ardelva has a question for you — tap to choose",
   "请保留一条 Markdown 待办（- [ ]）": "Keep a Markdown task line (- [ ]).",
   "请选择一位负责人": "Choose one assignee.", ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables, ...org };

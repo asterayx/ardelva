@@ -36,6 +36,7 @@ import {
   appendMiddlewareNotices, defaultRunnerMiddlewares, runBeforeModel, runBeforeStep, type RunnerMiddleware,
 } from "./runner-middleware";
 import { eligibleExploreTools, exploreTool } from "./tools/explore";
+import { ASK_USER_QUESTION_TOOL, askUserQuestionTool, formatAskUserQuestionDetail, parseAskUserQuestion } from "./tools/ask-user";
 import { EXECUTION_MODES, type ExecutionMode } from "./types";
 
 export { estimateTokens, shrinkOldToolResults };
@@ -77,6 +78,8 @@ export interface RunHost {
   pickDevice(tool: string, origin: string | null): DeviceRef | null;
   /// 设备会话的名字（「iPhone」「Chrome · Mac」），确认请求上注明在哪台设备上确认
   deviceName?(deviceId: string): string | null;
+  /// 设备会话的平台（"web" | "ios" | "mac" | "windows" | "android" | "test"）
+  devicePlatform?(deviceId: string): string | null;
   /// 推送；deviceId 给出时只推给这台设备（它没有登记推送时推给所有设备）
   push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null): void;
   /// 请求尽快驱动等待执行的任务（安排 alarm）
@@ -646,7 +649,8 @@ export class Runner {
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
     const planReadOnly = run.executionMode === "plan";
-    const visibleTools = planReadOnly ? tools.filter((t) => !t.sideEffect) : tools;
+    const allowQuestionCard = run.trigger !== "scheduled" && this.supportsQuestionCard(convId);
+    const visibleTools = tools.filter((t) => (!planReadOnly || !t.sideEffect) && (allowQuestionCard || t.name !== ASK_USER_QUESTION_TOOL));
     const specs = visibleTools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
     const withoutUploads = specs.filter(t => t.name !== "read_attachment");
     const canReadUploads = withoutUploads.length !== specs.length;
@@ -837,9 +841,11 @@ export class Runner {
         if (!actionable.length) return;
         const tool = actionable.find((p) => p.kind === "client_tool");
         if (tool && (tool.deviceId ? !this.h.isOnline(tool.deviceId) : !this.h.hasClients())) {
-          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"),
-            tool.deviceName ? this.t("需要在「{device}」上执行「{tool}」，点开继续", { device: tool.deviceName, tool: tool.name })
-              : this.t("需要在设备上执行「{tool}」，点开继续", { tool: tool.name }), tool.deviceId);
+          const pushBody = tool.name === ASK_USER_QUESTION_TOOL
+            ? this.t("助理需要你确认一个问题，点开选择")
+            : tool.deviceName ? this.t("需要在「{device}」上执行「{tool}」，点开继续", { device: tool.deviceName, tool: tool.name })
+              : this.t("需要在设备上执行「{tool}」，点开继续", { tool: tool.name });
+          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), pushBody, tool.deviceId);
         } else if (!tool && !this.h.hasClients()) {
           this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), this.t("确认是否执行「{tool}」", { tool: actionable[0].name }));
         }
@@ -914,6 +920,42 @@ export class Runner {
         + (scope ? scope + "\n\n" : "")
         + prettyArgs(call.arguments);
 
+      if (tool.name === ASK_USER_QUESTION_TOOL) {
+        if (run.trigger === "scheduled") {
+          run.results[call.id] = {
+            text: "这是定时任务，用户此刻可能不在屏幕前，不能调用 ask_user_question。请直接完成任务并在回复中说明你的默认假设。",
+            isError: true,
+          };
+          continue;
+        }
+        if (!this.supportsQuestionCard(run.convId)) {
+          run.results[call.id] = {
+            text: "当前客户端暂不支持交互式问题卡片，请直接在文字回复中简明列出选项并向用户确认。",
+            isError: true,
+          };
+          continue;
+        }
+        const parsed = parseAskUserQuestion(args);
+        if (!parsed.ok) {
+          run.results[call.id] = { text: parsed.error, isError: true };
+          continue;
+        }
+        // 绑定发起本轮的网页/壳会话 ID，防止同时在线的旧版 iOS/Mac 客户端把它当未知设备工具直接报错；
+        // Web 端所有标签页都会渲染 QuestionCard 且 toolResult 不限会话，跨标签页仍可作答。
+        const origin = this.store.lastUserMessage(run.convId)?.deviceId ?? null;
+        run.pending.push({
+          requestId: crypto.randomUUID(),
+          callId: call.id,
+          name: call.name,
+          arguments: JSON.stringify(parsed.payload),
+          kind: "client_tool",
+          confirm: false,
+          detail: formatAskUserQuestionDetail(parsed.payload),
+          deviceId: origin,
+          deviceName: origin ? (this.h.deviceName?.(origin) ?? null) : null,
+        });
+        continue;
+      }
       if (tool.where === "client") {
         run.pending.push({ requestId: crypto.randomUUID(), callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm, detail, ...this.device(call.name, run.convId) });
         continue;
@@ -980,6 +1022,14 @@ export class Runner {
       kind: "client_tool", confirm: false, detail: prettyArgs(args), ...this.device(source.name, run.convId) };
     run.pending.push(call);
     return call;
+  }
+
+  /// 原生 iOS/Mac 客户端暂未内置交互式问题卡片，仅在 Web / Windows / Android 壳会话暴露 ask_user_question
+  private supportsQuestionCard(convId: string): boolean {
+    const origin = this.store.lastUserMessage(convId)?.deviceId ?? null;
+    if (!origin) return true;
+    const platform = this.h.devicePlatform?.(origin) ?? null;
+    return platform !== "ios" && platform !== "mac";
   }
 
   /// 确认交给哪台设备：发出这轮消息的那台在线就只请它确认（别的设备不弹框，只在对话里显示），不在线时不指定，哪台都行
@@ -1376,6 +1426,10 @@ export class Runner {
         nowText: () => this.nowText(),
       }));
       names.add("explore");
+    }
+    if (!names.has(ASK_USER_QUESTION_TOOL)) {
+      list.push(askUserQuestionTool);
+      names.add(ASK_USER_QUESTION_TOOL);
     }
     this.toolCache.set(convId, { tools: list, at: Date.now() });
     return list;
