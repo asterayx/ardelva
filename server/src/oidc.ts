@@ -128,11 +128,14 @@ export async function verifyIdToken(env: Env, d: Discovery, token: string): Prom
 }
 
 /// IdP 用户 → Ardelva 用户 ID（Durable Object 的名字）。USER_ALIASES 可以把某个 IdP 用户接到已有的用户上（迁移旧数据）
-export function userIdFor(env: Env, sub: string): string {
+export async function userIdFor(env: Env, sub: string): Promise<string> {
   try {
     const aliases = JSON.parse(env.USER_ALIASES || "{}") as Record<string, string>;
     const a = aliases[sub];
     if (typeof a === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(a)) return a;
   } catch { /* 配置错误时忽略 */ }
-  return ("lt-" + sub.replace(/[^A-Za-z0-9_.-]/g, "_")).slice(0, 64);
+  const clean = sub.replace(/[^A-Za-z0-9_.-]/g, "_");
+  if (sub.length <= 61) return "lt-" + clean;
+  const digest = (await sha256(sub)).slice(0, 17);
+  return `lt-${clean.slice(0, 43)}-${digest}`;
 }

@@ -180,7 +180,7 @@ export class Spaces {
     if(!id && create)id=(this.run(actor,"POST",["spaces",common,"create"],{kind:"note",title:"品牌规范",text:COMPANY_BRAND},false,false,admin,undefined,demo) as {id:string}).id;
     if(id) {
       this.run(actor,"GET",["spaces",common,"detail",id],{},false,false,admin,undefined,demo);
-      this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.page',?)",id);
+      if(!demo)this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.page',?)",id);
     }
     return {space:common,id,canCreate};
   }
@@ -736,11 +736,12 @@ export class Spaces {
       return {count:rows.length};
     }
     if (op === "copyTables" && !get) {
-      check(internalCopy && editor);
+      check(internalCopy && editor && !demoReader);
       if(this.enterprise && Array.isArray(b.snapshots))for(const t of b.snapshots)this.checkName(short(t?.meta?.name,240),"table",space);
-      const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3]);
+      const materialized: string[] = [];
+      const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3], materialized);
       for (const key of tables) this.audit(actor, "space.copyTable", key);
-      return { id: tables[0], tables };
+      return { id: tables[0], tables, ...(materialized.length ? { materialized } : {}) };
     }
     if (op === "seedSkills" && !get) {
       check(this.enterprise && admin && !demoReader);
