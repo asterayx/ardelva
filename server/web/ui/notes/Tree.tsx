@@ -468,7 +468,7 @@ function useOpenDirs(): [Set<string>, (p: string) => void] {
     return () => window.removeEventListener(OPEN_EVENT, reload);
   }, []);
   return [s, (p) => {
-    const n = new Set(s);
+    const n = readOpen();
     if (n.has(p)) n.delete(p); else n.add(p);
     saveOpen(n);
   }];
@@ -530,7 +530,7 @@ export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:b
     current=next;
   }
   const key=(c:TreeNode)=>({name:c.name,dir:c.dir,mtime:c.note?.mtime??0,size:c.note?.size??0});
-  const node={...current,children:current.children.slice().sort((a,b)=>compare(key(a),key(b)))};
+  const order=(a:TreeNode,b:TreeNode)=>compare(key(a),key(b));
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
   const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);
   return (
@@ -538,14 +538,15 @@ export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:b
       {!current.path && <NewPageSuggestions onOpen={open} />}
       <DirectoryBack path={current.path} go={go}/>
       {header()}
-      <TreeView key={current.path} enter={go} node={node} depth={0} groupLooseFiles={compact&&!current.path} filter="" notes={notes} onOpen={open} />
+      <TreeView key={current.path} enter={go} order={order} node={current} depth={0} groupLooseFiles={compact&&!current.path} filter="" notes={notes} onOpen={open} />
     </div>
   );
 }
 
 function FileDetails({node}:{node:TreeNode}){
+  if(node.dir && !node.note?.mtime) return null;
   return <><span className="file-date">{node.note?.mtime?formatTime(node.note.mtime):"—"}</span>
-    <span className="file-size">{node.dir || !node.note?"—":formatSize(node.note.size)}</span></>;
+    <span className="file-size">{node.dir || !node.note?null:formatSize(node.note.size)}</span></>;
 }
 
 export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}){
@@ -556,14 +557,23 @@ export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}
   }}/>;
 }
 
-type TreeProps = { enter?:(folder:string)=>void; groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
+type TreeProps = { order?:(a:TreeNode,b:TreeNode)=>number; enter?:(folder:string)=>void; groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {
-  const [openSet, toggle] = useOpenDirs();
+  const [openDirs, toggle] = useOpenDirs();
+  return <TreeLevel {...p} openDirs={openDirs} toggle={toggle} />;
+}
+
+type TreeLevelProps = TreeProps & { openDirs: Set<string>; toggle: (p: string) => void };
+
+function TreeLevel(p: TreeLevelProps) {
   const [page, setPage] = useState({ filter: "", limit: TREE_PAGE });
   const limit = p.filter === page.filter ? page.limit : TREE_PAGE;
-  const children = p.filter ? p.node.children.filter(c => matches(c, p.filter))
-    : p.depth===0 && p.groupLooseFiles ? p.node.children.filter(c=>c.dir || isReadme(c.name)) : p.node.children;
+  const children = useMemo(()=>{
+    const items = p.filter ? p.node.children.filter(c => matches(c, p.filter))
+      : p.depth===0 && p.groupLooseFiles ? p.node.children.filter(c=>c.dir || isReadme(c.name)) : p.node.children;
+    return p.order ? items.slice().sort(p.order) : items;
+  },[p.node,p.depth,p.filter,p.groupLooseFiles,p.order]);
   // 只渲染前几批，但筛选仍查全量。深链接和面包屑定位的目标即使在后面也要挂载。
   const active = useNotes(s => p.activeId ? s.notes[p.activeId]?.path.toLowerCase() : undefined);
   const visible = children.slice(0, limit);
@@ -574,20 +584,20 @@ function TreeView(p: TreeProps) {
     }
   }
   return <>
-    {visible.map(c => <TreeRow key={c.path} {...p} node={c} openDirs={openSet} toggle={toggle} />)}
+    {visible.map(c => <TreeRow key={c.path} {...p} node={c} />)}
     {visible.length < children.length && <button className="more-rows" onClick={() => setPage({ filter: p.filter, limit: limit + TREE_PAGE })}>
       {t("显示更多（剩余 {n} 项）", { n: children.length - visible.length })}
     </button>}
   </>;
 }
 
-function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => void }) {
+function TreeRow(p: TreeLevelProps) {
   const { node, depth } = p;
   // 这一页上有待确认的页面修改建议：名字后面一个小圆点
   const suggested = useSuggestions((s) => (node.note ? s.counts[node.note.id] ?? 0 : 0));
   const [over, setOver] = useState(false);
   const [menu, setMenu] = useState(false);
-  const isOpen = !p.enter && (!!p.filter || p.openDirs.has(node.path.toLowerCase()));
+  const isOpen = !!p.filter || p.openDirs.has(node.path.toLowerCase());
   const pad = { paddingLeft: 6 + depth * 14 };
   const rowRef = useRef<HTMLDivElement>(null);
   const reveal = node.dir && revealTarget === node.path.toLowerCase();
@@ -651,6 +661,12 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
     },
   };
   if (node.dir) {
+    const icons = <>
+      <ChevronRight size={13} className="chev" />
+      {node.note?.icon
+        ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
+        : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
+    </>;
     return (
       <div>
         <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...rowEvents} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable
@@ -659,10 +675,13 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
           onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
           onClick={() => p.enter ? p.enter(node.path) : p.toggle(node.path.toLowerCase())}>
-          <ChevronRight size={13} className="chev" />
-          {node.note?.icon
-            ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
-            : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
+          {p.enter ? (
+            <button type="button" className="folder-toggle" aria-expanded={isOpen}
+              aria-label={`${isOpen ? t("收起") : t("展开")} ${node.name}`}
+              onClick={e=>{ e.stopPropagation(); p.toggle(node.path.toLowerCase()); }}>
+              {icons}
+            </button>
+          ) : icons}
           <span className="name" {...nameProps} aria-expanded={p.enter?undefined:isOpen}>{node.name}</span>
           {p.enter && <FileDetails node={node}/>}
           <RowMenu open={menu} setOpen={setMenu} items={[
@@ -679,7 +698,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
         {isOpen && (
           // 左边一条细线把这个文件夹里的内容连起来，一眼看出哪些在里面
           <div className="tree-children" style={{ ["--guide" as string]: `${12 + depth * 14}px` }}>
-            <TreeView {...p} node={node} depth={depth + 1} />
+            <TreeLevel {...p} node={node} depth={depth + 1} />
           </div>
         )}
       </div>
