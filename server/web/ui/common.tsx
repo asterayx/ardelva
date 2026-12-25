@@ -237,7 +237,19 @@ export function useContextMenu() {
   useEffect(() => {
     if (!state) return;
     const close = (e: Event) => { if (!(e.target instanceof Node && ref.current?.contains(e.target))) setState(null); };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setState(null); } };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); setState(null); return; }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const items = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
+      if (!items.length) return;
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = e.key === "Home" ? 0
+        : e.key === "End" ? items.length - 1
+        : e.key === "ArrowDown" ? (idx + 1) % items.length
+        : (idx <= 0 ? items.length - 1 : idx - 1);
+      items[next]?.focus();
+    };
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("scroll", close, true);
     window.addEventListener("keydown", key, true);
@@ -250,6 +262,7 @@ export function useContextMenu() {
     const r = el.getBoundingClientRect();
     if (r.right > innerWidth - 8) el.style.left = `${Math.max(8, innerWidth - r.width - 8)}px`;
     if (r.bottom > innerHeight - 8) el.style.top = `${Math.max(8, innerHeight - r.height - 8)}px`;
+    el.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
   }, [state]);
   const open = (at: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void } | HTMLElement, items: MenuItem[]) => {
     let x: number, y: number;

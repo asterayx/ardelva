@@ -214,8 +214,27 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
         {info && info.spacesEnabled !== false && <Link className="btn sm" href={"/spaces?org=" + encodeURIComponent(info.id)}>{t("团队空间")}</Link>}
         {status}
         {info?.id === id && <div key={info.role}>
-          <div className="tabs org-tabs">
-            {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} className={tab === k ? "on" : ""} onClick={() => { if (admin && k !== tab) reload(); select({ id, role: info.role, tab: k }); }}>{l}</button>)}
+          <div className="tabs org-tabs" role="group" aria-label={t("组织管理")}>
+            {tabs.map(([k, l], idx) => (
+              <button
+                key={k}
+                aria-pressed={tab === k}
+                className={tab === k ? "on" : ""}
+                onClick={() => { if (admin && k !== tab) reload(); select({ id, role: info.role, tab: k }); }}
+                onKeyDown={(e) => {
+                  const keys: Record<string, number> = { ArrowLeft: idx - 1, ArrowRight: idx + 1, Home: 0, End: tabs.length - 1 };
+                  if (!Object.hasOwn(keys, e.key)) return;
+                  e.preventDefault();
+                  const next = (keys[e.key] + tabs.length) % tabs.length;
+                  const [nextKey] = tabs[next];
+                  if (admin && nextKey !== tab) reload();
+                  select({ id, role: info.role, tab: nextKey });
+                  (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+                }}
+              >
+                {l}
+              </button>
+            ))}
           </div>
           {tab === "overview" && admin && <Center info={info}/>}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}

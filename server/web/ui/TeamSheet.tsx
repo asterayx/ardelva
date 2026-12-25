@@ -241,11 +241,13 @@ function SheetEditor({
     const context = canvas.getContext("2d");
     if (!context) return;
     const measure = () => {
-      const family = getComputedStyle(container).fontFamily;
+      const style = getComputedStyle(container);
+      const family = style.fontFamily;
+      const size = style.fontSize || "13px";
       const natural = Object.fromEntries(visibleFields.map(f => {
-        context.font = `600 13px ${family}`;
+        context.font = `600 ${size} ${family}`;
         let width = context.measureText(f.name).width + 54; // padding, type and sort icons
-        context.font = `400 13px ${family}`;
+        context.font = `400 ${size} ${family}`;
         for (const r of rows) {
           const value = cell(r, f) || "—";
           for (const line of value.split(/\r?\n/))

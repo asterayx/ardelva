@@ -1573,7 +1573,7 @@ function Discussion({
   return (
     <aside ref={pane} className="discussion-pane" aria-label={t("讨论")} onKeyDown={e=>{
       if(e.key==="Escape"){e.stopPropagation();dismiss()}
-      if(e.key==="Tab" && window.matchMedia("(max-width: 560px)").matches){
+      if(e.key==="Tab" && window.matchMedia("(max-width: 1000px)").matches){
         const controls=Array.from(pane.current?.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, input:not(:disabled)')??[]).filter(el=>el.getClientRects().length);
         const first=controls[0],last=controls.at(-1);
         if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
