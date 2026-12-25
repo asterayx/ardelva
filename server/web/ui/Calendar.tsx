@@ -17,7 +17,7 @@ import { navigate } from "wouter/use-browser-location";
 import {useLocation} from "wouter";
 import { TASK_MIME, plainTask, rescheduleTask, toggleTask, useTodoSync, useTodos, type TaskItem } from "../lib/todo";
 import { setPendingLine, setPendingSub } from "./notes/Templates";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bell, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Ellipsis, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
   CalAPI, eventTarget, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope,
@@ -98,7 +98,18 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
       .catch((e) => {if(id===loadId.current)setError(errorText(e))});
   }, [from, to,setup?.timeZone]);
   useEffect(loadSetup, [loadSetup, version]);
-  useEffect(loadEvents, [loadEvents, version, notesSeq]);
+  // Coalesce note notifications during a burst of checkmarks. Navigation,
+  // calendar updates and the first load still fetch the visible range now.
+  const fetched=useRef<{load:typeof loadEvents; version:number} | null>(null);
+  useEffect(()=>{
+    if(fetched.current?.load!==loadEvents || fetched.current.version!==version){
+      fetched.current={load:loadEvents,version};
+      loadEvents();
+      return;
+    }
+    const timer=setTimeout(loadEvents,250);
+    return ()=>clearTimeout(timer);
+  },[loadEvents, version, notesSeq]);
 
   useEffect(() => {
     if (compact) return;
@@ -123,6 +134,12 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   const { tasks, today: todayStr } = useTodoSync();
   const fromStr = ymd(from), toStr = ymd(to);
   const dues = useMemo(() => tasks.filter((t) => t.due && !t.done && !t.cancelled && t.due >= fromStr && t.due < toStr), [tasks, fromStr, toStr]);
+  // With no external account the final checkmark must not unmount the grid.
+  const [taskRange,setTaskRange]=useState<string>();
+  const rangeKey=fromStr+"/"+toStr;
+  useLayoutEffect(()=>{
+    setTaskRange(old=>dues.length ? rangeKey : old===rangeKey ? old : undefined);
+  },[rangeKey,dues.length]);
 
   const sync = async () => {
     setSyncing(true);
@@ -284,7 +301,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
               <button className="btn primary" onClick={() => navigate("/settings#calendar")}>{t("到设置里连接")}</button>
             </div>
           )}
-          {(!setup || accounts.length > 0 || dues.length > 0 || compact) && (view === "month"
+          {(!setup || accounts.length > 0 || dues.length > 0 || taskRange===rangeKey || compact) && (view === "month"
             ? <MonthBoard from={from} days={days} month={civil(anchor).getUTCMonth()} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
                 onOpen={setOpen} onMenu={eventMenu} onDay={openDay} onDropDue={dropDue} />
             : <Grid from={from} days={days} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
@@ -322,7 +339,7 @@ function openTask(t: TaskItem) {
   navigate(`/notes/${t.noteId}`);
 }
 
-function DueChip({ t: task, today }: { t: TaskItem; today: string }) {
+const DueChip = memo(function DueChip({ t: task, today }: { t: TaskItem; today: string }) {
   const text = plainTask(task.text) || t("（空）");
   return (
     <div className={`cal-chip cal-todo ${task.due! < today ? "late" : ""}`} title={`${t("待办：{text}", { text })}\n${task.path}`} draggable
@@ -331,7 +348,7 @@ function DueChip({ t: task, today }: { t: TaskItem; today: string }) {
       <button onClick={() => openTask(task)}>{text}</button>
     </div>
   );
-}
+});
 
 const hasTask = (e: React.DragEvent) => e.dataTransfer.types.includes(TASK_MIME);
 
@@ -359,6 +376,17 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
   // 换了日期范围时滚到 7:30，有更早的事件就滚到它前面一点
   const end = addDays(from, days);
   const earliest = Math.min(7.5, ...timed.filter((e) => e.start >= from && e.start < end).map((e) => { return (axes.find(a => a.start <= e.start && a.end > e.start)?.position(e.start) ?? 480) / 60 - 0.5; }));
+  // Keep the time ruler at the same screen coordinate when the last few
+  // all-day tasks disappear. Release the reserved space on navigation.
+  const band=useRef<HTMLDivElement>(null);
+  const previousBand=useRef<{from:number;days:number;count:number;height:number} | null>(null);
+  useLayoutEffect(()=>{
+    const el=band.current, prev=previousBand.current;
+    if(!el)return;
+    if(!prev || prev.from!==from || prev.days!==days)el.style.minHeight="";
+    else if(dues.length<prev.count)el.style.minHeight=prev.height+"px";
+    previousBand.current={from,days,count:dues.length,height:el.getBoundingClientRect().height};
+  },[from,days,dues,events]);
   const scrolledFor = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = scroller.current, key = `${from}/${days}`;
@@ -448,7 +476,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
           );
         })}
       </div>
-      <div className="cal-row cal-allday">
+      <div ref={band} className="cal-row cal-allday">
         <div className="cal-gutter">{t("全天")}</div>
         {cols.map((d) => {
           const list=allDay.filter(e=>e.startDate&&e.endDate?e.startDate<=ymd(d)&&ymd(d)<e.endDate:e.start<addDays(d,1)&&e.end>d);

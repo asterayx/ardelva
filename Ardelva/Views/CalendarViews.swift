@@ -275,7 +275,8 @@ struct CalendarAgendaView: View {
             model.mode = mode
             await model.start()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { change in
+            guard change.userInfo?["taskOnly"] as? Bool != true else { return }
             model.librarySettings = LocalNotesAPI.settings(store.settings)
             model.reload()
         }
@@ -585,8 +586,8 @@ struct CalendarAgendaView: View {
     }
 
     /// 时间网格「全天」一行里的到期待办
-    private func taskChip(_ t: NoteTodo.Task) -> TaskChip {
-        TaskChip(task: t, onToggle: { act { try notes.toggleTask(t) } }, onOpen: { openTask(t) },
+    private func taskChip(_ t: NoteTodo.Task, beforeToggle: @escaping () -> Void) -> TaskChip {
+        TaskChip(task: t, onToggle: { beforeToggle(); act { try notes.toggleTask(t) } }, onOpen: { openTask(t) },
                  onSetDue: { v in act { try notes.setTaskDate(t, .due, v) } })
     }
 
@@ -813,7 +814,9 @@ private struct TaskChip: View {
             .buttonStyle(.plain)
             .accessibilityLabel("完成")
             Text(TodoRow.plain(task.text)).lineLimit(1)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2, perform: onOpen)
         }
         .appFont(.caption)
         .foregroundStyle(Theme.warn)
@@ -821,7 +824,6 @@ private struct TaskChip: View {
         .background(Theme.warn.opacity(hovering ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: Theme.Radius.xs))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture(count: 2, perform: onOpen)
         .draggable(TodoRow.plain(task.text))
         .contextMenu {
             Button(action: onToggle) { Label("完成", systemImage: "checkmark.circle") }
@@ -848,7 +850,9 @@ private struct TimeGrid: View {
     let onOpen: (AgendaItem) -> Void
     let onCreate: (Date, String?) -> Void
     let onDay: (Date) -> Void
-    let task: (NoteTodo.Task) -> TaskChip
+    let task: (NoteTodo.Task, @escaping () -> Void) -> TaskChip
+    @State private var reservedDays: [Date] = []
+    @State private var reservedRows = 0
     /// 手机日视图上面已经有一周日期条，不再显示日期标题
     var showHeader = true
 
@@ -865,38 +869,45 @@ private struct TimeGrid: View {
 
     var body: some View {
         let allDay: [AllDay] = days.map { d in (dayEvents(d).filter(\.isAllDay), dues[NoteTodo.today(d)] ?? []) }
-        let hasAllDay = allDay.contains { !$0.events.isEmpty || !$0.dues.isEmpty }
+        let count = allDay.map { $0.events.count + $0.dues.count }.max() ?? 0
+        let rows = max(count, reservedDays == days ? reservedRows : 0)
         VStack(spacing: 0) {
             if showHeader { header }
-            if hasAllDay {
-                allDayRow(allDay)
+            if rows > 0 {
+                allDayRow(allDay, rows: rows)
                 Divider()
             }
             hours
         }
+        .onChange(of: days) { _, _ in reservedRows = 0 }
     }
 
     /// 最上面一行：全天事件和到期待办
-    private func allDayRow(_ allDay: [AllDay]) -> some View {
-        let rows = allDay.map { $0.events.count + $0.dues.count }.max() ?? 0
+    private func allDayRow(_ allDay: [AllDay], rows: Int) -> some View {
         return HStack(alignment: .top, spacing: 0) {
             Text("全天").appFont(.caption2).foregroundStyle(Theme.tertiaryInk)
                 .frame(width: Self.gutter, alignment: .trailing).padding(.trailing, 6).padding(.top, 4)
             ForEach(Array(allDay.enumerated()), id: \.offset) { _, cell in
-                allDayCell(cell)
+                allDayCell(cell, rows: rows)
             }
         }
         .frame(height: min(100, CGFloat(rows) * 21 + 6))
     }
 
-    private func allDayCell(_ cell: AllDay) -> some View {
+    private func allDayCell(_ cell: AllDay, rows: Int) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(cell.events, id: \.self) { e in
                     EventBlock(event: e, compact: true, selected: selected == e,
                                onOpen: { onOpen(e) })
                 }
-                ForEach(cell.dues) { t in task(t) }
+                ForEach(cell.dues) { t in
+                    task(t) {
+                        // Keep the time grid anchored until the date range changes.
+                        reservedDays = days
+                        reservedRows = rows
+                    }
+                }
             }
             .padding(3)
         }
@@ -1244,7 +1255,9 @@ private struct MonthBoard: View {
                 }
                 ForEach(shownTasks) { t in
                     HStack(spacing: 3) {
-                        Image(systemName: "circle").iconFont(.xxs).onTapGesture { onToggle(t) }
+                        Button { onToggle(t) } label: { Image(systemName: "circle").iconFont(.xxs) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("完成")
                         Text(TodoRow.plain(t.text)).lineLimit(1)
                     }
                     .appFont(.caption2)

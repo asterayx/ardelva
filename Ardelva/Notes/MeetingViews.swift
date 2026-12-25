@@ -58,7 +58,9 @@ struct MeetingAgendaView: View {
             await meetings.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in load() }
-        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { _ in load() }
+        .onReceive(NotificationCenter.default.publisher(for: .localNotesChanged)) { change in
+            if change.userInfo?["taskOnly"] as? Bool != true { load() }
+        }
         .onChange(of: agendaPhase) { _, phase in if phase == .active { load() } }
         .sheet(item: $selectedOccurrence, onDismiss: { load() }) { occurrence in
             NavigationStack { WebScreenView(path: occurrence.editor, local: true) }

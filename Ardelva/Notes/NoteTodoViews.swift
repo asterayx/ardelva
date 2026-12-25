@@ -302,6 +302,9 @@ struct TodoRow: View {
                     if showPath && !inlineMail { Text(NotePaths.baseName(t.path)).appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1) }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(count: TodoRow.openTaps, perform: onOpen)
             // 列表分隔线从标题那一列开始。不写的话系统会挑行里的某段文字对齐，带重复规则的行分隔线从「每周五」开始
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 0)
@@ -316,7 +319,6 @@ struct TodoRow: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: TodoRow.openTaps, perform: onOpen)
         .onHover { hovering = $0 }
         .contextMenu {
             Button(action: onToggle) {
@@ -388,26 +390,28 @@ struct TaskUndoBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .bottom) {
-                if active, let u = notes.lastTaskUndo {
-                    HStack(spacing: 14) {
-                        Text(u.message).appFont(.subheadline).foregroundStyle(.white).lineLimit(1)
-                        Button {
-                            do { try notes.undoTask(u) } catch { errorText = error.localizedDescription }
-                        } label: {
-                            Text("撤销").appFont(.subheadline, weight: FontWeight.semibold).foregroundStyle(Color.accentColor)
+                ZStack {
+                    if active, let u = notes.lastTaskUndo {
+                        HStack(spacing: 14) {
+                            Text(u.message).appFont(.subheadline).foregroundStyle(.white).lineLimit(1)
+                            Button {
+                                do { try notes.undoTask(u) } catch { errorText = error.localizedDescription }
+                            } label: {
+                                Text("撤销").appFont(.subheadline, weight: FontWeight.semibold).foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .keyboardShortcut("z", modifiers: .command)
                         }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut("z", modifiers: .command)
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                        .background(Capsule().fill(Color.black.opacity(0.86)))
+                        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                        .padding(.horizontal, 24).padding(.bottom, 18)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .id(u.id)
                     }
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .background(Capsule().fill(Color.black.opacity(0.86)))
-                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                    .padding(.horizontal, 24).padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .id(u.id)
                 }
+                .animation(.snappy, value: notes.lastTaskUndo?.id)
             }
-            .animation(.snappy, value: notes.lastTaskUndo)
             .sensoryFeedback(trigger: notes.lastTaskUndo) { _, new in
                 guard let new else { return nil }
                 return new.completed ? .success : .selection

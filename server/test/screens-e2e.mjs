@@ -414,6 +414,53 @@ try {
     } finally { await e.close(); }
   });
 
+  await test("离线待办和邮件：连续勾选、同步与失败回滚保持阅读位置", async () => {
+    const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
+    for (const tab of ["todo","mail"]) {
+      const path = tab==="mail"?"邮件/邮件待办.md":"项目.md";
+      const app = await localApp({[path]: Array.from({length:100},(_,i)=>
+        `- [ ] 任务${i}号 [[邮件/内容${i}|详情]] 📅 2026-12-10`).join("\n")}, { now: fx.now, settings: fx.settings });
+      let release, rejectWrite=false, reads=0;
+      let gate=new Promise(resolve=>{release=resolve});
+      const e=await openEmbed(browser,server.origin,"screen",{viewport:{width:390,height:844},api:async(...args)=>{
+        if(args[1].includes("tasks/toggle")){
+          await gate;
+          if(rejectWrite)return {status:503,body:{error:"模拟失败"}};
+        }
+        const result=await app.api(...args);
+        if(args[1].includes("tasks?all")) reads++;
+        return result;
+      }});
+      await e.call("go","/plan/"+tab);
+      const row=n=>e.page.locator(".todo-row",{hasText:`任务${n}号`});
+      const scroll=()=>e.page.evaluate(()=>document.scrollingElement.scrollTop);
+      await row(50).evaluate(el=>el.scrollIntoView({block:"center"}));
+      const top=await scroll();
+      assert.ok(top>500);
+      const before=reads;
+      for(const n of [50,51]){
+        await row(n).locator("input.cm-task").click();
+        await e.page.locator(".todo-row.done",{hasText:`任务${n}号`}).waitFor();
+      }
+      await e.call("changed","notes");
+      release();
+      await waitFor(()=>reads>before,"勾选后没有同步");
+      assert.equal(reads-before,1);
+      assert.equal(app.read(path).match(/\[x\]/g)?.length,2);
+      assert.ok(Math.abs(await scroll()-top)<2);
+      rejectWrite=true;
+      gate=new Promise(resolve=>{release=resolve});
+      await row(52).locator("input.cm-task").click();
+      await e.page.locator(".todo-row.done",{hasText:"任务52号"}).waitFor();
+      release();
+      await e.page.locator(".todo-row:not(.done)",{hasText:"任务52号"}).waitFor();
+      assert.match(app.read(path),/\[ \] 任务52号/);
+      assert.ok(Math.abs(await scroll()-top)<2);
+      assert.deepEqual(e.errors,[]);
+      await e.close();
+    }
+  });
+
   await test("待办（离线）：勾选写回笔记，原生批量添加后刷新列表，不联网", async () => {
     const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
     const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
