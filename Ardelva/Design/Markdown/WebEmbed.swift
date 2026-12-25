@@ -88,6 +88,7 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         if path.hasPrefix("/fonts/") {
             let name = String(path.dropFirst("/fonts/".count))
             if !name.contains("/") { file = Bundle.main.url(forResource: name, withExtension: nil) }
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
         } else if path == "/api/preview" {
             file = WebEmbed.root?.appendingPathComponent("preview.html")
             headers["Content-Security-Policy"] = Self.previewCSP
@@ -106,6 +107,9 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             headers["Content-Security-Policy"] = Self.fileCSP
         } else if let root = WebEmbed.root, !path.contains("..") {
             file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
+            if path.hasPrefix("/assets/") {
+                headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            }
             let ext = file?.pathExtension.lowercased()
             if ext == "html" || ext == "htm" { headers["Content-Security-Policy"] = Self.pageCSP }
         }
@@ -178,6 +182,8 @@ final class EmbedWebView: WKWebView {
 /// 网页进程被系统回收后自动重新加载，并重放最近一次的设置和内容
 @MainActor
 final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private static let sharedProcessPool = WKProcessPool()
+
     let webView: WKWebView
     let page: String
     private(set) var ready = false
@@ -189,6 +195,7 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(page: String, scrolls: Bool = false) {
         self.page = page
         let cfg = WKWebViewConfiguration()
+        cfg.processPool = Self.sharedProcessPool
         cfg.setURLSchemeHandler(EmbedSchemeHandler.shared, forURLScheme: WebEmbed.scheme)
         let proxy = WeakMessageProxy()
         cfg.userContentController.add(proxy, name: "ardelva")
