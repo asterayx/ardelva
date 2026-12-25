@@ -42,6 +42,8 @@ export interface Env {
   X_POST_API?: string;
   /// 可选：允许访问的内网地址（逗号分隔：主机名、*.后缀、IPv4 网段；* 表示不检查）。默认只能访问公网（src/netguard.ts）
   ALLOW_PRIVATE_HOSTS?: string;
+  /// 私有化部署启动器注入的本机 DNS 解析校验端点（防公网域名解析到内网 / DNS 重绑定的 SSRF）
+  SELFHOST_DNS_GUARD?: string;
   /// 可选：新账号默认的模型服务地址（OpenAI 兼容，含 /v1）和模型名。不设置时新账号不带模型服务商
   DEFAULT_LLM_BASE_URL?: string;
   ORG_INTERNAL_AI_URLS?: string;

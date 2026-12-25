@@ -139,12 +139,16 @@ async function office(id: string, data: Uint8Array, name: string, deps: Attachme
 
 // MARK: PDF
 
+const MAX_WORKER_PDF_BYTES = 16 * 1024 * 1024;
+const MAX_NOSANDBOX_PDF_BYTES = 24 * 1024 * 1024;
+
 async function pdf(id: string, data: Uint8Array, name: string, deps: AttachmentDeps): Promise<Attachment> {
   const fileKey = await deps.put(name, data, "application/pdf");
   let doc: PDFText;
   try {
     doc = await pdfText(data, deps, MAX_DERIVED_IMAGES);
   } catch (e) {
+    if (e instanceof AttachmentError) throw e;
     const msg = errMsg(e);
     if (/password/i.test(msg)) throw new AttachmentError(`「${name}」有密码保护，请先解除密码。`, 422);
     throw new AttachmentError(`无法打开 PDF：${name}（${msg}）`, 422);
@@ -168,13 +172,26 @@ export interface PDFText {
   images: Map<number, Uint8Array>;
 }
 
-/// PDF 全文：文字层用 pdf.js；几乎没有文字的页（扫描件）在沙盒里渲染 + OCR（没有沙盒时注明无法识别）。
+/// PDF 全文：16 MiB 以内文字层用 pdf.js；超大 PDF 优先整份交给沙盒（PyMuPDF 提取文字 + 扫描页 OCR），避免 Worker 128 MB 内存溢出。
 /// 附件和 fetch_webpage 读网上的 PDF 共用；密码保护、损坏的文件会抛错
 export async function pdfText(data: Uint8Array, deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages = 0): Promise<PDFText> {
-  const pages = await pdfPageTexts(data);
-  const scanned = pages.map((t, i) => ({ t, n: i + 1 })).filter((p) => p.t.length < 30).map((p) => p.n);
-  const ocrPages = scanned.slice(0, MAX_OCR_PAGES);
-  const rendered = ocrPages.length ? await renderPages(data, ocrPages, deps, maxImages) : null;
+  let pages: string[] | null = null;
+  let rendered: Map<number, { image: Uint8Array | null; text: string }> | null = null;
+  if (data.byteLength > MAX_WORKER_PDF_BYTES) {
+    const sb = await extractPdfInSandbox(data, deps, maxImages);
+    if (sb) {
+      pages = sb.pages;
+      rendered = sb.rendered;
+    } else if (data.byteLength > MAX_NOSANDBOX_PDF_BYTES) {
+      throw new AttachmentError("PDF 文件超过 24 MiB，当前环境未启用代码沙盒，无法在内存中安全解析，请压缩或拆分后再试。", 413);
+    }
+  }
+  if (!pages) {
+    pages = await pdfPageTexts(data);
+    const scanned = pages.map((t, i) => ({ t, n: i + 1 })).filter((p) => p.t.length < 30).map((p) => p.n);
+    const ocrPages = scanned.slice(0, MAX_OCR_PAGES);
+    rendered = ocrPages.length ? await renderPages(data, ocrPages, deps, maxImages) : null;
+  }
 
   const images = new Map<number, Uint8Array>();
   const pending: number[] = [];
@@ -271,10 +288,23 @@ try:
     import pymupdf as fitz
 except ImportError:
     import fitz
-doc = fitz.open(job["src"])
+try:
+    doc = fitz.open(job["src"])
+except Exception as exc:
+    json.dump({"error": str(exc)}, open(f"{job['dir']}/result.json", "w"), ensure_ascii=False)
+    raise SystemExit(0)
+if getattr(doc, "needs_pass", False):
+    json.dump({"error": "PDF password required"}, open(f"{job['dir']}/result.json", "w"), ensure_ascii=False)
+    raise SystemExit(0)
 ocr = shutil.which("tesseract") is not None
+texts = None
+pages_to_render = job.get("pages")
+if job.get("extractAll"):
+    texts = [(doc[i].get_text() or "").strip() for i in range(len(doc))]
+    max_ocr = int(job.get("maxOcrPages", 30))
+    pages_to_render = [i + 1 for i, t in enumerate(texts) if len(t) < 30][:max_ocr]
 out = []
-for n in job["pages"]:
+for n in (pages_to_render or []):
     page = doc[n - 1]
     r = page.rect
     s = min(3.0, job["side"] / max(r.width, r.height, 1))
@@ -297,7 +327,10 @@ for n in job["pages"]:
         except Exception:
             pass
     out.append({"page": n, "image": path, "text": text})
-json.dump({"pages": out, "ocr": ocr}, open(f"{job['dir']}/result.json", "w"), ensure_ascii=False)
+payload = {"pages": out, "ocr": ocr}
+if texts is not None:
+    payload["texts"] = texts
+json.dump(payload, open(f"{job['dir']}/result.json", "w"), ensure_ascii=False)
 `;
 
 const CONVERT_IMAGE = `
@@ -379,9 +412,36 @@ export async function inSandbox<T>(deps: SandboxDeps, data: Uint8Array, srcName:
   }
 }
 
-async function renderPages(data: Uint8Array, pages: number[], deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages: number): Promise<Map<number, { image: Uint8Array | null; text: string }> | null> {
-  const res = await inSandbox<{ pages: { page: number; image: string; text: string }[] }>(deps, data, "src.pdf", RENDER_PDF, { pages }, 240);
+async function extractPdfInSandbox(data: Uint8Array, deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages: number):
+  Promise<{ pages: string[]; rendered: Map<number, { image: Uint8Array | null; text: string }> | null } | null> {
+  const res = await inSandbox<{ error?: string; texts?: string[]; pages?: { page: number; image: string; text: string }[] }>(
+    deps, data, "src.pdf", RENDER_PDF, { extractAll: true, maxOcrPages: MAX_OCR_PAGES }, 240,
+  );
   if (!res) return null;
+  if (res.result.error) {
+    await res.cleanup();
+    throw new Error(res.result.error);
+  }
+  if (!Array.isArray(res.result.texts)) {
+    await res.cleanup();
+    return null;
+  }
+  const rendered = new Map<number, { image: Uint8Array | null; text: string }>();
+  for (const [i, p] of (res.result.pages ?? []).entries()) {
+    const image = i < maxImages ? await res.box.readFile(p.image).catch(() => null) : null;
+    rendered.set(p.page, { image, text: p.text ?? "" });
+  }
+  await res.cleanup();
+  return { pages: res.result.texts, rendered: rendered.size ? rendered : null };
+}
+
+async function renderPages(data: Uint8Array, pages: number[], deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages: number): Promise<Map<number, { image: Uint8Array | null; text: string }> | null> {
+  const res = await inSandbox<{ error?: string; pages: { page: number; image: string; text: string }[] }>(deps, data, "src.pdf", RENDER_PDF, { pages }, 240);
+  if (!res) return null;
+  if (res.result.error) {
+    await res.cleanup();
+    return null;
+  }
   const out = new Map<number, { image: Uint8Array | null; text: string }>();
   for (const [i, p] of res.result.pages.entries()) {
     // 只取需要发给模型的图片，其余只要文字

@@ -1,9 +1,10 @@
 // 导出模块测试：生成 docx / xlsx / pptx / html / csv，用 python-docx / openpyxl / python-pptx 打开校验。
 // 运行：npx tsx --test test/export.test.ts
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { makeFile, PdfNotSupported, exportFormats, svgSource, type Sheet, type Slide } from "../src/export";
 import { crc32 } from "../src/export/zip";
@@ -13,8 +14,22 @@ import { columnName } from "../src/export/xlsx";
 import { cleanFilename, createFileTool, formatSize } from "../src/tools/files";
 import { DelegateToClient, ToolError, type ToolContext } from "../src/tool";
 
-const OUT = process.env.EXPORT_TEST_OUT ?? "/tmp/claude-0/s/782791321908/scratchpad/officets";
+const CUSTOM_OUT = process.env.EXPORT_TEST_OUT;
+const OUT = CUSTOM_OUT ?? mkdtempSync(join(tmpdir(), "ardelva-export-"));
 mkdirSync(OUT, { recursive: true });
+after(() => {
+  if (!CUSTOM_OUT) rmSync(OUT, { recursive: true, force: true });
+});
+
+function hasPyModule(mod: string): boolean {
+  if (process.env.CI) return true;
+  try {
+    execFileSync("python3", ["-I", "-c", `import ${mod}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const MD = `# 2026 年度计划
 
@@ -130,7 +145,7 @@ test("ZIP 完整性（unzip -t 与 python zipfile.testzip）", () => {
   }
 });
 
-test("docx：python-docx 校验", () => {
+test("docx：python-docx 校验", { skip: !hasPyModule("docx") && "未安装 python-docx" }, () => {
   const out = py(`
 import sys, json, docx
 d = docx.Document(sys.argv[1])
@@ -160,7 +175,7 @@ print(json.dumps({"ps": ps, "cells": cells, "bold": bold, "links": links, "title
   assert.equal(texts[texts.length - 1], "结束段落。");
 });
 
-test("xlsx：openpyxl 校验（公式、表头、冻结、列宽、重名工作表）", () => {
+test("xlsx：openpyxl 校验（公式、表头、冻结、列宽、重名工作表）", { skip: !hasPyModule("openpyxl") && "未安装 openpyxl" }, () => {
   const out = py(`
 import sys, json, openpyxl
 wb = openpyxl.load_workbook(sys.argv[1])
@@ -192,7 +207,7 @@ print(json.dumps({"names": wb.sheetnames, "rows": [[c.value for c in r] for r in
   assert.deepEqual(md.rows[2], ["Q2", 150, "增长"]);
 });
 
-test("pptx：python-pptx 校验（16:9、封面、层级要点）", () => {
+test("pptx：python-pptx 校验（16:9、封面、层级要点）", { skip: !hasPyModule("pptx") && "未安装 python-pptx" }, () => {
   const script = `
 import sys, json, pptx
 p = pptx.Presentation(sys.argv[1])

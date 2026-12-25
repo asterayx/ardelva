@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertPublicURL, configureNetGuard, privateHostReason, safeFetch, sameSite } from "../src/netguard";
+import { assertPublicHost, assertPublicResolvedHost, assertPublicURL, configureNetGuard, privateHostReason, safeFetch, sameSite } from "../src/netguard";
+// @ts-expect-error mjs helper without d.ts
+import { startDnsGuard } from "../selfhost/dns-guard.mjs";
 
 test("内网和本机地址被挡住", () => {
-  configureNetGuard({});
+  configureNetGuard({}, null);
   for (const h of ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
     "[::1]", "::", "[fd00::1]", "fe80::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "64:ff9b::a9fe:a9fe", "2002:7f00:1::",
     "localhost", "foo.localhost", "printer.local", "metadata.google.internal", "searxng", "ollama", "localhost."]) {
@@ -20,17 +22,96 @@ test("内网和本机地址被挡住", () => {
   assert.ok(assertPublicURL("https://example.com/a"));
 });
 
+test("非标准 IP 字面量（八进制、混合十六进制、Zone ID、SIIT、Teredo）在 URL 与主机名检查中均被拦截", () => {
+  configureNetGuard({}, null);
+  for (const h of [
+    "012.0.0.1", "0177.0.0.1", "127.0.0.0x1", "0x7f.0.0.1", "127.1", "2130706433", "019.0.0.1",
+    "::1%lo", "[::1%25lo]", "::ffff:127.0.0.1%lo", "[::ffff:127.0.0.1%25eth0]",
+    "::ffff:0:127.0.0.1", "64:ff9b:1::1", "2001:0:4136:e378:8000:63bf:80ff:fffe",
+  ]) {
+    assert.ok(privateHostReason(h), `privateHostReason should block ${h}`);
+    assert.throws(() => assertPublicHost(h), `assertPublicHost should block ${h}`);
+  }
+  // Teredo 嵌入公网 IPv4（~8.8.8.8 = f7f7:f7f7）不误拦
+  assert.equal(privateHostReason("2001:0:4136:e378:8000:63bf:f7f7:f7f7"), null);
+});
+
+test("本地调试接口 /cdn-cgi/local 与 /cdn-cgi/mf 始终拦截，MF-* 请求头自动剥离", async () => {
+  configureNetGuard({ ALLOW_PRIVATE_HOSTS: "*" }, null);
+  try {
+    assert.throws(() => assertPublicURL("http://127.0.0.1:8788/cdn-cgi/local/explorer/api/r2/buckets"), /本地调试接口/);
+    assert.throws(() => assertPublicURL("http://127.0.0.1:8788/%63dn-cgi//mf/reload"), /本地调试接口/);
+    const orig = globalThis.fetch;
+    let seenHeaders: Headers | null = null;
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      seenHeaders = new Headers(init.headers);
+      return new Response("ok");
+    }) as typeof fetch;
+    try {
+      await safeFetch("https://example.com/api", { headers: { "MF-Route-Override": "internal", "X-Normal": "1" } });
+      assert.equal(seenHeaders!.get("mf-route-override"), null);
+      assert.equal(seenHeaders!.get("x-normal"), "1");
+    } finally {
+      globalThis.fetch = orig;
+    }
+  } finally {
+    configureNetGuard({}, null);
+  }
+});
+
+test("私有化部署 DNS 解析护栏拦截 127.0.0.1.nip.io 与重定向 DNS 重绑定，尊重 ALLOW_PRIVATE_HOSTS 网段", async () => {
+  const table: Record<string, string[]> = {
+    "127.0.0.1.nip.io": ["127.0.0.1"],
+    "rebind.attacker.example": ["93.184.216.34", "169.254.169.254"],
+    "corp-api.example.com": ["10.20.30.40"],
+    "public.example.com": ["93.184.216.34"],
+  };
+  const guard = await startDnsGuard(async (host: string) => {
+    const ips = table[host];
+    if (!ips) throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+    return ips.map((address) => ({ address }));
+  });
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init?: RequestInit) => {
+    if (u.startsWith(guard.url)) return orig(u, init);
+    if (u === "https://public.example.com/go") {
+      return new Response(null, { status: 302, headers: { location: "https://rebind.attacker.example/secret" } });
+    }
+    if (u === "https://public.example.com/ok" || u === "https://corp-api.example.com/v1") {
+      return new Response("ok");
+    }
+    throw new Error("unexpected outbound fetch to " + u);
+  }) as typeof fetch;
+  try {
+    configureNetGuard({ SELFHOST_DNS_GUARD: guard.url }, null);
+    await assert.rejects(assertPublicResolvedHost("127.0.0.1.nip.io"), /127\.0\.0\.1/);
+    await assert.rejects(safeFetch("http://127.0.0.1.nip.io:8788/api/me"), /127\.0\.0\.1/);
+    await assert.rejects(safeFetch("https://public.example.com/go"), /169\.254\.169\.254/);
+    await assert.rejects(safeFetch("https://corp-api.example.com/v1"), /10\.20\.30\.40/);
+    await assert.rejects(safeFetch("https://nxdomain.example.com/"), /无法解析/);
+    assert.equal(await (await safeFetch("https://public.example.com/ok")).text(), "ok");
+
+    configureNetGuard({ ALLOW_PRIVATE_HOSTS: "10.0.0.0/8", SELFHOST_DNS_GUARD: guard.url }, null);
+    assert.equal(await (await safeFetch("https://corp-api.example.com/v1")).text(), "ok");
+    await assert.rejects(safeFetch("http://127.0.0.1.nip.io:8788/api/me"), /127\.0\.0\.1/);
+  } finally {
+    globalThis.fetch = orig;
+    configureNetGuard({}, null);
+    await guard.close();
+  }
+});
+
 test("ALLOW_PRIVATE_HOSTS 放行", () => {
-  configureNetGuard({ ALLOW_PRIVATE_HOSTS: "ollama, 10.0.0.0/8 *.corp.example.com,[::1]" });
+  configureNetGuard({ ALLOW_PRIVATE_HOSTS: "ollama, 10.0.0.0/8 *.corp.example.com,[::1]" }, null);
   assert.equal(privateHostReason("ollama"), null);
   assert.equal(privateHostReason("10.9.8.7"), null);
   assert.equal(privateHostReason("mcp.corp.example.com"), null);
   assert.equal(privateHostReason("[::1]"), null);
   assert.ok(privateHostReason("127.0.0.1"));
   assert.ok(privateHostReason("192.168.0.1"));
-  configureNetGuard({ ALLOW_PRIVATE_HOSTS: "*" });
+  configureNetGuard({ ALLOW_PRIVATE_HOSTS: "*" }, null);
   assert.equal(privateHostReason("127.0.0.1"), null);
-  configureNetGuard({});
+  configureNetGuard({}, null);
 });
 
 test("同站判断", () => {
@@ -41,7 +122,7 @@ test("同站判断", () => {
 });
 
 test("重定向每一跳都检查；跨站去掉 Authorization", async () => {
-  configureNetGuard({});
+  configureNetGuard({}, null);
   const orig = globalThis.fetch;
   const seen: { url: string; auth: string | null; method: string }[] = [];
   globalThis.fetch = (async (u: string, i: RequestInit) => {

@@ -47,7 +47,7 @@ try {
     return table.id;
   });
   await page.goto(dev.base + "/tables/" + id);
-  await page.locator("td.dt-idx").first().waitFor();
+  await page.locator("td.dt-idx[data-grid-row]").first().waitFor();
   await page.locator("th.dt-idx input").first().check();
   await button("邮件活动").click();
   await page.locator(".campaign").getByLabel("发件渠道").selectOption("smartlead");

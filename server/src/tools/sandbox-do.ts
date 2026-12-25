@@ -16,7 +16,7 @@ const STDERR_BYTES = 16 * 1024;
 const MAX_LIST = 500;
 const WRITE_CHUNK = 64 * 1024;
 /// 读文件时每次 exec 取这么多字节（见 readFile）
-const READ_CHUNK = 256 * 1024;
+const READ_CHUNK = 1024 * 1024;
 /// 单个文件操作（建目录、写一个文件、读一块）的时限。超时说明和容器之间的通道卡住了，见 guard
 const FILE_OP_MS = 60_000;
 

@@ -30,9 +30,9 @@ enum Theme {
     /// 细线（表格边框、代码块描边、引用竖线）
     static let hairline = dynamic(light: 0xDFE5E3, dark: 0x2D3E46)
     /// 卡片（文件、附件）底色
-    static let card = dynamic(light: 0xF6F5F2, dark: 0x1F1F22)
+    static let card = dynamic(light: 0xF6F5F2, dark: 0x1A262E)
     /// 输入框底色
-    static let composer = dynamic(light: 0xF4F3F0, dark: 0x1F1F22)
+    static let composer = dynamic(light: 0xF4F3F0, dark: 0x1C2931)
     /// 正文颜色：不用纯黑，减少刺眼
     static let ink = dynamic(light: 0x1A2D34, dark: 0xEDF2EF)
     /// 次要文字

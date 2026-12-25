@@ -20,10 +20,12 @@ export interface LLMResult {
   usage?: LLMUsage;
 }
 
-/// 运行器预先从 R2 读好的附件内容，客户端同步使用
+/// 运行器预先从 R2 读好的附件内容，客户端同步使用；大批量图片可按批按需加载并及时释放
 export interface AttachmentCache {
   base64(key: string): string | undefined;
   text(key: string): string | undefined;
+  ensureBase64?(keys: string[]): Promise<void>;
+  releaseBase64?(keys: string[]): void;
 }
 
 /// 派生图片（扫描页、文档内嵌图）的类型：按 key 的扩展名，默认 JPEG

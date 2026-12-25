@@ -105,8 +105,8 @@ export function renderMail(s: Sender, m: Envelope) {
 
 // TLS from the first byte. Never fall back to plaintext or copy credentials
 // from an incoming server to a differently configured host.
-function smtpSession(connect: Connector, sender: Sender, password: string) {
-  const socket = connect(sender.host, 465, true);
+async function smtpSession(connect: Connector, sender: Sender, password: string) {
+  const socket = await connect(sender.host, 465, true);
   const reader = socket.readable.getReader(),
     writer = socket.writable.getWriter();
   let ready = false;
@@ -162,7 +162,7 @@ function smtpSession(connect: Connector, sender: Sender, password: string) {
 // One TLS connection at most per maintenance slice. Never share across
 // revisions or reuse a connection after an interrupted SMTP transaction.
 export class SmtpBatch {
-  private session?: ReturnType<typeof smtpSession>;
+  private session?: Awaited<ReturnType<typeof smtpSession>>;
   async close() {
     const old = this.session;
     this.session = undefined;
@@ -170,7 +170,7 @@ export class SmtpBatch {
   }
   async send(connect: Connector, sender: Sender, password: string, to: string, raw: string) {
     if (this.session && this.session.revision !== sender.revision) await this.close();
-    this.session ??= smtpSession(connect, sender, password);
+    this.session ??= await smtpSession(connect, sender, password);
     try {
       await this.session.send(to, raw);
     } catch (err) {

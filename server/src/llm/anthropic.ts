@@ -219,7 +219,13 @@ function attachmentBlocks(a: Attachment, c: AttachmentCache): Block[] {
       const d = a.fileKey ? c.base64(a.fileKey) : undefined;
       if (d) return [{ type: "document", title: a.filename, source: { type: "base64", media_type: "application/pdf", data: d } }];
       const t = a.textKey ? c.text(a.textKey) : undefined;
-      return t ? [{ type: "document", title: a.filename, source: { type: "text", media_type: "text/plain", data: t } }] : [missing];
+      if (!t) return [missing];
+      const blocks: Block[] = [{ type: "document", title: a.filename, source: { type: "text", media_type: "text/plain", data: t } }];
+      for (const k of a.imageKeys ?? []) {
+        const img = c.base64(k);
+        if (img) blocks.push({ type: "image", source: { type: "base64", media_type: imageMimeOf(k), data: img } });
+      }
+      return blocks;
     }
     default: {
       const t = a.textKey ? c.text(a.textKey) : undefined;

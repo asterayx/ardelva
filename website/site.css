@@ -1,18 +1,18 @@
 * { box-sizing: border-box }
 :root {
-  --paper: #fcfcf9;
-  --ink: #102d3d;
-  --teal: #056d74;
+  --paper: #fcfbf8;
+  --ink: #1a2d34;
+  --teal: #14657a;
   --serif: Georgia, "Songti SC", "Noto Serif CJK SC", serif;
   color: var(--ink);
   background: var(--paper);
   font: 16px/1.7 system-ui, "PingFang SC", sans-serif;
 }
 main [id] { scroll-margin-top: 100px }
-body, h1, h2, h3, p, fieldset, ol { margin: 0 }
+body, h1, h2, p, fieldset, ol, h3 { margin: 0 }
 a { color: inherit; text-decoration: none }
 a:hover, summary:hover { color: var(--teal) }
-:focus-visible { outline: 3px solid #148996; outline-offset: 4px }
+:focus-visible { outline: 3px solid var(--teal); outline-offset: 4px }
 .wrap { width: min(88%, 1160px); margin-inline: auto }
 .icon { width: 1.18em; height: 1.18em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.2em; flex: none }
 header { position: sticky; top: 0; z-index: 2; background: #fcfcf9f5; backdrop-filter: blur(14px) }

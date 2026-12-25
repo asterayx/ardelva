@@ -35,8 +35,12 @@ public class ShellTest {
     public void onlySitePaths() {
         assertEquals("/c/1", Shell.sitePath("/c/1", "/"));
         assertEquals("/", Shell.sitePath("//evil.example", "/"));
+        assertEquals("/", Shell.sitePath("/\\evil.example", "/"));
+        assertEquals("/", Shell.sitePath("/c/1\nSet-Cookie: x", "/"));
         assertEquals("/", Shell.sitePath("https://evil.example", "/"));
         assertEquals("/", Shell.sitePath(null, "/"));
+        assertTrue(Shell.withinSaveBase64Limit("YWJj"));
+        assertEquals(false, Shell.withinSaveBase64Limit("A".repeat(((Shell.MAX_SAVE_BYTES + 2) / 3) * 4 + 4)));
     }
 
     @Test

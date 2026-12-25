@@ -373,7 +373,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!st || st.state !== url.searchParams.get("state")) return authError("登录状态已失效，请重新登录。");
     const claims = await exchangeCode(env, url.searchParams.get("code") ?? "", st.verifier, `${url.origin}/auth/callback`);
     if (claims.nonce !== st.nonce) return authError("登录校验失败（nonce）。");
-    const userId = env.DEMO_SSO==="on" ? "visit-"+await sha256(claims.sub) : userIdFor(env, claims.sub);
+    const userId = env.DEMO_SSO==="on" ? "visit-"+await sha256(claims.sub) : await userIdFor(env, claims.sub);
     const stub = userStub(env, userId);
     // 邮箱是否可信：IdP 确认过（email_verified），或者部署声明信任 IdP 给的邮箱（OIDC_TRUST_EMAIL=1，Azure AD 等不给这个字段）
     const email = typeof claims.email === "string" ? claims.email.trim() : "";

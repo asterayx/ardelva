@@ -57,7 +57,7 @@ private struct ChatRows {
             if step, let index { rows[index].steps.append(m) }
         }
         if let index { currentProcess = rows[index].id }
-        if let last = messages.last, last.role == .assistant, !last.isNote, !last.text.isEmpty, last.toolCalls.isEmpty { answering = true }
+        if let last = messages.last, last.role == .assistant, !last.isNote, (!last.text.isEmpty || last.files?.isEmpty == false), last.toolCalls.isEmpty { answering = true }
     }
 }
 
@@ -236,7 +236,12 @@ struct ChatView: View {
                     }
                     ForEach(chat.rows) { row in
                         if !row.steps.isEmpty {
-                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: waitingSince)
+                            ReasoningView(
+                                steps: row.steps,
+                                active: isRunningHere && !chat.answering && chat.currentProcess == row.id,
+                                status: runner.statusText(in: conversationID),
+                                since: waitingSince
+                            )
                         }
                         if row.showMessage { messageRow(row.message, files: files).id(row.message.id) }
                     }
@@ -1101,6 +1106,13 @@ struct MessageRow: View {
                         }
                     }
             }
+            if let messageFiles = message.files, !messageFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(messageFiles) { f in
+                        FileCard(file: f) { onPreview(f.url) }
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1137,6 +1149,7 @@ struct MessageRow: View {
 private struct ReasoningView: View {
     let steps: [ChatMessage]
     let active: Bool
+    var status: String = ""
     var since: Date? = nil
     @State private var expanded = false
 
@@ -1147,7 +1160,7 @@ private struct ReasoningView: View {
             } label: {
                 HStack(spacing: 4) {
                     if active {
-                        WorkingIndicator(text: String(localized: "思考中…"), since: since)
+                        WorkingIndicator(text: status.isEmpty ? String(localized: "思考中…") : status, since: since)
                     } else {
                         Text("思考过程").appFont(.footnote, weight: .medium)
                     }

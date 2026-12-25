@@ -306,8 +306,10 @@ export class MeetingService {
     const placeholders = (n: number) => Array(n).fill("?").join(",");
     const noteIds = [...new Set(list.flatMap((r) => [r.note_id, r.transcript_id]).filter(Boolean))];
     const paths = new Map<string, string>();
-    for (let i = 0; i < noteIds.length; i += 200) {
-      const slice = noteIds.slice(i, i + 200);
+    // Durable Object SQLite 单条语句最多绑定 100 个参数，按 80 条分批留出安全余量。
+    const BATCH = 80;
+    for (let i = 0; i < noteIds.length; i += BATCH) {
+      const slice = noteIds.slice(i, i + BATCH);
       for (const n of this.rows<{ id: string; path: string }>(
         `SELECT id, path FROM notes WHERE deleted = 0 AND id IN (${placeholders(slice.length)})`, ...slice,
       )) paths.set(n.id, n.path);
@@ -316,8 +318,8 @@ export class MeetingService {
     const lastMap = new Map<string, number | null>();
     const impPending = new Map<string, number>();
     const impFailed = new Map<string, { name: string; error: string }[]>();
-    for (let i = 0; i < ids.length; i += 200) {
-      const slice = ids.slice(i, i + 200);
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const slice = ids.slice(i, i + BATCH);
       const ph = placeholders(slice.length);
       for (const c of this.rows<{ meeting: string; status: string; n: number; ms: number; retryable: number }>(
         `SELECT meeting, status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms,

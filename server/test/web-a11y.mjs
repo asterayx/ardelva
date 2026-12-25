@@ -39,7 +39,8 @@ try {
 
   // 文件树只用键盘：Tab 到文件夹名，Enter 展开，再 Enter 打开笔记
   await page.goto(dev.base + "/notes");
-  const folder = page.locator(".tree-row.dir .name", { hasText: "项目" });
+  const side = page.getByRole("complementary");
+  const folder = side.locator(".tree-row.dir .name[aria-expanded]", { hasText: "项目" });
   await folder.focus();
   assert.equal(await folder.getAttribute("aria-expanded"), "false");
   await page.keyboard.press("Enter");
@@ -49,7 +50,7 @@ try {
   assert.ok(chevs.length > 0);
   for (const chev of chevs)
     assert.notEqual(await chev.evaluate((el) => getComputedStyle(el).transform), "none");
-  const file = page.locator(".tree-row:not(.dir) .name", { hasText: "无障碍" });
+  const file = side.locator(".tree-row:not(.dir) .name", { hasText: "无障碍" });
   await file.focus();
   await page.keyboard.press("Enter");
   await page.waitForURL((u) => u.pathname === "/notes/" + note.id);

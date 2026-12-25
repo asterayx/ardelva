@@ -56,6 +56,38 @@ test("missing files and unreadable pages fail closed, permissions do not retry",
   assert.equal(calls,3); // three concurrent batches, no retry
   await assert.rejects(readPages({async complete(){return {text:"[]",reasoning:"",toolCalls:[]}}},pages()),/第 1 页/);
 });
+test("lazy ensureBase64/releaseBase64 bounds peak in-memory image payloads and fails closed on missing blobs", async () => {
+  const live = new Map<string, number>();
+  let peak = 0;
+  const req = pages(24);
+  req.attachments = {
+    base64: (k) => (live.has(k) ? `b64-${k}` : undefined),
+    text: () => undefined,
+    ensureBase64: async (keys) => {
+      for (const k of keys) live.set(k, (live.get(k) ?? 0) + 1);
+      peak = Math.max(peak, live.size);
+    },
+    releaseBase64: (keys) => {
+      for (const k of keys) {
+        const next = (live.get(k) ?? 0) - 1;
+        if (next <= 0) live.delete(k);
+        else live.set(k, next);
+      }
+    },
+  };
+  const client: LLMClient = {
+    async complete(o) {
+      await new Promise((r) => setTimeout(r, 5));
+      const files = o.messages[0].attachments!;
+      for (const f of files) assert.equal(o.attachments?.base64(f.fileKey!), `b64-${f.fileKey}`);
+      return { text: JSON.stringify(files.map((f) => ({ page: Number(f.id) + 1, text: f.filename }))), toolCalls: [], reasoning: "" };
+    },
+  };
+  const out = await readPages(client, req);
+  assert.ok(peak <= 12, `expected peak <= 12 images in memory, got ${peak}`);
+  assert.equal(live.size, 0, "all ephemeral image Base64 payloads must be released after batch completion");
+  assert.equal(JSON.parse(out.messages[0].text.split("\n").at(-1)!).length, 24);
+});
 test("reader removes duplicate navigation and preserves a long paragraph including Unicode",()=>{
   const s="[Menu](https://example.org)\n".repeat(3)+"# Mars\n\n[Wind](https://test/#wind)\n\n## Wind\n\nA gust\n\nA storm\n\nKeep Exploring\nfooter";
   assert.equal(article(s),"# Mars\n\n## Wind\n\nA gust\n\nA storm");
