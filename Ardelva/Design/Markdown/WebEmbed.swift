@@ -106,7 +106,8 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             headers["Content-Security-Policy"] = Self.fileCSP
         } else if let root = WebEmbed.root, !path.contains("..") {
             file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
-            if path == "/reader.html" || path == "/editor.html" { headers["Content-Security-Policy"] = Self.pageCSP }
+            let ext = file?.pathExtension.lowercased()
+            if ext == "html" || ext == "htm" { headers["Content-Security-Policy"] = Self.pageCSP }
         }
         guard let file, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
