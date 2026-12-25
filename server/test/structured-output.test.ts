@@ -7,7 +7,7 @@ import {
   getStructuredMetrics,
   parseJsonValue,
   resetStructuredMetrics,
-} from "../src/llm/structured";
+} from "../src/llm";
 import { OpenAIClient, resetLearnedResponseFormatForTest } from "../src/llm/openai";
 import { AnthropicClient, resetLearnedAnthropicFormatForTest } from "../src/llm/anthropic";
 import { newMessage, type Provider } from "../src/types";

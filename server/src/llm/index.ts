@@ -1,10 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { autoEffort } from "./effort";
 import type { Provider } from "../types";
 import { currentSink, flushDeferred, withApiLabel, type ApiLabel } from "../apilog";
 import { AnthropicClient } from "./anthropic";
 import type { LLMClient } from "./core";
 import { OpenAIClient } from "./openai";
-import { currentStructuredContext } from "./structured";
+import { currentStructuredContext, installStructuredContextRunner, type StructuredContext } from "./structured";
+
+const structuredStorage = new AsyncLocalStorage<StructuredContext>();
+installStructuredContextRunner({
+  get: () => structuredStorage.getStore(),
+  run: (ctx, fn) => structuredStorage.run(ctx, fn),
+});
 
 export * from "./core";
 export * from "./structured";

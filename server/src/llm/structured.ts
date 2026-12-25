@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { ResponseFormat } from "./core";
 import { extractJson, parseJsonValue } from "./json-extract";
 
@@ -7,8 +6,8 @@ export { extractJson, parseJsonValue };
 /**
  * Unified Structured Output foundation for single-step JSON generation:
  * 1. Quote- and escape-aware balanced JSON extraction (`extractJson` / `parseJsonValue`).
- * 2. AsyncLocalStorage context propagating `noStream: true`, optional `responseFormat`,
- *    and structured attempt labels transparently through existing `complete(system, user, signal)` callbacks.
+ * 2. Injectable async-context propagation (`noStream: true`, optional `responseFormat`, attempt index)
+ *    installed by server-only `llm/index.ts` so browser / WebEmbed bundles never pull `node:async_hooks`.
  * 3. Bounded validation-error repair loop (default: 1 repair attempt) + unified timeout.
  * 4. Privacy-safe per-label structured outcome metrics (`ok` / `repaired` / `failed`, no content retained).
  */
@@ -20,9 +19,21 @@ export interface StructuredContext {
   responseFormat?: ResponseFormat;
 }
 
-const structuredStorage = new AsyncLocalStorage<StructuredContext>();
+export interface StructuredContextRunner {
+  get(): StructuredContext | undefined;
+  run<R>(ctx: StructuredContext, fn: () => R): R;
+}
 
-export const currentStructuredContext = (): StructuredContext | undefined => structuredStorage.getStore();
+let contextRunner: StructuredContextRunner = {
+  get: () => undefined,
+  run: (_ctx, fn) => fn(),
+};
+
+export function installStructuredContextRunner(runner: StructuredContextRunner) {
+  contextRunner = runner;
+}
+
+export const currentStructuredContext = (): StructuredContext | undefined => contextRunner.get();
 
 export interface StructuredMetric {
   ok: number;
@@ -98,7 +109,7 @@ export async function completeStructured<T>(opts: CompleteStructuredOptions<T>):
   try {
     for (let attempt = 0; attempt <= maxRepairs; attempt++) {
       activeSignal.throwIfAborted();
-      const rawText = await structuredStorage.run(
+      const rawText = await contextRunner.run(
         {
           label: opts.label,
           attempt,
