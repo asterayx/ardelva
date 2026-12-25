@@ -1,4 +1,5 @@
 import { ToolError } from "../tool";
+import { diagnoseEditMismatch } from "./edit-match";
 
 export interface PageDraft {
   pages: string[];
@@ -22,8 +23,13 @@ export function revisePages(args: Record<string,unknown>, previous?: PageDraft):
     if (!find) pages[page-1] = replace;
     else {
       const at = text.indexOf(find);
-      if (at < 0 || at !== text.lastIndexOf(find))
-        throw new ToolError(`第 ${page} 页原文不存在或不唯一，请增加上下文，或用空 find 替换该页全文。本批修改未应用。`);
+      if (at < 0 || at !== text.lastIndexOf(find)) {
+        const count = at < 0 ? 0 : text.split(find).length - 1;
+        throw new ToolError(diagnoseEditMismatch(text, find, count, {
+          notFoundBase: `第 ${page} 页原文不存在，请核对原文，或用空 find 替换该页全文。本批修改未应用。`,
+          multipleBase: (n) => `第 ${page} 页原文出现了 ${n} 次（不唯一），请增加上下文，或用空 find 替换该页全文。本批修改未应用。`,
+        }));
+      }
       pages[page-1] = text.slice(0, at) + replace + text.slice(at + find.length);
     }
     if (pages[page-1].length > 4000) throw new ToolError(`第 ${page} 页超过 4000 字`);
