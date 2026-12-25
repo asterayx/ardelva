@@ -450,7 +450,7 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .file-directory .tree-row {min-height:42px;border-bottom:1px solid var(--hairline)}
 .file-directory .folder-toggle {
   display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
-  width:44px;height:40px;margin-inline:-5px;padding:0;border:0;background:none;color:inherit;
+  width:46px;height:40px;margin-inline:-6px;padding:0;border:0;background:none;color:inherit;
   border-radius:var(--r-md);cursor:pointer;touch-action:manipulation;
 }
 .file-directory .folder-toggle:hover {background:var(--fill-hover)}
