@@ -562,7 +562,7 @@ private struct ConversationScreen: View {
         store.selectedTab = .notes
     }
 
-    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
+    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?, _ executionMode: String? = nil) {
         let s = settings
         let cur = note
         // 消息先显示出来；记进手帐、拿今天的手帐在后台做，做完再发给助理
@@ -573,7 +573,7 @@ private struct ConversationScreen: View {
             store.conversations.append(c)
         }
         let target = id
-        runner.send(text, attachments: attachments, effort: effort,
+        runner.send(text, attachments: attachments, effort: effort, executionMode: executionMode,
                     context: cur.map { MessageContext(note: $0, output: "answer", source: "home") }, in: target) {
             var ref = cur
             if NoteJournal.worthJotting(text) {

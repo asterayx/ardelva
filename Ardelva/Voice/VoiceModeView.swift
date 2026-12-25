@@ -25,7 +25,7 @@ struct VoiceModeView: View {
 
     private var stateLabel: String {
         guard let voice else { return String(localized: "准备中…") }
-        if runner.pendingApproval != nil { return String(localized: "等待你的确认") }
+        if runner.pendingApproval != nil || runner.pendingQuestion != nil { return String(localized: "等待你的确认") }
         if voice.micMuted && phase == .listening { return String(localized: "麦克风已静音") }
         switch phase {
         case .idle: return voice.errorMessage == nil ? String(localized: "准备中…") : String(localized: "无法开始")
@@ -132,15 +132,21 @@ struct VoiceModeView: View {
         .sheet(item: approvalBinding) { req in
             ApprovalView(request: req) { ok in runner.answerApproval(ok, id: req.id) }
         }
+        .sheet(item: questionBinding) { req in
+            QuestionSheetView(request: req) { ans in runner.answerQuestion(ans, id: req.id) }
+        }
         .onChange(of: runner.pendingApproval?.id) {
-            voice?.setPausedForApproval(runner.pendingApproval != nil)
+            voice?.setPausedForApproval(runner.pendingApproval != nil || runner.pendingQuestion != nil)
+        }
+        .onChange(of: runner.pendingQuestion?.id) {
+            voice?.setPausedForApproval(runner.pendingApproval != nil || runner.pendingQuestion != nil)
         }
         .task {
             guard voice == nil else { return }
             store.visibleConversationID = conversationID
             let v = VoiceConversation(convID: conversationID, runner: runner, cloud: cloud, tts: tts)
             voice = v
-            v.setPausedForApproval(runner.pendingApproval != nil)
+            v.setPausedForApproval(runner.pendingApproval != nil || runner.pendingQuestion != nil)
             let speechCfg = store.activeService(.speech)
             let language = speechCfg?.kind == .appleSpeech ? (speechCfg?.language ?? "") : ""
             await v.start(hints: memory.speechHints(), fixes: memory.recognitionFixes(), language: language)
@@ -152,6 +158,12 @@ struct VoiceModeView: View {
         let shown = runner.pendingApproval
         return Binding(get: { shown },
                        set: { if $0 == nil, let id = shown?.id { runner.answerApproval(false, id: id) } })
+    }
+
+    private var questionBinding: Binding<QuestionRequest?> {
+        let shown = runner.pendingQuestion
+        return Binding(get: { shown },
+                       set: { if $0 == nil, let id = shown?.id { runner.answerQuestion(.skipped, id: id) } })
     }
 
     private func controlButton(_ icon: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {

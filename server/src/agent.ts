@@ -235,6 +235,7 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       devicePlatform: (id) => this.sessions.get(id)?.platform ?? null,
+      deviceCapabilities: (id) => this.sessions.get(id)?.capabilities ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       companyTools: () => [...this.companySkills.tools(), ...this.companySearch.tools()],
@@ -2435,7 +2436,10 @@ export class UserAgent extends DurableObject<Env> {
   private applyDevice(ws: WebSocket, device: DeviceInfo) {
     const sid = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2);
     const tools = Array.isArray(device.tools) ? device.tools.filter((t) => t && typeof t.name === "string") : null;
-    if (sid && sid !== "legacy") this.sessions.setDevice(sid, tools, device.timeZone ?? null);
+    const capabilities = Array.isArray(device.capabilities)
+      ? [...new Set(device.capabilities.filter((c): c is string => typeof c === "string" && c.length > 0 && c.length <= 64))].slice(0, 32)
+      : null;
+    if (sid && sid !== "legacy") this.sessions.setDevice(sid, tools, device.timeZone ?? null, capabilities);
     // 旧版访问令牌没有设备会话：工具单独存一份
     else if (tools) this.store.setKV("legacyClientTools", JSON.stringify(tools));
     this.refreshDeviceTools();

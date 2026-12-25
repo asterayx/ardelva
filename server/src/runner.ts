@@ -80,6 +80,8 @@ export interface RunHost {
   deviceName?(deviceId: string): string | null;
   /// 设备会话的平台（"web" | "ios" | "mac" | "windows" | "android" | "test"）
   devicePlatform?(deviceId: string): string | null;
+  /// 设备会话在 hello/device 中声明的扩展能力（例如 "ask_user_question"）
+  deviceCapabilities?(deviceId: string): readonly string[] | null;
   /// 推送；deviceId 给出时只推给这台设备（它没有登记推送时推给所有设备）
   push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null): void;
   /// 请求尽快驱动等待执行的任务（安排 alarm）
@@ -1024,12 +1026,13 @@ export class Runner {
     return call;
   }
 
-  /// 原生 iOS/Mac 客户端暂未内置交互式问题卡片，仅在 Web / Windows / Android 壳会话暴露 ask_user_question
+  /// Web / Windows / Android 壳会话默认支持 ask_user_question；原生 iOS/Mac 客户端在 hello/device 中声明 capabilities 后启用，旧版 App 继续优雅降级
   private supportsQuestionCard(convId: string): boolean {
     const origin = this.store.lastUserMessage(convId)?.deviceId ?? null;
     if (!origin) return true;
     const platform = this.h.devicePlatform?.(origin) ?? null;
-    return platform !== "ios" && platform !== "mac";
+    if (platform !== "ios" && platform !== "mac") return true;
+    return this.h.deviceCapabilities?.(origin)?.includes(ASK_USER_QUESTION_TOOL) ?? false;
   }
 
   /// 确认交给哪台设备：发出这轮消息的那台在线就只请它确认（别的设备不弹框，只在对话里显示），不在线时不指定，哪台都行

@@ -403,7 +403,7 @@ export interface PendingCall {
 // MARK: WebSocket 消息与回传（iOS 的对应结构在 Ardelva/Cloud/CloudModels.swift，test/protocol.test.ts 检查两边一致）
 
 /// 设备报告：能执行的工具（名字遵循 devicetools.ts 的标准）和时区
-export interface DeviceInfo { tools?: ClientToolSpec[]; timeZone?: string }
+export interface DeviceInfo { tools?: ClientToolSpec[]; timeZone?: string; capabilities?: string[] }
 /// 客户端 → 服务器：连接后的第一条
 export interface HelloMessage { type: "hello"; lastSeq: number; device?: DeviceInfo | null }
 /// 服务器 → 客户端

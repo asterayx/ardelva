@@ -111,8 +111,11 @@ test("parseAskUserQuestion：校验问题与 2–5 个去重选项，格式化�
   }
 });
 
-test("Runner.executeCalls：ask_user_question 网页端绑定发起会话防旧端误抢、iOS/Mac 原生端优雅降级、定时任务被拦截", async () => {
-  const makeRunner = (run: RunRecord, originDevice: { id: string; platform: string; name: string } | null = null) => new Runner({
+test("Runner.executeCalls：ask_user_question 网页端与声明能力的 iOS/Mac 绑定发起会话、旧版原生端优雅降级、定时任务被拦截", async () => {
+  const makeRunner = (
+    run: RunRecord,
+    originDevice: { id: string; platform: string; name: string; capabilities?: string[] } | null = null,
+  ) => new Runner({
     store: {
       runs: () => [run], run: () => run, messages: () => [], saveRun: () => undefined, saveToolResult: () => undefined,
       upsertMessage: () => undefined, queued: () => [], takeQueued: () => [], conversation: () => ({ id: "c", title: "t" }),
@@ -127,6 +130,7 @@ test("Runner.executeCalls：ask_user_question 网页端绑定发起会话防旧�
     userId: () => "U", hasClients: () => true, isOnline: () => true, pickDevice: () => ({ id: "dev-1", name: "iPhone" }),
     deviceName: (id: string) => (originDevice?.id === id ? originDevice.name : null),
     devicePlatform: (id: string) => (originDevice?.id === id ? originDevice.platform : null),
+    deviceCapabilities: (id: string) => (originDevice?.id === id ? (originDevice.capabilities ?? null) : null),
     secret: async () => "", saveFile: async () => { throw new Error("unused"); }, readBlob: async () => null,
     push: () => undefined, extraTools: () => [],
   } as unknown as RunHost) as unknown as {
@@ -151,7 +155,22 @@ test("Runner.executeCalls：ask_user_question 网页端绑定发起会话防旧�
   assert.equal(webRun.pending[0].confirm, false);
   assert.match(webRun.pending[0].detail ?? "", /1\. 方案 A/);
 
-  // Native iOS run: falls back cleanly to plain-text prompt instead of crashing native client_tool execution
+  // Updated native iOS run declaring ask_user_question capability: receives PendingCall bound to its session
+  const modernIosRun: RunRecord = {
+    convId: "c", state: "running", step: 1, tainted: false, status: "", trigger: "user",
+    pending: [], calls: [{
+      id: "q-ios-modern",
+      name: ASK_USER_QUESTION_TOOL,
+      arguments: JSON.stringify({ question: "先做哪一项？", options: ["方案 A", "方案 B"] }),
+    }], results: {}, updatedAt: Date.now(),
+  };
+  await makeRunner(modernIosRun, { id: "ios-modern-1", platform: "ios", name: "iPhone", capabilities: ["ask_user_question"] })
+    .executeCalls(modernIosRun, [askUserQuestionTool], new AbortController().signal);
+  assert.equal(modernIosRun.pending.length, 1);
+  assert.equal(modernIosRun.pending[0].deviceId, "ios-modern-1");
+  assert.equal(modernIosRun.pending[0].deviceName, "iPhone");
+
+  // Legacy native iOS run without capabilities: falls back cleanly to plain-text prompt
   const iosRun: RunRecord = {
     convId: "c", state: "running", step: 1, tainted: false, status: "", trigger: "user",
     pending: [], calls: [{

@@ -148,7 +148,7 @@ struct TableAgentSheet: View {
         }
     }
 
-    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
+    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?, _ executionMode: String? = nil) {
         let target = convID
         var ctx = MessageContext(output: "answer")
         ctx.table = .init(id: self.target.id, name: self.target.name, view: self.target.view.isEmpty ? nil : self.target.view,
@@ -161,6 +161,6 @@ struct TableAgentSheet: View {
         }
         let prompt = addPrompt.map { $0 + (text.isEmpty ? "" : "\n\n<内容>\n" + text + "\n</内容>") } ?? text
         adding = false
-        runner.send(prompt, attachments: attachments, effort: effort, context: ctx, in: target)
+        runner.send(prompt, attachments: attachments, effort: effort, executionMode: executionMode, context: ctx, in: target)
     }
 }

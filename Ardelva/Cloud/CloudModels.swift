@@ -63,6 +63,8 @@ struct CloudMessage: Codable {
     var origin: String?
     /// 用户手动指定的思考强度（low / medium / high），nil = 服务器按问题自动判断
     var effort: String?
+    /// 用户指定的本轮执行模式（plan / confirm），nil = 默认
+    var executionMode: String?
     var context: MessageContext?
 
     init(_ m: ChatMessage) {
@@ -85,6 +87,7 @@ struct CloudMessage: Codable {
         files = m.files
         origin = m.origin
         effort = m.effort
+        executionMode = m.executionMode
         context = m.context
     }
 
@@ -108,6 +111,7 @@ struct CloudMessage: Codable {
         m.files = files
         m.origin = origin
         m.effort = effort
+        m.executionMode = executionMode
         m.context = context
         let remote = attachments ?? []
         if let localAtts = existing?.attachments, localAtts.contains(where: \.isLocal) {
@@ -307,10 +311,75 @@ struct CloudHello: Encodable {
     struct Device: Encodable {
         var tools: [ClientToolSpec]
         var timeZone: String
+        var capabilities: [String]? = nil
     }
     var type = "hello"
     var lastSeq: Int
     var device: Device?
+}
+
+/// 助理结构化追问（ask_user_question）的题目结构与解析，与服务端 server/src/tools/ask-user-schema.ts 一致
+struct AskUserQuestionPayload: Equatable, Hashable {
+    var question: String
+    var options: [String]
+    var multiSelect: Bool
+    var allowCustom: Bool
+
+    static let toolName = "ask_user_question"
+    static let maxQuestionChars = 300
+    static let maxOptionChars = 120
+    static let minOptions = 2
+    static let maxOptions = 5
+
+    static func parse(arguments: String) -> AskUserQuestionPayload? {
+        guard let data = arguments.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(JSONValue.self, from: data),
+              case .object(let raw) = decoded else { return nil }
+        guard case .string(let rawQuestion) = raw["question"] else { return nil }
+        let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, question.count <= maxQuestionChars else { return nil }
+        guard case .array(let rawOptions) = raw["options"] else { return nil }
+        var seen = Set<String>()
+        var options: [String] = []
+        for item in rawOptions {
+            guard case .string(let s) = item else { continue }
+            let text = s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+            guard !text.isEmpty, text.count <= maxOptionChars, !seen.contains(text) else { continue }
+            seen.insert(text)
+            options.append(text)
+        }
+        guard options.count >= minOptions, options.count <= maxOptions else { return nil }
+        let multiSelect: Bool
+        if case .bool(let b) = raw["multi_select"] { multiSelect = b } else { multiSelect = false }
+        let allowCustom: Bool
+        if case .bool(let b) = raw["allow_custom"] { allowCustom = b } else { allowCustom = true }
+        return AskUserQuestionPayload(question: question, options: options, multiSelect: multiSelect, allowCustom: allowCustom)
+    }
+}
+
+/// 用户对结构化追问的回答；dismissed 表示任务已在别处完成或取消，无需回传结果
+enum AskUserQuestionAnswer: Equatable {
+    case submitted(selected: [String], custom: String)
+    case skipped
+    case dismissed
+
+    var toolResultPayload: (text: String, isError: Bool)? {
+        switch self {
+        case .submitted(let selected, let custom):
+            var parts: [String] = []
+            if !selected.isEmpty { parts.append("用户选择：" + selected.joined(separator: "、")) }
+            let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { parts.append("补充说明：" + trimmed) }
+            guard !parts.isEmpty else {
+                return ("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", true)
+            }
+            return (parts.joined(separator: "\n"), false)
+        case .skipped:
+            return ("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", true)
+        case .dismissed:
+            return nil
+        }
+    }
 }
 
 /// GET /api/config、POST /api/config/ops 的返回：账号下的配置（不含密钥）、版本号、已保存密钥的键名
