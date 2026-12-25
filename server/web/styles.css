@@ -3193,15 +3193,16 @@ button.dt-chip { cursor: pointer; }
 .page-inner .section-head {align-items:center}
 .page-inner .section-head h2 {font-size:var(--fs-md);letter-spacing:0}
 .page-inner .section {margin-block:24px}
-.settings-page { max-width: 920px; }
-.settings-shell {
+.settings-page {
+  max-width: 920px;
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
-  gap: 24px;
+  column-gap: 24px;
   align-items: start;
 }
-.settings-content { min-width: 0; }
-.settings-content > [role=tabpanel] > .section:first-child { margin-top: 0; }
+.settings-page > .page-title { grid-column: 1 / -1; }
+.settings-page > [role=tabpanel] { min-width: 0; }
+.settings-page > [role=tabpanel] > .section:first-child { margin-top: 0; }
 .settings-tabs {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3241,7 +3242,7 @@ button.dt-chip { cursor: pointer; }
 .settings-tabs button:focus-visible { outline: 2px solid var(--action); }
 .account-ver { font-size: var(--fs-xs); color: var(--ink-3); }
 @media (max-width: 820px) {
-  .settings-shell { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .settings-page { display: block; }
   .settings-tabs {
     position: static;
     grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -214,13 +214,11 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
         {info && info.spacesEnabled !== false && <Link className="btn sm" href={"/spaces?org=" + encodeURIComponent(info.id)}>{t("团队空间")}</Link>}
         {status}
         {info?.id === id && <div key={info.role}>
-          <div className="tabs org-tabs" role="tablist" aria-label={t("组织管理")}>
+          <div className="tabs org-tabs" role="group" aria-label={t("组织管理")}>
             {tabs.map(([k, l], idx) => (
               <button
                 key={k}
-                role="tab"
-                aria-selected={tab === k}
-                tabIndex={tab === k ? 0 : -1}
+                aria-pressed={tab === k}
                 className={tab === k ? "on" : ""}
                 onClick={() => { if (admin && k !== tab) reload(); select({ id, role: info.role, tab: k }); }}
                 onKeyDown={(e) => {

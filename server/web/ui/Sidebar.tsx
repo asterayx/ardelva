@@ -30,6 +30,7 @@ import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 
 import symbol from "../symbol.svg";
+import { BuildVersions } from "./BuildVersions";
 
 const RECENT = 5;
 /// 侧栏里列出的对话个数（其余的在「全部对话」页）
@@ -203,6 +204,7 @@ export function Sidebar({ open, demoReader = false, userEmail }: { open: boolean
           <Link href="/settings" className="icon-btn" title={t("设置")} aria-label={t("设置")} aria-current={location.startsWith("/settings")?"page":undefined}><Settings size={16}/></Link>
           <span className="demo-account"><span>{t("只读管理员")}</span>{userEmail && <span className="demo-account-email" title={userEmail}>{userEmail}</span>}</span>
         </> : <><i />{connection === "online" ? t("已连接") : mismatch ? t("访问地址不对，连不上（见页面顶部）") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
+        <BuildVersions className="conn-ver" />
       </div>
       <ResizeHandle />
       <TreeDialogs />
