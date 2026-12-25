@@ -2,7 +2,7 @@ import { clock } from "./clock";
 import {
   browserStore,
   commitLocal,
-  engine,
+  configureSqlEngine,
   evictWarmSession,
   executeLocalCore,
   localRequestCore,
@@ -15,12 +15,13 @@ import {
   type Store,
 } from "./deviceCore";
 import { runInDeviceWorker } from "./deviceWorkerClient";
-import type { deviceRequest } from "./deviceService";
+import { sqlite, type deviceRequest } from "./deviceService";
+
+export const engine = configureSqlEngine(sqlite());
 
 export {
   browserStore,
   commitLocal,
-  engine,
   evictWarmSession,
   prepare,
   readReplica,

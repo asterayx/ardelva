@@ -1,12 +1,13 @@
 import type { DeviceWorkerReply, DeviceWorkerRequest } from "./deviceWorker";
 
 type Pending = {
-  resolve: (value: { response: Response; events: [string, string | null][] }) => void;
+  resolve: (value: { response: Response; events: [string, string | null][] } | null) => void;
   reject: (reason: unknown) => void;
   cleanup?: () => void;
 };
 
 let worker: Worker | null | false = null;
+let workerReady = false;
 let nextId = 0;
 const pending = new Map<number, Pending>();
 
@@ -25,6 +26,7 @@ function getWorker(): Worker | null {
   try {
     const w = new Worker(new URL("./deviceWorker.ts", import.meta.url), { type: "module" });
     w.addEventListener("message", (event: MessageEvent<DeviceWorkerReply>) => {
+      workerReady = true;
       const msg = event.data;
       const entry = pending.get(msg.id);
       if (!entry) return;
@@ -40,10 +42,13 @@ function getWorker(): Worker | null {
       }
     });
     w.addEventListener("error", (event) => {
+      event.preventDefault();
+      const ready = workerReady;
       const err = new Error(event.message || "本机知识库后台线程异常");
       for (const [, entry] of pending) {
         entry.cleanup?.();
-        entry.reject(err);
+        if (ready) entry.reject(err);
+        else entry.resolve(null);
       }
       pending.clear();
       try { w.terminate(); } catch { /* ignore */ }

@@ -1,4 +1,7 @@
-import { localRequestCore } from "./deviceCore";
+import { configureSqlEngine, localRequestCore } from "./deviceCore";
+import { sqlite } from "./deviceService";
+
+configureSqlEngine(sqlite());
 
 export type DeviceWorkerRequest = {
   id: number;

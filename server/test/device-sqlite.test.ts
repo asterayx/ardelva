@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import initSqlJs from "sql.js/dist/sql-asm.js";
 import {
-  engine,
+  configureSqlEngine,
   evictWarmSession,
   executeLocalCore,
   warmSessionGeneration,
   type Store,
 } from "../web/lib/deviceCore";
+
+const engine = configureSqlEngine(initSqlJs());
 
 function fakeVaultStore(vaultName: string) {
   const data = new Map<string, unknown>();

@@ -142,7 +142,8 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
   } finally {db.close();}
 }
 
-let active:Promise<void>|undefined;
+type SyncOutcome = { ok: true } | { ok: false; error: unknown };
+let active:Promise<SyncOutcome>|undefined;
 let timer:number|undefined;
 let again=false, ready=false, failures=0;
 export function stopPersonal() {
@@ -158,72 +159,78 @@ export function schedulePersonal(delay=250) {
   if (active) again=true;
   else useReplica.setState({phase:"pending"});
   window.clearTimeout(timer);
-  timer=window.setTimeout(()=>void startSync().catch(()=>{}),delay);
+  timer=window.setTimeout(()=>{ void startSync(); },delay);
 }
 
-export function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
-  return startSync(consent,mass,restore,audit,false);
+export async function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
+  const outcome=await startSync(consent,mass,restore,audit,false);
+  if (!outcome.ok) throw outcome.error;
 }
 
 // 前台命令要用命令发起之后的同步结果。正在进行的同步可能在命令发起前就读过服务器
 // （网络请求在锁外进行），所以等它结束后再同步一轮，不直接沿用。
 function synchronizeAfterNow():Promise<void> {
   const pending=active;
-  return pending ? pending.catch(()=>{}).then(()=>synchronize()) : synchronize();
+  return pending ? pending.then(()=>synchronize()) : synchronize();
 }
 
-function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<void> {
-  if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
+function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<SyncOutcome> {
+  if (!auth.syncedLibrary || auth.changed()) return Promise.resolve({ok:false,error:Error("登录身份已更新")});
   const user=auth.userId;
   if (active) {
     if (!consent && !mass && !restore && !audit) return active;
     // A foreground click must survive an already-running background check.
     // Never carry approval across a sign-out or an account change.
     const pending=active, token=auth.token;
-    return pending.catch(()=>{}).then(()=>{
-      if (auth.userId!==user || token!==auth.token || auth.changed()) throw Error("登录身份已更新");
-      return synchronize(consent,mass,restore,audit);
+    return pending.then(()=>{
+      if (auth.userId!==user || token!==auth.token || auth.changed()) return {ok:false,error:Error("登录身份已更新")};
+      return startSync(consent,mass,restore,audit,false);
     });
   }
   window.clearTimeout(timer);
   const current=()=>auth.syncedLibrary && !auth.changed() && auth.userId===user;
-  active=(async()=>{
-    if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
-    useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
-    // 后台同步可以复用另一页刚完成的结果，不能替用户确认迁移或删除。
-    await coordinateSync(user,current,async check=>{
-      do {
-        again=false;
-        if (await round(user,consent,mass,restore,audit,check)) again=true;
-        mass=restore=audit=false;
-      } while (again && current());
-      return useReplica.getState().phase!=="migration";
-    },async()=>{
-      if (consent || mass || restore || audit || again || !background) return false;
-      const state=await readReplica(user,["replica.pending","replica.local"]);
-      if (again || !current() || state.get("replica.pending") || state.get("replica.local")==null) return false;
-      useReplica.setState({pendingItems:0});
-      return true;
-    });
-    if (!current()) return;
-    const recovered = !ready && failures > 0;
-    ready=true;
-    failures=0;
-    // A failed initial manifest may have had no changes to signal on retry.
-    if (recovered) signalChange("notes");
-    if (useReplica.getState().phase!=="migration") {
-      useReplica.setState({phase:"synced",last:Date.now()});
-      warmOfflineShell();
+  active=(async():Promise<SyncOutcome>=>{
+    try {
+      if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
+      useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
+      // 后台同步可以复用另一页刚完成的结果，不能替用户确认迁移或删除。
+      await coordinateSync(user,current,async check=>{
+        do {
+          again=false;
+          if (await round(user,consent,mass,restore,audit,check)) again=true;
+          mass=restore=audit=false;
+        } while (again && current());
+        return useReplica.getState().phase!=="migration";
+      },async()=>{
+        if (consent || mass || restore || audit || again || !background) return false;
+        const state=await readReplica(user,["replica.pending","replica.local"]);
+        if (again || !current() || state.get("replica.pending") || state.get("replica.local")==null) return false;
+        useReplica.setState({pendingItems:0});
+        return true;
+      });
+      if (!current()) return {ok:true};
+      const recovered = !ready && failures > 0;
+      ready=true;
+      failures=0;
+      // A failed initial manifest may have had no changes to signal on retry.
+      if (recovered) signalChange("notes");
+      if (useReplica.getState().phase!=="migration") {
+        useReplica.setState({phase:"synced",last:Date.now()});
+        warmOfflineShell();
+      }
+      return {ok:true};
+    } catch (e) {
+      if (current()) {
+        const error=String((e as Error)?.message || e);
+        const deletion=error.startsWith("待确认批量删除");
+        useReplica.setState({phase:deletion?"deletion":"failed",error});
+        if (!deletion) timer=window.setTimeout(()=>{ void startSync(); },Math.min(60000,2000*2**failures++));
+      }
+      return {ok:false,error:e};
+    } finally {
+      active=undefined;
     }
-  })().catch(e=>{
-    if (current()) {
-      const error=String(e?.message || e);
-      const deletion=error.startsWith("待确认批量删除");
-      useReplica.setState({phase:deletion?"deletion":"failed",error});
-      if (!deletion) timer=window.setTimeout(()=>void startSync().catch(()=>{}),Math.min(60000,2000*2**failures++));
-    }
-    throw e;
-  }).finally(()=>{active=undefined;});
+  })();
   return active;
 }
 
@@ -365,8 +372,8 @@ export async function personalRequest(path:string,init:RequestInit) {
       check();
       // A run started before this response might already have read the old cursor.
       // Never turn a failed pull into a retry of an accepted server command.
-      if (active) await active.catch(()=>{});
-      if (auth.syncedLibrary && auth.userId===user && !auth.changed()) await synchronize().catch(()=>{});
+      if (active) await active;
+      if (auth.syncedLibrary && auth.userId===user && !auth.changed()) await startSync(false,false,false,false,false);
     }
     return response;
   }
@@ -375,13 +382,13 @@ export async function personalRequest(path:string,init:RequestInit) {
     // Only a committed account replica can open before the network pass.
     // replica.id alone exists before the first download. Local edits still go
     // through localRequest and invalidate an older in-flight snapshot.
-    const syncing = startSync().catch((error:unknown) => ({error}));
+    const syncing = startSync();
     const cached = (await readReplica(user,["replica.local"])).get("replica.local");
     check();
     if (cached != null) ready = true;
     else {
-      const failure = await syncing;
-      if (failure && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw failure.error;
+      const outcome = await syncing;
+      if (!outcome.ok && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw outcome.error;
     }
   }
   check();

@@ -1,10 +1,20 @@
 import { tableDocument } from "../../src/library";
 import type { TableMeta } from "../../src/tables/types";
 import { changedPages, joinPages, pageSize } from "./sqlitePages";
-import type { Database, SqlValue } from "sql.js";
-import { deviceRequest, sqlite, syncTables } from "./deviceService";
+import type { Database, SqlJsStatic, SqlValue } from "sql.js";
+import { deviceRequest, syncTables } from "./deviceServiceCore";
 
-export const engine = sqlite();
+let configuredEngine: Promise<SqlJsStatic> | null = null;
+
+export function configureSqlEngine(promise: Promise<SqlJsStatic>): Promise<SqlJsStatic> {
+  configuredEngine = promise;
+  return promise;
+}
+
+export function getSqlEngine(): Promise<SqlJsStatic> {
+  if (!configuredEngine) throw Error("SQLite 引擎尚未初始化");
+  return configuredEngine;
+}
 
 export type Store = {
   nativePages?: Parameters<typeof deviceRequest>[5];
@@ -248,7 +258,7 @@ export async function prepare(db: Database) {
 }
 
 export async function syncNativeTables(store: Store, send: (input: unknown) => Promise<unknown>) {
-  const SQL = await engine;
+  const SQL = await getSqlEngine();
   const db = new SQL.Database((await store.read("sqlite")) as Uint8Array | undefined);
   try {
     await prepare(db);
@@ -267,7 +277,7 @@ export async function executeLocalCore(
   timeZone: string,
   apps?: Parameters<typeof deviceRequest>[6],
 ): Promise<{ response: Response; events: [string, string | null][] }> {
-  const SQL = await engine;
+  const SQL = await getSqlEngine();
   const vaultName = store.vaultName;
   let session: WarmSession | null = null;
   let db: Database | null = null;
