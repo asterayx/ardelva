@@ -532,11 +532,10 @@ export class Org extends DurableObject<Env> {
           if(!member)throw new HttpError("不是组织成员",403);
           return {actor:demo?"demo-viewer":member.user_id,admin:isAdmin(member.role),demo:!!demo};
         };
-        identity();
-        const owner=this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active'").toArray()[0];
+        const me=identity();
+        const owner=!me.demo?this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active'").toArray()[0]:undefined;
         if(owner)this.ctx.storage.transactionSync(()=>this.spaces.ensureCompanyBrand(owner.user_id));
         if(path==="/internal/company-brand") {
-          const me=identity();
           return json({org:this.id,company:this.name,...this.ctx.storage.transactionSync(()=>this.spaces.companyBrandPage(me.actor,me.admin,me.demo,b.create===true))});
         }
         const readFile=async(space:string,id:string)=>{
@@ -608,7 +607,7 @@ export class Org extends DurableObject<Env> {
         const result=await rankPassages(this.sql,docs,text,config,k=>this.readSecret(k),validate,
           first.rooms,first.denied,complete,AbortSignal.timeout(18000),Number(this.env.ORG_VECTOR_LIMIT),provider);
         validate(result.sources);
-        this.audit(actor,"assistant.knowledge",null,result.sources.map(d=>d.id).join(","));
+        if (!visitor) this.audit(actor,"assistant.knowledge",null,result.sources.map(d=>d.id).join(","));
         return spaceJSON({org:this.id,company:this.name,...result,partial:partial||result.partial});
       }
       case "/internal/overlay": {

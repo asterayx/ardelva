@@ -78,10 +78,19 @@ export class CompanySkills {
       const file=current.selected.find(s=>key(s)===key(content.skill))?.file;
       if(file){
         const found=content.files.find(f=>f.path===file);
-        if(!found)throw new ToolError("企业技能参考文件已删除，请重新加载技能");
-        const text=found.text ?? new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(Uint8Array.from(atob(found.bytes??""),c=>c.charCodeAt(0)));
-        if(text.length>100000)throw new ToolError("技能参考文件过长");
-        lines.push(`\n### ${path}/${file}\n${text}`);
+        if(!found){
+          const cleaned=current.selected.map(s=>key(s)===key(content.skill)?{org:s.org,id:s.id}:s);
+          current.selected=cleaned;
+          this.save(conv,cleaned);
+          const nextStamp=await sha256(JSON.stringify({list:current.list,selected:cleaned,contents:current.contents}));
+          this.snapshots.set(conv,nextStamp);
+          this.store.setKV("company.skills.snapshot."+conv,nextStamp);
+          lines.push(`\n（注：之前加载的参考文件 ${path}/${file} 已被移除，已自动切换为最新技能说明。）`);
+        }else{
+          const text=found.text ?? new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(Uint8Array.from(atob(found.bytes??""),c=>c.charCodeAt(0)));
+          if(text.length>100000)throw new ToolError("技能参考文件过长");
+          lines.push(`\n### ${path}/${file}\n${text}`);
+        }
       }
     }
     if(!this.env.SANDBOX)lines.push("当前部署未启用代码沙盒，不能声称已运行技能脚本；可以使用技能说明进行写作和分析。");
