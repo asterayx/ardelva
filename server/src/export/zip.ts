@@ -33,10 +33,14 @@ class Bytes {
   le32(v: number) { this.append(new Uint8Array([v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff])); }
   append(b: Uint8Array) { this.parts.push(b); this.length += b.length; }
   appendAll(other: Bytes) { for (const p of other.parts) this.append(p); }
+  copyTo(out: Uint8Array, offset: number): number {
+    let o = offset;
+    for (const p of this.parts) { out.set(p, o); o += p.length; }
+    return o;
+  }
   concat(): Uint8Array {
     const out = new Uint8Array(this.length);
-    let o = 0;
-    for (const p of this.parts) { out.set(p, o); o += p.length; }
+    this.copyTo(out, 0);
     return out;
   }
 }
@@ -81,15 +85,21 @@ export class ZipWriter {
   }
 
   finish(): Uint8Array {
-    const out = new Bytes();
-    out.appendAll(this.body);
-    out.appendAll(this.central);
-    out.le32(0x06054b50);
-    out.le16(0); out.le16(0);
-    out.le16(this.count); out.le16(this.count);
-    out.le32(this.central.length);
-    out.le32(this.body.length);
-    out.le16(0);
-    return out.concat();
+    const bodyLen = this.body.length;
+    const centralLen = this.central.length;
+    const out = new Uint8Array(bodyLen + centralLen + 22);
+    let o = 0;
+    o = this.body.copyTo(out, o);
+    o = this.central.copyTo(out, o);
+    const dv = new DataView(out.buffer, out.byteOffset + o, 22);
+    dv.setUint32(0, 0x06054b50, true);
+    dv.setUint16(4, 0, true);
+    dv.setUint16(6, 0, true);
+    dv.setUint16(8, this.count, true);
+    dv.setUint16(10, this.count, true);
+    dv.setUint32(12, centralLen, true);
+    dv.setUint32(16, bodyLen, true);
+    dv.setUint16(20, 0, true);
+    return out;
   }
 }
