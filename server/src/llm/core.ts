@@ -64,6 +64,8 @@ export interface CompleteOptions {
   thinkingTokenBudget?: number;
   /// 结构化输出约束（支持的模型/网关优先走原生约束解码，400/422 不支持时客户端自动缓存降级）
   responseFormat?: ResponseFormat;
+  /// 禁止本次调用工具但保留 tools 定义（用于熔断/子代理收尾：Anthropic 要求历史含 tool_use 时必须定义 tools）
+  toolChoice?: "auto" | "none";
 }
 
 /// 实际发给模型的 effort

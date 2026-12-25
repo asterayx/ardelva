@@ -715,8 +715,9 @@ export class Runner {
       stepNo += 1;
       const lastStep = runLog?.stepDetails?.at(-1);
       const lastActualInput = lastStep && lastStep.index > compactedAfterStepIndex && lastStep.inputTokens > 0 ? lastStep.inputTokens : null;
+      const toolSchemaTokens = estimateTextTokens(JSON.stringify(hasUploads ? specs : withoutUploads));
       const { history, system, attachments, compacted } = await span(`第 ${stepNo} 步：组装请求`, async () => {
-        const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput);
+        const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput, toolSchemaTokens);
         const history = ctxRes.history;
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
@@ -737,7 +738,7 @@ export class Runner {
       const turnMessages = turnStart >= 0 ? history.slice(turnStart) : history;
       const estimatedTokens = Math.max(
         estimateTokens(history) + estimateTextTokens(system),
-        !compacted && lastActualInput ? lastActualInput : 0,
+        !compacted && lastActualInput ? Math.max(0, lastActualInput - toolSchemaTokens) : 0,
       );
       const mw = await runBeforeModel(this.middlewares, {
         convId, run, maxSteps, provider, history, turnMessages, estimatedTokens, runLog, language,
@@ -747,7 +748,8 @@ export class Runner {
         return this.finish(convId, mw.stop.status, mw.stop.status === "error" ? mw.stop.note : undefined);
       }
       const modelMessages = appendMiddlewareNotices(history, mw.injections);
-      const modelTools = mw.disableTools ? [] : (hasUploads ? specs : withoutUploads);
+      const modelTools = hasUploads ? specs : withoutUploads;
+      const toolChoice = mw.disableTools ? "none" : undefined;
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.store.lastUserMessage(convId);
       this.setStatus(run, "思考中…");
@@ -769,7 +771,7 @@ export class Runner {
       let firstToken: number | null = null;
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
-          system, messages: modelMessages, tools: modelTools, attachments, signal, effort,
+          system, messages: modelMessages, tools: modelTools, toolChoice, attachments, signal, effort,
           budgetTurn: run?.budgetTurn, pageCache, cacheKey: convId, beforeSend: checkRoute,
           onPages: (done, total) => {
             if (!run || signal.aborted) return;
@@ -882,7 +884,8 @@ export class Runner {
             ? this.t("助理需要你确认一个问题，点开选择")
             : tool.deviceName ? this.t("需要在「{device}」上执行「{tool}」，点开继续", { device: tool.deviceName, tool: tool.name })
               : this.t("需要在设备上执行「{tool}」，点开继续", { tool: tool.name });
-          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), pushBody, tool.deviceId);
+          const pushTarget = tool.name === ASK_USER_QUESTION_TOOL ? null : tool.deviceId;
+          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), pushBody, pushTarget);
         } else if (!tool && !this.h.hasClients()) {
           this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), this.t("确认是否执行「{tool}」", { tool: actionable[0].name }));
         }
@@ -1623,6 +1626,7 @@ Time zone: ${this.timeZone()}`;
     signal: AbortSignal,
     triggerId?: string,
     lastActualInputTokens?: number | null,
+    toolTokens = 0,
   ): Promise<{ history: ChatMessage[]; compacted: boolean }> {
     const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
@@ -1635,6 +1639,7 @@ Time zone: ${this.timeZone()}`;
     if (!shouldProactivelyCompact({
       historyTokens: estimateTokens(history),
       systemTokens,
+      toolTokens,
       lastActualInputTokens,
       budget,
     })) {

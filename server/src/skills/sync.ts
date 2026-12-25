@@ -147,9 +147,10 @@ export class SkillSandboxSync {
       written += 1;
     }
 
+    // Only prune files previously staged by SkillSandboxSync (prevDigests), never deleting caches/outputs created by skill scripts.
     const stale = listingTruncated
       ? []
-      : [...haveSize.keys()].filter((rel) => !desiredPaths.has(rel) && isSafeRelativePath(rel));
+      : [...haveSize.keys()].filter((rel) => prevDigests.has(rel) && !desiredPaths.has(rel) && isSafeRelativePath(rel));
     let removed = 0;
     let cleanupFailed = false;
     if (stale.length) {
@@ -158,20 +159,29 @@ export class SkillSandboxSync {
         "import json, os",
         `base = os.path.realpath(${JSON.stringify(dir)})`,
         `rels = json.loads(${JSON.stringify(JSON.stringify(stale))})`,
+        "removed = 0",
         "for rel in rels:",
         "    p = os.path.realpath(os.path.join(base, rel))",
         "    if p.startswith(base + os.sep) and os.path.isfile(p):",
         "        os.remove(p)",
+        "        removed += 1",
+        "print(removed)",
       ].join("\n");
       try {
         const res = await box.runPython(crypto.randomUUID(), script, 10);
-        if (res.exitCode === 0) removed = stale.length;
-        else cleanupFailed = true;
+        if (res.exitCode === 0) {
+          const parsed = Number.parseInt(res.stdout.trim(), 10);
+          removed = Number.isFinite(parsed) && parsed >= 0 ? parsed : stale.length;
+        } else {
+          cleanupFailed = true;
+        }
       } catch {
         cleanupFailed = true;
       }
     }
 
+    // Refresh insertion order for true LRU eviction.
+    this.digests.delete(cacheKey);
     this.digests.set(cacheKey, nextDigests);
     if (this.digests.size > 200) {
       const oldest = this.digests.keys().next().value;

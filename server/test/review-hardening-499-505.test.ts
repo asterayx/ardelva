@@ -1,13 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Runner, type RunHost } from "../src/runner";
-import { buildCompactionPrompt, groupCompactionUnits } from "../src/runner-compact";
+import { buildCompactionPrompt, groupCompactionUnits, shouldProactivelyCompact } from "../src/runner-compact";
 import { eligibleExploreTools, runExploreSubagent } from "../src/tools/explore";
 import { ASK_USER_QUESTION_TOOL, askUserQuestionTool } from "../src/tools/ask-user";
 import { SkillSandboxSync, SANDBOX_LIST_LIMIT } from "../src/skills/sync";
 import {
   completeStructured,
+  currentStructuredContext,
+  DEFAULT_STRUCTURED_TIMEOUT_MS,
   extractJsonCandidates,
+  llmClient,
   parseJsonValue,
   resetStructuredMetrics,
   StructuredValidationError,
@@ -690,15 +693,24 @@ test("P2-01 / P2-02：沙盒同长度改写触发重写、源文件读取失败�
   const enc = (s: string) => new TextEncoder().encode(s);
   const sig = new AbortController().signal;
 
-  // 1. Initial write
-  const r1 = await sync.sync(box, "c1", "/workspace/skills/s1", [{ rel: "a.txt", read: async () => enc("AAA") }], sig);
-  assert.deepEqual(r1, { written: 1, skipped: 0, removed: 0 });
+  // 1. Initial write (two managed skill files)
+  const r1 = await sync.sync(box, "c1", "/workspace/skills/s1", [
+    { rel: "a.txt", read: async () => enc("AAA") },
+    { rel: "old.txt", read: async () => enc("OLD") },
+  ], sig);
+  assert.deepEqual(r1, { written: 2, skipped: 0, removed: 0 });
 
   // 2. P2-01: Another sandbox process mutates a.txt from "AAA" to "BBB" (identical length 3)
+  // and a skill script creates its own local cache file `script_cache.json` (must NOT be deleted!)
   files.set("/workspace/skills/s1/a.txt", enc("BBB"));
-  const r2 = await sync.sync(box, "c1", "/workspace/skills/s1", [{ rel: "a.txt", read: async () => enc("AAA") }], sig);
-  assert.deepEqual(r2, { written: 1, skipped: 0, removed: 0 });
+  files.set("/workspace/skills/s1/script_cache.json", enc("{}"));
+  const r2 = await sync.sync(box, "c1", "/workspace/skills/s1", [
+    { rel: "a.txt", read: async () => enc("AAA") },
+    { rel: "old.txt", read: async () => enc("OLD") },
+  ], sig);
+  assert.deepEqual(r2, { written: 1, skipped: 1, removed: 0 });
   assert.equal(new TextDecoder().decode(files.get("/workspace/skills/s1/a.txt")), "AAA");
+  assert.equal(files.has("/workspace/skills/s1/script_cache.json"), true, "script-created file must be preserved");
 
   // 3. P2-02: Source read() returning null aborts sync and does NOT delete existing file
   await assert.rejects(
@@ -707,18 +719,152 @@ test("P2-01 / P2-02：沙盒同长度改写触发重写、源文件读取失败�
   );
   assert.equal(files.has("/workspace/skills/s1/a.txt"), true);
 
-  // 4. P2-02: Cleanup failure surfaces cleanupFailed=true
-  files.set("/workspace/skills/s1/stale.txt", enc("old"));
+  // 4. P2-02: Removing previously-synced `old.txt` when cleanup fails surfaces cleanupFailed=true
   cleanupExitCode = 1;
   const r4 = await sync.sync(box, "c1", "/workspace/skills/s1", [{ rel: "a.txt", read: async () => enc("AAA") }], sig);
   assert.equal(r4.removed, 0);
   assert.equal(r4.cleanupFailed, true);
+  assert.equal(files.has("/workspace/skills/s1/script_cache.json"), true);
 
   // 5. P2-02: Listing hit 500-item truncation limit -> skips stale deletion and sets listingTruncated=true
   cleanupExitCode = 0;
   fakeExtraListing = SANDBOX_LIST_LIMIT;
+  // Re-stage old.txt first then hit truncated list
   const r5 = await sync.sync(box, "c1", "/workspace/skills/s1", [{ rel: "a.txt", read: async () => enc("AAA") }], sig);
   assert.equal(r5.listingTruncated, true);
   assert.equal(r5.removed, 0);
-  assert.equal(files.has("/workspace/skills/s1/stale.txt"), true);
+  assert.equal(files.has("/workspace/skills/s1/old.txt"), true);
 });
+
+// MARK: Agent #2 Findings — toolChoice="none", compaction toolTokens, opt-in timeout, nested context isolation, CRLF note_edit
+
+test("Agent#2 P1-3：Anthropic / OpenAI 禁用工具时保留 tools 并传 tool_choice=none，400 不支持时降级去掉 tool_choice", async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. Anthropic sends tools + tool_choice:{type:"none"}, falls back cleanly if gateway rejects tool_choice
+    const anthBodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      anthBodies.push(body);
+      if (anthBodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: "tool_choice none is not supported" } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "done" }], stop_reason: "end_turn" }), { status: 200 });
+    }) as typeof fetch;
+
+    const anth = new AnthropicClient({
+      id: "p-a2", name: "Anth", format: "anthropic", baseURL: "https://anth-tc.example/v1",
+      model: "claude-test", maxTokens: 512, effort: "", stream: false,
+    }, "sk-test");
+    const toolSpec = [{ name: "note_search", description: "s", schema: { type: "object", properties: {} } }];
+    const rA = await anth.complete({
+      system: "s", messages: [newMessage("user", { text: "hi" })], tools: toolSpec, toolChoice: "none", noStream: true,
+    });
+    assert.equal(rA.text, "done");
+    assert.equal(anthBodies.length, 2);
+    assert.ok(Array.isArray(anthBodies[0].tools) && (anthBodies[0].tools as unknown[]).length === 1);
+    assert.deepEqual(anthBodies[0].tool_choice, { type: "none" });
+    assert.ok(Array.isArray(anthBodies[1].tools) && (anthBodies[1].tools as unknown[]).length === 1);
+    assert.equal(anthBodies[1].tool_choice, undefined);
+
+    // 2. OpenAI sends tools + tool_choice:"none"
+    const oaiBodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      oaiBodies.push(body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "done" } }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const oai = new OpenAIClient({
+      id: "p-o2", name: "OAI", format: "openai", baseURL: "https://oai-tc.example/v1",
+      model: "gpt-test", maxTokens: 512, effort: "", stream: false,
+    }, "sk-test");
+    const rO = await oai.complete({
+      system: "s", messages: [newMessage("user", { text: "hi" })], tools: toolSpec, toolChoice: "none", noStream: true,
+    });
+    assert.equal(rO.text, "done");
+    assert.equal(oaiBodies[0].tool_choice, "none");
+    assert.ok(Array.isArray(oaiBodies[0].tools) && (oaiBodies[0].tools as unknown[]).length === 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Agent#2 P1-6 / P1-7 / P2-3：主动压缩扣除 toolTokens 防死循环、结构化默认不强限 45s、嵌套调用不泄漏 structuredStorage", async () => {
+  // P1-6: Small budget (8000) with large MCP tool schema (5000) + tiny history (2000) must NOT loop compaction
+  assert.equal(shouldProactivelyCompact({
+    historyTokens: 2000,
+    systemTokens: 1500,
+    toolTokens: 5000,
+    lastActualInputTokens: 9000,
+    budget: 8000,
+  }), false);
+
+  // Genuine large history exceeding budget via provider usage still triggers compaction
+  assert.equal(shouldProactivelyCompact({
+    historyTokens: 5000,
+    systemTokens: 1500,
+    toolTokens: 2000,
+    lastActualInputTokens: 11000,
+    budget: 8000,
+  }), true);
+
+  // P1-7: Default timeout is opt-in (0)
+  assert.equal(DEFAULT_STRUCTURED_TIMEOUT_MS, 0);
+
+  // P2-3: Exiting structuredStorage inside llmClient prevents nested calls from inheriting outer responseFormat
+  const origFetch = globalThis.fetch;
+  let innerCtxInsideFetch: unknown = "unset";
+  try {
+    globalThis.fetch = (async () => {
+      innerCtxInsideFetch = currentStructuredContext();
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const client = llmClient({
+      id: "p-nest", name: "Nest", format: "openai", baseURL: "https://nest.example/v1",
+      model: "gpt-test", maxTokens: 512, effort: "", stream: false,
+    }, "sk-test", "测试");
+
+    const res = await completeStructured({
+      label: "嵌套隔离",
+      system: "s",
+      user: "u",
+      responseFormat: { type: "json_object" },
+      call: async (sys, usr, sig) => {
+        const r = await client.complete({
+          system: sys,
+          messages: [newMessage("user", { text: usr })],
+          tools: [],
+          signal: sig,
+        });
+        return r.text;
+      },
+      validate: (v) => v as { ok: boolean },
+    });
+    assert.equal(res.value.ok, true);
+    assert.equal(innerCtxInsideFetch, undefined, "structuredStorage must be exited before inner.complete runs");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Agent#2 P2-8：CRLF 笔记在 LF old_text 唯一匹配时自动等价替换并保持 CRLF 换行", async () => {
+  const { noteTools } = await import("../src/notes/tools");
+  let savedContent = "";
+  const crlfDoc = "# 标题\r\n第一行\r\n第二行\r\n第三行\r\n";
+  const fakeNotes = {
+    find: () => ({ id: "n1", path: "demo.md", kind: "md", rev: 1, content: crlfDoc }),
+    embedChatFiles: async (s: string) => s,
+    notify: () => undefined,
+    saveMd: async (arg: { content: string }) => {
+      savedContent = arg.content;
+      return { note: { path: "demo.md", rev: 2 } };
+    },
+  };
+  const tools = noteTools(fakeNotes as unknown as Parameters<typeof noteTools>[0]);
+  const edit = tools.find((t) => t.name === "note_edit")!;
+  await edit.run!({ path: "demo.md", old_text: "第一行\n第二行", new_text: "第一行改\n第二行改" }, baseCtx());
+  assert.equal(savedContent, "# 标题\r\n第一行改\r\n第二行改\r\n第三行\r\n");
+});
+

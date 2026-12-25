@@ -77,7 +77,7 @@ export function resetStructuredMetrics() {
   metrics.clear();
 }
 
-export const DEFAULT_STRUCTURED_TIMEOUT_MS = 45_000;
+export const DEFAULT_STRUCTURED_TIMEOUT_MS = 0;
 
 export interface CompleteStructuredOptions<T> {
   label: string;
@@ -91,7 +91,7 @@ export interface CompleteStructuredOptions<T> {
   validate: (parsed: unknown, rawText: string) => T;
   /** Number of validation/parse repair retries after the initial attempt (default: 1). */
   maxRepairs?: number;
-  /** Overall timeout across attempts in ms (default: 45_000; 0 disables internal timer). */
+  /** Optional overall timeout across attempts in ms (default: 0 = no internal timer, rely on caller signal / transport timeout). */
   timeoutMs?: number;
   signal?: AbortSignal;
   /** If returns false for a thrown validation error, stop retrying immediately (e.g. semantic 422). */

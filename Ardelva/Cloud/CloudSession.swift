@@ -1056,7 +1056,10 @@ final class CloudSession {
         // 服务器把设备工具交给某一台设备（见 PROTOCOL.md「设备工具」）：不是给自己的就不执行。
         // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
         // 确认也一样：服务器交给了发出这轮消息的设备时，别的设备不弹框（那台断开后服务器会改成不指定，再发一次）
-        if let target = call.deviceId, target != sessionID { return }
+        // 新版客户端支持 ask_user_question 时，与 Web 一致允许跨端接续作答（服务端仍保留 deviceId 保护旧版 App），
+        // 避免在网页发起提问后关闭标签页导致手机/Mac 对话永久卡死；多端并发提交由服务端 409 already_answered 仲裁。
+        let isQuestion = !call.isApproval && call.name == AskUserQuestionPayload.toolName
+        if !isQuestion, let target = call.deviceId, target != sessionID { return }
         let reqID = call.requestId ?? call.callId
         let key = "\(syncKey)/\(convID.uuidString)/\(call.kind)/\(reqID)"
         guard !inFlight.contains(key) else { return }
@@ -1066,7 +1069,6 @@ final class CloudSession {
             Task { await self.deliver(key) }
             return
         }
-        let isQuestion = !call.isApproval && call.name == AskUserQuestionPayload.toolName
         if isQuestion, let saved = loadPersistedQuestionAnswers()[key] {
             // 上次提交答案前 App 被杀/断网：恢复并直接补发，无需重复打扰用户
             let body = CloudToolResultBody(requestId: saved.requestId, callId: saved.callId,

@@ -201,7 +201,8 @@ export async function runExploreSubagent(
       const res = await withApiLabel({ kind: "llm", note: "explore" }, () => client.complete({
         system,
         messages: stepMessages,
-        tools: isFinalStep ? [] : specs,
+        tools: specs,
+        toolChoice: isFinalStep ? "none" : undefined,
         signal: combinedSignal,
         effort: "low",
         noStream: true,

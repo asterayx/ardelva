@@ -47,7 +47,10 @@ export class AnthropicClient implements LLMClient {
     });
     if (p.serverWebSearch) tools.push({ type: "web_search_20260209", name: "web_search" });
     if (cache && tools.length) tools[tools.length - 1].cache_control = { type: "ephemeral" };
-    if (tools.length) settings.tools = tools;
+    if (tools.length) {
+      settings.tools = tools;
+      if (o.toolChoice === "none") settings.tool_choice = { type: "none" };
+    }
 
     if (p.thinkingSummary) settings.thinking = { type: "adaptive", display: "summarized" };
     const effort = effortOf(p, o);
@@ -88,6 +91,9 @@ export class AnthropicClient implements LLMClient {
         }
         resp = await request();
         learnedAnthropicFormatUnsupported.add(formatKey);
+      } else if (body.tool_choice !== undefined && error instanceof LLMError && (error.status === 400 || error.status === 422) && /tool_choice/i.test(error.message)) {
+        delete body.tool_choice;
+        resp = await request();
       } else {
         throw error;
       }

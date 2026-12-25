@@ -66,7 +66,7 @@ export function QuestionCard({ convId, p, identity }: { convId: string; p: Pendi
   };
 
   const skip = () => {
-    void finish("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", true);
+    void finish("用户跳过了选择，请基于最合理的默认方案继续或直接说明。", false);
   };
 
   if (!payload) {
@@ -115,7 +115,7 @@ export function QuestionCard({ convId, p, identity }: { convId: string; p: Pendi
           maxLength={300}
           placeholder={t("其他想法或补充（选填）…")}
           onChange={(e) => setCustom(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && canSubmit) { e.preventDefault(); submit(); } }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && canSubmit) { e.preventDefault(); submit(); } }}
         />
       )}
       {error && <div className="error-text" style={{ marginBottom: 10 }}>{error}</div>}

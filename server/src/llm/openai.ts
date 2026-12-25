@@ -65,6 +65,7 @@ export class OpenAIClient implements LLMClient {
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
+      if (o.toolChoice === "none") settings.tool_choice = "none";
     } else if (o.responseFormat) {
       const rf = buildOpenAIResponseFormat(o.responseFormat, learnedResponseFormatFallback.get(effortKey));
       if (rf) settings.response_format = rf;
@@ -111,6 +112,11 @@ export class OpenAIClient implements LLMClient {
           } else {
             delete body.response_format;
           }
+          continue;
+        }
+        // 3. 兼容网关不支持 tool_choice="none"：去掉 tool_choice 保留 tools，依靠注入提示要求模型直接回答
+        if (body.tool_choice !== undefined && /tool_choice/i.test(error.message)) {
+          delete body.tool_choice;
           continue;
         }
         throw error;

@@ -163,7 +163,7 @@ final class SharedLogicTests: XCTestCase {
         XCTAssertEqual(submitted?.text, "用户选择：Markdown、Word\n补充说明：附目录")
 
         let skipped = AskUserQuestionAnswer.skipped.toolResultPayload
-        XCTAssertEqual(skipped?.isError, true)
+        XCTAssertEqual(skipped?.isError, false)
         XCTAssertTrue(skipped?.text.contains("跳过") == true)
 
         XCTAssertNil(AskUserQuestionAnswer.dismissed.toolResultPayload)

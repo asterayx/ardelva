@@ -33,6 +33,8 @@ export function estimateTokens(msgs: readonly ChatMessage[]): number {
 export interface CompactTriggerInput {
   historyTokens: number;
   systemTokens?: number;
+  /** Estimated tokens of tool schemas included in provider-reported lastActualInputTokens. */
+  toolTokens?: number;
   /** Provider-reported total input tokens from the latest completed step of this run, if any. */
   lastActualInputTokens?: number | null;
   budget: number;
@@ -41,12 +43,16 @@ export interface CompactTriggerInput {
 /**
  * Determine whether proactive compaction should run before the next model call.
  * Accounts for system prompt overhead and actual provider-reported usage when available
- * (Mistral Vibe auto-compact pattern) so compaction fires before context degradation.
+ * (Mistral Vibe auto-compact pattern) while subtracting static tool-schema overhead and
+ * avoiding futile compaction loops when history is already smaller than the retain floor.
  */
 export function shouldProactivelyCompact(input: CompactTriggerInput): boolean {
   const estimatedTotal = input.historyTokens + (input.systemTokens ?? 0);
   if (estimatedTotal > input.budget) return true;
-  if (typeof input.lastActualInputTokens === "number" && input.lastActualInputTokens > input.budget) return true;
+  if (typeof input.lastActualInputTokens === "number") {
+    const adjustedActual = Math.max(0, input.lastActualInputTokens - (input.toolTokens ?? 0));
+    if (adjustedActual > input.budget && input.historyTokens > input.budget * 0.45) return true;
+  }
   return false;
 }
 
