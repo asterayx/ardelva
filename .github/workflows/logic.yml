@@ -7,9 +7,9 @@ name: logic
 on:
   push:
     branches: [master]
-    paths: ["Ardelva/**", "ArdelvaTests/**", "server/web/styles.css", "Package.swift", "swiftpm/**", "server/test/fixtures/**", ".github/workflows/logic.yml"]
+    paths: ["Ardelva/**", "ArdelvaTests/**", "server/web/styles.css", "server/web/styles/**", "Package.swift", "swiftpm/**", "server/test/fixtures/**", ".github/workflows/logic.yml"]
   pull_request:
-    paths: ["Ardelva/**", "ArdelvaTests/**", "server/web/styles.css", "Package.swift", "swiftpm/**", "server/test/fixtures/**", ".github/workflows/logic.yml"]
+    paths: ["Ardelva/**", "ArdelvaTests/**", "server/web/styles.css", "server/web/styles/**", "Package.swift", "swiftpm/**", "server/test/fixtures/**", ".github/workflows/logic.yml"]
   workflow_dispatch:
 
 concurrency:
