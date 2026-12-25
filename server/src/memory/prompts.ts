@@ -1,3 +1,4 @@
+import { parseJsonValue } from "../llm/structured";
 import { MEMORY_CATEGORIES, type MemoryItem, type MemoryOp, type PageSuggestion, type SpeechFix } from "./model";
 
 // MARK: 字符串小工具（按 Unicode 码点计数，接近 Swift 的 Character）
@@ -181,16 +182,8 @@ export function line(m: MemoryItem, tz: string): string {
 }
 
 function jsonObject(text: string): Record<string, unknown> | null {
-  const s = text.trim();
-  const start = s.indexOf("{");
-  const end = s.lastIndexOf("}");
-  if (start < 0 || end < 0 || start >= end) return null;
-  try {
-    const obj = JSON.parse(s.slice(start, end + 1));
-    return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : null;
-  } catch {
-    return null;
-  }
+  const res = parseJsonValue<Record<string, unknown>>(text, "object");
+  return res.ok ? res.value : null;
 }
 
 /// 从模型输出中取出热词列表

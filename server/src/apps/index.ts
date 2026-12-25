@@ -1,6 +1,7 @@
 import { customerLimit, specialize, fieldKinds, results, type Definition, type Sources, type Binding, type SavedApp } from "./types";
 import type { ChatMessage } from "../protocol";
 import type { TablesService } from "../tables";
+import { completeStructured } from "../llm/structured";
 
 export class AppError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -179,16 +180,31 @@ export class LightApps {
     });
     const data = JSON.stringify({questions, tables, activities, previous, request});
     check(data.length <= 48000, "素材过长，请减少选中的内容");
-    const raw = await this.deps.complete(appPrompt + (input.language==="en" ? " Write all labels and instructions in English." : ""), data);
-    let value: unknown;
-    try { value = JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*/i,"").replace(/\x60{3}$/,"")); }
-    catch { throw new AppError("模型没有返回有效的应用定义，请重试"); }
-    if(value && typeof value==="object" && "scenario" in value) {
-      const {scenario,...base}=value;
-      value=scenario==="weekly" || scenario==="quote" || scenario==="leads"
-        ? specialize(definition(base),scenario,input.language) : base;
+    const system = appPrompt + (input.language==="en" ? " Write all labels and instructions in English." : "");
+    let def: Definition;
+    try {
+      const res = await completeStructured({
+        label: "轻应用生成",
+        system,
+        user: data,
+        expected: "object",
+        responseFormat: { type: "json_object" },
+        call: (sys, usr) => this.deps.complete(sys, usr),
+        validate: (parsed) => {
+          let value: unknown = parsed;
+          if (value && typeof value === "object" && "scenario" in value) {
+            const { scenario, ...base } = value as Record<string, unknown>;
+            value = scenario === "weekly" || scenario === "quote" || scenario === "leads"
+              ? specialize(definition(base), scenario, input.language) : base;
+          }
+          return definition(value);
+        },
+      });
+      def = res.value;
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError("模型没有返回有效的应用定义，请重试");
     }
-    const def=definition(value);
     return {definition:def, bindings:def.scenario==="weekly"?[]:bindings.map(b=>this.binding(b))};
   }
 }

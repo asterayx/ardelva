@@ -10,6 +10,14 @@ const FALLBACK_MODELS = new Set(["claude-fable-5-2", "claude-fable-5-1", "claude
 
 type Block = Record<string, any>;
 
+/// 报错里拒绝过 output_config.format（json_schema）的 Anthropic 兼容服务（地址 + 模型）
+const learnedAnthropicFormatUnsupported = new Set<string>();
+const ANTHROPIC_FORMAT_ERR_RE = /output_config|format|json_schema|structured/i;
+
+export function resetLearnedAnthropicFormatForTest() {
+  learnedAnthropicFormatUnsupported.clear();
+}
+
 /// Anthropic Messages API 客户端（官方 API 或兼容该格式的第三方服务）
 export class AnthropicClient implements LLMClient {
   constructor(private p: Provider, private apiKey: string) {}
@@ -36,7 +44,16 @@ export class AnthropicClient implements LLMClient {
 
     if (p.thinkingSummary) settings.thinking = { type: "adaptive", display: "summarized" };
     const effort = effortOf(p, o);
-    if (effort) settings.output_config = { effort };
+    const formatKey = rootBase(p) + " " + p.model;
+    const useSchemaFormat = !tools.length && o.responseFormat?.type === "json_schema" && !learnedAnthropicFormatUnsupported.has(formatKey);
+    if (effort || useSchemaFormat) {
+      const outputConfig: Record<string, unknown> = {};
+      if (effort) outputConfig.effort = effort;
+      if (useSchemaFormat && o.responseFormat?.type === "json_schema") {
+        outputConfig.format = { type: "json_schema", schema: o.responseFormat.schema };
+      }
+      settings.output_config = outputConfig;
+    }
     const betas: string[] = [];
     if (p.refusalFallback && official && FALLBACK_MODELS.has(p.model)) {
       settings.fallbacks = "default";
@@ -44,14 +61,30 @@ export class AnthropicClient implements LLMClient {
     }
     if (stream) settings.stream = true;
 
-    const body = fitRequest(p, o.messages, o.budgetTurn, history => {
+    const body: Record<string, unknown> = fitRequest(p, o.messages, o.budgetTurn, history => {
       const messages = convert(history, o.attachments ?? emptyAttachmentCache);
       if (cache) markLastForCache(messages);
       return { ...settings, messages };
     });
     const headers = providerHeaders(p, this.apiKey);
     if (betas.length) headers.set("anthropic-beta", betas.join(","));
-    const resp = await fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
+    const request = () => fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
+    let resp: Response;
+    try {
+      resp = await request();
+    } catch (error) {
+      if (useSchemaFormat && error instanceof LLMError && (error.status === 400 || error.status === 422) && ANTHROPIC_FORMAT_ERR_RE.test(error.message)) {
+        learnedAnthropicFormatUnsupported.add(formatKey);
+        const cfg = body.output_config as Record<string, unknown> | undefined;
+        if (cfg) {
+          delete cfg.format;
+          if (!Object.keys(cfg).length) delete body.output_config;
+        }
+        resp = await request();
+      } else {
+        throw error;
+      }
+    }
 
     if (!stream) {
       const obj: any = await resp.json();

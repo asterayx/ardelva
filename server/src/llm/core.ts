@@ -36,6 +36,10 @@ export function imageMimeOf(key: string): string {
 
 export const emptyAttachmentCache: AttachmentCache = { base64: () => undefined, text: () => undefined };
 
+export type ResponseFormat =
+  | { type: "json_object" }
+  | { type: "json_schema"; name: string; schema: Record<string, unknown>; strict?: boolean };
+
 export interface CompleteOptions {
   system: string;
   messages: ChatMessage[];
@@ -58,6 +62,8 @@ export interface CompleteOptions {
   effort?: string | null;
   /** vLLM direct fact lookups only. Does not limit the visible answer. */
   thinkingTokenBudget?: number;
+  /// 结构化输出约束（支持的模型/网关优先走原生约束解码，400/422 不支持时客户端自动缓存降级）
+  responseFormat?: ResponseFormat;
 }
 
 /// 实际发给模型的 effort
