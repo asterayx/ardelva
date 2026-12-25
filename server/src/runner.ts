@@ -1428,15 +1428,19 @@ Time zone: ${this.timeZone()}`;
     return c.providers.find((p) => p.id === c.settings.memoryProviderID) ?? this.currentProvider();
   }
 
-  /// 预先读取历史里所有附件的内容（同一任务内缓存）
+  /// 预先读取历史里所有附件的内容（同一任务内缓存；大批量图片按批按需读取并即用即释，超大 PDF 走文本/分页工具避免 128 MB OOM）
   private async attachmentCache(history: ChatMessage[], pageCache: { get(key: string): string | undefined }, provider: Provider, allowPreview = true): Promise<AttachmentCache> {
-    // 少量图片直接发给视觉模型。分批识别时已转写的图片无需再从对象存储下载。
+    // 少量图片直接发给视觉模型。分批识别时已转写的图片无需再从对象存储下载；未转写的图片在 readPages 内按 4 张一批按需加载。
     const batched = history.reduce((n, m) => n + (m.attachments?.filter(a => a.kind === "image").length ?? 0), 0) > DIRECT_IMAGE_LIMIT;
     const docs = new Map<string, Attachment>();
     const pdfs: Attachment[] = [];
     const need: { key: string; asText: boolean }[] = [];
+    const lazyImages = new Set<string>();
     for (const m of history) for (const a of m.attachments ?? []) {
-      if (batched && a.kind === "image" && a.fileKey && pageCache.get(a.fileKey) !== undefined) continue;
+      if (batched && a.kind === "image") {
+        if (a.fileKey && pageCache.get(a.fileKey) === undefined) lazyImages.add(a.fileKey);
+        continue;
+      }
       if (allowPreview && a.kind !== "image" && uploadKey(a.textKey, this.h.userId())) docs.set(a.textKey, a);
       if (a.kind === "image" && a.fileKey) need.push({ key: a.fileKey, asText: false });
       if (a.kind === "pdf" && provider.format === "anthropic" && a.fileKey) pdfs.push(a);
@@ -1447,9 +1451,9 @@ Time zone: ${this.timeZone()}`;
       if (this.blobCache.has(n.key)) return;
       const bytes = await this.h.readBlob(n.key);
       if (!bytes) { this.blobCache.set(n.key, {}); return; }
-      this.blobCache.set(n.key, n.asText ? { text: new TextDecoder().decode(bytes) } : { b64: bytesToBase64(bytes) });
+      this.blobCache.set(n.key, n.asText ? { text: new TextDecoder().decode(bytes) } : { b64: fastBase64(bytes) });
     };
-    await Promise.all(need.map(load));
+    await mapLimit(need, 6, load);
     // 仅普通对话带 read_attachment。保留短文档和小 PDF 的原有输入方式；
     // 长文档只内联预览，完整正文交给工具，不在每一步重复发送。
     const previews = new Map<string, string>();
@@ -1460,9 +1464,29 @@ Time zone: ${this.timeZone()}`;
       const end = body && /[\uD800-\uDBFF]/.test(body[limit - 1]) ? limit - 1 : limit;
       previews.set(key, `[仅为预览。用 read_attachment 读取原文或用 query 搜索，attachment_id=${a.id}。续读时沿用工具返回的 offset。]\n${body?.slice(0, end) ?? ""}`);
     }
-    const native = pdfs.filter(a => !a.textKey || !previews.has(a.textKey)).map(a => ({ key: a.fileKey!, asText: false }));
-    need.push(...native);
-    await Promise.all(native.map(load));
+    // Anthropic 原生 PDF Base64 内联限制单文件 <= 15 MiB、单轮合计 <= 24 MiB，超大 PDF 自动回退到文本层与 read_attachment
+    let inlinePdfBytes = 0;
+    for (const a of pdfs) {
+      if ((a.textKey && previews.has(a.textKey)) || !a.fileKey) continue;
+      const key = a.fileKey;
+      const cached = this.blobCache.get(key);
+      if (cached) {
+        const est = cached.b64 ? Math.floor((cached.b64.length * 3) / 4) : 0;
+        if (cached.b64 && est <= MAX_INLINE_PDF_BYTES && inlinePdfBytes + est <= MAX_TURN_INLINE_PDF_BYTES) {
+          inlinePdfBytes += est;
+          need.push({ key, asText: false });
+        }
+        continue;
+      }
+      if (inlinePdfBytes >= MAX_TURN_INLINE_PDF_BYTES) continue;
+      const bytes = await this.h.readBlob(key);
+      if (!bytes) { this.blobCache.set(key, {}); continue; }
+      if (bytes.byteLength <= MAX_INLINE_PDF_BYTES && inlinePdfBytes + bytes.byteLength <= MAX_TURN_INLINE_PDF_BYTES) {
+        inlinePdfBytes += bytes.byteLength;
+        this.blobCache.set(key, { b64: fastBase64(bytes) });
+        need.push({ key, asText: false });
+      }
+    }
     // 限制内存：按大小（base64 / 文字的字符数）合计不超过 BLOB_CACHE_CHARS，先清最早的；这一轮要用的留着
     const needed = new Set(need.map((n) => n.key));
     const sizeOf = (v: { text?: string; b64?: string }) => (v.text?.length ?? 0) + (v.b64?.length ?? 0);
@@ -1474,9 +1498,41 @@ Time zone: ${this.timeZone()}`;
       total -= sizeOf(v);
       this.blobCache.delete(k);
     }
+    const ephemeral = new Map<string, string | null>();
+    const refs = new Map<string, number>();
     return {
-      base64: (k) => needed.has(k) ? this.blobCache.get(k)?.b64 : undefined,
+      base64: (k) => {
+        if (needed.has(k)) return this.blobCache.get(k)?.b64;
+        const ep = ephemeral.get(k);
+        if (ep !== undefined) return ep ?? undefined;
+        return lazyImages.has(k) ? this.blobCache.get(k)?.b64 : undefined;
+      },
       text: (k) => previews.get(k) ?? this.blobCache.get(k)?.text,
+      ...(batched ? {
+        ensureBase64: async (keys: string[]) => {
+          const toLoad: string[] = [];
+          for (const k of keys) {
+            refs.set(k, (refs.get(k) ?? 0) + 1);
+            if (!ephemeral.has(k) && !this.blobCache.has(k)) toLoad.push(k);
+          }
+          await mapLimit([...new Set(toLoad)], 4, async (k) => {
+            if (ephemeral.has(k) || this.blobCache.has(k)) return;
+            const bytes = await this.h.readBlob(k);
+            ephemeral.set(k, bytes ? fastBase64(bytes) : null);
+          });
+        },
+        releaseBase64: (keys: string[]) => {
+          for (const k of keys) {
+            const next = (refs.get(k) ?? 0) - 1;
+            if (next <= 0) {
+              refs.delete(k);
+              ephemeral.delete(k);
+            } else {
+              refs.set(k, next);
+            }
+          }
+        },
+      } : {}),
     };
   }
 
@@ -1668,8 +1724,29 @@ export function shrinkOldToolResults(history: ChatMessage[], budget = Infinity):
 }
 
 /// 被注入后，模型可能被指示访问带有对话内容的网址。返回风险说明；看起来正常时返回 null
-/// 附件内容缓存的上限（字符数，约 64 MB）
-const BLOB_CACHE_CHARS = 64_000_000;
+/// 附件内容缓存的上限（字符数，约 24 MB，留足 128 MB Worker 内存余量）
+const BLOB_CACHE_CHARS = 24_000_000;
+const MAX_INLINE_PDF_BYTES = 15 * 1024 * 1024;
+const MAX_TURN_INLINE_PDF_BYTES = 24 * 1024 * 1024;
+
+const NodeBuffer = (globalThis as unknown as {
+  Buffer?: { from(b: ArrayBufferLike, offset: number, len: number): { toString(enc: "base64"): string } };
+}).Buffer;
+
+function fastBase64(bytes: Uint8Array): string {
+  return NodeBuffer ? NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64") : bytesToBase64(bytes);
+}
+
+async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+}
 
 /// 工具参数里出现的所有 http(s) 网址（字符串值里任何位置，嵌套对象和数组也算）
 export function urlsIn(v: unknown, out: string[] = [], depth = 0): string[] {

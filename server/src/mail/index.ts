@@ -451,9 +451,10 @@ export class MailService {
     const today = fmtDate(this.now(), this.d.timeZone()).slice(0, 10);
     for (const s of sent.sort((x, y) => x.at - y.at)) {
       const keys = new Set<string>([threadKey(s.m, s.thrid)]);
-      const refs = [s.m.inReplyTo, ...s.m.references].filter((x): x is string => !!x);
-      if (refs.length) {
-        for (const r of this.rows<{ thread_key: string }>(`SELECT DISTINCT thread_key FROM mail_items WHERE message_id IN (${refs.map(() => "?").join(",")})`, ...refs)) keys.add(r.thread_key);
+      const refs = [...new Set([s.m.inReplyTo, ...s.m.references].filter((x): x is string => !!x))];
+      for (let i = 0; i < refs.length; i += 80) {
+        const part = refs.slice(i, i + 80);
+        for (const r of this.rows<{ thread_key: string }>(`SELECT DISTINCT thread_key FROM mail_items WHERE message_id IN (${part.map(() => "?").join(",")})`, ...part)) keys.add(r.thread_key);
       }
       for (const key of keys) {
         const th = this.rows<{ note_id: string; replied_at: number | null }>("SELECT note_id, replied_at FROM mail_threads WHERE thread_key = ?", key)[0];
