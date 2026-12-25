@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {startDevServer, launchBrowser} from "./embed/host.mjs";
+import {startDevServer, launchBrowser, waitUntil} from "./embed/host.mjs";
 
 const dev = await startDevServer(19286,"plan-mail");
 const {api} = dev;
@@ -73,6 +73,45 @@ try {
   await page.goto(dev.base+"/plan/mail");
   await page.locator(".todo-row.done",{hasText:"回复报价"}).waitFor();
   await row("跟进合同").waitFor();
+  // A completed item moves to the bottom. Neither the optimistic move nor
+  // the authoritative refresh should take the viewport along with it.
+  await save("工作/批量/邮件待办.md",Array.from({length:90},(_,i)=>
+    `- [ ] 批量邮件${i}号 [[工作/批量/内容${i}|详情]] 📅 ${today}`).join("\n"));
+  for(const width of [390,1366]){
+    await page.setViewportSize({width,height:800});
+    await page.goto(dev.base+"/plan/mail");
+    const label=width===390?"批量邮件42号":"批量邮件55号";
+    const item=row(label);
+    await item.waitFor();
+    const scroller=page.locator(width===390?".plan-page":".plan-split > .todo-panel");
+    await scroller.waitFor();
+    await item.evaluate(el=>el.scrollIntoView({block:"center"}));
+    const top=await scroller.evaluate(el=>el.scrollTop);
+    assert.ok(top>500);
+    const active=await page.locator(".todo-row.selected").allTextContents();
+
+    await item.locator("input.cm-task").click();
+    await page.locator(".todo-row.done",{hasText:label}).waitFor();
+    await waitUntil(page, async label=>{
+      const {useTodos}=await import("/web/lib/todo.ts");
+      return useTodos.getState().tasks.some(t=>t.text.includes(label) && t.done && t.raw.includes("[x]"));
+    },label);
+    await page.waitForLoadState("networkidle");
+    assert.deepEqual(await page.locator(".todo-row.selected").allTextContents(),active);
+    const after=await scroller.evaluate(el=>el.scrollTop);
+    assert.ok(Math.abs(after-top)<2,`mail scroll at ${width}: ${top} -> ${after}`);
+    console.log("PASS mail completion",width,top,after);
+    if(width===1366){
+      await row("批量邮件56号").locator(".todo-main").click();
+      await row("批量邮件56号").locator("input.cm-task").click();
+      await page.locator(".todo-row.selected",{hasText:"批量邮件57号"}).waitFor();
+      await page.waitForLoadState("networkidle");
+      assert.ok(Math.abs(await scroller.evaluate(el=>el.scrollTop)-top)<2);
+      await scroller.focus();
+      await page.keyboard.press("ArrowDown");
+      await page.locator(".todo-row.selected",{hasText:"批量邮件58号"}).waitFor();
+    }
+  }
   assert.deepEqual(errors,[]);
   console.log("PASS Plan tabs, details, assistant, mobile inline metadata, calendar and mail deletion");
 } finally {await browser?.close();dev.stop();}

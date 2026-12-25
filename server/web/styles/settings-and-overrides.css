@@ -8,7 +8,9 @@
 .page-sub {line-height:var(--lh-loose); text-wrap:pretty; overflow-wrap:anywhere}
 .page-inner>.list, .section>.list {box-shadow:var(--soft-shadow)}
 .page-inner .row-title {font-weight:520;line-height:var(--lh-normal)}
-.row-meta,.dt-foot,.stat .value,.ent-metrics {font-variant-numeric:tabular-nums}
+.row-meta,.dt-foot,.stat .value,.ent-metrics,.conv-time,.msg-time,.discussion-count,.badge,.chip,time {font-variant-numeric:tabular-nums}
+:is(.card,.team-card) .list {border:0;border-radius:0;background:transparent}
+:is(.card,.team-card) .list > .row {padding-inline:0}
 .page-inner .row-meta {column-gap:10px;row-gap:4px;line-height:var(--lh-normal)}
 .page-inner .row-actions {align-self:center}
 .page-inner .section-head {align-items:center}
