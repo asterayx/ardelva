@@ -236,6 +236,7 @@ export class TablesService extends TableReader {
         id TEXT PRIMARY KEY, table_id TEXT NOT NULL, ord REAL NOT NULL, data TEXT NOT NULL, rev INTEGER NOT NULL, seq INTEGER NOT NULL,
         created INTEGER NOT NULL, mtime INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, device TEXT
       )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_tables_seq ON tbl_tables(seq)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_source_changes ON tbl_rows(table_id,seq)");
