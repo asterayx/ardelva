@@ -112,49 +112,90 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
 }
 
 const PAGE_DRAFT = "render_pages:v1";
+const PAGE_ARCHIVES: ReadonlySet<string> = new Set(["pages-svg.zip", "pages-png.zip"]);
+const PAGE_DRAFT_MAX = 256;
+const PAGE_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+const conversationPageDrafts = new Map<string, { raw: string; updatedAt: number }>();
+const renderingConvs = new Set<string>();
+const forceCollect = new WeakMap<ToolContext, ReadonlySet<string>>();
+
+function pageDraftScope(ctx: { userId: string; convId: string }): string {
+  return `${ctx.userId}\0${ctx.convId}`;
+}
+
+function loadConversationPageDraft(scope: string): string {
+  const entry = conversationPageDrafts.get(scope);
+  if (!entry) return "";
+  if (Date.now() - entry.updatedAt > PAGE_DRAFT_TTL_MS) {
+    conversationPageDrafts.delete(scope);
+    return "";
+  }
+  conversationPageDrafts.delete(scope);
+  conversationPageDrafts.set(scope, entry);
+  return entry.raw;
+}
+
+function saveConversationPageDraft(scope: string, raw: string): void {
+  conversationPageDrafts.delete(scope);
+  conversationPageDrafts.set(scope, { raw, updatedAt: Date.now() });
+  while (conversationPageDrafts.size > PAGE_DRAFT_MAX) {
+    const oldest = conversationPageDrafts.keys().next().value;
+    if (oldest === undefined) break;
+    conversationPageDrafts.delete(oldest);
+  }
+}
 
 export function renderPagesTool(sandbox: AgentToolDef): AgentToolDef {
-  let rendering = false; // Tool instances are scoped to a conversation.
   return {
     name: "render_pages",
-    description: "多页纯文字重排，生成可编辑 SVG 和 PNG 两个 ZIP，不复刻原图。翻译图集优先用本工具，首轮用 pages 一次提交完整译文。核对后如需修改只传 edits，所有修改合并为一次调用，禁止并行调用。自动校验并打包全部页面，无需另写脚本。",
+    description: "多页纯文字重排，生成可编辑 SVG 和 PNG 两个 ZIP，不复刻原图。翻译图集优先用本工具，首轮用 pages 一次提交完整译文。核对或后续追问修改只传 edits，所有修改合并为一次调用，禁止并行调用。自动校验并打包全部页面，无需另写脚本。",
     schema: Schema.object({
       pages: Schema.array({ type: "string" }, "首次生成。1–20 页，每项一页纯文本，首行标题，正文分段换行，最多 4000 字。"),
       edits: Schema.array(Schema.object({
         page: { type: "integer", description: "从 1 开始的页码" },
         find: Schema.string("该页唯一匹配的原文字串，空串代表替换整页"),
         replace: Schema.string("替换后的文字"),
-      }, ["page","find","replace"]), "本轮校对时仅传变更，按顺序应用，无需重发其他页。"),
+      }, ["page","find","replace"]), "校对或后续修改时仅传变更，按顺序应用，无需重发其他页。"),
     }),
     where: "server",
     offline: true,
     async run(args, ctx) {
-      if (rendering) throw new ToolError("正在生成图集，请等本次完成后再合并提交修改");
-      const saved = ctx.draft?.get(PAGE_DRAFT);
+      const scope = pageDraftScope(ctx);
+      if (renderingConvs.has(scope)) throw new ToolError("正在生成图集，请等本次完成后再合并提交修改");
+      const saved = ctx.draft?.get(PAGE_DRAFT) || loadConversationPageDraft(scope);
       const previous: PageDraft | undefined = saved ? JSON.parse(saved) : undefined;
       const pages = revisePages(args, previous);
       const count = pages.filter((p,i) => previous?.pages.length !== pages.length || previous.pages[i] !== p).length;
       if (!count) return { text: "译文无变化，沿用已校验的 pages-svg.zip、pages-png.zip，无需再次导出。" };
       if (previous) ctx.reportStatus?.(`正在更新 ${count}/${pages.length} 页…`);
       const hashes: Record<string,string> = {};
-      rendering = true;
+      const staged: Array<{ bytes: Uint8Array; name: string; mime: string }> = [];
+      renderingConvs.add(scope);
       try {
-        const result = await sandbox.run!({ code: pageScript(pages, previous), timeout_seconds: 120 }, {
+        const innerCtx: ToolContext = {
           ...ctx, attachments: () => [],
           async saveFile(bytes, name, mime) {
             const hash = await crypto.subtle.digest("SHA-256", bytes);
             hashes[name] = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,"0")).join("");
-            return ctx.saveFile(bytes, name, mime);
+            staged.push({ bytes, name, mime });
+            return { id: `staged:${name}`, filename: name, size: bytes.byteLength, remoteKey: "" };
           },
-        });
-        if (result.isError) return result;
+        };
+        forceCollect.set(innerCtx, PAGE_ARCHIVES);
+        const result = await sandbox.run!({ code: pageScript(pages, previous), timeout_seconds: 120 }, innerCtx);
+        if (result.isError) return { ...result, files: undefined };
         if (!hashes["pages-svg.zip"] || !hashes["pages-png.zip"])
-          return { ...result, isError: true, text: "未收到完整的 SVG 和 PNG 压缩包，本次修改未生效。" };
-        ctx.draft?.set(PAGE_DRAFT, JSON.stringify({ pages, hashes }));
+          return { ...result, files: undefined, isError: true, text: "未收到完整的 SVG 和 PNG 压缩包，本次修改未生效。" };
+        const files: OutputFile[] = [];
+        for (const f of staged) files.push(await ctx.saveFile(f.bytes, f.name, f.mime));
+        result.files = files;
+        const serialized = JSON.stringify({ pages, hashes });
+        ctx.draft?.set(PAGE_DRAFT, serialized);
+        saveConversationPageDraft(scope, serialized);
         result.text += "\n如有校对改动，仅用 edits 提交差异，不要重写全部页面。无修改请直接回复，文件卡片会自动展示。";
         return result;
       } finally {
-        rendering = false;
+        renderingConvs.delete(scope);
       }
     },
   };
@@ -243,8 +284,13 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
 
     // 3. 收集 output/ 里的新文件，存进 R2
     const after = await box.listFiles(OUTPUT_DIR);
+    const forced = forceCollect.get(ctx);
     const changed = after
-      .filter((e) => { const b = before.get(e.path); return !b || b.size !== e.size || b.mtime !== e.mtime; })
+      .filter((e) => {
+        if (forced?.has(e.path)) return true;
+        const b = before.get(e.path);
+        return !b || b.size !== e.size || b.mtime !== e.mtime;
+      })
       .sort((a, b) => a.path.localeCompare(b.path));
     const files: OutputFile[] = [];
     const produced: string[] = [];
