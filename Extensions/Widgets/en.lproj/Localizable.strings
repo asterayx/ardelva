@@ -526,6 +526,7 @@
 "名称（英文更好，会作为工具名前缀）" = "Name (English preferred; used as the tool name prefix)";
 "后天" = "In 2 days";
 "后退" = "Back";
+"向你确认" = "Clarification";
 "向大模型提一个问题并返回回答（不使用工具）。需要日历、提醒等操作时请打开 App。" = "Ask the model a question and get the answer back (no tools). Open the app for calendar, reminders and other actions.";
 "向量" = "Embedding";
 "向量 %.3f  关键词 %.2f  融合 %.4f" = "Vector %.3f  Keyword %.2f  Fused %.4f";

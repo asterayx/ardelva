@@ -12,6 +12,7 @@ import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText, type BuiltinLang } from "./builtin";
 import { brandHasContent, brandTheme, LOGO_TYPES, withDefaultFonts, type BrandConfig, type LogoRef } from "../notes/brand";
 import { limitedBody } from "../requestLimit";
+import { SkillSandboxSync } from "./sync";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
@@ -146,6 +147,7 @@ export function findSkillRoots(names: string[], sub = ""): string[] {
 }
 
 export class SkillsService {
+  private readonly sandboxSync = new SkillSandboxSync();
   constructor(private d: Deps) {}
 
   init() {
@@ -277,15 +279,8 @@ export class SkillsService {
     if (getter && ctx.env?.SANDBOX) {
       try {
         const box = getter(ctx.env, sandboxName(ctx.userId, ctx.convId));
-        await box.prepare();
         const dir = `${WORKDIR}/skills/${s.folder}`;
-        const have = new Map((await box.listFiles(dir)).map((e) => [e.path, e.size]));
-        for (const { rel, read } of copies) {
-          ctx.signal.throwIfAborted();
-          const b = await read();
-          if (!b || have.get(rel) === b.byteLength) continue;
-          await box.writeFile(`${dir}/${rel}`, b);
-        }
+        await this.sandboxSync.sync(box, ctx.convId, dir, copies, ctx.signal);
         lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。说明里写的脚本路径按这个目录理解；要交给用户的文件照常存到 output/。`);
       } catch (e) {
         if (ctx.signal.aborted) throw e;

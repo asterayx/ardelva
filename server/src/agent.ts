@@ -234,6 +234,7 @@ export class UserAgent extends DurableObject<Env> {
       isOnline: (id) => this.ctx.getWebSockets(`s:${id}`).length > 0,
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
+      devicePlatform: (id) => this.sessions.get(id)?.platform ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       companyTools: () => [...this.companySkills.tools(), ...this.companySearch.tools()],

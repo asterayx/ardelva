@@ -73,6 +73,7 @@ enum ToolPresentation {
         case "apollo_enrich_person": return String(localized: "补全客户资料")
         case "skill_load": return String(localized: "加载技能")
         case "explore": return String(localized: "深入探索资料")
+        case "ask_user_question": return String(localized: "向你确认")
         default:
             if name.hasPrefix("mcp_") || name.contains("__") { return name.replacingOccurrences(of: "__", with: " · ") }
             return name
@@ -82,6 +83,7 @@ enum ToolPresentation {
     static func icon(_ name: String) -> String {
         switch name {
         case "search_web", "company_search", "explore": return "magnifyingglass"
+        case "ask_user_question": return "questionmark.circle"
         case "fetch_webpage", "open_url": return "globe"
         case "get_current_datetime": return "clock"
         case "get_current_location", "search_places", "geocode", "travel_time": return "location"
