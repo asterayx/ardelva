@@ -460,4 +460,5 @@ export const chat: Record<string, string> = {
   "正在重试": "Retrying",
   "正在撰写内容（已写 {size}）…": "Writing ({size} so far)…",
   "连接中断，正在重试（{n}/{total}）…": "Connection interrupted, retrying ({n}/{total})…",
+  "发现上次未完成的听写": "Unfinished dictation found",
 };

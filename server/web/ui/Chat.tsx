@@ -14,7 +14,8 @@ import {
   Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, CircleAlert, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
-import { MicButton, voiceStatus } from "./Voice";
+import { MicButton, VoiceMeter, voiceStatus } from "./Voice";
+import { clearDictationDraft, loadDictationDraft } from "../lib/dictationSession";
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
 import { ExecutionModePicker, executionModeLabel, executionModeToSend, useExecutionMode } from "./ExecutionMode";
 import { QuestionCard } from "./QuestionCard";
@@ -946,6 +947,8 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState("");
   const [voice, setVoice] = useState<number | null>(null);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [recoveredDraft, setRecoveredDraft] = useState<string | null>(() => loadDictationDraft("chat")?.text ?? null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
 
@@ -1082,7 +1085,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             {!textOnly && <ExecutionModePicker value={executionMode} onChange={setExecutionMode} />}
             {bottom}
             <div className="spacer" />
-            {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
+            {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={(s) => { setRecoveredDraft(null); insertText(s); }} onError={setNotice} onState={setVoice} onLevel={setVoiceLevel} />}
             {running && <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>}
             {(!running || canSend) && (sendLabel
               ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
@@ -1091,7 +1094,21 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
         </div>
       </div>
       <div role="status" className={`composer-foot ${(failed || notice) && voice === null ? "warn" : ""}`}>
-        {voiceStatus(voice) ?? failed?.error ?? notice ?? (drag ? t("松开即可添加") : null)}
+        {voice !== null && voice >= 0 && <VoiceMeter level={voiceLevel} />}
+        {voiceStatus(voice) ?? failed?.error ?? notice ?? (drag ? t("松开即可添加") : recoveredDraft ? (
+          <span className="voice-recover">
+            {t("发现上次未完成的听写")}
+            <button type="button" className="link-btn" onClick={() => {
+              insertText(recoveredDraft);
+              clearDictationDraft("chat");
+              setRecoveredDraft(null);
+            }}>{t("恢复")}</button>
+            <button type="button" className="link-btn muted" onClick={() => {
+              clearDictationDraft("chat");
+              setRecoveredDraft(null);
+            }}>{t("忽略")}</button>
+          </span>
+        ) : null)}
       </div>
     </div>
   );

@@ -26,6 +26,7 @@ export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation, sp
   const [dict, setDict] = useState<Dictation | null>(null);
   /// 点了停止、还在识别整理：按钮灰着不能点
   const [stopping, setStopping] = useState(false);
+  const [level, setLevel] = useState(0);
   // 换笔记、关掉编辑栏时停掉
   useEffect(() => () => dict?.cancel(), [dict]);
   const toggleOwn = async () => {
@@ -34,15 +35,18 @@ export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation, sp
     const view = get()?.view;
     if (!view) return;
     onError(null);
-    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); },
+    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); setLevel(0); },
       {
         ...(speech?.native ? nativeDictation(reason => { if (reason) onError(reason); d.stop(); }) : {}),
         service: speech?.service,
-        onStopped: () => setStopping(true),
+        draftKey: "note",
+        onLevel: (lvl) => setLevel(lvl),
+        onStopped: () => { setStopping(true); setLevel(0); },
       });
     setDict(d);
     try { await d.start(); } catch (e) {
       setDict(cur => cur === d ? null : cur);
+      setLevel(0);
       onError(errorText(e));
       return;
     }
@@ -79,7 +83,9 @@ export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation, sp
   };
   const dictButton = show && (
     <div className="fb-group" style={{ "--n": 1 } as CSSProperties}>
-      <button className={`icon-btn sm fb-dictate ${on ? "dictate-on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={toggle}
+      <button className={`icon-btn sm fb-dictate ${on ? "dictate-on" : ""}`}
+        style={on ? ({ "--lvl": level } as CSSProperties) : undefined}
+        onMouseDown={(e) => e.preventDefault()} onClick={toggle}
         disabled={busy}
         title={busy ? t("正在识别和整理…") : on ? t("结束听写（Esc）") : t("听写（⇧⌘D）：从光标处开始，说的话转成文字插进来")}
         aria-label={busy ? t("正在识别和整理…") : on ? t("结束听写") : t("听写")}>

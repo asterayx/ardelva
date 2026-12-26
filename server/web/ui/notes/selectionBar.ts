@@ -4,6 +4,8 @@ import { StateEffect, StateField, type EditorState, type Extension } from "@code
 import { EditorView, showTooltip, type Tooltip } from "@codemirror/view";
 import { selectionTools } from "./tools";
 
+import { t } from "../../lib/i18n";
+
 const setBar = StateEffect.define<{ down?: boolean; focus?: boolean }>();
 
 const barFlags = StateField.define({
@@ -14,10 +16,20 @@ const barFlags = StateField.define({
   },
 });
 
-function compute(state: EditorState, ai?: (view: EditorView) => void): Tooltip | null {
+/// 判断选区是否适合作为语音错词（单行、1–20 字、不含 Markdown 结构符）
+export function isSpeechFixCandidate(text: string): boolean {
+  const s = text.trim();
+  if (!s || s.length > 20 || /[\r\n]/.test(s)) return false;
+  if (/[#`*\[\]|~<>]/.test(s)) return false;
+  return true;
+}
+
+function compute(state: EditorState, ai?: (view: EditorView) => void, speechFix?: (view: EditorView) => void): Tooltip | null {
   const f = state.field(barFlags);
   const r = state.selection.main;
   if (r.empty || state.readOnly || f.down || !f.focus || state.selection.ranges.length > 1) return null;
+  const selected = state.sliceDoc(r.from, r.to);
+  const showFix = !!speechFix && isSpeechFixCandidate(selected);
   return {
     pos: r.from, end: r.to, above: true, arrow: false,
     create: (view) => {
@@ -36,18 +48,29 @@ function compute(state: EditorState, ai?: (view: EditorView) => void): Tooltip |
         el.addEventListener("click", () => { b.run(view); view.focus(); });
         dom.append(el);
       }
+      if (showFix) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "cm-selbar-btn fix";
+        el.title = t("加入语音纠错：以后自动改成正确写法");
+        el.setAttribute("aria-label", t("语音纠错"));
+        el.textContent = t("纠错");
+        el.addEventListener("mousedown", (e) => e.preventDefault());
+        el.addEventListener("click", () => speechFix(view));
+        dom.append(el);
+      }
       return { dom, offset: { x: 0, y: 6 } };
     },
   };
 }
 
-/// ai：「问助理」按钮做什么（不给就不显示这个按钮）
-export function selectionBar(ai?: (view: EditorView) => void): Extension {
+/// ai：「问助理」按钮做什么（不给就不显示这个按钮）；speechFix：选中短词时一键加入语音纠错
+export function selectionBar(ai?: (view: EditorView) => void, speechFix?: (view: EditorView) => void): Extension {
   const bar = StateField.define<Tooltip | null>({
-    create: (s) => compute(s, ai),
+    create: (s) => compute(s, ai, speechFix),
     update(v, tr) {
       if (!tr.docChanged && !tr.selection && !tr.effects.some((e) => e.is(setBar)) && tr.startState.readOnly === tr.state.readOnly) return v;
-      return compute(tr.state, ai);
+      return compute(tr.state, ai, speechFix);
     },
     provide: (f) => showTooltip.from(f),
   });

@@ -1,9 +1,10 @@
+import AudioToolbox
 import AVFoundation
 import Foundation
 
 // 原生 Swift 云端语音识别引擎（直连 /api/speech/stream WebSocket 与 /api/speech/transcribe HTTP）：
 // - 统一替代 VoiceConversation 的 Apple SFSpeechRecognizer，以及 MeetingCaptions / SpeechInput 的隐藏 WKWebView 桥接
-// - 音频帧在内存中直接以 16 kHz 单声道 PCM16 二进制送出，零 base64 往返、锁屏不挂起
+// - 音频帧在内存中直接以 16 kHz 单声道 PCM16 / 32 kbps Opus 二进制送出，零 base64 往返、锁屏不挂起
 // - 支持 Qwen3-ASR / ElevenLabs 实时流式识别；遇到自建 Cohere Transcribe 2 等仅支持整段转写的服务时自动无感降级为 32 kbps M4A（失败回退 WAV）整段识别（携带 x-speech-context 跨段续接）
 
 @MainActor
@@ -24,6 +25,11 @@ final class CloudSpeechSession {
         var tidyBudgetMs: Int = 1500
     }
 
+    private enum PendingWsItem {
+        case audio(Data)
+        case commit
+    }
+
     /// (committed 黑字, live 灰字)
     var onUpdate: ((String, String) -> Void)?
     /// 持续模式下，单句定稿或整段补转写完成时回调
@@ -32,12 +38,15 @@ final class CloudSpeechSession {
     var onError: ((String) -> Void)?
     /// 单次模式下 finish() 完成时回调最终文本
     var onFinished: ((String) -> Void)?
+    /// 实时音量平滑电平（0...1），用于 UI 静音/拾音反馈
+    var onLevel: ((Float) -> Void)?
 
     private let config: Configuration
     private var api: CloudAPI?
     private var transcript: SpeechStreamTranscriptState
     private var cutter: SpeechCutter
     private var preRoll = SpeechPreRollBuffer()
+    private var levelMeter = SpeechLevelMeter()
     /// 把不定长的外部 PCM 切片凑成精确的 20 ms（640 字节）帧喂给 SpeechCutter
     private var frameRemainder = Data()
 
@@ -53,8 +62,10 @@ final class CloudSpeechSession {
     private var wsReady = false
     private var wsSentAudioInSentence = false
     private var wsCommitCount = 0
-    private var wsPendingFrames: [Data] = []
+    private var wsPendingItems: [PendingWsItem] = []
     private var wsPendingBytes = 0
+    private var opusEncoder: SpeechOpusRealtimeEncoder?
+    private var disableOpus = false
     private var batchOnly = false
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempts = 0
@@ -119,14 +130,17 @@ final class CloudSpeechSession {
         isFinishing = false
         isCancelled = false
         batchOnly = !config.liveStream
+        disableOpus = false
         reconnectAttempts = 0
         lastReportedError = nil
         generation += 1
         transcript.reset()
         cutter = SpeechCutter(frameMs: 20, hangoverMs: config.hangoverMs)
         preRoll.clear()
-        frameRemainder.removeAll(keepingCapacity: true)
-        singleShotBuffer.removeAll(keepingCapacity: true)
+        levelMeter.reset()
+        onLevel?(0)
+        frameRemainder = Data()
+        singleShotBuffer = Data()
         utteranceAudio = Data()
         pendingCommitAudio = Data()
         batchQueue.removeAll(keepingCapacity: true)
@@ -152,8 +166,10 @@ final class CloudSpeechSession {
             return
         }
 
-        // 单次非实时听写：直接缓存整段 PCM，停止时一次 WAV 转写
+        // 单次非实时听写：直接缓存整段 PCM，停止时一次压缩转写
         if !config.liveStream && !config.continuous {
+            let level = Float(levelMeter.update(pcm16: pcm))
+            onLevel?(level)
             if singleShotBuffer.count < Self.maxSingleShotBytes {
                 let take = min(pcm.count, Self.maxSingleShotBytes - singleShotBuffer.count)
                 singleShotBuffer.append(pcm.prefix(take))
@@ -178,10 +194,14 @@ final class CloudSpeechSession {
     /// 语音对话提交一句或被打断后：清空当前句状态并通知服务端换句，保持连接不断开
     func resetCurrentUtterance() {
         guard active, !isCancelled else { return }
-        if wsSentAudioInSentence, let ws = wsTask, wsOpen {
-            wsSentAudioInSentence = false
-            wsCommitCount += 1
-            sendText(SpeechStreamClientMessage.commit, on: ws, gen: generation)
+        if wsSentAudioInSentence, let ws = wsTask {
+            if wsReady {
+                sendCommitFrame(on: ws, gen: generation)
+            } else if wsOpen {
+                wsSentAudioInSentence = false
+                wsCommitCount += 1
+                wsPendingItems.append(.commit)
+            }
         }
         transcript.advanceSentence(to: wsCommitCount)
         utteranceAudio = Data()
@@ -194,6 +214,8 @@ final class CloudSpeechSession {
     func finish() {
         guard active, !isFinishing, !isCancelled else { return }
         isFinishing = true
+        levelMeter.reset()
+        onLevel?(0)
         reconnectTask?.cancel()
         reconnectTask = nil
         let gen = generation
@@ -206,23 +228,24 @@ final class CloudSpeechSession {
                 appendUtteranceBackup(frameRemainder)
                 sendAudioIfStreaming(frameRemainder)
             }
-            frameRemainder.removeAll(keepingCapacity: false)
+            frameRemainder = Data()
         }
 
         // 1. 纯整段单次模式（聊天听写关闭实时预览）
         if !config.liveStream && !config.continuous {
             let pcm = singleShotBuffer
-            singleShotBuffer.removeAll(keepingCapacity: false)
+            singleShotBuffer = Data()
             Task { [weak self] in
                 await self?.finishWithSingleBatch(pcm, gen: gen)
             }
             return
         }
 
-        // 2. 实时连接可用：发送 {"type":"end"} 等待服务端 done
+        // 2. 实时连接可用：等待 ready 后刷完尾音再发 {"type":"end"}
         if let ws = wsTask, !batchOnly {
-            if wsOpen {
-                flushPendingWsFrames(on: ws, gen: gen)
+            if wsReady {
+                flushPendingWsItems(on: ws, gen: gen)
+                flushOpusTail(on: ws, gen: gen)
                 sendText(SpeechStreamClientMessage.end, on: ws, gen: gen)
             }
             finishTimeoutTask?.cancel()
@@ -246,6 +269,8 @@ final class CloudSpeechSession {
         isCancelled = true
         active = false
         isFinishing = false
+        levelMeter.reset()
+        onLevel?(0)
         generation += 1
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -255,17 +280,19 @@ final class CloudSpeechSession {
         batchWorker = nil
         batchQueue.removeAll(keepingCapacity: false)
         closeWebSocket()
-        singleShotBuffer.removeAll(keepingCapacity: false)
-        utteranceAudio.removeAll(keepingCapacity: false)
-        pendingCommitAudio.removeAll(keepingCapacity: false)
+        singleShotBuffer = Data()
+        utteranceAudio = Data()
+        pendingCommitAudio = Data()
         preRoll.clear()
-        frameRemainder.removeAll(keepingCapacity: false)
+        frameRemainder = Data()
     }
 
     // MARK: - 20 ms 帧处理与 VAD 切句
 
     private func processFrame(_ frame: Data) {
         let rms = SpeechWavEncoder.pcm16RMS(frame)
+        let level = Float(levelMeter.update(rms: rms))
+        onLevel?(level)
         let step = cutter.push(rms)
 
         if step.started {
@@ -301,10 +328,12 @@ final class CloudSpeechSession {
 
             if !batchOnly && wsTask != nil {
                 pendingCommitAudio = finishedAudio
-                if wsOpen && wsSentAudioInSentence, let ws = wsTask {
+                if wsReady && wsSentAudioInSentence, let ws = wsTask {
+                    sendCommitFrame(on: ws, gen: generation)
+                } else if !wsReady && wsSentAudioInSentence {
                     wsSentAudioInSentence = false
                     wsCommitCount += 1
-                    sendText(SpeechStreamClientMessage.commit, on: ws, gen: generation)
+                    wsPendingItems.append(.commit)
                 }
             } else if finishedAudio.count >= Self.minBatchBytes {
                 enqueueBatchTranscribe(finishedAudio, gen: generation)
@@ -357,18 +386,16 @@ final class CloudSpeechSession {
         wsReady = false
         wsSentAudioInSentence = false
         wsCommitCount = 0
-        wsPendingFrames.removeAll(keepingCapacity: false)
+        opusEncoder = nil
+        wsPendingItems.removeAll(keepingCapacity: false)
         wsPendingBytes = 0
     }
 
     private func handleSocketOpen(_ task: URLSessionWebSocketTask, gen: Int) {
         guard gen == generation, wsTask === task, !isCancelled else { return }
         wsOpen = true
+        // 先只发 hello，等服务端 ready 告知是否支持 Opus 后再协商并回放音频队列
         sendText(SpeechStreamClientMessage.hello, on: task, gen: gen)
-        flushPendingWsFrames(on: task, gen: gen)
-        if isFinishing {
-            sendText(SpeechStreamClientMessage.end, on: task, gen: gen)
-        }
     }
 
     private func handleSocketClosed(_ task: URLSessionWebSocketTask, gen: Int) {
@@ -415,10 +442,21 @@ final class CloudSpeechSession {
     private func handleServerText(_ jsonText: String, gen: Int) {
         guard gen == generation, !isCancelled, let event = SpeechStreamServerEvent.parse(jsonText) else { return }
         switch event {
-        case .ready:
+        case .ready(_, _, let supportsOpus):
             wsReady = true
             reconnectAttempts = 0
             lastReportedError = nil
+            if let ws = wsTask {
+                if supportsOpus && !disableOpus, let encoder = SpeechOpusRealtimeEncoder() {
+                    opusEncoder = encoder
+                    sendText(SpeechStreamClientMessage.opus(skip: encoder.initialSkip), on: ws, gen: gen)
+                }
+                flushPendingWsItems(on: ws, gen: gen)
+                if isFinishing {
+                    flushOpusTail(on: ws, gen: gen)
+                    sendText(SpeechStreamClientMessage.end, on: ws, gen: gen)
+                }
+            }
 
         case .partial(let sentence, let text, _):
             lastReportedError = nil
@@ -473,7 +511,13 @@ final class CloudSpeechSession {
             }
 
         case .error(let message):
-            if !message.isEmpty { reportError(message) }
+            let isOpusError = message == "opus"
+            if isOpusError {
+                disableOpus = true
+                opusEncoder = nil
+            } else if !message.isEmpty {
+                reportError(message)
+            }
             closeWebSocket()
             if isFinishing {
                 Task { [weak self] in await self?.finishFallbackBatchOrCurrent(gen: gen) }
@@ -484,7 +528,7 @@ final class CloudSpeechSession {
                 pendingCommitAudio = Data()
                 enqueueBatchTranscribe(rescue, gen: gen)
             }
-            if config.continuous && !batchOnly {
+            if (config.continuous || isOpusError) && !batchOnly {
                 scheduleReconnect(gen: gen)
             }
         }
@@ -492,23 +536,66 @@ final class CloudSpeechSession {
 
     private func sendAudioIfStreaming(_ pcm: Data) {
         guard !batchOnly, !pcm.isEmpty, let ws = wsTask else { return }
-        if wsOpen {
+        if wsReady {
             wsSentAudioInSentence = true
-            sendBinary(pcm, on: ws, gen: generation)
+            sendEncodedAudio(pcm, on: ws, gen: generation)
         } else if wsPendingBytes + pcm.count <= Self.maxPendingWsBytes {
-            wsPendingFrames.append(pcm)
+            wsSentAudioInSentence = true
+            wsPendingItems.append(.audio(pcm))
             wsPendingBytes += pcm.count
         }
     }
 
-    private func flushPendingWsFrames(on task: URLSessionWebSocketTask, gen: Int) {
-        guard !wsPendingFrames.isEmpty else { return }
-        let frames = wsPendingFrames
-        wsPendingFrames.removeAll(keepingCapacity: false)
+    private func sendEncodedAudio(_ pcm: Data, on task: URLSessionWebSocketTask, gen: Int) {
+        if let encoder = opusEncoder {
+            guard let frames = encoder.encode(pcm16: pcm) else {
+                // 编码异常：标记禁用 Opus，关连重连回退 PCM16
+                disableOpus = true
+                opusEncoder = nil
+                handleSocketClosed(task, gen: gen)
+                return
+            }
+            for frame in frames {
+                sendBinary(frame, on: task, gen: gen)
+            }
+            return
+        }
+        sendBinary(pcm, on: task, gen: gen)
+    }
+
+    private func flushOpusTail(on task: URLSessionWebSocketTask, gen: Int) {
+        guard let encoder = opusEncoder else { return }
+        guard let frames = encoder.flushSentence() else {
+            disableOpus = true
+            opusEncoder = nil
+            return
+        }
+        for frame in frames {
+            sendBinary(frame, on: task, gen: gen)
+        }
+    }
+
+    private func sendCommitFrame(on task: URLSessionWebSocketTask, gen: Int) {
+        wsSentAudioInSentence = false
+        wsCommitCount += 1
+        flushOpusTail(on: task, gen: gen)
+        sendText(SpeechStreamClientMessage.commit, on: task, gen: gen)
+    }
+
+    private func flushPendingWsItems(on task: URLSessionWebSocketTask, gen: Int) {
+        guard !wsPendingItems.isEmpty else { return }
+        let items = wsPendingItems
+        wsPendingItems.removeAll(keepingCapacity: false)
         wsPendingBytes = 0
-        for f in frames {
-            wsSentAudioInSentence = true
-            sendBinary(f, on: task, gen: gen)
+        for item in items {
+            switch item {
+            case .audio(let pcm):
+                wsSentAudioInSentence = true
+                sendEncodedAudio(pcm, on: task, gen: gen)
+            case .commit:
+                flushOpusTail(on: task, gen: gen)
+                sendText(SpeechStreamClientMessage.commit, on: task, gen: gen)
+            }
         }
     }
 
@@ -760,3 +847,192 @@ enum SpeechAudioCompressor {
         }
     }
 }
+
+private let opusNoMoreDataStatus: OSStatus = 1001
+
+private struct OpusInputSlice {
+    var ptr: UnsafeRawPointer?
+    var byteCount: UInt32
+    var consumed: Bool
+}
+
+private let opusConverterInputProc: AudioConverterComplexInputDataProc = { _, ioNumberDataPackets, ioData, _, inUserData in
+    guard let inUserData else {
+        ioNumberDataPackets.pointee = 0
+        return opusNoMoreDataStatus
+    }
+    let state = inUserData.assumingMemoryBound(to: OpusInputSlice.self)
+    if state.pointee.consumed || state.pointee.byteCount < 2 {
+        ioNumberDataPackets.pointee = 0
+        return opusNoMoreDataStatus
+    }
+    state.pointee.consumed = true
+    ioNumberDataPackets.pointee = state.pointee.byteCount / 2
+    ioData.pointee.mNumberBuffers = 1
+    ioData.pointee.mBuffers.mNumberChannels = 1
+    ioData.pointee.mBuffers.mDataByteSize = state.pointee.byteCount
+    ioData.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: state.pointee.ptr)
+    return noErr
+}
+
+/// 16 kHz 单声道 PCM16 → 实时 32 kbps Opus 分组帧（每包 20 ms / 320 样本，最多 5 包一组，与 server/src/opus.ts 对齐）
+/// 初始化或编码失败时返回 nil，由 CloudSpeechSession 自动回退原样 PCM16，不影响可用性。
+@MainActor
+final class SpeechOpusRealtimeEncoder {
+    private static let blockBytes = SpeechOpusPacketFramer.samplesPerPacket * 2 // 640 bytes = 20 ms
+
+    let initialSkip: Int
+    private let converter: AudioConverterRef
+    private let maxPacketSize: Int
+    private var framer: SpeechOpusPacketFramer
+    private var pcmRemainder = Data()
+    private var outScratch: [UInt8]
+
+    init?() {
+        var inDesc = AudioStreamBasicDescription(
+            mSampleRate: 16_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+        var outDesc = AudioStreamBasicDescription(
+            mSampleRate: 16_000,
+            mFormatID: kAudioFormatOpus,
+            mFormatFlags: 0,
+            mBytesPerPacket: 0,
+            mFramesPerPacket: UInt32(SpeechOpusPacketFramer.samplesPerPacket),
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+        var conv: AudioConverterRef?
+        guard AudioConverterNew(&inDesc, &outDesc, &conv) == noErr, let conv else {
+            return nil
+        }
+
+        // 目标码率 32 kbps（与 Web streamOpus 一致，带宽降约 8 倍）
+        var bitrate: UInt32 = 32_000
+        _ = AudioConverterSetProperty(conv, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &bitrate)
+
+        var maxSize: UInt32 = 1275
+        var maxSizeLen = UInt32(MemoryLayout<UInt32>.size)
+        if AudioConverterGetProperty(conv, kAudioConverterPropertyMaximumOutputPacketSize, &maxSizeLen, &maxSize) != noErr || maxSize == 0 {
+            maxSize = 1275
+        }
+
+        var prime = AudioConverterPrimeInfo(leadingFrames: 0, trailingFrames: 0)
+        var primeLen = UInt32(MemoryLayout<AudioConverterPrimeInfo>.size)
+        guard AudioConverterGetProperty(conv, kAudioConverterPrimeInfo, &primeLen, &prime) == noErr,
+              prime.leadingFrames <= UInt32(SpeechOpusPacketFramer.samplesPerPacket) else {
+            AudioConverterDispose(conv)
+            return nil
+        }
+
+        self.converter = conv
+        self.initialSkip = Int(prime.leadingFrames)
+        self.maxPacketSize = max(1275, Int(maxSize))
+        self.framer = SpeechOpusPacketFramer(initialSkip: Int(prime.leadingFrames))
+        self.outScratch = [UInt8](repeating: 0, count: self.maxPacketSize)
+    }
+
+    deinit {
+        AudioConverterDispose(converter)
+    }
+
+    func encode(pcm16: Data) -> [Data]? {
+        let usableBytes = pcm16.count - (pcm16.count % 2)
+        guard usableBytes > 0 else { return [] }
+        framer.addInputSamples(usableBytes / 2)
+        pcmRemainder.append(pcm16.prefix(usableBytes))
+
+        var outFrames: [Data] = []
+        while pcmRemainder.count >= Self.blockBytes {
+            let block = Data(pcmRemainder.prefix(Self.blockBytes))
+            pcmRemainder = pcmRemainder.count > Self.blockBytes ? Data(pcmRemainder.dropFirst(Self.blockBytes)) : Data()
+            guard let packet = encodeOneBlock(block) else { return nil }
+            if !packet.isEmpty, let frame = framer.appendPacket(packet) {
+                outFrames.append(frame)
+            }
+        }
+        return outFrames
+    }
+
+    func flushSentence() -> [Data]? {
+        var outFrames: [Data] = []
+
+        if !pcmRemainder.isEmpty {
+            var padded = pcmRemainder
+            padded.append(Data(count: Self.blockBytes - pcmRemainder.count))
+            pcmRemainder = Data()
+            guard let packet = encodeOneBlock(padded) else { return nil }
+            if !packet.isEmpty, let frame = framer.appendPacket(packet) {
+                outFrames.append(frame)
+            }
+        }
+
+        // 补静音块把编码器内部预读样本刷出来（至多 4 块 = 80 ms）
+        let silentBlock = Data(count: Self.blockBytes)
+        var guardLoops = 0
+        while framer.sentSamples < framer.inputSamples && guardLoops < 4 {
+            guardLoops += 1
+            guard let packet = encodeOneBlock(silentBlock) else { return nil }
+            if !packet.isEmpty, let frame = framer.appendPacket(packet) {
+                outFrames.append(frame)
+            }
+            if let flushed = framer.flush() {
+                outFrames.append(flushed)
+            }
+        }
+        if let flushed = framer.flush() {
+            outFrames.append(flushed)
+        }
+
+        _ = AudioConverterReset(converter)
+        framer.reset()
+        pcmRemainder = Data()
+        return outFrames
+    }
+
+    private func encodeOneBlock(_ block: Data) -> Data? {
+        return block.withUnsafeBytes { inRaw -> Data? in
+            var inputState = OpusInputSlice(
+                ptr: inRaw.baseAddress,
+                byteCount: UInt32(block.count),
+                consumed: false
+            )
+            var outPacketCount: UInt32 = 1
+            var packetDesc = AudioStreamPacketDescription()
+            let status: OSStatus = outScratch.withUnsafeMutableBytes { outRaw in
+                var outBufList = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(
+                        mNumberChannels: 1,
+                        mDataByteSize: UInt32(outRaw.count),
+                        mData: outRaw.baseAddress
+                    )
+                )
+                return AudioConverterFillComplexBuffer(
+                    converter,
+                    opusConverterInputProc,
+                    &inputState,
+                    &outPacketCount,
+                    &outBufList,
+                    &packetDesc
+                )
+            }
+            guard status == noErr || status == opusNoMoreDataStatus else { return nil }
+            guard outPacketCount == 1, packetDesc.mDataByteSize > 0 else { return Data() }
+            let start = Int(packetDesc.mStartOffset)
+            let len = Int(packetDesc.mDataByteSize)
+            guard start >= 0, start + len <= outScratch.count else { return nil }
+            return Data(outScratch[start..<(start + len)])
+        }
+    }
+}
+

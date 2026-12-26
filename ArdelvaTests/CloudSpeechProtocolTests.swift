@@ -145,4 +145,81 @@ final class CloudSpeechProtocolTests: XCTestCase {
             "帮我整理一下今天开会的重点"
         )
     }
+
+    func testWavExtractPCM16RoundTripAndExtraChunks() {
+        let pcm = SpeechWavEncoder.pcm16Data(from: [0.0, 0.25, -0.5, 0.75])
+        let wav = SpeechWavEncoder.encodePCM16(pcm, sampleRate: 16000, channels: 1)
+        let extracted = SpeechWavEncoder.extractPCM16(fromWav: wav)
+        XCTAssertEqual(extracted?.pcm, pcm)
+        XCTAssertEqual(extracted?.sampleRate, 16000)
+        XCTAssertEqual(extracted?.channels, 1)
+
+        // 插入一个奇数长度的 JUNK 扩展块，验证能跳过并按 2 字节对齐读取 data
+        var custom = Data(wav.prefix(36))
+        custom.append(contentsOf: [0x4A, 0x55, 0x4E, 0x4B]) // "JUNK"
+        custom.append(contentsOf: [0x03, 0x00, 0x00, 0x00]) // size = 3 (odd)
+        custom.append(contentsOf: [0x01, 0x02, 0x03, 0x00]) // 3 bytes + 1 pad
+        custom.append(wav.dropFirst(36))
+        let extractedWithJunk = SpeechWavEncoder.extractPCM16(fromWav: custom)
+        XCTAssertEqual(extractedWithJunk?.pcm, pcm)
+
+        // 非 WAV 数据返回 nil
+        XCTAssertNil(SpeechWavEncoder.extractPCM16(fromWav: Data("not a wav".utf8)))
+    }
+
+    func testOpusProtocolAndPacketFramer() {
+        XCTAssertEqual(SpeechStreamClientMessage.opus(skip: 104), #"{"type":"opus","skip":104}"#)
+        XCTAssertEqual(SpeechStreamClientMessage.opus(skip: -5), #"{"type":"opus","skip":0}"#)
+        XCTAssertEqual(SpeechStreamClientMessage.opus(skip: 999), #"{"type":"opus","skip":320}"#)
+        XCTAssertEqual(
+            SpeechStreamServerEvent.parse(#"{"type":"ready","chunkMs":2000,"mode":"preview","opus":true}"#),
+            .ready(chunkMs: 2000, mode: "preview", opus: true)
+        )
+
+        var framer = SpeechOpusPacketFramer(initialSkip: 104)
+        // 喂入 6 个 20 ms 包（共 1920 样本），首帧 5 包应扣除 104 预读样本 -> 1496 样本
+        framer.addInputSamples(1920)
+        for i in 0..<4 {
+            XCTAssertNil(framer.appendPacket(Data([UInt8(i), 0xAA, 0xBB])))
+        }
+        let frame1 = framer.appendPacket(Data([0x04, 0xCC]))
+        XCTAssertNotNil(frame1)
+        if let f = frame1 {
+            let count = (Int(f[0]) << 8) | Int(f[1])
+            XCTAssertEqual(count, 5 * 320 - 104)
+            let p0Len = (Int(f[2]) << 8) | Int(f[3])
+            XCTAssertEqual(p0Len, 3)
+        }
+        XCTAssertEqual(framer.sentSamples, 1496)
+
+        // 再收 2 包并 flush：剩余有效样本为 1920 - 1496 = 424（<= 2 * 320 = 640）
+        XCTAssertNil(framer.appendPacket(Data([0x10, 0x20])))
+        XCTAssertNil(framer.appendPacket(Data([0x30, 0x40])))
+        let frame2 = framer.flush()
+        XCTAssertNotNil(frame2)
+        if let f = frame2 {
+            let count = (Int(f[0]) << 8) | Int(f[1])
+            XCTAssertEqual(count, 424)
+        }
+        XCTAssertEqual(framer.sentSamples, 1920)
+
+        framer.reset()
+        XCTAssertEqual(framer.inputSamples, 0)
+        XCTAssertEqual(framer.sentSamples, 0)
+    }
+
+    func testSpeechLevelMeterSmoothing() {
+        var meter = SpeechLevelMeter()
+        XCTAssertEqual(meter.update(rms: 100), 0)
+        let rising = meter.update(rms: 4420)
+        XCTAssertGreaterThan(rising, 0.5)
+        let peak = meter.update(rms: 4420)
+        XCTAssertGreaterThan(peak, rising)
+        let decaying = meter.update(rms: 0)
+        XCTAssertLessThan(decaying, peak)
+        XCTAssertGreaterThan(decaying, 0)
+        meter.reset()
+        XCTAssertEqual(meter.level, 0)
+    }
 }
+

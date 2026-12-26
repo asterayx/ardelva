@@ -11,6 +11,8 @@ final class SpeechInput {
     var isRecording = false
     var isTranscribing = false
     private(set) var preview = ""
+    /// 实时音量平滑电平（0...1），用于录音波形反馈
+    private(set) var level: Float = 0
     private var insert: ((String) -> Void)?
     var busy: Bool { isStarting || isRecording || isTranscribing }
     var errorMessage: String?
@@ -56,6 +58,10 @@ final class SpeechInput {
         speech.onUpdate = { [weak self] committed, live in
             guard let self, self.generation == gen else { return }
             self.preview = SpeechTextJoin.join(committed, live)
+        }
+        speech.onLevel = { [weak self] lvl in
+            guard let self, self.generation == gen else { return }
+            self.level = lvl
         }
         speech.onError = { [weak self] message in
             guard let self, self.generation == gen else { return }
@@ -116,6 +122,7 @@ final class SpeechInput {
         guard isRecording else { return }
         isRecording = false
         isTranscribing = true
+        level = 0
         releaseMic()
         if let session {
             session.finish()
@@ -144,6 +151,7 @@ final class SpeechInput {
         isStarting = false
         isRecording = false
         isTranscribing = false
+        level = 0
         preview = ""
         let commit = insert
         insert = nil
