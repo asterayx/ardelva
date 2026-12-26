@@ -160,8 +160,76 @@ function maskExtraComments(s: string): string {
 }
 
 const CODE_COMMENT_NODES = new Set(["FencedCode", "CodeBlock", "InlineCode", "Comment", "CommentBlock"]);
+const HTML_LITERAL_TAG_HEAD_RE = /^<(\/?)(pre|code|script|style|textarea|kbd|samp)(?=[\s/>])/i;
+const HTML_ANY_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*\/?>/g;
 
-/// 保留原文长度与换行符，使用 @lezer/markdown (CommonMark+GFM) AST 精确屏蔽可选 YAML frontmatter、围栏代码、缩进代码、行内代码、HTML 注释与 Obsidian %% 注释
+function collectHtmlCodeAndTagSpans(
+  maskedCodeText: string,
+  htmlTagSpans: [number, number][],
+  htmlBlockSpans: [number, number][],
+): [number, number][] {
+  const spans: [number, number][] = [];
+  const literalTokens: { from: number; to: number; isClose: boolean; selfClosing: boolean; tag: string }[] = [];
+
+  const recordTag = (from: number, to: number) => {
+    spans.push([from, to]);
+    const raw = maskedCodeText.slice(from, to);
+    const hm = HTML_LITERAL_TAG_HEAD_RE.exec(raw);
+    if (!hm) return;
+    literalTokens.push({
+      from,
+      to,
+      isClose: hm[1] === "/",
+      selfClosing: raw.endsWith("/>"),
+      tag: hm[2].toLowerCase(),
+    });
+  };
+
+  // 1. 仅从 Lezer 解析出的 HTMLTag 与 HTMLBlock 内部标签 token 中识别标签，避免把属性引号里的 "<code>" 误当标签
+  for (const [from, to] of htmlTagSpans) recordTag(from, to);
+  for (const [bFrom, bTo] of htmlBlockSpans) {
+    const slice = maskedCodeText.slice(bFrom, bTo);
+    HTML_ANY_TAG_RE.lastIndex = 0;
+    let tm: RegExpExecArray | null;
+    while ((tm = HTML_ANY_TAG_RE.exec(slice)) !== null) {
+      recordTag(bFrom + tm.index, bFrom + tm.index + tm[0].length);
+    }
+  }
+
+  // 2. 屏蔽成对 HTML 代码/字面量元素区间（<pre>、<code>、<script>、<style>、<textarea>、<kbd>、<samp>），保留普通标签间可见正文
+  literalTokens.sort((a, b) => a.from - b.from || a.to - b.to);
+  const stack: { tag: string; from: number; to: number }[] = [];
+  for (const tok of literalTokens) {
+    if (!tok.isClose) {
+      if (!tok.selfClosing) stack.push({ tag: tok.tag, from: tok.from, to: tok.to });
+    } else {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tok.tag) {
+          const open = stack[i];
+          stack.length = i;
+          spans.push([open.from, tok.to]);
+          break;
+        }
+      }
+    }
+  }
+  // 未闭合的字面量开标签：若位于 HTMLBlock 内则屏蔽至该块尾，否则仅屏蔽开标签本身（已在 spans 中），避免吞掉后文正文
+  for (const unclosed of stack) {
+    const containingBlock = htmlBlockSpans.find(([from, to]) => unclosed.from >= from && unclosed.from < to);
+    if (containingBlock) spans.push([unclosed.from, containingBlock[1]]);
+  }
+
+  return spans;
+}
+
+function isPrecededByOddBackslashes(s: string, index: number): boolean {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && s[i] === "\\"; i--) count++;
+  return (count & 1) === 1;
+}
+
+/// 保留原文长度与换行符，使用 @lezer/markdown (CommonMark+GFM) AST 精确屏蔽可选 YAML frontmatter、
+/// 围栏代码、缩进代码、行内代码、HTML 代码块/标签属性、HTML 注释与 Obsidian %% 注释（保留普通 HTML 标签间可见正文）
 export function maskMarkdownCode(md: string, opts?: { includeFrontmatter?: boolean; maskFrontmatter?: boolean }): string {
   if (!md) return md;
   const fm = splitFrontmatterBlock(md);
@@ -171,18 +239,29 @@ export function maskMarkdownCode(md: string, opts?: { includeFrontmatter?: boole
   const body = bodyStart > 0 ? md.slice(bodyStart) : md;
 
   const tree = mdParser.parse(body);
-  const spans: [number, number][] = [];
+  const codeSpans: [number, number][] = [];
+  const htmlTagSpans: [number, number][] = [];
+  const htmlBlockSpans: [number, number][] = [];
   tree.iterate({
     enter: (n) => {
       if (CODE_COMMENT_NODES.has(n.name)) {
-        spans.push([n.from, n.to]);
+        codeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLTag") {
+        htmlTagSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLBlock") {
+        htmlBlockSpans.push([n.from, n.to]);
         return false;
       }
     },
   });
 
-  const maskedBody = maskExtraComments(maskSpans(body, spans));
-  return prefix + maskedBody;
+  const codeMasked = maskExtraComments(maskSpans(body, codeSpans));
+  const htmlSpans = collectHtmlCodeAndTagSpans(codeMasked, htmlTagSpans, htmlBlockSpans);
+  return prefix + maskSpans(codeMasked, htmlSpans);
 }
 
 /// 屏蔽正文中的裸 URL 与尖括号自动链接（支持括号平衡如 https://example.org/a(Alpha)），保留原文长度与换行
@@ -251,12 +330,64 @@ function stripCode(md: string): string {
 /// 解析 [[目标#标题|别名]]、![[嵌入]]、以及指向 .md 的普通链接 [文字](相对路径.md)，保留原文偏移与行号
 /// 默认不屏蔽 frontmatter（会议笔记等会把 [[参会人]] 写在属性里）；导出附件等场景显式传 { maskFrontmatter: true }
 export function parseLinksWithPos(md: string, opts?: { maskFrontmatter?: boolean }): WikiLinkPos[] {
-  const body = maskMarkdownCode(md, { maskFrontmatter: !!opts?.maskFrontmatter });
+  if (!md) return [];
+  const fm = splitFrontmatterBlock(md);
+  const bodyStart = fm ? fm.end : 0;
+  const maskFm = !!opts?.maskFrontmatter;
+  const prefix = fm ? (maskFm ? replaceWithSpacesPreserveNewlines(md.slice(0, bodyStart)) : md.slice(0, bodyStart)) : "";
+  const rawBody = bodyStart > 0 ? md.slice(bodyStart) : md;
+
+  const tree = mdParser.parse(rawBody);
+  const codeSpans: [number, number][] = [];
+  const htmlTagSpans: [number, number][] = [];
+  const htmlBlockSpans: [number, number][] = [];
+  const linkRefSpans: [number, number][] = [];
+  const wikiExcludeSpans: [number, number][] = [];
+  tree.iterate({
+    enter: (n) => {
+      if (CODE_COMMENT_NODES.has(n.name)) {
+        codeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLTag") {
+        htmlTagSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLBlock") {
+        htmlBlockSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "LinkReference") {
+        linkRefSpans.push([n.from, n.to]);
+        wikiExcludeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "URL" || n.name === "Autolink" || n.name === "LinkTitle") {
+        wikiExcludeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "Escape") {
+        const ch = rawBody[n.to - 1];
+        if (ch === "[" || ch === "]") wikiExcludeSpans.push([n.from, n.to]);
+        return false;
+      }
+    },
+  });
+
+  const codeMasked = maskExtraComments(maskSpans(rawBody, codeSpans));
+  const htmlSpans = collectHtmlCodeAndTagSpans(codeMasked, htmlTagSpans, htmlBlockSpans);
+  const baseBody = maskSpans(codeMasked, [...htmlSpans, ...linkRefSpans]);
+  // WikiLink 额外排除外部 URL、Autolink、LinkReference、Escape 与裸 URL，防止外部链接或转义文本中的 [[...]] 被误当附件/双链
+  const wikiBody = prefix + maskBareUrls(maskSpans(baseBody, wikiExcludeSpans));
+  const mdLinkBody = prefix + baseBody;
+
   const starts = lineIndexTable(md);
   const out: WikiLinkPos[] = [];
-  for (const m of body.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
+  for (const m of wikiBody.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
     const from = m.index ?? 0;
     const to = from + m[0].length;
+    const bracketFrom = m[1] === "!" ? from + 1 : from;
+    if (isPrecededByOddBackslashes(md, from) || isPrecededByOddBackslashes(md, bracketFrom)) continue;
     const [rawTarget, alias] = m[2].split("|", 2);
     const hash = rawTarget.indexOf("#");
     const target = hash >= 0 ? rawTarget.slice(0, hash) : rawTarget;
@@ -273,10 +404,11 @@ export function parseLinksWithPos(md: string, opts?: { maskFrontmatter?: boolean
       raw: md.slice(from, to),
     });
   }
-  for (const m of body.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
+  for (const m of mdLinkBody.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
     if (/^[a-z][a-z0-9+.-]*:/i.test(m[2])) continue; // 外部网址
     const from = m.index ?? 0;
     const to = from + m[0].length;
+    if (isPrecededByOddBackslashes(md, from)) continue;
     let t: string;
     try { t = decodeURIComponent(m[2]); } catch { t = m[2]; }
     out.push({
@@ -343,12 +475,22 @@ function maskMarkdownForMentions(md: string): string {
   const tree = mdParser.parse(body);
   const spans: [number, number][] = [];
   const definedRefs = new Set<string>();
+  const htmlTagSpans: [number, number][] = [];
+  const htmlBlockSpans: [number, number][] = [];
   const linkCandidates: { from: number; to: number; hasUrl: boolean; label: string | null }[] = [];
 
   tree.iterate({
     enter: (n) => {
       if (CODE_COMMENT_NODES.has(n.name) || n.name === "Autolink" || n.name === "URL") {
         spans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLTag") {
+        htmlTagSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLBlock") {
+        htmlBlockSpans.push([n.from, n.to]);
         return false;
       }
       if (n.name === "LinkReference") {
@@ -399,6 +541,8 @@ function maskMarkdownForMentions(md: string): string {
   }
 
   let maskedBody = maskExtraComments(maskSpans(body, spans));
+  const htmlSpans = collectHtmlCodeAndTagSpans(maskedBody, htmlTagSpans, htmlBlockSpans);
+  maskedBody = maskSpans(maskedBody, htmlSpans);
   maskedBody = maskedBody
     .replace(/!?\[\[[^\[\]\n]+?\]\]/g, (m) => replaceWithSpacesPreserveNewlines(m))
     .replace(/!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, (m) => replaceWithSpacesPreserveNewlines(m));

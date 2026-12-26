@@ -1070,5 +1070,96 @@ test("R4 P1-10: 非 BMP 字符候选词界不符时按完整码点严格前进�
   assert.deepEqual(JSON.parse(out), { a: 0, b: [[5, 8, "😀A"]] });
 });
 
+test("R5 P0-02 & P0-03: HTML 属性/原始代码、外部 URL、转义括号与引用定义均不误转链也不打包附件，保留普通标签可见正文与双反斜杠对照", async () => {
+  const { s, blobs } = makeNotesFixture();
+  await s.saveBlob("private.pdf", new Uint8Array([1, 2, 3, 4]), "application/pdf", "web");
+  await s.saveBlob("visible.pdf", new Uint8Array([5, 6, 7, 8]), "application/pdf", "web");
+  const privBlob = [...blobs.values()][0];
+  const visBlob = [...blobs.values()][1];
 
+  // 1. P0-02: <span title="Alpha">test</span>\n\nAlpha 只改正文 Alpha，不改 title 属性
+  const htmlAttrDoc = `<span title="Alpha">test</span>\n\nAlpha`;
+  const h1 = findUnlinkedMentionsInMarkdown(htmlAttrDoc, ["Alpha"], 10, { allPerLine: true });
+  assert.equal(h1.length, 1);
+  assert.equal(h1[0].from, htmlAttrDoc.lastIndexOf("Alpha"));
+  const r1 = resolveValidatedMention(htmlAttrDoc, h1[0], true);
+  assert.ok(r1);
+  const saved1 = await s.saveMd(
+    { path: "html-attr-1.md", baseRev: 0, content: htmlAttrDoc.slice(0, r1!.from) + "[[Alpha]]" + htmlAttrDoc.slice(r1!.to) },
+    "web",
+  );
+  assert.equal(s.read({ id: saved1.note.id }).content, `<span title="Alpha">test</span>\n\n[[Alpha]]`);
 
+  // <span title="Alpha">Alpha</span> 只改标签内可见正文，属性原样保留
+  const htmlVisibleDoc = `<span title="Alpha">Alpha</span>`;
+  const h2 = findUnlinkedMentionsInMarkdown(htmlVisibleDoc, ["Alpha"], 10, { allPerLine: true });
+  assert.equal(h2.length, 1);
+  assert.equal(h2[0].from, 20);
+  assert.equal(h2[0].to, 25);
+  const r2 = resolveValidatedMention(htmlVisibleDoc, h2[0], true);
+  assert.deepEqual(r2, { from: 20, to: 25, matched: "Alpha" });
+  const saved2 = await s.saveMd(
+    { path: "html-attr-2.md", baseRev: 0, content: htmlVisibleDoc.slice(0, r2!.from) + "[[Alpha]]" + htmlVisibleDoc.slice(r2!.to) },
+    "web",
+  );
+  assert.equal(s.read({ id: saved2.note.id }).content, `<span title="Alpha">[[Alpha]]</span>`);
+
+  // <pre><code>Alpha</code></pre> 与行内 <code>Alpha</code> 均 0 命中；属性中的 "<code>" 不误开启代码屏蔽
+  assert.equal(findUnlinkedMentionsInMarkdown("<pre><code>Alpha</code></pre>", ["Alpha"], 10, { allPerLine: true }).length, 0);
+  assert.equal(findUnlinkedMentionsInMarkdown("见 <code>Alpha</code> 说明", ["Alpha"], 10, { allPerLine: true }).length, 0);
+  const quotedTagDoc = `<span title="<code>">Alpha</span>`;
+  const h3 = findUnlinkedMentionsInMarkdown(quotedTagDoc, ["Alpha"], 10, { allPerLine: true });
+  assert.equal(h3.length, 1);
+  assert.equal(h3[0].from, quotedTagDoc.indexOf("Alpha"));
+
+  // 2. P0-03: 外部 URL、链接标题、转义括号、HTML 代码与引用定义均不得读取/打包 private.pdf，仅改写并打包 visible.pdf
+  const zipCases: { name: string; content: string; expectedMd: string }[] = [
+    {
+      name: "ext-url-wiki.md",
+      content: "[Alpha](https://example.org/[[private.pdf]])\n\n[[visible.pdf]]\n",
+      expectedMd: "[Alpha](https://example.org/[[private.pdf]])\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "ext-title-wiki.md",
+      content: `[Alpha](https://example.org "[[private.pdf]]")\n\n[[visible.pdf]]\n`,
+      expectedMd: `[Alpha](https://example.org "[[private.pdf]]")\n\n[visible.pdf](assets/visible.pdf)\n`,
+    },
+    {
+      name: "escaped-wiki.md",
+      content: "\\[[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "\\[[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "html-pre-code.md",
+      content: "<pre><code>[[private.pdf]]</code></pre>\n\n[[visible.pdf]]\n",
+      expectedMd: "<pre><code>[[private.pdf]]</code></pre>\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "link-ref-url.md",
+      content: "[Alpha][r]\n\n[r]: https://example.org/[[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "[Alpha][r]\n\n[r]: https://example.org/[[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "inline-html-code-and-attr.md",
+      content: `<span title="[[private.pdf]]">见 <code>[[private.pdf]]</code> 与 [[visible.pdf]]</span>\n`,
+      expectedMd: `<span title="[[private.pdf]]">见 <code>[[private.pdf]]</code> 与 [visible.pdf](assets/visible.pdf)</span>\n`,
+    },
+    {
+      name: "double-backslash-positive.md",
+      content: "\\\\[[visible.pdf]]\n",
+      expectedMd: "\\\\[visible.pdf](assets/visible.pdf)\n",
+    },
+  ];
+
+  let expectedVisReads = 0;
+  for (const c of zipCases) {
+    const saved = await s.saveMd({ path: c.name, baseRev: 0, content: c.content }, "web");
+    const z = await s.exportZip({ id: saved.note.id });
+    expectedVisReads++;
+    const reader = readZip(z.data);
+    assert.deepEqual(reader.names().sort(), ["assets/visible.pdf", c.name], `${c.name} 只能包含 visible.pdf`);
+    assert.equal(await reader.text(c.name), c.expectedMd, `${c.name} 非法区域必须逐字保留，仅改写阳性对照`);
+  }
+  assert.equal(privBlob.arrayBufferCalls, 0, "private.pdf 在所有场景下均不得被读取");
+  assert.equal(visBlob.arrayBufferCalls, expectedVisReads, "visible.pdf 阳性对照全部正常读取");
+});
