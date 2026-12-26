@@ -74,6 +74,9 @@ export function valid(item: Change) {
         (c.unique===undefined || typeof c.unique==="boolean") &&
         (c.defaultValue===undefined || c.defaultValue===null || typeof c.defaultValue==="string" || typeof c.defaultValue==="boolean" ||
           Number.isFinite(c.defaultValue) || (Array.isArray(c.defaultValue) && c.defaultValue.every(x=>typeof x==="string"))) &&
+        (c.ai===undefined || (!!c.ai && typeof c.ai==="object" && !Array.isArray(c.ai) &&
+          typeof c.ai.prompt==="string" && c.ai.prompt.length<=1000 &&
+          (c.ai.autoOnAdd===undefined || typeof c.ai.autoOnAdd==="boolean"))) &&
         (!c.formula || typeof c.formula === "string")) &&
       new Set(d.columns.map(c => c.id)).size === d.columns.length &&
       Array.isArray(d.views) && d.views.length <= LIMITS.views &&

@@ -986,4 +986,50 @@ button.dt-chip { cursor: pointer; }
   .dt-layout-switch { display: none; }
 }
 
+/* Phase 6: 公开收集表单（Form View）与自动化弹窗 */
+.dt-pubform-page {
+  min-height: 100vh;
+  background: var(--bg);
+  padding: 24px 16px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  box-sizing: border-box;
+}
+.dt-pubform-card {
+  width: min(600px, 100%);
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-2xl);
+  box-shadow: var(--shadow-2);
+  padding: 24px;
+}
+.dt-pubform-head { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--hairline); padding-bottom: 14px; }
+.dt-pubform-head h1 { margin: 0; font-size: var(--fs-2xl); line-height: var(--lh-tight); color: var(--ink); }
+.dt-pubform-body { display: flex; flex-direction: column; gap: 14px; }
+.dt-pubform-field { display: flex; flex-direction: column; gap: 6px; }
+.dt-pubform-label { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-sm); font-weight: 500; color: var(--ink); }
+.dt-pubform-check { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; }
+.dt-pubform-multi { display: flex; flex-wrap: wrap; gap: 6px; }
+.dt-chip-sel { box-shadow: 0 0 0 2px var(--accent); }
+.dt-pubform-actions { display: flex; justify-content: flex-end; padding-top: 8px; }
+.dt-pubform-done { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 20px 10px; color: var(--ok); }
+.dt-pubform-done h1 { margin: 0; font-size: var(--fs-xl); color: var(--ink); }
+.dt-pubform-done p { margin: 0; color: var(--ink-2); font-size: var(--fs-sm); }
+
+.dt-extras { display: flex; flex-direction: column; gap: 14px; }
+.dt-extra-list { display: flex; flex-direction: column; gap: 8px; }
+.dt-extra-card { border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 10px 12px; background: var(--fill-hover); display: flex; flex-direction: column; gap: 8px; }
+.dt-extra-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); color: var(--ink); }
+.dt-extra-head strong { display: inline-flex; align-items: center; gap: 6px; }
+.dt-extra-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dt-extra-create { border-top: 1px solid var(--hairline); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.dt-extra-sub { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
+.dt-form-picklist { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; padding: 6px 8px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--card); }
+.dt-form-pickrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); }
+.dt-form-pickrow label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dt-extra-logs { border-top: 1px solid var(--hairline); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.dt-auto-log { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); padding: 4px 8px; border-radius: var(--r-sm); background: var(--fill-hover); color: var(--ink); }
+.dt-auto-log.err { color: var(--danger); }
+
 

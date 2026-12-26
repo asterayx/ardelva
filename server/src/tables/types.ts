@@ -97,6 +97,8 @@ export interface Column {
   required?: boolean;
   unique?: boolean;
   defaultValue?: CellValue;
+  /// AI 自动填充配置（仅 text / select / multi / number 列生效）
+  ai?: ColumnAiConfig;
   /// Excel formula cells with explicit numeric or blank exceptions stored on rows.
   mixed?: boolean;
   sheetOps?: Record<string,import("./special").SheetOp>;
@@ -105,6 +107,11 @@ export interface Column {
   formulaLink?: boolean; // finite Excel references, identified by row IDs
   /// 说明（给助理和用户看）
   description?: string;
+}
+
+export interface ColumnAiConfig {
+  prompt: string;
+  autoOnAdd?: boolean;
 }
 
 export interface ViewFilter {
@@ -223,8 +230,8 @@ export interface FormulaSuggestion {
   preview: { title: string; value: string }[];
 }
 
-/// 谁改的：user 用户在表格页改的；assistant 助理用工具改的；suggestion 用户接受了助理的记录建议；import 从文件追加；restore 从修改记录恢复
-export type RowActor = "user" | "assistant" | "suggestion" | "import" | "restore";
+/// 谁改的：user 用户在表格页改的；assistant 助理用工具改的；suggestion 用户接受了助理的记录建议；import 从文件追加；restore 从修改记录恢复；form 外部收集表单提交
+export type RowActor = "user" | "assistant" | "suggestion" | "import" | "restore" | "form";
 
 /// 修改记录或记录建议里的一格：列名、原来的值、新的值（都是显示用的文字）
 export interface ChangeField {
@@ -286,3 +293,78 @@ export interface TableActivity {
 }
 export interface ActivityResult {run:string;conv:string;name:string;file:string|null;clock:string}
 export interface ActivityPage { results?:ActivityResult[]; enabled: boolean; items: TableActivity[] }
+
+// MARK: 收集表单（Form View）
+
+export interface FormFieldConfig {
+  columnId: string;
+  required?: boolean;
+  label?: string;
+  placeholder?: string;
+}
+
+export interface TableFormConfig {
+  id: string;
+  tableId: string;
+  title: string;
+  intro: string;
+  successMsg: string;
+  enabled: boolean;
+  fields: FormFieldConfig[];
+  submitCount: number;
+  created: number;
+  mtime: number;
+  url?: string;
+}
+
+export interface PublicFormField {
+  id: string;
+  name: string;
+  type: ColumnType;
+  required: boolean;
+  choices?: Choice[];
+  time?: boolean;
+  max?: number;
+  description?: string;
+  placeholder?: string;
+}
+
+export interface PublicFormView {
+  title: string;
+  intro: string;
+  successMsg: string;
+  fields: PublicFormField[];
+}
+
+// MARK: 轻量自动化规则（Automations）
+
+export type AutomationTrigger =
+  | { type: "row_added" }
+  | { type: "field_changed"; columnId: string; equals?: string }
+  | { type: "date_approaching"; columnId: string; daysBefore: number };
+
+export type AutomationAction =
+  | { type: "set_field"; columnId: string; value: CellValue }
+  | { type: "notify"; message: string };
+
+export interface TableAutomation {
+  id: string;
+  tableId: string;
+  name: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  action: AutomationAction;
+  lastRun: number;
+  runCount: number;
+  created: number;
+  mtime: number;
+}
+
+export interface AutomationLogEntry {
+  id: number;
+  automationId: string;
+  rowId: string;
+  status: "ok" | "error";
+  message: string;
+  ts: number;
+}

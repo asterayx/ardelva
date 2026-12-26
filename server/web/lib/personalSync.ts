@@ -362,7 +362,7 @@ export async function personalRequest(path:string,init:RequestInit) {
   }
   const job=/^\/notes\/(brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
-    || (/^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) && !path.endsWith("/history/restore-batch"))
+    || (/^\/tables\/.*\/(?:suggest|suggestions|history|forms|automations|ai-fill)(?:[/?]|$)/.test(path) && !path.endsWith("/history/restore-batch"))
     || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
     if (write || path==="/light-apps/sources" || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {

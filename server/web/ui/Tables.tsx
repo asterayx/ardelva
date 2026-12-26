@@ -49,7 +49,7 @@ import {
   Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2, SlidersHorizontal,
   Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
   Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2, Paperclip,
-  Kanban, Calendar as CalIcon, LayoutGrid, Layers, Highlighter, ChevronDown, ChevronRight,
+  Kanban, Calendar as CalIcon, LayoutGrid, Layers, Highlighter, ChevronDown, ChevronRight, ClipboardList, Zap,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
 import { QuoteStatus } from "./QuoteStatus";
@@ -58,6 +58,7 @@ import { SheetTabs } from "./SheetTabs";
 import { ROLLUP_FNS, Tables, isReadOnlyColumn, tableHost, useTablesVersion, type CellValue, type Choice, type ColumnSummaryValue, type CondFormatRule, type DashboardChart, type FilterGroup, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RollupFn, type RowOut, type SummaryFn, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
+import { FormConfigDialog, AutomationsDialog } from "./TableExtras";
 import { API, auth, saveBlob } from "../lib/api";
 import { showPersonal } from "../lib/libraryNavigation";
 import { ImportDialog } from "./TableImport";
@@ -316,6 +317,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [shareSource, setShareSource] = useState("");
   const [mailRows,setMailRows] = useState<RowOut[]>();
   const [chartOpen, setChartOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [autoOpen, setAutoOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches);
   const [mobileView, setMobileView] = useState<"grid" | "cards" | null>(() => {
     try {
@@ -750,6 +753,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           else setShareSource(source);
         } catch (e) { toast(errorText(e)); }
       } }] : []),
+      ...(!auth.localLibrary && !auth.demoReader ? [
+        { label: t("收集表单"), icon: ClipboardList, run: () => setFormOpen(true) },
+        { label: t("自动化规则"), icon: Zap, run: () => setAutoOpen(true) },
+      ] : []),
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(view ?? undefined) },
       { label:t("导出表格定义（不含记录）"),icon:Download,run:()=>void Tables.download(id,"table.json",undefined,meta.name).catch(e=>toast(errorText(e))) },
       {label:t("导出原生工作簿（.ardelva）"),icon:Download,run:()=>void Tables.download(id,"ardelva",undefined,bookName).catch(e=>toast(errorText(e)))},
@@ -1021,6 +1028,20 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             if(merges)void setViews(meta.views.map(v=>v.id===view.id?{...v,merges}:v));
           }}
           onColumnMenu={(el, c) => paint.active ? paint.open({col:c.id,label:c.name}) : ctx.open(el, [
+            ...(c.ai?.prompt && !auth.localLibrary && !auth.demoReader ? [{
+              label: t("AI 批量填充空单元格"),
+              icon: Sparkles,
+              run: async () => {
+                toast(t("正在用 AI 填充「{name}」…", { name: c.name }));
+                try {
+                  const res = await Tables.aiFillColumn(id, c.id, { onlyEmpty: true });
+                  if (res.logIds.length) pushUndo(res.logIds);
+                  for (const r of res.rows) replaceRow(r);
+                  if (view.summaries && Object.keys(view.summaries).length) refreshSummaries();
+                  toast(res.filled ? t("AI 已填充 {n} 个单元格", { n: res.filled }) : t("没有需要填充的空单元格"));
+                } catch (e) { toast(errorText(e), undefined, { error: true }); }
+              },
+            }] : []),
             { label:t("整列颜色与对齐"),icon:Palette,run:()=>paint.open({col:c.id,label:c.name}) },
             { label: view.wrap?.[c.id] ? t("取消自动换行") : t("自动换行"), icon: WrapText, run: () => toggleColumnWrap(c.id) },
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
@@ -1142,6 +1163,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       </Popover>}
       {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} before={colDialog.before} after={colDialog.after} onClose={() => setColDialog(null)}
         onSaved={(m) => { setMeta(m); setColDialog(null); refreshSchema(n=>n+1); }} />}
+      {formOpen && <FormConfigDialog table={meta} onClose={() => setFormOpen(false)} />}
+      {autoOpen && <AutomationsDialog table={meta} onClose={() => setAutoOpen(false)} />}
       {rowDialog && <RowDialog key={typeof rowDialog==="string"?rowDialog:"creating"}
         initial={typeof rowDialog==="string"?rows.find(r=>r.id===rowDialog):rowDialog.draft}
         table={meta} tables={allTables} record={rowDialog} onClose={()=>setRowDialog(null)}
@@ -2775,6 +2798,8 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const [rollupFn, setRollupFn] = useState<RollupFn>(column?.rollup?.fn ?? "sum");
   const [required, setRequired] = useState(!!column?.required);
   const [unique, setUnique] = useState(!!column?.unique);
+  const [aiPrompt, setAiPrompt] = useState(column?.ai?.prompt ?? "");
+  const [aiAuto, setAiAuto] = useState(!!column?.ai?.autoOnAdd);
   const [defaultText, setDefaultText] = useState(() => {
     const dv = column?.defaultValue;
     if (dv === undefined || dv === null) return "";
@@ -2804,6 +2829,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const relTarget = editing && column?.type === "relation" && type === "relation";
   const isReadOnlyType = isReadOnlyColumn({ type });
   const canUnique = !isReadOnlyType && type !== "checkbox" && type !== "attachment" && type !== "multi" && type !== "relation";
+  const canAiFill = type === "text" || type === "select" || type === "multi" || type === "number";
   const lookupInvalid = type === "lookup" && (!relColId || !targetColId);
   const rollupInvalid = type === "rollup" && (!relColId || (rollupFn !== "count" && !targetColId));
 
@@ -2829,6 +2855,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
       c.required = required;
       if (canUnique) c.unique = unique;
       c.defaultValue = defaultText.trim() === "" ? null : defaultText.trim();
+      if (canAiFill) c.ai = aiPrompt.trim() ? { prompt: aiPrompt.trim(), ...(aiAuto ? { autoOnAdd: true } : {}) } : undefined;
     }
     try {
       onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id,c,after,before,type==="text"?count:1));
@@ -3036,6 +3063,25 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
         </div>
       )}
 
+      {canAiFill && (
+        <div className="field dt-constraints">
+          <span>{t("AI 自动填充（可选）")}</span>
+          <textarea
+            className="textarea"
+            rows={2}
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            placeholder={t("例如：根据 {标题} 和 {备注} 自动归类行业或提炼摘要")}
+          />
+          {aiPrompt.trim() && (
+            <div className="field-inline">
+              <Toggle checked={aiAuto} onChange={setAiAuto} />
+              <span>{t("配置后可在列菜单一键批量填充空单元格")}</span>
+            </div>
+          )}
+        </div>
+      )}
+
       <label className="field"><span>{t("说明（可选）")}</span><input className="input" value={desc} onChange={(e) => setDesc(e.target.value)} /></label>
       {error && <p className="error-text">{error}</p>}
     </Modal>
@@ -3122,7 +3168,7 @@ function HistoryDialog({ table, rowId, onClose }: { table: TableMeta; rowId?: st
       await load();
     } catch (err) { toast(errorText(err)); } finally { setBusy(null); }
   };
-  const who: Record<string, string> = { user: t("你"), assistant: t("助理"), suggestion: t("你（接受助理的建议）"), import: t("导入文件"), restore: t("恢复") };
+  const who: Record<string, string> = { user: t("你"), assistant: t("助理"), suggestion: t("你（接受助理的建议）"), import: t("导入文件"), restore: t("恢复"), form: t("收集表单") };
   const what = { add: t("新增"), update: t("修改"), delete: t("删除") };
   return (
     <Modal title={rowId ? t("这一行的修改记录") : t("修改记录")} onClose={onClose} actions={<button className="btn primary" onClick={onClose}>{t("完成")}</button>}>

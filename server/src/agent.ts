@@ -344,6 +344,7 @@ export class UserAgent extends DurableObject<Env> {
       atomic: work => ctx.storage.transactionSync(work),
       journal: true,
       sql: ctx.storage.sql,
+      doAddress: ctx.id.toString(),
       removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
       removedView: source => {
         for (const revoke of this.shares.removeLive(source)) {
@@ -1603,6 +1604,25 @@ export class UserAgent extends DurableObject<Env> {
       case "/internal/open-link":
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
+      case "/internal/form-read": {
+        if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
+        try {
+          return json(this.tables.readPublicForm(b.digest));
+        } catch (e) {
+          const status = e instanceof ReplicaError ? e.status : 400;
+          return fail(e instanceof Error ? e.message : String(e), status);
+        }
+      }
+      case "/internal/form-submit": {
+        if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
+        try {
+          const vals = b.values && typeof b.values === "object" && !Array.isArray(b.values) ? (b.values as Record<string, unknown>) : {};
+          return json(this.tables.submitPublicForm(b.digest, vals), 201);
+        } catch (e) {
+          const status = e instanceof ReplicaError ? e.status : 400;
+          return fail(e instanceof Error ? e.message : String(e), status);
+        }
+      }
       case "/internal/org-changed": {
         await this.membership.refresh(String(b.orgId ?? ""));
         // In separate mode no personal config changed, but active views must recheck access.

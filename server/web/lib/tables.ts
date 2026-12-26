@@ -5,11 +5,11 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, libraryFetch, APIError, saveBlob } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { Column, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormulaSuggestion, QueryResult, RollupFn, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, FormulaSuggestion, PublicFormField, PublicFormView, QueryResult, RollupFn, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { Column, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, FilterGroup, LookupConfig, QueryResult, RollupConfig, RollupFn, RowOut, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, LookupConfig, PublicFormField, PublicFormView, QueryResult, RollupConfig, RollupFn, RowOut, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
 export { COND_COLORS, ROLLUP_FNS, SUMMARY_FNS, isReadOnlyColumn, layouts } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
@@ -121,6 +121,21 @@ export const Tables = {
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
   reorderColumns: (id: string, ids: string[]) => api<TableMeta>("POST", `/tables/${enc(id)}/columns/order`, { ids }),
   candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string; preview?: string[] }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
+  aiFillColumn: (id: string, col: string, opts: { rowIds?: string[]; onlyEmpty?: boolean } = {}) =>
+    api<{ filled: number; skipped: number; errors: number; logIds: number[]; rows: RowOut[] }>("POST", `/tables/${enc(id)}/columns/${enc(col)}/ai-fill`, opts),
+  listForms: (id: string) => api<{ forms: TableFormConfig[] }>("GET", `/tables/${enc(id)}/forms`),
+  createForm: (id: string, b: { title?: string; intro?: string; successMsg?: string; enabled?: boolean; fields?: FormFieldConfig[] }) =>
+    api<TableFormConfig & { shareKey?: string }>("POST", `/tables/${enc(id)}/forms`, b),
+  updateForm: (id: string, formId: string, b: { title?: string; intro?: string; successMsg?: string; enabled?: boolean; fields?: FormFieldConfig[] }) =>
+    api<TableFormConfig>("PATCH", `/tables/${enc(id)}/forms/${enc(formId)}`, b),
+  deleteForm: (id: string, formId: string) => api<{ ok: true }>("DELETE", `/tables/${enc(id)}/forms/${enc(formId)}`),
+  listAutomations: (id: string) => api<{ automations: TableAutomation[]; logs: AutomationLogEntry[] }>("GET", `/tables/${enc(id)}/automations`),
+  createAutomation: (id: string, b: { name?: string; enabled?: boolean; trigger: AutomationTrigger; action: AutomationAction }) =>
+    api<TableAutomation>("POST", `/tables/${enc(id)}/automations`, b),
+  updateAutomation: (id: string, autoId: string, b: { name?: string; enabled?: boolean; trigger?: AutomationTrigger; action?: AutomationAction }) =>
+    api<TableAutomation>("PATCH", `/tables/${enc(id)}/automations/${enc(autoId)}`, b),
+  deleteAutomation: (id: string, autoId: string) => api<{ ok: true }>("DELETE", `/tables/${enc(id)}/automations/${enc(autoId)}`),
+  runDateAutomations: (id: string) => api<{ triggered: number }>("POST", `/tables/${enc(id)}/automations/run-dates`, {}),
   insert: (id: string, rows: Record<string, unknown>[], after?: string | null,before?:string) => api<{ rows: RowOut[]; logIds?: number[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after,before }),
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
