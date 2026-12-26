@@ -95,7 +95,8 @@ export function micSource(onEnded?: (reason: string) => void): PcmSource {
         throw new Error(name === "NotAllowedError" || name === "SecurityError" ? t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风")
           : name === "NotFoundError" ? t("没有找到麦克风") : t("无法打开麦克风"));
       }
-      for (const track of stream.getAudioTracks()) {
+      const tracks = stream.getAudioTracks?.() ?? stream.getTracks?.() ?? [];
+      for (const track of tracks) {
         track.onended = () => {
           if (stoppedByUs) return;
           stop();
