@@ -1,6 +1,6 @@
 // 本地先显示的用户消息不能作为回执。只认服务端推送、服务端对话记录和发送响应。
 import type { RunRecord } from "../../src/protocol";
-type Receipt = { ok: true; queued?: boolean; duplicate?: boolean; run?: RunRecord };
+export type Receipt = { ok: true; queued?: boolean; duplicate?: boolean; run?: RunRecord };
 type Pending = { receipt?: Receipt; resolve: (receipt: Receipt) => void };
 const pending = new Map<string, Map<string, Pending>>();
 
