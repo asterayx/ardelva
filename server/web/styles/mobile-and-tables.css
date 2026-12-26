@@ -945,4 +945,45 @@ button.dt-chip { cursor: pointer; }
 .dt-fref-item code { font-family: var(--mono); font-size: var(--fs-xs); color: var(--accent); }
 .dt-fref-item span { font-size: var(--fs-xs); color: var(--ink-2); }
 
+/* Phase 5: 移动端触控工具栏与底部抽屉（Bottom Sheet） */
+.dt-pop-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-popover);
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+.dt-pop.dt-pop-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
+  width: 100%;
+  max-height: 78vh;
+  border-radius: var(--r-2xl) var(--r-2xl) 0 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  padding: 10px 14px calc(14px + env(safe-area-inset-bottom));
+  box-shadow: var(--shadow-4);
+  z-index: calc(var(--z-popover) + 1);
+}
+.dt-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: var(--hairline-strong);
+  margin: 0 auto 10px;
+}
+.dt-mobile-layout-btn { flex: none; }
+
+@media (max-width: 560px) {
+  .dt-toolbar { gap: 6px; padding: 6px 8px; }
+  .dt-toolbar .btn.sm { min-height: 36px; padding: 0 10px; }
+  .dt-toolbar .icon-btn { min-width: 36px; min-height: 36px; }
+  .dt-tool-label { display: none; }
+  .dt-search { min-width: 110px; flex: 1; }
+  .dt-layout-switch { display: none; }
+}
+
 

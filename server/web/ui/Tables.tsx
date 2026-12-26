@@ -316,6 +316,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [shareSource, setShareSource] = useState("");
   const [mailRows,setMailRows] = useState<RowOut[]>();
   const [chartOpen, setChartOpen] = useState(false);
+  const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches);
+  const [mobileView, setMobileView] = useState<"grid" | "cards" | null>(() => {
+    try {
+      const saved = localStorage.getItem(`ardelva.table.mobileView.${id}`);
+      return saved === "grid" || saved === "cards" ? saved : null;
+    } catch { return null; }
+  });
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`ardelva.table.mobileView.${id}`);
+      setMobileView(saved === "grid" || saved === "cards" ? saved : null);
+    } catch { setMobileView(null); }
+  }, [id]);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 560px)");
+    const onChange = () => setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   /// 修改记录：整张表的，或者只看某一行（row）
   const [history, setHistory] = useState<{ row?: string } | null>(null);
   const [suggestions, setSuggestions] = useState<RowSuggestionView[]>([]);
@@ -791,7 +810,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   if (!meta || !view) return <><TopBar menu={menu} title={t("表格")} /><div className="page"><div className="empty">{error ?? t("正在载入…")}</div></div></>;
 
   const filterCount = view.filters.length + (view.filterGroups?.reduce((n, g) => n + g.filters.length, 0) ?? 0), sortCount = view.sorts.length, hiddenCount = view.hidden.length;
-  const layout = view.layout ?? "grid";
+  const viewLayout = view.layout ?? "grid";
+  const layout = isMobile && (viewLayout === "grid" || viewLayout === "cards") && mobileView ? mobileView : viewLayout;
+  const toggleMobileLayout = () => {
+    const next: "grid" | "cards" = layout === "cards" ? "grid" : "cards";
+    setMobileView(next);
+    try { localStorage.setItem(`ardelva.table.mobileView.${id}`, next); } catch {}
+    if (next !== "grid") { setMerging(false); paint.setActive(false); setPop(null); }
+  };
   const condCount = view.condFormats?.length ?? 0;
   const gridGroupCol = layout === "grid" && view.groupBy ? meta.columns.find((c) => c.id === view.groupBy) : undefined;
   const groupLabel = gridGroupCol ? t("按 {name} 分组", { name: gridGroupCol.name }) : t("分组");
@@ -807,7 +833,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const effectiveRowHeight = hasWrap ? Math.max(density.height, 56) : density.height;
   const frozenCount = view.frozen ?? 1;
   const switchLayout = (next: "grid" | "board" | "calendar" | "cards" | "stats") => {
-    if (next === layout) return;
+    if (next === viewLayout && (!isMobile || !mobileView)) return;
+    if (isMobile) {
+      setMobileView(null);
+      try { localStorage.removeItem(`ardelva.table.mobileView.${id}`); } catch {}
+    }
     if (next !== "grid") { setMerging(false); paint.setActive(false); setPop(null); }
     setView({ layout: next === "grid" ? undefined : next });
   };
@@ -884,6 +914,18 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           </div>
         </div>
         <div className="dt-toolbar">
+          {isMobile && (viewLayout === "grid" || viewLayout === "cards") && (
+            <button
+              type="button"
+              className="btn sm ghost dt-mobile-layout-btn"
+              aria-label={layout === "cards" ? t("切到表格") : t("切到卡片")}
+              title={layout === "cards" ? t("切到表格") : t("切到卡片")}
+              onClick={toggleMobileLayout}
+            >
+              {layout === "cards" ? <Table2 size={14} /> : <LayoutGrid size={14} />}
+              <span>{layout === "cards" ? t("表格") : t("卡片")}</span>
+            </button>
+          )}
           <button aria-label={filterLabel} title={filterLabel} className={`btn sm ${filterCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "filter", anchor: e.currentTarget })}><ListFilter size={14} /><span className="dt-tool-label">{filterLabel}</span></button>
           <button aria-label={sortLabel} title={sortLabel} className={`btn sm ${sortCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "sort", anchor: e.currentTarget })}><ArrowUpDown size={14} /><span className="dt-tool-label">{sortLabel}</span></button>
           {layout === "grid" && (
@@ -1253,7 +1295,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     [columns, view.widths, view.frozen],
   );
   const windowSize=Math.ceil(height/rowHeight)+18;
-  const colVirtual = columns.length > 24 && !(view.merges?.length);
+  const colVirtual = columns.length > 24;
   const colMetrics = useMemo(() => {
     if (!colVirtual) return null;
     const widths = columns.map((c, i) => view.widths?.[c.id] ?? defaultWidth(c, i === 0));
@@ -1263,8 +1305,21 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       offsets[i] = x;
       x += widths[i];
     }
-    return { widths, offsets, totalScrollable: x };
-  }, [colVirtual, columns, view.widths, frozen.count]);
+    const indexById = new Map(columns.map((c, i) => [c.id, i]));
+    const mergeSpans: [number, number][] = [];
+    for (const m of view.merges ?? []) {
+      let lo = Infinity, hi = -1;
+      for (const cid of m.columns) {
+        const idx = indexById.get(cid);
+        if (idx !== undefined) {
+          if (idx < lo) lo = idx;
+          if (idx > hi) hi = idx;
+        }
+      }
+      if (lo < hi && hi >= frozen.count) mergeSpans.push([Math.max(frozen.count, lo), hi]);
+    }
+    return { widths, offsets, totalScrollable: x, mergeSpans };
+  }, [colVirtual, columns, view.widths, view.merges, frozen.count]);
   const colWindow: ColWindow | undefined = useMemo(() => {
     if (!colMetrics) return undefined;
     const overscan = 360;
@@ -1275,6 +1330,19 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     let cEnd = cStart;
     while (cEnd < columns.length && colMetrics.offsets[cEnd] <= maxX) cEnd++;
     if (cEnd <= cStart && columns.length > frozen.count) cEnd = Math.min(columns.length, cStart + 1);
+    // Expand window so no merged cell is split across the virtual boundary
+    if (colMetrics.mergeSpans.length) {
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const [lo, hi] of colMetrics.mergeSpans) {
+          if (lo < cEnd && hi >= cStart) {
+            if (lo < cStart) { cStart = lo; grew = true; }
+            if (hi + 1 > cEnd) { cEnd = hi + 1; grew = true; }
+          }
+        }
+      }
+    }
     const leftWidth = cStart > frozen.count ? colMetrics.offsets[cStart] : 0;
     const rightWidth = cEnd < columns.length ? colMetrics.totalScrollable - colMetrics.offsets[cEnd] : 0;
     return { start: cStart, end: cEnd, leftWidth, rightWidth };
@@ -2138,6 +2206,7 @@ function InlineEditor({ col, value, seed, onDone }: { col: Column; value: CellVa
 
 function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLElement; onClose: () => void; children: ReactNode; width?: number }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches);
   const [pos, setPos] = useState<{ left: number; top: number }>(() => place(anchor, width));
   useEffect(() => {
     const down = (e: PointerEvent) => {
@@ -2150,13 +2219,19 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
       onClose();
     };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing && e.keyCode!==229) { e.stopPropagation(); onClose(); anchor.focus({preventScroll:true}); } };
-    const reflow = () => setPos(place(anchor, width));
+    const mq = window.matchMedia("(max-width: 560px)");
+    const reflow = () => {
+      setSheet(mq.matches);
+      setPos(place(anchor, width));
+    };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("keydown", key, true);
     window.addEventListener("resize", reflow);
-    return () => { window.removeEventListener("pointerdown", down, true); window.removeEventListener("keydown", key, true); window.removeEventListener("resize", reflow); };
+    mq.addEventListener("change", reflow);
+    return () => { window.removeEventListener("pointerdown", down, true); window.removeEventListener("keydown", key, true); window.removeEventListener("resize", reflow); mq.removeEventListener("change", reflow); };
   }, [anchor, onClose, width]);
   useEffect(() => {
+    if (sheet) return;
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -2166,6 +2241,18 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
       if (top !== pos.top) setPos((p) => ({ ...p, top }));
     }
   });
+  if (sheet) {
+    return createPortal(
+      <>
+        <div className="dt-pop-scrim" aria-hidden="true" onClick={onClose} />
+        <div ref={ref} className="dt-pop dt-pop-sheet" role="dialog" aria-modal="true">
+          <div className="dt-sheet-handle" aria-hidden="true" />
+          {children}
+        </div>
+      </>,
+      document.body,
+    );
+  }
   return createPortal(
     <div ref={ref} className="dt-pop" style={{ left: pos.left, top: pos.top, width: Math.min(width, innerWidth - 16) }}>{children}</div>,
     document.body,

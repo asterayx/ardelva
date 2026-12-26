@@ -480,4 +480,6 @@ export const tables: Record<string, string> = {
   "函数库与写法": "Function library & syntax",
   "输入 { 自动补全列与关联子列，输入字母自动补全函数。支持 + - * / ^ & 与比较运算。": "Type { to autocomplete columns & relation sub-columns, or letters for functions. Supports + - * / ^ & and comparisons.",
   "搜索函数…": "Search functions…",
+  "切到表格": "Switch to grid",
+  "切到卡片": "Switch to cards",
 };

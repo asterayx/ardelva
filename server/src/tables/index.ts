@@ -37,6 +37,7 @@ import { ViewError, viewSource, type ViewSpecV1 } from "../views/protocol";
 import { parseTable as parseMdTable } from "../notes/table";
 const CHART_TYPES = ["bar", "line", "share"] as const;
 import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, widthOf, type ImportPlan, type ImportPreview } from "./importPlan";
+import { initTableFts, trySqlPushdown } from "./sqlPushdown";
 import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, ROLLUP_FNS, SUMMARY_FNS, type CellValue, type Choice, type Column, type ColumnSummaryValue, type ColumnType, type FilterGroup, type QueryResult, type RollupFn, type RowOut,
@@ -144,6 +145,9 @@ export abstract class TableReader {
   protected abstract language(): string | undefined;
 
   protected pageRows(_id:string,_offset:number,_limit:number):TableRow[]|undefined { return undefined; }
+  protected sqlQuery(_t: TableMeta, _q: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset: number; limit: number }): { total: number; rows: TableRow[] } | null {
+    return null;
+  }
 
   protected computeSummaries(t: TableMeta, eng: Engine, rows: TableRow[], spec?: Record<string, SummaryFn>): Record<string, ColumnSummaryValue> | undefined {
     if (!spec || typeof spec !== "object") return undefined;
@@ -176,7 +180,9 @@ export abstract class TableReader {
     const summarySpec = q.summaries ?? view?.summaries;
     const activeFilters = q.filters ?? view?.filters;
     const activeGroups = q.filterGroups ?? view?.filterGroups;
-    if (!q.ids && !q.search?.trim() && !activeFilters?.length && !activeGroups?.length && !(q.sorts??view?.sorts)?.length &&
+    const activeSorts = q.sorts ?? view?.sorts;
+    const activeMatch = q.match ?? view?.match;
+    if (!q.ids && !q.search?.trim() && !activeFilters?.length && !activeGroups?.length && !activeSorts?.length &&
         Number.isSafeInteger(offset) && Number.isSafeInteger(limit)) {
       const page=this.pageRows(t.id,offset,limit);
       if (page) {
@@ -186,8 +192,23 @@ export abstract class TableReader {
         return {total:t.rows,rows:page.map(row=>eng.out(t,row)),...(summaries?{summaries}:{})};
       }
     }
+    // SQLite pushdown for pure stored-column filter/search/sort/pagination queries
+    if (!q.ids && (!summarySpec || !Object.keys(summarySpec).length) && Number.isSafeInteger(offset) && Number.isSafeInteger(limit)) {
+      const pushed = this.sqlQuery(t, {
+        filters: activeFilters,
+        filterGroups: activeGroups,
+        match: activeMatch,
+        sorts: activeSorts,
+        search: q.search,
+        offset,
+        limit,
+      });
+      if (pushed) {
+        return { total: pushed.total, rows: pushed.rows.map((r) => eng.out(t, r)) };
+      }
+    }
     let rows = eng.select(t, {
-      filters: activeFilters, filterGroups: activeGroups, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
+      filters: activeFilters, filterGroups: activeGroups, match: activeMatch, sorts: activeSorts, search: q.search,
     });
     if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
     const summaries = summarySpec && Object.keys(summarySpec).length
@@ -264,6 +285,7 @@ export abstract class TableReader {
 export class TablesService extends TableReader {
   private cache = new Map<string, TableRow[]>();
   private metaCache: Map<string, TableMeta> | null = null;
+  private engCache: { key: string; eng: Engine } | null = null;
 
   readonly journal?: TableJournal;
   constructor(private d: TablesDeps) {
@@ -309,11 +331,13 @@ export class TablesService extends TableReader {
         reason TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', conv TEXT, ts INTEGER NOT NULL
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_suggestions_table ON tbl_suggestions(table_id, ts)");
+    initTableFts(this.d.sql);
   }
 
   replicaCommitted(ids: string[] = []) {
     this.metaCache = null;
     this.cache.clear();
+    this.engCache = null;
     const seq = this.seq();
     const touched = new Set(ids);
     if (!touched.size || touched.size > 8) this.d.changed(null, seq);
@@ -335,6 +359,7 @@ export class TablesService extends TableReader {
   private nextSeq(count = 1): number {
     const s = this.seq() + count;
     this.d.sql.exec("INSERT INTO tbl_meta (k, v) VALUES ('seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", String(s));
+    this.engCache = null;
     return s;
   }
 
@@ -417,6 +442,17 @@ export class TablesService extends TableReader {
       this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE table_id=? AND deleted=0 ORDER BY ord,created LIMIT ? OFFSET ?",id,limit,offset).toArray().map(parseRow);
   }
 
+  protected override sqlQuery(
+    t: TableMeta,
+    q: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset: number; limit: number },
+  ): { total: number; rows: TableRow[] } | null {
+    const tz = this.d.timeZone();
+    const now = localParts(Date.now(), tz);
+    const p = (n: number) => String(n).padStart(2, "0");
+    const today = `${now.y}-${p(now.m)}-${p(now.d)}`;
+    return trySqlPushdown(this.d.sql, t, { ...q, today }, (r) => parseRow(r as RowDB));
+  }
+
   rowsOf(tableId: string): TableRow[] {
     let rows = this.cache.get(tableId);
     if (rows) {
@@ -458,7 +494,22 @@ export class TablesService extends TableReader {
     };
   }
 
-  engine(): Engine { return new Engine(this.source()); }
+  engine(): Engine {
+    const tz = this.d.timeZone();
+    const now = localParts(Date.now(), tz);
+    const p = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.y}-${p(now.m)}-${p(now.d)} ${p(now.h)}:${p(now.min)}`;
+    // Note titles can change outside tbl_meta seq; bypass Engine cache if any active table links notes.
+    const hasNoteLink = [...this.activeMeta().values()].some((t) =>
+      t.columns.some((c) => c.type === "relation" && c.target && "note" in c.target),
+    );
+    if (hasNoteLink) return new Engine(this.source());
+    const key = `${this.seq()}|${tz}|${stamp}`;
+    if (this.engCache?.key === key) return this.engCache.eng;
+    const eng = new Engine(this.source());
+    this.engCache = { key, eng };
+    return eng;
+  }
 
   // MARK: 写：表
 
