@@ -11,6 +11,7 @@ interface NotesState {
   /// id → 笔记（不含已删除）
   notes: Record<string, NoteMeta>;
   seq: number;
+  version: number;
   loaded: boolean;
   error: string | null;
   refresh(): Promise<void>;
@@ -23,6 +24,7 @@ let again = false;
 export const useNotes = create<NotesState>((set, get) => ({
   notes: {},
   seq: 0,
+  version: 0,
   loaded: false,
   error: null,
   async refresh() {
@@ -54,13 +56,19 @@ export const useNotes = create<NotesState>((set, get) => ({
   },
   apply(list) {
     if (!list.length) return;
-    const notes = { ...get().notes };
+    const prev = get().notes;
+    const notes = { ...prev };
+    let changed = false;
     for (const n of list) {
       if (notes[n.id]?.seq > n.seq) continue;
-      if (n.deleted) delete notes[n.id];
-      else notes[n.id] = n;
+      if (n.deleted) {
+        if (n.id in notes) { delete notes[n.id]; changed = true; }
+      } else {
+        notes[n.id] = n;
+        changed = true;
+      }
     }
-    set({ notes });
+    if (changed) set((s) => ({ notes, version: s.version + 1 }));
   },
 }));
 
@@ -251,7 +259,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
 
 // MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
 
-export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, findUnlinkedMentionsInMarkdown, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge, type UnlinkedMentionMatch } from "../../src/notes/paths";
+export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, findUnlinkedMentionsInMarkdown, resolveValidatedMention, buildDisambiguatedWikiLink, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge, type UnlinkedMentionMatch } from "../../src/notes/paths";
 
 const blobCache = new Map<string, {url:Promise<string>;size:number}>();
 const mobileReader = () => matchMedia("(max-width: 820px), (pointer: coarse)").matches;

@@ -3,6 +3,7 @@
 // 接受单块或全部接受均通过标准 CodeMirror 事务写回文档，支持 ⌘Z 撤销并走统一 SSOT 自动保存入口。
 import { StateEffect, StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
+import { isolateHistory } from "@codemirror/commands";
 import { lineDiff } from "../../lib/linediff";
 import { t } from "../../lib/i18n";
 
@@ -88,7 +89,7 @@ export interface InlineAiDiffCallbacks {
   onFailed?: (reason: "readonly" | "stale") => void;
 }
 
-/// 在编辑器中接受单个 Hunk（可 ⌘Z 撤销），与批量接受共用 applySingleAiHunk 算法保证空文档边界一致
+/// 在编辑器中接受单个 Hunk（隔离为独立历史事务，可单独 ⌘Z 撤销，不与前后手输合并）
 export function acceptAiHunkInView(view: EditorView, hunk: AiDiffHunk, cb?: InlineAiDiffCallbacks): boolean {
   if (view.state.readOnly) { cb?.onFailed?.("readonly"); return false; }
   const docText = view.state.doc.toString();
@@ -101,6 +102,7 @@ export function acceptAiHunkInView(view: EditorView, hunk: AiDiffHunk, cb?: Inli
   view.dispatch({
     ...(change ? { changes: change } : {}),
     effects: resolveInlineAiHunk.of({ id: hunk.id, accepted: true, lineDelta }),
+    annotations: isolateHistory.of("full"),
     userEvent: "input.ai",
     scrollIntoView: true,
   });
@@ -108,7 +110,7 @@ export function acceptAiHunkInView(view: EditorView, hunk: AiDiffHunk, cb?: Inli
   return true;
 }
 
-/// 一次接受全部剩余 Hunk（按行号倒序合并为单次可撤销事务）
+/// 一次接受全部剩余 Hunk（按行号倒序合并为单次隔离的可撤销事务）
 export function acceptAllAiHunksInView(view: EditorView, cb?: InlineAiDiffCallbacks): boolean {
   if (view.state.readOnly) { cb?.onFailed?.("readonly"); return false; }
   const st = view.state.field(inlineAiDiffField, false);
@@ -130,6 +132,7 @@ export function acceptAllAiHunksInView(view: EditorView, cb?: InlineAiDiffCallba
   view.dispatch({
     changes: change,
     effects: setInlineAiDiff.of(null),
+    annotations: isolateHistory.of("full"),
     userEvent: "input.ai",
     scrollIntoView: true,
   });

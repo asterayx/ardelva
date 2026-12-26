@@ -27,10 +27,11 @@ import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { CodePreviewCard, HtmlCard, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
-import { cellToEditorText, deleteCol, deleteRow, insertCol, insertRow, moveCol, parseTable, parseTsvGrid, pasteTabularGrid, setAlign, setCellMultiline, splitRow, tableMarkdown } from "../../../src/notes/table";
+import { cellToEditorText, deleteCol, deleteRow, insertCol, insertRow, MAX_PASTE_CELLS, MAX_PASTE_COLS, MAX_PASTE_ROWS, moveCol, parseTable, parseTsvGridResult, setAlign, setCellMultiline, splitRow, tableMarkdown, tryPasteTabularGrid, type ParsedGridResult, type PasteLimitReason } from "../../../src/notes/table";
 import { parseFrontmatterEntries, setFrontmatterEntries, splitFrontmatterBlock, type FrontmatterEntry, type Prop, type PropValue } from "../../../src/notes/properties";
 import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
+import { toast } from "../common";
 import { t as tl } from "../../lib/i18n";
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|heic|avif)$/i;
@@ -221,12 +222,29 @@ async function embedContent(link: string, from: NoteMeta | null, depth: number):
   return { note: r.note, text: await embedMarkdown(part, r.note, depth) };
 }
 
-class EmbedWidget extends WidgetType {
+function resolveEmbedTargetKey(link: string, host: NoteMeta | null, o: LiveOptions): string {
+  const target = link.split("#")[0].trim();
+  const all = o.library ? o.library.list() : Object.values(useNotes.getState().notes);
+  const mds = all.filter((n) => n.kind === "md");
+  const hitPath = resolveLink(target, mds.map((n) => n.path), host?.path);
+  const hit = hitPath ? mds.find((x) => x.path === hitPath) : undefined;
+  return hit ? `${hit.id}:${hit.rev}` : "missing";
+}
+
+export class EmbedWidget extends WidgetType {
   root: Root | null = null;
   unsub: (() => void) | null = null;
   private resize: ResizeObserver | null = null;
-  constructor(readonly link: string, readonly host: NoteMeta | null, readonly o: LiveOptions) { super(); }
-  eq(o: EmbedWidget) { return o.link === this.link; }
+  readonly hostPath: string;
+  readonly targetKey: string;
+  constructor(readonly link: string, readonly host: NoteMeta | null, readonly o: LiveOptions) {
+    super();
+    this.hostPath = host?.path ?? "";
+    this.targetKey = resolveEmbedTargetKey(link, host, o);
+  }
+  eq(o: EmbedWidget) {
+    return o.link === this.link && o.hostPath === this.hostPath && o.targetKey === this.targetKey;
+  }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
     wrap.className = "cm-embed";
@@ -254,53 +272,59 @@ class EmbedWidget extends WidgetType {
     body.addEventListener("mousedown", (e) => e.stopPropagation());
     this.resize = observeResize(wrap, view);
 
-    let lastRev = -1, generation=0;
+    let lastTargetId: string | null = null, lastRev = -1, generation = 0;
     const load = () => {
-      const request=++generation;
-      const library=this.o.library;
-      const scoped=async()=>{
-        if(!library)return embedContent(this.link,this.host,0);
-        const [target,sub]=this.link.split("#");
-        const notes=library.list().filter(n=>n.kind==="md");
-        const path=resolveLink(target,notes.map(n=>n.path),this.host?.path);
-        const hit=notes.find(n=>n.path===path);
-        if(!hit)return null;
-        const {note,content}=await library.read(hit.id);
-        const md=content??"";
-        const text=extractSubpath(md.slice(splitFrontmatterBlock(md)?.end??0),sub);
-        return text===null?null:{note,text};
+      const request = ++generation;
+      const library = this.o.library;
+      const scoped = async () => {
+        if (!library) return embedContent(this.link, this.host, 0);
+        const [target, sub] = this.link.split("#");
+        const notes = library.list().filter((n) => n.kind === "md");
+        const path = resolveLink(target, notes.map((n) => n.path), this.host?.path);
+        const hit = notes.find((n) => n.path === path);
+        if (!hit) return null;
+        const { note, content } = await library.read(hit.id);
+        const md = content ?? "";
+        const text = extractSubpath(md.slice(splitFrontmatterBlock(md)?.end ?? 0), sub);
+        return text === null ? null : { note, text };
       };
       scoped().then((r) => {
-        if(request!==generation||!wrap.isConnected)return;
-        this.root??=createRoot(body);
-        body.classList.toggle("missing",!r);
-        if(!r){this.root.render(tl("找不到「{name}」",{name:this.link}));return}
-        lastRev=r.note.rev;
-        const markdown=createElement(Markdown,{text:r.text,className:"embed-md"});
-        this.root.render(library?createElement(MarkdownHost.Provider,{value:{
-          fullTables:true,
-          openNote:this.o.openLink,
-          view:source=>createElement(DataView,{source,network:library.table})
-        }},markdown):markdown);
-      }).catch(()=>{
-        if(request!==generation||!wrap.isConnected)return;
-        this.root??=createRoot(body);
+        if (request !== generation || !wrap.isConnected) return;
+        this.root ??= createRoot(body);
+        body.classList.toggle("missing", !r);
+        if (!r) {
+          lastTargetId = null;
+          lastRev = -1;
+          this.root.render(tl("找不到「{name}」", { name: this.link }));
+          return;
+        }
+        lastTargetId = r.note.id;
+        lastRev = r.note.rev;
+        const markdown = createElement(Markdown, { text: r.text, className: "embed-md" });
+        this.root.render(library ? createElement(MarkdownHost.Provider, { value: {
+          fullTables: true,
+          openNote: this.o.openLink,
+          view: (source) => createElement(DataView, { source, network: library.table }),
+        } }, markdown) : markdown);
+      }).catch(() => {
+        if (request !== generation || !wrap.isConnected) return;
+        this.root ??= createRoot(body);
         this.root.render(tl("载入失败"));
       });
     };
     load();
-    if(this.o.library)this.unsub=this.o.library.table.subscribe(()=>{
+    if (this.o.library) this.unsub = this.o.library.table.subscribe(() => {
       this.root?.render(null);
       load();
     });
-    // 被嵌入的笔记改了：重新载入
-    if(!this.o.library)this.unsub = useNotes.subscribe((s, prev) => {
-      if (s.notes === prev.notes || lastRev < 0) return;
+    // 被嵌入的笔记或解析目标变化时重新载入
+    if (!this.o.library) this.unsub = useNotes.subscribe((s, prev) => {
+      if (s.notes === prev.notes) return;
       const target = this.link.split("#")[0].trim();
       const all = Object.values(s.notes);
       const hit = resolveLink(target, all.filter((n) => n.kind === "md").map((n) => n.path), this.host?.path);
       const n = hit ? all.find((x) => x.path === hit) : undefined;
-      if (n && n.rev !== lastRev) load();
+      if ((n?.id ?? null) !== lastTargetId || (n && n.rev !== lastRev)) load();
     });
     return wrap;
   }
@@ -490,47 +514,61 @@ class TableWidget extends WidgetType {
         .trim();
     };
 
-    const parseHtmlTableGrid = (html: string): string[][] | null => {
-      if (!html.includes("<tr") && !html.includes("<TR")) return null;
+    const pasteLimitMessage = (reason: PasteLimitReason): string => {
+      if (reason === "rows") return tl("粘贴的表格超过 {n} 行上限，未写入", { n: MAX_PASTE_ROWS });
+      if (reason === "cols") return tl("粘贴的表格超过 {n} 列上限，未写入", { n: MAX_PASTE_COLS });
+      if (reason === "cells") return tl("粘贴的表格超过 {n} 个单元格上限，未写入", { n: MAX_PASTE_CELLS });
+      return tl("粘贴后的表格超过单篇笔记 1 MB 上限，未写入");
+    };
+
+    const parseHtmlTableGrid = (html: string): ParsedGridResult => {
+      if (!html.includes("<tr") && !html.includes("<TR")) return { kind: "none" };
       try {
         const doc = new DOMParser().parseFromString(html, "text/html");
         const tableEl = doc.querySelector("table");
         const trs = Array.from((tableEl ?? doc).querySelectorAll("tr"));
-        if (!trs.length || trs.length > 500) return null;
+        if (!trs.length) return { kind: "none" };
+        if (trs.length > MAX_PASTE_ROWS) return { kind: "limit", reason: "rows" };
         const grid: string[][] = [];
         const occupied: boolean[][] = [];
         const ensureRow = (ri: number) => {
           while (grid.length <= ri) grid.push([]);
           while (occupied.length <= ri) occupied.push([]);
         };
+        let totalCells = 0;
         for (let rIdx = 0; rIdx < trs.length; rIdx++) {
           ensureRow(rIdx);
           const cells = Array.from(trs[rIdx].children).filter((el) => el.tagName === "TD" || el.tagName === "TH");
           let cIdx = 0;
           for (const cell of cells) {
             while (occupied[rIdx][cIdx]) cIdx++;
-            const colspan = Math.max(1, Math.min(100, parseInt(cell.getAttribute("colspan") || "1", 10) || 1));
-            const rowspan = Math.max(1, Math.min(500, parseInt(cell.getAttribute("rowspan") || "1", 10) || 1));
+            const rawColspan = parseInt(cell.getAttribute("colspan") || "1", 10);
+            const rawRowspan = parseInt(cell.getAttribute("rowspan") || "1", 10);
+            const colspan = Number.isFinite(rawColspan) && rawColspan > 0 ? rawColspan : 1;
+            const rowspan = Number.isFinite(rawRowspan) && rawRowspan > 0 ? rawRowspan : 1;
+            if (cIdx + colspan > MAX_PASTE_COLS) return { kind: "limit", reason: "cols" };
+            if (rIdx + rowspan > MAX_PASTE_ROWS) return { kind: "limit", reason: "rows" };
             const text = htmlCellText(cell);
             for (let dr = 0; dr < rowspan; dr++) {
               const tr = rIdx + dr;
-              if (tr >= 500) break;
               ensureRow(tr);
               for (let dc = 0; dc < colspan; dc++) {
                 const tc = cIdx + dc;
-                if (tc >= 100) break;
                 occupied[tr][tc] = true;
                 grid[tr][tc] = dr === 0 && dc === 0 ? text : "";
+                totalCells++;
+                if (totalCells > MAX_PASTE_CELLS) return { kind: "limit", reason: "cells" };
               }
             }
             cIdx += colspan;
           }
         }
         const maxCols = Math.max(...grid.map((row) => row.length), 0);
-        if (!grid.length || (grid.length === 1 && maxCols <= 1)) return null;
-        return grid.map((row) => Array.from({ length: maxCols }, (_, i) => row[i] ?? ""));
+        if (!grid.length || (grid.length === 1 && maxCols <= 1)) return { kind: "none" };
+        if (grid.length * maxCols > MAX_PASTE_CELLS) return { kind: "limit", reason: "cells" };
+        return { kind: "grid", grid: grid.map((row) => Array.from({ length: maxCols }, (_, i) => row[i] ?? "")) };
       } catch {
-        return null;
+        return { kind: "none" };
       }
     };
 
@@ -556,13 +594,23 @@ class TableWidget extends WidgetType {
         if (view.state.readOnly) return;
         const html = e.clipboardData?.getData("text/html") ?? "";
         const plain = e.clipboardData?.getData("text/plain") ?? "";
-        const grid = parseHtmlTableGrid(html) ?? parseTsvGrid(plain);
-        if (!grid) return;
+        const htmlRes = parseHtmlTableGrid(html);
+        const parsed: ParsedGridResult = htmlRes.kind !== "none" ? htmlRes : parseTsvGridResult(plain);
+        if (parsed.kind === "none") return;
         e.preventDefault();
         e.stopPropagation();
+        if (parsed.kind === "limit") {
+          toast(pasteLimitMessage(parsed.reason));
+          return;
+        }
+        const applied = tryPasteTabularGrid(model, r, c, parsed.grid);
+        if (!applied.ok) {
+          toast(pasteLimitMessage(applied.reason));
+          return;
+        }
         cur = null;
         wrap.classList.remove("active");
-        model = pasteTabularGrid(model, r, c, grid);
+        model = applied.table;
         commit({ r, c });
       });
       ta.addEventListener("mousedown", (e) => e.stopPropagation());

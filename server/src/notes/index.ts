@@ -1920,23 +1920,35 @@ export class NotesService {
     const filePaths = files.map((f) => f.path);
     const byPath = new Map(files.map((f) => [f.path, f]));
 
+    const mdPaths = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").map((m) => m.path);
     const MAX_ZIP_ATTACHMENTS_BYTES = 25_000_000;
     const MAX_ZIP_ATTACHMENTS_COUNT = 100;
 
-    // 仅收集有效 Markdown 引用区间内的附件链接（排除代码块、行内代码、HTML 注释与 frontmatter）
-    const links = parseLinksWithPos(r.content).filter((l) => l.raw.startsWith("[[") || l.raw.startsWith("![["));
+    // 仅收集有效 Markdown 正文引用区间内的附件链接（排除代码块、缩进代码、引用围栏、行内代码、HTML/%% 注释与 frontmatter）
+    const links = parseLinksWithPos(r.content, { maskFrontmatter: true }).filter((l) => l.raw.startsWith("[[") || l.raw.startsWith("![["));
     const usedNames = new Set<string>();
     const rowAssetName = new Map<string, string>();
     const uniqueRows: Row[] = [];
     const occurrences: { from: number; to: number; embed: boolean; alias?: string; rowId: string }[] = [];
+    const missingSet = new Set<string>();
     let plannedBytes = 0;
 
     for (const l of links) {
       if (!l.target) continue;
       const resolved = resolveLink(l.target, filePaths, r.note.path);
-      if (!resolved) continue;
+      if (!resolved) {
+        // 明确带非 Markdown 文件扩展名的附件引用（如 ![[gone.png]] 或 [[gone.pdf]]）且未解析到任何笔记时计入缺失清单
+        const looksLikeAttachment = /\.[a-z][a-z0-9]{0,9}$/i.test(l.target) && !isMarkdown(l.target);
+        if (looksLikeAttachment && !resolveLink(l.target, mdPaths, r.note.path)) {
+          missingSet.add(l.target);
+        }
+        continue;
+      }
       const row = byPath.get(resolved);
-      if (!row || !row.blob_key) continue;
+      if (!row || !row.blob_key) {
+        missingSet.add(row?.path ?? l.target);
+        continue;
+      }
 
       if (!rowAssetName.has(row.id)) {
         if (uniqueRows.length >= MAX_ZIP_ATTACHMENTS_COUNT) {
@@ -1973,13 +1985,16 @@ export class NotesService {
 
     const attachments: ExportAttachment[] = [];
     const packedIds = new Set<string>();
-    const missing: string[] = [];
+    const missing: string[] = [...missingSet];
     let totalBytes = 0;
 
     for (const row of uniqueRows) {
       const obj = await this.d.bucket.get(row.blob_key!);
       if (!obj) {
-        missing.push(row.path);
+        if (!missingSet.has(row.path)) {
+          missingSet.add(row.path);
+          missing.push(row.path);
+        }
         continue;
       }
       const objSize = typeof obj.size === "number" && obj.size >= 0 ? obj.size : 0;

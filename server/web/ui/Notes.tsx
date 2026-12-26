@@ -28,7 +28,7 @@ import {
   RefreshCw, Smile, Columns2, Archive,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
-import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, findUnlinkedMentionsInMarkdown, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta, type UnlinkedMentionMatch } from "../lib/notes";
+import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, buildDisambiguatedWikiLink, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, resolveValidatedMention, safeFileName, useNotes, type NoteMeta, type UnlinkedMentionMatch } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, openAppTab, saveBlob, saveBlobUrl } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
@@ -144,6 +144,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const inspiration = note?.kind === "md" && isInspiration(note.path);
   useEffect(() => { if (inspiration) setReading(false); }, [id, inspiration]);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
+  const paletteTargetRef = useRef<"primary" | "secondary">("primary");
+  const lastFocusedPaneRef = useRef<"primary" | "secondary">("primary");
   const splitEditor = useRef<EditorHandle | null>(null);
   const [splitNoteId, setSplitNoteId] = useState<string | null>(null);
   const [splitSaveState, setSplitSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
@@ -155,8 +157,31 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     return () => mq.removeEventListener("change", on);
   }, []);
   const splitNote = wideSplit && splitNoteId && splitNoteId !== note?.id ? notesMap[splitNoteId] : undefined;
+  const splitNoteRef = useRef<NoteMeta | undefined>(splitNote);
+  splitNoteRef.current = splitNote;
+  const [agentPane, setAgentPane] = useState<"primary" | "secondary">("primary");
+  const effectiveAgentPane: "primary" | "secondary" = agentPane === "secondary" && splitNote?.kind === "md" ? "secondary" : "primary";
+  const agentNote = effectiveAgentPane === "secondary" ? splitNote! : note;
+  const agentEditorHandle = () => (effectiveAgentPane === "secondary" ? splitEditor.current : editor.current);
+  const openPalette = (mode: "switch" | "command") => {
+    const activeEl = document.activeElement;
+    if (splitNoteRef.current && splitEditor.current?.view?.dom.contains(activeEl)) {
+      paletteTargetRef.current = "secondary";
+    } else if (editor.current?.view?.dom.contains(activeEl)) {
+      paletteTargetRef.current = "primary";
+    } else {
+      paletteTargetRef.current = splitNoteRef.current ? lastFocusedPaneRef.current : "primary";
+    }
+    setPalette(mode);
+  };
+  const openPaletteRef = useRef(openPalette);
+  openPaletteRef.current = openPalette;
   useEffect(() => {
-    if (!splitNote) splitEditor.current = null;
+    if (!splitNote) {
+      splitEditor.current = null;
+      lastFocusedPaneRef.current = "primary";
+      setAgentPane("primary");
+    }
   }, [splitNote]);
   useEffect(() => {
     if (splitNoteId && (!notesMap[splitNoteId] || notesMap[splitNoteId].deleted || splitNoteId === note?.id)) {
@@ -167,6 +192,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const h = splitEditor.current;
     if (h) void h.saveNow();
     splitEditor.current = null;
+    lastFocusedPaneRef.current = "primary";
+    setAgentPane("primary");
     setSplitNoteId(null);
   };
   const toggleSplit = () => {
@@ -213,9 +240,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   /// 点 ✨（⌘J，或单独一行写「@ai 指令」回车）：打开助理侧栏，记下选中的文字或光标位置，回答写回这里
   const [anchor, setAnchor] = useState<NoteAnchor | null>(null);
   const [ask, setAsk] = useState<{ noteId?: string; seq: number; text?: string } | null>(null);
-  const openAgent = (instruction?: string) => {
-    if (instruction || editor.current?.view?.state.selection.main.empty===false) setWriter(undefined);
-    const v = editor.current?.view;
+  const openAgent = (instruction?: string, pane: "primary" | "secondary" = "primary") => {
+    const targetPane: "primary" | "secondary" = pane === "secondary" && splitNoteRef.current?.kind === "md" ? "secondary" : "primary";
+    setAgentPane(targetPane);
+    const v = targetPane === "secondary" ? splitEditor.current?.view : editor.current?.view;
+    const targetNoteId = targetPane === "secondary" ? splitNoteRef.current?.id : id;
+    if (instruction || v?.state.selection.main.empty === false || targetPane === "secondary") setWriter(undefined);
     // 没点过正文（光标还在开头、编辑器没有焦点）时没有「这里」：按普通提问打开，不把回答写到第一行
     const placed = v && (v.hasFocus || !v.state.selection.main.empty || v.state.selection.main.from > 0);
     if (v && !placed && !instruction) { setAnchor(null); setSelection(""); }
@@ -226,7 +256,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     }
     localStorage.setItem(AGENT_KEY, "1");
     setAgentOpen(true);
-    setAsk({ noteId: id, seq: Date.now(), text: instruction });
+    setAsk({ noteId: targetNoteId, seq: Date.now(), text: instruction });
   };
   // 页面里的按钮请助理做事（随手记的「转成页面」等）：打开侧栏
   const agentReq = useAgentRequest((st) => st.req);
@@ -286,12 +316,21 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   const [selection, setSelection] = useState("");
   useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (splitEditor.current?.view?.dom.contains(target)) lastFocusedPaneRef.current = "secondary";
+      else if (editor.current?.view?.dom.contains(target)) lastFocusedPaneRef.current = "primary";
+    };
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => document.removeEventListener("focusin", onFocusIn, true);
+  }, []);
+  useEffect(() => {
     if (!agentOpen) return;
     let t = 0;
     const read = () => {
       clearTimeout(t);
       t = window.setTimeout(() => {
-        const v = editor.current?.view;
+        const v = effectiveAgentPane === "secondary" ? splitEditor.current?.view : editor.current?.view;
         if (!v || !v.dom.contains(document.activeElement)) return; // 焦点到了侧栏：保持刚才的选区
         const r = v.state.selection.main;
         setSelection(r.empty ? "" : v.state.sliceDoc(r.from, r.to));
@@ -300,16 +339,16 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     document.addEventListener("selectionchange", read);
     document.addEventListener("keyup", read);
     return () => { clearTimeout(t); document.removeEventListener("selectionchange", read); document.removeEventListener("keyup", read); };
-  }, [agentOpen]);
-  useEffect(() => { setSelection(""); setAnchor(null); setAsk(null); }, [id]);
+  }, [agentOpen, effectiveAgentPane]);
+  useEffect(() => { setSelection(""); setAnchor(null); setAsk(null); setAgentPane("primary"); }, [id]);
 
   // ⌘O 快速切换，⌘P 命令面板，⌘L 助理（⌘⇧J 记一笔在侧栏里，哪个页面都能用）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
-      if (k === "o") { e.preventDefault(); setPalette("switch"); }
-      else if (k === "p") { e.preventDefault(); setPalette("command"); }
+      if (k === "o") { e.preventDefault(); openPaletteRef.current("switch"); }
+      else if (k === "p") { e.preventDefault(); openPaletteRef.current("command"); }
       else if (k === "l") { e.preventDefault(); toggleAgent(); }
       else if (k === "j" && !Array.from(document.querySelectorAll(".cm-editor")).some((el) => el.contains(document.activeElement))) { e.preventDefault(); openAgentRef.current(); }
     };
@@ -450,7 +489,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const openAgentRef = useRef(openAgent);
   openAgentRef.current = openAgent;
   const handleAiDiffResolved = (kind: "accepted" | "dismissed" | "invalidated", v: EditorView | null) => {
-    if (kind === "accepted" && v && editor.current?.view === v) {
+    const activeHandle = agentEditorHandle();
+    if (kind === "accepted" && v && activeHandle?.view === v) {
       if (anchor) {
         const nextAnchor = captureAnchor(v);
         if (nextAnchor.text || v.state.selection.main.empty) {
@@ -461,7 +501,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           setSelection("");
         }
       }
-      toast(t("已应用 AI 修改"), () => { if (editor.current?.view === v) undo(v); });
+      // 仅当文档仍停留在刚接受 AI 建议时的快照，才允许通过提示条一键撤销（避免连同后续手输一起撤销）
+      const acceptedDoc = v.state.doc.toString();
+      toast(t("已应用 AI 修改"), () => {
+        if ((editor.current?.view === v || splitEditor.current?.view === v) && v.state.doc.toString() === acceptedDoc) {
+          undo(v);
+        } else {
+          toast(t("正文已有新编辑，请用 ⌘Z 撤销"));
+        }
+      });
     } else if (kind === "invalidated") {
       setAnchor(null);
       setSelection("");
@@ -469,7 +517,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
   /// 助理的内容写到记下的位置（没记就写到光标处）：全篇改写与手动插入以文内逐块（Hunk）差异展示供接受/忽略；显式「写到这里」选区替换或 direct=true 直接写入（可撤销）
   const applyText = (raw: string, auto = false, before?: string, direct = false) => {
-    const v = editor.current?.view;
+    const activeHandle = agentEditorHandle();
+    const v = activeHandle?.view;
     if (!v || v.state.readOnly) { setError(t("未收到完整的修改结果，笔记未改动")); return; }
     const doc = v.state.doc.toString();
     if (before !== undefined && before !== doc) { toast(t("正文已经改变，未覆盖你的修改")); return; }
@@ -486,8 +535,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     // 全篇改写（before !== undefined）与手动插入（!auto）优先展示文内逐块（Hunk）差异；
     // 显式「写到这里」（auto && before === undefined）保持「直接写入，可以撤销」契约
     const useInlineDiff = !direct && (before !== undefined || !auto);
-    if (useInlineDiff && editor.current?.showAiDiff) {
-      const n = editor.current.showAiDiff(doc, after);
+    if (useInlineDiff && activeHandle?.showAiDiff) {
+      const n = activeHandle.showAiDiff(doc, after);
       if (n > 0) {
         toast(t("AI 已生成 {n} 处文内修改建议，可逐块接受或忽略", { n }));
         return;
@@ -504,7 +553,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (!applyNoteEdit(v, doc, a, doc.length - b, insert)) return;
     if (anchor) { const c = captureAnchor(v); setAnchor(c); setSelection(c.text); }
     // 撤销只在内容还是刚写完的样子时做（之后用户又改过的，用 ⌘Z 或历史版本）
-    toast(done, () => { if (editor.current?.view === v && v.state.doc.toString() === after) undo(v); });
+    toast(done, () => { if ((editor.current?.view === v || splitEditor.current?.view === v) && v.state.doc.toString() === after) undo(v); });
   };
   /// 待办列表里点了一条：打开那篇笔记，跳到那一行
   const openTask = (t: TaskItem) => {
@@ -543,7 +592,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const openProperties = () => openPropertiesFor(note, editor.current);
   const commands = (): Command[] => {
     const list: Command[] = [
-      { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
+      { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => openPalette("switch") },
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "new-table", label: t("新建表格"), icon: <Table2 size={15} />, run: () => newPersonalTable(navigate) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
@@ -561,14 +610,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         list.push(
           { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: () => toggleOutline(!agentOpen) },
           { id: "reading", label: reading ? t("切换到编辑") : t("切换到阅读模式"), icon: reading ? <Pencil size={15} /> : <BookOpen size={15} />, run: () => setReading((r) => !r) },
-          { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: keys("⌘J"), icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
+          { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: keys("⌘J"), icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(undefined, splitNote && paletteTargetRef.current === "secondary" ? "secondary" : "primary"), 0) },
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "due", label: t("设置到期日（光标所在的待办）"), icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
           // 只在会议类型的页面上开会议记录：普通笔记录音会被整理成会议纪要，普通笔记用编辑栏上的听写
           ...(isMeetingPage && !meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: t("插入模板"), icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: t("添加属性"), icon: <Hash size={15} />, run: () => {
-            const inSplit = splitNote && splitEditor.current?.view?.dom.contains(document.activeElement);
+            const inSplit = !!splitNote && paletteTargetRef.current === "secondary";
             openPropertiesFor(inSplit ? splitNote : note, inSplit ? splitEditor.current : editor.current);
           } },
           { id: "copyall", label: t("复制全文"), icon: <Copy size={15} />, run: () => void copyAll() },
@@ -641,20 +690,20 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agentVisible={agentOpen} agent={note && canAgent && (
-          writer?.id===note.id ? agentOpen && <WritingAssistant key={note.id} id={note.id} path={note.path} settings={writer.settings}
+      <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agentVisible={agentOpen} agent={agentNote && canAgent && (
+          writer?.id===agentNote.id && effectiveAgentPane==="primary" ? agentOpen && <WritingAssistant key={agentNote.id} id={agentNote.id} path={agentNote.path} settings={writer.settings}
             close={toggleAgent} standard={()=>setWriter(undefined)} current={()=>editor.current?.view?.state.doc.toString()}
             apply={async(before,after)=>{
               const handle=editor.current;
               if(!handle?.view || handle.view.state.doc.toString()!==before)throw Error("正文已经改变，未覆盖你的修改");
               applyText(after,true,before,true);
               if(!await handle.saveNow())throw Error("已插入编辑器，请检查保存状态");
-            }}/> : <AgentPanel journalDay={journalDay} visible={agentOpen} key={note.id} subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
-            onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
-            anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
-            currentText={()=>editor.current?.view?.state.doc.toString()}
-            saveCurrent={()=>editor.current?.saveNow() ?? Promise.resolve(true)}
-            onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask?.noteId === note.id ? ask : null} />
+            }}/> : <AgentPanel journalDay={effectiveAgentPane === "primary" ? journalDay : undefined} visible={agentOpen} key={agentNote.id} subject={{ kind: agentNote.kind === "file" ? "file" : "note", id: agentNote.id, path: agentNote.path, title: baseName(agentNote.path) }} selection={agentNote.kind === "md" ? selection : ""}
+            onClose={toggleAgent} onInsert={agentNote.kind === "md" ? (t) => applyText(t) : undefined} pageType={effectiveAgentPane === "primary" && agentNote.kind === "md" ? pageType : null} files={effectiveAgentPane === "primary" ? noteFiles : []}
+            anchor={agentNote.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
+            currentText={()=>agentEditorHandle()?.view?.state.doc.toString()}
+            saveCurrent={()=>agentEditorHandle()?.saveNow() ?? Promise.resolve(true)}
+            onAnswer={agentNote.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask?.noteId === agentNote.id ? ask : null} />
         )} header={
           mobileHome && (searching || query) ? (
             <header className="topbar bordered library-search-bar">
@@ -709,13 +758,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
               { label: t("最近导入"), icon: History, run: treeActions.recent },
               { label: t("整理历史资料"), icon: FolderPlus, run: treeActions.organizeHistory },
-              { label: t("快速打开"), icon: Search, run: () => setPalette("switch") },
+              { label: t("快速打开"), icon: Search, run: () => openPalette("switch") },
               { label: t("打开今日手帐"), icon: CalendarDays, run: () => void openDaily() },
               { label: t("回收站"), icon: Trash2, run: treeActions.trash },
               { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
             ]} />}
             {mobileHome && <button className="icon-btn" aria-label={t("搜索")} onClick={() => setSearching(true)}><Search size={19} /></button>}
-            <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
+            <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => openPalette("command")}><CommandIcon size={15} /></button>
             {note && <NoteMenu key={note.id} note={note} save={() => editor.current?.saveNow() ?? Promise.resolve(true)} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}
               onHistory={() => setHistory(note)} onProperties={openProperties}
@@ -775,6 +824,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                           readOnly={reading}
                           onOpen={(target) => openLinkFrom(splitNote, target, splitEditor.current)}
                           onUpload={(file) => uploadFor(splitNote, file)}
+                          onAI={(_view, instruction) => openAgent(instruction, "secondary")}
+                          onAiDiffResolved={handleAiDiffResolved}
                           onState={(s, msg) => setSplitSaveState({ s, msg })}
                           handle={(h) => { splitEditor.current = h; }}
                         />
@@ -968,24 +1019,6 @@ function enqueueMentionWrite(noteId: string, work: () => Promise<void>): Promise
 
 type MentionItem = { note: NoteMeta; sourceRev: number; targetId: string; matches: UnlinkedMentionMatch[] };
 
-function resolveValidatedMention(docText: string, hit: UnlinkedMentionMatch, revMatched: boolean): { from: number; to: number; matched: string } | null {
-  if (revMatched && hit.from >= 0 && hit.to <= docText.length && docText.slice(hit.from, hit.to) === hit.matched) {
-    // 复核该区间在当前全文中仍是合法的裸提及（未被放进代码/双链/URL）
-    const check = findUnlinkedMentionsInMarkdown(docText, [hit.term], 20);
-    const exact = check.find((m) => m.from === hit.from && m.to === hit.to);
-    if (exact) return { from: exact.from, to: exact.to, matched: exact.matched };
-  }
-  const rescanned = findUnlinkedMentionsInMarkdown(docText, [hit.term], 10);
-  if (rescanned.length === 1) {
-    return { from: rescanned[0].from, to: rescanned[0].to, matched: rescanned[0].matched };
-  }
-  const sameLine = rescanned.filter((m) => m.line === hit.line && m.text === hit.text);
-  if (sameLine.length === 1) {
-    return { from: sameLine[0].from, to: sameLine[0].to, matched: sameLine[0].matched };
-  }
-  return null;
-}
-
 function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
   note: NoteMeta;
   onOpen: (n: NoteMeta) => void;
@@ -1046,12 +1079,17 @@ function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
     const src = item.note;
     const key = `${src.id}:${hit.from}:${hit.to}`;
     if (linkingKey) return;
+    if (item.targetId && item.targetId !== note.id) {
+      toast(t("目标笔记已变化，请重新扫描后再转链接"));
+      await refreshPanels();
+      return;
+    }
     setLinkingKey(key);
     try {
       await enqueueMentionWrite(src.id, async () => {
-        const targetName = baseName(note.path);
-        const makeWiki = (matched: string) =>
-          matched.toLowerCase() === targetName.toLowerCase() ? `[[${targetName}]]` : `[[${targetName}|${matched}]]`;
+        const allMdNotes = Object.values(useNotes.getState().notes).filter((x) => x.kind === "md" && !x.deleted);
+        const makeWiki = (matched: string, sourcePath: string) =>
+          buildDisambiguatedWikiLink({ id: item.targetId || note.id, path: note.path }, sourcePath, matched, allMdNotes);
 
         // 1. 来源笔记当前正打开在本标签页（主栏或分屏）：直接走编辑器事务 + 统一保存队列，避免与自动保存互相覆盖
         const openHandle = getOpenEditor?.(src.id);
@@ -1061,13 +1099,14 @@ function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
             return;
           }
           const curText = openHandle.view.state.doc.toString();
-          const valid = resolveValidatedMention(curText, hit, true);
+          const revMatched = openHandle.getRev?.() === item.sourceRev && !(openHandle.isDirty?.());
+          const valid = resolveValidatedMention(curText, hit, revMatched);
           if (!valid) {
             toast(t("来源笔记内容已变化，请重新扫描后再转链接"));
             await refreshPanels();
             return;
           }
-          const wiki = makeWiki(valid.matched);
+          const wiki = makeWiki(valid.matched, useNotes.getState().notes[src.id]?.path ?? src.path);
           const outcome = await openHandle.applyMentionLink(valid.from, valid.to, valid.matched, wiki);
           if (outcome === "applied") {
             toast(t("已转为双链：{link}", { link: wiki }));
@@ -1075,6 +1114,8 @@ function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
             toast(t("来源笔记当前为只读模式，无法转为链接"));
           } else if (outcome === "stale") {
             toast(t("来源笔记内容已变化，请重新扫描后再转链接"));
+          } else if (outcome === "conflict") {
+            toast(t("来源笔记刚刚被修改，未转为双链，请重新扫描"));
           } else {
             toast(t("保存未确认完成，请检查来源笔记保存状态"));
           }
@@ -1092,7 +1133,7 @@ function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
           await refreshPanels();
           return;
         }
-        const wiki = makeWiki(valid.matched);
+        const wiki = makeWiki(valid.matched, latest.path);
         const nextContent = text.slice(0, valid.from) + wiki + text.slice(valid.to);
         const res = await NotesAPI.save({
           id: latest.id,

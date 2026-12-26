@@ -41,15 +41,20 @@ import { API, APIError } from "../../lib/api";
 import { errorText, Lightbox, toast } from "../common";
 import {
   blockMoveKeymap,
+  commitMentionLinkInView,
   countDocumentStats,
   createNoteSearchPanel,
   markdownFoldingExtension,
   pasteUrlOverSelection,
   type DocumentStats,
+  type MentionLinkOutcome,
+  type SaveOutcome,
 } from "./editorEnhancements";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
+
+export { commitMentionLinkInView, type MentionLinkOutcome, type SaveOutcome };
 
 /// 正文从哪里开始：开头有属性（--- 块）时是它之后，否则是 0
 const bodyStart = (md: string) => Math.min(splitFrontmatterBlock(md)?.end ?? 0, md.length);
@@ -144,12 +149,16 @@ export interface EditorHandle {
   rebase(base: string, next: string, cursor?: number, revision?: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
-  /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
+  /// 马上保存没保存的修改；编辑器内容和服务器一致且未冲突时返回 true（导出 PDF 前用）
   saveNow(): Promise<boolean>;
+  /// 当前编辑器已确认的服务端版本号
+  getRev?(): number;
+  /// 当前编辑器是否存在未落库的本地修改
+  isDirty?(): boolean;
   /// 以文内逐块（Hunk）差异的方式展示 AI 修改建议，返回建议块数量
   showAiDiff?(before: string, after: string, label?: string): number;
   /// 通过编辑器事务安全替换指定原文区间为双链并立即保存（用于同标签页转链接，避免与自动保存互相覆盖）
-  applyMentionLink?(from: number, to: number, expected: string, replacement: string): Promise<"applied" | "stale" | "readonly" | "error">;
+  applyMentionLink?(from: number, to: number, expected: string, replacement: string): Promise<MentionLinkOutcome>;
 }
 
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
@@ -283,16 +292,16 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   };
   const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate, onAiDiffResolved });
   cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate, onAiDiffResolved };
-  const notesSeq = useNotes((s) => (source ? 0 : s.seq));
+  const notesVersion = useNotes((s) => (source ? 0 : s.version));
+  const hostPath = useNotes((s) => (source ? note.path : s.notes[note.id]?.path ?? note.path));
   useEffect(() => {
     setLightboxUrl(null);
     setSpeechFix(null);
   }, [note.id, hidden]);
   useEffect(() => {
-    if (source || !notesSeq) return;
     const v = viewRef.current;
     if (v && v.dom.isConnected) v.dispatch({ effects: refreshPreview.of(null) });
-  }, [notesSeq, source]);
+  }, [notesVersion, hostPath, source]);
   const [speechFix, setSpeechFix] = useState<{ from: number; to: number; wrong: string; lead: string; trail: string; left: number; top: number } | null>(null);
   const openSpeechFix = (view: EditorView) => {
     const r = view.state.selection.main;
@@ -358,21 +367,22 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     setSelWords(countDocumentStats(view.state.sliceDoc(r.from, r.to), false).words);
   };
 
-  const save = async (opts?: { keepalive?: boolean }): Promise<void> => {
+  const save = async (opts?: { keepalive?: boolean }): Promise<SaveOutcome> => {
     const view = viewRef.current;
-    if (!view || !draft.currentAccount() || (source && (readOnlyRef.current || current.current?.blocked?.()))) return;
+    if (!view || !draft.currentAccount() || (source && (readOnlyRef.current || current.current?.blocked?.()))) return { status: "skipped" };
     if (retry.current) { clearTimeout(retry.current); retry.current = null; }
     if (saving.current) { await saving.current; return save(opts); }
     const content = view.state.doc.toString();
     const sent = remember(content);
-    if (!sent) { cb.current.onState("saved"); return; }
+    if (!sent) { cb.current.onState("saved"); return { status: "unchanged", rev: rev.current, content }; }
     const path = pathOf();
     cb.current.onState("saving");
     sinceSave.current = ChangeSet.empty(content.length);
+    let outcome: SaveOutcome = { status: "error" };
     saving.current = trackSave(saveKey, async () => {
       try {
         const r = await data().save({ id: note.id, path, baseRev: rev.current, content, client: clientRef.current }, opts);
-        rev.current = Math.max(rev.current,r.note.rev);
+        rev.current = Math.max(rev.current, r.note.rev);
         if (!r.conflict) clientRef.current = undefined;
         if (draft.read() === sent) draft.write(undefined);
         // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
@@ -397,8 +407,10 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             else draft.write(undefined);
             cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
           }
+          outcome = { status: "conflict", rev: rev.current, content: saved.current, conflictPath: r.conflict.path };
           return;
         } else saved.current = content;
+        outcome = { status: "saved", rev: rev.current, content: saved.current };
         if (viewRef.current === view) {
           const now = view.state.doc.toString();
           if (now !== saved.current) remember(now);
@@ -406,6 +418,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           cb.current.onState(now === saved.current ? "saved" : "dirty");
         }
       } catch (e) {
+        outcome = { status: "error" };
         if (viewRef.current !== view) return;
         cb.current.onState("error", tr("保存失败：{error}", { error: errorText(e) }));
         // 网络或服务器暂时的问题：过一会儿自动再试（编辑器还开着时；关掉后的保存由卸载逻辑处理）
@@ -419,6 +432,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       }
     });
     await saving.current;
+    return outcome;
   };
 
   // 建立编辑器
@@ -734,9 +748,11 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         view, copySource,
         saveNow: async () => {
           if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-          await save();
-          return !!viewRef.current && view.state.doc.toString() === saved.current;
+          const res = await save();
+          return (res.status === "saved" || res.status === "unchanged") && !!viewRef.current && view.state.doc.toString() === saved.current;
         },
+        getRev: () => rev.current,
+        isDirty: () => viewRef.current === view && view.state.doc.toString() !== saved.current,
         showAiDiff: (before, after, label) => {
           if (view.state.readOnly || view.state.doc.toString() !== before) return 0;
           const hunks = computeDiffHunks(before, after);
@@ -748,16 +764,20 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           });
           return hunks.length;
         },
-        applyMentionLink: async (from, to, expected, replacement) => {
-          if (viewRef.current !== view) return "stale";
-          if (view.state.readOnly) return "readonly";
-          const docText = view.state.doc.toString();
-          if (from < 0 || to > docText.length || docText.slice(from, to) !== expected) return "stale";
-          view.dispatch({ changes: { from, to, insert: replacement }, userEvent: "input.link" });
-          if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-          await save();
-          return viewRef.current === view && view.state.doc.toString() === saved.current ? "applied" : "error";
-        },
+        applyMentionLink: (from, to, expected, replacement) =>
+          commitMentionLinkInView(
+            view,
+            () => viewRef.current === view,
+            () => rev.current,
+            () => {
+              if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+              return save();
+            },
+            from,
+            to,
+            expected,
+            replacement,
+          ),
         jumpTo: (pos) => {
           // 大纲跟随跳转，保留选区，也不唤起手机键盘。继续编辑时再跟随光标。
           const target = Math.max(0, Math.min(pos, view.state.doc.length));

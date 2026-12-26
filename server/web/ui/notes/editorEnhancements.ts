@@ -17,7 +17,7 @@ import {
 } from "@codemirror/search";
 import { type EditorState, type Extension, Prec } from "@codemirror/state";
 import { EditorView, keymap, type Panel } from "@codemirror/view";
-import { parseListLine, renumber } from "../../../src/notes/lists";
+import { parseListLine } from "../../../src/notes/lists";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { t as tr } from "../../lib/i18n";
 
@@ -559,13 +559,37 @@ function findFenceBlockAt(lines: string[], targetLine: number): [number, number]
   return null;
 }
 
+function findListItemEnd(lines: string[], startLine: number, baseIndent: number): number {
+  let end = startLine;
+  let i = startLine + 1;
+  while (i < lines.length) {
+    if (lines[i].trim() === "") {
+      // 仅当空行后紧接的首个非空行缩进更深（仍属该列表项子树）时纳入空行与后续子树
+      let k = i;
+      while (k < lines.length && lines[k].trim() === "") k++;
+      if (k < lines.length && lineIndentWidth(lines[k]) > baseIndent) {
+        end = k;
+        i = k + 1;
+        continue;
+      }
+      break;
+    }
+    if (lineIndentWidth(lines[i]) > baseIndent) {
+      end = i;
+      i++;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
+
 function findStructuredBlockRange(lines: string[], fromLine: number, toLine: number): [number, number] {
   if (fromLine !== toLine) {
-    // 若末行是列表项，一并带上其子节点
+    // 若末行是列表项，一并带上其完整子节点（含空行分隔的延续段落/子列表）
     let end = toLine;
     if (parseListLine(lines[toLine])) {
-      const baseIndent = lineIndentWidth(lines[toLine]);
-      while (end + 1 < lines.length && lines[end + 1].trim() !== "" && lineIndentWidth(lines[end + 1]) > baseIndent) end++;
+      end = findListItemEnd(lines, toLine, lineIndentWidth(lines[toLine]));
     }
     return [fromLine, end];
   }
@@ -575,12 +599,9 @@ function findStructuredBlockRange(lines: string[], fromLine: number, toLine: num
   const fenceRange = findFenceBlockAt(lines, fromLine);
   if (fenceRange) return fenceRange;
 
-  // 2) 列表项（带嵌套子项）
+  // 2) 列表项（带完整嵌套子树，含空行分隔的延续段落/子列表）
   if (parseListLine(line)) {
-    const baseIndent = lineIndentWidth(line);
-    let end = fromLine;
-    while (end + 1 < lines.length && lines[end + 1].trim() !== "" && lineIndentWidth(lines[end + 1]) > baseIndent) end++;
-    return [fromLine, end];
+    return [fromLine, findListItemEnd(lines, fromLine, lineIndentWidth(line))];
   }
 
   // 3) 引用块 / Callout
@@ -627,7 +648,15 @@ function orderedRunStart(lines: string[], anchorLine: number, indent: number): {
   let startNum = first.num ?? 1;
   for (let i = anchorLine - 1; i >= 0; i--) {
     const raw = lines[i];
-    if (raw.trim() === "") break;
+    if (raw.trim() === "") {
+      // 跳过属于上方同级有序项子树的内部空行
+      let k = i - 1;
+      while (k >= 0 && lines[k].trim() === "") k--;
+      if (k >= 0 && (lineIndentWidth(lines[k]) > indent || (lineIndentWidth(lines[k]) === indent && parseListLine(lines[k])?.kind === "ordered"))) {
+        continue;
+      }
+      break;
+    }
     const ind = lineIndentWidth(raw);
     if (ind < indent) break;
     if (ind > indent) continue;
@@ -663,11 +692,11 @@ export function computeBlockMove(
         // 禁止子列表首项向上越过父项（隐式跨层）
         if (activeIndent > 0 && prevInd < activeIndent) return null;
         if (prevInd > activeIndent) {
-          // 回溯到上方同级兄弟项的开头
-          while (targetStart > 0 && lines[targetStart].trim() !== "" && lineIndentWidth(lines[targetStart]) > activeIndent) {
+          // 回溯到上方同级兄弟项的开头（跳过子树内部的空行与缩进行）
+          while (targetStart > 0 && (lines[targetStart].trim() === "" || lineIndentWidth(lines[targetStart]) > activeIndent)) {
             targetStart--;
           }
-          if (lineIndentWidth(lines[targetStart]) !== activeIndent) return null;
+          if (lines[targetStart].trim() === "" || lineIndentWidth(lines[targetStart]) !== activeIndent) return null;
         } else {
           // 同级非列表块（围栏代码/引用/表格等）：计算其完整块范围，避免插入到围栏内部
           const [prevStart] = findStructuredBlockRange(lines, targetStart, targetStart);
@@ -680,11 +709,10 @@ export function computeBlockMove(
     }
     const prevBlock = lines.slice(targetStart, start);
     const next = [...lines.slice(0, targetStart), ...block, ...prevBlock, ...lines.slice(end + 1)];
+    // 仅对移动的有序列表自身层级重编号，绝不触碰嵌套子列表或其他层级的起始编号
     if (orderedMeta && parseListLine(next[targetStart])?.kind === "ordered") {
       const runStart = Math.min(orderedMeta.runStart, targetStart);
       renumberOrderedPreservingStart(next, runStart, Math.min(next.length - 1, end + 1), activeIndent, orderedMeta.startNum);
-    } else if (activeIsList && activeList?.kind !== "ordered") {
-      renumber(next, Math.max(0, targetStart - 1), Math.min(next.length - 1, end + 1), () => null);
     }
     return { lines: next, fromLine: targetStart, toLine: targetStart + block.length - 1 };
   }
@@ -708,10 +736,9 @@ export function computeBlockMove(
   const nextBlock = lines.slice(end + 1, targetEnd + 1);
   const next = [...lines.slice(0, start), ...nextBlock, ...block, ...lines.slice(targetEnd + 1)];
   const newStart = start + nextBlock.length;
+  // 仅对移动的有序列表自身层级重编号，绝不触碰嵌套子列表或其他层级的起始编号
   if (orderedMeta && parseListLine(next[start])?.kind === "ordered") {
     renumberOrderedPreservingStart(next, orderedMeta.runStart, Math.min(next.length - 1, targetEnd + 1), activeIndent, orderedMeta.startNum);
-  } else if (activeIsList && activeList?.kind !== "ordered") {
-    renumber(next, Math.max(0, start - 1), Math.min(next.length - 1, targetEnd + 1), () => null);
   }
   return { lines: next, fromLine: newStart, toLine: newStart + block.length - 1 };
 }
@@ -760,4 +787,40 @@ export function blockMoveKeymap(): Extension {
     { key: "Alt-ArrowUp", run: moveBlockCommand(-1) },
     { key: "Alt-ArrowDown", run: moveBlockCommand(1) },
   ]));
+}
+
+export type SaveOutcome =
+  | { status: "saved"; rev: number; content: string }
+  | { status: "unchanged"; rev: number; content: string }
+  | { status: "conflict"; rev: number; content: string; conflictPath?: string }
+  | { status: "error" }
+  | { status: "skipped" };
+
+export type MentionLinkOutcome = "applied" | "stale" | "readonly" | "conflict" | "error";
+
+/// 通过已打开的编辑器视图原子替换裸提及为双链并核验真实保存结果（冲突或未落库绝不返回 applied）
+export async function commitMentionLinkInView(
+  view: Pick<EditorView, "state" | "dispatch">,
+  isCurrent: () => boolean,
+  getRev: () => number,
+  saveNow: () => Promise<SaveOutcome>,
+  from: number,
+  to: number,
+  expected: string,
+  replacement: string,
+): Promise<MentionLinkOutcome> {
+  if (!isCurrent()) return "stale";
+  if (view.state.readOnly) return "readonly";
+  const docText = view.state.doc.toString();
+  if (from < 0 || to > docText.length || docText.slice(from, to) !== expected) return "stale";
+  const expectedText = docText.slice(0, from) + replacement + docText.slice(to);
+  const revBefore = getRev();
+  view.dispatch({ changes: { from, to, insert: replacement }, userEvent: "input.link" });
+  const res = await saveNow();
+  if (res.status === "conflict") return "conflict";
+  if (res.status !== "saved") return "error";
+  if (!isCurrent()) return "error";
+  if (res.rev <= revBefore) return "conflict";
+  if (res.content !== expectedText && !res.content.includes(replacement)) return "conflict";
+  return "applied";
 }

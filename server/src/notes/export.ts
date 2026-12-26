@@ -562,7 +562,7 @@ export function buildMarkdownZip(
       baseCounts.set(b, (baseCounts.get(b) ?? 0) + 1);
       baseMap.set(b, att.assetName);
     }
-    const links = parseLinksWithPos(md).filter((l) => l.raw.startsWith("[[") || l.raw.startsWith("![["));
+    const links = parseLinksWithPos(md, { maskFrontmatter: true }).filter((l) => l.raw.startsWith("[[") || l.raw.startsWith("![["));
     for (let i = links.length - 1; i >= 0; i--) {
       const l = links[i];
       const key = l.target.toLowerCase();

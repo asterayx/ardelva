@@ -249,4 +249,10 @@ export const editor: Record<string, string> = {
   "扫描失败：{error}": "Scan failed: {error}",
   "仅展示最近部分笔记的扫描结果。": "Showing results from the most recent notes only.",
   "正则过复杂": "Regex too complex",
+  "粘贴的表格超过 {n} 行上限，未写入": "Pasted table exceeds the {n}-row limit and was not inserted",
+  "粘贴的表格超过 {n} 列上限，未写入": "Pasted table exceeds the {n}-column limit and was not inserted",
+  "粘贴的表格超过 {n} 个单元格上限，未写入": "Pasted table exceeds the {n}-cell limit and was not inserted",
+  "粘贴后的表格超过单篇笔记 1 MB 上限，未写入": "Pasted table would exceed the 1 MB note limit and was not inserted",
+  "正文已有新编辑，请用 ⌘Z 撤销": "Document has newer edits; use ⌘Z to undo",
+  "目标笔记已变化，请重新扫描后再转链接": "Target note changed; please rescan before linking",
 };

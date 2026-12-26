@@ -1,5 +1,6 @@
 // Markdown 表格（GFM）的解析、生成和行列操作：笔记编辑器里所见即所得地改表格时用（网页；规则和 iOS 一致）。
 // 单元格里的「|」写成「\|」；单元格不能换行，换行变成空格。
+import { MAX_NOTE_BYTES } from "./paths";
 
 export type Align = "left" | "center" | "right" | null;
 
@@ -142,12 +143,28 @@ export const MAX_PASTE_ROWS = 500;
 export const MAX_PASTE_COLS = 100;
 export const MAX_PASTE_CELLS = 20_000;
 export const MAX_PASTE_CHARS = 512_000;
+export const MAX_PASTE_MD_BYTES = MAX_NOTE_BYTES;
 
-/// 解析来自 Excel / 飞书 / 表格工具的 RFC-4180 TSV 多格粘贴（支持引号内换行与转义引号；普通多行无制表符文本不按矩阵拆行，留在当前格）
-export function parseTsvGrid(plain: string): string[][] | null {
+export type PasteLimitReason = "rows" | "cols" | "cells" | "size";
+
+export type ParsedGridResult =
+  | { kind: "none" }
+  | { kind: "grid"; grid: string[][] }
+  | { kind: "limit"; reason: PasteLimitReason };
+
+export type TablePasteResult =
+  | { ok: true; table: MdTable; markdown: string }
+  | { ok: false; reason: PasteLimitReason };
+
+const textEncoder = new TextEncoder();
+
+/// 解析来自 Excel / 飞书 / 表格工具的 RFC-4180 TSV 多格粘贴（超限时返回明确原因，不静默截断）
+export function parseTsvGridResult(plain: string): ParsedGridResult {
   const normalized = plain.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n$/, "");
-  if (!normalized || !normalized.includes("\t")) return null;
-  if (normalized.length > MAX_PASTE_CHARS) return null;
+  if (!normalized || !normalized.includes("\t")) return { kind: "none" };
+  if (normalized.length > MAX_PASTE_CHARS || textEncoder.encode(normalized).byteLength > MAX_PASTE_MD_BYTES) {
+    return { kind: "limit", reason: "size" };
+  }
 
   const grid: string[][] = [];
   let row: string[] = [];
@@ -177,42 +194,53 @@ export function parseTsvGrid(plain: string): string[][] | null {
     }
     if (ch === "\t") {
       row.push(cell.trim());
+      if (row.length > MAX_PASTE_COLS) return { kind: "limit", reason: "cols" };
       cell = "";
       fieldStart = true;
       continue;
     }
     if (ch === "\n") {
       row.push(cell.trim());
+      if (row.length > MAX_PASTE_COLS) return { kind: "limit", reason: "cols" };
       grid.push(row);
       row = [];
       cell = "";
       fieldStart = true;
-      if (grid.length > MAX_PASTE_ROWS) return null;
+      if (grid.length > MAX_PASTE_ROWS) return { kind: "limit", reason: "rows" };
       continue;
     }
     cell += ch;
     fieldStart = false;
   }
   row.push(cell.trim());
+  if (row.length > MAX_PASTE_COLS) return { kind: "limit", reason: "cols" };
   grid.push(row);
+  if (grid.length > MAX_PASTE_ROWS) return { kind: "limit", reason: "rows" };
 
-  if (grid.length === 1 && grid[0].length <= 1) return null;
-  return grid;
+  if (grid.length === 1 && grid[0].length <= 1) return { kind: "none" };
+  return { kind: "grid", grid };
 }
 
-/// 将二维单元格矩阵从 (startRow, startCol) 起贴入表格，超出时自动扩展行列（一次性克隆并原位填充，限制最大粘贴规模）
-export function pasteTabularGrid(t: MdTable, startRow: number, startCol: number, grid: string[][]): MdTable {
-  if (!grid.length) return t;
+/// 解析来自 Excel / 飞书 / 表格工具的 RFC-4180 TSV 多格粘贴（支持引号内换行与转义引号；普通多行无制表符文本不按矩阵拆行，留在当前格）
+export function parseTsvGrid(plain: string): string[][] | null {
+  const r = parseTsvGridResult(plain);
+  return r.kind === "grid" ? r.grid : null;
+}
+
+/// 将二维单元格矩阵从 (startRow, startCol) 起贴入表格（一次性克隆并预检行列、格数与序列化后 UTF-8 字节上限，超限时原子拒绝并返回原因）
+export function tryPasteTabularGrid(t: MdTable, startRow: number, startCol: number, grid: string[][]): TablePasteResult {
+  if (!grid.length) return { ok: true, table: t, markdown: tableMarkdown(t) };
   const maxGridCols = Math.max(...grid.map((r) => r.length), 1);
-  if (grid.length > MAX_PASTE_ROWS || maxGridCols > MAX_PASTE_COLS) return t;
+  if (grid.length > MAX_PASTE_ROWS) return { ok: false, reason: "rows" };
+  if (maxGridCols > MAX_PASTE_COLS) return { ok: false, reason: "cols" };
   let totalCells = 0;
   let totalChars = 0;
   for (const r of grid) {
     totalCells += r.length;
-    if (totalCells > MAX_PASTE_CELLS) return t;
+    if (totalCells > MAX_PASTE_CELLS) return { ok: false, reason: "cells" };
     for (const c of r) {
       totalChars += (c ?? "").length;
-      if (totalChars > MAX_PASTE_CHARS) return t;
+      if (totalChars > MAX_PASTE_CHARS) return { ok: false, reason: "size" };
     }
   }
 
@@ -240,7 +268,17 @@ export function pasteTabularGrid(t: MdTable, startRow: number, startCol: number,
       }
     }
   }
-  return n;
+  const markdown = tableMarkdown(n);
+  if (textEncoder.encode(markdown).byteLength > MAX_PASTE_MD_BYTES) {
+    return { ok: false, reason: "size" };
+  }
+  return { ok: true, table: n, markdown };
+}
+
+/// 将二维单元格矩阵从 (startRow, startCol) 起贴入表格，超出上限时返回原表
+export function pasteTabularGrid(t: MdTable, startRow: number, startCol: number, grid: string[][]): MdTable {
+  const res = tryPasteTabularGrid(t, startRow, startCol, grid);
+  return res.ok ? res.table : t;
 }
 
 /// 新插入的空表格：cols 列、rows 行数据（不算表头）

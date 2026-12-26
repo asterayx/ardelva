@@ -154,7 +154,7 @@ export function NetworkNote({
         base + "/presence/" + item.id,
         { client: TAB_CLIENT, editing: !!editing && !restoring, leave, epoch },
       ).then((r) => {
-        if (alive && !leave && Array.isArray(r?.others)) setPresence(r.others);
+        if (alive && !leave && epoch === presenceEpoch.current && Array.isArray(r?.others)) setPresence(r.others);
       }).catch(() => undefined);
     };
     ping(false);

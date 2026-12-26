@@ -5,14 +5,18 @@
 // - P2: 文内 AI 逐块（Hunk）差异计算、单块接受与防错位校验
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Text } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
+import { history, undo } from "@codemirror/commands";
+import type { EditorView } from "@codemirror/view";
 import {
+  commitMentionLinkInView,
   computeBlockMove,
   countDocumentStats,
   formatUrlPaste,
   markdownFoldRange,
   parseImageSpec,
   updateImageWidthMarkdown,
+  type SaveOutcome,
 } from "../web/ui/notes/editorEnhancements";
 import {
   cellToEditorText,
@@ -20,9 +24,11 @@ import {
   newTable,
   parseTable,
   parseTsvGrid,
+  parseTsvGridResult,
   pasteTabularGrid,
   setCellMultiline,
   tableMarkdown,
+  tryPasteTabularGrid,
 } from "../src/notes/table";
 import {
   parseFrontmatterEntries,
@@ -31,7 +37,13 @@ import {
 } from "../src/notes/properties";
 import { buildMarkdownZip, buildZip, markdownToDocx } from "../src/notes/export";
 import { readZip } from "../src/attach/zip";
-import { applySingleAiHunk, computeDiffHunks } from "../web/ui/notes/InlineAiDiff";
+import {
+  acceptAiHunkInView,
+  applySingleAiHunk,
+  computeDiffHunks,
+  inlineAiDiffExtension,
+  setInlineAiDiff,
+} from "../web/ui/notes/InlineAiDiff";
 
 test("P0-B: 图片尺寸语法解析与拖拽调宽写回", () => {
   assert.deepEqual(parseImageSpec("400"), { alt: "", width: 400, height: null });
@@ -274,7 +286,13 @@ test("P2: 文内 AI 逐块（Hunk）差异计算、单块接受与过期防误�
 // MARK: PR #513 Review 回归测试（P0 × 3 + P1 + P2）
 
 import { NotesService } from "../src/notes/index";
-import { findUnlinkedMentionsInMarkdown } from "../src/notes/paths";
+import {
+  buildDisambiguatedWikiLink,
+  findUnlinkedMentionsInMarkdown,
+  parseLinks,
+  resolveLink,
+  resolveValidatedMention,
+} from "../src/notes/paths";
 import { Spaces } from "../src/org/spaces";
 import { fakeSql } from "./memory-helpers";
 
@@ -540,3 +558,243 @@ test("Review P2-01 & P2-03 & P2-04: 空文档 Hunk、反链精确行号、DOCX �
   assert.ok(xml.includes("<w:b/><w:i/>"));
   assert.ok(xml.includes(">D</w:t>"), "irregular 3rd cell D must be preserved");
 });
+
+// MARK: PR #513 Round-2 复审回归测试
+
+function makeHeadlessEditor(initialDoc: string, extraExtensions: any[] = []) {
+  let state = EditorState.create({ doc: initialDoc, extensions: [history(), ...extraExtensions] });
+  const view = {
+    get state() { return state; },
+    dispatch(spec: any) {
+      state = state.update(spec).state;
+    },
+  } as unknown as EditorView;
+  return { view, getText: () => state.doc.toString() };
+}
+
+test("R2 P0-01: 已打开来源编辑器遭遇远端冲突时不得返回 applied，正常保存返回 applied", async () => {
+  const { s } = makeNotesFixture();
+  const created = await s.saveMd({ path: "B.md", baseRev: 0, content: "Alpha", client: "tab-open" }, "web");
+  assert.equal(created.note.rev, 1);
+
+  // 远端另一个客户端先把 Alpha 改成 Alpha EDIT（rev=2）
+  await s.saveMd({ id: created.note.id, path: "B.md", baseRev: 1, content: "Alpha EDIT", client: "tab-remote" }, "web");
+
+  // 已打开的旧文档（仍停在 rev=1, "Alpha"）执行转链接
+  let localRev = 1;
+  const ed = makeHeadlessEditor("Alpha");
+  const saveConflict = async (): Promise<SaveOutcome> => {
+    const r = await s.saveMd({
+      id: created.note.id,
+      path: "B.md",
+      baseRev: localRev,
+      content: ed.getText(),
+      client: "tab-open",
+    }, "web");
+    localRev = Math.max(localRev, r.note.rev);
+    if (r.conflict) {
+      // 模拟 NoteEditor.save() 冲突分支：将服务端正文写回编辑器
+      const serverBody = r.content ?? "";
+      ed.view.dispatch({ changes: { from: 0, to: ed.getText().length, insert: serverBody } });
+      return { status: "conflict", rev: localRev, content: serverBody, conflictPath: r.conflict.path };
+    }
+    return { status: "saved", rev: localRev, content: r.content ?? ed.getText() };
+  };
+
+  const outcome = await commitMentionLinkInView(ed.view, () => true, () => localRev, saveConflict, 0, 5, "Alpha", "[[Alpha]]");
+  assert.equal(outcome, "conflict", "冲突时绝不能误报 applied");
+  assert.equal(ed.getText(), "Alpha EDIT");
+  assert.equal(s.read({ id: created.note.id }).content, "Alpha EDIT");
+
+  // 阳性对照：无冲突时正常落库并返回 applied
+  const c2 = await s.saveMd({ path: "C.md", baseRev: 0, content: "old Alpha EDIT", client: "tab-open" }, "web");
+  let rev2 = c2.note.rev;
+  const ed2 = makeHeadlessEditor("old Alpha EDIT");
+  const saveOk = async (): Promise<SaveOutcome> => {
+    const r = await s.saveMd({ id: c2.note.id, path: "C.md", baseRev: rev2, content: ed2.getText(), client: "tab-open" }, "web");
+    rev2 = Math.max(rev2, r.note.rev);
+    return { status: "saved", rev: rev2, content: r.content ?? ed2.getText() };
+  };
+  const okOutcome = await commitMentionLinkInView(ed2.view, () => true, () => rev2, saveOk, 4, 9, "Alpha", "[[Alpha]]");
+  assert.equal(okOutcome, "applied");
+  assert.equal(s.read({ id: c2.note.id }).content, "old [[Alpha]] EDIT");
+});
+
+test("R2 P0-02 & P1-10: 提及防漂移、同名目标消歧、缩进代码/引用围栏/括号URL/注释屏蔽与有界片段", () => {
+  // 1) 行首插入 new Alpha and 后，旧命中（old Alpha）不得误改前面的 new Alpha
+  const orig = "old Alpha";
+  const [hit] = findUnlinkedMentionsInMarkdown(orig, ["Alpha"], 5);
+  assert.ok(hit);
+  const drifted = "new Alpha and old Alpha";
+  const resolved = resolveValidatedMention(drifted, hit, false);
+  assert.ok(resolved, "应能结合前后上下文唯一定位回原词 old Alpha");
+  assert.equal(drifted.slice(0, resolved.from) + "[[Alpha]]" + drifted.slice(resolved.to), "new Alpha and old [[Alpha]]");
+
+  // 2) 存在两处相同上下文（old Alpha and old Alpha）时拒绝猜测，要求重扫
+  assert.equal(resolveValidatedMention("old Alpha and old Alpha", hit, false), null);
+
+  // 3) 行尾追加 EDIT（old Alpha EDIT）仍保持唯一且上下文匹配
+  const appended = "old Alpha EDIT";
+  const resolvedAppend = resolveValidatedMention(appended, hit, false);
+  assert.ok(resolvedAppend);
+  assert.equal(appended.slice(0, resolvedAppend.from) + "[[Alpha]]" + appended.slice(resolvedAppend.to), "old [[Alpha]] EDIT");
+
+  // 4) 同名目标消歧：dir2/B.md 引用 dir1/Alpha.md（同目录已有 dir2/Alpha.md）必须写完整路径
+  const allMd = [
+    { id: "n1", path: "dir1/Alpha.md" },
+    { id: "n2", path: "dir2/Alpha.md" },
+    { id: "nb", path: "dir2/B.md" },
+  ];
+  const link = buildDisambiguatedWikiLink(allMd[0], "dir2/B.md", "Alpha", allMd);
+  assert.equal(link, "[[dir1/Alpha|Alpha]]");
+  assert.equal(resolveLink("dir1/Alpha", allMd.map((n) => n.path), "dir2/B.md"), "dir1/Alpha.md");
+
+  // 5) 缩进代码、引用块围栏、Obsidian %% 注释与含括号 URL 全部屏蔽
+  const tricky = [
+    "    Alpha",
+    "",
+    "> ~~~",
+    "> Alpha",
+    "> ~~~",
+    "%% Alpha %%",
+    "https://example.org/a(Alpha)",
+    "正文 Alpha 结束",
+  ].join("\n");
+  const hits = findUnlinkedMentionsInMarkdown(tricky, ["Alpha"], 10);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].line, 7);
+  assert.equal(tricky.slice(hits[0].from, hits[0].to), "Alpha");
+
+  // 6) P1-10: 超长行片段有界截断（不再返回 100,006 字符）
+  const longLine = "Alpha " + "x".repeat(100_000);
+  const longHits = findUnlinkedMentionsInMarkdown(longLine, ["Alpha"], 3);
+  assert.equal(longHits.length, 1);
+  assert.ok(longHits[0].text.length <= 200, `snippet should be bounded, got ${longHits[0].text.length}`);
+  assert.equal(longLine.slice(longHits[0].from, longHits[0].to), "Alpha");
+});
+
+test("R2 P0-03 & P1-11 & CI: 无效位置附件不得读取/打包/改写；缺失附件上报 missing；YAML #标签与 frontmatter 双链兼容", async () => {
+  // CI-1: tags: 日记 #生活 保持解析，tags: alpha # keep 仍降级为 raw
+  assert.deepEqual(
+    parseProperties("tags: 日记 #生活")?.map(({ key, type, value }) => ({ key, type, value })),
+    [{ key: "tags", type: "list", value: ["日记", "生活"] }],
+  );
+  assert.equal(parseProperties("tags: alpha # keep"), null);
+
+  // CI-3: parseLinks 默认仍保留 frontmatter 中的 [[参会人]]（兼容会议笔记反向链接）
+  const fmLinks = parseLinks('---\nattendees: ["[[张三]]"]\n---\n正文');
+  assert.ok(fmLinks.some((l) => l.target === "张三"));
+
+  const { s, blobs } = makeNotesFixture();
+  await s.saveBlob("private.pdf", new Uint8Array([1, 2, 3, 4]), "application/pdf", "web");
+  const privBlob = [...blobs.values()][0];
+
+  const cases: { name: string; content: string }[] = [
+    { name: "indented.md", content: "    [[private.pdf]]\n" },
+    { name: "quote-fence.md", content: "> ~~~\n> [[private.pdf]]\n> ~~~\n" },
+    { name: "obsidian-comment.md", content: "%% [[private.pdf]] %%\n" },
+    { name: "yaml-trailing-spaces.md", content: "---  \nref: [[private.pdf]]\n---  \n正文无附件\n" },
+  ];
+
+  for (const c of cases) {
+    const saved = await s.saveMd({ path: c.name, baseRev: 0, content: c.content }, "web");
+    const z = await s.exportZip({ id: saved.note.id });
+    const reader = readZip(z.data);
+    assert.deepEqual(reader.names(), [c.name], `${c.name} 不得携带 private.pdf`);
+    assert.equal(await reader.text(c.name), c.content, `${c.name} 示例原文不得被改写`);
+  }
+  assert.equal(privBlob.arrayBufferCalls, 0, "无效位置引用不得读取附件内容");
+
+  // 阳性对照：真实正文引用正常读取、打包与改写
+  const realNote = await s.saveMd({ path: "real.md", baseRev: 0, content: "请看 [[private.pdf]]" }, "web");
+  const realZip = await s.exportZip({ id: realNote.note.id });
+  const realReader = readZip(realZip.data);
+  assert.deepEqual(realReader.names().sort(), ["assets/private.pdf", "real.md"]);
+  assert.equal(privBlob.arrayBufferCalls, 1);
+
+  // P1-11: 无元数据的缺失附件引用 ![[gone.png]] 列入 missing 清单
+  const goneNote = await s.saveMd({ path: "missing.md", baseRev: 0, content: "图：![[gone.png]]" }, "web");
+  const goneZip = await s.exportZip({ id: goneNote.note.id });
+  assert.deepEqual(goneZip.missing, ["gone.png"]);
+});
+
+test("R2 P1-03: 接受 AI Hunk 与后续手输历史隔离，撤销一次仅撤回手输不误撤 AI 修改", () => {
+  const ed = makeHeadlessEditor("A", [inlineAiDiffExtension()]);
+  const hunks = computeDiffHunks("A", "B");
+  assert.equal(hunks.length, 1);
+  ed.view.dispatch({ effects: setInlineAiDiff.of({ hunks }) });
+  assert.equal(acceptAiHunkInView(ed.view, hunks[0]), true);
+  assert.equal(ed.getText(), "B");
+
+  // 立即手输 !
+  ed.view.dispatch({ changes: { from: 1, insert: "!" }, userEvent: "input.type" });
+  assert.equal(ed.getText(), "B!");
+
+  // 一次 undo 只撤回手输 !，AI 修改 B 仍保留
+  undo(ed.view);
+  assert.equal(ed.getText(), "B");
+
+  // 再一次 undo 才撤回 AI 修改回到 A
+  undo(ed.view);
+  assert.equal(ed.getText(), "A");
+});
+
+test("R2 P1-05 & P1-06: 表格超限粘贴原子拒绝并给出明确原因（101 列 / 500x100 / >1 MiB UTF-8）", () => {
+  const base = parseTable(newTable(2, 1));
+
+  // 101 列 TSV 整次拒绝，不截断前 100 列
+  const row101 = Array.from({ length: 101 }, (_, i) => (i === 100 ? "END" : `C${i}`)).join("\t");
+  const parsed101 = parseTsvGridResult(row101);
+  assert.deepEqual(parsed101, { kind: "limit", reason: "cols" });
+
+  // 500x100 (>20,000 格) 返回明确失败原因 cells
+  const big500x100 = Array.from({ length: 500 }, () => new Array<string>(100).fill("x"));
+  assert.deepEqual(tryPasteTabularGrid(base, 1, 0, big500x100), { ok: false, reason: "cells" });
+
+  // 36 万个「汉」+ 1 格 B：字符数 < 512K 但 UTF-8 字节 > 1 MiB，必须返回 size 拒绝
+  const utf8Heavy = [["汉".repeat(360_000), "B"]];
+  assert.deepEqual(tryPasteTabularGrid(base, 1, 0, utf8Heavy), { ok: false, reason: "size" });
+});
+
+test("R2 P1-08: 移块保留嵌套有序子列表起始编号，且完整携带空行分隔子树", () => {
+  // 下移无序父项时，嵌套子有序列表 5. X / 6. Y 绝不被改成 1 / 2
+  const nested = ["- A", "  5. X", "  6. Y", "- B"];
+  const moved = computeBlockMove(nested, 0, 0, 1);
+  assert.deepEqual(moved?.lines, ["- B", "- A", "  5. X", "  6. Y"]);
+
+  // 空行分隔的延续子树随父项整体下移/上移
+  const loose = ["- A", "", "  child A", "- B"];
+  const looseDown = computeBlockMove(loose, 0, 0, 1);
+  assert.deepEqual(looseDown?.lines, ["- B", "- A", "", "  child A"]);
+  const looseUp = computeBlockMove(loose, 3, 3, -1);
+  assert.deepEqual(looseUp?.lines, ["- B", "- A", "", "  child A"]);
+});
+
+test("R2 P1-14: Spaces 在线状态 ping(3) -> leave(5) -> 迟到 ping(4) 不复活编辑者，ping(6) 可重入", () => {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('u1','甲','active'),('u2','乙','active')");
+  const spaces = new Spaces(db, () => {}, true);
+  db.exec("INSERT INTO spaces VALUES('space','研发','u1',0,1)");
+  db.exec("INSERT INTO space_grants VALUES('space','u:u2','editor')");
+  const call = (actor: string, op: string, id: string, body: Record<string, unknown> = {}) =>
+    spaces.run(actor, "POST", ["spaces", "space", op, id], body, false) as any;
+
+  const docId = call("u1", "create", "", { kind: "note", title: "Presence", text: "x" }).id as string;
+  call("u1", "presence", docId, { client: "c1", editing: true, epoch: 3 });
+  call("u1", "presence", docId, { client: "c1", leave: true, epoch: 5 });
+  // 迟到心跳 epoch=4（<= leave 的 5）不得复活 u1
+  const late = call("u1", "presence", docId, { client: "c1", editing: true, epoch: 4 });
+  assert.equal(late.stale, true);
+  const seenAfterLate = call("u2", "presence", docId, { client: "c2", editing: false, epoch: 1 });
+  assert.equal(seenAfterLate.others.length, 0);
+
+  // 新代次 epoch=6 可以正常重新加入
+  call("u1", "presence", docId, { client: "c1", editing: true, epoch: 6 });
+  const seenAfterRejoin = call("u2", "presence", docId, { client: "c2", editing: false, epoch: 2 });
+  assert.equal(seenAfterRejoin.others.length, 1);
+  assert.equal(seenAfterRejoin.others[0].actor, "u1");
+});
+

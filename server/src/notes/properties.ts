@@ -52,7 +52,7 @@ function splitInlineList(s: string): string[] {
   return out.map(unquote).map((x) => x.trim()).filter((x) => x !== "");
 }
 
-function hasUnquotedInlineComment(v: string): boolean {
+function hasUnquotedInlineComment(v: string, allowHashtags = false, allowLeadingHashtagOnly = false): boolean {
   let q: string | null = null;
   for (let i = 0; i < v.length; i++) {
     const ch = v[i];
@@ -62,14 +62,21 @@ function hasUnquotedInlineComment(v: string): boolean {
       continue;
     }
     if (ch === '"' || ch === "'") { q = ch; continue; }
-    if (ch === "#" && (i === 0 || v[i - 1] === " " || v[i - 1] === "\t")) return true;
+    if (ch === "#" && (i === 0 || v[i - 1] === " " || v[i - 1] === "\t")) {
+      const hasTagBody = i + 1 < v.length && v[i + 1] !== " " && v[i + 1] !== "\t";
+      if (allowHashtags && hasTagBody) continue;
+      if (allowLeadingHashtagOnly && i === 0 && hasTagBody) continue;
+      return true;
+    }
   }
   return false;
 }
 
 function scalar(key: string, v: string): { type: PropType; value: PropValue } | null {
+  const isTags = key.toLowerCase() === "tags";
   if (v === "" || v === "~" || v === "null") return { type: LIST_KEYS.has(key.toLowerCase()) ? "list" : "text", value: LIST_KEYS.has(key.toLowerCase()) ? [] : null };
-  if (hasUnquotedInlineComment(v)) return null; // 行尾注释保留为 raw，避免把注释当成标签或值
+  // 非括号形式的 tags 允许 Obsidian 风格 #标签，但「 # 注释」或行尾「 #」仍视为 YAML 注释保留为 raw
+  if (hasUnquotedInlineComment(v, isTags && !v.startsWith("["))) return null;
   if (v.startsWith("[")) {
     if (!v.endsWith("]")) return null;
     return { type: "list", value: splitInlineList(v.slice(1, -1)) };
@@ -80,7 +87,7 @@ function scalar(key: string, v: string): { type: PropType; value: PropValue } | 
   if (quoted && !(v.length >= 2 && v.endsWith(v[0]))) return null;
   const u = unquote(v);
   if (LIST_KEYS.has(key.toLowerCase())) {
-    return { type: "list", value: quoted ? [u] : u.split(key.toLowerCase() === "tags" ? /[,\s]+/ : /,/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean) };
+    return { type: "list", value: quoted ? [u] : u.split(isTags ? /[,\s]+/ : /,/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean) };
   }
   if (quoted) return { type: "text", value: u };
   if (v === "true" || v === "false") return { type: "checkbox", value: v === "true" };
@@ -106,13 +113,14 @@ export function parseProperties(fm: string): Prop[] | null {
     if (v === "" && i + 1 < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[i + 1])) {
       const items: string[] = [];
       const firstIndent = (/^([ \t]*)-/.exec(lines[i + 1])?.[1] ?? "");
+      const isTags = key.toLowerCase() === "tags";
       let j = i + 1;
       while (j < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[j])) {
         const ind = (/^([ \t]*)-/.exec(lines[j])?.[1] ?? "");
         if (ind !== firstIndent) return null; // 不同缩进的嵌套列表不扁平化
         const item = lines[j].replace(/^[ \t]*-[ \t]*/, "").trim();
-        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item)) return null;
-        if (item) items.push(unquote(item).replace(key.toLowerCase() === "tags" ? /^#/ : /^$/, ""));
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item, false, isTags)) return null;
+        if (item) items.push(unquote(item).replace(isTags ? /^#/ : /^$/, ""));
         j++;
       }
       if (j < lines.length && /^[ \t]+\S/.test(lines[j])) return null;
@@ -233,14 +241,15 @@ export function parseFrontmatterEntries(fm: string): FrontmatterEntry[] {
       // 块状列表：仅当所有项同缩进、无嵌套映射/数组且无行尾注释时提升为可编辑字段
       const items: string[] = [];
       const firstIndent = (/^([ \t]*)-/.exec(lines[end])?.[1] ?? "");
+      const isTags = key.toLowerCase() === "tags";
       let complex = false;
       while (end < lines.length && (/^[ \t]*-([ \t]|$)/.test(lines[end]) || /^[ \t]+\S/.test(lines[end]))) {
         if (!/^[ \t]*-([ \t]|$)/.test(lines[end])) { complex = true; end++; continue; }
         const ind = (/^([ \t]*)-/.exec(lines[end])?.[1] ?? "");
         if (ind !== firstIndent) { complex = true; end++; continue; }
         const item = lines[end].replace(/^[ \t]*-[ \t]*/, "").trim();
-        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item)) complex = true;
-        else if (item) items.push(unquote(item).replace(key.toLowerCase() === "tags" ? /^#/ : /^$/, ""));
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item, false, isTags)) complex = true;
+        else if (item) items.push(unquote(item).replace(isTags ? /^#/ : /^$/, ""));
         end++;
       }
       const raw = lines.slice(i, end).join("\n");
