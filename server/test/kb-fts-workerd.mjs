@@ -181,6 +181,54 @@ const { outputFiles } = await build({
             sql.exec("SELECT name FROM sqlite_master WHERE name='space_search_fts'").toArray().length === 1;
           const spaceSearch = spacesDefault.run("owner", "POST", ["spaces", "search", "", ""], { query: "WX998" }, false);
 
+          // 8) Round-3 P2 in real workerd: A^B.pdf, multiline unclosed bracket, code/escape exclusion, v1 upgrade invalidation
+          await notes.saveBlob("附件/A^B.pdf", new Uint8Array([1, 2]), "application/pdf", null);
+          await notes.saveBlob("附件/A.pdf", new Uint8Array([3, 4]), "application/pdf", null);
+          const caretDoc = await notes.saveMd({ path: "bl/caret.md", content: "首行\\n引用 ![[A^B.pdf]] 完整", baseRev: 0 }, null);
+          const multiDoc = await notes.saveMd({ path: "bl/multi.md", content: "[[unfinished\\n![[A.pdf]]", baseRev: 0 }, null);
+          await notes.saveMd({ path: "bl/code.md", content: "\`![[A.pdf]]\`\\n\\\\![[A.pdf]]\\n\`\`\`\\n![[A^B.pdf]]\\n\`\`\`", baseRev: 0 }, null);
+          // Simulate v1 legacy note_derived and upgrade via init()
+          sql.exec("UPDATE note_derived SET file_links=? WHERE note_id=?", JSON.stringify(["A"]), caretDoc.note.id);
+          sql.exec("UPDATE note_derived SET file_links=? WHERE note_id=?", JSON.stringify(["unfinished\\n![[A.pdf"]), multiDoc.note.id);
+          sql.exec("DELETE FROM notes_meta WHERE k='note_derived_v'");
+          const upgradedNotes = makeNotes(sql, bucket);
+          const r3CaretBl = upgradedNotes.backlinks("附件/A^B.pdf");
+          const r3ABl = upgradedNotes.backlinks("附件/A.pdf");
+
+          // 9) Round-3 P1-02 in real workerd: 257 pending notes with oldest alpha.md path hit -> identical top-20 mid-backfill vs FTS ready
+          const r3Base = 1_700_000_000_000;
+          sql.exec(
+            "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES('R3-ALPHA','r3/r3alpha.md','r3/r3alpha.md','md',1,5000,'unrelated',9,'h-r3a',?,?,0,'r3alpha')",
+            r3Base, r3Base,
+          );
+          for (let i = 0; i < 256; i++) {
+            const p = "r3/" + i + ".md";
+            sql.exec(
+              "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,'r3alpha',7,?,?,?,0,?)",
+              "R3-N-" + i, p, p, 5001 + i, "h-r3-" + i, r3Base + 10 + i, r3Base + 10 + i, "N" + i,
+            );
+          }
+          const r3Mid = upgradedNotes.search("r3alpha", 20).map((h) => h.note.id);
+          const r3PendingAfterMid = sql.exec("SELECT COUNT(*) n FROM notes_fts_pending").one().n;
+          const r3Ready = upgradedNotes.search("r3alpha", 20).map((h) => h.note.id);
+          const r3PendingAfterReady = sql.exec("SELECT COUNT(*) n FROM notes_fts_pending").one().n;
+
+          // 10) Round-3 P1-01 in real workerd (128 MB Workers isolate limit!): 180 notes x 768 KiB = 138 MiB > 128 MB!
+          //     Both single-char fallback search("q", 20) and FTS search("r3bigtok", 100) must succeed without OOM
+          const bigPad = "z".repeat(768 * 1024 - 40);
+          this.ctx.storage.transactionSync(() => {
+            for (let i = 0; i < 180; i++) {
+              const p = "r3big/" + String(i).padStart(3, "0") + ".md";
+              const body = "q r3bigtok k" + String(i).padStart(3, "0") + " " + bigPad;
+              sql.exec(
+                "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+                "R3-BIG-" + i, p, p, 6000 + i, body, body.length, "h-b-" + i, r3Base + 1000 + i, r3Base + 1000 + i, "Big " + i,
+              );
+            }
+          });
+          const r3BigSingle = upgradedNotes.search("q", 20);
+          const r3BigFts100 = upgradedNotes.search("r3bigtok", 100);
+
           return Response.json({
             ftsTableExists,
             unicodeHits,
@@ -209,6 +257,20 @@ const { outputFiles } = await build({
             versionCountDefault,
             droppedOptIn,
             versionCountOptIn,
+            r3CaretBl: r3CaretBl.map((x) => ({ id: x.note.id, matches: x.matches })),
+            r3ABl: r3ABl.map((x) => ({ id: x.note.id, matches: x.matches })),
+            caretDocId: caretDoc.note.id,
+            multiDocId: multiDoc.note.id,
+            r3Mid,
+            r3PendingAfterMid,
+            r3Ready,
+            r3PendingAfterReady,
+            r3BigSingleCount: r3BigSingle.length,
+            r3BigSingleFirst: r3BigSingle[0]?.note.path,
+            r3BigSingleSnippetHas179: r3BigSingle[0]?.snippet.includes("k179"),
+            r3BigFts100Count: r3BigFts100.length,
+            r3BigFts100First: r3BigFts100[0]?.note.path,
+            r3BigFts100Last: r3BigFts100[99]?.note.path,
           });
         }
       }
@@ -291,7 +353,21 @@ try {
   assert.equal(res.versionCountDefault, 26, "default config (thinEnabled=false) must preserve all 26 versions even when >20 revs & >24h old");
   assert.ok(res.droppedOptIn > 0 && res.versionCountOptIn === 26 - res.droppedOptIn, "explicit opt-in (thinEnabled=true) must thin eligible old middle drafts");
 
-  console.log("✓ real workerd FTS5, Unicode parity, R2 fault isolation, atomic move/delete, 40k-task budget, and default vs opt-in thinning passed");
+  assert.deepEqual(res.r3CaretBl, [{ id: res.caretDocId, matches: [{ line: 1, text: "引用 ![[A^B.pdf]] 完整" }] }]);
+  assert.deepEqual(res.r3ABl, [{ id: res.multiDocId, matches: [{ line: 1, text: "![[A.pdf]]" }] }]);
+  assert.equal(res.r3PendingAfterMid, 1);
+  assert.equal(res.r3PendingAfterReady, 0);
+  assert.equal(res.r3Ready[0], "R3-ALPHA");
+  assert.deepEqual(res.r3Mid, res.r3Ready, "real workerd mid-backfill top-20 must equal FTS-ready top-20");
+
+  assert.equal(res.r3BigSingleCount, 20);
+  assert.equal(res.r3BigSingleFirst, "r3big/179.md");
+  assert.equal(res.r3BigSingleSnippetHas179, true);
+  assert.equal(res.r3BigFts100Count, 100);
+  assert.equal(res.r3BigFts100First, "r3big/179.md");
+  assert.equal(res.r3BigFts100Last, "r3big/080.md");
+
+  console.log("✓ real workerd FTS5, Unicode parity, R2 fault isolation, atomic move/delete, 40k-task budget, default vs opt-in thinning, 138 MiB bounded search, and AST backlinks passed");
 } finally {
   await mf.dispose();
 }

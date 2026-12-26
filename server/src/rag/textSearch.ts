@@ -77,6 +77,8 @@ export interface TextSearchQuery {
   all: string;
   /** Matches all indexable words, with at least one indexable word in head. */
   headBoost: string;
+  /** True when every query word produced at least one FTS5 token (no unindexable 1-char ASCII words). */
+  allWordsIndexable: boolean;
 }
 
 /**
@@ -103,7 +105,7 @@ export function buildTextQuery(words: readonly string[]): TextSearchQuery | null
   });
   const headPart = headBranches.length > 1 ? `(${headBranches.join(" OR ")})` : headBranches[0];
   const headBoost = perWord.length === 1 ? headPart : `${headPart} AND (${all})`;
-  return { all, headBoost };
+  return { all, headBoost, allWordsIndexable: perWord.length === words.length };
 }
 
 export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolean {
