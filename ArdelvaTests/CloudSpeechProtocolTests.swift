@@ -1,0 +1,117 @@
+import XCTest
+@testable import Ardelva
+
+final class CloudSpeechProtocolTests: XCTestCase {
+    func testWavHeaderAndPcmConversion() {
+        let pcm = SpeechWavEncoder.pcm16Data(from: [0.0, 0.5, -0.5, 1.0, -1.0])
+        XCTAssertEqual(pcm.count, 10)
+        let wav = SpeechWavEncoder.encodePCM16(pcm, sampleRate: 16000, channels: 1)
+        XCTAssertEqual(wav.count, 54)
+        XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav[8..<12], encoding: .ascii), "WAVE")
+        XCTAssertEqual(String(data: wav[12..<16], encoding: .ascii), "fmt ")
+        XCTAssertEqual(String(data: wav[36..<40], encoding: .ascii), "data")
+        // dataSize = 10 at offset 40 (LE32)
+        XCTAssertEqual(wav[40], 10)
+        XCTAssertEqual(wav[41], 0)
+        // RMS of full-scale square wave (+1, -1) ≈ 32767
+        let fullScale = SpeechWavEncoder.pcm16Data(from: [1.0, -1.0, 1.0, -1.0])
+        XCTAssertGreaterThan(SpeechWavEncoder.pcm16RMS(fullScale), 32700)
+    }
+
+    func testPreRollBufferMaintainsEvenBoundary() {
+        var buf = SpeechPreRollBuffer(maxBytes: 10)
+        buf.append(Data([1, 2, 3, 4, 5, 6]))
+        buf.append(Data([7, 8, 9, 10, 11, 12]))
+        let drained = buf.drain()
+        XCTAssertEqual(drained.count, 10)
+        XCTAssertEqual(Array(drained), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        XCTAssertTrue(buf.drain().isEmpty)
+    }
+
+    func testServerEventParsing() {
+        XCTAssertEqual(
+            SpeechStreamServerEvent.parse(#"{"type":"ready","chunkMs":2000,"mode":"preview"}"#),
+            .ready(chunkMs: 2000, mode: "preview")
+        )
+        XCTAssertEqual(
+            SpeechStreamServerEvent.parse(#"{"type":"partial","sentence":2,"text":"你好世界","stable":"你好"}"#),
+            .partial(sentence: 2, text: "你好世界", stable: "你好")
+        )
+        XCTAssertEqual(
+            SpeechStreamServerEvent.parse(#"{"type":"unavailable","reason":"timeout","transient":true}"#),
+            .unavailable(reason: "timeout", transient: true, disabled: false)
+        )
+        XCTAssertEqual(
+            SpeechStreamServerEvent.parse(#"{"type":"unavailable","reason":"disabled","disabled":true}"#),
+            .unavailable(reason: "disabled", transient: false, disabled: true)
+        )
+        XCTAssertEqual(
+            SpeechStreamServerEvent.parse(#"{"type":"done","text":"最终结果"}"#),
+            .done(text: "最终结果")
+        )
+        XCTAssertNil(SpeechStreamServerEvent.parse("not-json"))
+    }
+
+    func testTranscriptStateMultiSentenceAndGhostSuppression() {
+        var state = SpeechStreamTranscriptState(maxCommittedChars: 12)
+        XCTAssertNil(state.applyPartial(sentence: 0, text: "第一句"))
+        XCTAssertEqual(state.live, "第一句")
+        XCTAssertEqual(state.committed, "")
+
+        // 推进到第 1 句，自动将第 0 句定稿
+        XCTAssertEqual(state.applyPartial(sentence: 1, text: "第二句正在说"), "第一句")
+        XCTAssertEqual(state.committed, "第一句")
+        XCTAssertEqual(state.live, "第二句正在说")
+
+        // 乱序迟到的第 0 句必须被忽略
+        XCTAssertNil(state.applyPartial(sentence: 0, text: "旧版第一句"))
+        XCTAssertEqual(state.live, "第二句正在说")
+
+        // 主动推进句号后，迟到的第 1 句也不会重现
+        state.advanceSentence(to: 2)
+        XCTAssertEqual(state.live, "")
+        XCTAssertNil(state.applyPartial(sentence: 1, text: "第二句迟到包"))
+        XCTAssertEqual(state.live, "")
+
+        // 新句正常接收且 maxCommittedChars 滚动截断生效
+        XCTAssertNil(state.applyPartial(sentence: 2, text: "第三句非常长的一段字幕"))
+        _ = state.commitSegment()
+        XCTAssertLessThanOrEqual(state.committed.count, 12)
+    }
+
+    func testTextJoinAndContextHeaderEncoding() {
+        XCTAssertEqual(SpeechTextJoin.join("Hello", "world"), "Hello world")
+        XCTAssertEqual(SpeechTextJoin.join("你好", "世界"), "你好世界")
+        let encoded = SpeechTextJoin.encodedContextHeader("上一段\n测试 Ardelva")
+        XCTAssertNotNil(encoded)
+        XCTAssertEqual(encoded?.removingPercentEncoding, "上一段 测试 Ardelva")
+        XCTAssertNil(SpeechTextJoin.encodedContextHeader("   \n\t "))
+    }
+
+    func testVoiceEchoFilterHandlesHomophoneErrors() {
+        let ttsSpoken = "今天北京天气晴朗，最高气温二十二度。"
+        // 精确子串 → 回声
+        XCTAssertTrue(VoiceEchoFilter.isEcho("北京天气晴朗", spoken: ttsSpoken))
+        // 云端 ASR 1 字同音误差（晴→情 / 气→起）仍应识别为回声，避免误打断
+        XCTAssertTrue(VoiceEchoFilter.isEcho("今天北京天起晴朗最高气温", spoken: ttsSpoken))
+        // 真正的用户插话不应被当成回声
+        XCTAssertFalse(VoiceEchoFilter.isEcho("停一下帮我查上海天气", spoken: ttsSpoken))
+        // 剥离开头残留回声后保留用户后半句
+        let stripped = VoiceEchoFilter.stripLeadingEcho("今天北京天气晴朗，帮我查明天的", echoPrefix: "今天北京天气晴朗")
+        XCTAssertEqual(stripped, "帮我查明天的")
+    }
+
+    func testVoiceEndpointingAdaptiveDelays() {
+        // 句末标点：快速交接
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查一下明天的天气。", isFinal: false), 450)
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查一下明天的天气？", isFinal: true), 200)
+        // 思考停顿/连词/逗号：耐心等待 1600 ms
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查一下，", isFinal: false), 1600)
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "我觉得这个方案然后", isFinal: false), 1600)
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "Let me check because", isFinal: false), 1600)
+        // 普通无标点短句：平衡等待
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查下天气", isFinal: false), 900)
+        XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查下天气", isFinal: true), 500)
+    }
+}

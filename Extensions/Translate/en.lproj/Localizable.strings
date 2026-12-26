@@ -1309,6 +1309,7 @@
 "没有结果" = "No results";
 "没有记录" = "No records";
 "没有设置类型" = "No type set";
+"没有识别出文字" = "No speech recognized";
 "没有识别到内容。" = "Nothing was recognized.";
 "没有读到可用的内容" = "Nothing usable was found";
 "没有转写稿，按笔记整理，等模型回应…" = "No transcript, tidying your notes. Waiting for the model…";
@@ -1609,13 +1610,17 @@
 "语言（留空自动）" = "Language (blank for auto)";
 "语音" = "Speech";
 "语音对话" = "Voice chat";
+"语音对话需要连接云端语音识别服务。" = "Voice chat requires a cloud speech recognition service.";
 "语音对话需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许 Ardelva。" = "Voice chat needs microphone and speech recognition access. Allow Ardelva in Settings > Privacy & Security.";
+"语音对话需要麦克风权限，请到 设置 > 隐私与安全性 中允许 Ardelva。" = "Voice chat needs microphone access. Allow Ardelva in Settings > Privacy & Security.";
 "语音识别" = "Speech recognition";
 "语音识别暂时不可用。" = "Speech recognition is unavailable right now.";
 "语音识别暂时不可用，请检查网络或在系统设置中下载听写语言。" = "Speech recognition is unavailable right now. Check your network or download the dictation language in system Settings.";
 "语音识别纠错" = "Speech recognition fixes";
 "语音识别连续出错，正在重试…" = "Speech recognition keeps failing, retrying…";
+"语音识别需要连接云端服务器后才能使用" = "Speech recognition requires a connection to the cloud server.";
 "语音输入" = "Voice input";
+"语音输入需要连接云端语音识别服务。" = "Voice input requires a cloud speech recognition service.";
 "说吧，说完停一下就会发送" = "Go ahead. Pause when you're done and it'll be sent";
 "请保留原意，把下面这段话改得更简洁自然。" = "Make the following text concise and natural while preserving its meaning.";
 "请先保存原文" = "Save the original first";
@@ -1628,6 +1633,7 @@
 "请先登录" = "Please sign in first";
 "请先输入内容" = "Enter some text first";
 "请先配置可写的日历" = "Set up a writable calendar first";
+"请在「设置 > 服务」中选择云端语音识别服务。" = "Choose a cloud speech recognition service in Settings > Services.";
 "请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。" = "Sign in in the window that opens. This window closes automatically when you're done.";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";
@@ -1663,6 +1669,7 @@
 "调用工具前需要我确认" = "Ask me before calling tools";
 "账号" = "Account";
 "账号与云端" = "Account & cloud";
+"账号已切换，语音识别已停止" = "Account switched. Speech recognition stopped.";
 "账号菜单" = "Account menu";
 "账户" = "Accounts";
 "资料写在笔记的「%@」页面，没有时添加会新建一篇模板" = "Uses the \"%@\" page in your notes; adding the skill creates it from a template if it doesn't exist";

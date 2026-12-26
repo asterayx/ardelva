@@ -1,0 +1,436 @@
+import Foundation
+
+// 云端实时与整段语音识别的纯逻辑层（只依赖 Foundation，可在 Linux CI 通过 swift test 直接验证）：
+// - 16 kHz 单声道 PCM16 的 WAV 封装与均方根计算
+// - 300 ms 起音预留缓冲（避免首个音节被 VAD 门限吃掉）
+// - /api/speech/stream WebSocket 协议消息编解码与分句状态机
+// - 语音对话自适应语义端点检测（EOU）与抗同音误差 Bigram 回声过滤
+
+// MARK: - PCM / WAV 编码
+
+enum SpeechWavEncoder {
+    static let defaultSampleRate = 16000
+
+    /// 把 16 kHz 单声道小端 PCM16 封装成标准 44 字节 RIFF/WAVE 数据
+    static func encodePCM16(_ pcm: Data, sampleRate: Int = defaultSampleRate, channels: Int = 1) -> Data {
+        let ch = max(1, channels)
+        let rate = max(1, sampleRate)
+        let byteRate = rate * ch * 2
+        let blockAlign = ch * 2
+        let dataSize = pcm.count
+        let riffSize = 36 + dataSize
+
+        var out = Data(capacity: 44 + dataSize)
+        out.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        appendLE32(&out, UInt32(truncatingIfNeeded: riffSize))
+        out.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        out.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        appendLE32(&out, 16)                              // PCM chunk size
+        appendLE16(&out, 1)                               // audio format = PCM
+        appendLE16(&out, UInt16(truncatingIfNeeded: ch))
+        appendLE32(&out, UInt32(truncatingIfNeeded: rate))
+        appendLE32(&out, UInt32(truncatingIfNeeded: byteRate))
+        appendLE16(&out, UInt16(truncatingIfNeeded: blockAlign))
+        appendLE16(&out, 16)                              // bits per sample
+        out.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        appendLE32(&out, UInt32(truncatingIfNeeded: dataSize))
+        out.append(pcm)
+        return out
+    }
+
+    /// 归一化浮点 [-1, 1] 帧 → 小端 PCM16 字节
+    static func pcm16Data(from floats: [Float]) -> Data {
+        guard !floats.isEmpty else { return Data() }
+        var out = Data(count: floats.count * 2)
+        out.withUnsafeMutableBytes { raw in
+            let dst = raw.bindMemory(to: Int16.self)
+            for i in floats.indices {
+                let clamped = max(-1.0 as Float, min(1.0 as Float, floats[i]))
+                dst[i] = Int16(clamped * 32767.0).littleEndian
+            }
+        }
+        return out
+    }
+
+    /// 小端 PCM16 字节的均方根（0～32768，直接喂给 SpeechCutter.push）
+    static func pcm16RMS(_ pcm: Data) -> Double {
+        let count = pcm.count / 2
+        guard count > 0 else { return 0 }
+        var sum = 0.0
+        pcm.withUnsafeBytes { raw in
+            let ptr = raw.bindMemory(to: UInt8.self)
+            for i in 0..<count {
+                let lo = UInt16(ptr[i * 2])
+                let hi = UInt16(ptr[i * 2 + 1])
+                let sample = Int16(bitPattern: lo | (hi << 8))
+                let v = Double(sample)
+                sum += v * v
+            }
+        }
+        return (sum / Double(count)).squareRoot()
+    }
+
+    private static func appendLE16(_ data: inout Data, _ v: UInt16) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendLE32(_ data: inout Data, _ v: UInt32) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+}
+
+// MARK: - 起音预留缓冲（300 ms）
+
+/// 静音期间保留最近约 300 ms 的 PCM16（16 kHz 单声道 = 9600 字节），开口瞬间连同起音一起送出。
+struct SpeechPreRollBuffer: Equatable, Sendable {
+    let maxBytes: Int
+    private(set) var data = Data()
+
+    init(maxBytes: Int = 16000 * 2 * 300 / 1000) {
+        self.maxBytes = max(2, maxBytes - (maxBytes % 2))
+    }
+
+    mutating func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        data.append(chunk)
+        if data.count > maxBytes {
+            var drop = data.count - maxBytes
+            if drop % 2 != 0 { drop += 1 }
+            if drop < data.count {
+                data = Data(data.dropFirst(drop))
+            } else {
+                data = Data()
+            }
+        }
+    }
+
+    mutating func drain() -> Data {
+        let out = data
+        data = Data()
+        return out
+    }
+
+    mutating func clear() {
+        data = Data()
+    }
+}
+
+// MARK: - /api/speech/stream 协议
+
+enum SpeechStreamClientMessage {
+    static let hello = #"{"type":"hello","partial":true}"#
+    static let commit = #"{"type":"commit"}"#
+    static let end = #"{"type":"end"}"#
+}
+
+enum SpeechStreamServerEvent: Equatable, Sendable {
+    case ready(chunkMs: Int?, mode: String?)
+    case partial(sentence: Int, text: String, stable: String?)
+    case delta(text: String)
+    case done(text: String)
+    case unavailable(reason: String, transient: Bool, disabled: Bool)
+    case error(message: String)
+
+    static func parse(_ jsonText: String) -> SpeechStreamServerEvent? {
+        guard let data = jsonText.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = obj["type"] as? String else { return nil }
+        switch type {
+        case "ready":
+            let chunkMs = (obj["chunkMs"] as? Int) ?? (obj["chunkMs"] as? NSNumber)?.intValue
+            let mode = obj["mode"] as? String
+            return .ready(chunkMs: chunkMs, mode: mode)
+        case "partial":
+            let sentence = (obj["sentence"] as? Int) ?? (obj["sentence"] as? NSNumber)?.intValue ?? 0
+            let text = obj["text"] as? String ?? ""
+            let stable = obj["stable"] as? String
+            return .partial(sentence: sentence, text: text, stable: stable)
+        case "delta":
+            let text = obj["text"] as? String ?? ""
+            return .delta(text: text)
+        case "done":
+            let text = obj["text"] as? String ?? ""
+            return .done(text: text)
+        case "unavailable":
+            let reason = obj["reason"] as? String ?? ""
+            let transient = obj["transient"] as? Bool ?? false
+            let disabled = obj["disabled"] as? Bool ?? false
+            return .unavailable(reason: reason, transient: transient, disabled: disabled)
+        case "error":
+            let message = obj["message"] as? String ?? ""
+            return .error(message: message)
+        default:
+            return nil
+        }
+    }
+}
+
+// MARK: - 文本拼接与跨段上文头
+
+enum SpeechTextJoin {
+    /// 英文/数字紧邻时补一个空格，中文直接拼接
+    static func joiner(_ left: String, _ right: String) -> String {
+        guard let a = left.last, let b = right.first else { return "" }
+        let aWord = a.isASCII && (a.isLetter || a.isNumber)
+        let bWord = b.isASCII && (b.isLetter || b.isNumber)
+        return (aWord && bWord) ? " " : ""
+    }
+
+    static func join(_ left: String, _ right: String) -> String {
+        if left.isEmpty { return right }
+        if right.isEmpty { return left }
+        return left + joiner(left, right) + right
+    }
+
+    /// 供 POST /speech/transcribe 的 x-speech-context 请求头使用（与 server/web/lib/api.ts 一致）
+    static func encodedContextHeader(_ text: String, maxChars: Int = 120) -> String? {
+        let stripped = text.unicodeScalars.map { scalar -> Character in
+            (scalar.value < 0x20 || scalar.value == 0x7F) ? " " : Character(scalar)
+        }
+        let cleaned = String(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let tail = cleaned.count > maxChars ? String(cleaned.suffix(maxChars)) : cleaned
+        let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=?+#/%")
+        return trimmed.addingPercentEncoding(withAllowedCharacters: allowed)
+    }
+}
+
+// MARK: - 实时流分句状态机
+
+/// 跟踪 /api/speech/stream 的多句 partial / delta / done 状态：
+/// - 屏蔽乱序旧句子回退
+/// - 换句时把上一句定稿并入 committed（字幕模式可按 maxCommittedChars 滚动保留尾段）
+struct SpeechStreamTranscriptState: Equatable, Sendable {
+    let maxCommittedChars: Int?
+    private(set) var committed = ""
+    private(set) var live = ""
+    private(set) var currentSentence = 0
+
+    init(maxCommittedChars: Int? = nil) {
+        self.maxCommittedChars = maxCommittedChars
+    }
+
+    var fullText: String {
+        SpeechTextJoin.join(committed, live)
+    }
+
+    var contextTail: String {
+        let s = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.count > 120 ? String(s.suffix(120)) : s
+    }
+
+    /// 收到服务端 partial {sentence, text}；若发生跨句晋升则返回刚定稿的上一句文字
+    @discardableResult
+    mutating func applyPartial(sentence: Int, text: String) -> String? {
+        guard sentence >= currentSentence else { return nil }
+        var promoted: String?
+        if sentence > currentSentence {
+            promoted = commitLiveInternal()
+            currentSentence = sentence
+        }
+        live = text
+        return promoted
+    }
+
+    /// 兼容旧服务端仅发 delta 的模式
+    mutating func applyDelta(_ text: String) {
+        guard !text.isEmpty else { return }
+        live += text
+    }
+
+    /// 主动把当前灰字（或整段 HTTP 补转写的结果）定稿并推进句号
+    @discardableResult
+    mutating func commitSegment(_ overrideText: String? = nil, advanceSentence: Bool = true) -> String? {
+        let piece = (overrideText ?? live).trimmingCharacters(in: .whitespacesAndNewlines)
+        live = ""
+        if advanceSentence { currentSentence += 1 }
+        guard !piece.isEmpty else { return nil }
+        appendCommitted(piece)
+        return piece
+    }
+
+    /// 收到会话结束 done {text}：返回最终完整文字（不丢失已定稿片段）
+    mutating func applyDone(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            live = ""
+            if let limit = maxCommittedChars {
+                committed = trimmed.count > limit ? String(trimmed.suffix(limit)) : trimmed
+            } else {
+                committed = trimmed
+            }
+            return trimmed
+        }
+        _ = commitLiveInternal()
+        return committed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    mutating func clearLive() {
+        live = ""
+    }
+
+    /// 推进最小可接受句号并清空灰字，防止已提交句子的迟到 partial 再次冒出
+    mutating func advanceSentence(to next: Int) {
+        live = ""
+        if next > currentSentence { currentSentence = next }
+    }
+
+    /// WebSocket 重连后服务端句号从 0 重新计数
+    mutating func resetSentenceCounter() {
+        live = ""
+        currentSentence = 0
+    }
+
+    mutating func reset() {
+        committed = ""
+        live = ""
+        currentSentence = 0
+    }
+
+    private mutating func commitLiveInternal() -> String? {
+        let piece = live.trimmingCharacters(in: .whitespacesAndNewlines)
+        live = ""
+        guard !piece.isEmpty else { return nil }
+        appendCommitted(piece)
+        return piece
+    }
+
+    private mutating func appendCommitted(_ piece: String) {
+        let merged = SpeechTextJoin.join(committed, piece)
+        if let limit = maxCommittedChars, merged.count > limit {
+            committed = String(merged.suffix(limit))
+        } else {
+            committed = merged
+        }
+    }
+}
+
+// MARK: - 语音对话回声过滤（抗同音误差 Bigram 重合度）
+
+enum VoiceEchoFilter {
+    /// 只保留字母、数字、汉字并转小写，供回声比对与有效字数统计
+    static func normalize(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.lowercased().unicodeScalars where CharacterSet.alphanumerics.contains(u) {
+            out.append(u)
+        }
+        return String(out)
+    }
+
+    /// 计算 candidate 的字符 2-gram 在 reference 中的多重集召回率（0…1）
+    static func bigramRecall(candidate: String, reference: String) -> Double {
+        let cChars = Array(candidate)
+        let rChars = Array(reference)
+        guard cChars.count >= 2, rChars.count >= 2 else { return 0 }
+        var refCounts: [String: Int] = [:]
+        refCounts.reserveCapacity(rChars.count)
+        for i in 0..<(rChars.count - 1) {
+            let bg = String([rChars[i], rChars[i + 1]])
+            refCounts[bg, default: 0] += 1
+        }
+        let total = cChars.count - 1
+        var matched = 0
+        for i in 0..<total {
+            let bg = String([cChars[i], cChars[i + 1]])
+            if let avail = refCounts[bg], avail > 0 {
+                refCounts[bg] = avail - 1
+                matched += 1
+            }
+        }
+        return Double(matched) / Double(total)
+    }
+
+    /// 判断候选识别文字是不是 TTS 朗读的回声（兼容云端 ASR 1～2 字同音误差）
+    static func isEcho(_ candidate: String, spoken: String) -> Bool {
+        let n = normalize(candidate)
+        guard !n.isEmpty else { return true }
+        let s = normalize(spoken)
+        guard !s.isEmpty else { return false }
+        if s.contains(n) { return true }
+        if n.count >= 4 && bigramRecall(candidate: n, reference: s) >= 0.65 { return true }
+        return false
+    }
+
+    private static let leadingSeparatorPunctuation = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "，,。！？!?;；：:、"))
+
+    private static func dropLeadingSeparators(_ s: String) -> String {
+        var idx = s.startIndex
+        while idx < s.endIndex {
+            let scalars = s[idx].unicodeScalars
+            if scalars.allSatisfy({ leadingSeparatorPunctuation.contains($0) }) {
+                idx = s.index(after: idx)
+            } else {
+                break
+            }
+        }
+        return String(s[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 去掉开头残留的回声前缀（精确前缀优先，其次按有效字符数对齐剥离，保留句末正常标点）
+    static func stripLeadingEcho(_ text: String, echoPrefix: String) -> String {
+        guard !echoPrefix.isEmpty else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if text.hasPrefix(echoPrefix) {
+            return dropLeadingSeparators(String(text.dropFirst(echoPrefix.count)))
+        }
+        let normEcho = normalize(echoPrefix)
+        let normText = normalize(text)
+        guard !normEcho.isEmpty, normText.hasPrefix(normEcho) else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // 向前消耗 normEcho.count 个有效字符（跳过标点空白）
+        var remaining = normEcho.count
+        var idx = text.startIndex
+        while idx < text.endIndex && remaining > 0 {
+            let ch = text[idx]
+            let isWord = ch.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+            if isWord { remaining -= 1 }
+            idx = text.index(after: idx)
+        }
+        return dropLeadingSeparators(String(text[idx...]))
+    }
+}
+
+// MARK: - 自适应语义端点检测（EOU）
+
+enum VoiceEndpointing {
+    private static let terminalPunctuation: Set<Character> = ["。", "？", "！", ".", "?", "!", "…"]
+    private static let continuationPunctuation: Set<Character> = ["，", ",", "、", "：", ":", "；", ";", "—", "-"]
+    private static let zhContinuationSuffixes = [
+        "然后", "就是", "那个", "这个", "而且", "但是", "不过", "所以", "因为", "如果", "或者", "以及", "比如", "还有", "另外",
+        "呃", "嗯", "啊",
+    ]
+    private static let enContinuationWords: Set<String> = [
+        "and", "but", "so", "or", "because", "if", "then", "well", "um", "uh", "like", "that", "which",
+    ]
+
+    /// 根据当前已识别文本的语义完整性返回等待发送的静默时长（毫秒）：
+    /// - 完整句末标点：快速交接（isFinal ? 200ms : 450ms）
+    /// - 逗号 / 连词 / 思考停顿词结尾：耐心等待（1600ms），避免用户换气被打断
+    /// - 其余短句/无标点：平衡等待（isFinal ? 500ms : 900ms）
+    static func delayMs(for text: String, isFinal: Bool = false) -> Int {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let last = trimmed.last else { return 1200 }
+        if terminalPunctuation.contains(last) {
+            return isFinal ? 200 : 450
+        }
+        if continuationPunctuation.contains(last) {
+            return 1600
+        }
+        for suffix in zhContinuationSuffixes where trimmed.hasSuffix(suffix) {
+            return 1600
+        }
+        if last.isASCII && last.isLetter {
+            let lastWord = trimmed.split(whereSeparator: { !$0.isLetter }).last.map { String($0).lowercased() } ?? ""
+            if enContinuationWords.contains(lastWord) {
+                return 1600
+            }
+        }
+        return isFinal ? 500 : 900
+    }
+}

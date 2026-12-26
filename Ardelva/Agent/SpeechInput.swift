@@ -1,11 +1,9 @@
 import Foundation
-import AVFoundation
-import Speech
 import Observation
 
-/// 语音输入，两种模式：
-/// - Apple 系统识别：按聊天灰字设置请求中间结果
-/// - 服务器识别（OpenAI 兼容转写 / Deepgram 等，服务器上配置）：与笔记复用听写引擎，实时灰字默认关闭
+/// 聊天输入框语音输入（原生直连云端识别，不再依赖 Apple 本地识别或隐藏 WKWebView）：
+/// - 关闭「聊天实时预览」时（默认）：仅本地录 16 kHz PCM，停止后发一次 WAV 整段识别
+/// - 开启「聊天实时预览」时：直连 /api/speech/stream 边说边出灰字，不支持实时的服务（如自建 Cohere）自动降级为 WAV 整段识别
 @MainActor
 @Observable
 final class SpeechInput {
@@ -17,88 +15,131 @@ final class SpeechInput {
     var busy: Bool { isStarting || isRecording || isTranscribing }
     var errorMessage: String?
 
-    // Apple 识别
-    private let engine = AVAudioEngine()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-
-    // 云端识别
-    private var cloud: SpeechPage?
+    private var session: CloudSpeechSession?
     private var generation = 0
-    /// 热词：人名、地名、术语等，用来提高识别准确率
-    private var hints: [String] = []
-    /// 确认过的识别纠错：系统识别的结果按它替换（云端识别由服务器替换）
+    /// 确认过的识别纠错（服务端已应用，客户端再幂等兜底）
     private var fixes: [SpeechFix] = []
-    /// 正在请求权限、准备录音（还没开始）：这时再点一下不能再开一次（同一个输入装两次监听会崩溃）
+    /// 正在请求权限、准备录音：防重入
     private var isStarting = false
+    /// 仅在自己占用麦克风时才释放，避免切换对话时误停侧栏笔记的听写
+    private var ownsMic = false
 
     func toggle(config: ServiceConfig?, hints: [String] = [], fixes: [SpeechFix] = [], insert: @escaping (String) -> Void) {
         if isRecording { stop(); return }
         guard !busy else { return }
-        self.hints = hints
         self.fixes = fixes
         self.insert = insert
         errorMessage = nil
+
+        guard CloudBridge.api != nil else {
+            errorMessage = String(localized: "语音输入需要连接云端语音识别服务。")
+            self.insert = nil
+            return
+        }
+        if config?.kind == .appleSpeech {
+            errorMessage = String(localized: "请在「设置 > 服务」中选择云端语音识别服务。")
+            self.insert = nil
+            return
+        }
+
         isStarting = true
         generation += 1
         let gen = generation
-        if let config, config.kind != .appleSpeech {
-            let page = SpeechPage(.chat, serviceID: config.id)
-            cloud = page
-            page.onEvent = { [weak self] type, text in
-                guard let self, gen == generation else { return }
-                switch type {
-                case "recording": isStarting = false; isRecording = true
-                case "preview": preview = text
-                case "stopping": isStarting = false; isRecording = false; isTranscribing = true
-                case "error": errorMessage = text
-                case "result": finish(text)
-                default: break
-                }
+        let livePreview = UserDefaults.standard.bool(forKey: Self.previewKey)
+        let speech = CloudSpeechSession(config: .init(
+            serviceID: config?.id,
+            liveStream: livePreview,
+            continuous: false,
+            hangoverMs: 500
+        ))
+        speech.onUpdate = { [weak self] committed, live in
+            guard let self, self.generation == gen else { return }
+            self.preview = SpeechTextJoin.join(committed, live)
+        }
+        speech.onError = { [weak self] message in
+            guard let self, self.generation == gen else { return }
+            self.errorMessage = message
+        }
+        speech.onFinished = { [weak self] text in
+            guard let self, self.generation == gen else { return }
+            let final = SpeechFix.apply(text, self.fixes).trimmingCharacters(in: .whitespacesAndNewlines)
+            if final.isEmpty && self.errorMessage == nil {
+                self.errorMessage = String(localized: "没有识别出文字")
             }
-        } else {
-            Task {
-                await startApple(language: config?.language ?? "", generation: gen)
-                if gen == generation {
-                    isStarting = false
-                    if !isRecording { finish(nil) }
+            self.finish(final)
+        }
+        guard speech.start() else {
+            isStarting = false
+            self.insert = nil
+            return
+        }
+        session = speech
+        ownsMic = true
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await DictationMic.shared.startRaw(
+                    onPcm: { [weak self] data in
+                        guard let self, self.generation == gen else { return }
+                        self.session?.feedPCM16(data)
+                    },
+                    onEnd: { [weak self] reason in
+                        guard let self, self.generation == gen else { return }
+                        self.ownsMic = false
+                        if let reason, !reason.isEmpty { self.errorMessage = reason }
+                        if self.isRecording {
+                            self.stop()
+                        } else {
+                            self.finish(nil)
+                        }
+                    }
+                )
+                guard self.generation == gen else {
+                    self.releaseMic()
+                    return
                 }
+                self.isStarting = false
+                self.isRecording = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.generation == gen else { return }
+                self.errorMessage = error.localizedDescription
+                self.finish(nil)
             }
         }
     }
 
     func stop() {
         guard isRecording else { return }
-        if let cloud {
-            isRecording = false
-            isTranscribing = true
-            cloud.stop()
-        } else if request?.shouldReportPartialResults == true {
-            stopApple()
-            finish(SpeechFix.apply(preview, fixes))
+        isRecording = false
+        isTranscribing = true
+        releaseMic()
+        if let session {
+            session.finish()
         } else {
-            // 只请求最终结果时，先交出尾音，再等待系统识别回调。
-            isRecording = false
-            isTranscribing = true
-            endAppleAudio()
-            let gen = generation
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(10))
-                guard let self, self.generation == gen else { return }
-                self.completeApple(nil)
-            }
+            finish(nil)
         }
     }
 
     func cancel() {
-        if request != nil { stopApple() }
+        guard busy || session != nil || ownsMic else { return }
+        releaseMic()
         finish(nil)
+    }
+
+    private func releaseMic() {
+        guard ownsMic else { return }
+        ownsMic = false
+        DictationMic.shared.stop()
     }
 
     private func finish(_ text: String?) {
         generation += 1
-        cloud?.cancel()
-        cloud = nil
+        session?.cancel()
+        session = nil
+        releaseMic()
         isStarting = false
         isRecording = false
         isTranscribing = false
@@ -106,91 +147,5 @@ final class SpeechInput {
         let commit = insert
         insert = nil
         if let text, !text.isEmpty { commit?(text) }
-    }
-
-    // MARK: 权限
-
-    private func micPermission() async -> Bool {
-        await AVAudioApplication.requestRecordPermission()
-    }
-
-    // MARK: Apple 系统识别
-
-    private func startApple(language: String, generation gen: Int) async {
-        errorMessage = nil
-        let speechOK = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
-        }
-        guard gen == generation else { return }
-        let allowed = speechOK ? await micPermission() : false
-        guard gen == generation else { return }
-        guard allowed else {
-            errorMessage = String(localized: "需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许。")
-            return
-        }
-        let locale = language.isEmpty ? Locale.current : Locale(identifier: language)
-        guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
-              recognizer.isAvailable else {
-            errorMessage = String(localized: "语音识别暂时不可用。")
-            return
-        }
-
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-
-            let req = SFSpeechAudioBufferRecognitionRequest()
-            req.shouldReportPartialResults = UserDefaults.standard.bool(forKey: Self.previewKey)
-            req.addsPunctuation = true
-            if !hints.isEmpty { req.contextualStrings = Array(hints.prefix(100)) }
-            request = req
-
-            let input = engine.inputNode
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-                req.append(buffer)
-            }
-            engine.prepare()
-            try engine.start()
-
-            isRecording = true
-            task = recognizer.recognitionTask(with: req) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString
-                let done = error != nil || (result?.isFinal ?? false)
-                Task { @MainActor in
-                    guard let self, self.generation == gen else { return }
-                    if done { self.completeApple(text); return }
-                    if self.request?.shouldReportPartialResults == true, let text { self.preview = text }
-                }
-            }
-        } catch {
-            errorMessage = String(localized: "无法开始录音：\(error.localizedDescription)")
-            stopApple()
-        }
-    }
-
-    private func completeApple(_ text: String?) {
-        let result = text ?? preview
-        if result.isEmpty { errorMessage = String(localized: "没有识别到内容。") }
-        stopApple()
-        finish(SpeechFix.apply(result, fixes))
-    }
-
-    private func endAppleAudio() {
-        if engine.isRunning {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        request?.endAudio()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
-    private func stopApple() {
-        if !isTranscribing { endAppleAudio() }
-        task?.cancel()
-        request = nil
-        task = nil
-        isRecording = false
     }
 }

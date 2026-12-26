@@ -1,0 +1,660 @@
+import Foundation
+
+// 原生 Swift 云端语音识别引擎（直连 /api/speech/stream WebSocket 与 /api/speech/transcribe HTTP）：
+// - 统一替代 VoiceConversation 的 Apple SFSpeechRecognizer，以及 MeetingCaptions / SpeechInput 的隐藏 WKWebView 桥接
+// - 音频帧在内存中直接以 16 kHz 单声道 PCM16 二进制送出，零 base64 往返、锁屏不挂起
+// - 支持 Qwen3-ASR / ElevenLabs 实时流式识别；遇到自建 Cohere Transcribe 2 等仅支持整段转写的服务时自动无感降级为 WAV 整段识别（携带 x-speech-context 跨段续接）
+
+@MainActor
+final class CloudSpeechSession {
+    struct Configuration: Sendable {
+        var serviceID: UUID? = nil
+        /// 是否启用实时 WebSocket（false 时仅在 finish() 发一次 WAV 整段识别，适合关闭实时预览的聊天听写）
+        var liveStream: Bool = true
+        /// true = 持续多句模式（会议字幕、实时语音对话）；false = 单次听写模式（聊天输入）
+        var continuous: Bool = false
+        /// 仅保留最近 N 字已定稿文本（会议字幕传 120，其余传 nil）
+        var maxCommittedChars: Int? = nil
+        /// VAD 句尾静默判定（毫秒）
+        var hangoverMs: Double = 500
+    }
+
+    /// (committed 黑字, live 灰字)
+    var onUpdate: ((String, String) -> Void)?
+    /// 持续模式下，单句定稿或整段补转写完成时回调
+    var onUtterance: ((String) -> Void)?
+    /// 去重后的错误提示
+    var onError: ((String) -> Void)?
+    /// 单次模式下 finish() 完成时回调最终文本
+    var onFinished: ((String) -> Void)?
+
+    private let config: Configuration
+    private var api: CloudAPI?
+    private var transcript: SpeechStreamTranscriptState
+    private var cutter: SpeechCutter
+    private var preRoll = SpeechPreRollBuffer()
+    /// 把不定长的外部 PCM 切片凑成精确的 20 ms（640 字节）帧喂给 SpeechCutter
+    private var frameRemainder = Data()
+
+    // 音频缓存：单次模式攒整段；流式模式留当前句副本以便 unavailable/断线时无缝补转写
+    private var singleShotBuffer = Data()
+    private var utteranceAudio = Data()
+    private var pendingCommitAudio = Data()
+
+    // WebSocket 状态
+    private var wsSession: URLSession?
+    private var wsTask: URLSessionWebSocketTask?
+    private var wsOpen = false
+    private var wsReady = false
+    private var wsSentAudioInSentence = false
+    private var wsCommitCount = 0
+    private var wsPendingFrames: [Data] = []
+    private var wsPendingBytes = 0
+    private var batchOnly = false
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempts = 0
+    private var finishTimeoutTask: Task<Void, Never>?
+
+    // HTTP 整段补转写队列（串行执行以保证 x-speech-context 上文顺序）
+    private var batchQueue: [Data] = []
+    private var batchWorker: Task<Void, Never>?
+
+    // 生命周期与去重
+    private var active = false
+    private var isFinishing = false
+    private var isCancelled = false
+    private var generation = 0
+    private var lastReportedError: String?
+
+    private static let frameBytes = 640                    // 20 ms @ 16 kHz mono PCM16
+    private static let maxSingleShotBytes = 16000 * 2 * 600 // 10 分钟（约 19.2 MB < 25 MB 上限）
+    private static let maxUtteranceBytes = 16000 * 2 * 60   // 单句备份上限 60 秒
+    private static let maxPendingWsBytes = 16000 * 2 * 30   // 握手队列上限 30 秒
+    private static let minBatchBytes = 16000 * 2 * 200 / 1000 // 最短 200 ms 才送整段识别
+
+    private final class SocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+        weak var owner: CloudSpeechSession?
+        let gen: Int
+        init(owner: CloudSpeechSession, gen: Int) {
+            self.owner = owner
+            self.gen = gen
+        }
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+            Task { @MainActor [weak owner = self.owner, gen = self.gen] in owner?.handleSocketOpen(webSocketTask, gen: gen) }
+        }
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+            Task { @MainActor [weak owner = self.owner, gen = self.gen] in owner?.handleSocketClosed(webSocketTask, gen: gen) }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard let ws = task as? URLSessionWebSocketTask, error != nil else { return }
+            Task { @MainActor [weak owner = self.owner, gen = self.gen] in owner?.handleSocketClosed(ws, gen: gen) }
+        }
+    }
+
+    init(config: Configuration) {
+        self.config = config
+        self.transcript = SpeechStreamTranscriptState(maxCommittedChars: config.maxCommittedChars)
+        self.cutter = SpeechCutter(frameMs: 20, hangoverMs: config.hangoverMs)
+    }
+
+    var committedText: String { transcript.committed }
+    var liveText: String { transcript.live }
+    var fullText: String { transcript.fullText }
+
+    /// 启动识别会话；未连接云端时通过 onError 提示并返回 false
+    @discardableResult
+    func start() -> Bool {
+        guard !active else { return true }
+        guard let current = CloudBridge.api else {
+            reportError(String(localized: "语音识别需要连接云端服务器后才能使用"))
+            return false
+        }
+        api = current
+        active = true
+        isFinishing = false
+        isCancelled = false
+        batchOnly = !config.liveStream
+        reconnectAttempts = 0
+        lastReportedError = nil
+        generation += 1
+        transcript.reset()
+        cutter = SpeechCutter(frameMs: 20, hangoverMs: config.hangoverMs)
+        preRoll.clear()
+        frameRemainder.removeAll(keepingCapacity: true)
+        singleShotBuffer.removeAll(keepingCapacity: true)
+        utteranceAudio = Data()
+        pendingCommitAudio = Data()
+        batchQueue.removeAll(keepingCapacity: true)
+
+        if config.liveStream {
+            openWebSocket(gen: generation)
+        }
+        return true
+    }
+
+    /// 喂入 16 kHz 单声道归一化浮点帧（供 MeetingCaptions 等使用）
+    func feedFloats(_ samples: [Float]) {
+        guard active, !isFinishing, !isCancelled, !samples.isEmpty else { return }
+        feedPCM16(SpeechWavEncoder.pcm16Data(from: samples))
+    }
+
+    /// 喂入 16 kHz 单声道小端 PCM16 字节（供 DictationMic / VoiceConversation 使用）
+    func feedPCM16(_ pcm: Data) {
+        guard active, !isFinishing, !isCancelled, !pcm.isEmpty else { return }
+        guard isSameAccount() else {
+            reportError(String(localized: "账号已切换，语音识别已停止"))
+            cancel()
+            return
+        }
+
+        // 单次非实时听写：直接缓存整段 PCM，停止时一次 WAV 转写
+        if !config.liveStream && !config.continuous {
+            if singleShotBuffer.count < Self.maxSingleShotBytes {
+                let take = min(pcm.count, Self.maxSingleShotBytes - singleShotBuffer.count)
+                singleShotBuffer.append(pcm.prefix(take))
+            }
+            return
+        }
+
+        frameRemainder.append(pcm)
+        var offset = 0
+        while frameRemainder.count - offset >= Self.frameBytes {
+            let start = frameRemainder.index(frameRemainder.startIndex, offsetBy: offset)
+            let end = frameRemainder.index(start, offsetBy: Self.frameBytes)
+            let frame = Data(frameRemainder[start..<end])
+            offset += Self.frameBytes
+            processFrame(frame)
+        }
+        if offset > 0 {
+            frameRemainder = offset < frameRemainder.count ? Data(frameRemainder.dropFirst(offset)) : Data()
+        }
+    }
+
+    /// 语音对话提交一句或被打断后：清空当前句状态并通知服务端换句，保持连接不断开
+    func resetCurrentUtterance() {
+        guard active, !isCancelled else { return }
+        if wsSentAudioInSentence, let ws = wsTask, wsOpen {
+            wsSentAudioInSentence = false
+            wsCommitCount += 1
+            sendText(SpeechStreamClientMessage.commit, on: ws, gen: generation)
+        }
+        transcript.advanceSentence(to: wsCommitCount)
+        utteranceAudio = Data()
+        pendingCommitAudio = Data()
+        preRoll.clear()
+        cutter = SpeechCutter(frameMs: 20, hangoverMs: config.hangoverMs)
+    }
+
+    /// 单次听写停止录音：收尾并返回最终文本（通过 onFinished 回调）
+    func finish() {
+        guard active, !isFinishing, !isCancelled else { return }
+        isFinishing = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        let gen = generation
+
+        // 把不足 20 ms 的尾音并入
+        if !frameRemainder.isEmpty {
+            if !config.liveStream && !config.continuous {
+                singleShotBuffer.append(frameRemainder)
+            } else if cutter.speaking {
+                appendUtteranceBackup(frameRemainder)
+                sendAudioIfStreaming(frameRemainder)
+            }
+            frameRemainder.removeAll(keepingCapacity: false)
+        }
+
+        // 1. 纯整段单次模式（聊天听写关闭实时预览）
+        if !config.liveStream && !config.continuous {
+            let pcm = singleShotBuffer
+            singleShotBuffer.removeAll(keepingCapacity: false)
+            Task { [weak self] in
+                await self?.finishWithSingleBatch(pcm, gen: gen)
+            }
+            return
+        }
+
+        // 2. 实时连接可用：发送 {"type":"end"} 等待服务端 done
+        if let ws = wsTask, !batchOnly {
+            if wsOpen {
+                flushPendingWsFrames(on: ws, gen: gen)
+                sendText(SpeechStreamClientMessage.end, on: ws, gen: gen)
+            }
+            finishTimeoutTask?.cancel()
+            finishTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(12))
+                guard let self, self.generation == gen, self.isFinishing, !self.isCancelled else { return }
+                await self.finishFallbackBatchOrCurrent(gen: gen)
+            }
+            return
+        }
+
+        // 3. 已降级为整段模式：把当前句未提交的音频补转写完再收尾
+        Task { [weak self] in
+            await self?.finishFallbackBatchOrCurrent(gen: gen)
+        }
+    }
+
+    /// 立即取消并释放全部网络与定时资源，不再触发 onFinished
+    func cancel() {
+        guard !isCancelled else { return }
+        isCancelled = true
+        active = false
+        isFinishing = false
+        generation += 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        finishTimeoutTask?.cancel()
+        finishTimeoutTask = nil
+        batchWorker?.cancel()
+        batchWorker = nil
+        batchQueue.removeAll(keepingCapacity: false)
+        closeWebSocket()
+        singleShotBuffer.removeAll(keepingCapacity: false)
+        utteranceAudio.removeAll(keepingCapacity: false)
+        pendingCommitAudio.removeAll(keepingCapacity: false)
+        preRoll.clear()
+        frameRemainder.removeAll(keepingCapacity: false)
+    }
+
+    // MARK: - 20 ms 帧处理与 VAD 切句
+
+    private func processFrame(_ frame: Data) {
+        let rms = SpeechWavEncoder.pcm16RMS(frame)
+        let step = cutter.push(rms)
+
+        if step.started {
+            let lead = preRoll.drain()
+            if !lead.isEmpty {
+                appendUtteranceBackup(lead)
+                sendAudioIfStreaming(lead)
+            }
+            appendUtteranceBackup(frame)
+            sendAudioIfStreaming(frame)
+            if !batchOnly && wsTask == nil && reconnectTask == nil {
+                openWebSocket(gen: generation)
+            }
+            return
+        }
+
+        if step.speaking {
+            appendUtteranceBackup(frame)
+            sendAudioIfStreaming(frame)
+            if batchOnly && step.cut && utteranceAudio.count >= Self.minBatchBytes {
+                let chunk = utteranceAudio
+                utteranceAudio = Data()
+                enqueueBatchTranscribe(chunk, gen: generation)
+            }
+            return
+        }
+
+        if step.ended {
+            appendUtteranceBackup(frame)
+            sendAudioIfStreaming(frame)
+            let finishedAudio = utteranceAudio
+            utteranceAudio = Data()
+
+            if !batchOnly && wsTask != nil {
+                pendingCommitAudio = finishedAudio
+                if wsOpen && wsSentAudioInSentence, let ws = wsTask {
+                    wsSentAudioInSentence = false
+                    wsCommitCount += 1
+                    sendText(SpeechStreamClientMessage.commit, on: ws, gen: generation)
+                }
+            } else if finishedAudio.count >= Self.minBatchBytes {
+                enqueueBatchTranscribe(finishedAudio, gen: generation)
+            }
+            return
+        }
+
+        // 静音期间仅保留最近 300 ms 作为下一句起音预留
+        preRoll.append(frame)
+    }
+
+    private func appendUtteranceBackup(_ data: Data) {
+        guard utteranceAudio.count < Self.maxUtteranceBytes else { return }
+        let take = min(data.count, Self.maxUtteranceBytes - utteranceAudio.count)
+        utteranceAudio.append(data.prefix(take))
+    }
+
+    // MARK: - WebSocket 直连 /api/speech/stream
+
+    private func openWebSocket(gen: Int) {
+        guard gen == generation, active, !isCancelled, !batchOnly else { return }
+        guard isSameAccount(), let api else { return }
+        closeWebSocket()
+        transcript.resetSentenceCounter()
+
+        let path = "/speech/stream" + (config.serviceID.map { "?serviceId=" + $0.uuidString } ?? "")
+        guard let req = try? api.webSocketRequest(path) else {
+            batchOnly = true
+            return
+        }
+        let delegate = SocketDelegate(owner: self, gen: gen)
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        let task = session.webSocketTask(with: req)
+        wsSession = session
+        wsTask = task
+        wsOpen = false
+        wsReady = false
+        wsSentAudioInSentence = false
+        wsCommitCount = 0
+        task.resume()
+        receiveLoop(task, gen: gen)
+    }
+
+    private func closeWebSocket() {
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        wsSession?.invalidateAndCancel()
+        wsSession = nil
+        wsOpen = false
+        wsReady = false
+        wsSentAudioInSentence = false
+        wsCommitCount = 0
+        wsPendingFrames.removeAll(keepingCapacity: false)
+        wsPendingBytes = 0
+    }
+
+    private func handleSocketOpen(_ task: URLSessionWebSocketTask, gen: Int) {
+        guard gen == generation, wsTask === task, !isCancelled else { return }
+        wsOpen = true
+        sendText(SpeechStreamClientMessage.hello, on: task, gen: gen)
+        flushPendingWsFrames(on: task, gen: gen)
+        if isFinishing {
+            sendText(SpeechStreamClientMessage.end, on: task, gen: gen)
+        }
+    }
+
+    private func handleSocketClosed(_ task: URLSessionWebSocketTask, gen: Int) {
+        guard gen == generation, wsTask === task else { return }
+        closeWebSocket()
+        guard !isCancelled else { return }
+
+        if isFinishing {
+            Task { [weak self] in
+                await self?.finishFallbackBatchOrCurrent(gen: gen)
+            }
+            return
+        }
+
+        // 若刚发过 commit 还没收到结果就断线，用备份音频走整段补转写，避免丢句
+        if pendingCommitAudio.count >= Self.minBatchBytes {
+            let rescue = pendingCommitAudio
+            pendingCommitAudio = Data()
+            enqueueBatchTranscribe(rescue, gen: gen)
+        }
+
+        if config.continuous && !batchOnly {
+            scheduleReconnect(gen: gen)
+        }
+    }
+
+    private func receiveLoop(_ task: URLSessionWebSocketTask, gen: Int) {
+        task.receive { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == gen, self.wsTask === task, !self.isCancelled else { return }
+                switch result {
+                case .success(.string(let text)):
+                    self.handleServerText(text, gen: gen)
+                    if self.wsTask === task { self.receiveLoop(task, gen: gen) }
+                case .success:
+                    if self.wsTask === task { self.receiveLoop(task, gen: gen) }
+                case .failure:
+                    self.handleSocketClosed(task, gen: gen)
+                }
+            }
+        }
+    }
+
+    private func handleServerText(_ jsonText: String, gen: Int) {
+        guard gen == generation, !isCancelled, let event = SpeechStreamServerEvent.parse(jsonText) else { return }
+        switch event {
+        case .ready:
+            wsReady = true
+            reconnectAttempts = 0
+            lastReportedError = nil
+
+        case .partial(let sentence, let text, _):
+            lastReportedError = nil
+            pendingCommitAudio = Data()
+            let promoted = transcript.applyPartial(sentence: sentence, text: text)
+            onUpdate?(transcript.committed, transcript.live)
+            if let promoted { onUtterance?(promoted) }
+
+        case .delta(let text):
+            lastReportedError = nil
+            pendingCommitAudio = Data()
+            transcript.applyDelta(text)
+            onUpdate?(transcript.committed, transcript.live)
+
+        case .done(let text):
+            lastReportedError = nil
+            pendingCommitAudio = Data()
+            let final = transcript.applyDone(text)
+            onUpdate?(transcript.committed, transcript.live)
+            if isFinishing {
+                completeSingleShot(final, gen: gen)
+            } else if !final.isEmpty {
+                onUtterance?(final)
+            }
+
+        case .unavailable(let reason, let transient, let disabled):
+            closeWebSocket()
+            if !transient || disabled {
+                batchOnly = true
+            }
+            // 无缝抢救刚结束但尚未转写的句子（即便用户已开始说下一句也不丢上一句）
+            let committedRescue = pendingCommitAudio
+            pendingCommitAudio = Data()
+            if isFinishing {
+                if committedRescue.count >= Self.minBatchBytes {
+                    enqueueBatchTranscribe(committedRescue, gen: gen)
+                }
+                Task { [weak self] in await self?.finishFallbackBatchOrCurrent(gen: gen) }
+                return
+            }
+            if committedRescue.count >= Self.minBatchBytes {
+                enqueueBatchTranscribe(committedRescue, gen: gen)
+            } else if !cutter.speaking && utteranceAudio.count >= Self.minBatchBytes {
+                let tail = utteranceAudio
+                utteranceAudio = Data()
+                enqueueBatchTranscribe(tail, gen: gen)
+            }
+            if transient && config.continuous && !batchOnly {
+                scheduleReconnect(gen: gen)
+            } else if !reason.isEmpty && !config.continuous && !batchOnly {
+                reportError(reason)
+            }
+
+        case .error(let message):
+            if !message.isEmpty { reportError(message) }
+            closeWebSocket()
+            if isFinishing {
+                Task { [weak self] in await self?.finishFallbackBatchOrCurrent(gen: gen) }
+                return
+            }
+            if pendingCommitAudio.count >= Self.minBatchBytes {
+                let rescue = pendingCommitAudio
+                pendingCommitAudio = Data()
+                enqueueBatchTranscribe(rescue, gen: gen)
+            }
+            if config.continuous && !batchOnly {
+                scheduleReconnect(gen: gen)
+            }
+        }
+    }
+
+    private func sendAudioIfStreaming(_ pcm: Data) {
+        guard !batchOnly, !pcm.isEmpty, let ws = wsTask else { return }
+        if wsOpen {
+            wsSentAudioInSentence = true
+            sendBinary(pcm, on: ws, gen: generation)
+        } else if wsPendingBytes + pcm.count <= Self.maxPendingWsBytes {
+            wsPendingFrames.append(pcm)
+            wsPendingBytes += pcm.count
+        }
+    }
+
+    private func flushPendingWsFrames(on task: URLSessionWebSocketTask, gen: Int) {
+        guard !wsPendingFrames.isEmpty else { return }
+        let frames = wsPendingFrames
+        wsPendingFrames.removeAll(keepingCapacity: false)
+        wsPendingBytes = 0
+        for f in frames {
+            wsSentAudioInSentence = true
+            sendBinary(f, on: task, gen: gen)
+        }
+    }
+
+    private func sendText(_ text: String, on task: URLSessionWebSocketTask, gen: Int) {
+        task.send(.string(text)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in self?.handleSocketClosed(task, gen: gen) }
+        }
+    }
+
+    private func sendBinary(_ data: Data, on task: URLSessionWebSocketTask, gen: Int) {
+        task.send(.data(data)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in self?.handleSocketClosed(task, gen: gen) }
+        }
+    }
+
+    private func scheduleReconnect(gen: Int) {
+        reconnectTask?.cancel()
+        reconnectAttempts += 1
+        let delay = min(10.0, 0.8 * pow(1.8, Double(min(reconnectAttempts - 1, 5))))
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.generation == gen, self.active, !self.isCancelled, !self.batchOnly else { return }
+            self.openWebSocket(gen: gen)
+        }
+    }
+
+    // MARK: - HTTP 整段转写与兜底收尾
+
+    private func enqueueBatchTranscribe(_ pcm: Data, gen: Int) {
+        guard gen == generation, active, !isCancelled, pcm.count >= Self.minBatchBytes else { return }
+        if config.continuous && batchQueue.count >= 4 {
+            batchQueue.removeFirst()
+        }
+        batchQueue.append(pcm)
+        guard batchWorker == nil else { return }
+        batchWorker = Task { [weak self] in
+            await self?.drainBatchQueue(gen: gen)
+        }
+    }
+
+    private func drainBatchQueue(gen: Int) async {
+        defer { if generation == gen { batchWorker = nil } }
+        while !Task.isCancelled, generation == gen, !isCancelled, !batchQueue.isEmpty {
+            let pcm = batchQueue.removeFirst()
+            do {
+                let text = try await requestTranscribe(pcm: pcm, context: transcript.contextTail)
+                guard generation == gen, !isCancelled else { return }
+                lastReportedError = nil
+                if !text.isEmpty, let committed = transcript.commitSegment(text) {
+                    onUpdate?(transcript.committed, transcript.live)
+                    onUtterance?(committed)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == gen, !isCancelled else { return }
+                reportError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishWithSingleBatch(_ pcm: Data, gen: Int) async {
+        guard pcm.count >= Self.minBatchBytes else {
+            completeSingleShot("", gen: gen)
+            return
+        }
+        do {
+            let text = try await requestTranscribe(pcm: pcm, context: nil)
+            guard generation == gen, !isCancelled else { return }
+            completeSingleShot(text, gen: gen)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == gen, !isCancelled else { return }
+            reportError(error.localizedDescription)
+            completeSingleShot("", gen: gen)
+        }
+    }
+
+    private func finishFallbackBatchOrCurrent(gen: Int) async {
+        guard generation == gen, !isCancelled else { return }
+        finishTimeoutTask?.cancel()
+        finishTimeoutTask = nil
+        closeWebSocket()
+
+        // 等正在跑的批量转写收尾
+        if let worker = batchWorker { await worker.value }
+        guard generation == gen, !isCancelled else { return }
+
+        let unconfirmed = !pendingCommitAudio.isEmpty ? pendingCommitAudio : utteranceAudio
+        pendingCommitAudio.removeAll(keepingCapacity: false)
+        utteranceAudio.removeAll(keepingCapacity: false)
+
+        if transcript.live.isEmpty && unconfirmed.count >= Self.minBatchBytes {
+            do {
+                let text = try await requestTranscribe(pcm: unconfirmed, context: transcript.contextTail)
+                guard generation == gen, !isCancelled else { return }
+                if !text.isEmpty { _ = transcript.commitSegment(text) }
+            } catch {
+                guard generation == gen, !isCancelled else { return }
+                if transcript.fullText.isEmpty { reportError(error.localizedDescription) }
+            }
+        }
+        let final = transcript.applyDone("")
+        completeSingleShot(final, gen: gen)
+    }
+
+    private func completeSingleShot(_ text: String, gen: Int) {
+        guard generation == gen, !isCancelled else { return }
+        active = false
+        isFinishing = false
+        finishTimeoutTask?.cancel()
+        finishTimeoutTask = nil
+        closeWebSocket()
+        onFinished?(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func requestTranscribe(pcm: Data, context: String?) async throws -> String {
+        guard isSameAccount(), let api else { throw CancellationError() }
+        let wav = SpeechWavEncoder.encodePCM16(pcm)
+        let path = "/speech/transcribe" + (config.serviceID.map { "?serviceId=" + $0.uuidString } ?? "")
+        var headers: [String: String] = [:]
+        if let context, let encoded = SpeechTextJoin.encodedContextHeader(context) {
+            headers["x-speech-context"] = encoded
+        }
+        let data: Data
+        do {
+            data = try await api.raw("POST", path, body: wav, contentType: "audio/wav", headers: headers, timeout: 120)
+        } catch let e as URLError where e.code == .networkConnectionLost {
+            guard isSameAccount() else { throw CancellationError() }
+            data = try await api.raw("POST", path, body: wav, contentType: "audio/wav", headers: headers, timeout: 120)
+        }
+        return ((try? JSONDecoder().decode(CloudTranscribeReply.self, from: data))?.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func isSameAccount() -> Bool {
+        guard let api, let current = CloudBridge.api else { return false }
+        return current.base == api.base && current.token == api.token
+    }
+
+    private func reportError(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != lastReportedError else { return }
+        lastReportedError = trimmed
+        onError?(trimmed)
+    }
+}
+
+private struct CloudTranscribeReply: Decodable {
+    var text: String?
+}
