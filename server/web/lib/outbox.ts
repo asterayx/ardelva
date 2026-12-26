@@ -6,6 +6,23 @@ import { sendAcked, sendFailed, sendStarted } from "./timing";
 
 type Entry = { localEvidence?: string; convId: string; message: ChatMessage; fresh: boolean; error?: string; sending?: boolean; waiting?: boolean };
 export const useOutbox = create<{ items: Entry[] }>(() => ({ items: [] }));
+/// 消息已乐观插入本地列表、但 prepare() 或发送尚未结束的会话计数（未持久化，仅用于避免在途发送误显示「重试」）
+export const usePreparing = create<{ ids: Record<string, number> }>(() => ({ ids: {} }));
+export function beginPreparing(convId: string): () => void {
+  usePreparing.setState(s => ({ ids: { ...s.ids, [convId]: (s.ids[convId] ?? 0) + 1 } }));
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    usePreparing.setState(s => {
+      const n = (s.ids[convId] ?? 1) - 1;
+      const next = { ...s.ids };
+      if (n <= 0) delete next[convId];
+      else next[convId] = n;
+      return { ids: next };
+    });
+  };
+}
 const slot = () => draftSlot<Entry[]>("chat", "outbox");
 
 export function restoreOutbox() {
@@ -115,9 +132,11 @@ async function sendEntry(entry: Entry, onAccepted?: (convId: string, messageId: 
       if (!touchedSince(convId, since)) state.setRun(convId, run);
     }, entry.sending === false, waitForTurn);
     if (!account.currentAccount()) return false;
+    // 在移出 outbox 前先落入服务端随回执返回的 run，消除 HTTP 成功到 WS 推送之间的空窗期
+    if (r.run && !touchedSince(convId, since)) useStore.getState().setRun(convId, r.run);
     sendAcked(convId, !!r.queued);
     update(message.id);
-    if (!useStore.getState().messages[convId] || entry.error !== undefined || waits > 0) {
+    if (!useStore.getState().messages[convId] || entry.error !== undefined || waits > 0 || (r.duplicate && !r.run)) {
       void loadConfirmed(convId).catch(() => undefined);
     }
   } catch (error) {

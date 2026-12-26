@@ -21,7 +21,7 @@ import { QuestionCard } from "./QuestionCard";
 import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
-import { callKey, useStore } from "../lib/store";
+import { callKey, runClock, touchedSince, useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
@@ -37,10 +37,12 @@ import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, toast, useConfirm, askConfirm, useEscape } from "./common";
 import { plainMarkdownTitle } from "../../src/notes/paths";
 import { t } from "../lib/i18n";
-import { RUN_CHECK, checkRun, deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
+import { RUN_CHECK, beginPreparing, checkRun, deliver, discardMessage, failedMessage, useOutbox, usePreparing } from "../lib/outbox";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
+/// 只有用户消息、没有任何错误/取消提示时，延迟判定为遗留未回复消息，避免发送回执与 WS run 推送之间的瞬间误闪「重试」
+const ORPHAN_RETRY_DELAY_MS = 2000;
 
 /// 选中文字的简短显示：去掉列表、待办、标题标记，过长截断
 export function selectionLabel(t: string, n: number): string {
@@ -59,6 +61,7 @@ export async function sendChat(o: {
   prepare?: () => Promise<{ context?: MessageContext | null; subject?: ConversationSubject | null; newConversation?: boolean } | void>;
 }): Promise<string> {
   let convId = o.id ?? newID();
+  let endPreparing = beginPreparing(convId);
   let msg: ChatMessage = {
     id: newID(), role: "user", text: o.text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
     attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null,
@@ -73,19 +76,19 @@ export async function sendChat(o: {
     useStore.getState().upsertConversation({ id: convId, title: t("新对话"), createdAt: msg.createdAt, updatedAt: msg.createdAt, subject });
     o.onCreated?.(convId);
   };
-  if (!o.id) {
-    shown = "new";
-    showNew(o.subject ?? null);
-  } else if (!st.runs[convId]) {
-    // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
-    shown = "direct";
-    st.upsertMessage(convId, msg);
-  } else {
-    shown = "queued";
-    const r = st.runs[convId]!;
-    st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
-  }
   try {
+    if (!o.id) {
+      shown = "new";
+      showNew(o.subject ?? null);
+    } else if (!st.runs[convId]) {
+      // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
+      shown = "direct";
+      st.upsertMessage(convId, msg);
+    } else {
+      shown = "queued";
+      const r = st.runs[convId]!;
+      st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
+    }
     const p = o.prepare ? await o.prepare() : undefined;
     if (p) {
       const prev = msg;
@@ -96,6 +99,8 @@ export async function sendChat(o: {
         if (shown === "direct") s.removeMessage(convId, prev.id);
         else { const r = s.runs[convId]; if (r) s.setRun(convId, { ...r, queued: (r.queued ?? []).filter((m) => m.id !== prev.id) }); }
         convId = newID();
+        endPreparing();
+        endPreparing = beginPreparing(convId);
         shown = "new";
         showNew(p.subject ?? o.subject ?? null);
       } else if (shown === "queued") {
@@ -111,7 +116,9 @@ export async function sendChat(o: {
     }
     await deliver({ convId, message: msg, localEvidence: o.localEvidence, fresh: shown === "new" }, o.onAccepted);
   } catch (e) {
-    failedMessage({ convId, message: msg, fresh: shown === "new" }, e);
+    failedMessage({ convId, message: msg, fresh: shown! === "new" }, e);
+  } finally {
+    endPreparing();
   }
   return convId;
 }
@@ -224,11 +231,32 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     }
   };
   const sending = outbox.some(e => e.sending);
+  const preparing = usePreparing(s => !!(id && s.ids[id]));
+  const inOutbox = outbox.length > 0;
   const [effort] = useEffortChoice();
   const effortChoices = useEffortChoices();
   const last = messages.at(-1);
-  // 出错或取消后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
-  const canRetry = !run && ((last?.isNote && (last.noteKind === "error" || last.noteKind === "cancelled")) || (last?.role === "user" && !last.isNote));
+  // 记录刚刚还在发送队列中的最后一条用户消息，防止慢网（>2s）回执刚清空队列、WS run 晚到几十毫秒时仍误闪「重试」
+  const seenInFlightId = useRef<string | null>(null);
+  if ((preparing || inOutbox) && last?.role === "user" && !last.isNote) seenInFlightId.current = last.id;
+  // 出错或取消后立即显示「重试」；仅剩用户消息且无运行任务时，排除在途发送和短时回执/推送空窗，避免发送后先误闪「重试」
+  const afterTerminalNote = !run && !preparing && !inOutbox && !!last?.isNote && (last.noteKind === "error" || last.noteKind === "cancelled");
+  const orphanUserId = !run && !preparing && !inOutbox && last?.role === "user" && !last.isNote ? last.id : null;
+  const justLeftInFlight = !!orphanUserId && seenInFlightId.current === orphanUserId;
+  const orphanStale = !!orphanUserId && !justLeftInFlight && !!last && (Date.now() - last.createdAt) >= ORPHAN_RETRY_DELAY_MS;
+  const [orphanReadyId, setOrphanReadyId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!orphanUserId) { setOrphanReadyId(null); return; }
+    if (orphanStale) { setOrphanReadyId(orphanUserId); return; }
+    setOrphanReadyId(null);
+    const wait = justLeftInFlight ? ORPHAN_RETRY_DELAY_MS : ORPHAN_RETRY_DELAY_MS - Math.max(0, Date.now() - (last?.createdAt ?? Date.now()));
+    const timer = window.setTimeout(() => {
+      if (seenInFlightId.current === orphanUserId) seenInFlightId.current = null;
+      setOrphanReadyId(orphanUserId);
+    }, Math.max(0, wait));
+    return () => clearTimeout(timer);
+  }, [orphanUserId, orphanStale, justLeftInFlight, last?.createdAt]);
+  const canRetry = afterTerminalNote || (!!orphanUserId && (orphanStale || orphanReadyId === orphanUserId));
   const afterError = canRetry ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -425,7 +453,11 @@ function RetryRun({ convId }: { convId: string }) {
     <div className="run-retry">
       <button className="btn primary sm" disabled={busy} onClick={() => {
         setBusy(true); setError("");
-        API.retry(convId).catch((e) => setError((e as Error).message)).finally(() => setBusy(false));
+        const since = runClock();
+        API.retry(convId)
+          .then((r) => { if (r.run && !touchedSince(convId, since)) useStore.getState().setRun(convId, r.run); })
+          .catch((e) => setError((e as Error).message))
+          .finally(() => setBusy(false));
       }}>{t("重试")}</button>
       {error && <span className="error-text" role="alert">{error}</span>}
     </div>

@@ -25,13 +25,15 @@ const failed = () => [newMessage("user", { text: "整理成会议总结，存到
 test("重试：带上这台设备的个人库身份，重跑的任务才有本机笔记工具", () => {
   const library = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
   const { r, saved } = runner(failed());
-  assert.deepEqual(r.retry("c", library), { ok: true });
+  const res = r.retry("c", library);
+  assert.ok("ok" in res && res.ok === true && res.run?.state === "running");
   assert.equal(saved.at(-1)?.localLibraryId, library);
 });
 
 test("重试：没给身份（不是本机库的部署、旧客户端）时和发送时一样不带", () => {
   const { r, saved } = runner(failed());
-  assert.deepEqual(r.retry("c"), { ok: true });
+  const res = r.retry("c");
+  assert.ok("ok" in res && res.ok === true && res.run?.state === "running");
   assert.equal(saved.at(-1)?.localLibraryId, undefined);
 });
 

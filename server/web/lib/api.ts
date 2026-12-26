@@ -3,7 +3,7 @@ import type {
   ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
-import { deliver, temporaryFailure, UnconfirmedDelivery } from "./delivery";
+import { deliver, temporaryFailure, UnconfirmedDelivery, type Receipt } from "./delivery";
 import { t, lang } from "./i18n";
 import { shell, shellInvoke, shellSaveBlob } from "./shell";
 import type { ConfigOrgInfo } from "../../src/org/model";
@@ -334,13 +334,13 @@ export const API = {
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
-  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false, waitForTurn?: () => Promise<void>) => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false, waitForTurn?: () => Promise<void>): Promise<Receipt> => {
     const owner = auth.userId, library = auth.localLibraryId;
     const checkOwner = () => {
       if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw new APIError(t("请重新登录"), 401);
     };
     let busy = false;
-    const lookup = async () => {
+    const lookup = async (): Promise<Receipt | undefined> => {
       checkOwner();
       const snapshot = await timedRequest(5000, (signal) =>
         api<{ messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`, undefined, { signal, cache: "no-store" }));
@@ -349,9 +349,9 @@ export const API = {
       const start = snapshot.messages.findIndex((m) => m.role === "user" && m.id === message.id);
       if (start >= 0) {
         recovered?.(snapshot.messages.slice(start), snapshot.run);
-        return { ok: true as const };
+        return { ok: true, ...(snapshot.run ? { run: snapshot.run } : {}) };
       }
-      if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true as const, queued: true };
+      if (snapshot.run?.queued?.some((m) => m.id === message.id)) return { ok: true, queued: true, run: snapshot.run };
     };
     // 手动重试时原消息可能已完成，先查回执，避免重新同步或被新的文件版本挡住。
     if (retry) {
@@ -384,7 +384,7 @@ export const API = {
     // 忙碌是暂时状态。仍用原始消息 ID、附件和版本，不能把文件冲突也当作排队。
     const post = () => {
       checkOwner();
-      return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean }>("POST", path, body, { headers, signal }));
+      return timedRequest(20_000, (signal) => api<{ ok: true; queued?: boolean; duplicate?: boolean; run?: RunRecord }>("POST", path, body, { headers, signal }));
     };
     for (;;) {
       while (busy && waitForTurn) {
@@ -407,7 +407,7 @@ export const API = {
   cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
   /// 上一次任务出错结束后，从最后一条用户消息重新开始
   // 带上这个浏览器的个人库身份（和发送时一样），重跑的任务才能往本机知识库里写
-  retry: (id: string) => api("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
+  retry: (id: string) => api<{ ok: true; run?: RunRecord }>("POST", `/conversations/${id}/retry`, { localLibraryId: auth.localLibraryId }),
   toolResult: (id: string, callId: string, text: string, isError: boolean, requestId?: string) =>
     api("POST", `/conversations/${id}/tool-results`, { callId, text, isError, requestId }),
   approve: (id: string, callId: string, approved: boolean, requestId?: string) => api("POST", `/conversations/${id}/approvals`, { callId, approved, requestId }),

@@ -248,7 +248,7 @@
 /* 侧栏窄（手机上的半屏助理）时工具条放不下：思考强度只留图标，结果去向可以横向滚动，不把输入框撑出屏幕 */
 .agent-panel .composer { container-type: inline-size; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .agent-panel .composer-bar { min-width: 0; }
-@container (max-width: 400px) {
+@container (max-width: 540px) {
   .agent-panel .effort-btn span, .agent-panel .effort-btn svg:last-child { display: none; }
   .agent-panel .effort-btn { padding: 0 8px; }
   .agent-panel .composer-bar { gap: 2px; }

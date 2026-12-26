@@ -15,7 +15,7 @@ try {
       <script type="module">
         import { createElement } from "react";
         import { createRoot } from "react-dom/client";
-        import { MessageList, sendChat } from "/web/ui/Chat";
+        import { Composer, MessageList, sendChat } from "/web/ui/Chat";
         import { useStore } from "/web/lib/store";
         import { sync } from "/web/lib/sync";
         import { API } from "/web/lib/api";
@@ -28,6 +28,8 @@ try {
           id: "c", run, messages: [user, { role: "assistant", id: "a", text: "回复".repeat(n), reasoning: "思考中".repeat(n), toolCalls: [] }]
         }));
         window.renderRun = (run, messages) => root.render(createElement(MessageList, { id: "c", run, messages }));
+        window.renderComposer = (running = false) => root.render(createElement("div", { className: "convs-main", style: { display: "flex", flexDirection: "column", flex: 1, justifyContent: "flex-end" } },
+          createElement(Composer, { running, onSend: async () => undefined, onStop: () => undefined })));
         RUN_CHECK.every = 100;
         Object.assign(window, { useStore, sync, API, run, sendChat });
         render(10);
@@ -179,6 +181,96 @@ try {
       await doc.getByRole("button", { name: "关闭" }).click();
       await doc.waitFor({ state: "hidden" });
     }
-    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果、.md 按排版显示");
+    // 发送中（prepare + 请求在途 + 收到带 run 的回执）不能误闪「重试」；明确出错时立即显示「重试」
+    const retryStates = await page.evaluate(async () => {
+      const { API, useStore, sendChat } = window;
+      const prep = Promise.withResolvers();
+      const sendReq = Promise.withResolvers();
+      const startedRun = { convId: "c-retry", state: "running", step: 0, tainted: false, status: "准备中…", pending: [], calls: [], results: {}, updatedAt: Date.now() };
+      API.send = () => sendReq.promise;
+      const syncRender = () => {
+        const s = useStore.getState();
+        window.renderRun(s.runs["c-retry"] ?? null, s.messages["c-retry"] ?? []);
+      };
+      useStore.setState(s => ({ messages: { ...s.messages, "c-retry": [] }, runs: { ...s.runs, "c-retry": null } }));
+      const unsub = useStore.subscribe(syncRender);
+      try {
+        const sending = sendChat({
+          id: "c-retry", text: "讲一下赵一荻", attachments: [], effort: null,
+          prepare: () => prep.promise,
+        });
+        syncRender();
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        const duringPrepare = document.querySelectorAll(".run-retry").length;
+        prep.resolve(undefined);
+        await new Promise(r => setTimeout(r, 20));
+        syncRender();
+        await new Promise(requestAnimationFrame);
+        const duringSend = document.querySelectorAll(".run-retry").length;
+        sendReq.resolve({ ok: true, run: startedRun });
+        await sending;
+        syncRender();
+        await new Promise(requestAnimationFrame);
+        const afterReceipt = document.querySelectorAll(".run-retry").length;
+        const hasRun = !!useStore.getState().runs["c-retry"];
+        // 出错后应立即出现「重试」
+        useStore.setState(s => ({
+          runs: { ...s.runs, "c-retry": null },
+          messages: {
+            ...s.messages,
+            "c-retry": [
+              ...(s.messages["c-retry"] ?? []),
+              { id: "err-1", role: "assistant", text: "请求失败", isNote: true, noteKind: "error", toolCalls: [], isError: true, createdAt: Date.now() },
+            ],
+          },
+        }));
+        syncRender();
+        await new Promise(requestAnimationFrame);
+        const afterError = document.querySelectorAll(".run-retry").length;
+        return { duringPrepare, duringSend, afterReceipt, hasRun, afterError };
+      } finally {
+        unsub();
+      }
+    });
+    assert.deepEqual(retryStates, { duringPrepare: 0, duringSend: 0, afterReceipt: 0, hasRun: true, afterError: 1 });
+
+    // 窄屏展开输入（同时显示思考强度 + 执行模式 + 语音 + 停止/发送按钮）时，所有按钮和下拉菜单均不能超出边框或视口
+    await page.evaluate(() => {
+      window.API.config = async () => ({
+        config: {
+          selectedProviderID: "p1",
+          providers: [{ id: "p1", kind: "openai", name: "Test", model: "o3", effort: "medium" }],
+          settings: {},
+        },
+      });
+      window.useStore.setState(s => ({ configVersion: s.configVersion + 1 }));
+    });
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => window.renderComposer(true));
+      await page.locator(".composer .effort-btn").nth(1).waitFor();
+      const ta = page.locator(".composer textarea");
+      await ta.tap();
+      await ta.fill("讲一下赵一荻");
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const overflow = await page.evaluate(() => {
+        const comp = document.querySelector(".composer");
+        const box = comp.getBoundingClientRect();
+        return [...comp.querySelectorAll(".composer-bar button")].filter(b => {
+          const r = b.getBoundingClientRect();
+          return r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth + 1);
+        }).map(b => b.getAttribute("aria-label") || b.title || b.className);
+      });
+      assert.deepEqual(overflow, [], `${width}px 展开输入且运行中时按钮不能超出边框或视口`);
+      await page.locator(".composer .effort-btn").nth(1).click();
+      const menuOverflow = await page.evaluate(() => {
+        const m = document.querySelector(".effort-menu")?.getBoundingClientRect();
+        return m ? { left: m.left, right: m.right, innerWidth } : null;
+      });
+      assert.ok(menuOverflow && menuOverflow.left >= -1 && menuOverflow.right <= menuOverflow.innerWidth + 1, `${width}px 执行模式菜单不能超出视口`);
+      await page.keyboard.press("Escape");
+    }
+    console.log("通过：上滑暂停、回底跟随、重连后结束事件优先、第二条消息直接发送、漏收结束事件后恢复、分步显示工具结果、.md 按排版显示、发送过程不误闪重试、窄屏展开输入框不裁切按钮");
   } finally { await browser.close(); }
 } finally { await server.close(); }
