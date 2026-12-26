@@ -157,6 +157,7 @@ function App() {
           <div key={o.note.id} style={hidden ? { position: "absolute", top: 0, left: 0, right: 0, visibility: "hidden", pointerEvents: "none" } : undefined}>
             <NoteEditor
               note={o.note}
+              hidden={hidden}
               nativeCopy={host.copy}
               nativeDocumentCopy={text=>post("copyDocument",{text})}
               readOnly={active ? readOnly : !!o.readOnly}

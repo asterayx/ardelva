@@ -1,5 +1,9 @@
 // 笔记库的路径规则和 Markdown 解析（标题、标签、双链）。
 // 网页和服务器共用（不依赖 Workers 类型），iOS 端按同样的规则实现。
+import { parser as markdownAstParser, GFM } from "@lezer/markdown";
+import { splitFrontmatterBlock } from "./properties";
+
+const mdParser = markdownAstParser.configure(GFM);
 
 export const MAX_NOTE_BYTES = 1024 * 1024;        // 单篇 Markdown 上限 1 MB
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024; // 笔记附件（图片等）上限 50 MiB
@@ -79,30 +83,731 @@ export interface WikiLink {
   embed: boolean;
 }
 
+export interface WikiLinkPos extends WikiLink {
+  from: number;
+  to: number;
+  line: number;
+  raw: string;
+}
+
+export interface UnlinkedMentionMatch {
+  line: number;
+  from: number;
+  to: number;
+  text: string;
+  term: string;
+  matched: string;
+  /** 命中点前的短上下文（用于写回校验与防漂移消歧） */
+  before?: string;
+  /** 命中点后的短上下文（用于写回校验与防漂移消歧） */
+  after?: string;
+}
+
+function replaceWithSpacesPreserveNewlines(s: string): string {
+  return s.replace(/[^\n]/g, " ");
+}
+
+function maskSpans(text: string, spans: [number, number][]): string {
+  if (!spans.length) return text;
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let out = "";
+  let pos = 0;
+  for (const [rawFrom, rawTo] of spans) {
+    const from = Math.max(pos, rawFrom);
+    const to = Math.min(text.length, rawTo);
+    if (to <= from) continue;
+    if (from > pos) out += text.slice(pos, from);
+    out += replaceWithSpacesPreserveNewlines(text.slice(from, to));
+    pos = to;
+  }
+  return pos > 0 ? out + text.slice(pos) : text;
+}
+
+/// 在 Lezer 已屏蔽代码块/行内代码/标准注释后，补充屏蔽 Obsidian %% ... %% 注释以及 HTMLBlock 内联 <!-- ... --> 注释
+function maskExtraComments(s: string): string {
+  let i = 0;
+  let masked = "";
+  let lastCopy = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(s[i + 1])) {
+      i += 2;
+      continue;
+    }
+    if (ch === "<" && s.startsWith("<!--", i)) {
+      const close = s.indexOf("-->", i + 4);
+      if (close >= 0) {
+        const end = close + 3;
+        masked += s.slice(lastCopy, i) + replaceWithSpacesPreserveNewlines(s.slice(i, end));
+        lastCopy = end;
+        i = end;
+        continue;
+      }
+    }
+    if (ch === "%" && s[i + 1] === "%") {
+      const close = s.indexOf("%%", i + 2);
+      if (close >= 0) {
+        const end = close + 2;
+        masked += s.slice(lastCopy, i) + replaceWithSpacesPreserveNewlines(s.slice(i, end));
+        lastCopy = end;
+        i = end;
+        continue;
+      }
+    }
+    i++;
+  }
+  return lastCopy > 0 ? masked + s.slice(lastCopy) : s;
+}
+
+const CODE_COMMENT_NODES = new Set(["FencedCode", "CodeBlock", "InlineCode", "Comment", "CommentBlock"]);
+const HTML_LITERAL_TAG_HEAD_RE = /^<(\/?)(pre|code|script|style|textarea|kbd|samp)(?=[\s/>])/i;
+const HTML_ANY_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*\/?>/g;
+
+function collectHtmlCodeAndTagSpans(
+  maskedCodeText: string,
+  htmlTagSpans: [number, number][],
+  htmlBlockSpans: [number, number][],
+): [number, number][] {
+  const spans: [number, number][] = [];
+  const literalTokens: { from: number; to: number; isClose: boolean; selfClosing: boolean; tag: string }[] = [];
+
+  const recordTag = (from: number, to: number) => {
+    spans.push([from, to]);
+    const raw = maskedCodeText.slice(from, to);
+    const hm = HTML_LITERAL_TAG_HEAD_RE.exec(raw);
+    if (!hm) return;
+    literalTokens.push({
+      from,
+      to,
+      isClose: hm[1] === "/",
+      selfClosing: raw.endsWith("/>"),
+      tag: hm[2].toLowerCase(),
+    });
+  };
+
+  // 1. 仅从 Lezer 解析出的 HTMLTag 与 HTMLBlock 内部标签 token 中识别标签，避免把属性引号里的 "<code>" 误当标签
+  for (const [from, to] of htmlTagSpans) recordTag(from, to);
+  for (const [bFrom, bTo] of htmlBlockSpans) {
+    const slice = maskedCodeText.slice(bFrom, bTo);
+    HTML_ANY_TAG_RE.lastIndex = 0;
+    let tm: RegExpExecArray | null;
+    while ((tm = HTML_ANY_TAG_RE.exec(slice)) !== null) {
+      recordTag(bFrom + tm.index, bFrom + tm.index + tm[0].length);
+    }
+  }
+
+  // 2. 屏蔽成对 HTML 代码/字面量元素区间（<pre>、<code>、<script>、<style>、<textarea>、<kbd>、<samp>），保留普通标签间可见正文
+  literalTokens.sort((a, b) => a.from - b.from || a.to - b.to);
+  const stack: { tag: string; from: number; to: number }[] = [];
+  for (const tok of literalTokens) {
+    if (!tok.isClose) {
+      if (!tok.selfClosing) stack.push({ tag: tok.tag, from: tok.from, to: tok.to });
+    } else {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tok.tag) {
+          const open = stack[i];
+          stack.length = i;
+          spans.push([open.from, tok.to]);
+          break;
+        }
+      }
+    }
+  }
+  // 未闭合的字面量开标签：若位于 HTMLBlock 内则屏蔽至该块尾，否则仅屏蔽开标签本身（已在 spans 中），避免吞掉后文正文
+  for (const unclosed of stack) {
+    const containingBlock = htmlBlockSpans.find(([from, to]) => unclosed.from >= from && unclosed.from < to);
+    if (containingBlock) spans.push([unclosed.from, containingBlock[1]]);
+  }
+
+  return spans;
+}
+
+function isPrecededByOddBackslashes(s: string, index: number): boolean {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && s[i] === "\\"; i--) count++;
+  return (count & 1) === 1;
+}
+
+/// 保留原文长度与换行符，使用 @lezer/markdown (CommonMark+GFM) AST 精确屏蔽可选 YAML frontmatter、
+/// 围栏代码、缩进代码、行内代码、HTML 代码块/标签属性、HTML 注释与 Obsidian %% 注释（保留普通 HTML 标签间可见正文）
+export function maskMarkdownCode(md: string, opts?: { includeFrontmatter?: boolean; maskFrontmatter?: boolean }): string {
+  if (!md) return md;
+  const fm = splitFrontmatterBlock(md);
+  const bodyStart = fm ? fm.end : 0;
+  const maskFm = !!(opts?.maskFrontmatter ?? opts?.includeFrontmatter);
+  const prefix = fm ? (maskFm ? replaceWithSpacesPreserveNewlines(md.slice(0, bodyStart)) : md.slice(0, bodyStart)) : "";
+  const body = bodyStart > 0 ? md.slice(bodyStart) : md;
+
+  const tree = mdParser.parse(body);
+  const codeSpans: [number, number][] = [];
+  const htmlTagSpans: [number, number][] = [];
+  const htmlBlockSpans: [number, number][] = [];
+  tree.iterate({
+    enter: (n) => {
+      if (CODE_COMMENT_NODES.has(n.name)) {
+        codeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLTag") {
+        htmlTagSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLBlock") {
+        htmlBlockSpans.push([n.from, n.to]);
+        return false;
+      }
+    },
+  });
+
+  const codeMasked = maskExtraComments(maskSpans(body, codeSpans));
+  const htmlSpans = collectHtmlCodeAndTagSpans(codeMasked, htmlTagSpans, htmlBlockSpans);
+  return prefix + maskSpans(codeMasked, htmlSpans);
+}
+
+/// 屏蔽正文中的裸 URL 与尖括号自动链接（支持括号平衡如 https://example.org/a(Alpha)），保留原文长度与换行
+function maskBareUrls(s: string): string {
+  // 先处理尖括号自动链接 <https://...>
+  let out = s.replace(/<https?:\/\/[^>\s]+>/gi, (m) => replaceWithSpacesPreserveNewlines(m));
+  let res = "";
+  let last = 0;
+  const re = /https?:\/\//gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(out)) !== null) {
+    const start = m.index;
+    if (start < last) continue;
+    let i = start + m[0].length;
+    let parens = 0;
+    while (i < out.length) {
+      const ch = out[i];
+      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "<" || ch === ">" || ch === '"' || ch === "'") break;
+      if (ch === "(") {
+        parens++;
+        i++;
+        continue;
+      }
+      if (ch === ")") {
+        if (parens > 0) {
+          parens--;
+          i++;
+          continue;
+        }
+        break;
+      }
+      i++;
+    }
+    while (i > start + m[0].length && /[.,;:!?]/.test(out[i - 1])) i--;
+    res += out.slice(last, start) + replaceWithSpacesPreserveNewlines(out.slice(start, i));
+    last = i;
+    re.lastIndex = i;
+  }
+  return last > 0 ? res + out.slice(last) : out;
+}
+
+function lineIndexTable(md: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < md.length; i++) {
+    if (md.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function offsetToLine(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (starts[mid] <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Math.max(0, hi);
+}
+
 /// 去掉代码块和行内代码，避免把代码里的 [[ ]] / #tag 当真
 function stripCode(md: string): string {
-  return md.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
+  return maskMarkdownCode(md);
+}
+
+/// 解析 [[目标#标题|别名]]、![[嵌入]]、以及指向 .md 的普通链接 [文字](相对路径.md)，保留原文偏移与行号
+/// 默认不屏蔽 frontmatter（会议笔记等会把 [[参会人]] 写在属性里）；导出附件等场景显式传 { maskFrontmatter: true }
+export function parseLinksWithPos(md: string, opts?: { maskFrontmatter?: boolean }): WikiLinkPos[] {
+  if (!md) return [];
+  const fm = splitFrontmatterBlock(md);
+  const bodyStart = fm ? fm.end : 0;
+  const maskFm = !!opts?.maskFrontmatter;
+  const prefix = fm ? (maskFm ? replaceWithSpacesPreserveNewlines(md.slice(0, bodyStart)) : md.slice(0, bodyStart)) : "";
+  const rawBody = bodyStart > 0 ? md.slice(bodyStart) : md;
+
+  const tree = mdParser.parse(rawBody);
+  const codeSpans: [number, number][] = [];
+  const htmlTagSpans: [number, number][] = [];
+  const htmlBlockSpans: [number, number][] = [];
+  const linkRefSpans: [number, number][] = [];
+  const wikiExcludeSpans: [number, number][] = [];
+  tree.iterate({
+    enter: (n) => {
+      if (CODE_COMMENT_NODES.has(n.name)) {
+        codeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLTag") {
+        htmlTagSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLBlock") {
+        htmlBlockSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "LinkReference") {
+        linkRefSpans.push([n.from, n.to]);
+        wikiExcludeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "URL" || n.name === "Autolink" || n.name === "LinkTitle") {
+        wikiExcludeSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "Escape") {
+        const ch = rawBody[n.to - 1];
+        if (ch === "[" || ch === "]") wikiExcludeSpans.push([n.from, n.to]);
+        return false;
+      }
+    },
+  });
+
+  const codeMasked = maskExtraComments(maskSpans(rawBody, codeSpans));
+  const htmlSpans = collectHtmlCodeAndTagSpans(codeMasked, htmlTagSpans, htmlBlockSpans);
+  const baseBody = maskSpans(codeMasked, [...htmlSpans, ...linkRefSpans]);
+  // WikiLink 额外排除外部 URL、Autolink、LinkReference、Escape 与裸 URL，防止外部链接或转义文本中的 [[...]] 被误当附件/双链
+  const wikiBody = prefix + maskBareUrls(maskSpans(baseBody, wikiExcludeSpans));
+  const mdLinkBody = prefix + baseBody;
+
+  const starts = lineIndexTable(md);
+  const out: WikiLinkPos[] = [];
+  for (const m of wikiBody.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
+    const from = m.index ?? 0;
+    const to = from + m[0].length;
+    const bracketFrom = m[1] === "!" ? from + 1 : from;
+    if (isPrecededByOddBackslashes(md, from) || isPrecededByOddBackslashes(md, bracketFrom)) continue;
+    const [rawTarget, alias] = m[2].split("|", 2);
+    const hash = rawTarget.indexOf("#");
+    const target = hash >= 0 ? rawTarget.slice(0, hash) : rawTarget;
+    const heading = hash >= 0 ? rawTarget.slice(hash + 1) : undefined;
+    if (!target.trim() && !heading) continue;
+    out.push({
+      target: target.trim(),
+      heading: heading?.trim() || undefined,
+      alias: alias?.trim() || undefined,
+      embed: m[1] === "!",
+      from,
+      to,
+      line: offsetToLine(starts, from),
+      raw: md.slice(from, to),
+    });
+  }
+  for (const m of mdLinkBody.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(m[2])) continue; // 外部网址
+    const from = m.index ?? 0;
+    const to = from + m[0].length;
+    if (isPrecededByOddBackslashes(md, from)) continue;
+    let t: string;
+    try { t = decodeURIComponent(m[2]); } catch { t = m[2]; }
+    out.push({
+      target: t.replace(/^\.\//, ""),
+      heading: m[3]?.slice(1) || undefined,
+      embed: m[1] === "!",
+      from,
+      to,
+      line: offsetToLine(starts, from),
+      raw: md.slice(from, to),
+    });
+  }
+  out.sort((a, b) => a.from - b.from);
+  return out;
 }
 
 /// 解析 [[目标#标题|别名]]、![[嵌入]]、以及指向 .md 的普通链接 [文字](相对路径.md)
 export function parseLinks(md: string): WikiLink[] {
-  const body = stripCode(md);
-  const out: WikiLink[] = [];
-  for (const m of body.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
-    const [raw, alias] = m[2].split("|", 2);
-    const hash = raw.indexOf("#");
-    const target = hash >= 0 ? raw.slice(0, hash) : raw;
-    const heading = hash >= 0 ? raw.slice(hash + 1) : undefined;
-    if (!target.trim() && !heading) continue;
-    out.push({ target: target.trim(), heading: heading?.trim() || undefined, alias: alias?.trim() || undefined, embed: m[1] === "!" });
+  return parseLinksWithPos(md).map(({ target, heading, alias, embed }) => ({ target, heading, alias, embed }));
+}
+
+const MENTION_SNIPPET_RADIUS = 80;
+const MENTION_ANCHOR_LEN = 24;
+const MAX_VALIDATE_VISITS = 50_000;
+
+function escapeMentionRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function makeUnicodeRegex(pattern: string, flags: string): RegExp {
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    return new RegExp(pattern, flags.replace(/u/g, ""));
   }
-  for (const m of body.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(m[2])) continue; // 外部网址
-    let t: string;
-    try { t = decodeURIComponent(m[2]); } catch { t = m[2]; }
-    out.push({ target: t.replace(/^\.\//, ""), heading: m[3]?.slice(1) || undefined, embed: m[1] === "!" });
+}
+
+function normRefLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function nextCodePointIndex(s: string, idx: number): number {
+  const cp = s.codePointAt(idx);
+  return idx + (cp !== undefined && cp > 0xffff ? 2 : 1);
+}
+
+function buildBoundedSnippet(rawLine: string, at: number, end: number): string {
+  const snipStart = Math.max(0, at - MENTION_SNIPPET_RADIUS);
+  const snipEnd = Math.min(rawLine.length, end + MENTION_SNIPPET_RADIUS);
+  const prefix = snipStart > 0 ? "…" : "";
+  const suffix = snipEnd < rawLine.length ? "…" : "";
+  return `${prefix}${rawLine.slice(snipStart, snipEnd).trim()}${suffix}`;
+}
+
+/// 单遍使用 @lezer/markdown (CommonMark+GFM) AST 屏蔽 frontmatter、代码块/缩进代码/行内代码/注释、
+/// 任意位置（含跨行、引用块、列表内）的引用式链接定义与对应完整/折叠/简写引用式链接、行内链接、自动链接、WikiLink 与裸 URL
+function maskMarkdownForMentions(md: string): string {
+  if (!md) return md;
+  const fm = splitFrontmatterBlock(md);
+  const bodyStart = fm ? fm.end : 0;
+  const prefix = fm ? replaceWithSpacesPreserveNewlines(md.slice(0, bodyStart)) : "";
+  const body = bodyStart > 0 ? md.slice(bodyStart) : md;
+
+  const tree = mdParser.parse(body);
+  const spans: [number, number][] = [];
+  const definedRefs = new Set<string>();
+  const htmlTagSpans: [number, number][] = [];
+  const htmlBlockSpans: [number, number][] = [];
+  const linkCandidates: { from: number; to: number; hasUrl: boolean; label: string | null }[] = [];
+
+  tree.iterate({
+    enter: (n) => {
+      if (CODE_COMMENT_NODES.has(n.name) || n.name === "Autolink" || n.name === "URL") {
+        spans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLTag") {
+        htmlTagSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "HTMLBlock") {
+        htmlBlockSpans.push([n.from, n.to]);
+        return false;
+      }
+      if (n.name === "LinkReference") {
+        spans.push([n.from, n.to]);
+        const labelNode = n.node.getChild("LinkLabel");
+        if (labelNode) {
+          const raw = body.slice(labelNode.from, labelNode.to);
+          if (raw.startsWith("[") && raw.endsWith("]")) {
+            definedRefs.add(normRefLabel(raw.slice(1, -1)));
+          }
+        }
+        return false;
+      }
+      if (n.name === "Link" || n.name === "Image") {
+        const hasUrl = !!n.node.getChild("URL");
+        const labelNode = n.node.getChild("LinkLabel");
+        const label = labelNode ? body.slice(labelNode.from, labelNode.to) : null;
+        linkCandidates.push({ from: n.from, to: n.to, hasUrl, label });
+      }
+    },
+  });
+
+  for (const c of linkCandidates) {
+    if (c.hasUrl) {
+      spans.push([c.from, c.to]);
+      continue;
+    }
+    if (!definedRefs.size) continue;
+    if (c.label !== null) {
+      if (c.label === "[]") {
+        // 折叠引用链接 [Alpha][] / ![Alpha][]
+        const raw = body.slice(c.from, c.to);
+        const start = raw.startsWith("![") ? 2 : 1;
+        const inner = raw.slice(start, -3);
+        if (definedRefs.has(normRefLabel(inner))) spans.push([c.from, c.to]);
+      } else if (c.label.startsWith("[") && c.label.endsWith("]")) {
+        // 完整引用链接 [Alpha][ref] / ![Alpha][ref]
+        if (definedRefs.has(normRefLabel(c.label.slice(1, -1)))) spans.push([c.from, c.to]);
+      }
+    } else {
+      // 简写引用链接 [Alpha] / ![Alpha]（排除 [[Alpha]] 双链）
+      if (c.from > 0 && body[c.from - 1] === "[" && body[c.to] === "]") continue;
+      const raw = body.slice(c.from, c.to);
+      const start = raw.startsWith("![") ? 2 : 1;
+      const inner = raw.slice(start, -1);
+      if (definedRefs.has(normRefLabel(inner))) spans.push([c.from, c.to]);
+    }
   }
-  return out;
+
+  let maskedBody = maskExtraComments(maskSpans(body, spans));
+  const htmlSpans = collectHtmlCodeAndTagSpans(maskedBody, htmlTagSpans, htmlBlockSpans);
+  maskedBody = maskSpans(maskedBody, htmlSpans);
+  maskedBody = maskedBody
+    .replace(/!?\[\[[^\[\]\n]+?\]\]/g, (m) => replaceWithSpacesPreserveNewlines(m))
+    .replace(/!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, (m) => replaceWithSpacesPreserveNewlines(m));
+  maskedBody = maskBareUrls(maskedBody);
+  return prefix + maskedBody;
+}
+
+function forEachUnlinkedMention(
+  md: string,
+  terms: string[],
+  opts: { allPerLine?: boolean; maxVisits?: number },
+  visitor: (m: UnlinkedMentionMatch) => boolean | void,
+): { truncated: boolean; visited: number } {
+  const uniqueTerms = [...new Set(terms.map((s) => s.trim()).filter((s) => s.length >= 2 || /[\u3400-\u9fff]/.test(s)))]
+    .sort((a, b) => b.length - a.length);
+  if (!uniqueTerms.length || !md) return { truncated: false, visited: 0 };
+
+  const masked = maskMarkdownForMentions(md);
+  const compiled = uniqueTerms.map((term) => ({
+    term,
+    checkStart: /^[A-Za-z0-9]/.test(term),
+    checkEnd: /[A-Za-z0-9]$/.test(term),
+    exactRe: makeUnicodeRegex(`^(?:${escapeMentionRegex(term)})$`, "iu"),
+    prefixRe: makeUnicodeRegex(`^(?:${escapeMentionRegex(term)})`, "iu"),
+  }));
+  const combinedRe = makeUnicodeRegex(uniqueTerms.map(escapeMentionRegex).join("|"), "giu");
+
+  const allPerLine = !!opts.allPerLine;
+  const maxVisits = opts.maxVisits ?? Number.POSITIVE_INFINITY;
+  let visited = 0;
+  let lineIdx = 0;
+  let pos = 0;
+
+  while (pos < md.length) {
+    const nl = md.indexOf("\n", pos);
+    const lineEnd = nl < 0 ? md.length : nl;
+    const rawLine = md.slice(pos, lineEnd).replace(/\r$/, "");
+    const maskedLine = masked.slice(pos, pos + rawLine.length);
+
+    combinedRe.lastIndex = 0;
+    let lastMatchedAt = -1;
+    let m: RegExpExecArray | null;
+    while ((m = combinedRe.exec(maskedLine)) !== null) {
+      const at = m.index;
+      // 防止 /u 模式或边界回退导致索引不严格前进（例如非 BMP 代理对）
+      if (at <= lastMatchedAt) {
+        const adv = nextCodePointIndex(maskedLine, Math.max(0, lastMatchedAt));
+        if (adv <= lastMatchedAt || adv > maskedLine.length) break;
+        combinedRe.lastIndex = adv;
+        continue;
+      }
+      lastMatchedAt = at;
+
+      let matchedText = m[0];
+      let end = at + matchedText.length;
+      let chosenTerm: (typeof compiled)[number] | null = null;
+
+      const checkCandidate = (ct: (typeof compiled)[number], text: string): boolean => {
+        const candEnd = at + text.length;
+        // 核对原始切片与正则命中完全一致，防止 Unicode 大小写展开或跨屏蔽空格错位
+        if (rawLine.slice(at, candEnd) !== text) return false;
+        const beforeCh = at > 0 ? rawLine[at - 1] : "";
+        const afterCh = candEnd < rawLine.length ? rawLine[candEnd] : "";
+        const badStart = ct.checkStart && /[A-Za-z0-9_]/.test(beforeCh);
+        const badEnd = ct.checkEnd && /[A-Za-z0-9_]/.test(afterCh);
+        return !badStart && !badEnd;
+      };
+
+      if (compiled.length === 1) {
+        if (checkCandidate(compiled[0], matchedText)) chosenTerm = compiled[0];
+      } else {
+        for (const ct of compiled) {
+          if (ct.exactRe.test(matchedText) && checkCandidate(ct, matchedText)) {
+            chosenTerm = ct;
+            break;
+          }
+        }
+        if (!chosenTerm) {
+          // 若最长备选因词边界失败，原地检查更短备选（避免漏掉同起点的合法短词）
+          const tail = maskedLine.slice(at);
+          for (const ct of compiled) {
+            const pm = ct.prefixRe.exec(tail);
+            if (pm && checkCandidate(ct, pm[0])) {
+              chosenTerm = ct;
+              matchedText = pm[0];
+              end = at + matchedText.length;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!chosenTerm) {
+        // 按完整 Unicode 码点推进，避免落在代理对中间导致 /giu 死循环
+        const nextIdx = nextCodePointIndex(maskedLine, at);
+        if (nextIdx > maskedLine.length) break;
+        combinedRe.lastIndex = nextIdx;
+        continue;
+      }
+
+      visited++;
+      if (visited > maxVisits) {
+        return { truncated: true, visited };
+      }
+
+      const cont = visitor({
+        line: lineIdx,
+        from: pos + at,
+        to: pos + end,
+        text: buildBoundedSnippet(rawLine, at, end),
+        term: chosenTerm.term,
+        matched: matchedText,
+        before: rawLine.slice(Math.max(0, at - MENTION_ANCHOR_LEN), at),
+        after: rawLine.slice(end, Math.min(rawLine.length, end + MENTION_ANCHOR_LEN)),
+      });
+      if (cont === false) return { truncated: false, visited };
+      if (!allPerLine) break;
+      combinedRe.lastIndex = Math.max(end, nextCodePointIndex(maskedLine, at));
+    }
+
+    if (nl < 0) break;
+    pos = nl + 1;
+    lineIdx++;
+  }
+  return { truncated: false, visited };
+}
+
+/// 在 Markdown 正文中扫描未链接提及，保留精确原文区间与有界上下文片段（排除 frontmatter、代码块、缩进代码、引用围栏、行内代码、注释、已有双链、普通/引用式 Markdown 链接与含括号 URL）
+export function findUnlinkedMentionsInMarkdown(
+  md: string,
+  terms: string[],
+  limit = 3,
+  opts?: { allPerLine?: boolean },
+): UnlinkedMentionMatch[] {
+  if (limit <= 0) return [];
+  const matches: UnlinkedMentionMatch[] = [];
+  forEachUnlinkedMention(md, terms, { allPerLine: opts?.allPerLine }, (m) => {
+    matches.push(m);
+    return matches.length < limit;
+  });
+  return matches;
+}
+
+/// 写回未链接提及前校验原文区间（流式枚举全文命中，结合版本与原始上下文防漂移误改；歧义或超预算未证实唯一时返回 null 要求重扫）
+export function resolveValidatedMention(
+  docText: string,
+  hit: UnlinkedMentionMatch,
+  revMatched: boolean,
+): { from: number; to: number; matched: string } | null {
+  const hasBefore = hit.before !== undefined;
+  const hasAfter = hit.after !== undefined;
+  const beforeMatches = (m: UnlinkedMentionMatch) =>
+    !hasBefore ? true : hit.before === "" ? m.before === "" : (m.before ?? "").endsWith(hit.before!);
+  const afterMatches = (m: UnlinkedMentionMatch) =>
+    !hasAfter ? true : hit.after === "" ? m.after === "" : (m.after ?? "").startsWith(hit.after!);
+
+  const hasNonEmptyBefore = (hit.before?.length ?? 0) > 0;
+  const hasNonEmptyAfter = (hit.after?.length ?? 0) > 0;
+  const hasNonEmptyAnchor = hasNonEmptyBefore || hasNonEmptyAfter;
+  const nonEmptyMatches = (m: UnlinkedMentionMatch) =>
+    (!hasNonEmptyBefore || (m.before ?? "").endsWith(hit.before!)) &&
+    (!hasNonEmptyAfter || (m.after ?? "").startsWith(hit.after!));
+
+  const canExactFastPath =
+    revMatched && hit.from >= 0 && hit.to <= docText.length && docText.slice(hit.from, hit.to) === hit.matched;
+
+  let exactMatch: UnlinkedMentionMatch | null = null;
+  let totalCount = 0;
+  let firstTotal: UnlinkedMentionMatch | null = null;
+  let bothCount = 0;
+  let firstBoth: UnlinkedMentionMatch | null = null;
+  let nonEmptyCount = 0;
+  let sameLineCount = 0;
+  let firstSameLine: UnlinkedMentionMatch | null = null;
+  let ambiguous = false;
+
+  const { truncated } = forEachUnlinkedMention(docText, [hit.term], { allPerLine: true, maxVisits: MAX_VALIDATE_VISITS }, (m) => {
+    totalCount++;
+    if (totalCount === 1) firstTotal = m;
+
+    // 1. 版本一致且原文偏移与上下文完全未变：命中精确区间即立刻返回
+    if (canExactFastPath && m.from === hit.from && m.to === hit.to && m.matched === hit.matched && beforeMatches(m) && afterMatches(m)) {
+      exactMatch = m;
+      return false;
+    }
+
+    if (hasBefore || hasAfter) {
+      if (m.matched === hit.matched) {
+        if (beforeMatches(m) && afterMatches(m)) {
+          bothCount++;
+          if (bothCount === 1) firstBoth = m;
+        }
+        if (nonEmptyMatches(m)) {
+          nonEmptyCount++;
+        }
+        // 流式判定歧义：一旦非精确路径出现 ≥2 个可匹配候选，立刻中止并拒绝写回
+        if ((bothCount > 1 || nonEmptyCount > 1) && (!canExactFastPath || m.from > hit.from)) {
+          ambiguous = true;
+          return false;
+        }
+      }
+    } else if (m.line === hit.line && m.text === hit.text && m.matched === hit.matched) {
+      sameLineCount++;
+      if (sameLineCount === 1) firstSameLine = m;
+      if (sameLineCount > 1 && (!canExactFastPath || m.from > hit.from)) {
+        ambiguous = true;
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (exactMatch) {
+    const found = exactMatch as UnlinkedMentionMatch;
+    return { from: found.from, to: found.to, matched: found.matched };
+  }
+  if (ambiguous || truncated || totalCount === 0) return null;
+
+  // 2. 偏移漂移或版本变化时，仅当全文仅存在唯一候选与原始前后上下文同时吻合、且非空上下文锚点本身也唯一匹配时重定位
+  if (hasBefore || hasAfter) {
+    if (bothCount === 1 && nonEmptyCount === 1 && firstBoth && (hasNonEmptyAnchor || totalCount === 1)) {
+      const found = firstBoth as UnlinkedMentionMatch;
+      return { from: found.from, to: found.to, matched: found.matched };
+    }
+    if (bothCount > 1 || nonEmptyCount > 1) return null;
+
+    // 3. 文档仅剩唯一匹配、原偏移未变且至少一侧非空上下文仍完全一致（例如在命中词末尾追加文字）
+    if (totalCount === 1 && firstTotal) {
+      const only = firstTotal as UnlinkedMentionMatch;
+      if (only.from === hit.from && only.to === hit.to && only.matched === hit.matched) {
+        const leftOk = hasNonEmptyBefore && (only.before ?? "").endsWith(hit.before!);
+        const rightOk = hasNonEmptyAfter && (only.after ?? "").startsWith(hit.after!);
+        if (leftOk || rightOk || (!hasNonEmptyAnchor && only.line === hit.line)) {
+          return { from: only.from, to: only.to, matched: only.matched };
+        }
+      }
+    }
+    return null;
+  }
+
+  // 兼容旧版未携带 before/after 的命中：仅当精确行内容唯一匹配时允许
+  if (sameLineCount === 1 && firstSameLine) {
+    const found = firstSameLine as UnlinkedMentionMatch;
+    return { from: found.from, to: found.to, matched: found.matched };
+  }
+  return null;
+}
+
+/// 生成消歧后的双链文本：先确认短名称从 sourcePath 解析出的目标 ID 等于 target.id，否则改用完整无后缀路径
+export function buildDisambiguatedWikiLink(
+  target: { id: string; path: string },
+  sourcePath: string,
+  matched: string,
+  allMdNotes: { id: string; path: string }[],
+): string {
+  const shortName = baseName(target.path);
+  const allPaths = allMdNotes.map((n) => n.path);
+  const resolvedShort = resolveLink(shortName, allPaths, sourcePath);
+  const hitShort = resolvedShort ? allMdNotes.find((n) => n.path === resolvedShort) : undefined;
+  const linkTarget = hitShort && hitShort.id === target.id
+    ? shortName
+    : target.path.replace(/\.(md|markdown)$/i, "");
+  return matched.toLowerCase() === linkTarget.toLowerCase()
+    ? `[[${linkTarget}]]`
+    : `[[${linkTarget}|${matched}]]`;
 }
 
 /// 链接目标的匹配键：取最后一段、去掉 .md、小写。按文件名解析，和 Obsidian 的「最短路径」一致

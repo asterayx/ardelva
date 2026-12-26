@@ -52,8 +52,31 @@ function splitInlineList(s: string): string[] {
   return out.map(unquote).map((x) => x.trim()).filter((x) => x !== "");
 }
 
+function hasUnquotedInlineComment(v: string, allowHashtags = false, allowLeadingHashtagOnly = false): boolean {
+  let q: string | null = null;
+  for (let i = 0; i < v.length; i++) {
+    const ch = v[i];
+    if (q) {
+      if (ch === "\\" && q === '"') { i++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (ch === "#" && (i === 0 || v[i - 1] === " " || v[i - 1] === "\t")) {
+      const hasTagBody = i + 1 < v.length && v[i + 1] !== " " && v[i + 1] !== "\t";
+      if (allowHashtags && hasTagBody) continue;
+      if (allowLeadingHashtagOnly && i === 0 && hasTagBody) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 function scalar(key: string, v: string): { type: PropType; value: PropValue } | null {
+  const isTags = key.toLowerCase() === "tags";
   if (v === "" || v === "~" || v === "null") return { type: LIST_KEYS.has(key.toLowerCase()) ? "list" : "text", value: LIST_KEYS.has(key.toLowerCase()) ? [] : null };
+  // 非括号形式的 tags 允许 Obsidian 风格 #标签，但「 # 注释」或行尾「 #」仍视为 YAML 注释保留为 raw
+  if (hasUnquotedInlineComment(v, isTags && !v.startsWith("["))) return null;
   if (v.startsWith("[")) {
     if (!v.endsWith("]")) return null;
     return { type: "list", value: splitInlineList(v.slice(1, -1)) };
@@ -64,10 +87,9 @@ function scalar(key: string, v: string): { type: PropType; value: PropValue } | 
   if (quoted && !(v.length >= 2 && v.endsWith(v[0]))) return null;
   const u = unquote(v);
   if (LIST_KEYS.has(key.toLowerCase())) {
-    return { type: "list", value: quoted ? [u] : u.split(key.toLowerCase() === "tags" ? /[,\s]+/ : /,/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean) };
+    return { type: "list", value: quoted ? [u] : u.split(isTags ? /[,\s]+/ : /,/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean) };
   }
   if (quoted) return { type: "text", value: u };
-  if (/^\s*#/.test(v) || / #/.test(v)) return null; // 行尾注释
   if (v === "true" || v === "false") return { type: "checkbox", value: v === "true" };
   if (NUMBER.test(v)) return { type: "number", value: Number(v) };
   if (DATE.test(v)) return { type: "date", value: v };
@@ -90,13 +112,18 @@ export function parseProperties(fm: string): Prop[] | null {
     // 下面跟着「  - 项」的块状列表
     if (v === "" && i + 1 < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[i + 1])) {
       const items: string[] = [];
+      const firstIndent = (/^([ \t]*)-/.exec(lines[i + 1])?.[1] ?? "");
+      const isTags = key.toLowerCase() === "tags";
       let j = i + 1;
       while (j < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[j])) {
+        const ind = (/^([ \t]*)-/.exec(lines[j])?.[1] ?? "");
+        if (ind !== firstIndent) return null; // 不同缩进的嵌套列表不扁平化
         const item = lines[j].replace(/^[ \t]*-[ \t]*/, "").trim();
-        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item)) return null;
-        if (item) items.push(unquote(item).replace(key.toLowerCase() === "tags" ? /^#/ : /^$/, ""));
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item, false, isTags)) return null;
+        if (item) items.push(unquote(item).replace(isTags ? /^#/ : /^$/, ""));
         j++;
       }
+      if (j < lines.length && /^[ \t]+\S/.test(lines[j])) return null;
       out.push({ key, type: "list", value: items, raw: lines.slice(i, j).join("\n") });
       i = j - 1;
       continue;
@@ -146,13 +173,23 @@ export function serializeProperties(props: Prop[]): string {
   return props.map(serializeProp).join("\n");
 }
 
+function detectEol(md: string): string {
+  const nl = md.indexOf("\n");
+  return nl > 0 && md[nl - 1] === "\r" ? "\r\n" : "\n";
+}
+
+function withEol(text: string, eol: string): string {
+  return eol === "\n" ? text.replace(/\r\n/g, "\n") : text.replace(/\r?\n/g, eol);
+}
+
 /// 用 props 替换笔记的 frontmatter；props 为空时去掉 frontmatter
 export function setFrontmatter(md: string, props: Prop[]): string {
+  const eol = detectEol(md);
   const cur = splitFrontmatterBlock(md);
   const body = cur ? md.slice(cur.end) : md;
-  if (!props.length) return body.replace(/^\n/, "");
-  const fm = `---\n${serializeProperties(props)}\n---\n`;
-  return fm + (cur ? body : body ? "\n" + body : "");
+  if (!props.length) return body.replace(/^\r?\n/, "");
+  const fm = withEol(`---\n${serializeProperties(props)}\n---\n`, eol);
+  return fm + (cur ? body : body ? eol + body : "");
 }
 
 /// 把值换成另一种类型（界面上改类型时用），尽量保留内容
@@ -166,4 +203,103 @@ export function convertValue(v: PropValue, to: PropType): PropValue {
     case "datetime": return DATETIME.test(asText) ? asText.replace(" ", "T") : DATE.test(asText) ? `${asText}T00:00` : null;
     default: return asText || null;
   }
+}
+
+/// 容错 Frontmatter 条目：标准字段进入可视化面板，注释 / 多行标量（| >） / 嵌套对象 / 重复键按原位置无损保留
+export type FrontmatterEntry =
+  | { kind: "prop"; prop: Prop }
+  | { kind: "raw"; raw: string; key?: string; comment?: boolean };
+
+export function parseFrontmatterEntries(fm: string): FrontmatterEntry[] {
+  const lines = fm.split(/\r?\n/);
+  const out: FrontmatterEntry[] = [];
+  const keyCounts = new Map<string, number>();
+  const bump = (k: string) => { if (k) keyCounts.set(k, (keyCounts.get(k) ?? 0) + 1); };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      out.push({ kind: "raw", raw: line, comment: true });
+      continue;
+    }
+    if (/^\s*#/.test(line)) {
+      out.push({ kind: "raw", raw: line, comment: true });
+      continue;
+    }
+    const m = KEY.exec(line);
+    if (!m) {
+      out.push({ kind: "raw", raw: line });
+      continue;
+    }
+    const key = unquote(m[1]).trim();
+    const v = (m[2] ?? "").trim();
+
+    // 块状列表或嵌套/多行块：先确定该 key 的完整行范围
+    const isMultilineHeader = v === "" || /^[|>][+-]?\d*$/.test(v);
+    let end = i + 1;
+    if (v === "" && end < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[end])) {
+      // 块状列表：仅当所有项同缩进、无嵌套映射/数组且无行尾注释时提升为可编辑字段
+      const items: string[] = [];
+      const firstIndent = (/^([ \t]*)-/.exec(lines[end])?.[1] ?? "");
+      const isTags = key.toLowerCase() === "tags";
+      let complex = false;
+      while (end < lines.length && (/^[ \t]*-([ \t]|$)/.test(lines[end]) || /^[ \t]+\S/.test(lines[end]))) {
+        if (!/^[ \t]*-([ \t]|$)/.test(lines[end])) { complex = true; end++; continue; }
+        const ind = (/^([ \t]*)-/.exec(lines[end])?.[1] ?? "");
+        if (ind !== firstIndent) { complex = true; end++; continue; }
+        const item = lines[end].replace(/^[ \t]*-[ \t]*/, "").trim();
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item, false, isTags)) complex = true;
+        else if (item) items.push(unquote(item).replace(isTags ? /^#/ : /^$/, ""));
+        end++;
+      }
+      const raw = lines.slice(i, end).join("\n");
+      bump(key);
+      if (!complex && key) {
+        out.push({ kind: "prop", prop: { key, type: "list", value: items, raw } });
+      } else {
+        out.push({ kind: "raw", key: key || undefined, raw });
+      }
+      i = end - 1;
+      continue;
+    }
+    if (end < lines.length && /^[ \t]+\S/.test(lines[end])) {
+      // 嵌套对象或多行标量（| / > / 折行字符串）
+      while (end < lines.length && (/^[ \t]+\S/.test(lines[end]) || (isMultilineHeader && lines[end].trim() === "" && end + 1 < lines.length && /^[ \t]+\S/.test(lines[end + 1])))) {
+        end++;
+      }
+      bump(key);
+      out.push({ kind: "raw", key: key || undefined, raw: lines.slice(i, end).join("\n") });
+      i = end - 1;
+      continue;
+    }
+    bump(key);
+    const s = key ? scalar(key, v) : null;
+    if (!s) {
+      out.push({ kind: "raw", key: key || undefined, raw: line });
+      continue;
+    }
+    out.push({ kind: "prop", prop: { key, ...s, raw: line } });
+  }
+
+  // 重复键的全部出现均降级保留为 raw，避免只把后项留 raw 而误改前项
+  return out.map((entry) => {
+    if (entry.kind === "prop" && (keyCounts.get(entry.prop.key) ?? 0) > 1) {
+      return { kind: "raw", key: entry.prop.key, raw: entry.prop.raw ?? serializeProp(entry.prop) };
+    }
+    return entry;
+  });
+}
+
+export function serializeFrontmatterEntries(entries: FrontmatterEntry[]): string {
+  return entries.map((e) => (e.kind === "prop" ? serializeProp(e.prop) : e.raw)).join("\n");
+}
+
+export function setFrontmatterEntries(md: string, entries: FrontmatterEntry[]): string {
+  const eol = detectEol(md);
+  const cur = splitFrontmatterBlock(md);
+  const body = cur ? md.slice(cur.end) : md;
+  const meaningful = entries.some((e) => e.kind === "prop" || e.raw.trim() !== "");
+  if (!meaningful) return body.replace(/^\r?\n/, "");
+  const fm = withEol(`---\n${serializeFrontmatterEntries(entries)}\n---\n`, eol);
+  return fm + (cur ? body : body ? eol + body : "");
 }

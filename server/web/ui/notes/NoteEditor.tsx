@@ -23,6 +23,13 @@ import { dictationField } from "./dictation";
 import { onPrefsChange, prefs } from "../../lib/prefs";
 import { listExtensions, toggleListCommand } from "./listCommands";
 import type { ListKind } from "../../../src/notes/lists";
+import {
+  acceptAllAiHunksInView,
+  computeDiffHunks,
+  inlineAiDiffExtension,
+  inlineAiDiffField,
+  setInlineAiDiff,
+} from "./InlineAiDiff";
 import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./Suggestions";
 import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/suggestions";
 import type { OutlineItem } from "./Outline";
@@ -31,10 +38,23 @@ import { NotesAPI, TAB_CLIENT, baseName, cachedRaw, resolveLink, useNotes, type 
 import { draftSlot, type NoteDraft } from "../../lib/drafts";
 import { createPortal } from "react-dom";
 import { API, APIError } from "../../lib/api";
-import { errorText, toast } from "../common";
+import { errorText, Lightbox, toast } from "../common";
+import {
+  blockMoveKeymap,
+  commitMentionLinkInView,
+  countDocumentStats,
+  createNoteSearchPanel,
+  markdownFoldingExtension,
+  pasteUrlOverSelection,
+  type DocumentStats,
+  type MentionLinkOutcome,
+  type SaveOutcome,
+} from "./editorEnhancements";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
+
+export { commitMentionLinkInView, type MentionLinkOutcome, type SaveOutcome };
 
 /// 正文从哪里开始：开头有属性（--- 块）时是它之后，否则是 0
 const bodyStart = (md: string) => Math.min(splitFrontmatterBlock(md)?.end ?? 0, md.length);
@@ -129,8 +149,16 @@ export interface EditorHandle {
   rebase(base: string, next: string, cursor?: number, revision?: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
-  /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
+  /// 马上保存没保存的修改；编辑器内容和服务器一致且未冲突时返回 true（导出 PDF 前用）
   saveNow(): Promise<boolean>;
+  /// 当前编辑器已确认的服务端版本号
+  getRev?(): number;
+  /// 当前编辑器是否存在未落库的本地修改
+  isDirty?(): boolean;
+  /// 以文内逐块（Hunk）差异的方式展示 AI 修改建议，返回建议块数量
+  showAiDiff?(before: string, after: string, label?: string): number;
+  /// 通过编辑器事务安全替换指定原文区间为双链并立即保存（用于同标签页转链接，避免与自动保存互相覆盖）
+  applyMentionLink?(from: number, to: number, expected: string, replacement: string): Promise<MentionLinkOutcome>;
 }
 
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
@@ -162,18 +190,28 @@ function trackSave(key: string, work: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+/// 等待指定笔记在途保存落库（供后台单文档写操作串行化）
+export async function waitPendingSave(noteId: string, sourceKey = "note"): Promise<void> {
+  const p = pendingSaves.get(`${sourceKey}:${noteId}`);
+  if (p) await p.catch(() => undefined);
+}
+
+export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate, onAiDiffResolved, hidden }: {
   source?: NoteSource;
   nativeCopy?: (text: string) => void;
   nativeDocumentCopy?: (text:string)=>void;
   /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
   readOnly?: boolean;
+  /// 嵌入双缓冲切篇期间的隐藏层：关闭 Lightbox / 纠错浮层避免穿透显示
+  hidden?: boolean;
   /// 选中文字后浮出格式条（网页用；App 里有系统的选择菜单和键盘工具栏）
   selectionToolbar?: boolean;
   /// 「/」菜单里的「模板」（不给就不显示）
   onTemplate?: () => void;
   /// ⌘J，或单独一行写「@ai 指令」回车：AI 编辑（instruction 是直接执行的指令）
   onAI?: (view: EditorView, instruction?: string) => void;
+  /// 文内 AI 差异审阅结束（接受/放弃/因手动编辑失效）时回调，用于刷新或清除选区锚点
+  onAiDiffResolved?: (kind: "accepted" | "dismissed" | "invalidated", view: EditorView | null) => void;
   /// 点了 #标签
   onTag?: (tag: string) => void;
   note: NoteMeta;
@@ -216,6 +254,16 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   const retry = useRef<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const editable = useRef(new Compartment());
+  const previewComp = useRef(new Compartment());
+  const previewExtRef = useRef<Extension>([]);
+  const [sourceMode, setSourceMode] = useState(false);
+  const sourceModeRef = useRef(false);
+  sourceModeRef.current = sourceMode;
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [aiDiffInfo, setAiDiffInfo] = useState<{ count: number; label?: string }>({ count: 0 });
+  const [stats, setStats] = useState<DocumentStats>({ words: 0, chars: 0, readingMin: 0 });
+  const [selWords, setSelWords] = useState(0);
+  const statsTimer = useRef<number | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const editableExt = (ro?: boolean) => [EditorView.editable.of(!ro), EditorState.readOnly.of(!!ro)];
@@ -242,8 +290,18 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     reject: async (id) => { await SuggestionsAPI.reject(id); await loadSuggestions(); },
     edit: async (id, patch) => { await SuggestionsAPI.edit(id, patch); await loadSuggestions(); },
   };
-  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate });
-  cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate };
+  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate, onAiDiffResolved });
+  cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate, onAiDiffResolved };
+  const notesVersion = useNotes((s) => (source ? 0 : s.version));
+  const hostPath = useNotes((s) => (source ? note.path : s.notes[note.id]?.path ?? note.path));
+  useEffect(() => {
+    setLightboxUrl(null);
+    setSpeechFix(null);
+  }, [note.id, hidden]);
+  useEffect(() => {
+    const v = viewRef.current;
+    if (v && v.dom.isConnected) v.dispatch({ effects: refreshPreview.of(null) });
+  }, [notesVersion, hostPath, source]);
   const [speechFix, setSpeechFix] = useState<{ from: number; to: number; wrong: string; lead: string; trail: string; left: number; top: number } | null>(null);
   const openSpeechFix = (view: EditorView) => {
     const r = view.state.selection.main;
@@ -267,33 +325,64 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     });
   };
   const outlineTimer = useRef<number | null>(null);
-  const pushOutline = (view: EditorView, target?: number) => {
+  const outlineItemsRef = useRef<OutlineItem[]>([]);
+  const outlineActiveRef = useRef<number>(-1);
+  const computeActiveOutline = (items: OutlineItem[], head: number) => {
+    let active = -1;
+    for (let i = 0; i < items.length; i++) if (items[i].from <= head) active = i; else break;
+    return active;
+  };
+  // 文档改动时重新解析大纲；仅光标移动时复用缓存的大纲列表，避免全篇 doc.toString() + parseStructure()
+  const reparseOutline = (view: EditorView, target?: number) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
     outlineTimer.current = window.setTimeout(() => {
       if (!cb.current.onOutline || !view.dom.isConnected) return;
       const items = parseStructure(view.state.doc.toString()).headings.map((h) => ({ level: h.level, text: h.text, from: h.from }));
-      const head = target ?? view.state.selection.main.head;
-      let active = -1;
-      items.forEach((h, i) => { if (h.from <= head) active = i; });
+      const active = computeActiveOutline(items, target ?? view.state.selection.main.head);
+      outlineItemsRef.current = items;
+      outlineActiveRef.current = active;
       cb.current.onOutline(items, active);
     }, 150);
   };
+  const syncOutlineActive = (view: EditorView, target?: number) => {
+    if (!cb.current.onOutline || !view.dom.isConnected) return;
+    const items = outlineItemsRef.current;
+    const active = computeActiveOutline(items, target ?? view.state.selection.main.head);
+    if (active === outlineActiveRef.current) return;
+    outlineActiveRef.current = active;
+    cb.current.onOutline(items, active);
+  };
+  const scheduleStats = (view: EditorView, immediate = false) => {
+    const run = () => {
+      if (!view.dom.isConnected) return;
+      setStats(countDocumentStats(view.state.doc.toString()));
+    };
+    if (statsTimer.current) clearTimeout(statsTimer.current);
+    if (immediate) { statsTimer.current = null; run(); }
+    else statsTimer.current = window.setTimeout(run, 250);
+  };
+  const syncSelStats = (view: EditorView) => {
+    const r = view.state.selection.main;
+    if (r.empty) { setSelWords(0); return; }
+    setSelWords(countDocumentStats(view.state.sliceDoc(r.from, r.to), false).words);
+  };
 
-  const save = async (opts?: { keepalive?: boolean }): Promise<void> => {
+  const save = async (opts?: { keepalive?: boolean }): Promise<SaveOutcome> => {
     const view = viewRef.current;
-    if (!view || !draft.currentAccount() || (source && (readOnlyRef.current || current.current?.blocked?.()))) return;
+    if (!view || !draft.currentAccount() || (source && (readOnlyRef.current || current.current?.blocked?.()))) return { status: "skipped" };
     if (retry.current) { clearTimeout(retry.current); retry.current = null; }
     if (saving.current) { await saving.current; return save(opts); }
     const content = view.state.doc.toString();
     const sent = remember(content);
-    if (!sent) { cb.current.onState("saved"); return; }
+    if (!sent) { cb.current.onState("saved"); return { status: "unchanged", rev: rev.current, content }; }
     const path = pathOf();
     cb.current.onState("saving");
     sinceSave.current = ChangeSet.empty(content.length);
+    let outcome: SaveOutcome = { status: "error" };
     saving.current = trackSave(saveKey, async () => {
       try {
         const r = await data().save({ id: note.id, path, baseRev: rev.current, content, client: clientRef.current }, opts);
-        rev.current = Math.max(rev.current,r.note.rev);
+        rev.current = Math.max(rev.current, r.note.rev);
         if (!r.conflict) clientRef.current = undefined;
         if (draft.read() === sent) draft.write(undefined);
         // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
@@ -318,8 +407,10 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             else draft.write(undefined);
             cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
           }
+          outcome = { status: "conflict", rev: rev.current, content: saved.current, conflictPath: r.conflict.path };
           return;
         } else saved.current = content;
+        outcome = { status: "saved", rev: rev.current, content: saved.current };
         if (viewRef.current === view) {
           const now = view.state.doc.toString();
           if (now !== saved.current) remember(now);
@@ -327,6 +418,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           cb.current.onState(now === saved.current ? "saved" : "dirty");
         }
       } catch (e) {
+        outcome = { status: "error" };
         if (viewRef.current !== view) return;
         cb.current.onState("error", tr("保存失败：{error}", { error: errorText(e) }));
         // 网络或服务器暂时的问题：过一会儿自动再试（编辑器还开着时；关掉后的保存由卸载逻辑处理）
@@ -340,6 +432,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       }
     });
     await saving.current;
+    return outcome;
   };
 
   // 建立编辑器
@@ -493,23 +586,56 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           })),
         };
       };
+      const livePreviewExt = livePreview({
+        nativeCopy,
+        reveal: () => prefs.reveal,
+        openLink: (target) => cb.current.onOpen(target),
+        exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
+        host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
+        library:source ? {
+          table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
+          list:()=>current.current!.list(),
+          read:id=>current.current!.read(id),
+        } : undefined,
+        imageURL: (target) => {
+          const f = fileByTarget(target.replace(/^\.\//, ""));
+          return f ? source ? current.current!.image(f) : cachedRaw(f) : null;
+        },
+        imageKey: (target) => {
+          const f = fileByTarget(target.replace(/^\.\//, ""));
+          return f ? `${f.id}:${f.rev}:${f.hash}` : `missing:${target}`;
+        },
+        onImageClick: (url) => setLightboxUrl(url),
+      });
+      const aiDiffCb = {
+        onAccepted: (v: EditorView) => { cb.current.onAiDiffResolved?.("accepted", v); },
+        onDismissed: () => { cb.current.onAiDiffResolved?.("dismissed", viewRef.current); },
+        onFailed: (reason: "readonly" | "stale") => {
+          toast(reason === "readonly" ? tr("当前为只读模式，无法应用建议") : tr("正文已变动，建议已失效"));
+        },
+      };
+      previewExtRef.current = livePreviewExt;
+      const sourceModeExt = EditorView.editorAttributes.of({ class: "cm-source-mode" });
       const extensions: Extension[] = [
         editable.current.of(editableExt(readOnlyRef.current)),
         flashField,
-        EditorState.changeFilter.of(tr=>{
-          if(!source || !tr.docChanged || tr.annotation(fromServer)) return true;
-          if(tr.startState.readOnly) return false;
-          return current.current?.allowChange?.(tr.startState.doc.toString(),tr.newDoc.toString()) ?? true;
+        EditorState.changeFilter.of((tr) => {
+          if (!tr.docChanged || tr.annotation(fromServer)) return true;
+          if (tr.startState.readOnly) return false;
+          if (!source) return true;
+          return current.current?.allowChange?.(tr.startState.doc.toString(), tr.newDoc.toString()) ?? true;
         }),
         suggestionsExtension({
           accept: (id) => suggestActions.current.accept(id),
           reject: (id) => suggestActions.current.reject(id),
           edit: (id, patch) => suggestActions.current.edit(id, patch),
         }),
+        inlineAiDiffExtension(aiDiffCb),
         history(), drawSelection(), highlightActiveLine(), indentUnit.of("  "),
         EditorView.lineWrapping,
         // 代码块按语言高亮（语言包用到时才加载）
         markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages }),
+        markdownFoldingExtension(),
         syntaxHighlighting(highlight),
         closeBrackets(),
         autocompletion({
@@ -520,31 +646,17 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           })), completeTodo, completeSub, complete],
           icons: false,
         }),
-        search({ top: true }),
+        search({ top: true, createPanel: createNoteSearchPanel }),
         placeholder(tr("开始写… 输入「/」插入标题、表格等，[[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
         uploadField,
         dictationField,
         ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v), openSpeechFix)] : []),
-        livePreview({
-          nativeCopy,
-          reveal: () => prefs.reveal,
-          openLink: (target) => cb.current.onOpen(target),
-          exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
-          host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
-          library:source ? {
-            table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
-            list:()=>current.current!.list(),
-            read:id=>current.current!.read(id),
-          } : undefined,
-          imageURL: (target) => {
-            const f = fileByTarget(target.replace(/^\.\//, ""));
-            return f ? source ? current.current!.image(f) : cachedRaw(f) : null;
-          },
-        }),
+        previewComp.current.of(sourceModeRef.current ? sourceModeExt : livePreviewExt),
         Prec.high(keymap.of([
           { key: "Mod-b", run: toggleMark("**") },
           { key: "Mod-i", run: toggleMark("*") },
           { key: "Mod-e", run: toggleMark("`") },
+          { key: "Mod-Shift-m", run: () => { setSourceMode((v) => !v); return true; } },
           { key: "Mod-Shift-x", run: toggleMark("~~") },
           { key: "Mod-Shift-h", run: toggleMark("==") },
           { key: "Mod-k", run: (v) => { v.dispatch(linkSpec(v.state)); return true; } },
@@ -556,7 +668,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         // 「@ai 指令」回车：去掉这行文字，在这里执行指令
         Prec.highest(keymap.of([{ key: "Enter", run: (v) => {
           const sel = v.state.selection.main;
-          if (!cb.current.onAI || !sel.empty) return false;
+          if (v.state.readOnly || !cb.current.onAI || !sel.empty) return false;
           const line = v.state.doc.lineAt(sel.head);
           const m = /^\s*[@＠]ai[\s:：]+(.+)$/i.exec(line.text);
           if (!m || sel.head !== line.to) return false;
@@ -566,9 +678,24 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         } }])),
         // 列表项 Tab / Shift+Tab 缩进、删除 / 回车后重新编号（不在列表里时 Tab 照旧）
         listExtensions(),
+        blockMoveKeymap(),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged || u.selectionSet) pushOutline(u.view);
+          const prevAi = u.startState.field(inlineAiDiffField, false);
+          const nextAi = u.state.field(inlineAiDiffField, false);
+          if (prevAi?.hunks !== nextAi?.hunks || prevAi?.label !== nextAi?.label) {
+            setAiDiffInfo({ count: nextAi?.hunks.length ?? 0, label: nextAi?.label });
+            if ((prevAi?.hunks.length ?? 0) > 0 && (nextAi?.hunks.length ?? 0) === 0 && u.docChanged && !u.transactions.some((tr) => tr.isUserEvent("input.ai"))) {
+              cb.current.onAiDiffResolved?.("invalidated", u.view);
+            }
+          }
+          if (u.docChanged) {
+            reparseOutline(u.view);
+            scheduleStats(u.view);
+          } else if (u.selectionSet) {
+            syncOutlineActive(u.view);
+          }
+          if (u.selectionSet || u.docChanged) syncSelStats(u.view);
           if (!u.docChanged || u.transactions.every(tr=>tr.annotation(fromServer))) return;
           current.current?.changed?.(u.state.doc.toString());
           if (sinceSave.current) sinceSave.current = sinceSave.current.compose(u.changes);
@@ -588,7 +715,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             return true;
           },
           copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
-          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
+          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteUrlOverSelection(e.clipboardData, view, e) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),
       ];
@@ -596,7 +723,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       const view: EditorView = new EditorView({ state: EditorState.create({ doc: initial, extensions, selection: { anchor: bodyStart(initial) } }), parent: host.current });
       viewRef.current = view;
       if (suggestions.current.length) view.dispatch({ effects: setSuggestions.of(suggestions.current) });
-      pushOutline(view);
+      reparseOutline(view);
+      scheduleStats(view, true);
       const jumpToSub = (sub: string) => {
         const pos = subpathPos(view.state.doc.toString(), sub);
         if (pos === null) return false;
@@ -620,14 +748,41 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         view, copySource,
         saveNow: async () => {
           if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-          await save();
-          return !!viewRef.current && view.state.doc.toString() === saved.current;
+          const res = await save();
+          return (res.status === "saved" || res.status === "unchanged") && !!viewRef.current && view.state.doc.toString() === saved.current;
         },
+        getRev: () => rev.current,
+        isDirty: () => viewRef.current === view && view.state.doc.toString() !== saved.current,
+        showAiDiff: (before, after, label) => {
+          if (view.state.readOnly || view.state.doc.toString() !== before) return 0;
+          const hunks = computeDiffHunks(before, after);
+          if (!hunks.length) return 0;
+          const firstLine = Math.min(Math.max(1, hunks[0].startLine + 1), view.state.doc.lines);
+          const pos = view.state.doc.line(firstLine).from;
+          view.dispatch({
+            effects: [setInlineAiDiff.of({ hunks, label }), EditorView.scrollIntoView(pos, { y: "center" })],
+          });
+          return hunks.length;
+        },
+        applyMentionLink: (from, to, expected, replacement) =>
+          commitMentionLinkInView(
+            view,
+            () => viewRef.current === view,
+            () => rev.current,
+            () => {
+              if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+              return save();
+            },
+            from,
+            to,
+            expected,
+            replacement,
+          ),
         jumpTo: (pos) => {
           // 大纲跟随跳转，保留选区，也不唤起手机键盘。继续编辑时再跟随光标。
           const target = Math.max(0, Math.min(pos, view.state.doc.length));
           scrollToPos(view, target);
-          pushOutline(view, target);
+          syncOutlineActive(view, target);
         },
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
@@ -757,6 +912,18 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     viewRef.current?.dispatch({ effects: editable.current.reconfigure(editableExt(readOnly)) });
   }, [readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const ext = sourceMode ? EditorView.editorAttributes.of({ class: "cm-source-mode" }) : previewExtRef.current;
+    view.dispatch({ effects: previewComp.current.reconfigure(ext) });
+  }, [sourceMode]);
+
+  useEffect(() => () => {
+    if (statsTimer.current) clearTimeout(statsTimer.current);
+    if (outlineTimer.current) clearTimeout(outlineTimer.current);
+  }, []);
+
   // 页面修改建议：打开时、服务器说这一页的建议变了时（新增、处理了、页面内容变了）重新拉
   useEffect(() => {
     if (source) return;
@@ -817,6 +984,37 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   // Capture external files across the whole editor, including preview widgets
   // and empty margins. Leave text drags to CodeMirror's native move handler.
   return <>
+    {aiDiffInfo.count > 0 && (
+      <div className="ai-review-banner" role="region" aria-label={tr("AI 修改审阅")}>
+        <span className="ai-review-title">
+          {aiDiffInfo.label || tr("AI 建议了 {n} 处改动，可逐块接受或忽略", { n: aiDiffInfo.count })}
+        </span>
+        <button
+          type="button"
+          className="btn sm primary"
+          disabled={readOnly}
+          onClick={() => {
+            if (!viewRef.current) return;
+            acceptAllAiHunksInView(viewRef.current, {
+              onAccepted: (v) => cb.current.onAiDiffResolved?.("accepted", v),
+              onFailed: (reason) => toast(reason === "readonly" ? tr("当前为只读模式，无法应用建议") : tr("正文已变动，建议已失效")),
+            });
+          }}
+        >
+          {tr("全部接受")}
+        </button>
+        <button
+          type="button"
+          className="btn sm ghost"
+          onClick={() => {
+            viewRef.current?.dispatch({ effects: setInlineAiDiff.of(null) });
+            cb.current.onAiDiffResolved?.("dismissed", viewRef.current);
+          }}
+        >
+          {tr("全部放弃")}
+        </button>
+      </div>
+    )}
     <div className="note-editor" ref={host}
       onDragOverCapture={e=>{
         if (!e.dataTransfer.types.includes("Files")) return;
@@ -835,6 +1033,27 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         pasteFiles(files,view);
       }}
     />
+    <div className="note-status-bar" aria-live="polite">
+      <span className="note-status-counts">
+        {selWords > 0
+          ? tr("已选 {sel} 字 / 共 {total} 字", { sel: selWords.toLocaleString(), total: stats.words.toLocaleString() })
+          : stats.readingMin > 0
+            ? tr("{total} 字 · 约 {min} 分钟", { total: stats.words.toLocaleString(), min: stats.readingMin })
+            : tr("{total} 字", { total: stats.words.toLocaleString() })}
+      </span>
+      {!readOnly && (
+        <button
+          type="button"
+          className={`note-mode-btn${sourceMode ? " on" : ""}`}
+          title={tr("切换实时预览与 Markdown 源码模式（⌘⇧M）")}
+          aria-pressed={sourceMode}
+          onClick={() => setSourceMode((v) => !v)}
+        >
+          {sourceMode ? tr("实时预览") : tr("源码")}
+        </button>
+      )}
+    </div>
+    {lightboxUrl && createPortal(<Lightbox url={lightboxUrl} onClose={() => setLightboxUrl(null)} />, document.body)}
     {speechFix && createPortal(
       <SpeechFixPopover
         wrong={speechFix.wrong}

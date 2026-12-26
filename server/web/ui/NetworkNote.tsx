@@ -19,7 +19,7 @@ import type { EditorHandle, NoteSource, SaveState } from "./notes/NoteEditor";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { api, APIError } from "../lib/api";
 import { draftSlot, type NoteDraft } from "../lib/drafts";
-import { baseName, resolveLink, type NoteMeta } from "../lib/notes";
+import { TAB_CLIENT, nextPresenceEpoch, baseName, resolveLink, type NoteMeta } from "../lib/notes";
 import { lang, t } from "../lib/i18n";
 import { TopBar, Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
@@ -142,6 +142,38 @@ export function NetworkNote({
   const files = useRef<HTMLInputElement>(null);
   const appendFiles = useRef(false);
   const images = useRef(new Map<string, Promise<string | null>>());
+  const [presence, setPresence] = useState<{ actor: string; name: string; editing: boolean; at: number }[]>([]);
+  const presenceEpoch = useRef(0);
+  useEffect(() => {
+    if (!standalone || s.demoReader) { setPresence([]); return; }
+    let alive = true;
+    const ping = (leave = false) => {
+      const epoch = nextPresenceEpoch();
+      presenceEpoch.current = epoch;
+      void api<{ others?: { actor: string; name: string; editing: boolean; at: number }[] }>(
+        "POST",
+        base + "/presence/" + item.id,
+        { client: TAB_CLIENT, editing: !!editing && !restoring, leave, epoch },
+      ).then((r) => {
+        if (alive && !leave && epoch === presenceEpoch.current && Array.isArray(r?.others)) setPresence(r.others);
+      }).catch(() => undefined);
+    };
+    ping(false);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") ping(false);
+    }, 12_000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") ping(false);
+      else ping(true);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+      ping(true);
+    };
+  }, [standalone, s.demoReader, base, item.id, editing, restoring]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -415,6 +447,22 @@ export function NetworkNote({
           e.target.value = "";
         }}
       />
+      {presence.length > 0 && (() => {
+        const coEditors = presence.filter((p) => p.editing);
+        const shown = coEditors.length ? coEditors : presence;
+        const names = shown.map((p) => p.name).slice(0, 3).join("、");
+        const more = shown.length > 3 ? ` ${t("另有 {n} 人", { n: shown.length - 3 })}` : "";
+        return (
+          <div className={`presence-bar${coEditors.length ? " editing" : ""}`} role="status" aria-live="polite">
+            <span className="presence-dot" aria-hidden="true" />
+            <span>
+              {coEditors.length
+                ? t("{names} 正在编辑此文档，保存时会自动合并，建议避免修改同一段落", { names: names + more })
+                : t("{names} 正在查看此文档", { names: names + more })}
+            </span>
+          </div>
+        );
+      })()}
       <NoteSurface
         note={note}
         source={io}
