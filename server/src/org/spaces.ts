@@ -22,6 +22,7 @@ import { AuthorizedTable,TeamEngine } from "./teamEngine";
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
 import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item } from "./spaceTypes";
+import { backfillTextSearch, buildTextQuery, initTextSearch, syncSpaceItemTextSearch, textSearchTable } from "../rag/textSearch";
 
 type SpaceRow = { id: string; name: string; owner: string; archived: number; version: number };
 type ItemRow = {
@@ -71,6 +72,7 @@ export class Spaces {
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
     private enterprise = false,
+    private thinEnabled = false,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER,version INTEGER);
       CREATE TABLE IF NOT EXISTS space_categories(space TEXT PRIMARY KEY,category TEXT);
@@ -90,6 +92,7 @@ export class Spaces {
         INSERT INTO space_list_rev VALUES(OLD.space,1) ON CONFLICT(space) DO UPDATE SET rev=rev+1;
       END;
       CREATE TABLE IF NOT EXISTS space_versions(item TEXT,rev INTEGER,text TEXT,author TEXT,modified INTEGER,PRIMARY KEY(item,rev));
+      CREATE TABLE IF NOT EXISTS space_version_meta(item TEXT NOT NULL,rev INTEGER NOT NULL,client TEXT,merged INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(item,rev));
       CREATE TABLE IF NOT EXISTS space_files(item TEXT,part INTEGER,data TEXT,PRIMARY KEY(item,part));
       CREATE TABLE IF NOT EXISTS space_comments(item TEXT,id TEXT PRIMARY KEY,author TEXT,text TEXT,created INTEGER,reply TEXT,mention TEXT,resolved INTEGER,ai INTEGER);
       CREATE TABLE IF NOT EXISTS space_comment_ops(item TEXT,actor TEXT,operation TEXT,comment TEXT,target INTEGER,base INTEGER,PRIMARY KEY(item,actor,operation));
@@ -105,11 +108,14 @@ export class Spaces {
         SELECT user_id,group_id FROM group_members UNION
         SELECT m.user_id,t.parent FROM memberships m JOIN team_tree t ON t.child=m.group_id JOIN groups g ON g.id=t.parent
       ) SELECT * FROM memberships;`);
-    db.exec("CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item))");
+    db.exec(`CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item));
+      CREATE INDEX IF NOT EXISTS space_items_tables ON space_items(space,modified) WHERE deleted=0 AND kind='table';
+      CREATE INDEX IF NOT EXISTS space_items_tagged ON space_items(space,modified) WHERE deleted=0 AND json_array_length(extra,'$.tags')>0;`);
     initAccess(db);
     SpaceTables.init(db);
     initActivity(db);
     initDiscussion(db);
+    initTextSearch(db, "space_items");
     if (this.enterprise) {
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS space_home ON space_items(space) WHERE json_extract(extra,'$.home')=1");
     }
@@ -118,6 +124,7 @@ export class Spaces {
     const id=crypto.randomUUID(),now=Date.now();
     this.db.exec("INSERT INTO space_items VALUES(?,?,'README.md','note',1,?,?,0,?)",space,id,owner,now,JSON.stringify({home:true}));
     this.db.exec("INSERT INTO space_versions VALUES(?,1,'',?,?)",id,owner,now);
+    syncSpaceItemTextSearch(this.db, id);
   }
   private checkName(title:string,kind:ItemKind,space:string) {
     if(this.enterprise && /^(成员|部门)名录/.test(title)){
@@ -223,18 +230,73 @@ export class Spaces {
   // Daily org alarm, plus immediate evaluation when a due date is entered.
   // Send one table-level notice per owner per batch, never copy the row into the inbox.
   /// 清理很旧的历史版本：每次保存都存一份全文，从不删除的话活跃组织的库会一直涨。
-  /// 只删同时满足三条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
-  /// 早于 keepDays 天。当前版本、最近 100 版、近期的版本都留着。返回删掉的条数
+  /// 只删同时满足四条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
+  /// 早于 keepDays 天、且没有被审阅/审批/变更记录（space_activity）引用。返回删掉的条数
   pruneVersions(now: number, keepDays: number): number {
     if (!(keepDays > 0)) return 0;
     const before = now - keepDays * 86400_000;
-    const n = this.db.exec<{ n: number }>(
-      `SELECT COUNT(*) n FROM space_versions WHERE rev > 1 AND modified < ?
-       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before).one().n;
-    if (n) this.db.exec(
-      `DELETE FROM space_versions WHERE rev > 1 AND modified < ?
-       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before);
+    const cond = `rev > 1 AND modified < ?
+       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100
+       AND NOT EXISTS (SELECT 1 FROM space_activity a WHERE a.item = space_versions.item AND a.rev = space_versions.rev)`;
+    const n = this.db.exec<{ n: number }>(`SELECT COUNT(*) n FROM space_versions WHERE ${cond}`, before).one().n;
+    if (n) {
+      this.db.exec(
+        `DELETE FROM space_version_meta WHERE (item, rev) IN (SELECT item, rev FROM space_versions WHERE ${cond})`,
+        before,
+      );
+      this.db.exec(`DELETE FROM space_versions WHERE ${cond}`, before);
+    }
     return n;
+  }
+
+  /// 单篇安全抽稀（需显式开启 ORG_VERSION_THIN）：
+  /// 仅清理带明确客户端来源标识（client）的同会话连续自动保存中间草稿；
+  /// 永久保留第 1 版、当前版、近期合并基准（mergeKeepRevs / mergeGrace）、跨作者/跨客户端边界、
+  /// 系统/空作者、合并版本、时间异常版本及所有被 space_activity 引用的版本。
+  thinItemVersions(item: string, now = Date.now(), opts?: ThinVersionOptions): number {
+    const rows = this.db
+      .exec<{ rev: number; author: string | null; modified: number | null; client: string | null; merged: number }>(
+        `SELECT v.rev,v.author,v.modified,m.client,coalesce(m.merged,0) AS merged
+         FROM space_versions v
+         LEFT JOIN space_version_meta m ON m.item=v.item AND m.rev=v.rev
+         WHERE v.item=? ORDER BY v.rev ASC`,
+        item,
+      )
+      .toArray();
+    if (rows.length < 3) return 0;
+    const protectedRevs = new Set(
+      this.db
+        .exec<{ rev: number }>("SELECT DISTINCT rev FROM space_activity WHERE item=? AND rev > 0", item)
+        .toArray()
+        .map((r) => r.rev),
+    );
+    const cur = this.db.exec<{ rev: number }>("SELECT rev FROM space_items WHERE id=?", item).toArray()[0];
+    if (cur) protectedRevs.add(cur.rev);
+    const drop = thinSpaceVersions(rows, protectedRevs, now, opts);
+    for (let i = 0; i < drop.length; i += 50) {
+      const part = drop.slice(i, i + 50);
+      const ph = part.map(() => "?").join(",");
+      this.db.exec(`DELETE FROM space_versions WHERE item=? AND rev IN (${ph})`, item, ...part);
+      this.db.exec(`DELETE FROM space_version_meta WHERE item=? AND rev IN (${ph})`, item, ...part);
+    }
+    return drop.length;
+  }
+
+  /// 全组织每日安全抽稀（需显式开启 ORG_VERSION_THIN）：仅扫描存在带客户端来源标识的旧版本文档
+  thinVersions(now = Date.now(), opts?: ThinVersionOptions): number {
+    const minAge = Math.max(opts?.grace ?? VERSION_GRACE, opts?.mergeGrace ?? MERGE_BASE_GRACE);
+    const items = this.db
+      .exec<{ item: string }>(
+        `SELECT v.item FROM space_versions v
+         JOIN space_version_meta m ON m.item=v.item AND m.rev=v.rev
+         WHERE v.rev > 1 AND m.client IS NOT NULL AND m.client != '' AND v.modified <= ?
+         GROUP BY v.item HAVING COUNT(*) >= 1`,
+        now - minAge,
+      )
+      .toArray();
+    let total = 0;
+    for (const { item } of items) total += this.thinItemVersions(item, now, opts);
+    return total;
   }
 
   deadlines(item?: string) {
@@ -356,27 +418,159 @@ export class Spaces {
       .toArray()
       .map((m) => ({ ...m, canEdit: !!m.canEdit }));
   }
-  private search(space: string, actor: string, admin: boolean, q: string, limit = 50,manager=false) {
-    const result: Item[] = [];
-    const blocked=new Set(this.hidden(actor,manager,space));
+  private search(space: string, actor: string, admin: boolean, q: string, limit = 50, manager = false) {
+    if (limit <= 0) return [];
+    const blocked = new Set(this.hidden(actor, manager, space));
     const tag = q.replace(/^(#|tag:)/, "");
-    // 不把命中条件和 LIMIT 下推到 SQL：按 modified 走 space_items_list 索引，游标边读边算，
-    // 凑够 limit 条就停。下推后在 workerd 里反而更慢（1 万篇规模下罕见词检索约 3 倍，test/perf-scale.mjs 的「企业检索 并发 10」），
-    // 而且 LIMIT 先于 blocked 生效，最新的一批文档对读者隐藏时结果会变少甚至为空（test/space-search-tables.test.ts）
-    const items = this.db.exec<ItemRow & { matched: number }>(
-      `SELECT i.*,
-      (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
-        SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0)) matched
-      FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
-      WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
-      q, q, q, space,
-    );
-    for (const { matched, ...i } of items) {
-      if(blocked.has(i.id))continue;
-      const tags=meta(i).tags??[];
-      if (tags.some(t=>t.toLowerCase()===tag||t.toLowerCase().startsWith(tag+"/")) || matched || (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q)))
-        result.push(meta(i));
-      if (result.length >= limit) break;
+    const itemSelect = "i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra";
+    const matchesTag = (i: ItemRow) => {
+      if (!tag) return false;
+      const tags = meta(i).tags ?? [];
+      return tags.some((t) => t.toLowerCase() === tag || t.toLowerCase().startsWith(tag + "/"));
+    };
+    const ftsQuery = buildTextQuery([q]);
+    const ftsReady = ftsQuery ? backfillTextSearch(this.db, "space_items", 256) : false;
+    if (ftsQuery && ftsReady) {
+      // 四路独立流（FTS5 标题/正文、带标签项部分索引、表格部分索引、可见评论）共享同一确定全序
+      // (modified DESC, rowid DESC) 各自凑满 limit 条即停，合并去重后按同一全序取前 limit 条：
+      // 响应投影、排序与结果集合和回退扫描 100% 等价，且 blocked 过滤在计数前执行。
+      const found = new Map<string, ItemRow & { rid: number }>();
+      const add = (i: ItemRow & { rid: number }) => { if (!found.has(i.id)) found.set(i.id, i); };
+      const fts = textSearchTable("space_items");
+      let textHits = 0;
+      for (const { body, ...i } of this.db.exec<ItemRow & { rid: number; body: string }>(
+        `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+         FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+         WHERE i.space=? AND i.deleted=0
+           AND i.rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+         ORDER BY i.modified DESC, i.rowid DESC`,
+        space,
+        ftsQuery.all,
+      )) {
+        if (blocked.has(i.id)) continue;
+        if (i.title.toLowerCase().includes(q) || body.toLowerCase().includes(q)) {
+          add(i);
+          if (++textHits >= limit) break;
+        }
+      }
+      if (tag) {
+        let tagHits = 0;
+        for (const i of this.db.exec<ItemRow & { rid: number }>(
+          `SELECT rowid AS rid,${itemCols} FROM space_items
+           WHERE space=? AND deleted=0 AND json_array_length(extra,'$.tags')>0
+           ORDER BY modified DESC, rowid DESC`,
+          space,
+        )) {
+          if (blocked.has(i.id)) continue;
+          if (matchesTag(i)) {
+            add(i);
+            if (++tagHits >= limit) break;
+          }
+        }
+      }
+      let tableHits = 0;
+      for (const i of this.db.exec<ItemRow & { rid: number }>(
+        `SELECT rowid AS rid,${itemCols} FROM space_items
+         WHERE space=? AND deleted=0 AND kind='table'
+         ORDER BY modified DESC, rowid DESC`,
+        space,
+      )) {
+        if (blocked.has(i.id)) continue;
+        if (new SpaceTables(this.db, i.id, actor, admin).matches(q)) {
+          add(i);
+          if (++tableHits >= limit) break;
+        }
+      }
+      let commentHits = 0;
+      const commentSeen = new Set<string>();
+      for (const { ctext, ...i } of this.db.exec<ItemRow & { rid: number; ctext: string }>(
+        `SELECT i.rowid AS rid,${itemSelect},c.text AS ctext
+         FROM space_visible_comments_v2 c JOIN space_items i ON i.id=c.item
+         WHERE i.space=? AND i.deleted=0
+         ORDER BY i.modified DESC, i.rowid DESC`,
+        space,
+      )) {
+        if (blocked.has(i.id) || commentSeen.has(i.id)) continue;
+        if (ctext.toLowerCase().includes(q)) {
+          commentSeen.add(i.id);
+          add(i);
+          if (++commentHits >= limit) break;
+        }
+      }
+      return [...found.values()]
+        .sort((a, b) => b.modified - a.modified || b.rid - a.rid)
+        .slice(0, limit)
+        .map(({ rid: _rid, ...row }) => meta(row));
+    }
+    // 回退路径（无 FTS5、正在回填、持续索引异常或单 ASCII 字符查询）：
+    // 按同一全序 (modified DESC, rowid DESC) 键集分页（每批 64 条），全部在 JS 中以统一 Unicode
+    // toLowerCase().includes() 语义核验标题、正文、标签、表格与可见评论，与 FTS 路径完全等价且内存有界。
+    const result: Item[] = [];
+    const PAGE = 64;
+    let cursorModified: number | null = null;
+    let cursorRowid: number | null = null;
+    while (result.length < limit) {
+      const batch: (ItemRow & { rid: number; body: string })[] = (cursorModified === null
+        ? this.db.exec<ItemRow & { rid: number; body: string }>(
+            `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+             FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+             WHERE i.space=? AND i.deleted=0
+             ORDER BY i.modified DESC, i.rowid DESC LIMIT ?`,
+            space,
+            PAGE,
+          )
+        : this.db.exec<ItemRow & { rid: number; body: string }>(
+            `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+             FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+             WHERE i.space=? AND i.deleted=0
+               AND (i.modified < ? OR (i.modified = ? AND i.rowid < ?))
+             ORDER BY i.modified DESC, i.rowid DESC LIMIT ?`,
+            space,
+            cursorModified,
+            cursorModified,
+            cursorRowid,
+            PAGE,
+          )
+      ).toArray();
+      if (!batch.length) break;
+      const last = batch[batch.length - 1];
+      cursorModified = last.modified;
+      cursorRowid = last.rid;
+
+      // 先对当前批做直接匹配（标题/正文/标签/表格），仅对未直接命中的可见项批量查一次可见评论
+      const needCommentIds: string[] = [];
+      const directHit = new Set<string>();
+      for (const { body, rid: _rid, ...i } of batch) {
+        if (blocked.has(i.id)) continue;
+        if (
+          i.title.toLowerCase().includes(q) ||
+          body.toLowerCase().includes(q) ||
+          matchesTag(i) ||
+          (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q))
+        ) {
+          directHit.add(i.id);
+        } else {
+          needCommentIds.push(i.id);
+        }
+      }
+      const commentHit = new Set<string>();
+      if (needCommentIds.length) {
+        const ph = needCommentIds.map(() => "?").join(",");
+        for (const c of this.db.exec<{ item: string; text: string }>(
+          `SELECT item,text FROM space_visible_comments_v2 WHERE item IN (${ph})`,
+          ...needCommentIds,
+        )) {
+          if (!commentHit.has(c.item) && c.text.toLowerCase().includes(q)) commentHit.add(c.item);
+        }
+      }
+      for (const { body: _body, rid: _rid, ...i } of batch) {
+        if (blocked.has(i.id)) continue;
+        if (directHit.has(i.id) || commentHit.has(i.id)) {
+          result.push(meta(i));
+          if (result.length >= limit) break;
+        }
+      }
+      if (batch.length < PAGE) break;
     }
     return result;
   }
@@ -849,6 +1043,7 @@ export class Spaces {
         JSON.stringify(extra),
       );
       db.exec("INSERT INTO space_versions VALUES (?,1,?,?,?)", key, text, actor, now);
+      syncSpaceItemTextSearch(db, key);
       if(originalAccess?.version)setAccess(db,key,{...originalAccess,version:0});
       if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
@@ -1440,6 +1635,16 @@ export class Spaces {
         }
       }
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);
+      const client = typeof b.client === "string" && b.client.trim() ? short(b.client, 128) : null;
+      if (op === "save" && (client || merged)) {
+        db.exec(
+          "INSERT OR REPLACE INTO space_version_meta(item,rev,client,merged) VALUES(?,?,?,?)",
+          id,
+          item.rev + 1,
+          client,
+          Number(merged),
+        );
+      }
       db.exec(
         "UPDATE space_items SET rev=rev+1,modified=?,title=?,extra=?,deleted=? WHERE id=?",
         now,
@@ -1448,6 +1653,8 @@ export class Spaces {
         deleted,
         id,
       );
+      syncSpaceItemTextSearch(db, id);
+      if (this.thinEnabled && op === "save" && item.rev + 1 >= 3) this.thinItemVersions(id, now);
       if (op !== "save")
         record(
           db,
@@ -1488,4 +1695,103 @@ export class Spaces {
     this.notify(s.id, assignee, actor, id, "task");
     return { assignee, due, done: b.done === true };
   }
+}
+
+const VERSION_GRACE = 10 * 60_000;
+const VERSION_WINDOW = 10 * 60_000;
+const MERGE_BASE_KEEP_REVS = 20;
+const MERGE_BASE_GRACE = 24 * 60 * 60_000;
+const SYSTEM_AUTHORS = new Set(["组织通讯录", "system", "assistant", "助理"]);
+
+export interface SpaceVersionRow {
+  rev: number;
+  author: string | null;
+  modified: number | null;
+  client?: string | null;
+  merged?: number | boolean | null;
+}
+
+export interface ThinVersionOptions {
+  grace?: number;
+  window?: number;
+  mergeKeepRevs?: number;
+  mergeGrace?: number;
+}
+
+function validTimestamp(t: unknown): t is number {
+  return typeof t === "number" && Number.isFinite(t) && t > 0;
+}
+
+/// 同客户端连续自动保存的安全抽稀：rows 须按 rev 升序。
+/// 保守保留以下全部版本：
+/// 1. 第 1 版（rev <= 1）、当前版（最后一条）与所有被 space_activity 引用的版本；
+/// 2. 独立于 10 分钟宽限期的近期合并基准（最近 mergeKeepRevs 版，或距 now 不足 mergeGrace 的版本）；
+/// 3. 缺来源标识（client 为空）、合并版（merged=1）、空作者或系统作者（如「组织通讯录」）；
+/// 4. 缺失/非法/回拨/乱序时间戳（任一连续编辑间隔不在 [0, window) 内）；
+/// 5. 跨作者/跨客户端编辑边界，以及连续会话的开头、每隔 window 的节点与会话结尾版。
+export function thinSpaceVersions(
+  rows: readonly SpaceVersionRow[],
+  protectedRevs: ReadonlySet<number>,
+  now: number,
+  opts: ThinVersionOptions = {},
+): number[] {
+  const grace = opts.grace ?? VERSION_GRACE;
+  const window = opts.window ?? VERSION_WINDOW;
+  const mergeKeepRevs = opts.mergeKeepRevs ?? MERGE_BASE_KEEP_REVS;
+  const mergeGrace = opts.mergeGrace ?? MERGE_BASE_GRACE;
+  if (!validTimestamp(now) || !(window > 0)) return [];
+  const minAge = Math.max(grace, mergeGrace);
+
+  const drop: number[] = [];
+  let keptAt = -Infinity;
+  let maxTime = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], prev = rows[i - 1], next = rows[i + 1];
+    const author = typeof r.author === "string" ? r.author.trim() : "";
+    const client = typeof r.client === "string" ? r.client.trim() : "";
+    const prevAuthor = typeof prev?.author === "string" ? prev.author.trim() : "";
+    const nextAuthor = typeof next?.author === "string" ? next.author.trim() : "";
+    const prevClient = typeof prev?.client === "string" ? prev.client.trim() : "";
+    const nextClient = typeof next?.client === "string" ? next.client.trim() : "";
+
+    const rTime = validTimestamp(r.modified) ? r.modified : null;
+    const prevTime = validTimestamp(prev?.modified) ? prev!.modified : null;
+    const nextTime = validTimestamp(next?.modified) ? next!.modified : null;
+    const rolledBack = rTime !== null && rTime < maxTime;
+
+    const isProtected =
+      r.rev <= 1 ||
+      !prev ||
+      !next ||
+      protectedRevs.has(r.rev) ||
+      rows.length - 1 - i < mergeKeepRevs ||
+      !author ||
+      SYSTEM_AUTHORS.has(author) ||
+      !client ||
+      Boolean(r.merged) ||
+      rTime === null ||
+      prevTime === null ||
+      nextTime === null ||
+      rolledBack ||
+      now - rTime < minAge;
+
+    if (!isProtected && rTime !== null && prevTime !== null && nextTime !== null) {
+      const sameSource = prevAuthor === author && nextAuthor === author && prevClient === client && nextClient === client;
+      const monotonic = rTime >= prevTime && nextTime >= rTime;
+      const sinceKept = rTime - keptAt;
+      const toNext = nextTime - rTime;
+      if (sameSource && monotonic && sinceKept >= 0 && sinceKept < window && toNext >= 0 && toNext < window) {
+        drop.push(r.rev);
+        maxTime = Math.max(maxTime, rTime);
+        continue;
+      }
+    }
+    if (rTime === null || rolledBack) {
+      keptAt = -Infinity;
+    } else {
+      keptAt = rTime;
+      maxTime = Math.max(maxTime, rTime);
+    }
+  }
+  return drop;
 }

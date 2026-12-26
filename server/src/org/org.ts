@@ -3,6 +3,7 @@ import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
 import { relevantPassages } from "../rag/compare";
+import { backfillTextSearch } from "../rag/textSearch";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
@@ -101,7 +102,8 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
-    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
+    const thinVersions = /^(1|on|true)$/i.test((env.ORG_VERSION_THIN ?? "").trim());
+    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", thinVersions);
     initRoster(this.sql);
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
@@ -280,7 +282,12 @@ export class Org extends DurableObject<Env> {
         // maintenance work on its own cadence, including the daily sweep.
         if(!this.pending() && Number(this.kv("maintenance.at"))>Date.now())return;
       }
-      this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
+      const thin = /^(1|on|true)$/i.test((this.env.ORG_VERSION_THIN ?? "").trim());
+      this.ctx.storage.transactionSync(() => {
+        this.spaces.deadlines();
+        backfillTextSearch(this.sql, "space_items", 256);
+        if (this.id && thin) this.spaces.thinVersions(Date.now());
+      });
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
       // 很旧的文档历史版本：默认永久保留。删历史是找不回来的，要管理员明确设了 ORG_VERSION_KEEP_DAYS（天数）才清理
