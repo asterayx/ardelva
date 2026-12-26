@@ -11,6 +11,7 @@ interface NotesState {
   /// id → 笔记（不含已删除）
   notes: Record<string, NoteMeta>;
   seq: number;
+  version: number;
   loaded: boolean;
   error: string | null;
   refresh(): Promise<void>;
@@ -23,6 +24,7 @@ let again = false;
 export const useNotes = create<NotesState>((set, get) => ({
   notes: {},
   seq: 0,
+  version: 0,
   loaded: false,
   error: null,
   async refresh() {
@@ -54,13 +56,19 @@ export const useNotes = create<NotesState>((set, get) => ({
   },
   apply(list) {
     if (!list.length) return;
-    const notes = { ...get().notes };
+    const prev = get().notes;
+    const notes = { ...prev };
+    let changed = false;
     for (const n of list) {
       if (notes[n.id]?.seq > n.seq) continue;
-      if (n.deleted) delete notes[n.id];
-      else notes[n.id] = n;
+      if (n.deleted) {
+        if (n.id in notes) { delete notes[n.id]; changed = true; }
+      } else {
+        notes[n.id] = n;
+        changed = true;
+      }
     }
-    set({ notes });
+    if (changed) set((s) => ({ notes, version: s.version + 1 }));
   },
 }));
 
@@ -77,6 +85,12 @@ const q = (o: Record<string, string | number | undefined | null>) =>
 
 /// 这个标签页的标识：服务器据此认出同一个标签页接连上传的各版（同一个浏览器的不同标签页算不同的客户端）
 export const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
+
+let tabPresenceEpoch = 0;
+/// 标签页内单调递增的在线状态代次：组件卸载重挂不回零，保证同标签立即重入不被 25 秒离开记录拦截
+export function nextPresenceEpoch(): number {
+  return ++tabPresenceEpoch;
+}
 
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
@@ -96,7 +110,7 @@ export const NotesAPI = {
     upload<ImportResult>(`/notes/import?${q({ name: file.name, folder, direct: direct ? "1" : "0" })}`, file, onProgress),
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
-  save: async (body: { id?: string; path: string; baseRev: number; content: string; client?: string }, opts?: { keepalive?: boolean }) => {
+  save: async (body: { id?: string; path: string; baseRev: number; content: string; client?: string; strictRev?: boolean }, opts?: { keepalive?: boolean }) => {
     const keepalive = !!opts?.keepalive && new Blob([body.content]).size < 60_000;
     const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: body.client ?? TAB_CLIENT }, keepalive ? { keepalive } : undefined);
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
@@ -173,7 +187,33 @@ export const NotesAPI = {
   },
   /// 第一次用时放进默认模板（服务器只放一次）；restore：用户点了「补回默认模板」，删掉的也重新放一份
   seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}, restore = false) => api<{ seeded: string[] }>("POST", `/notes/seed-templates${restore ? "?restore=1" : ""}`,prefs),
-  backlinks: (path: string) => api<{ note: NoteMeta; lines: string[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
+  backlinks: (path: string) => api<{ note: NoteMeta; lines: string[]; matches?: { line: number; text: string }[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
+  unlinkedMentions: (path: string) => api<{
+    items: { note: NoteMeta; sourceRev: number; targetId: string; matches: import("../../src/notes/paths").UnlinkedMentionMatch[] }[];
+    truncated: boolean;
+  }>("GET", `/notes/mentions?${q({ path })}`),
+  exportDocx: async (id: string): Promise<Blob> => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await libraryFetch(`/notes/export/docx?${q({ id })}`, { headers: h });
+    if (!res.ok) {
+      const msg = await res.json().then((d: { error?: string }) => d?.error).catch(() => "");
+      throw new APIError(msg || t("导出失败（{status}）", { status: res.status }), res.status);
+    }
+    return res.blob();
+  },
+  exportZip: async (id: string): Promise<{ blob: Blob; missing: string[] }> => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await libraryFetch(`/notes/export/zip?${q({ id })}`, { headers: h });
+    if (!res.ok) {
+      const msg = await res.json().then((d: { error?: string }) => d?.error).catch(() => "");
+      throw new APIError(msg || t("导出失败（{status}）", { status: res.status }), res.status);
+    }
+    const rawMissing = res.headers.get("x-export-missing");
+    const missing = rawMissing ? decodeURIComponent(rawMissing).split(",").filter(Boolean) : [];
+    return { blob: await res.blob(), missing };
+  },
   search: (text: string) => api<{ note: NoteMeta; snippet: string }[]>("GET", `/notes/search?${q({ q: text })}`),
   revisions: (id: string) => api<{ rev: number; mtime: number; device: string | null; size: number }[]>("GET", `/notes/revisions?${q({ id })}`),
   revision: (id: string, rev: number) => api<{ rev: number; content: string }>("GET", `/notes/revisions?${q({ id, rev })}`),
@@ -225,7 +265,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
 
 // MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
 
-export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge } from "../../src/notes/paths";
+export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, findUnlinkedMentionsInMarkdown, resolveValidatedMention, buildDisambiguatedWikiLink, safeFileName, linkKey, MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, importSizeLimit, markdownTooLarge, type UnlinkedMentionMatch } from "../../src/notes/paths";
 
 const blobCache = new Map<string, {url:Promise<string>;size:number}>();
 const mobileReader = () => matchMedia("(max-width: 820px), (pointer: coarse)").matches;

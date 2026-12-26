@@ -66,6 +66,8 @@ export class Spaces {
       headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
     });
   }
+  private presenceMap = new Map<string, Map<string, { actor: string; name: string; client: string; editing: boolean; at: number; epoch: number }>>();
+  private presenceDeparted = new Map<string, Map<string, { epoch: number; at: number }>>();
   constructor(
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
@@ -1106,7 +1108,7 @@ export class Spaces {
       const reader=new AuthorizedTable(new TeamEngine(db,id,actor,admin),b.lang==="en"?"en":"zh");
       try { return reader.view(b.spec,b.page); } catch(e) { if(e instanceof ViewError) throw new SpaceError(e.message,e.status,{code:e.code,path:e.path}); throw e; }
     }
-    const storedText = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
+    const storedText = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview", "presence"].includes(op)
       ? ""
       : this.version(id, item.rev);
     const text = item.kind === "task" ? taskDocument(storedText, item, this.members(), !item.taskMarkdown) : storedText;
@@ -1282,6 +1284,147 @@ export class Spaces {
       });
       if (op !== "activity") this.audit(actor, "space." + op, id);
       return result;
+    }
+    if (op === "presence") {
+      const TTL = 25_000;
+      const MAX_ROOMS = 200;
+      const MAX_CLIENTS_PER_ROOM = 100;
+      const client = typeof b.client === "string" && b.client ? short(b.client, 64) : "default";
+      const reqEpoch = typeof b.epoch === "number" && Number.isFinite(b.epoch) && b.epoch > 0 ? Math.floor(b.epoch) : 0;
+      const key = `${actor}:${client}`;
+
+      // 1. 先清理过期房间与离开记录，再决定是否新建房间（避免新建空房间被立即误删）
+      if (this.presenceMap.size >= MAX_ROOMS) {
+        for (const [docId, r] of this.presenceMap) {
+          for (const [k, v] of r) if (now - v.at > TTL) r.delete(k);
+          if (!r.size) this.presenceMap.delete(docId);
+        }
+      }
+      if (this.presenceDeparted.size >= MAX_ROOMS) {
+        for (const [docId, dep] of this.presenceDeparted) {
+          for (const [k, v] of dep) if (now - v.at > TTL) dep.delete(k);
+          if (!dep.size) this.presenceDeparted.delete(docId);
+        }
+      }
+
+      let room = this.presenceMap.get(id);
+      if (room) {
+        for (const [k, v] of room) {
+          if (now - v.at > TTL) room.delete(k);
+        }
+      }
+      let depRoom = this.presenceDeparted.get(id);
+      if (depRoom) {
+        for (const [k, v] of depRoom) {
+          if (now - v.at > TTL) depRoom.delete(k);
+        }
+        if (!depRoom.size) {
+          this.presenceDeparted.delete(id);
+          depRoom = undefined;
+        }
+      }
+
+      if (b.leave === true) {
+        if (reqEpoch > 0) {
+          if (!depRoom) {
+            if (this.presenceDeparted.size >= MAX_ROOMS) {
+              const firstDoc = this.presenceDeparted.keys().next().value;
+              if (firstDoc !== undefined) this.presenceDeparted.delete(firstDoc);
+            }
+            depRoom = new Map();
+            this.presenceDeparted.set(id, depRoom);
+          }
+          const prevDep = depRoom.get(key);
+          if (!prevDep || reqEpoch >= prevDep.epoch) {
+            if (!prevDep && depRoom.size >= MAX_CLIENTS_PER_ROOM) {
+              const firstKey = depRoom.keys().next().value;
+              if (firstKey !== undefined) depRoom.delete(firstKey);
+            }
+            depRoom.set(key, { epoch: reqEpoch, at: now });
+          }
+        }
+        if (room) {
+          const existing = room.get(key);
+          if (existing && (reqEpoch === 0 || reqEpoch >= existing.epoch)) {
+            room.delete(key);
+          }
+          if (!room.size) this.presenceMap.delete(id);
+        }
+        return { others: [] };
+      }
+
+      // 迟到心跳（epoch <= 已确认离开的最高代次）直接忽略，禁止复活已离开的编辑者
+      const departed = depRoom?.get(key);
+      if (departed) {
+        if (reqEpoch > 0 && reqEpoch <= departed.epoch) {
+          const others: { actor: string; name: string; editing: boolean; at: number }[] = [];
+          if (room) {
+            const byActor = new Map<string, { actor: string; name: string; editing: boolean; at: number }>();
+            for (const [k, v] of room) {
+              if (k === key) continue;
+              const prev = byActor.get(v.actor);
+              if (!prev || (!prev.editing && v.editing) || v.at > prev.at) {
+                byActor.set(v.actor, { actor: v.actor, name: v.name, editing: prev?.editing || v.editing, at: Math.max(prev?.at ?? 0, v.at) });
+              }
+            }
+            others.push(...byActor.values());
+          }
+          return { others, stale: true };
+        }
+        depRoom!.delete(key);
+        if (!depRoom!.size) this.presenceDeparted.delete(id);
+      }
+
+      // 2. 新房间超出容量上限时，淘汰最久未活跃的房间，保证新加入的活跃文档（含第 201 个）正常保留
+      if (!room) {
+        if (this.presenceMap.size >= MAX_ROOMS) {
+          let oldestDoc: string | null = null;
+          let oldestAt = Infinity;
+          for (const [docId, r] of this.presenceMap) {
+            let latest = 0;
+            for (const v of r.values()) if (v.at > latest) latest = v.at;
+            if (latest < oldestAt) { oldestAt = latest; oldestDoc = docId; }
+          }
+          if (oldestDoc) this.presenceMap.delete(oldestDoc);
+        }
+        room = new Map();
+        this.presenceMap.set(id, room);
+      } else {
+        // 刷新 LRU 顺序
+        this.presenceMap.delete(id);
+        this.presenceMap.set(id, room);
+      }
+
+      const existing = room.get(key);
+      if (!existing || reqEpoch === 0 || reqEpoch >= existing.epoch) {
+        if (!existing && room.size >= MAX_CLIENTS_PER_ROOM) {
+          let oldestKey: string | null = null;
+          let oldestAt = Infinity;
+          for (const [k, v] of room) {
+            if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
+          }
+          if (oldestKey) room.delete(oldestKey);
+        }
+        const display = this.members().find((m) => m.id === actor)?.name || actor;
+        room.set(key, {
+          actor,
+          name: display,
+          client,
+          editing: b.editing === true && editor,
+          at: now,
+          epoch: reqEpoch || (existing?.epoch ?? 0),
+        });
+      }
+
+      const byActor = new Map<string, { actor: string; name: string; editing: boolean; at: number }>();
+      for (const [k, v] of room) {
+        if (k === key) continue;
+        const prev = byActor.get(v.actor);
+        if (!prev || (!prev.editing && v.editing) || v.at > prev.at) {
+          byActor.set(v.actor, { actor: v.actor, name: v.name, editing: prev?.editing || v.editing, at: Math.max(prev?.at ?? 0, v.at) });
+        }
+      }
+      return { others: [...byActor.values()] };
     }
     if (op === "page" || op === "summary") {
       check(item.kind === "table", "表格不存在", 404);
