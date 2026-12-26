@@ -334,7 +334,7 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   searchInput.className = "cm-search-input";
   searchInput.placeholder = tr("查找…");
   searchInput.setAttribute("main-field", "true");
-  searchInput.setAttribute("aria-label", tr("查找"));
+  searchInput.setAttribute("aria-label", tr("查找内容"));
 
   const countEl = document.createElement("span");
   countEl.className = "cm-search-count";

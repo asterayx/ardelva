@@ -188,7 +188,7 @@ export const editor: Record<string, string> = {
   "展开替换": "Show replace",
   "收起替换": "Hide replace",
   "查找…": "Find…",
-  "查找": "Find",
+  "查找内容": "Find in note",
   "区分大小写": "Match case",
   "全词匹配": "Whole word",
   "正则表达式": "Regular expression",
