@@ -44,6 +44,7 @@ import {
   inlineAiDiffExtension,
   setInlineAiDiff,
 } from "../web/ui/notes/InlineAiDiff";
+import { TAB_CLIENT, nextPresenceEpoch } from "../web/lib/notes";
 
 test("P0-B: 图片尺寸语法解析与拖拽调宽写回", () => {
   assert.deepEqual(parseImageSpec("400"), { alt: "", width: 400, height: null });
@@ -797,4 +798,166 @@ test("R2 P1-14: Spaces 在线状态 ping(3) -> leave(5) -> 迟到 ping(4) 不复
   assert.equal(seenAfterRejoin.others.length, 1);
   assert.equal(seenAfterRejoin.others[0].actor, "u1");
 });
+
+test("R3 P0-03: 列表/引用嵌套围栏与缩进代码双向对照 — 不打包示例 private.pdf、正文 visible.pdf 正常打包改写", async () => {
+  const { s, blobs } = makeNotesFixture();
+  await s.saveBlob("private.pdf", new Uint8Array([1, 2, 3, 4]), "application/pdf", "web");
+  await s.saveBlob("visible.pdf", new Uint8Array([5, 6, 7, 8]), "application/pdf", "web");
+  const privBlob = [...blobs.values()][0];
+  const visBlob = [...blobs.values()][1];
+
+  const cases: { name: string; content: string; expectedMd: string }[] = [
+    {
+      name: "list-fence.md",
+      content: "- ~~~\n  [[private.pdf]]\n  ~~~\n\n[[visible.pdf]]\n",
+      expectedMd: "- ~~~\n  [[private.pdf]]\n  ~~~\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "list-indented-first.md",
+      content: "-     [[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "-     [[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "quote-list-fence.md",
+      content: "> - ~~~\n>   [[private.pdf]]\n>   ~~~\n\n[[visible.pdf]]\n",
+      expectedMd: "> - ~~~\n>   [[private.pdf]]\n>   ~~~\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "list-quote-fence.md",
+      content: "- > ~~~\n  > [[private.pdf]]\n  > ~~~\n\n[[visible.pdf]]\n",
+      expectedMd: "- > ~~~\n  > [[private.pdf]]\n  > ~~~\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "list-unclosed-fence.md",
+      content: "- ~~~\n  [[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "- ~~~\n  [[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "ordered-list-fence.md",
+      content: "10. ~~~\n    [[private.pdf]]\n    ~~~\n\n[[visible.pdf]]\n",
+      expectedMd: "10. ~~~\n    [[private.pdf]]\n    ~~~\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+  ];
+
+  let expectedVisReads = 0;
+  for (const c of cases) {
+    const saved = await s.saveMd({ path: c.name, baseRev: 0, content: c.content }, "web");
+    const z = await s.exportZip({ id: saved.note.id });
+    expectedVisReads++;
+    const reader = readZip(z.data);
+    assert.deepEqual(reader.names().sort(), ["assets/visible.pdf", c.name], `${c.name} 必须只打包 visible.pdf 不打包 private.pdf`);
+    assert.equal(await reader.text(c.name), c.expectedMd, `${c.name} 代码示例原样保留、仅正文改写`);
+  }
+  assert.equal(privBlob.arrayBufferCalls, 0, "列表/引用代码中的 private.pdf 全程不得读取");
+  assert.equal(visBlob.arrayBufferCalls, expectedVisReads, "正文 visible.pdf 每次均正常读取");
+});
+
+test("R3 P0-02 & P1-10: Unicode U+0130 原串偏移、列表代码与引用式链接排除、第 201 候选流式歧义拒绝与 4 万字密集单行线性性能", () => {
+  // 1. Unicode U+0130 (İ) 展开不导致原串偏移错位
+  const unicodeDoc = "\u0130  项目!";
+  const uHits = findUnlinkedMentionsInMarkdown(unicodeDoc, ["项目"], 10, { allPerLine: true });
+  assert.equal(uHits.length, 1);
+  assert.equal(uHits[0].from, 3);
+  assert.equal(uHits[0].to, 5);
+  assert.equal(uHits[0].matched, "项目");
+  assert.equal(unicodeDoc.slice(uHits[0].from, uHits[0].to), "项目");
+  const uResolved = resolveValidatedMention(unicodeDoc, uHits[0], true);
+  assert.deepEqual(uResolved, { from: 3, to: 5, matched: "项目" });
+  const uReplaced = unicodeDoc.slice(0, uResolved!.from) + "[[项目]]" + unicodeDoc.slice(uResolved!.to);
+  assert.equal(uReplaced, "\u0130  [[项目]]!");
+
+  // 2. 列表内围栏代码与引用式链接均不命中，仅正文命中
+  const listCodeDoc = "- ~~~\n  Alpha\n  ~~~\n\nAlpha";
+  const lHits = findUnlinkedMentionsInMarkdown(listCodeDoc, ["Alpha"], 10, { allPerLine: true });
+  assert.equal(lHits.length, 1);
+  assert.equal(lHits[0].from, listCodeDoc.lastIndexOf("Alpha"));
+  const lResolved = resolveValidatedMention(listCodeDoc, lHits[0], true);
+  assert.ok(lResolved);
+  assert.equal(
+    listCodeDoc.slice(0, lResolved!.from) + "[[Alpha]]" + listCodeDoc.slice(lResolved!.to),
+    "- ~~~\n  Alpha\n  ~~~\n\n[[Alpha]]",
+  );
+
+  // 引用式链接（完整 / 折叠 / 简写）及其定义行均排除
+  const refFull = "[Alpha][ref]\n\n[ref]: https://foo";
+  assert.equal(findUnlinkedMentionsInMarkdown(refFull, ["Alpha"], 10, { allPerLine: true }).length, 0);
+  const refCollapsed = "[Alpha][]\n\n[Alpha]: https://foo";
+  assert.equal(findUnlinkedMentionsInMarkdown(refCollapsed, ["Alpha"], 10, { allPerLine: true }).length, 0);
+  const refShortcut = "[Alpha]\n\n[alpha]: https://foo";
+  assert.equal(findUnlinkedMentionsInMarkdown(refShortcut, ["Alpha"], 10, { allPerLine: true }).length, 0);
+
+  // 3. 第 201 个重复候选不被 200 上限截断，revMatched=false 时流式判歧义拒绝写回
+  const oldHit = findUnlinkedMentionsInMarkdown("old Alpha", ["Alpha"], 10, { allPerLine: true })[0];
+  assert.ok(oldHit);
+  const doc201 = "old Alpha\n" + "x Alpha\n".repeat(199) + "old Alpha";
+  assert.equal(resolveValidatedMention(doc201, oldHit, false), null, "第 201 个相同候选必须触发歧义拒绝");
+
+  // 超过 200 条但上下文唯一时，仍能正确定位写回
+  const uniqueDoc251 = "x Alpha\n".repeat(250) + "old Alpha";
+  const uniqueResolved = resolveValidatedMention(uniqueDoc251, oldHit, false);
+  assert.ok(uniqueResolved);
+  assert.equal(uniqueResolved!.from, uniqueDoc251.lastIndexOf("Alpha"));
+
+  // 超过安全预算（>50,000 命中）未证实唯一时，fail-closed 拒绝写回
+  const overBudgetDoc = "old Alpha\n" + "x Alpha\n".repeat(50_005);
+  assert.equal(resolveValidatedMention(overBudgetDoc, oldHit, false), null, "超预算未扫描全文必须 fail-closed 拒绝");
+
+  // 4. P1-10: 40,000 字密集单行线性扫描与流式早停（原需 ~2.6s，现应在数十毫秒内完成）
+  const denseLine = "甲".repeat(40_000);
+  const denseHit = findUnlinkedMentionsInMarkdown("甲甲甲", ["甲"], 1, { allPerLine: true })[0];
+  assert.ok(denseHit);
+  const t0 = performance.now();
+  const denseRes = resolveValidatedMention(denseLine, denseHit, false);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(denseRes, null);
+  assert.ok(elapsedMs < 300, `40,000 字密集单行写回校验应保持线性耗时，实测 ${elapsedMs.toFixed(1)}ms`);
+
+  // 40,000 密集字末尾带唯一上下文锚点，仍可线性扫描并精确写回
+  const denseUniqueDoc = denseLine + "独特甲!";
+  const tailHit = findUnlinkedMentionsInMarkdown("独特甲!", ["甲"], 1, { allPerLine: true })[0];
+  const t1 = performance.now();
+  const tailRes = resolveValidatedMention(denseUniqueDoc, tailHit, false);
+  const tailMs = performance.now() - t1;
+  assert.deepEqual(tailRes, { from: 40_002, to: 40_003, matched: "甲" });
+  assert.ok(tailMs < 500, `40,000 字全行线性扫描应在 500ms 内完成，实测 ${tailMs.toFixed(1)}ms`);
+});
+
+test("R3 P1-14: 同标签页卸载后立即重挂载使用单调递增代次，不被 25 秒离开记录拦截且仍拦截迟到心跳", () => {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('u1','甲','active'),('u2','乙','active')");
+  const spaces = new Spaces(db, () => {}, true);
+  db.exec("INSERT INTO spaces VALUES('space','研发','u1',0,1)");
+  db.exec("INSERT INTO space_grants VALUES('space','u:u2','editor')");
+  const call = (actor: string, op: string, id: string, body: Record<string, unknown> = {}) =>
+    spaces.run(actor, "POST", ["spaces", "space", op, id], body, false) as any;
+
+  const docId = call("u1", "create", "", { kind: "note", title: "Remount", text: "x" }).id as string;
+
+  // 挂载 #1：连续心跳后卸载发送 leave
+  const e1 = nextPresenceEpoch();
+  const e2 = nextPresenceEpoch(); // 模拟飞行中迟到心跳
+  const eLeave = nextPresenceEpoch();
+  assert.ok(e1 < e2 && e2 < eLeave);
+
+  call("u1", "presence", docId, { client: TAB_CLIENT, editing: true, epoch: e1 });
+  call("u1", "presence", docId, { client: TAB_CLIENT, leave: true, epoch: eLeave });
+
+  // 迟到心跳 e2 (<= eLeave) 仍被拦截
+  const stale = call("u1", "presence", docId, { client: TAB_CLIENT, editing: true, epoch: e2 });
+  assert.equal(stale.stale, true);
+  assert.equal(call("u2", "presence", docId, { client: "other-tab", editing: false, epoch: 1 }).others.length, 0);
+
+  // 同标签页立即重挂载 #2：nextPresenceEpoch() 单调递增 (> eLeave)，服务端立即恢复可见
+  const eRemount = nextPresenceEpoch();
+  assert.ok(eRemount > eLeave);
+  const rejoined = call("u1", "presence", docId, { client: TAB_CLIENT, editing: true, epoch: eRemount });
+  assert.notEqual(rejoined.stale, true);
+  const seen = call("u2", "presence", docId, { client: "other-tab", editing: false, epoch: 2 });
+  assert.equal(seen.others.length, 1);
+  assert.equal(seen.others[0].actor, "u1");
+});
+
 

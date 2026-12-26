@@ -86,6 +86,12 @@ const q = (o: Record<string, string | number | undefined | null>) =>
 /// 这个标签页的标识：服务器据此认出同一个标签页接连上传的各版（同一个浏览器的不同标签页算不同的客户端）
 export const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
+let tabPresenceEpoch = 0;
+/// 标签页内单调递增的在线状态代次：组件卸载重挂不回零，保证同标签立即重入不被 25 秒离开记录拦截
+export function nextPresenceEpoch(): number {
+  return ++tabPresenceEpoch;
+}
+
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
 export type { ImportResult } from "../../src/notes/importer";

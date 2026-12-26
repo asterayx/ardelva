@@ -104,28 +104,62 @@ function replaceWithSpacesPreserveNewlines(s: string): string {
   return s.replace(/[^\n]/g, " ");
 }
 
-function leadingColumns(s: string): { cols: number; rest: string } {
-  let cols = 0;
+function advanceColumns(s: string, startCol = 0): { cols: number; rest: string } {
+  let col = startCol;
   let i = 0;
   while (i < s.length) {
-    if (s[i] === " ") { cols++; i++; }
-    else if (s[i] === "\t") { cols += 4 - (cols % 4); i++; }
-    else break;
+    if (s[i] === " ") {
+      col++;
+      i++;
+    } else if (s[i] === "\t") {
+      col += 4 - (col % 4);
+      i++;
+    } else {
+      break;
+    }
   }
-  return { cols, rest: s.slice(i) };
+  return { cols: col - startCol, rest: s.slice(i) };
 }
 
-function stripBlockquotePrefix(line: string): { depth: number; inner: string } {
-  let depth = 0;
-  let rest = line;
-  for (;;) {
-    const m = /^[ \t]{0,3}>[ \t]?(.*)$/.exec(rest);
-    if (!m) break;
-    depth++;
-    rest = m[1];
+function stripLeadingCols(s: string, startCol: number, count: number): { ok: boolean; rest: string; newCol: number } {
+  let col = startCol;
+  let i = 0;
+  while (i < s.length && col - startCol < count) {
+    if (s[i] === " ") {
+      col++;
+      i++;
+    } else if (s[i] === "\t") {
+      const next = col + (4 - (col % 4));
+      if (next - startCol > count) {
+        const rem = next - startCol - count;
+        return { ok: true, rest: " ".repeat(rem) + s.slice(i + 1), newCol: startCol + count };
+      }
+      col = next;
+      i++;
+    } else {
+      return { ok: false, rest: s, newCol: startCol };
+    }
   }
-  return { depth, inner: rest };
+  if (col - startCol < count) return { ok: false, rest: s, newCol: startCol };
+  return { ok: true, rest: s.slice(i), newCol: startCol + count };
 }
+
+function stripBlockquoteOnce(s: string, startCol: number): { ok: boolean; rest: string } {
+  const { cols, rest } = advanceColumns(s, startCol);
+  if (cols > 3 || !rest.startsWith(">")) return { ok: false, rest: s };
+  const afterGtCol = startCol + cols + 1;
+  if (rest[1] === " ") return { ok: true, rest: rest.slice(2) };
+  if (rest[1] === "\t") {
+    const tabWidth = 4 - (afterGtCol % 4);
+    const rem = Math.max(0, tabWidth - 1);
+    return { ok: true, rest: " ".repeat(rem) + rest.slice(2) };
+  }
+  return { ok: true, rest: rest.slice(1) };
+}
+
+type BlockContainer =
+  | { kind: "quote" }
+  | { kind: "list"; width: number };
 
 /// 保留原文长度与换行符，屏蔽可选 YAML frontmatter、围栏代码块（含引用块/列表内）、缩进代码块、行内代码、HTML 注释与 Obsidian %% 注释
 export function maskMarkdownCode(md: string, opts?: { includeFrontmatter?: boolean; maskFrontmatter?: boolean }): string {
@@ -142,87 +176,167 @@ export function maskMarkdownCode(md: string, opts?: { includeFrontmatter?: boole
     }
   }
 
-  // 2. 逐行屏蔽围栏代码块（含引用块/列表内）与 CommonMark 4 空格/Tab 缩进代码块
-  let inFence: { ch: string; len: number; quoteDepth: number; maxCloseIndent: number } | null = null;
+  // 2. 逐行按 CommonMark 容器栈（引用块 > 与列表项缩进）屏蔽围栏代码块与 4 空格/Tab 缩进代码块
+  const containers: BlockContainer[] = [];
+  let inFence: { ch: string; len: number; containerDepth: number } | null = null;
   let prevLineKind: "blank" | "indented" | "prose" = "blank";
-  let prevQuoteDepth = 0;
-  let listContentIndent: number | null = null;
 
-  let rest = pos;
-  while (rest < md.length) {
-    const nl = md.indexOf("\n", rest);
+  let restPos = pos;
+  while (restPos < md.length) {
+    const nl = md.indexOf("\n", restPos);
     const lineEnd = nl < 0 ? md.length : nl + 1;
-    const rawLine = md.slice(rest, lineEnd);
+    const rawLine = md.slice(restPos, lineEnd);
     const lineNoNl = rawLine.endsWith("\n") ? rawLine.slice(0, -1) : rawLine;
     const lineBody = lineNoNl.endsWith("\r") ? lineNoNl.slice(0, -1) : lineNoNl;
 
-    const { depth: quoteDepth, inner } = stripBlockquotePrefix(lineBody);
+    // 2a. 匹配既有容器前缀（引用块必须带 >；列表项在空行时保持开启，非空行需满足内容列缩进）
+    let col = 0;
+    let cur = lineBody;
+    let matched = 0;
+    for (const c of containers) {
+      if (c.kind === "quote") {
+        const q = stripBlockquoteOnce(cur, col);
+        if (!q.ok) break;
+        cur = q.rest;
+        col = 0;
+        matched++;
+      } else {
+        if (cur.trim() === "") {
+          matched++;
+          continue;
+        }
+        const stripped = stripLeadingCols(cur, col, c.width);
+        if (!stripped.ok) break;
+        cur = stripped.rest;
+        col = stripped.newCol;
+        matched++;
+      }
+    }
 
-    // 退出引用块容器时自动闭合引用内围栏
-    if (inFence && inFence.quoteDepth > 0 && quoteDepth < inFence.quoteDepth) {
+    const prevDepth = containers.length;
+    if (inFence && matched < inFence.containerDepth) {
+      // 非空行退出围栏所在的引用块或列表容器：自动闭合围栏并按正文重新处理本行
       inFence = null;
+      prevLineKind = "blank";
+    }
+    if (matched < containers.length) {
+      containers.length = matched;
+      prevLineKind = "blank";
     }
 
     if (inFence) {
       segments.push(replaceWithSpacesPreserveNewlines(rawLine));
-      if (quoteDepth === inFence.quoteDepth) {
-        const { cols, rest: afterIndent } = leadingColumns(inner);
-        const close = /^(`{3,}|~{3,})[ \t]*$/.exec(afterIndent);
-        if (close && cols <= inFence.maxCloseIndent && close[1][0] === inFence.ch && close[1].length >= inFence.len) {
+      if (cur.trim() !== "") {
+        const { cols: relCols, rest: afterRel } = advanceColumns(cur, col);
+        const close = /^(`{3,}|~{3,})[ \t]*$/.exec(afterRel);
+        if (close && relCols <= 3 && close[1][0] === inFence.ch && close[1].length >= inFence.len) {
           inFence = null;
           prevLineKind = "blank";
-          prevQuoteDepth = quoteDepth;
         }
       }
-      rest = lineEnd;
+      restPos = lineEnd;
       continue;
     }
 
-    if (quoteDepth !== prevQuoteDepth) {
-      prevLineKind = "blank";
-      listContentIndent = null;
-      prevQuoteDepth = quoteDepth;
-    }
-
-    if (inner.trim() === "") {
+    if (cur.trim() === "") {
       segments.push(rawLine);
       prevLineKind = "blank";
-      rest = lineEnd;
+      restPos = lineEnd;
       continue;
     }
 
-    const { cols, rest: afterIndent } = leadingColumns(inner);
-    if (listContentIndent !== null && cols < listContentIndent) {
-      listContentIndent = null;
+    // 2b. 先解析本行新开启的容器（引用块 > 与列表标记），再按相对缩进判定缩进代码与围栏开栏
+    let lineDone = false;
+    for (;;) {
+      const q = stripBlockquoteOnce(cur, col);
+      if (q.ok) {
+        containers.push({ kind: "quote" });
+        cur = q.rest;
+        col = 0;
+        prevLineKind = "blank";
+        if (cur.trim() === "") {
+          segments.push(rawLine);
+          lineDone = true;
+          break;
+        }
+        continue;
+      }
+
+      const { cols: relCols, rest: afterIndent } = advanceColumns(cur, col);
+      if (relCols >= 4) {
+        if (prevLineKind === "blank" || prevLineKind === "indented") {
+          segments.push(replaceWithSpacesPreserveNewlines(rawLine));
+          prevLineKind = "indented";
+          lineDone = true;
+        }
+        break;
+      }
+
+      // 分隔线（--- / * * * / _ _ _）优先级高于列表标记
+      if (/^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(afterIndent)) break;
+
+      const listMatch = /^([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*)|()$)$/.exec(afterIndent);
+      if (!listMatch) break;
+
+      const marker = listMatch[1];
+      const ws = listMatch[2] ?? "";
+      const afterWs = listMatch[3] ?? "";
+      // CommonMark §5.2：有序列表打断段落时必须以 1 开头
+      if (prevLineKind === "prose" && prevDepth === containers.length && /^\d/.test(marker) && marker !== "1." && marker !== "1)") {
+        break;
+      }
+
+      const markerEndCol = col + relCols + marker.length;
+      if (afterWs === "") {
+        containers.push({ kind: "list", width: relCols + marker.length + 1 });
+        segments.push(rawLine);
+        prevLineKind = "blank";
+        lineDone = true;
+        break;
+      }
+
+      const wsCols = advanceColumns(ws, markerEndCol).cols;
+      if (wsCols >= 5) {
+        // CommonMark §5.2：列表标记后 ≥5 列空白接非空内容，本行即为列表项内的缩进代码块
+        containers.push({ kind: "list", width: relCols + marker.length + 1 });
+        segments.push(replaceWithSpacesPreserveNewlines(rawLine));
+        prevLineKind = "indented";
+        lineDone = true;
+        break;
+      }
+
+      containers.push({ kind: "list", width: relCols + marker.length + wsCols });
+      col = markerEndCol + wsCols;
+      cur = afterWs;
+      prevLineKind = "blank";
     }
 
-    const codeThreshold = listContentIndent !== null ? listContentIndent + 4 : 4;
-    const isIndentedCode = cols >= codeThreshold && (prevLineKind === "blank" || prevLineKind === "indented");
-    if (isIndentedCode) {
+    if (lineDone) {
+      restPos = lineEnd;
+      continue;
+    }
+
+    // 2c. 容器内容区内的缩进代码块与围栏开栏
+    const { cols: relCols, rest: afterIndent } = advanceColumns(cur, col);
+    if (relCols >= 4 && (prevLineKind === "blank" || prevLineKind === "indented")) {
       segments.push(replaceWithSpacesPreserveNewlines(rawLine));
       prevLineKind = "indented";
-      rest = lineEnd;
+      restPos = lineEnd;
       continue;
     }
 
-    const maxFenceIndent = listContentIndent !== null ? listContentIndent + 3 : 3;
-    const openFence = cols <= maxFenceIndent ? /^(`{3,}|~{3,})(.*)$/.exec(afterIndent) : null;
+    const openFence = relCols <= 3 ? /^(`{3,}|~{3,})(.*)$/.exec(afterIndent) : null;
     if (openFence && !(openFence[1][0] === "`" && openFence[2].includes("`"))) {
-      inFence = { ch: openFence[1][0], len: openFence[1].length, quoteDepth, maxCloseIndent: maxFenceIndent };
+      inFence = { ch: openFence[1][0], len: openFence[1].length, containerDepth: containers.length };
       segments.push(replaceWithSpacesPreserveNewlines(rawLine));
       prevLineKind = "blank";
-      rest = lineEnd;
+      restPos = lineEnd;
       continue;
     }
 
-    // 记录列表项内容缩进，避免误把嵌套列表项当成缩进代码块
-    const listMatch = /^([-*+]|\d{1,9}[.)])([ \t]+|$)/.exec(afterIndent);
-    if (listMatch) {
-      listContentIndent = cols + listMatch[1].length + Math.max(1, listMatch[2].length);
-    }
     segments.push(rawLine);
     prevLineKind = "prose";
-    rest = lineEnd;
+    restPos = lineEnd;
   }
 
   let out = segments.join("");
@@ -407,6 +521,60 @@ export function parseLinks(md: string): WikiLink[] {
 
 const MENTION_SNIPPET_RADIUS = 80;
 const MENTION_ANCHOR_LEN = 24;
+const MAX_VALIDATE_VISITS = 50_000;
+
+function escapeMentionRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function makeUnicodeRegex(pattern: string, flags: string): RegExp {
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    return new RegExp(pattern, flags.replace(/u/g, ""));
+  }
+}
+
+function normRefLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/// 屏蔽引用式链接定义行（[ref]: url）及正文中的完整/折叠/简写引用式链接（[text][ref]、[ref][]、[ref]），保持字符偏移完全不变
+function maskReferenceLinks(s: string): string {
+  const definedRefs = new Set<string>();
+  const defLineRe = /^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(?:<[^>\n]*>|[^\s]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/;
+  const outLines: string[] = [];
+  let pos = 0;
+  while (pos < s.length) {
+    const nl = s.indexOf("\n", pos);
+    const lineEnd = nl < 0 ? s.length : nl + 1;
+    const rawLine = s.slice(pos, lineEnd);
+    const body = rawLine.replace(/\r?\n$/, "");
+    const m = defLineRe.exec(body);
+    if (m) {
+      definedRefs.add(normRefLabel(m[1]));
+      outLines.push(replaceWithSpacesPreserveNewlines(rawLine));
+    } else {
+      outLines.push(rawLine);
+    }
+    pos = lineEnd;
+  }
+  let out = outLines.join("");
+  if (!definedRefs.size) return out;
+  // 1. 完整引用链接 [text][ref] / ![alt][ref]
+  out = out.replace(/!?\[[^\]\n]+\]\[([^\]\n]+)\]/g, (m, ref: string) =>
+    definedRefs.has(normRefLabel(ref)) ? replaceWithSpacesPreserveNewlines(m) : m,
+  );
+  // 2. 折叠引用链接 [ref][] / ![ref][]
+  out = out.replace(/!?\[([^\]\n]+)\]\[\]/g, (m, ref: string) =>
+    definedRefs.has(normRefLabel(ref)) ? replaceWithSpacesPreserveNewlines(m) : m,
+  );
+  // 3. 简写引用链接 [ref] / ![ref]（排除后接 [ 或 ( 的情况，且 [[...]] 已提前屏蔽）
+  out = out.replace(/!?\[([^\]\n]+)\](?!\[|\()/g, (m, ref: string) =>
+    definedRefs.has(normRefLabel(ref)) ? replaceWithSpacesPreserveNewlines(m) : m,
+  );
+  return out;
+}
 
 function buildBoundedSnippet(rawLine: string, at: number, end: number): string {
   const snipStart = Math.max(0, at - MENTION_SNIPPET_RADIUS);
@@ -416,95 +584,146 @@ function buildBoundedSnippet(rawLine: string, at: number, end: number): string {
   return `${prefix}${rawLine.slice(snipStart, snipEnd).trim()}${suffix}`;
 }
 
-/// 在 Markdown 正文中扫描未链接提及，保留精确原文区间与有界上下文片段（排除 frontmatter、代码块、缩进代码、引用围栏、行内代码、注释、已有双链、Markdown 链接与含括号 URL）
+function maskMarkdownForMentions(md: string): string {
+  let masked = maskMarkdownCode(md, { maskFrontmatter: true });
+  // 同时屏蔽已有 [[...]]、普通 Markdown 链接（允许平衡括号）、引用式链接及其定义行、以及裸 URL，保持 UTF-16 字符偏移完全一致
+  masked = masked
+    .replace(/!?\[\[[^\[\]\n]+?\]\]/g, (m) => replaceWithSpacesPreserveNewlines(m))
+    .replace(/!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, (m) => replaceWithSpacesPreserveNewlines(m));
+  masked = maskReferenceLinks(masked);
+  masked = maskBareUrls(masked);
+  return masked;
+}
+
+function forEachUnlinkedMention(
+  md: string,
+  terms: string[],
+  opts: { allPerLine?: boolean; maxVisits?: number },
+  visitor: (m: UnlinkedMentionMatch) => boolean | void,
+): { truncated: boolean; visited: number } {
+  const uniqueTerms = [...new Set(terms.map((s) => s.trim()).filter((s) => s.length >= 2 || /[\u3400-\u9fff]/.test(s)))]
+    .sort((a, b) => b.length - a.length);
+  if (!uniqueTerms.length || !md) return { truncated: false, visited: 0 };
+
+  const masked = maskMarkdownForMentions(md);
+  const compiled = uniqueTerms.map((term) => ({
+    term,
+    checkStart: /^[A-Za-z0-9]/.test(term),
+    checkEnd: /[A-Za-z0-9]$/.test(term),
+    exactRe: makeUnicodeRegex(`^(?:${escapeMentionRegex(term)})$`, "iu"),
+    prefixRe: makeUnicodeRegex(`^(?:${escapeMentionRegex(term)})`, "iu"),
+  }));
+  const combinedRe = makeUnicodeRegex(uniqueTerms.map(escapeMentionRegex).join("|"), "giu");
+
+  const allPerLine = !!opts.allPerLine;
+  const maxVisits = opts.maxVisits ?? Number.POSITIVE_INFINITY;
+  let visited = 0;
+  let lineIdx = 0;
+  let pos = 0;
+
+  while (pos < md.length) {
+    const nl = md.indexOf("\n", pos);
+    const lineEnd = nl < 0 ? md.length : nl;
+    const rawLine = md.slice(pos, lineEnd).replace(/\r$/, "");
+    const maskedLine = masked.slice(pos, pos + rawLine.length);
+
+    combinedRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = combinedRe.exec(maskedLine)) !== null) {
+      const at = m.index;
+      let matchedText = m[0];
+      let end = at + matchedText.length;
+      let chosenTerm: (typeof compiled)[number] | null = null;
+
+      const checkCandidate = (ct: (typeof compiled)[number], text: string): boolean => {
+        const candEnd = at + text.length;
+        // 核对原始切片与正则命中完全一致，防止 Unicode 大小写展开或跨屏蔽空格错位
+        if (rawLine.slice(at, candEnd) !== text) return false;
+        const beforeCh = at > 0 ? rawLine[at - 1] : "";
+        const afterCh = candEnd < rawLine.length ? rawLine[candEnd] : "";
+        const badStart = ct.checkStart && /[A-Za-z0-9_]/.test(beforeCh);
+        const badEnd = ct.checkEnd && /[A-Za-z0-9_]/.test(afterCh);
+        return !badStart && !badEnd;
+      };
+
+      if (compiled.length === 1) {
+        if (checkCandidate(compiled[0], matchedText)) chosenTerm = compiled[0];
+      } else {
+        for (const ct of compiled) {
+          if (ct.exactRe.test(matchedText) && checkCandidate(ct, matchedText)) {
+            chosenTerm = ct;
+            break;
+          }
+        }
+        if (!chosenTerm) {
+          // 若最长备选因词边界失败，原地检查更短备选（避免漏掉同起点的合法短词）
+          const tail = maskedLine.slice(at);
+          for (const ct of compiled) {
+            const pm = ct.prefixRe.exec(tail);
+            if (pm && checkCandidate(ct, pm[0])) {
+              chosenTerm = ct;
+              matchedText = pm[0];
+              end = at + matchedText.length;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!chosenTerm) {
+        combinedRe.lastIndex = at + 1;
+        continue;
+      }
+
+      visited++;
+      if (visited > maxVisits) {
+        return { truncated: true, visited };
+      }
+
+      const cont = visitor({
+        line: lineIdx,
+        from: pos + at,
+        to: pos + end,
+        text: buildBoundedSnippet(rawLine, at, end),
+        term: chosenTerm.term,
+        matched: matchedText,
+        before: rawLine.slice(Math.max(0, at - MENTION_ANCHOR_LEN), at),
+        after: rawLine.slice(end, Math.min(rawLine.length, end + MENTION_ANCHOR_LEN)),
+      });
+      if (cont === false) return { truncated: false, visited };
+      if (!allPerLine) break;
+      combinedRe.lastIndex = end;
+    }
+
+    if (nl < 0) break;
+    pos = nl + 1;
+    lineIdx++;
+  }
+  return { truncated: false, visited };
+}
+
+/// 在 Markdown 正文中扫描未链接提及，保留精确原文区间与有界上下文片段（排除 frontmatter、代码块、缩进代码、引用围栏、行内代码、注释、已有双链、普通/引用式 Markdown 链接与含括号 URL）
 export function findUnlinkedMentionsInMarkdown(
   md: string,
   terms: string[],
   limit = 3,
   opts?: { allPerLine?: boolean },
 ): UnlinkedMentionMatch[] {
-  const uniqueTerms = [...new Set(terms.map((s) => s.trim()).filter((s) => s.length >= 2 || /[\u3400-\u9fff]/.test(s)))]
-    .sort((a, b) => b.length - a.length);
-  if (!uniqueTerms.length || !md) return [];
-
-  let masked = maskMarkdownCode(md, { maskFrontmatter: true });
-  // 同时屏蔽已有 [[...]]、普通 Markdown 链接（允许平衡括号）与裸 URL，保持字符偏移完全一致
-  masked = masked
-    .replace(/!?\[\[[^\[\]\n]+?\]\]/g, (m) => replaceWithSpacesPreserveNewlines(m))
-    .replace(/!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, (m) => replaceWithSpacesPreserveNewlines(m));
-  masked = maskBareUrls(masked);
-
-  const allPerLine = !!opts?.allPerLine;
+  if (limit <= 0) return [];
   const matches: UnlinkedMentionMatch[] = [];
-  let lineIdx = 0;
-  let pos = 0;
-  while (pos < md.length && matches.length < limit) {
-    const nl = md.indexOf("\n", pos);
-    const lineEnd = nl < 0 ? md.length : nl;
-    const rawLine = md.slice(pos, lineEnd).replace(/\r$/, "");
-    const maskedLine = masked.slice(pos, pos + rawLine.length);
-    const maskedLower = maskedLine.toLowerCase();
-
-    const lineHits: UnlinkedMentionMatch[] = [];
-    for (const term of uniqueTerms) {
-      const termLower = term.toLowerCase();
-      const checkStartBoundary = /^[A-Za-z0-9]/.test(term);
-      const checkEndBoundary = /[A-Za-z0-9]$/.test(term);
-      let searchFrom = 0;
-      while (searchFrom <= maskedLower.length - termLower.length) {
-        const at = maskedLower.indexOf(termLower, searchFrom);
-        if (at < 0) break;
-        const end = at + term.length;
-        const beforeCh = at > 0 ? rawLine[at - 1] : "";
-        const afterCh = end < rawLine.length ? rawLine[end] : "";
-        const badStart = checkStartBoundary && /[A-Za-z0-9_]/.test(beforeCh);
-        const badEnd = checkEndBoundary && /[A-Za-z0-9_]/.test(afterCh);
-        if (!badStart && !badEnd) {
-          const overlaps = lineHits.some((h) => pos + at < h.to && pos + end > h.from);
-          if (!overlaps) {
-            lineHits.push({
-              line: lineIdx,
-              from: pos + at,
-              to: pos + end,
-              text: buildBoundedSnippet(rawLine, at, end),
-              term,
-              matched: rawLine.slice(at, end),
-              before: rawLine.slice(Math.max(0, at - MENTION_ANCHOR_LEN), at),
-              after: rawLine.slice(end, Math.min(rawLine.length, end + MENTION_ANCHOR_LEN)),
-            });
-            if (!allPerLine) break;
-          }
-          searchFrom = end;
-          continue;
-        }
-        searchFrom = at + 1;
-      }
-      if (!allPerLine && lineHits.length) break;
-    }
-
-    if (lineHits.length) {
-      lineHits.sort((a, b) => a.from - b.from);
-      for (const h of lineHits) {
-        matches.push(h);
-        if (matches.length >= limit) break;
-      }
-    }
-    if (nl < 0) break;
-    pos = nl + 1;
-    lineIdx++;
-  }
+  forEachUnlinkedMention(md, terms, { allPerLine: opts?.allPerLine }, (m) => {
+    matches.push(m);
+    return matches.length < limit;
+  });
   return matches;
 }
 
-/// 写回未链接提及前校验原文区间（枚举全文全部命中，结合版本与原始上下文防漂移误改；无法唯一确认时返回 null 要求重扫）
+/// 写回未链接提及前校验原文区间（流式枚举全文命中，结合版本与原始上下文防漂移误改；歧义或超预算未证实唯一时返回 null 要求重扫）
 export function resolveValidatedMention(
   docText: string,
   hit: UnlinkedMentionMatch,
   revMatched: boolean,
 ): { from: number; to: number; matched: string } | null {
-  const all = findUnlinkedMentionsInMarkdown(docText, [hit.term], 200, { allPerLine: true });
-  if (!all.length) return null;
-
   const hasBefore = hit.before !== undefined;
   const hasAfter = hit.after !== undefined;
   const beforeMatches = (m: UnlinkedMentionMatch) =>
@@ -512,42 +731,94 @@ export function resolveValidatedMention(
   const afterMatches = (m: UnlinkedMentionMatch) =>
     !hasAfter ? true : hit.after === "" ? m.after === "" : (m.after ?? "").startsWith(hit.after!);
 
-  // 1. 版本一致且原文偏移与上下文完全未变
-  if (revMatched && hit.from >= 0 && hit.to <= docText.length && docText.slice(hit.from, hit.to) === hit.matched) {
-    const exact = all.find((m) => m.from === hit.from && m.to === hit.to && m.matched === hit.matched && beforeMatches(m) && afterMatches(m));
-    if (exact) return { from: exact.from, to: exact.to, matched: exact.matched };
-  }
+  const hasNonEmptyBefore = (hit.before?.length ?? 0) > 0;
+  const hasNonEmptyAfter = (hit.after?.length ?? 0) > 0;
+  const hasNonEmptyAnchor = hasNonEmptyBefore || hasNonEmptyAfter;
+  const nonEmptyMatches = (m: UnlinkedMentionMatch) =>
+    (!hasNonEmptyBefore || (m.before ?? "").endsWith(hit.before!)) &&
+    (!hasNonEmptyAfter || (m.after ?? "").startsWith(hit.after!));
 
-  // 2. 偏移漂移或版本变化时，仅当存在唯一候选与原始前后上下文同时吻合、且非空上下文锚点本身也唯一匹配时重定位
-  if (hasBefore || hasAfter) {
-    const hasNonEmptyBefore = (hit.before?.length ?? 0) > 0;
-    const hasNonEmptyAfter = (hit.after?.length ?? 0) > 0;
-    const hasNonEmptyAnchor = hasNonEmptyBefore || hasNonEmptyAfter;
-    const nonEmptyMatches = (m: UnlinkedMentionMatch) =>
-      (!hasNonEmptyBefore || (m.before ?? "").endsWith(hit.before!)) &&
-      (!hasNonEmptyAfter || (m.after ?? "").startsWith(hit.after!));
-    const bothAnchored = all.filter((m) => m.matched === hit.matched && beforeMatches(m) && afterMatches(m));
-    const nonEmptyAnchored = all.filter((m) => m.matched === hit.matched && nonEmptyMatches(m));
-    if (bothAnchored.length === 1 && nonEmptyAnchored.length === 1 && (hasNonEmptyAnchor || all.length === 1)) {
-      return { from: bothAnchored[0].from, to: bothAnchored[0].to, matched: bothAnchored[0].matched };
+  const canExactFastPath =
+    revMatched && hit.from >= 0 && hit.to <= docText.length && docText.slice(hit.from, hit.to) === hit.matched;
+
+  let exactMatch: UnlinkedMentionMatch | null = null;
+  let totalCount = 0;
+  let firstTotal: UnlinkedMentionMatch | null = null;
+  let bothCount = 0;
+  let firstBoth: UnlinkedMentionMatch | null = null;
+  let nonEmptyCount = 0;
+  let sameLineCount = 0;
+  let firstSameLine: UnlinkedMentionMatch | null = null;
+  let ambiguous = false;
+
+  const { truncated } = forEachUnlinkedMention(docText, [hit.term], { allPerLine: true, maxVisits: MAX_VALIDATE_VISITS }, (m) => {
+    totalCount++;
+    if (totalCount === 1) firstTotal = m;
+
+    // 1. 版本一致且原文偏移与上下文完全未变：命中精确区间即立刻返回
+    if (canExactFastPath && m.from === hit.from && m.to === hit.to && m.matched === hit.matched && beforeMatches(m) && afterMatches(m)) {
+      exactMatch = m;
+      return false;
     }
-    if (bothAnchored.length > 1 || nonEmptyAnchored.length > 1) return null;
+
+    if (hasBefore || hasAfter) {
+      if (m.matched === hit.matched) {
+        if (beforeMatches(m) && afterMatches(m)) {
+          bothCount++;
+          if (bothCount === 1) firstBoth = m;
+        }
+        if (nonEmptyMatches(m)) {
+          nonEmptyCount++;
+        }
+        // 流式判定歧义：一旦非精确路径出现 ≥2 个可匹配候选，立刻中止并拒绝写回
+        if ((bothCount > 1 || nonEmptyCount > 1) && (!canExactFastPath || m.from > hit.from)) {
+          ambiguous = true;
+          return false;
+        }
+      }
+    } else if (m.line === hit.line && m.text === hit.text && m.matched === hit.matched) {
+      sameLineCount++;
+      if (sameLineCount === 1) firstSameLine = m;
+      if (sameLineCount > 1 && (!canExactFastPath || m.from > hit.from)) {
+        ambiguous = true;
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (exactMatch) {
+    const found = exactMatch as UnlinkedMentionMatch;
+    return { from: found.from, to: found.to, matched: found.matched };
+  }
+  if (ambiguous || truncated || totalCount === 0) return null;
+
+  // 2. 偏移漂移或版本变化时，仅当全文仅存在唯一候选与原始前后上下文同时吻合、且非空上下文锚点本身也唯一匹配时重定位
+  if (hasBefore || hasAfter) {
+    if (bothCount === 1 && nonEmptyCount === 1 && firstBoth && (hasNonEmptyAnchor || totalCount === 1)) {
+      const found = firstBoth as UnlinkedMentionMatch;
+      return { from: found.from, to: found.to, matched: found.matched };
+    }
+    if (bothCount > 1 || nonEmptyCount > 1) return null;
 
     // 3. 文档仅剩唯一匹配、原偏移未变且至少一侧非空上下文仍完全一致（例如在命中词末尾追加文字）
-    if (all.length === 1 && all[0].from === hit.from && all[0].to === hit.to && all[0].matched === hit.matched) {
-      const leftOk = hasNonEmptyBefore && (all[0].before ?? "").endsWith(hit.before!);
-      const rightOk = hasNonEmptyAfter && (all[0].after ?? "").startsWith(hit.after!);
-      if (leftOk || rightOk || (!hasNonEmptyAnchor && all[0].line === hit.line)) {
-        return { from: all[0].from, to: all[0].to, matched: all[0].matched };
+    if (totalCount === 1 && firstTotal) {
+      const only = firstTotal as UnlinkedMentionMatch;
+      if (only.from === hit.from && only.to === hit.to && only.matched === hit.matched) {
+        const leftOk = hasNonEmptyBefore && (only.before ?? "").endsWith(hit.before!);
+        const rightOk = hasNonEmptyAfter && (only.after ?? "").startsWith(hit.after!);
+        if (leftOk || rightOk || (!hasNonEmptyAnchor && only.line === hit.line)) {
+          return { from: only.from, to: only.to, matched: only.matched };
+        }
       }
     }
     return null;
   }
 
   // 兼容旧版未携带 before/after 的命中：仅当精确行内容唯一匹配时允许
-  const sameLine = all.filter((m) => m.line === hit.line && m.text === hit.text && m.matched === hit.matched);
-  if (sameLine.length === 1) {
-    return { from: sameLine[0].from, to: sameLine[0].to, matched: sameLine[0].matched };
+  if (sameLineCount === 1 && firstSameLine) {
+    const found = firstSameLine as UnlinkedMentionMatch;
+    return { from: found.from, to: found.to, matched: found.matched };
   }
   return null;
 }

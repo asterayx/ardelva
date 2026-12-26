@@ -19,7 +19,7 @@ import type { EditorHandle, NoteSource, SaveState } from "./notes/NoteEditor";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { api, APIError } from "../lib/api";
 import { draftSlot, type NoteDraft } from "../lib/drafts";
-import { TAB_CLIENT, baseName, resolveLink, type NoteMeta } from "../lib/notes";
+import { TAB_CLIENT, nextPresenceEpoch, baseName, resolveLink, type NoteMeta } from "../lib/notes";
 import { lang, t } from "../lib/i18n";
 import { TopBar, Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
@@ -148,7 +148,8 @@ export function NetworkNote({
     if (!standalone || s.demoReader) { setPresence([]); return; }
     let alive = true;
     const ping = (leave = false) => {
-      const epoch = ++presenceEpoch.current;
+      const epoch = nextPresenceEpoch();
+      presenceEpoch.current = epoch;
       void api<{ others?: { actor: string; name: string; editing: boolean; at: number }[] }>(
         "POST",
         base + "/presence/" + item.id,
