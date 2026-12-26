@@ -960,4 +960,115 @@ test("R3 P1-14: 同标签页卸载后立即重挂载使用单调递增代次，�
   assert.equal(seen.others[0].actor, "u1");
 });
 
+test("R4 P0-02 & P0-03: ATX 标题/分隔线/容器标题后的缩进代码不误转链也不打包附件，段落续行反向对照保留，跨行与引用内引用式定义均排除", async () => {
+  const { s, blobs } = makeNotesFixture();
+  await s.saveBlob("private.pdf", new Uint8Array([1, 2, 3, 4]), "application/pdf", "web");
+  await s.saveBlob("visible.pdf", new Uint8Array([5, 6, 7, 8]), "application/pdf", "web");
+  const privBlob = [...blobs.values()][0];
+  const visBlob = [...blobs.values()][1];
+
+  // 1. P0-03: 标题、列表标题、引用标题、分隔线后紧接缩进代码 -> private.pdf 绝不读取也不进 ZIP；visible.pdf 正常打包与改写
+  const codeCases: { name: string; content: string; expectedMd: string }[] = [
+    {
+      name: "atx-indented.md",
+      content: "# Example\n    [[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "# Example\n    [[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "list-heading-indented.md",
+      content: "- # Heading\n      [[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "- # Heading\n      [[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "quote-heading-indented.md",
+      content: "> # Heading\n>     [[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "> # Heading\n>     [[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+    {
+      name: "hr-indented.md",
+      content: "---\n    [[private.pdf]]\n\n[[visible.pdf]]\n",
+      expectedMd: "---\n    [[private.pdf]]\n\n[visible.pdf](assets/visible.pdf)\n",
+    },
+  ];
+
+  let expectedVisReads = 0;
+  for (const c of codeCases) {
+    const saved = await s.saveMd({ path: c.name, baseRev: 0, content: c.content }, "web");
+    const z = await s.exportZip({ id: saved.note.id });
+    expectedVisReads++;
+    const reader = readZip(z.data);
+    assert.deepEqual(reader.names().sort(), ["assets/visible.pdf", c.name], `${c.name} 只能包含 visible.pdf`);
+    assert.equal(await reader.text(c.name), c.expectedMd, `${c.name} 缩进代码示例不得改写`);
+  }
+  assert.equal(privBlob.arrayBufferCalls, 0, "标题/分隔线后的缩进代码附件全程不得读取");
+
+  // 反向对照：普通段落后的 4 空格续行仍是正文，不得误当成缩进代码块屏蔽
+  const paraCont = await s.saveMd({ path: "para-cont.md", baseRev: 0, content: "普通段落第一行\n    [[visible.pdf]]\n" }, "web");
+  const paraZip = await s.exportZip({ id: paraCont.note.id });
+  expectedVisReads++;
+  const paraReader = readZip(paraZip.data);
+  assert.deepEqual(paraReader.names().sort(), ["assets/visible.pdf", "para-cont.md"]);
+  assert.equal(await paraReader.text("para-cont.md"), "普通段落第一行\n    [visible.pdf](assets/visible.pdf)\n");
+  assert.equal(visBlob.arrayBufferCalls, expectedVisReads);
+
+  // 2. P0-02: 标题后缩进代码不命中未链接提及，仅正文命中并正确写回；段落续行仍命中
+  const bDoc = "# Example\n    Alpha\n\nAlpha";
+  const bHits = findUnlinkedMentionsInMarkdown(bDoc, ["Alpha"], 10, { allPerLine: true });
+  assert.equal(bHits.length, 1);
+  assert.equal(bHits[0].from, bDoc.lastIndexOf("Alpha"));
+  const bResolved = resolveValidatedMention(bDoc, bHits[0], true);
+  assert.ok(bResolved);
+  const bSaved = await s.saveMd(
+    { path: "B.md", baseRev: 0, content: bDoc.slice(0, bResolved!.from) + "[[Alpha]]" + bDoc.slice(bResolved!.to) },
+    "web",
+  );
+  assert.equal(s.read({ id: bSaved.note.id }).content, "# Example\n    Alpha\n\n[[Alpha]]");
+
+  // 反向对照：普通段落后 4 空格续行仍可命中未链接提及
+  const paraMentions = findUnlinkedMentionsInMarkdown("普通段落\n    Alpha", ["Alpha"], 10, { allPerLine: true });
+  assert.equal(paraMentions.length, 1);
+  assert.equal(paraMentions[0].matched, "Alpha");
+
+  // 跨行与引用块内引用式链接定义均按 CommonMark 识别并排除对应引用链接
+  const multilineRef = "[Alpha][ref]\n\n[ref]:\n  https://foo";
+  assert.equal(findUnlinkedMentionsInMarkdown(multilineRef, ["Alpha"], 10, { allPerLine: true }).length, 0);
+  const quoteRef = "[Alpha][ref]\n\n> [ref]: https://foo";
+  assert.equal(findUnlinkedMentionsInMarkdown(quoteRef, ["Alpha"], 10, { allPerLine: true }).length, 0);
+});
+
+test("R4 P1-10: 非 BMP 字符候选词界不符时按完整码点严格前进，不死循环且能命中后续合法提及", async () => {
+  const { execFileSync } = await import("node:child_process");
+
+  // 直接调用快速返回
+  const t0 = performance.now();
+  assert.deepEqual(findUnlinkedMentionsInMarkdown("😀AB", ["😀A"], 10, { allPerLine: true }), []);
+  assert.ok(performance.now() - t0 < 200);
+
+  // 无效候选后仍有合法命中
+  const mixed = "😀AB 😀A";
+  const hits = findUnlinkedMentionsInMarkdown(mixed, ["😀A"], 10, { allPerLine: true });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].from, 5);
+  assert.equal(hits[0].to, 8);
+  assert.equal(hits[0].matched, "😀A");
+  assert.deepEqual(resolveValidatedMention(mixed, hits[0], true), { from: 5, to: 8, matched: "😀A" });
+
+  // 带超时独立子进程回归，防死循环回归
+  const out = execFileSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "-e",
+      `import { findUnlinkedMentionsInMarkdown } from "./src/notes/paths";
+       const a = findUnlinkedMentionsInMarkdown("😀AB", ["😀A"], 10, { allPerLine: true });
+       const b = findUnlinkedMentionsInMarkdown("😀AB 😀A", ["😀A"], 10, { allPerLine: true });
+       console.log(JSON.stringify({ a: a.length, b: b.map(x => [x.from, x.to, x.matched]) }));`,
+    ],
+    { timeout: 2000, encoding: "utf8" },
+  ).trim();
+  assert.deepEqual(JSON.parse(out), { a: 0, b: [[5, 8, "😀A"]] });
+});
+
+
 
