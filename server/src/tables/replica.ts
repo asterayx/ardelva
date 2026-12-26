@@ -6,27 +6,34 @@ import {validCondFormats, validDashboardCharts, validFilterGroups} from "./prese
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
-import { COLUMN_TYPES, LIMITS, ROLLUP_FNS, SUMMARY_FNS, type CellValue, type Column, type TableView, type WorkbookMembership } from "./types";
+import { COLUMN_TYPES, LIMITS, ROLLUP_FNS, SUMMARY_FNS, isReadOnlyColumn, type CellValue, type Column, type TableRow, type TableView, type WorkbookMembership } from "./types";
 import { TableError, isComputed, normalizeValue } from "./engine";
 
 type Definition = { workbook?: WorkbookMembership; name: string; description: string; columns: Column[]; views: TableView[] };
 type Values = Record<string, CellValue>;
-type Common = { purged?: boolean; id: string; created: number; deleted: boolean };
+type Common = { purged?: boolean; id: string; created: number; mtime?: number; deleted: boolean };
 export type Change = Common & ({ table: string; ord: number; values: Values } | { definition: Definition });
 export type Page = { seq: number; more: boolean; items: Change[]; suggestions?: Record<string, number> };
-type Raw = { id: string; created: number; deleted: number; seq: number; owner: string | null;
+export type ReplicaRowEvent = { tableId: string; added: TableRow[]; updated: TableRow[]; beforeMap: Map<string, Record<string, CellValue>> };
+type Raw = { id: string; created: number; mtime: number; deleted: number; seq: number; owner: string | null;
   ord: number; data: string; name: string; description: string; columns: string; workbook: string | null; views: string };
 const maxBatch = 250;
 const key = (sql: SqlStorage, k: string) => sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k=?", k).toArray()[0]?.v;
 const put = (sql: SqlStorage, k: string, v: string) => sql.exec("INSERT OR REPLACE INTO tbl_meta(k,v) VALUES (?,?)", k, v);
 export const version = (sql: SqlStorage) => Number(key(sql, "seq") ?? 0);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const stripMtime = (x: unknown) => {
+  if (!x || typeof x !== "object" || Array.isArray(x) || !("mtime" in x)) return x;
+  const { mtime: _m, ...rest } = x as Record<string, unknown>;
+  return rest;
+};
+const sameChange = (a: unknown, b: unknown) => JSON.stringify(stripMtime(a)) === JSON.stringify(stripMtime(b));
 
 export function tablePage(sql: SqlStorage, since: number): Page {
   const data = sql.exec<Raw>(`
-    SELECT id,created,deleted,seq,NULL owner,NULL ord,NULL data,name,description,columns,views,workbook FROM tbl_tables WHERE seq>?
-    UNION ALL SELECT id,created,deleted,seq,table_id,ord,data,NULL,NULL,NULL,NULL,NULL FROM tbl_rows WHERE seq>?
-    UNION ALL SELECT id,0,1,seq,owner,0,NULL,NULL,NULL,NULL,NULL,NULL FROM tbl_removed WHERE seq>?
+    SELECT id,created,mtime,deleted,seq,NULL owner,NULL ord,NULL data,name,description,columns,views,workbook FROM tbl_tables WHERE seq>?
+    UNION ALL SELECT id,created,mtime,deleted,seq,table_id,ord,data,NULL,NULL,NULL,NULL,NULL FROM tbl_rows WHERE seq>?
+    UNION ALL SELECT id,0,0,1,seq,owner,0,NULL,NULL,NULL,NULL,NULL,NULL FROM tbl_removed WHERE seq>?
     ORDER BY seq LIMIT ?`, since, since, since, maxBatch + 1).toArray();
   const more = data.length > maxBatch;
   if (more) data.pop();
@@ -36,14 +43,15 @@ export function tablePage(sql: SqlStorage, since: number): Page {
       ? {...base,purged:true,definition:{name:"",description:"",columns:[],views:[]}}
       : {...base,purged:true,table:r.owner,ord:0,values:{}};
     return r.owner === null
-      ? { ...base, definition: { name: r.name, description: r.description, columns: JSON.parse(r.columns), views: JSON.parse(r.views), ...(r.workbook ? { workbook:JSON.parse(r.workbook) } : {}) } }
-      : { ...base, table: r.owner, ord: r.ord, values: JSON.parse(r.data) };
+      ? { ...base, mtime: r.mtime, definition: { name: r.name, description: r.description, columns: JSON.parse(r.columns), views: JSON.parse(r.views), ...(r.workbook ? { workbook:JSON.parse(r.workbook) } : {}) } }
+      : { ...base, mtime: r.mtime, table: r.owner, ord: r.ord, values: JSON.parse(r.data) };
   });
   return { seq: more ? data[data.length - 1].seq : version(sql), more, items };
 }
 
 export function valid(item: Change) {
   if (!item || item.purged || typeof item.id !== "string" || typeof item.deleted !== "boolean" || !Number.isSafeInteger(item.created)) return false;
+  if (item.mtime !== undefined && !Number.isSafeInteger(item.mtime)) return false;
   if ("definition" in item) {
     const d = item.definition;
     return /^t[a-z0-9]{9}$/.test(item.id) && d && typeof d.name === "string" && !!d.name.trim() && d.name.length <= 120 &&
@@ -97,6 +105,40 @@ export function valid(item: Change) {
       Number.isFinite(v) || typeof v === "string" && v.length <= LIMITS.cellChars || Array.isArray(v) && v.every(x => typeof x === "string")));
 }
 
+const isCellEmpty = (c: Column, v: CellValue | undefined) => {
+  if (v === undefined || v === null || v === "") return true;
+  if (Array.isArray(v) && v.length === 0) return true;
+  if (c.type === "checkbox" && v === false) return true;
+  return false;
+};
+const normUniqueKey = (v: CellValue) => (typeof v === "string" ? v.trim().toLowerCase() : String(v));
+
+function allocServerAutoNumber(sql: SqlStorage, tableId: string, col: Column): string {
+  const k = `autonum:${tableId}:${col.id}`;
+  const stored = key(sql, k);
+  let cur = Number(stored ?? 0);
+  if (!Number.isFinite(cur) || cur < 0) cur = 0;
+  const prefix = col.prefix ?? "";
+  if (stored === undefined) {
+    const existing = sql.exec<{ data: string }>("SELECT data FROM tbl_rows WHERE table_id = ?", tableId).toArray();
+    for (const r of existing) {
+      try {
+        const raw = (JSON.parse(r.data) as Record<string, unknown>)[col.id];
+        if (typeof raw !== "string" || (prefix && !raw.startsWith(prefix))) continue;
+        const tail = prefix ? raw.slice(prefix.length) : raw;
+        if (/^\d+$/.test(tail)) {
+          const n = Number(tail);
+          if (Number.isSafeInteger(n) && n > cur) cur = n;
+        }
+      } catch {}
+    }
+  }
+  const next = cur + 1;
+  put(sql, k, String(next));
+  const pad = col.pad && col.pad > 0 ? col.pad : 0;
+  return `${prefix}${pad ? String(next).padStart(pad, "0") : String(next)}`;
+}
+
 // Compare the stored representation with the current schema. Never coerce
 // an offline value into another type, or silently hide an orphaned cell.
 function rowValidator(sql: SqlStorage) {
@@ -142,17 +184,115 @@ function schemaFits(sql:SqlStorage, id:string) {
   }
 }
 
+/// 服务端在整批提交事务末尾校验 required / unique / relation 最终一致性
+export function checkReplicaConstraints(sql: SqlStorage, touchedTables: Set<string>, touchedRowsByTable?: Map<string, Set<string>>) {
+  for (const tableId of touchedTables) {
+    const row = sql.exec<{ columns: string; deleted: number }>("SELECT columns, deleted FROM tbl_tables WHERE id = ?", tableId).toArray()[0];
+    if (!row || row.deleted) continue;
+    const cols = JSON.parse(row.columns) as Column[];
+    const reqCols = cols.filter((c) => c.required && !isReadOnlyColumn(c));
+    const uniqCols = cols.filter((c) => c.unique && !isReadOnlyColumn(c));
+    const relCols = cols.filter((c) => c.type === "relation" && c.target && "table" in c.target);
+    if (!reqCols.length && !uniqCols.length && !relCols.length) continue;
+
+    const uploadedIds = touchedRowsByTable?.get(tableId);
+    const liveRows = sql.exec<{ id: string; data: string }>("SELECT id, data FROM tbl_rows WHERE table_id = ? AND deleted = 0", tableId).toArray();
+    const parsedRows = liveRows.map((r) => ({ id: r.id, values: JSON.parse(r.data) as Record<string, CellValue> }));
+
+    if (reqCols.length) {
+      for (const r of parsedRows) {
+        if (uploadedIds && !uploadedIds.has(r.id)) continue;
+        for (const c of reqCols) {
+          if (isCellEmpty(c, r.values[c.id])) {
+            throw new TableError(`「${c.name}」为必填列，不能为空`, 409, c.id);
+          }
+        }
+      }
+    }
+
+    if (uniqCols.length) {
+      for (const c of uniqCols) {
+        const seen = new Set<string>();
+        for (const r of parsedRows) {
+          const v = r.values[c.id];
+          if (isCellEmpty(c, v)) continue;
+          const k = normUniqueKey(v!);
+          if (seen.has(k)) {
+            throw new TableError(`「${c.name}」要求唯一，值「${String(v)}」已存在`, 409, c.id);
+          }
+          seen.add(k);
+        }
+      }
+    }
+
+    if (relCols.length && uploadedIds?.size) {
+      const targetCache = new Map<string, Set<string> | null>();
+      for (const c of relCols) {
+        const targetId = (c.target as { table: string }).table;
+        if (!targetCache.has(targetId)) {
+          const exists = sql.exec<{ deleted: number }>("SELECT deleted FROM tbl_tables WHERE id = ?", targetId).toArray()[0];
+          if (!exists || exists.deleted) {
+            targetCache.set(targetId, null);
+          } else {
+            const tRows = sql.exec<{ id: string }>("SELECT id FROM tbl_rows WHERE table_id = ? AND deleted = 0", targetId).toArray();
+            targetCache.set(targetId, new Set(tRows.map((x) => x.id)));
+          }
+        }
+        const validTargets = targetCache.get(targetId);
+        if (!validTargets) continue;
+        for (const r of parsedRows) {
+          if (!uploadedIds.has(r.id)) continue;
+          const refs = r.values[c.id];
+          if (!Array.isArray(refs)) continue;
+          for (const refId of refs) {
+            if (!validTargets.has(refId)) {
+              throw new TableError(`「${c.name}」引用的目标记录不存在，请同步后重试`, 409, c.id);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 export function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
   for(const id of ids) if (!schemaFits(sql,id)) throw new TableError("表结构与现有记录冲突，请同步后检查",409);
 }
 
+export interface ApplyPageOpts {
+  preserveMtime?: boolean;
+  rewritten?: Change[];
+  rowEvents?: Map<string, ReplicaRowEvent>;
+  touchedTables?: Set<string>;
+  touchedRowsByTable?: Map<string, Set<string>>;
+}
+
 // Called inside the user's storage.transactionSync on the server and on an uncommitted
 // database snapshot on the device. A stale writer must pull and merge before retrying.
-export function applyTablePage(sql: SqlStorage, expected: number, items: Change[], server = false, batchSchemas?: Set<string>, activity?: Map<string, Changes>) {
+export function applyTablePage(
+  sql: SqlStorage,
+  expected: number,
+  items: Change[],
+  server = false,
+  batchSchemas?: Set<string>,
+  activity?: Map<string, Changes>,
+  opts?: ApplyPageOpts,
+) {
   if (version(sql) !== expected) throw new TableError("表格已更新，请重新同步", 409);
   if (!Array.isArray(items) || items.length > maxBatch || items.some(x => !valid(x))) throw new TableError("表格同步数据无效");
-  const touched = new Set<string>();
-  const schemas=batchSchemas??new Set<string>();
+  const touched = opts?.touchedTables ?? new Set<string>();
+  const touchedRows = opts?.touchedRowsByTable ?? new Map<string, Set<string>>();
+  const schemas = batchSchemas ?? new Set<string>();
+  const autoColCache = new Map<string, Column[]>();
+  const getAutoCols = (tableId: string): Column[] => {
+    let list = autoColCache.get(tableId);
+    if (!list) {
+      const r = sql.exec<{ columns: string }>("SELECT columns FROM tbl_tables WHERE id = ?", tableId).toArray()[0];
+      list = r ? (JSON.parse(r.columns) as Column[]).filter((c) => c.type === "auto_number") : [];
+      autoColCache.set(tableId, list);
+    }
+    return list;
+  };
   function changes(id: string): Changes {
     const c = activity!.get(id) ?? {};
     activity!.set(id, c);
@@ -163,6 +303,7 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
   const now = Date.now();
   for (const item of items) {
     const {id, created, deleted} = item;
+    const itemMtime = server && !opts?.preserveMtime ? now : (item.mtime ?? now);
     if (server && sql.exec("SELECT 1 FROM tbl_removed WHERE id=?",id).toArray().length)
       throw new TableError("记录已清除，请重新同步",409);
     if ("definition" in item) {
@@ -175,24 +316,63 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,workbook,rev,seq,created,mtime,deleted)
         VALUES(?,?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
         columns=excluded.columns,views=excluded.views,workbook=excluded.workbook,rev=rev+1,seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`,
-        id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), d.workbook ? JSON.stringify(d.workbook) : null, ++seq, created, now, +deleted);
+        id, d.name, d.description, JSON.stringify(d.columns), JSON.stringify(d.views), d.workbook ? JSON.stringify(d.workbook) : null, ++seq, created, itemMtime, +deleted);
+      autoColCache.delete(id);
       touched.add(id);
     } else {
       if (server && !compatible(item)) throw new TableError("表结构已更新，请同步后检查冲突记录",409);
-      const old = sql.exec<{table_id:string;data:string;deleted:number}>("SELECT table_id,data,deleted FROM tbl_rows WHERE id=?", id).toArray()[0];
+      const old = sql.exec<{table_id:string;data:string;rev:number;deleted:number}>("SELECT table_id,data,rev,deleted FROM tbl_rows WHERE id=?", id).toArray()[0];
       if (old && old.table_id !== item.table) throw new TableError("记录所属表不可更改", 409);
-      const data = JSON.stringify(deleted ? {} : item.values);
+      let finalValues: Values = deleted ? {} : { ...item.values };
+      let mutatedByServer = false;
+      // 服务端权威分配自动编号：新行一律由服务端分配，已有行保留服务端原编号，避免多副本离线重复编号
+      if (server && !opts?.preserveMtime && !deleted) {
+        const autoCols = getAutoCols(item.table);
+        if (autoCols.length) {
+          const oldVals = old && !old.deleted ? (JSON.parse(old.data) as Values) : null;
+          for (const ac of autoCols) {
+            const authoritative = oldVals && typeof oldVals[ac.id] === "string" && oldVals[ac.id]
+              ? oldVals[ac.id]
+              : allocServerAutoNumber(sql, item.table, ac);
+            if (finalValues[ac.id] !== authoritative) {
+              finalValues[ac.id] = authoritative;
+              mutatedByServer = true;
+            }
+          }
+        }
+      }
+      const data = JSON.stringify(finalValues);
       sql.exec(`INSERT INTO tbl_rows(id,table_id,ord,data,rev,seq,created,mtime,deleted)
         VALUES(?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ord=excluded.ord,data=excluded.data,rev=rev+1,
-        seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`, id, item.table, item.ord, data, ++seq, created, now, +deleted);
+        seq=excluded.seq,mtime=excluded.mtime,deleted=excluded.deleted`, id, item.table, item.ord, data, ++seq, created, itemMtime, +deleted);
       touched.add(item.table);
+      if (!deleted) {
+        const set = touchedRows.get(item.table) ?? new Set<string>();
+        set.add(id);
+        touchedRows.set(item.table, set);
+      }
+      if (server && opts?.rewritten && (mutatedByServer || item.mtime !== itemMtime)) {
+        opts.rewritten.push({ id, created, mtime: itemMtime, deleted, table: item.table, ord: item.ord, values: finalValues });
+      }
       if (server && (!old || old.data !== data || old.deleted !== +deleted)) {
+        const action = deleted ? "delete" : !old || old.deleted ? "add" : "update";
         if (activity && (!deleted || (old && !old.deleted))) {
-          const action = deleted ? "delete" : !old || old.deleted ? "add" : "update";
           (changes(item.table)[action] ??= []).push(id);
         }
         sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,before,after,ord) VALUES(?,?,?,?,'user',?,?,?)`,
-          item.table, id, now, deleted ? "delete" : !old || old.deleted ? "add" : "update", old?.data ?? null, deleted ? null : data, item.ord);
+          item.table, id, itemMtime, action, old?.data ?? null, deleted ? null : data, item.ord);
+        if (opts?.rowEvents && !deleted) {
+          const ev: ReplicaRowEvent = opts.rowEvents.get(item.table) ?? { tableId: item.table, added: [], updated: [], beforeMap: new Map() };
+          const newRev = old ? old.rev + 1 : 1;
+          const committedRow: TableRow = { id, rev: newRev, seq, created, mtime: itemMtime, values: finalValues };
+          if (action === "add") {
+            ev.added.push(committedRow);
+          } else {
+            ev.updated.push(committedRow);
+            if (old) ev.beforeMap.set(id, JSON.parse(old.data) as Record<string, CellValue>);
+          }
+          opts.rowEvents.set(item.table, ev);
+        }
       }
     }
   }
@@ -203,7 +383,10 @@ export function applyTablePage(sql: SqlStorage, expected: number, items: Change[
       if (sql.exec<{n:number}>("SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0", id).one().n > LIMITS.rowsPerTable) throw new TableError("表格行数超限");
     }
   }
-  if (server && !batchSchemas) checkDefinitions(sql,schemas);
+  if (server && !batchSchemas) {
+    checkDefinitions(sql, schemas);
+    if (!opts?.preserveMtime) checkReplicaConstraints(sql, touched, touchedRows);
+  }
   put(sql,"seq",String(seq));
   return seq;
 }
@@ -214,8 +397,15 @@ const batchLimit = 256;
 
 // Invoked inside transactionSync. No intermediate commit advances the visible
 // sequence. A competing writer invalidates the whole batch, including its prefix.
-export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[], batch?:UploadBatch,
-    journal?: TableJournal, exclude: string[] = []) {
+export function applyReplicaUpload(
+  sql: SqlStorage,
+  since: number,
+  items: Change[],
+  batch?: UploadBatch,
+  journal?: TableJournal,
+  exclude: string[] = [],
+  opts?: { rewritten?: Change[]; rowEvents?: Map<string, ReplicaRowEvent> },
+) {
   const activity = journal ? new Map<string, Changes>() : undefined;
   function finish(seq: number) {
     if (activity) for (const [id, change] of activity) {
@@ -223,7 +413,7 @@ export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[],
     }
     return seq;
   }
-  if (!batch) return finish(applyTablePage(sql,since,items,true,undefined,activity));
+  if (!batch) return finish(applyTablePage(sql, since, items, true, undefined, activity, opts));
   const {id,index,total}=batch;
   if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
       index<0 || index>=total || total<2 || total>batchLimit || !Array.isArray(items) ||
@@ -240,13 +430,17 @@ export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[],
     return since;
   }
   const schemas=new Set<string>();
+  const touchedTables = new Set<string>();
+  const touchedRowsByTable = new Map<string, Set<string>>();
+  const pageOpts: ApplyPageOpts = { ...opts, touchedTables, touchedRowsByTable };
   let seq=since;
   for (let i=0;i<index;i++) {
     const chunk=sql.exec<{data:string}>("SELECT data FROM tbl_replica_stage WHERE id=? AND part=?",id,i).one();
-    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas,activity);
+    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas,activity,pageOpts);
   }
-  seq=applyTablePage(sql,seq,items,true,schemas,activity);
+  seq=applyTablePage(sql,seq,items,true,schemas,activity,pageOpts);
   checkDefinitions(sql,schemas);
+  checkReplicaConstraints(sql, touchedTables, touchedRowsByTable);
   sql.exec("DELETE FROM tbl_replica_stage WHERE base=?",since);
   return finish(seq);
 }
@@ -254,18 +448,58 @@ export function applyReplicaUpload(sql:SqlStorage, since:number, items:Change[],
 type Transport = (input: {since: number; items?: Change[]; batch?:UploadBatch; directories?: string[]}) => Promise<Page>;
 const fields = (c: Change) => "definition" in c ? c.definition : { ...c.values, $order: c.ord };
 
+function mergeViews(base: unknown, local: unknown, remote: unknown): TableView[] | null {
+  if (!Array.isArray(base) || !Array.isArray(local) || !Array.isArray(remote)) return null;
+  const bMap = new Map((base as TableView[]).map((v) => [v.id, v]));
+  const lMap = new Map((local as TableView[]).map((v) => [v.id, v]));
+  const rMap = new Map((remote as TableView[]).map((v) => [v.id, v]));
+  // If view lists added/removed/reordered views differently on both sides, treat as conflict.
+  const bIds = (base as TableView[]).map((v) => v.id);
+  const lIds = (local as TableView[]).map((v) => v.id);
+  const rIds = (remote as TableView[]).map((v) => v.id);
+  let targetIds: string[];
+  if (same(lIds, rIds) || same(bIds, lIds)) targetIds = rIds;
+  else if (same(bIds, rIds)) targetIds = lIds;
+  else return null;
+  const merged: TableView[] = [];
+  for (const id of targetIds) {
+    const bv = bMap.get(id) as Record<string, unknown> | undefined;
+    const lv = lMap.get(id) as Record<string, unknown> | undefined;
+    const rv = rMap.get(id) as Record<string, unknown> | undefined;
+    if (same(lv, rv) || same(bv, lv)) { if (rv) merged.push(rv as unknown as TableView); continue; }
+    if (same(bv, rv)) { if (lv) merged.push(lv as unknown as TableView); continue; }
+    if (!bv || !lv || !rv) return null;
+    const out: Record<string, unknown> = { ...rv };
+    for (const k of new Set([...Object.keys(bv), ...Object.keys(lv)])) {
+      if (same(bv[k], lv[k])) continue;
+      if (same(lv[k], rv[k])) continue;
+      if (!same(bv[k], rv[k])) return null;
+      if (Object.hasOwn(lv, k) && lv[k] !== undefined) out[k] = lv[k];
+      else delete out[k];
+    }
+    merged.push(out as unknown as TableView);
+  }
+  return merged;
+}
+
 // An overlapping edit is retained as a recoverable local version. Independent fields
 // merge even when the two devices saved the same row in a different order.
 export function mergeChange(base: Change | undefined, local: Change, remote: Change): Change | null {
-  if (same(local,remote) || same(base,local)) return remote;
-  if (same(base,remote)) return local;
+  if (sameChange(local,remote) || sameChange(base,local)) return remote;
+  if (sameChange(base,remote)) return local;
   if (local.deleted && remote.deleted) return remote;
   if (!base || local.deleted || remote.deleted || base.deleted) return null;
   const a: Record<string,unknown> = fields(base), b: Record<string,unknown> = fields(local), c: Record<string,unknown> = fields(remote);
   const out = {...c};
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (same(a[k],b[k])) continue;
-    if (!same(a[k],c[k]) && !same(b[k],c[k])) return null;
+    if (!same(a[k],c[k]) && !same(b[k],c[k])) {
+      if ("definition" in remote && k === "views") {
+        const mv = mergeViews(a[k], b[k], c[k]);
+        if (mv) { out[k] = mv; continue; }
+      }
+      return null;
+    }
     if (Object.hasOwn(b,k)) out[k] = b[k]; else delete out[k];
   }
   if ("definition" in remote) return {...remote, definition:out as Definition};
@@ -276,11 +510,11 @@ export function mergeChange(base: Change | undefined, local: Change, remote: Cha
 function storedChange(sql:SqlStorage, remote:Change):Change | undefined {
   if ("definition" in remote) {
     const row=sql.exec<Raw>("SELECT * FROM tbl_tables WHERE id=?",remote.id).toArray()[0];
-    if(row) return {id:row.id,created:row.created,deleted:!!row.deleted,definition:{
+    if(row) return {id:row.id,created:row.created,mtime:row.mtime,deleted:!!row.deleted,definition:{
       name:row.name,description:row.description,columns:JSON.parse(row.columns),views:JSON.parse(row.views),...(row.workbook ? {workbook:JSON.parse(row.workbook)} : {})}};
   } else {
     const row=sql.exec<Raw>("SELECT *,table_id owner FROM tbl_rows WHERE id=?",remote.id).toArray()[0];
-    if(row) return {id:row.id,created:row.created,deleted:!!row.deleted,table:row.owner!,ord:row.ord,values:JSON.parse(row.data)};
+    if(row) return {id:row.id,created:row.created,mtime:row.mtime,deleted:!!row.deleted,table:row.owner!,ord:row.ord,values:JSON.parse(row.data)};
   }
 }
 
@@ -337,9 +571,9 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
       }
       const mine = pending.get(remote.id);
       const base = key(sql,"base."+remote.id);
-      if (audit && !mine && base===JSON.stringify(remote)) {
+      if (audit && !mine && base && sameChange(JSON.parse(base), remote)) {
         const stored=storedChange(sql,remote);
-        if (same(stored,remote)) continue;
+        if (sameChange(stored,remote)) continue;
         if (stored) {
           conflicts.push(stored);
           put(sql,"conflict."+remote.id+".audit."+page.seq,JSON.stringify(stored));
@@ -351,9 +585,9 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
         put(sql, "conflict."+mine.id+"."+page.seq, JSON.stringify(mine));
       }
       const item = next ?? remote;
-      if (!same(item,remote)) pending.set(item.id,item);
+      if (!sameChange(item,remote)) pending.set(item.id,item);
       else pending.delete(item.id);
-      if (!same(item,mine)) {
+      if (!sameChange(item,mine) || (item.mtime !== undefined && item.mtime !== mine?.mtime)) {
         touched.add("definition" in item ? item.id : item.table);
         incoming.push(item);
       }
@@ -383,8 +617,62 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     changed=true;
   }
   const compatible=rowValidator(sql);
+  // Also detect local unique/required constraint conflicts against just-pulled remote rows before upload
+  const tableColsCache = new Map<string, Column[]>();
+  const uniqueTaken = new Map<string, Map<string, Set<string>>>();
+  const getCols = (tableId: string): Column[] => {
+    let cs = tableColsCache.get(tableId);
+    if (!cs) {
+      const r = sql.exec<{ columns: string; deleted: number }>("SELECT columns, deleted FROM tbl_tables WHERE id = ?", tableId).toArray()[0];
+      cs = r && !r.deleted ? (JSON.parse(r.columns) as Column[]) : [];
+      tableColsCache.set(tableId, cs);
+    }
+    return cs;
+  };
+  const getUniqueSets = (tableId: string): Map<string, Set<string>> => {
+    let map = uniqueTaken.get(tableId);
+    if (!map) {
+      map = new Map();
+      const uniqCols = getCols(tableId).filter((c) => c.unique && !isReadOnlyColumn(c));
+      if (uniqCols.length) {
+        for (const c of uniqCols) map.set(c.id, new Set());
+        const live = sql.exec<{ id: string; data: string }>("SELECT id, data FROM tbl_rows WHERE table_id = ? AND deleted = 0", tableId).toArray();
+        for (const r of live) {
+          if (pending.has(r.id)) continue; // non-pending (remote/committed) rows claim unique values first
+          const vals = JSON.parse(r.data) as Values;
+          for (const c of uniqCols) {
+            const v = vals[c.id];
+            if (!isCellEmpty(c, v)) map.get(c.id)!.add(normUniqueKey(v!));
+          }
+        }
+      }
+      uniqueTaken.set(tableId, map);
+    }
+    return map;
+  };
   for (const [id,item] of pending) {
-    if (compatible(item) || "definition" in item) continue;
+    if ("definition" in item) continue;
+    let bad = !compatible(item);
+    if (!bad && !item.deleted) {
+      const cols = getCols(item.table);
+      const uSets = getUniqueSets(item.table);
+      for (const c of cols) {
+        if (c.required && !isReadOnlyColumn(c) && isCellEmpty(c, item.values[c.id])) { bad = true; break; }
+        if (c.unique && !isReadOnlyColumn(c)) {
+          const v = item.values[c.id];
+          if (!isCellEmpty(c, v) && uSets.get(c.id)?.has(normUniqueKey(v!))) { bad = true; break; }
+        }
+      }
+      if (!bad) {
+        for (const c of cols) {
+          if (c.unique && !isReadOnlyColumn(c)) {
+            const v = item.values[c.id];
+            if (!isCellEmpty(c, v)) uSets.get(c.id)?.add(normUniqueKey(v!));
+          }
+        }
+      }
+    }
+    if (!bad) continue;
     conflicts.push(item);
     put(sql,"conflict."+id+"."+since,JSON.stringify(item));
     pending.delete(id);
@@ -416,7 +704,15 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     if (page.seq !== since + (final ? sorted.length : 0)) throw new Error("服务器未确认表格更新");
     if (final) {
       since=page.seq;
-      sorted.forEach(remember);
+      const rewrittenMap = new Map<string, Change>();
+      if (page.items?.length) {
+        applyTablePage(sql, version(sql), page.items);
+        for (const rw of page.items) {
+          rewrittenMap.set(rw.id, rw);
+          touched.add("definition" in rw ? rw.id : rw.table);
+        }
+      }
+      for (const item of sorted) remember(rewrittenMap.get(item.id) ?? item);
       changed=true;
     }
   }

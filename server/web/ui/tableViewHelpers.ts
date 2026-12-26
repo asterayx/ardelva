@@ -3,7 +3,7 @@
 import { resolveFilterValue, testFilter } from "../../src/tables/engine";
 import type { Val } from "../../src/tables/formula";
 import type { ViewSpecV1 } from "../../src/views/protocol";
-import type { Column, CondColor, CondFormatRule, DashboardChart, RowOut } from "../../src/tables/types";
+import type { Column, CondColor, CondFormatRule, DashboardChart, FilterGroup, RowOut, ViewFilter } from "../../src/tables/types";
 
 export interface RowCondResult {
   rowColor?: CondColor;
@@ -181,14 +181,30 @@ export function buildCalendarMonth(rows: RowOut[], dateCol: Column, yearMonth: s
   return { year, month, offset, days, byDay, undated };
 }
 
+function cleanViewFilter(f: ViewFilter): ViewFilter | null {
+  if (!f.column) return null;
+  if (f.op === "empty" || f.op === "not_empty") return { column: f.column, op: f.op };
+  if (f.value === undefined) return null;
+  if (f.op === "in" && !Array.isArray(f.value)) return null;
+  return { column: f.column, op: f.op, value: f.value };
+}
+
 export function dashboardChartToViewSpec(
   tableId: string,
   viewId: string | undefined,
   chart: DashboardChart,
   columns: Column[],
+  local?: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any" },
 ): ViewSpecV1 {
   const gCol = columns.find((c) => c.id === chart.groupBy);
   const isDate = gCol?.type === "date";
+  const cleanFilters = (local?.filters ?? []).map(cleanViewFilter).filter((x): x is ViewFilter => !!x);
+  const cleanGroups = (local?.filterGroups ?? [])
+    .map((g) => ({
+      match: g.match,
+      filters: (g.filters ?? []).map(cleanViewFilter).filter((x): x is ViewFilter => !!x),
+    }))
+    .filter((g) => g.filters.length > 0);
   return {
     version: 1,
     source: { kind: "table", tableId, ...(viewId ? { viewId } : {}) },
@@ -205,6 +221,9 @@ export function dashboardChartToViewSpec(
       ...(chart.chartType !== "share" && chart.seriesCol && chart.seriesCol !== chart.groupBy
         ? { seriesColumnId: chart.seriesCol }
         : {}),
+      ...(cleanFilters.length ? { filters: cleanFilters } : {}),
+      ...(cleanGroups.length ? { filterGroups: cleanGroups } : {}),
+      ...(local?.match && (cleanFilters.length || cleanGroups.length) ? { match: local.match } : {}),
     },
     presentation: { kind: "chart", chartType: chart.chartType },
   };

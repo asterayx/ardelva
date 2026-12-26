@@ -91,7 +91,12 @@ export const Tables = {
   history: (id: string, q: { row?: string | null; before?: number | null } = {}) =>
     api<{ entries: RowLogEntry[]; more: boolean }>("GET", `/tables/${enc(id)}/history?${q.row ? `row=${enc(q.row)}&` : ""}${q.before ? `before=${q.before}` : ""}`),
   restoreLog: (id: string, n: number) => api<{ ok: true; rowId: string }>("POST", `/tables/${enc(id)}/history/${n}/restore`),
-  restoreLogs: (id: string, ids: number[]) => api<{ ok: true; restored: number; logIds: number[] }>("POST", `/tables/${enc(id)}/history/restore-batch`, { ids }),
+  restoreLogs: (id: string, ids: number[], target: "local" | "server" = "local") =>
+    api<{ ok: true; restored: number; logIds: number[] }>(
+      "POST",
+      `/tables/${enc(id)}/history/restore-batch${target === "server" ? "?target=server" : ""}`,
+      { ids },
+    ),
   /// 助理建议的记录
   suggestions: (id: string) => api<{ suggestions: RowSuggestionView[] }>("GET", `/tables/${enc(id)}/suggestions`),
   acceptSuggestion: (id: string, sid: string) => api<{ row: RowOut }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/accept`),
@@ -117,12 +122,12 @@ export const Tables = {
   summaries: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
     api<{ summaries: Record<string, ColumnSummaryValue>; seq: number }>("POST", `/tables/${enc(id)}/summaries`, b),
   addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string,before?:string,count?:number) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after,before,count }),
-  updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
+  updateColumn: (id: string, col: string, patch: Omit<Partial<Column>, "ai"> & { ai?: Column["ai"] | null; renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
   reorderColumns: (id: string, ids: string[]) => api<TableMeta>("POST", `/tables/${enc(id)}/columns/order`, { ids }),
   candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string; preview?: string[] }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
   aiFillColumn: (id: string, col: string, opts: { rowIds?: string[]; onlyEmpty?: boolean } = {}) =>
-    api<{ filled: number; skipped: number; errors: number; logIds: number[]; rows: RowOut[] }>("POST", `/tables/${enc(id)}/columns/${enc(col)}/ai-fill`, opts),
+    api<{ filled: number; skipped: number; errors: number; conflicts?: number; aborted?: boolean; firstError?: string; errorCode?: string; logIds: number[]; rows: RowOut[] }>("POST", `/tables/${enc(id)}/columns/${enc(col)}/ai-fill`, opts),
   listForms: (id: string) => api<{ forms: TableFormConfig[] }>("GET", `/tables/${enc(id)}/forms`),
   createForm: (id: string, b: { title?: string; intro?: string; successMsg?: string; enabled?: boolean; fields?: FormFieldConfig[] }) =>
     api<TableFormConfig & { shareKey?: string }>("POST", `/tables/${enc(id)}/forms`, b),
@@ -140,6 +145,8 @@ export const Tables = {
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
   updateRows: (id: string, rows: { id: string; values: Record<string, unknown> }[]) => api<{ rows: RowOut[]; logIds: number[] }>("PATCH", `/tables/${enc(id)}/rows`, { rows }),
+  batchWriteRows: (id: string, payload: { updates?: { id: string; values: Record<string, unknown> }[]; inserts?: Record<string, unknown>[] }) =>
+    api<{ updated: RowOut[]; inserted: RowOut[]; logIds: number[] }>("POST", `/tables/${enc(id)}/rows/batch-write`, payload),
   deleteRows: (id: string, rows: Pick<RowOut, "id" | "rev">[], seq?: number) =>
     api<{ deleted: number; logIds?: number[] }>("POST", `/tables/${enc(id)}/rows/delete`, {
       ids: rows.map(row => row.id), revisions: rows.map(row => row.rev), seq,

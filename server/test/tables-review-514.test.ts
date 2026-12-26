@@ -1,0 +1,661 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fakeSql } from "./memory-helpers";
+import { TablesService, TableError } from "../src/tables/index";
+import { sha256 } from "../src/oidc";
+import {
+  applyReplicaUpload,
+  applyTablePage,
+  tablePage,
+  syncTables,
+  version,
+  type ReplicaRowEvent,
+} from "../src/tables/replica";
+import { evaluate, parseFormula, type EvalEnv, type RefResolver, type Val } from "../src/tables/formula";
+import { syncTableFts } from "../src/tables/sqlPushdown";
+import { ViewService } from "../src/views/service";
+import { Spaces } from "../src/org/spaces";
+import { copyTables } from "../src/org/tableCopy";
+import { TeamEngine } from "../src/org/teamEngine";
+import { buildFillPlan, buildPastePlan } from "../web/ui/tableGridHelpers";
+import { changeMerge } from "../web/ui/TableMerges";
+import { dashboardChartToViewSpec } from "../web/ui/tableViewHelpers";
+import type { Column, RowOut } from "../src/tables/types";
+
+function makeSvc(opts: {
+  complete?: (sys: string, usr: string, signal?: AbortSignal) => Promise<string>;
+  onAutomationNotify?: (ev: { tableId: string; tableName: string; automationName: string; rowId: string; message: string }) => void;
+  timeZone?: string;
+} = {}) {
+  const sql = fakeSql();
+  const svc = new TablesService({
+    sql,
+    changed: () => {},
+    timeZone: () => opts.timeZone ?? "Asia/Shanghai",
+    lang: () => "zh",
+    notes: () => [],
+    doAddress: "a".repeat(64),
+    complete: opts.complete,
+    onAutomationNotify: opts.onAutomationNotify,
+  });
+  svc.init();
+  return { svc, sql };
+}
+
+test("PR514 P0-01/P0-02/P1-10/P1-11: public form strictChoices, hidden-error sanitization, required normalization, idempotency, hash-only token, daily cap", async () => {
+  const { svc, sql } = makeSvc();
+  const t = svc.createTable({
+    name: "公开收集",
+    columns: [
+      { name: "标题", type: "text", required: true },
+      { name: "状态", type: "select", choices: [{ name: "待办", color: "blue" }] },
+      { name: "标签", type: "multi", choices: [{ name: "紧急", color: "red" }] },
+      { name: "评分", type: "rating", max: 5 },
+      { name: "确认", type: "checkbox" },
+      { name: "流水号", type: "auto_number", prefix: "FRM-", pad: 3 },
+      { name: "内部必填列", type: "text", required: true },
+      { name: "内部唯一默认列", type: "text", unique: true, defaultValue: "SECRET_DEFAULT_XYZ" },
+    ],
+  });
+  const [cTitle, cStatus, cTags, cRating, cCheck, cAuto, cHiddenReq, cHiddenUniq] = t.columns;
+
+  // Reject explicit empty fields[]
+  await assert.rejects(
+    () => svc.createForm(t.id, { title: "空表单", fields: [] }, "https://demo.ardelva.com"),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+
+  // Reject form hiding a required column without defaultValue
+  await assert.rejects(
+    () => svc.createForm(t.id, { title: "缺隐藏必填", fields: [{ columnId: cTitle.id, required: true }] }, "https://demo.ardelva.com"),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+
+  // Give hidden required column a default so form can be published
+  svc.updateColumn(t.id, cHiddenReq.id, { defaultValue: "INTERNAL_OK" });
+
+  const form = await svc.createForm(
+    t.id,
+    {
+      title: "客户提交",
+      fields: [
+        { columnId: cTitle.id, required: true },
+        { columnId: cStatus.id },
+        { columnId: cTags.id },
+        { columnId: cRating.id, required: true },
+        { columnId: cCheck.id, required: true },
+      ],
+    },
+    "https://demo.ardelva.com",
+  );
+  const token = form.shareKey!.split(".")[1];
+  const hash = await sha256(token);
+
+  // P2-13: Legacy token column stored empty (hash-only persistence)
+  const storedToken = sql.exec<{ token: string }>("SELECT token FROM tbl_forms WHERE id = ?", form.id).one().token;
+  assert.equal(storedToken, "");
+
+  // P0-01: Unknown choice in select/multi rejected 400 with ZERO schema/row/autonum mutation
+  assert.throws(
+    () => svc.submitPublicForm(hash, { [cTitle.id]: "第一单", [cStatus.id]: "注入选项", [cRating.id]: 4, [cCheck.id]: true }),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+  assert.throws(
+    () => svc.submitPublicForm(hash, { [cTitle.id]: "第一单", [cTags.id]: ["注入标签"], [cRating.id]: 4, [cCheck.id]: true }),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+  assert.equal(svc.get(t.id)!.columns.find((c) => c.id === cStatus.id)!.choices!.length, 1);
+  assert.equal(svc.get(t.id)!.columns.find((c) => c.id === cTags.id)!.choices!.length, 1);
+  assert.equal(svc.rowsOf(t.id).length, 0);
+
+  // P1-10: Normalized required checks reject whitespace-only, rating:0, checkbox:false
+  assert.throws(
+    () => svc.submitPublicForm(hash, { [cTitle.id]: "   ", [cRating.id]: 4, [cCheck.id]: true }),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+  assert.throws(
+    () => svc.submitPublicForm(hash, { [cTitle.id]: "有效", [cRating.id]: 0, [cCheck.id]: true }),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+  assert.throws(
+    () => svc.submitPublicForm(hash, { [cTitle.id]: "有效", [cRating.id]: 3, [cCheck.id]: false }),
+    (e: unknown) => e instanceof TableError && e.status === 400,
+  );
+
+  // First valid submission succeeds with auto_number = "FRM-001" (not burnt by failed attempts!)
+  const first = svc.submitPublicForm(
+    hash,
+    { [cTitle.id]: "首条", [cStatus.id]: "待办", [cRating.id]: 5, [cCheck.id]: true },
+    "req-abc-1",
+  );
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === first.rowId)!.values[cAuto.id], "FRM-001");
+
+  // P1-11: Idempotent retry with same requestId returns same row without duplicating or triggering unique clash
+  const retry = svc.submitPublicForm(
+    hash,
+    { [cTitle.id]: "首条", [cStatus.id]: "待办", [cRating.id]: 5, [cCheck.id]: true },
+    "req-abc-1",
+  );
+  assert.equal(retry.rowId, first.rowId);
+  assert.equal(svc.rowsOf(t.id).length, 1);
+
+  // P0-02: Second distinct submission collides on hidden unique default column — error MUST NOT leak column name or default value
+  let hiddenErr: unknown;
+  try {
+    svc.submitPublicForm(
+      hash,
+      { [cTitle.id]: "次条", [cStatus.id]: "待办", [cRating.id]: 5, [cCheck.id]: true },
+      "req-abc-2",
+    );
+  } catch (e) {
+    hiddenErr = e;
+  }
+  assert.ok(hiddenErr instanceof TableError);
+  assert.equal((hiddenErr as TableError).status, 400);
+  assert.ok(!(hiddenErr as Error).message.includes("内部唯一默认列"));
+  assert.ok(!(hiddenErr as Error).message.includes("SECRET_DEFAULT_XYZ"));
+
+  // Remove unique on hidden column & test daily quota cap (R2 P1-17)
+  svc.updateColumn(t.id, cHiddenUniq.id, { unique: false });
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date());
+  sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES(?, ?)", `form_day:${t.id}:${form.id}:${today}`, "500");
+  assert.throws(
+    () => svc.submitPublicForm(hash, { [cTitle.id]: "超额", [cRating.id]: 5, [cCheck.id]: true }, "req-over"),
+    (e: unknown) => e instanceof TableError && e.status === 429,
+  );
+});
+
+test("PR514 P0-03/P1-01/P1-02: offline replica authoritative auto_number, unique conflict, mtime preservation, server-side automation trigger", async () => {
+  const srv = makeSvc();
+  const a = makeSvc();
+  const b = makeSvc();
+
+  const t = srv.svc.createTable({
+    name: "工单",
+    columns: [
+      { name: "单号", type: "auto_number", prefix: "TK-", pad: 3 },
+      { name: "编码", type: "text", unique: true },
+      { name: "状态", type: "select", choices: [{ name: "新建", color: "blue" }, { name: "已分派", color: "green" }] },
+    ],
+  });
+  const [cAuto, cCode, cStatus] = t.columns;
+
+  // Add a row_added automation that sets 状态 = 已分派
+  srv.svc.createAutomation(t.id, {
+    name: "自动分派",
+    trigger: { type: "row_added" },
+    action: { type: "set_field", columnId: cStatus.id, value: "已分派" },
+  });
+
+  const syncWithServer = async (client: ReturnType<typeof makeSvc>) => {
+    const res = await syncTables(client.sql, async ({ since, items, batch }) => {
+      if (!items) return tablePage(srv.sql, since);
+      const rewritten: import("../src/tables/replica").Change[] = [];
+      const rowEvents = new Map<string, ReplicaRowEvent>();
+      const seq = applyReplicaUpload(srv.sql, since, items, batch, undefined, [], { rewritten, rowEvents });
+      srv.svc.replicaCommitted();
+      if (rowEvents.size) {
+        srv.svc.onReplicaRowEvents([...rowEvents.values()]);
+      }
+      return { seq, items: rewritten, more: false };
+    });
+    client.svc.replicaCommitted();
+    return res;
+  };
+
+  // Both replicas pull initial schema
+  await syncWithServer(a);
+  await syncWithServer(b);
+
+  // Offline: both A and B insert a row — locally both start at TK-001
+  const [rowA] = a.svc.insertRows(t.id, [{ [cCode.id]: "U-001", [cStatus.id]: "新建" }]);
+  const [rowB] = b.svc.insertRows(t.id, [{ [cCode.id]: "U-002", [cStatus.id]: "新建" }]);
+  assert.equal(rowA.values[cAuto.id], "TK-001");
+  assert.equal(rowB.values[cAuto.id], "TK-001");
+
+  // A syncs first -> gets authoritative TK-001, automation runs on server setting 状态=已分派
+  await syncWithServer(a);
+  // B syncs next -> server reassigns B's row to TK-002 and returns rewritten item
+  await syncWithServer(b);
+  await syncWithServer(a);
+
+  const srvRows = srv.svc.rowsOf(t.id);
+  assert.equal(srvRows.length, 2);
+  const autoNums = srvRows.map((r) => r.values[cAuto.id]).sort();
+  assert.deepEqual(autoNums, ["TK-001", "TK-002"]);
+  // P1-01: Automation ran on server for both synced rows with actor="automation"
+  assert.ok(srvRows.every((r) => r.values[cStatus.id] === "已分派"));
+  const autoLogs = srv.sql.exec<{ actor: string }>("SELECT actor FROM tbl_row_log WHERE table_id = ? AND actor = 'automation'", t.id).toArray();
+  assert.equal(autoLogs.length, 2);
+
+  // P1-02: Replica mtime matches server authoritative mtime exactly
+  const aRows = a.svc.rowsOf(t.id);
+  for (const sr of srvRows) {
+    const ar = aRows.find((r) => r.id === sr.id)!;
+    assert.equal(ar.values[cAuto.id], sr.values[cAuto.id]);
+    assert.equal(ar.mtime, sr.mtime);
+  }
+
+  // Unique conflict on offline replicas: BOTH A and B insert new code U-999 while offline -> A wins on server, B flags conflict & keeps local edit in tbl_meta
+  a.svc.insertRows(t.id, [{ [cCode.id]: "U-999" }]);
+  b.svc.insertRows(t.id, [{ [cCode.id]: "U-999" }]);
+  await syncWithServer(a);
+  const conflictRes = await syncWithServer(b);
+  assert.ok(conflictRes.conflicts.length >= 1);
+  assert.equal(srv.svc.rowsOf(t.id).length, 3);
+});
+
+test("PR514 P0-05 / R2 P1-15: aiFillColumn honors onlyEmpty with rowIds, detects concurrent human edit conflict, fast-aborts on 401/429", async () => {
+  let resolveSlow!: (v: string) => void;
+  let calls = 0;
+  const { svc } = makeSvc({
+    complete: async (_sys, usr) => {
+      calls++;
+      if (usr.includes("慢行")) {
+        return await new Promise<string>((r) => { resolveSlow = r; });
+      }
+      return JSON.stringify({ value: "AI结果" });
+    },
+  });
+  const t = svc.createTable({
+    name: "AI表",
+    columns: [
+      { name: "标题", type: "text" },
+      { name: "摘要", type: "text", ai: { prompt: "总结 {标题}" } },
+    ],
+  });
+  const [cTitle, cSummary] = t.columns;
+  const [r1, r2] = svc.insertRows(t.id, [
+    { [cTitle.id]: "已有行", [cSummary.id]: "人工内容" },
+    { [cTitle.id]: "慢行" },
+  ]);
+
+  // Explicit rowIds with onlyEmpty: true skips already-filled r1; concurrent edit on r2 triggers conflict skip
+  const fillPromise = svc.aiFillColumn(t.id, cSummary.id, { rowIds: [r1.id, r2.id], onlyEmpty: true });
+  await new Promise((r) => setTimeout(r, 15));
+  // Human edits r2 while LLM is running
+  svc.updateRow(t.id, r2.id, { [cSummary.id]: "人工抢先填写" });
+  resolveSlow(JSON.stringify({ value: "过期的AI生成" }));
+
+  const res = await fillPromise;
+  assert.equal(calls, 1); // r1 was skipped by onlyEmpty:true
+  assert.equal(res.filled, 0);
+  assert.equal(res.conflicts, 1);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r2.id)!.values[cSummary.id], "人工抢先填写");
+
+  // Fast-abort on 401/429
+  let errCalls = 0;
+  const errSvc = makeSvc({
+    complete: async () => {
+      errCalls++;
+      const err = new Error("API key invalid") as Error & { status?: number };
+      err.status = 401;
+      throw err;
+    },
+  });
+  const t2 = errSvc.svc.createTable({
+    name: "错误表",
+    columns: [
+      { name: "标题", type: "text" },
+      { name: "摘要", type: "text", ai: { prompt: "总结 {标题}" } },
+    ],
+  });
+  errSvc.svc.insertRows(t2.id, Array.from({ length: 10 }, (_, i) => ({ 标题: `项${i}` })));
+  const errRes = await errSvc.svc.aiFillColumn(t2.id, t2.columns[1].id, { onlyEmpty: true });
+  assert.equal(errRes.errorCode, "unauthorized");
+  assert.ok(errRes.firstError?.includes("API key invalid"));
+  assert.ok(errCalls <= 3); // bounded concurrency stopped immediately
+});
+
+test("PR514 P0-06/P1-03/P1-09/P2-01/P2-15: restoreLog constraints & atomic batch rollback, auto_number conversion, batchWriteRows atomicity, ai:null clear, purgeExpired cascade", async () => {
+  const { svc, sql } = makeSvc();
+  const t = svc.createTable({
+    name: "约束表",
+    columns: [
+      { name: "编号", type: "auto_number", prefix: "N-", pad: 2 },
+      { name: "唯一码", type: "text", unique: true, required: true },
+      { name: "备注", type: "text", ai: { prompt: "摘要 {唯一码}" } },
+    ],
+  });
+  const [cAuto, cCode, cNote] = t.columns;
+
+  // P2-01: Explicitly passing ai: null deletes AI config
+  const cleared = svc.updateColumn(t.id, cNote.id, { ai: null });
+  assert.equal(cleared.columns.find((c) => c.id === cNote.id)!.ai, undefined);
+
+  // Insert r1 (auto="N-01", code=A) and r2 (auto="N-02", code=B)
+  const [r1, r2] = svc.insertRows(t.id, [
+    { [cCode.id]: "A", [cNote.id]: "n1" },
+    { [cCode.id]: "B", [cNote.id]: "n2" },
+  ]);
+  assert.equal(r1.values[cAuto.id], "N-01");
+  assert.equal(r2.values[cAuto.id], "N-02");
+
+  const lastLogId = (tid: string) => sql.exec<{ n: number }>("SELECT COALESCE(max(n), 0) n FROM tbl_row_log WHERE table_id = ?", tid).one().n;
+  const logIdsSince = (tid: string, after: number) =>
+    sql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ? ORDER BY n", tid, after).toArray().map((r) => r.n);
+
+  // Update r1 code A -> A2, then update r2 code B -> A; restoring r1's update back to A MUST fail 409!
+  const beforeUpd1 = lastLogId(t.id);
+  svc.updateRows(t.id, [{ id: r1.id, values: { [cCode.id]: "A2" } }]);
+  const upd1LogIds = logIdsSince(t.id, beforeUpd1);
+
+  svc.updateRows(t.id, [{ id: r2.id, values: { [cCode.id]: "A", [cNote.id]: "changed" } }]);
+  assert.throws(
+    () => svc.restoreLog(t.id, upd1LogIds[0]),
+    (e: unknown) => e instanceof TableError && e.status === 409,
+  );
+
+  // P0-06: Atomic batch restore — [upd1 (will fail 409), valid update] must roll back EVERYTHING and leave undone=0
+  const beforeUpd2 = lastLogId(t.id);
+  svc.updateRows(t.id, [{ id: r1.id, values: { [cNote.id]: "after-note" } }]);
+  const upd2LogIds = logIdsSince(t.id, beforeUpd2);
+  assert.throws(
+    () => svc.restoreLogs(t.id, [upd1LogIds[0], upd2LogIds[0]]),
+    (e: unknown) => e instanceof TableError && e.status === 409,
+  );
+  // r1's note MUST NOT have been reverted because batch rolled back!
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cNote.id], "after-note");
+  const undoneCount = sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_row_log WHERE n IN (?, ?) AND undone = 1", upd1LogIds[0], upd2LogIds[0]).one().n;
+  assert.equal(undoneCount, 0);
+
+  // P0-06: Delete r1 and restore it -> preserves original auto_number="N-01"
+  const beforeDel = lastLogId(t.id);
+  svc.deleteRows(t.id, [r1.id]);
+  const delLogIds = logIdsSince(t.id, beforeDel);
+  svc.restoreLog(t.id, delLogIds[0]);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cAuto.id], "N-01");
+
+  // P1-09: batchWriteRows atomically rolls back updates when insert fails unique constraint
+  assert.throws(
+    () => svc.batchWriteRows(t.id, {
+      updates: [{ id: r1.id, values: { [cNote.id]: "should-rollback" } }],
+      inserts: [{ [cCode.id]: "A" }], // duplicate of r2
+    }),
+    (e: unknown) => e instanceof TableError && e.status === 409,
+  );
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cNote.id], "after-note");
+
+  // P1-03: Converting existing text column to auto_number backfills ID-001..ID-003 deterministically
+  const tConv = svc.createTable({
+    name: "转换表",
+    columns: [{ name: "名", type: "text" }, { name: "旧序号", type: "text" }],
+  });
+  svc.insertRows(tConv.id, [{ 名: "甲", 旧序号: "abc" }, { 名: "乙", 旧序号: "abc" }, { 名: "丙", 旧序号: "" }]);
+  svc.updateColumn(tConv.id, tConv.columns[1].id, { type: "auto_number", prefix: "ID-", pad: 3 });
+  assert.deepEqual(svc.rowsOf(tConv.id).map((r) => r.values[tConv.columns[1].id]), ["ID-001", "ID-002", "ID-003"]);
+  const [r4] = svc.insertRows(tConv.id, [{ 名: "丁" }]);
+  assert.equal(r4.values[tConv.columns[1].id], "ID-004");
+
+  // P2-15: purgeExpired cascades forms, submissions, automations, logs, dedup, and meta
+  svc.updateColumn(t.id, cCode.id, { required: false, unique: false });
+  const f = await svc.createForm(t.id, { title: "将清理", fields: [{ columnId: cNote.id }] }, "https://demo.ardelva.com");
+  const tok = f.shareKey!.split(".")[1];
+  svc.submitPublicForm(await sha256(tok), { [cNote.id]: "x" }, "req-purge-1");
+  const auto = svc.createAutomation(t.id, {
+    name: "将清理规则",
+    trigger: { type: "row_added" },
+    action: { type: "notify", message: "hi" },
+  });
+  svc.insertRows(t.id, [{ [cNote.id]: "trigger" }]);
+  svc.deleteTable(t.id);
+  svc.purgeExpired(Date.now() + 40 * 86400_000);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_forms WHERE table_id = ?", t.id).one().n, 0);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_form_submissions WHERE form_id = ?", f.id).one().n, 0);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_automations WHERE table_id = ?", t.id).one().n, 0);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_automation_logs WHERE automation_id = ?", auto.id).one().n, 0);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_meta WHERE k LIKE ?", `autonum:${t.id}:%`).one().n, 0);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM tbl_meta WHERE k LIKE ?", `form_day:${t.id}:%`).one().n, 0);
+});
+
+test("PR514 P1-05/P1-06/R2 P1-1..4/P2-03: SQL pushdown vs Engine differential equivalence & bounded FTS", () => {
+  const { svc, sql } = makeSvc();
+  const t = svc.createTable({
+    name: "等价性测试",
+    columns: [
+      { name: "Name", type: "text" },
+      { name: "Amount", type: "number" },
+      { name: "Done", type: "checkbox" },
+      { name: "Tag", type: "text" },
+    ],
+  });
+  const [cName, cAmt, cDone, cTag] = t.columns;
+  svc.insertRows(t.id, [
+    { [cName.id]: "张三\u3000", [cAmt.id]: 10, [cDone.id]: true, [cTag.id]: "2026-01-05 10:00" },
+    { [cName.id]: "李四\u00a0", [cAmt.id]: null, [cDone.id]: false, [cTag.id]: "2026-01-05" },
+    { [cName.id]: "ＡＢＣ公司", [cAmt.id]: 0, [cDone.id]: false, [cTag.id]: "alpha" },
+    { [cName.id]: "École", [cAmt.id]: 20, [cDone.id]: true, [cTag.id]: "beta" },
+    { [cName.id]: "ÉCOLE", [cAmt.id]: 30, [cDone.id]: false, [cTag.id]: "gamma" },
+    { [cName.id]: "Яблоко", [cAmt.id]: 40, [cDone.id]: true, [cTag.id]: "delta" },
+  ]);
+
+  const checkEquiv = (label: string, q: Parameters<TablesService["query"]>[1]) => {
+    const viaQuery = svc.query(t.id, q).rows.map((r) => r.id);
+    const viaEngine = svc.engine().select(svc.get(t.id)!, q).map((r) => r.id);
+    assert.deepEqual(viaQuery, viaEngine, `Mismatch for ${label}`);
+  };
+
+  // Case-insensitive / trimmed column names
+  checkEquiv("case-insensitive col filter", { filters: [{ column: " name ", op: "contains", value: "张" }] });
+  checkEquiv("case-insensitive col sort", { sorts: [{ column: " AMOUNT ", desc: true }] });
+  // >100 values in `in` filter (uses json_each / safe fallback)
+  checkEquiv("120-value IN filter", {
+    filters: [{ column: cTag.id, op: "in", value: [...Array.from({ length: 118 }, (_, i) => `v${i}`), "alpha", "gamma"] }],
+  });
+  // Checkbox sort ASC & DESC
+  checkEquiv("checkbox ASC", { sorts: [{ column: cDone.id, desc: false }] });
+  checkEquiv("checkbox DESC", { sorts: [{ column: cDone.id, desc: true }] });
+  // Full-width / NBSP / non-ASCII case folding & collation
+  checkEquiv("full-width space eq", { filters: [{ column: cName.id, op: "eq", value: "张三" }] });
+  checkEquiv("nbsp eq", { filters: [{ column: cName.id, op: "eq", value: "李四" }] });
+  checkEquiv("non-ASCII case eq", { filters: [{ column: cName.id, op: "eq", value: "école" }] });
+  checkEquiv("non-ASCII sort ASC", { sorts: [{ column: cName.id, desc: false }] });
+  // Date-like text filter
+  checkEquiv("date-like text eq", { filters: [{ column: cTag.id, op: "eq", value: "2026-01-05" }] });
+  // Empty string on numeric column
+  checkEquiv("numeric eq empty", { filters: [{ column: cAmt.id, op: "eq", value: "" }] });
+  checkEquiv("numeric ne empty", { filters: [{ column: cAmt.id, op: "ne", value: "" }] });
+
+  // P2-03: syncTableFts bounded per-table + handles rowid contraction cleanly
+  assert.equal(syncTableFts(sql, t.id), true);
+  // Simulate rowid contraction (e.g. after VACUUM/dump)
+  sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES('fts_max_rowid', '999999')");
+  assert.equal(syncTableFts(sql, t.id), true);
+  assert.equal(svc.query(t.id, { search: "张三" }).rows.length, 1);
+});
+
+test("PR514 P1-12/R2 P1-5..7/P2-1..4: formula dates, ReDoS guard, streaming REGEXREPLACE, record-aligned lookups, escapes", () => {
+  const refs: RefResolver = {
+    column: (name) => name === "订单"
+      ? { id: "rel_order", name: "订单", type: "relation" }
+      : name === "文本"
+        ? { id: "col_文本", name: "文本", type: "text" }
+        : null,
+    targetColumn: (_rel, name) => ({ id: `tgt_${name}`, name, type: "text" }),
+  };
+  const relEnv: EvalEnv = {
+    get: (id) => (id === "col_文本" ? "abc" : null),
+    lookup: (_rel, field) => {
+      // Multi-value relation records: record 0 has tags ["A", "B"] & amount 100; record 1 has tags ["C"] & amount 600
+      if (field === "tgt_标签") return [["A", "B"], ["C"]];
+      if (field === "tgt_金额") return [100, 600];
+      if (field === "tgt_品名") return ["苹果", "香蕉"];
+      return [];
+    },
+    today: "2026-01-08",
+    now: "2026-01-08 12:00",
+  };
+  const run = (expr: string): Val => evaluate(parseFormula(expr, refs), relEnv);
+
+  // Strict invalid calendar dates
+  assert.deepEqual(run('DATEFORMAT("2026-02-30", "YYYY-MM-DD")'), { err: "#VALUE!" });
+  assert.deepEqual(run('DATEFORMAT("2026-02-31", "YYYY-MM-DD")'), { err: "#VALUE!" });
+  assert.deepEqual(run('WORKDAY("2026-02-30", 5)'), { err: "#VALUE!" });
+  assert.deepEqual(run('NETWORKDAYS("2026-02-30", "2026-03-05")'), { err: "#VALUE!" });
+  assert.equal(run('DATEFORMAT("2024-02-29", "YYYY-MM-DD")'), "2024-02-29");
+
+  // DATEFORMAT word boundaries + literal [...]
+  assert.equal(run('DATEFORMAT("2026-01-08", "Date: YYYY-MM-DD")'), "Date: 2026-01-08");
+  assert.equal(run('DATEFORMAT("2026-01-08", "[YYYY] YYYY-MM-DD")'), "YYYY 2026-01-08");
+
+  // ReDoS guard: adjacent unbounded quantifiers rejected immediately (<50ms on 10k chars)
+  const longA = "a".repeat(10_000) + "!";
+  const t0 = Date.now();
+  assert.deepEqual(run(`REGEXMATCH("${longA}", "a*a*b")`), { err: "#VALUE!" });
+  assert.deepEqual(run(`REGEXMATCH("${longA}", ".*.*x")`), { err: "#VALUE!" });
+  assert.deepEqual(run(`REGEXMATCH("${longA}", "\\w+\\w+\\w+@")`), { err: "#VALUE!" });
+  assert.ok(Date.now() - t0 < 200);
+
+  // REGEXREPLACE streaming output cap
+  const bigStr = "a".repeat(3000);
+  const bigRep = "x".repeat(20);
+  assert.deepEqual(run(`REGEXREPLACE("${bigStr}", "a", "${bigRep}")`), { err: "#VALUE!" });
+
+  // Record-aligned multi-value relation lookup in SUMIF/AVERAGEIF/COUNTIF/XLOOKUP/FILTER
+  assert.equal(run('SUMIF({订单.标签}, "C", {订单.金额})'), 600);
+  assert.equal(run('SUMIF({订单.标签}, "B", {订单.金额})'), 100);
+  assert.equal(run('XLOOKUP("C", {订单.标签}, {订单.品名})'), "香蕉");
+  assert.deepEqual(run('FILTER({订单.品名}, {订单.金额} > 500)'), ["香蕉"]);
+
+  // COUNTIF scalar criteria precision: numeric > skips text; =0 doesn't match empty; TRUE matches true
+  assert.equal(run('COUNTIF(FILTER({订单.品名}, {订单.金额} > 0), ">0")'), 0);
+  assert.equal(run('IF(REGEXMATCH("a123", "\\d+"), "yes", "no")'), "yes");
+
+  // Chinese smart quotes with escaped quote + legacy backslash escapes (preserves old demo behavior without turning \n/\t into control chars)
+  assert.equal(run('LEN(“a\\"b”)'), 3);
+  assert.equal(run('"C:\\new\\temp"'), "C:newtemp");
+  assert.equal(run('"it\\\'s"'), "it's");
+  assert.equal(run('"50\\%"'), "50%");
+});
+
+test("PR514 P1-04/P1-08/P1-11/P0-07/R2 P1-10: team copy & read-only enforcement, ViewService filterGroups, date automation dedup, grid helpers", async () => {
+  // P1-08: ViewService filterGroups + dashboardChartToViewSpec sanitization
+  const { svc } = makeSvc();
+  const t = svc.createTable({
+    name: "销售",
+    columns: [
+      { name: "地区", type: "select", choices: [{ name: "华东", color: "blue" }, { name: "华北", color: "green" }] },
+      { name: "金额", type: "number" },
+      { name: "截止", type: "date" },
+    ],
+  });
+  const [cReg, cAmt, cDate] = t.columns;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date());
+  svc.insertRows(t.id, [
+    { [cReg.id]: "华东", [cAmt.id]: 100, [cDate.id]: today },
+    { [cReg.id]: "华东", [cAmt.id]: 500, [cDate.id]: today },
+    { [cReg.id]: "华北", [cAmt.id]: 300, [cDate.id]: today },
+  ]);
+
+  const vs = new ViewService(svc);
+  const spec = dashboardChartToViewSpec(
+    t.id,
+    undefined,
+    { id: "c1", chartType: "bar", groupBy: cReg.id, fn: "sum", metricCol: cAmt.id },
+    t.columns,
+    {
+      filters: [{ column: cAmt.id, op: "gt", value: undefined }], // incomplete UI filter should be stripped
+      filterGroups: [{ id: "g1", match: "any", filters: [{ column: cAmt.id, op: "gte", value: 300 }] }],
+    },
+  );
+  const viewRes = vs.execute(spec);
+  assert.equal(viewRes.data.kind, "aggregate");
+  if (viewRes.data.kind === "aggregate") {
+    assert.equal(viewRes.data.chart.rows, 2); // 500 and 300 only
+  }
+
+  // P1-11: Date automation dedup prevents repeated triggers on same bizDate
+  const notified: string[] = [];
+  const autoSvc = makeSvc({ onAutomationNotify: (ev) => notified.push(ev.message) });
+  const td = autoSvc.svc.createTable({
+    name: "任务",
+    columns: [{ name: "名", type: "text" }, { name: "截止", type: "date" }],
+  });
+  autoSvc.svc.insertRows(td.id, [{ 名: "发版", 截止: today }]);
+  autoSvc.svc.createAutomation(td.id, {
+    name: "到期提醒",
+    trigger: { type: "date_approaching", columnId: td.columns[1].id, daysBefore: 1 },
+    action: { type: "notify", message: "任务 {名} 即将到期" },
+  });
+  assert.equal(autoSvc.svc.runDateAutomations().triggered, 1);
+  assert.equal(autoSvc.svc.runDateAutomations().triggered, 0); // deduped!
+  assert.equal(notified.length, 1);
+
+  // P1-04: Team copy preserves extended column specs & TeamEngine enforces read-only columns
+  const src = makeSvc();
+  const base = src.svc.createTable({
+    name: "项目",
+    columns: [{ name: "名", type: "text" }, { name: "预算", type: "number" }],
+  });
+  const main = src.svc.createTable({
+    name: "明细",
+    columns: [
+      { name: "编号", type: "auto_number", prefix: "D-", pad: 3 },
+      { name: "星级", type: "rating", max: 7, required: true },
+      { name: "编码", type: "text", unique: true },
+      { name: "关联项目", type: "relation", target: { table: base.id } },
+      { name: "创建时间", type: "created_time" },
+    ],
+  });
+  const relId = main.columns.find((c) => c.type === "relation")!.id;
+  src.svc.addColumn(main.id, { name: "项目预算", type: "lookup", lookup: { relationCol: relId, targetCol: base.columns[1].id } });
+  const orgDb = fakeSql();
+  orgDb.exec(`CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  orgDb.exec("INSERT INTO members VALUES('owner','Owner','active')");
+  const spaces = new Spaces(orgDb, () => {}, true);
+  spaces.ensureCommon("owner");
+  const common = orgDb.exec<{ space: string }>("SELECT space FROM space_categories WHERE category='common'").one().space;
+  const copiedIds = copyTables(orgDb, "owner", common, [
+    { meta: src.svc.get(base.id)!, rows: src.svc.rowsOf(base.id) },
+    { meta: src.svc.get(main.id)!, rows: src.svc.rowsOf(main.id) },
+  ]);
+  const te = new TeamEngine(orgDb, copiedIds[1], "owner", true);
+  const copiedDef = te.visible()!;
+  const copiedAuto = copiedDef.columns.find((c) => c.type === "auto_number")!;
+  const copiedRating = copiedDef.columns.find((c) => c.type === "rating")!;
+  const copiedLookup = copiedDef.columns.find((c) => c.type === "lookup")!;
+  assert.equal(copiedAuto.prefix, "D-");
+  assert.equal(copiedAuto.pad, 3);
+  assert.equal(copiedAuto.access, "read");
+  assert.equal(copiedRating.max, 7);
+  assert.equal(copiedRating.required, true);
+  assert.ok(copiedLookup.lookup);
+  assert.equal(copiedLookup.access, "read");
+  // TeamEngine.normalize rejects writing read-only columns
+  assert.throws(() => te.normalize(copiedAuto, "99"), /没有操作权限/);
+  assert.throws(() => te.normalize(copiedLookup, "hack"), /没有操作权限/);
+
+  // P0-07 / R2 P1-9 / R2 P1-10 / R2 P2-8: Grid helper boundaries
+  const cols: Column[] = [
+    { id: "c1", name: "标题", type: "text" },
+    { id: "c2", name: "数值", type: "number" },
+    { id: "c3", name: "日期", type: "date" },
+  ];
+  const sampleRows: RowOut[] = [
+    { id: "r1", rev: 1, seq: 1, created: 1, mtime: 1, links: {}, values: { c1: "A", c2: 10, c3: "2026-01-01" } },
+    { id: "r2", rev: 1, seq: 2, created: 2, mtime: 2, links: {}, values: { c1: "B", c2: 20, c3: "2026-01-02" } },
+  ];
+  const pasteNoAppend = buildPastePlan([["X"], ["Y"], ["Z"]], { row: 1, col: 0 }, sampleRows, cols, () => true, 500, false);
+  assert.equal(pasteNoAppend.updates.length, 1);
+  assert.equal(pasteNoAppend.inserts.length, 0);
+  assert.equal(pasteNoAppend.truncatedRows, 2);
+
+  // Horizontal fill across mismatched column types skips incompatible columns
+  const hFill = buildFillPlan(
+    { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } },
+    { start: { row: 0, col: 0 }, end: { row: 0, col: 2 } },
+    sampleRows,
+    cols,
+    () => true,
+  );
+  assert.equal(hFill.appliedCells, 0);
+
+  // Cross-frozen merge rejected
+  assert.throws(
+    () => changeMerge({ row: "r1", col: "c1" }, { row: "r1", col: "c2" }, [], sampleRows, cols, 1),
+    /冻结|frozen/,
+  );
+});

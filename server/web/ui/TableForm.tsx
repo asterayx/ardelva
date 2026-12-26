@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Star } from "lucide-react";
 import type { PublicFormField, PublicFormView } from "../lib/tables";
 import { t } from "../lib/i18n";
+
+function newFormRequestId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 export function PublicTableForm() {
   const [key] = useState(() => location.hash.replace(/^#/, "").trim());
@@ -11,6 +17,7 @@ export function PublicTableForm() {
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
+  const requestIdRef = useRef<string>(newFormRequestId());
 
   useEffect(() => {
     if (!key) {
@@ -51,7 +58,13 @@ export function PublicTableForm() {
     for (const f of form.fields) {
       if (!f.required) continue;
       const v = values[f.id];
-      const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) || (f.type === "checkbox" && v === false);
+      const empty =
+        v === undefined ||
+        v === null ||
+        (typeof v === "string" && v.trim() === "") ||
+        (Array.isArray(v) && v.length === 0) ||
+        (f.type === "checkbox" && v === false) ||
+        (f.type === "rating" && (v === 0 || v === "0"));
       if (empty) {
         setError(t("请填写必填项「{name}」", { name: f.name }));
         return;
@@ -70,12 +83,13 @@ export function PublicTableForm() {
       const res = await fetch("/api/form/submit", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ key, values: payload }),
+        body: JSON.stringify({ key, values: payload, requestId: requestIdRef.current }),
       });
       const data = await res.json().catch(() => ({})) as { ok?: boolean; successMsg?: string; error?: string };
       if (!res.ok) throw new Error(data.error || t("提交失败"));
       setSubmittedMsg(data.successMsg || form.successMsg || t("提交成功，感谢填写！"));
       setValues({});
+      requestIdRef.current = newFormRequestId();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -93,7 +107,7 @@ export function PublicTableForm() {
             <CheckCircle2 size={32} />
             <h1>{form.title}</h1>
             <p>{submittedMsg}</p>
-            <button type="button" className="btn" onClick={() => setSubmittedMsg(null)}>{t("再填一份")}</button>
+            <button type="button" className="btn" onClick={() => { requestIdRef.current = newFormRequestId(); setSubmittedMsg(null); }}>{t("再填一份")}</button>
           </div>
         )}
         {!loading && form && !submittedMsg && (

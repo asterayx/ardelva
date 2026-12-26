@@ -73,7 +73,7 @@ export default {
     if ((url.pathname === "/api/form/read" || url.pathname === "/api/form/submit") && req.method === "POST") {
       const bytes = await limitedBody(req, 256 * 1024);
       if (!bytes) return new Response(null, { status: 413 });
-      const body = await new Response(bytes).json<{ key?: unknown; values?: Record<string, unknown> }>().catch(() => null);
+      const body = await new Response(bytes).json<{ key?: unknown; values?: Record<string, unknown>; requestId?: unknown }>().catch(() => null);
       const key = typeof body?.key === "string" ? body.key : "";
       if (!/^[0-9a-f]{64}\.[A-Za-z0-9_-]{43}$/.test(key)) {
         return Response.json({ error: "表单不存在或已关闭" }, { status: 404 });
@@ -83,9 +83,14 @@ export default {
       try { doId = env.USER.idFromString(address); } catch { return Response.json({ error: "表单不存在或已关闭" }, { status: 404 }); }
       const digest = await sha256(token);
       const internalPath = url.pathname === "/api/form/read" ? "/internal/form-read" : "/internal/form-submit";
+      const requestId = typeof body?.requestId === "string" ? body.requestId.trim().slice(0, 128) : undefined;
       return env.USER.get(doId).fetch(`https://do${internalPath}`, {
         method: "POST",
-        body: JSON.stringify({ digest, ...(body?.values ? { values: body.values } : {}) }),
+        body: JSON.stringify({
+          digest,
+          ...(body?.values ? { values: body.values } : {}),
+          ...(requestId ? { requestId } : {}),
+        }),
       });
     }
     if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();

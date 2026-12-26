@@ -13,7 +13,7 @@ import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { CompanySearch } from "./org/assistantSearch";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
-import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
+import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange, type ReplicaRowEvent } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
 import { localNoteTools, localFolderTools } from "./notes/tools";
 import { historyDependencies } from "./org/historyAccess";
@@ -368,6 +368,12 @@ export class UserAgent extends DurableObject<Env> {
         return hits.filter((n) => n.kind === "md").map((n) => ({ id: n.id, title: n.title || n.path.replace(/\.md$/i, "").split("/").pop()!, path: n.path }));
       },
       readBlob: (k) => this.readBlob(k),
+      onAutomationNotify: (ev) => this.emit({ type: "table_automation_notify", ...ev }, false),
+      onRowAddedAi: (ev) => {
+        this.ctx.waitUntil(
+          this.tables.aiFillColumn(ev.tableId, ev.colId, { rowIds: ev.rowIds, onlyEmpty: true }).catch(() => undefined),
+        );
+      },
       lang: () => this.lang,
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(tbl_tables)").toArray().length > 0);
@@ -1290,6 +1296,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.getMail.existing()?.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.getNotes.existing()?.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.getTables.existing()?.purgeExpired(); } catch (e) { console.error("tables trash", e); }
+      try { this.getTables.existing()?.runDateAutomations(); } catch (e) { console.error("tables date automations", e); }
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
@@ -1609,18 +1616,19 @@ export class UserAgent extends DurableObject<Env> {
         try {
           return json(this.tables.readPublicForm(b.digest));
         } catch (e) {
-          const status = e instanceof ReplicaError ? e.status : 400;
-          return fail(e instanceof Error ? e.message : String(e), status);
+          if (e instanceof ReplicaError) return fail(e.message, e.status);
+          return fail("表单读取失败，请稍后重试", 500);
         }
       }
       case "/internal/form-submit": {
         if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
         try {
           const vals = b.values && typeof b.values === "object" && !Array.isArray(b.values) ? (b.values as Record<string, unknown>) : {};
-          return json(this.tables.submitPublicForm(b.digest, vals), 201);
+          const reqId = typeof b.requestId === "string" ? b.requestId : undefined;
+          return json(this.tables.submitPublicForm(b.digest, vals, reqId), 201);
         } catch (e) {
-          const status = e instanceof ReplicaError ? e.status : 400;
-          return fail(e instanceof Error ? e.message : String(e), status);
+          if (e instanceof ReplicaError) return fail(e.message, e.status);
+          return fail("提交失败，请稍后重试", 500);
         }
       }
       case "/internal/org-changed": {
@@ -2318,9 +2326,11 @@ export class UserAgent extends DurableObject<Env> {
         return json(page);
       }
       try {
+        const rewritten: TableChange[] = [];
+        const rowEvents = new Map<string, ReplicaRowEvent>();
         const seq = this.ctx.storage.transactionSync(() => {
           const skip = migrating && needsDirectories(sql) ? b.directories : undefined;
-          const next = applyReplicaUpload(sql,b.since,b.items!,b.batch,tables.journal,skip);
+          const next = applyReplicaUpload(sql, b.since, b.items!, b.batch, tables.journal, skip, { rewritten, rowEvents });
           if (next===b.since) return next;
           if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
@@ -2328,13 +2338,14 @@ export class UserAgent extends DurableObject<Env> {
         });
         if (seq !== b.since) {
           tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+          if (rowEvents.size) tables.onReplicaRowEvents([...rowEvents.values()]);
           if (b.batch || b.items.some(item => "definition" in item)) {
             this.getMail.existing()?.campaigns.reconcileSources();
             const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }
         }
-        return json({seq,more:false,items:[]});
+        return json({ seq, more: false, items: rewritten });
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);
         throw e;

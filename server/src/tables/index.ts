@@ -72,6 +72,8 @@ export interface TablesDeps {
   doAddress?: string;
   /// 自动化 notify 动作回调（可选）
   onAutomationNotify?: (ev: { tableId: string; tableName: string; automationName: string; rowId: string; message: string }) => void;
+  /// 行提交新增后异步触发配置了 autoOnAdd 的 AI 填充列（由宿主通过 waitUntil 幂等调用 aiFillColumn）
+  onRowAddedAi?: (ev: { tableId: string; colId: string; rowIds: string[] }) => void;
 }
 
 
@@ -346,6 +348,12 @@ export class TablesService extends TableReader {
         submit_count INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, mtime INTEGER NOT NULL
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_forms_table ON tbl_forms(table_id)");
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tbl_form_submissions (
+        form_id TEXT NOT NULL, request_id TEXT NOT NULL, row_id TEXT NOT NULL, ts INTEGER NOT NULL,
+        PRIMARY KEY (form_id, request_id)
+      )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_form_submissions_ts ON tbl_form_submissions(form_id, ts)");
     // 轻量自动化规则与执行日志
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS tbl_automations (
@@ -361,6 +369,11 @@ export class TablesService extends TableReader {
         row_id TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_automation_logs_table ON tbl_automation_logs(table_id, id)");
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tbl_automation_dedup (
+        rule_id TEXT NOT NULL, row_id TEXT NOT NULL, biz_date TEXT NOT NULL, rule_rev INTEGER NOT NULL,
+        ts INTEGER NOT NULL, PRIMARY KEY (rule_id, row_id, biz_date, rule_rev)
+      )`);
     initTableFts(this.d.sql);
   }
 
@@ -368,8 +381,17 @@ export class TablesService extends TableReader {
     this.metaCache = null;
     this.cache.clear();
     this.engCache = null;
-    const seq = this.seq();
     const touched = new Set(ids);
+    const autoTables = this.d.sql.exec<{ id: string; columns: string }>(
+      "SELECT id, columns FROM tbl_tables WHERE deleted = 0 AND columns LIKE '%\"auto_number\"%'",
+    ).toArray();
+    for (const r of autoTables) {
+      if (touched.size && !touched.has(r.id)) continue;
+      for (const c of safeJSON<Column[]>(r.columns, [])) {
+        if (c.type === "auto_number") this.calibrateAutoNumber(r.id, c);
+      }
+    }
+    const seq = this.seq();
     if (!touched.size || touched.size > 8) this.d.changed(null, seq);
     else for (const id of touched) this.d.changed(id, seq);
   }
@@ -800,6 +822,12 @@ export class TablesService extends TableReader {
       this.d.sql.exec("DELETE FROM tbl_removed WHERE owner=?", t.id);
       this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) VALUES(?,NULL,?)",t.id,this.nextSeq());
       this.d.sql.exec("DELETE FROM tbl_rows WHERE table_id = ?", t.id);
+      this.d.sql.exec("DELETE FROM tbl_form_submissions WHERE form_id IN (SELECT id FROM tbl_forms WHERE table_id = ?)", t.id);
+      this.d.sql.exec("DELETE FROM tbl_forms WHERE table_id = ?", t.id);
+      this.d.sql.exec("DELETE FROM tbl_automation_dedup WHERE rule_id IN (SELECT id FROM tbl_automations WHERE table_id = ?)", t.id);
+      this.d.sql.exec("DELETE FROM tbl_automation_logs WHERE table_id = ?", t.id);
+      this.d.sql.exec("DELETE FROM tbl_automations WHERE table_id = ?", t.id);
+      this.d.sql.exec("DELETE FROM tbl_meta WHERE k LIKE ? OR k LIKE ?", `autonum:${t.id}:%`, `form_day:${t.id}:%`);
       this.d.sql.exec("DELETE FROM tbl_tables WHERE id = ?", t.id);
     }
     if (old.length) this.metaCache = null;
@@ -808,6 +836,8 @@ export class TablesService extends TableReader {
     this.d.sql.exec("DELETE FROM tbl_row_log WHERE n <= (SELECT MAX(n) FROM tbl_row_log) - ?", LOG_MAX);
     this.d.sql.exec("DELETE FROM tbl_row_log WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     this.d.sql.exec("DELETE FROM tbl_suggestions WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
+    this.d.sql.exec("DELETE FROM tbl_form_submissions WHERE ts < ?", now - 30 * 86400_000);
+    this.d.sql.exec("DELETE FROM tbl_automation_dedup WHERE ts < ?", now - 90 * 86400_000);
     // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用）
     this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) SELECT id,table_id,seq FROM tbl_rows WHERE deleted=1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     this.d.sql.exec("DELETE FROM tbl_rows WHERE deleted = 1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
@@ -972,9 +1002,11 @@ export class TablesService extends TableReader {
         if (dv !== null && !(type === "checkbox" && dv === false)) c.defaultValue = dv;
       }
       if (type === "text" || type === "select" || type === "multi" || type === "number") {
-        const aiRaw = input.ai !== undefined ? input.ai : (base && base.type === type ? base.ai : undefined);
+        const aiRaw = input.ai === null ? null : input.ai !== undefined ? input.ai : (base && base.type === type ? base.ai : undefined);
         if (aiRaw && typeof aiRaw === "object" && typeof aiRaw.prompt === "string" && aiRaw.prompt.trim()) {
           c.ai = { prompt: aiRaw.prompt.trim().slice(0, 1000), ...(aiRaw.autoOnAdd ? { autoOnAdd: true } : {}) };
+        } else {
+          delete c.ai;
         }
       }
     }
@@ -1023,7 +1055,7 @@ export class TablesService extends TableReader {
     if(pos && pos+count<cols.length){
       for(const other of this.activeMeta().values()){
         if(other.id===t.id || other.deleted)continue;
-        const columns=other.columns.map(x=>adjustBlocks(x,"cols",cols[pos-1].id,cols[pos+count].id,added,undefined,t.id));
+        const columns=other.columns.map(x=>adjustBlocks(x,"cols",cols[pos-1]?.id,cols[pos+count]?.id,added,undefined,t.id));
         if(columns.some((x,i)=>x!==other.columns[i])){
           this.saveTable({...other,columns});
           this.d.changed(other.id,this.seq());
@@ -1075,30 +1107,42 @@ export class TablesService extends TableReader {
         }
       }
     }
-    // 换类型：按显示的文字转换
+    // 换类型：按显示的文字转换；转为 auto_number 时按表序确定性回填并更新高水位
     if (c.type !== old.type) {
       // 原来是双向关联：对方那一列留着，改成单向
       if (old.type === "relation" && old.inverse && old.target && "table" in old.target) this.unpair(old.target.table, old.inverse);
-      const eng = this.engine();
-      const choices: Choice[] = [...(c.choices ?? [])];
-      const ctx: NormalizeCtx = {
-        resolveLink: (col, ref) => this.resolveLink(eng, col, ref),
-        addChoice: (_col, name) => { if (!choices.some((x) => x.name === name)) choices.push({ name, color: nextChoiceColor({ ...c, choices }) }); },
-      };
-      const tmp: Column = { ...c, choices };
-      for (const r of this.rowsOf(t.id)) {
-        const v = eng.value(t, r, old);
-        let nv: CellValue = null;
-        if (c.choiceRange) {
-          if (v!=null && !isErr(v)) nv=toText(v).trim() || null;
-        } else if (c.type !== "formula") {
-          const text = Array.isArray(v) ? v.map((x) => toText(x)) : isErr(v) ? null : v;
-          try { nv = normalizeValue(tmp, c.type === "multi" || c.type === "relation" ? text : Array.isArray(text) ? text.join(", ") : text, ctx); } catch { nv = null; }
+      if (c.type === "auto_number") {
+        // 清理旧文本值后重新按表序回填连续编号
+        const rows = this.rowsOf(t.id);
+        this.d.sql.exec("DELETE FROM tbl_meta WHERE k = ?", `autonum:${t.id}:${c.id}`);
+        this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES (?, '0')", `autonum:${t.id}:${c.id}`);
+        const nums = this.nextAutoNumbers(t.id, c, rows.length);
+        for (let i = 0; i < rows.length; i++) {
+          const row = w.get(t.id, rows[i].id)!;
+          row.values[c.id] = nums[i];
         }
-        const row = w.get(t.id, r.id)!;
-        if (nv === null || nv === false) delete row.values[c.id]; else row.values[c.id] = nv;
+      } else {
+        const eng = this.engine();
+        const choices: Choice[] = [...(c.choices ?? [])];
+        const ctx: NormalizeCtx = {
+          resolveLink: (col, ref) => this.resolveLink(eng, col, ref),
+          addChoice: (_col, name) => { if (!choices.some((x) => x.name === name)) choices.push({ name, color: nextChoiceColor({ ...c, choices }) }); },
+        };
+        const tmp: Column = { ...c, choices };
+        for (const r of this.rowsOf(t.id)) {
+          const v = eng.value(t, r, old);
+          let nv: CellValue = null;
+          if (c.choiceRange) {
+            if (v!=null && !isErr(v)) nv=toText(v).trim() || null;
+          } else if (!isReadOnly(c)) {
+            const text = Array.isArray(v) ? v.map((x) => toText(x)) : isErr(v) ? null : v;
+            try { nv = normalizeValue(tmp, c.type === "multi" || c.type === "relation" ? text : Array.isArray(text) ? text.join(", ") : text, ctx); } catch { nv = null; }
+          }
+          const row = w.get(t.id, r.id)!;
+          if (nv === null || nv === false) delete row.values[c.id]; else row.values[c.id] = nv;
+        }
+        if (!c.choiceRange && (c.type === "select" || c.type === "multi")) c.choices = choices;
       }
-      if (!c.choiceRange && (c.type === "select" || c.type === "multi")) c.choices = choices;
       // 换成关联到别的表：建反向列，并把两边的关联补齐
       if (c.type === "relation" && c.target && "table" in c.target && c.target.table !== t.id) {
         const target = this.get(c.target.table)!;
@@ -1354,11 +1398,11 @@ export class TablesService extends TableReader {
     if (!opts.silent) for (const id of touched) this.d.changed(id, this.seq());
   }
 
-  /// 原子分配自动编号序列（结合 tbl_meta 与已有行最大值，同步副本也不会从 1 重置，删除行不回退）
-  private nextAutoNumbers(tableId: string, col: Column, count: number): string[] {
-    if (count <= 0) return [];
+  /// 校准自动编号高水位（首次缺失、导入、副本回放或列类型转换时调用）
+  private calibrateAutoNumber(tableId: string, col: Column): number {
     const k = `autonum:${tableId}:${col.id}`;
-    let cur = Number(this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = ?", k).toArray()[0]?.v ?? 0);
+    const stored = this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = ?", k).toArray()[0]?.v;
+    let cur = Number(stored ?? 0);
     if (!Number.isFinite(cur) || cur < 0) cur = 0;
     const prefix = col.prefix ?? "";
     const existing = this.d.sql.exec<{ data: string }>("SELECT data FROM tbl_rows WHERE table_id = ?", tableId).toArray();
@@ -1373,14 +1417,38 @@ export class TablesService extends TableReader {
         }
       } catch {}
     }
+    this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES (?, ?)", k, String(cur));
+    return cur;
+  }
+
+  /// 预分配自动编号（不提前推进 tbl_meta，避免校验失败后空耗编号）
+  private peekAutoNumbers(tableId: string, col: Column, count: number): { key: string; next: number; values: string[] } {
+    const k = `autonum:${tableId}:${col.id}`;
+    if (count <= 0) return { key: k, next: 0, values: [] };
+    const stored = this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = ?", k).toArray()[0]?.v;
+    let cur = stored !== undefined ? Number(stored) : this.calibrateAutoNumber(tableId, col);
+    if (!Number.isFinite(cur) || cur < 0) cur = 0;
     const next = cur + count;
-    this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES (?, ?)", k, String(next));
+    const prefix = col.prefix ?? "";
     const pad = col.pad && col.pad > 0 ? col.pad : 0;
-    const out: string[] = [];
+    const values: string[] = [];
     for (let n = cur + 1; n <= next; n++) {
-      out.push(`${prefix}${pad ? String(n).padStart(pad, "0") : String(n)}`);
+      values.push(`${prefix}${pad ? String(n).padStart(pad, "0") : String(n)}`);
     }
-    return out;
+    return { key: k, next, values };
+  }
+
+  private commitAutoNumbers(reservations: { key: string; next: number; values: string[] }[]) {
+    for (const r of reservations) {
+      if (r.values.length > 0) this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES (?, ?)", r.key, String(r.next));
+    }
+  }
+
+  /// 原子分配自动编号序列（删除行不回退）
+  private nextAutoNumbers(tableId: string, col: Column, count: number): string[] {
+    const r = this.peekAutoNumbers(tableId, col, count);
+    this.commitAutoNumbers([r]);
+    return r.values;
   }
 
   /// 校验必填与唯一约束（同时覆盖库中已有行与本次批内重复）
@@ -1389,7 +1457,7 @@ export class TablesService extends TableReader {
     const uniqCols = t.columns.filter((c) => c.unique && !isReadOnly(c));
     if (!reqCols.length && !uniqCols.length) return;
     const isEmpty = (c: Column, v: CellValue | undefined) => {
-      if (v === undefined || v === null || v === "") return true;
+      if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return true;
       if (Array.isArray(v) && v.length === 0) return true;
       if (c.type === "checkbox" && v === false) return true;
       return false;
@@ -1399,7 +1467,7 @@ export class TablesService extends TableReader {
       if (!entry) continue;
       for (const c of reqCols) {
         if (isEmpty(c, entry.row.values[c.id])) {
-          throw new TableError(`「${c.name}」为必填列，不能为空`, 400);
+          throw new TableError(`「${c.name}」为必填列，不能为空`, 400, c.id);
         }
       }
     }
@@ -1421,7 +1489,7 @@ export class TablesService extends TableReader {
         if (isEmpty(c, v)) continue;
         const k = normKey(v!);
         if (seen.has(k)) {
-          throw new TableError(`「${c.name}」要求唯一，值「${String(v)}」已存在`, 409);
+          throw new TableError(`「${c.name}」要求唯一，值「${String(v)}」已存在`, 409, c.id);
         }
         seen.add(k);
       }
@@ -1429,17 +1497,28 @@ export class TablesService extends TableReader {
   }
 
   /// 外部输入的一行（列名或列 id → 值）规整成存的值
-  private applyValues(w: Writer, t: TableMeta, row: TableRow, input: Record<string, unknown>, eng: Engine): TableMeta {
+  private applyValues(
+    w: Writer,
+    t: TableMeta,
+    row: TableRow,
+    input: Record<string, unknown>,
+    eng: Engine,
+    opts?: { strictChoices?: boolean; pendingChoices?: Map<string, Choice[]>; allowAutoNumber?: boolean },
+  ): TableMeta {
     let meta = t;
-    const choiceAdds = new Map<string, Choice[]>();
+    const choiceAdds = opts?.pendingChoices ?? new Map<string, Choice[]>();
     const ctx: NormalizeCtx = {
       resolveLink: (col, ref) => this.resolveLink(eng, col, ref),
-      addChoice: (col, name) => {
-        const list = choiceAdds.get(col.id) ?? [...(col.choices ?? [])];
-        if (!list.some((x) => x.name === name)) list.push({ name, color: nextChoiceColor({ ...col, choices: list }) });
-        choiceAdds.set(col.id, list);
-        col.choices = list;
-      },
+      ...(opts?.strictChoices
+        ? {}
+        : {
+            addChoice: (col, name) => {
+              const list = choiceAdds.get(col.id) ?? [...(col.choices ?? [])];
+              if (!list.some((x) => x.name === name)) list.push({ name, color: nextChoiceColor({ ...col, choices: list }) });
+              choiceAdds.set(col.id, list);
+              col.choices = list;
+            },
+          }),
     };
     for (const [k, raw] of Object.entries(input)) {
       const col0 = findColumn(meta, k);
@@ -1449,18 +1528,18 @@ export class TablesService extends TableReader {
         row.values[col0.id]=normalizeValue({...col0,type:"number"},raw,ctx);
         continue;
       }
-      if (isReadOnly(col0) || col0.sheetRange) continue;
+      if ((isReadOnly(col0) && !(opts?.allowAutoNumber && col0.type === "auto_number")) || col0.sheetRange) continue;
       const col = { ...col0, choices: choiceAdds.get(col0.id) ?? col0.choices };
       if (col.choiceRange && raw!=null && raw!=="") {
         const key=JSON.stringify(col.choiceRange);
         col.choices=w.ranges.get(key)??this.rangeChoices(col.choiceRange,eng);
         w.ranges.set(key,col.choices);
       }
-      const v = normalizeValue(col, raw, col.choiceRange ? {...ctx,addChoice:undefined} : ctx);
+      const v = normalizeValue(col, raw, col.choiceRange || opts?.strictChoices ? { ...ctx, addChoice: undefined } : ctx);
       if (col.type === "relation") { this.setLinks(w, meta, col, row.id, (v as string[] | null) ?? []); continue; }
       if (v === null || (col.type === "checkbox" && v === false)) delete row.values[col.id]; else row.values[col.id] = v;
     }
-    if (choiceAdds.size) {
+    if (choiceAdds.size && !opts?.pendingChoices) {
       meta = this.saveTable({ ...meta, columns: meta.columns.map((c) => (choiceAdds.has(c.id) ? { ...c, choices: choiceAdds.get(c.id) } : c)) });
     }
     return meta;
@@ -1526,7 +1605,11 @@ export class TablesService extends TableReader {
     this.commit(w);
   }
 
-  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; before?:string|null; by?: RowActor | null; conv?: string; creating?: boolean; appending?: boolean } = {}): RowOut[] {
+  insertRows(
+    tableId: string,
+    list: Record<string, unknown>[],
+    opts: { after?: string | null; before?: string | null; by?: RowActor | null; conv?: string; creating?: boolean; appending?: boolean; strictChoices?: boolean } = {},
+  ): RowOut[] {
     let t = this.need(tableId);
     if (list.length > 1000) throw new TableError("一次最多加 1000 行");
     if (t.rows + list.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
@@ -1556,8 +1639,11 @@ export class TablesService extends TableReader {
       }))defaults[c.id]=first;
     }
     const autoCols = t.columns.filter((c) => c.type === "auto_number");
+    const autoReservations = autoCols.map((ac) => this.peekAutoNumbers(t.id, ac, list.length));
     const autoBatches = new Map<string, string[]>();
-    for (const ac of autoCols) autoBatches.set(ac.id, this.nextAutoNumbers(t.id, ac, list.length));
+    autoCols.forEach((ac, i) => autoBatches.set(ac.id, autoReservations[i].values));
+    const strictChoices = !!(opts.strictChoices || opts.by === "form");
+    const pendingChoices = new Map<string, Choice[]>();
     const ids: string[] = [];
     const now = Date.now();
     for (let idx = 0; idx < list.length; idx++) {
@@ -1568,10 +1654,14 @@ export class TablesService extends TableReader {
       const row: TableRow & { ord: number } = { id: shortId("r"), rev: 1, seq: 0, created: now, mtime: now, values: initVals, ord };
       ord += step;
       w.add(t.id, row);
-      t = this.applyValues(w, t, row, input ?? {}, eng);
+      t = this.applyValues(w, t, row, input ?? {}, eng, { strictChoices, pendingChoices });
       ids.push(row.id);
     }
     if (opts.by !== "restore") this.validateConstraints(t, w, ids);
+    if (pendingChoices.size) {
+      t = this.saveTable({ ...t, columns: t.columns.map((c) => (pendingChoices.has(c.id) ? { ...c, choices: pendingChoices.get(c.id) } : c)) });
+    }
+    this.commitAutoNumbers(autoReservations);
     const middle=!!(opts.before||opts.after) && ids.length>0;
     const previous=middle?this.rangeOrder(t.id):undefined;
     this.commit(w, opts.by === null ? {} : { log: { keys: new Set(ids.map((id) => `${t.id}:${id}`)), actor: opts.by ?? "user" } });
@@ -1588,13 +1678,22 @@ export class TablesService extends TableReader {
       const row=adjusted?.get(id)??w.rows.get(t.id+":"+id)!.row;
       return {id,rev:row.rev,seq:row.seq,created:row.created,mtime:row.mtime,values:row.values};
     });
-    if (opts.by !== "restore" && opts.by !== "import" && opts.by !== null && insertedRows.length && this.automationDepth < 2) {
-      const mutated = this.runRowAutomations(t.id, "row_added", insertedRows);
-      if (mutated) {
-        const e3 = this.engine();
-        const m3 = this.get(t.id)!;
-        const map = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
-        return ids.map((id) => e3.out(m3, map.get(id) ?? insertedRows.find((r) => r.id === id)!));
+    if (opts.by !== "restore" && opts.by !== "import" && opts.by !== null && insertedRows.length) {
+      if (this.d.onRowAddedAi) {
+        for (const c of meta.columns) {
+          if (c.ai?.autoOnAdd && c.ai.prompt?.trim()) {
+            try { this.d.onRowAddedAi({ tableId: t.id, colId: c.id, rowIds: ids }); } catch {}
+          }
+        }
+      }
+      if (this.automationDepth < 2) {
+        const mutated = this.runRowAutomations(t.id, "row_added", insertedRows);
+        if (mutated) {
+          const e3 = this.engine();
+          const m3 = this.get(t.id)!;
+          const map = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
+          return ids.map((id) => e3.out(m3, map.get(id) ?? insertedRows.find((r) => r.id === id)!));
+        }
       }
     }
     return insertedRows.map((row) => e2.out(meta, row));
@@ -1608,12 +1707,16 @@ export class TablesService extends TableReader {
     let t = this.need(tableId);
     const w = new Writer(this);
     const eng = this.engine();
+    const pendingChoices = new Map<string, Choice[]>();
     for (const u of list) {
       const row = w.get(t.id, String(u.id),list.length===1?()=>this.liveRow(t.id,String(u.id)):undefined);
       if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
-      t = this.applyValues(w, t, row, u.values ?? {}, eng);
+      t = this.applyValues(w, t, row, u.values ?? {}, eng, { pendingChoices });
     }
-    if (by !== "restore") this.validateConstraints(t, w, list.map((u) => String(u.id)));
+    this.validateConstraints(t, w, list.map((u) => String(u.id)));
+    if (pendingChoices.size) {
+      t = this.saveTable({ ...t, columns: t.columns.map((c) => (pendingChoices.has(c.id) ? { ...c, choices: pendingChoices.get(c.id) } : c)) });
+    }
     const beforeMap = new Map<string, Record<string, CellValue>>();
     for (const u of list) {
       const entry = w.rows.get(t.id + ":" + u.id);
@@ -1634,6 +1737,37 @@ export class TablesService extends TableReader {
     const e2 = this.engine();
     const meta = this.get(t.id)!;
     return updatedRows.map((r) => e2.out(meta, r));
+  }
+
+  /// 单事务原子混合写入（更新已有行 + 追加新行），任一校验失败整批回滚，并产出同一批 logIds 供一次撤销
+  batchWriteRows(
+    tableId: string,
+    payload: { updates?: { id: string; values: Record<string, unknown> }[]; inserts?: Record<string, unknown>[] },
+    by: RowActor = "user",
+  ): { updated: RowOut[]; inserted: RowOut[]; logIds: number[] } {
+    const t = this.need(tableId);
+    const updates = Array.isArray(payload.updates) ? payload.updates : [];
+    const inserts = Array.isArray(payload.inserts) ? payload.inserts : [];
+    if (updates.length > 500 || inserts.length > 500) throw new TableError("单次批量写入最多各 500 行");
+    const sql = this.d.sql;
+    const work = () => {
+      const beforeN = this.maxLogId(t.id);
+      const updated = updates.length ? this.updateRows(t.id, updates, by) : [];
+      const inserted = inserts.length ? this.insertRows(t.id, inserts, { by }) : [];
+      return { updated, inserted, logIds: this.logsSince(t.id, beforeN) };
+    };
+    const atomic = this.d.atomic ?? ((run: typeof work) => {
+      sql.exec("SAVEPOINT batch_write");
+      try { return run(); }
+      catch (e) {
+        sql.exec("ROLLBACK TO batch_write");
+        this.cache.clear();
+        this.metaCache = null;
+        this.engCache = null;
+        throw e;
+      } finally { sql.exec("RELEASE batch_write"); }
+    });
+    return atomic(work);
   }
 
   deleteRows(tableId: string, ids: string[], by: RowActor = "user", revisions?: number[], seq?: number, conv?: string): number {
@@ -1853,7 +1987,7 @@ export class TablesService extends TableReader {
     return { entries, more: rows.length > limit };
   }
 
-  /// 按一条修改记录恢复：新增的删掉，改过的改回去，删掉的放回来。恢复本身也记一条
+  /// 按一条修改记录恢复：新增的删掉，改过的改回去，删掉的放回来（保留原自动编号并校验唯一/必填约束）。恢复本身也记一条
   restoreLog(tableId: string, n: number): { ok: true; rowId: string } {
     const t = this.need(tableId);
     type L = { row_id: string; action: string; title: string; before: string | null; ord: number | null; undone: number };
@@ -1875,22 +2009,55 @@ export class TablesService extends TableReader {
       if (live) throw new TableError("这一行已经在表里了");
       if (t.rows + 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
       const now = Date.now();
-      const previous=this.rangeOrder(t.id);
+      const previous = this.rangeOrder(t.id);
       const ord = e.ord ?? now;
-      const tomb = this.d.sql.exec("SELECT id FROM tbl_rows WHERE id = ? AND table_id = ?", e.row_id, t.id).toArray().length > 0;
-      if (tomb) this.d.sql.exec("UPDATE tbl_rows SET deleted = 0, data = '{}', ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", ord, this.nextSeq(), now, e.row_id, t.id);
-      else this.d.sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, '{}', 1, ?, ?, ?, 0)", e.row_id, t.id, ord, this.nextSeq(), now, now);
-      this.cache.delete(t.id);
-      this.metaCache = null;
-      const w = new Writer(this);
-      const row = w.get(t.id, e.row_id)!;
-      this.applyValues(w, this.get(t.id)!, row, this.restorable(t, before, this.engine()), this.engine());
-      this.commit(w, { silent: true });
-      this.adjustReferences(t.id,previous,[e.row_id]);
-      this.log(t.id, e.row_id, "add", "restore", e.title, null, Object.keys(row.values).length ? row.values : null, null, now);
-      this.cache.delete(t.id);
-      this.metaCache = null;
-      this.d.changed(t.id, this.seq());
+      const sql = this.d.sql;
+      const runDelRestore = () => {
+        const restored = this.restorable(t, before, this.engine());
+        // 核对自动编号是否被其他有效行占用
+        const autoCols = t.columns.filter((c) => c.type === "auto_number");
+        if (autoCols.length) {
+          const liveRows = this.rowsOf(t.id);
+          for (const ac of autoCols) {
+            const v = restored[ac.id];
+            if (typeof v === "string" && v && liveRows.some((r) => r.values[ac.id] === v)) {
+              throw new TableError(`「${ac.name}」编号「${v}」已被其他记录占用`, 409, ac.id);
+            }
+          }
+        }
+        const tomb = sql.exec("SELECT id FROM tbl_rows WHERE id = ? AND table_id = ?", e.row_id, t.id).toArray().length > 0;
+        if (tomb) sql.exec("UPDATE tbl_rows SET deleted = 0, data = '{}', ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", ord, this.nextSeq(), now, e.row_id, t.id);
+        else sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, '{}', 1, ?, ?, ?, 0)", e.row_id, t.id, ord, this.nextSeq(), now, now);
+        this.cache.delete(t.id);
+        this.metaCache = null;
+        this.engCache = null;
+        const w = new Writer(this);
+        const curT = this.get(t.id)!;
+        const row = w.get(t.id, e.row_id)!;
+        const pendingChoices = new Map<string, Choice[]>();
+        this.applyValues(w, curT, row, restored, this.engine(), { allowAutoNumber: true, pendingChoices });
+        this.validateConstraints(curT, w, [e.row_id]);
+        if (pendingChoices.size) {
+          this.saveTable({ ...curT, columns: curT.columns.map((c) => (pendingChoices.has(c.id) ? { ...c, choices: pendingChoices.get(c.id) } : c)) });
+        }
+        this.commit(w, { silent: true });
+        for (const ac of autoCols) this.calibrateAutoNumber(t.id, ac);
+        this.adjustReferences(t.id, previous, [e.row_id]);
+        this.log(t.id, e.row_id, "add", "restore", e.title, null, Object.keys(row.values).length ? row.values : null, null, now);
+        this.cache.delete(t.id);
+        this.metaCache = null;
+        this.engCache = null;
+        this.d.changed(t.id, this.seq());
+      };
+      sql.exec("SAVEPOINT restore_del");
+      try { runDelRestore(); }
+      catch (err) {
+        sql.exec("ROLLBACK TO restore_del");
+        this.cache.clear();
+        this.metaCache = null;
+        this.engCache = null;
+        throw err;
+      } finally { sql.exec("RELEASE restore_del"); }
     }
     this.d.sql.exec("UPDATE tbl_row_log SET undone = 1 WHERE n = ?", n);
     return { ok: true, rowId: e.row_id };
@@ -1923,6 +2090,7 @@ export class TablesService extends TableReader {
         sql.exec("ROLLBACK TO restore_batch");
         this.cache.clear();
         this.metaCache = null;
+        this.engCache = null;
         throw e;
       } finally { sql.exec("RELEASE restore_batch"); }
     });
@@ -2682,6 +2850,7 @@ export class TablesService extends TableReader {
   private static readonly FORM_ALLOWED_TYPES = new Set<ColumnType>([
     "text", "number", "date", "select", "multi", "checkbox", "url", "email", "phone", "rating", "progress",
   ]);
+  private static readonly MAX_FORM_SUBMISSIONS_PER_DAY = 500;
 
   private formUrl(token: string, origin?: string): string | undefined {
     const addr = this.d.doAddress;
@@ -2690,7 +2859,8 @@ export class TablesService extends TableReader {
     return `${base}/f/#${addr}.${token}`;
   }
 
-  private cleanFormFields(t: TableMeta, raw: unknown): FormFieldConfig[] {
+  private cleanFormFields(t: TableMeta, raw: unknown, explicit: boolean): FormFieldConfig[] {
+    if (explicit && !Array.isArray(raw)) throw new TableError("表单字段配置无效", 400);
     const list = Array.isArray(raw) ? raw : [];
     const seen = new Set<string>();
     const out: FormFieldConfig[] = [];
@@ -2708,6 +2878,10 @@ export class TablesService extends TableReader {
         ...(typeof r.placeholder === "string" && r.placeholder.trim() ? { placeholder: r.placeholder.trim().slice(0, 120) } : {}),
       });
     }
+    if (explicit) {
+      if (!out.length) throw new TableError("至少选择一个允许公开填写的字段", 400);
+      return out.slice(0, 60);
+    }
     if (!out.length) {
       for (const col of t.columns) {
         if (TablesService.FORM_ALLOWED_TYPES.has(col.type)) {
@@ -2715,7 +2889,25 @@ export class TablesService extends TableReader {
         }
       }
     }
+    if (!out.length) throw new TableError("当前表没有可公开收集的字段", 400);
     return out.slice(0, 60);
+  }
+
+  private static isEmptyCell(c: Column, v: CellValue | undefined): boolean {
+    if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return true;
+    if (Array.isArray(v) && v.length === 0) return true;
+    if (c.type === "checkbox" && v === false) return true;
+    return false;
+  }
+
+  private checkFormPublishable(t: TableMeta, fields: FormFieldConfig[]) {
+    const shown = new Set(fields.map((f) => f.columnId));
+    for (const c of t.columns) {
+      if (!c.required || isReadOnly(c) || shown.has(c.id)) continue;
+      if (TablesService.isEmptyCell(c, c.defaultValue)) {
+        throw new TableError(`必填列「${c.name}」未包含在表单中且没有默认值，外部填写将无法提交`, 400, c.id);
+      }
+    }
   }
 
   private parseFormRow(r: { id: string; table_id: string; token: string; enabled: number; title: string; intro: string; success_msg: string; fields_json: string; submit_count: number; created: number; mtime: number }, origin?: string): TableFormConfig {
@@ -2730,7 +2922,7 @@ export class TablesService extends TableReader {
       submitCount: r.submit_count,
       created: r.created,
       mtime: r.mtime,
-      ...(this.formUrl(r.token, origin) ? { url: this.formUrl(r.token, origin) } : {}),
+      ...(r.token && this.formUrl(r.token, origin) ? { url: this.formUrl(r.token, origin) } : {}),
     };
   }
 
@@ -2759,10 +2951,12 @@ export class TablesService extends TableReader {
     const intro = String(input.intro ?? "").trim().slice(0, 1000);
     const successMsg = String(input.successMsg ?? "").trim().slice(0, 300) || "提交成功，感谢填写！";
     const enabled = input.enabled === false ? 0 : 1;
-    const fields = this.cleanFormFields(t, input.fields);
+    const fields = this.cleanFormFields(t, input.fields, input.fields !== undefined);
+    if (enabled) this.checkFormPublishable(t, fields);
+    // 数据库只存 token_hash，不明文持久化 token；完整链接仅在创建响应中返回一次
     this.d.sql.exec(
-      "INSERT INTO tbl_forms (id, table_id, token_hash, token, enabled, title, intro, success_msg, fields_json, submit_count, created, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-      id, t.id, tokenHash, token, enabled, title, intro, successMsg, JSON.stringify(fields), now, now,
+      "INSERT INTO tbl_forms (id, table_id, token_hash, token, enabled, title, intro, success_msg, fields_json, submit_count, created, mtime) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, 0, ?, ?)",
+      id, t.id, tokenHash, enabled, title, intro, successMsg, JSON.stringify(fields), now, now,
     );
     const cfg: TableFormConfig = {
       id, tableId: t.id, title, intro, successMsg, enabled: !!enabled, fields, submitCount: 0, created: now, mtime: now,
@@ -2787,7 +2981,9 @@ export class TablesService extends TableReader {
     const intro = patch.intro !== undefined ? String(patch.intro).trim().slice(0, 1000) : cur.intro;
     const successMsg = patch.successMsg !== undefined ? String(patch.successMsg).trim().slice(0, 300) || "提交成功，感谢填写！" : cur.success_msg;
     const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : cur.enabled;
-    const fields = patch.fields !== undefined ? this.cleanFormFields(t, patch.fields) : safeJSON<FormFieldConfig[]>(cur.fields_json, []);
+    const fields = patch.fields !== undefined ? this.cleanFormFields(t, patch.fields, true) : safeJSON<FormFieldConfig[]>(cur.fields_json, []);
+    if (!fields.length) throw new TableError("至少选择一个允许公开填写的字段", 400);
+    if (enabled) this.checkFormPublishable(t, fields);
     const now = Date.now();
     this.d.sql.exec(
       "UPDATE tbl_forms SET enabled = ?, title = ?, intro = ?, success_msg = ?, fields_json = ?, mtime = ? WHERE id = ? AND table_id = ?",
@@ -2798,6 +2994,8 @@ export class TablesService extends TableReader {
 
   deleteForm(tableId: string, formId: string): { ok: true } {
     const t = this.need(tableId);
+    this.d.sql.exec("DELETE FROM tbl_form_submissions WHERE form_id = ?", formId);
+    this.d.sql.exec("DELETE FROM tbl_meta WHERE k LIKE ?", `form_day:${t.id}:${formId}:%`);
     this.d.sql.exec("DELETE FROM tbl_forms WHERE id = ? AND table_id = ?", formId, t.id);
     return { ok: true };
   }
@@ -2828,11 +3026,16 @@ export class TablesService extends TableReader {
         ...(fc.placeholder ? { placeholder: fc.placeholder } : {}),
       });
     }
+    if (!fields.length) throw new TableError("表单不存在或已关闭", 404);
     return { title: row.title, intro: row.intro, successMsg: row.success_msg, fields };
   }
 
-  /// 公开提交表单：严格限制为表单开放字段，统一走 SSOT insertRows(..., { by: "form" })
-  submitPublicForm(tokenHash: string, rawValues: Record<string, unknown>): { ok: true; rowId: string; successMsg: string } {
+  /// 公开提交表单：严格限制为表单开放字段，禁止新增选项、先规范化后校验必填、脱敏隐藏列错误、支持请求幂等与单日限额
+  submitPublicForm(
+    tokenHash: string,
+    rawValues: Record<string, unknown>,
+    requestId?: string,
+  ): { ok: true; rowId: string; successMsg: string } {
     const row = this.d.sql.exec<{ id: string; table_id: string; enabled: number; success_msg: string; fields_json: string }>(
       "SELECT id, table_id, enabled, success_msg, fields_json FROM tbl_forms WHERE token_hash = ?",
       tokenHash,
@@ -2840,18 +3043,73 @@ export class TablesService extends TableReader {
     if (!row || !row.enabled) throw new TableError("表单不存在或已关闭", 404);
     const t = this.get(row.table_id);
     if (!t) throw new TableError("表单不存在或已关闭", 404);
+
+    // 1. 幂等重试：同一表单同一 requestId 直接返回原回执
+    const cleanReqId = typeof requestId === "string" ? requestId.trim().slice(0, 128) : "";
+    if (cleanReqId) {
+      const prev = this.d.sql.exec<{ row_id: string }>(
+        "SELECT row_id FROM tbl_form_submissions WHERE form_id = ? AND request_id = ?",
+        row.id, cleanReqId,
+      ).toArray()[0];
+      if (prev) return { ok: true, rowId: prev.row_id, successMsg: row.success_msg };
+    }
+
+    // 2. 表单单日提交上限与表格容量保护（防换 IP 刷爆 2 万行上限）
+    const today = this.source().today;
+    const dayKey = `form_day:${t.id}:${row.id}:${today}`;
+    const dayCount = Number(this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = ?", dayKey).toArray()[0]?.v ?? 0);
+    if (dayCount >= TablesService.MAX_FORM_SUBMISSIONS_PER_DAY || t.rows >= LIMITS.rowsPerTable) {
+      throw new TableError("表单今日提交次数已达上限，请稍后再试", 429);
+    }
+
     const cfgFields = safeJSON<FormFieldConfig[]>(row.fields_json, []);
+    const allowedCols = new Map<string, { col: Column; label: string; required: boolean }>();
     const filtered: Record<string, unknown> = {};
+    const strictCtx: NormalizeCtx = { resolveLink: () => null };
     for (const fc of cfgFields) {
       const col = t.columns.find((c) => c.id === fc.columnId);
       if (!col || !TablesService.FORM_ALLOWED_TYPES.has(col.type)) continue;
-      const val = rawValues?.[col.id];
-      const empty = val === undefined || val === null || val === "" || (Array.isArray(val) && val.length === 0) || (col.type === "checkbox" && val === false);
-      if (fc.required && empty) throw new TableError(`请填写必填项「${fc.label || col.name}」`, 400);
-      if (val !== undefined) filtered[col.id] = val;
+      const label = fc.label || col.name;
+      allowedCols.set(col.id, { col, label, required: !!(fc.required || col.required) });
+      const raw = rawValues?.[col.id];
+      let norm: CellValue | null = null;
+      if (raw !== undefined) {
+        try {
+          norm = normalizeValue(col, raw, strictCtx);
+        } catch (e) {
+          const msg = e instanceof TableError ? e.message.replace(`「${col.name}」`, `「${label}」`) : `「${label}」填写格式无效`;
+          throw new TableError(msg, 400, col.id);
+        }
+      }
+      if ((fc.required || col.required) && TablesService.isEmptyCell(col, norm ?? undefined)) {
+        throw new TableError(`请填写必填项「${label}」`, 400, col.id);
+      }
+      if (raw !== undefined) filtered[col.id] = norm;
     }
-    const [created] = this.insertRows(t.id, [filtered], { by: "form" });
-    this.d.sql.exec("UPDATE tbl_forms SET submit_count = submit_count + 1, mtime = ? WHERE id = ?", Date.now(), row.id);
+    if (!allowedCols.size) throw new TableError("表单不存在或已关闭", 404);
+
+    let created: RowOut;
+    try {
+      [created] = this.insertRows(t.id, [filtered], { by: "form", strictChoices: true });
+    } catch (e) {
+      if (e instanceof TableError && e.columnId && allowedCols.has(e.columnId)) {
+        const pub = allowedCols.get(e.columnId)!;
+        if (e.status === 409) throw new TableError(`「${pub.label}」的值已存在，请修改后重试`, 409, e.columnId);
+        throw new TableError(e.message.replace(`「${pub.col.name}」`, `「${pub.label}」`), e.status, e.columnId);
+      }
+      // 隐藏列必填/唯一/默认值冲突或内部错误：绝不泄露隐藏列名和默认值
+      throw new TableError("提交未能保存，请检查填写内容或联系表单创建者", 400);
+    }
+
+    const now = Date.now();
+    if (cleanReqId) {
+      this.d.sql.exec(
+        "INSERT OR IGNORE INTO tbl_form_submissions (form_id, request_id, row_id, ts) VALUES (?, ?, ?, ?)",
+        row.id, cleanReqId, created.id, now,
+      );
+    }
+    this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta (k, v) VALUES (?, ?)", dayKey, String(dayCount + 1));
+    this.d.sql.exec("UPDATE tbl_forms SET submit_count = submit_count + 1, mtime = ? WHERE id = ?", now, row.id);
     return { ok: true, rowId: created.id, successMsg: row.success_msg };
   }
 
@@ -2869,7 +3127,17 @@ export class TablesService extends TableReader {
     tableId: string,
     colId: string,
     opts: { rowIds?: string[]; onlyEmpty?: boolean; signal?: AbortSignal } = {},
-  ): Promise<{ filled: number; skipped: number; errors: number; logIds: number[]; rows: RowOut[] }> {
+  ): Promise<{
+    filled: number;
+    skipped: number;
+    errors: number;
+    conflicts: number;
+    aborted?: boolean;
+    firstError?: string;
+    errorCode?: string;
+    logIds: number[];
+    rows: RowOut[];
+  }> {
     const complete = this.d.complete;
     if (!complete) throw new TableError("没有可用的模型，不能执行 AI 填充", 409);
     const t = this.need(tableId);
@@ -2880,20 +3148,43 @@ export class TablesService extends TableReader {
     const promptTpl = col.ai?.prompt?.trim();
     if (!promptTpl) throw new TableError("请先在列设置中填写 AI 填充提示词");
 
+    const onlyEmpty = opts.onlyEmpty !== false;
+    const isEmptyVal = (v: CellValue | undefined) =>
+      v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+
     const eng = this.engine();
     const allRows = this.rowsOf(t.id);
+    let skipped = 0;
     let targets: TableRow[];
     if (opts.rowIds?.length) {
       const want = new Set(opts.rowIds.slice(0, 30));
-      targets = allRows.filter((r) => want.has(r.id));
+      const picked = allRows.filter((r) => want.has(r.id));
+      if (onlyEmpty) {
+        targets = [];
+        for (const r of picked) {
+          if (isEmptyVal(r.values[col.id])) targets.push(r);
+          else skipped++;
+        }
+      } else {
+        targets = picked;
+      }
     } else {
-      targets = allRows.filter((r) => {
-        if (opts.onlyEmpty === false) return true;
-        const v = r.values[col.id];
-        return v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
-      }).slice(0, 20);
+      targets = allRows.filter((r) => !onlyEmpty || isEmptyVal(r.values[col.id])).slice(0, 20);
     }
-    if (!targets.length) return { filled: 0, skipped: 0, errors: 0, logIds: [], rows: [] };
+    if (!targets.length) return { filled: 0, skipped, errors: 0, conflicts: 0, logIds: [], rows: [] };
+
+    // 调用前快照行 rev、列配置版本与上下文，提交前二次核对防旧回包覆盖人工编辑
+    const snapMap = new Map<string, { rev: number; before: CellValue | undefined; userPrompt: string }>();
+    for (const row of targets) {
+      const resolvedPrompt = this.interpolateRowTemplate(promptTpl, t, eng, row);
+      const contextPairs = t.columns
+        .filter((c) => c.id !== col.id && !c.sheetRange)
+        .map((c) => `${c.name}: ${eng.display(t, c, eng.value(t, row, c)) || "（空）"}`)
+        .join("\n");
+      const userPrompt = `表格：${t.name}\n目标列：${col.name}（${TYPE_NAMES[col.type]}）\n当前行数据：\n${contextPairs}\n\n填充要求：${resolvedPrompt}`;
+      snapMap.set(row.id, { rev: row.rev, before: row.values[col.id], userPrompt });
+    }
+    const snapColSig = JSON.stringify({ type: col.type, prompt: promptTpl, choices: (col.choices ?? []).map((c) => c.name) });
 
     const choiceNames = (col.choices ?? []).map((c) => c.name);
     const en = this.d.lang?.() === "en";
@@ -2914,67 +3205,152 @@ export class TablesService extends TableReader {
           ? { anyOf: [{ type: "number" }, { type: "null" }] }
           : { type: "string" };
 
-    const updates: { id: string; values: Record<string, unknown> }[] = [];
-    let skipped = 0;
+    const candidates: { id: string; value: unknown }[] = [];
     let errors = 0;
+    let firstError: string | undefined;
+    let errorCode: string | undefined;
+    let stopReason: "fatal" | "timeout" | "aborted" | null = null;
+    const deadlineAt = Date.now() + 60_000;
+    const CONCURRENCY = 3;
+    let cursor = 0;
 
-    for (const row of targets) {
-      if (opts.signal?.aborted) break;
-      const resolvedPrompt = this.interpolateRowTemplate(promptTpl, t, eng, row);
-      const contextPairs = t.columns
-        .filter((c) => c.id !== col.id && !c.sheetRange)
-        .map((c) => `${c.name}: ${eng.display(t, c, eng.value(t, row, c)) || "（空）"}`)
-        .join("\n");
-      const userPrompt = `表格：${t.name}\n目标列：${col.name}（${TYPE_NAMES[col.type]}）\n当前行数据：\n${contextPairs}\n\n填充要求：${resolvedPrompt}`;
-      try {
-        const { value } = await completeStructured<{ value: unknown }>({
-          label: `AI 填充列「${col.name}」`,
-          system,
-          user: userPrompt,
-          expected: "object",
-          responseFormat: {
-            type: "json_schema",
-            name: "table_ai_fill",
-            schema: {
-              type: "object",
-              additionalProperties: false,
-              required: ["value"],
-              properties: { value: valueSchema },
+    const runOne = async () => {
+      while (!stopReason) {
+        if (opts.signal?.aborted) { stopReason = "aborted"; return; }
+        if (Date.now() >= deadlineAt) {
+          stopReason = "timeout";
+          firstError ??= "AI 填充超时，已保存已完成的结果";
+          errorCode ??= "timeout";
+          return;
+        }
+        const row = targets[cursor++];
+        if (!row) return;
+        const snap = snapMap.get(row.id)!;
+        const remaining = Math.max(1000, Math.min(30_000, deadlineAt - Date.now()));
+        try {
+          const { value } = await completeStructured<{ value: unknown }>({
+            label: `AI 填充列「${col.name}」`,
+            system,
+            user: snap.userPrompt,
+            expected: "object",
+            timeoutMs: remaining,
+            responseFormat: {
+              type: "json_schema",
+              name: "table_ai_fill",
+              schema: {
+                type: "object",
+                additionalProperties: false,
+                required: ["value"],
+                properties: { value: valueSchema },
+              },
             },
-          },
-          signal: opts.signal,
-          call: async (sys, usr, sig) => complete(sys, usr, sig),
-          validate: (raw) => {
-            if (!raw || typeof raw !== "object" || !("value" in (raw as Record<string, unknown>))) {
-              throw new Error("缺少 value 字段");
-            }
-            const v = (raw as { value: unknown }).value;
-            if (col.type === "select" && choiceNames.length && v !== null && (typeof v !== "string" || !choiceNames.includes(v))) {
-              throw new Error(`选项必须是 ${choiceNames.join("、")} 之一`);
-            }
-            if (col.type === "multi" && choiceNames.length && (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !choiceNames.includes(x)))) {
-              throw new Error(`多选每项必须是 ${choiceNames.join("、")} 之一`);
-            }
-            if (col.type === "number" && v !== null && typeof v !== "number") {
-              const n = parseNumber(v);
-              if (n === null) throw new Error("需要数字");
-              return { value: n };
-            }
-            return { value: v };
-          },
-        });
-        if (value.value === null || value.value === "") skipped++;
-        else updates.push({ id: row.id, values: { [col.id]: value.value } });
-      } catch (e) {
-        if ((e as { code?: string })?.code === "model_required") throw e;
-        errors++;
+            signal: opts.signal,
+            call: async (sys, usr, sig) => complete(sys, usr, sig),
+            validate: (raw) => {
+              if (!raw || typeof raw !== "object" || !("value" in (raw as Record<string, unknown>))) {
+                throw new Error("缺少 value 字段");
+              }
+              const v = (raw as { value: unknown }).value;
+              if (col.type === "select" && choiceNames.length && v !== null && (typeof v !== "string" || !choiceNames.includes(v))) {
+                throw new Error(`选项必须是 ${choiceNames.join("、")} 之一`);
+              }
+              if (col.type === "multi" && choiceNames.length && (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !choiceNames.includes(x)))) {
+                throw new Error(`多选每项必须是 ${choiceNames.join("、")} 之一`);
+              }
+              if (col.type === "number" && v !== null && typeof v !== "number") {
+                const n = parseNumber(v);
+                if (n === null) throw new Error("需要数字");
+                return { value: n };
+              }
+              return { value: v };
+            },
+          });
+          if (value.value === null || value.value === "") skipped++;
+          else candidates.push({ id: row.id, value: value.value });
+        } catch (e) {
+          const errObj = e as { code?: string; status?: number; name?: string; message?: string };
+          if (errObj?.code === "model_required") throw e;
+          if (opts.signal?.aborted || errObj?.name === "AbortError") {
+            stopReason = "aborted";
+            return;
+          }
+          errors++;
+          const msg = errObj?.message || String(e);
+          if (!firstError) firstError = msg;
+          if (errObj?.status === 401 || errObj?.status === 429 || /\b(401|429)\b/.test(msg)) {
+            errorCode = errObj?.status === 401 || /\b401\b/.test(msg) ? "unauthorized" : "rate_limited";
+            stopReason = "fatal";
+            return;
+          }
+        }
       }
+    };
+
+    const workers = Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => runOne());
+    await Promise.all(workers);
+
+    // 提交前重新核对表结构、列配置及每行最新 rev / 目标格是否已被人工修改
+    const curT = this.get(t.id);
+    const curCol = curT?.columns.find((c) => c.id === col.id);
+    const curColSig = curCol ? JSON.stringify({ type: curCol.type, prompt: curCol.ai?.prompt?.trim() ?? "", choices: (curCol.choices ?? []).map((c) => c.name) }) : "";
+    if (!curT || !curCol || curColSig !== snapColSig) {
+      return {
+        filled: 0,
+        skipped: skipped + candidates.length,
+        errors,
+        conflicts: candidates.length,
+        ...(stopReason === "aborted" ? { aborted: true } : {}),
+        firstError: "列配置在填充期间已变化，已取消写入以避免覆盖",
+        errorCode: "schema_conflict",
+        logIds: [],
+        rows: [],
+      };
     }
 
-    if (!updates.length) return { filled: 0, skipped, errors, logIds: [], rows: [] };
+    const updates: { id: string; values: Record<string, unknown> }[] = [];
+    let conflicts = 0;
+    for (const cand of candidates) {
+      const snap = snapMap.get(cand.id)!;
+      const live = this.liveRow(t.id, cand.id);
+      if (
+        !live ||
+        live.rev !== snap.rev ||
+        JSON.stringify(live.values[col.id] ?? null) !== JSON.stringify(snap.before ?? null) ||
+        (onlyEmpty && !isEmptyVal(live.values[col.id]))
+      ) {
+        conflicts++;
+        skipped++;
+        continue;
+      }
+      updates.push({ id: cand.id, values: { [col.id]: cand.value } });
+    }
+
+    if (!updates.length) {
+      return {
+        filled: 0,
+        skipped,
+        errors,
+        conflicts,
+        ...(stopReason === "aborted" ? { aborted: true } : {}),
+        ...(firstError ? { firstError } : {}),
+        ...(errorCode ? { errorCode } : {}),
+        logIds: [],
+        rows: [],
+      };
+    }
     const beforeN = this.maxLogId(t.id);
     const updated = this.updateRows(t.id, updates, "assistant");
-    return { filled: updated.length, skipped, errors, logIds: this.logsSince(t.id, beforeN), rows: updated };
+    return {
+      filled: updated.length,
+      skipped,
+      errors,
+      conflicts,
+      ...(stopReason === "aborted" ? { aborted: true } : {}),
+      ...(firstError ? { firstError } : {}),
+      ...(errorCode ? { errorCode } : {}),
+      logIds: this.logsSince(t.id, beforeN),
+      rows: updated,
+    };
   }
 
   // MARK: Phase 6 — 轻量自动化规则（Automations）
@@ -3086,21 +3462,24 @@ export class TablesService extends TableReader {
 
   deleteAutomation(tableId: string, autoId: string): { ok: true } {
     const t = this.need(tableId);
+    this.d.sql.exec("DELETE FROM tbl_automation_dedup WHERE rule_id = ?", autoId);
     this.d.sql.exec("DELETE FROM tbl_automations WHERE id = ? AND table_id = ?", autoId, t.id);
     this.d.sql.exec("DELETE FROM tbl_automation_logs WHERE automation_id = ? AND table_id = ?", autoId, t.id);
     return { ok: true };
   }
 
-  /// 执行 date_approaching 规则（可由定时任务或用户手动触发）
+  /// 执行 date_approaching 规则（可由定时任务或用户手动触发；按 (rule_id, row_id, biz_date, rule_rev) 去重防同日重复执行）
   runDateAutomations(tableId?: string): { triggered: number } {
     const tables = tableId ? [this.need(tableId)] : this.list();
     const tz = this.d.timeZone();
-    const lp = localParts(Date.now(), tz);
+    const now = Date.now();
+    const lp = localParts(now, tz);
     const todayMs = Date.UTC(lp.y, lp.m - 1, lp.d);
+    const bizDate = `${String(lp.y).padStart(4, "0")}-${String(lp.m).padStart(2, "0")}-${String(lp.d).padStart(2, "0")}`;
     let triggered = 0;
     for (const t of tables) {
-      const rules = this.d.sql.exec<{ id: string; name: string; trigger_json: string; action_json: string }>(
-        "SELECT id, name, trigger_json, action_json FROM tbl_automations WHERE table_id = ? AND enabled = 1",
+      const rules = this.d.sql.exec<{ id: string; name: string; trigger_json: string; action_json: string; mtime: number }>(
+        "SELECT id, name, trigger_json, action_json, mtime FROM tbl_automations WHERE table_id = ? AND enabled = 1",
         t.id,
       ).toArray();
       const dateRules = rules
@@ -3122,15 +3501,90 @@ export class TablesService extends TableReader {
           if (!m) continue;
           const rowMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
           const diffDays = Math.round((rowMs - todayMs) / 86400_000);
-          if (diffDays >= 0 && diffDays <= trig.daysBefore) matched.push(row);
+          if (diffDays < 0 || diffDays > trig.daysBefore) continue;
+          const dup = this.d.sql.exec<{ x: number }>(
+            "SELECT 1 AS x FROM tbl_automation_dedup WHERE rule_id = ? AND row_id = ? AND biz_date = ? AND rule_rev = ?",
+            rule.id, row.id, bizDate, rule.mtime,
+          ).toArray();
+          if (dup.length) continue;
+          matched.push(row);
         }
         if (matched.length) {
           this.execAutomationAction(t, eng, rule, matched);
+          for (const row of matched) {
+            this.d.sql.exec(
+              "INSERT OR IGNORE INTO tbl_automation_dedup (rule_id, row_id, biz_date, rule_rev, ts) VALUES (?, ?, ?, ?, ?)",
+              rule.id, row.id, bizDate, rule.mtime, now,
+            );
+          }
           triggered += matched.length;
         }
       }
     }
     return { triggered };
+  }
+
+  /// 副本同步在服务端提交后触发自动化（按 (rule_id, row_id, sync:<rev>, rule_rev) 幂等去重，输出经 updateRows 推进 seq 同步回各端）
+  onReplicaRowEvents(events: { tableId: string; added: TableRow[]; updated: TableRow[]; beforeMap: Map<string, Record<string, CellValue>> }[]) {
+    if (this.automationDepth >= 2 || !events.length) return;
+    const now = Date.now();
+    for (const ev of events) {
+      const t = this.get(ev.tableId);
+      if (!t) continue;
+      const rawRules = this.d.sql.exec<{ id: string; name: string; trigger_json: string; action_json: string; mtime: number }>(
+        "SELECT id, name, trigger_json, action_json, mtime FROM tbl_automations WHERE table_id = ? AND enabled = 1",
+        t.id,
+      ).toArray();
+      if (rawRules.length) {
+        const eng = this.engine();
+        for (const r of rawRules) {
+          const trigger = JSON.parse(r.trigger_json) as AutomationTrigger;
+          const action = JSON.parse(r.action_json) as AutomationAction;
+          let candidates: TableRow[] = [];
+          if (trigger.type === "row_added") {
+            candidates = ev.added;
+          } else if (trigger.type === "field_changed") {
+            const allRows = [...ev.added, ...ev.updated];
+            candidates = allRows.filter((row) => {
+              const curVal = row.values[trigger.columnId] ?? null;
+              const prevVal = ev.beforeMap.get(row.id)?.[trigger.columnId] ?? null;
+              if (ev.beforeMap.has(row.id) && JSON.stringify(curVal) === JSON.stringify(prevVal)) return false;
+              if (trigger.equals !== undefined) {
+                const col = t.columns.find((c) => c.id === trigger.columnId);
+                const curDisp = col ? eng.display(t, col, curVal as Val) : String(curVal ?? "");
+                return curDisp.trim().toLowerCase() === trigger.equals.toLowerCase() || String(curVal ?? "").trim().toLowerCase() === trigger.equals.toLowerCase();
+              }
+              return curVal !== null && curVal !== "";
+            });
+          }
+          const fresh = candidates.filter((row) => {
+            const key = `sync:${row.rev}`;
+            const dup = this.d.sql.exec<{ x: number }>(
+              "SELECT 1 AS x FROM tbl_automation_dedup WHERE rule_id = ? AND row_id = ? AND biz_date = ? AND rule_rev = ?",
+              r.id, row.id, key, r.mtime,
+            ).toArray();
+            return !dup.length;
+          });
+          if (fresh.length) {
+            this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, fresh);
+            for (const row of fresh) {
+              this.d.sql.exec(
+                "INSERT OR IGNORE INTO tbl_automation_dedup (rule_id, row_id, biz_date, rule_rev, ts) VALUES (?, ?, ?, ?, ?)",
+                r.id, row.id, `sync:${row.rev}`, r.mtime, now,
+              );
+            }
+          }
+        }
+      }
+      if (this.d.onRowAddedAi && ev.added.length) {
+        const ids = ev.added.map((r) => r.id);
+        for (const c of t.columns) {
+          if (c.ai?.autoOnAdd && c.ai.prompt?.trim()) {
+            try { this.d.onRowAddedAi({ tableId: t.id, colId: c.id, rowIds: ids }); } catch {}
+          }
+        }
+      }
+    }
   }
 
   private execAutomationAction(
@@ -3155,12 +3609,12 @@ export class TablesService extends TableReader {
       if (updates.length) {
         this.automationDepth++;
         try {
-          this.updateRows(t.id, updates, "assistant");
+          this.updateRows(t.id, updates, "automation", rule.id);
           mutated = true;
           for (const u of updates) {
             this.d.sql.exec(
               "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'ok', ?, ?)",
-              t.id, rule.id, u.id, `已更新「${targetCol.name}」`, now,
+              t.id, rule.id, u.id, `[${rule.id}] 已更新「${targetCol.name}」`, now,
             );
           }
           this.d.sql.exec("UPDATE tbl_automations SET last_run = ?, run_count = run_count + ? WHERE id = ?", now, updates.length, rule.id);
@@ -3854,6 +4308,10 @@ export class TablesService extends TableReader {
         const beforeN = this.maxLogId(id);
         const rows = this.updateRows(id, list, "user");
         return json({ rows, logIds: this.logsSince(id, beforeN) });
+      }
+      if (seg[3] === "batch-write" && m === "POST") {
+        const b = await body();
+        return json(this.batchWriteRows(id, { updates: Array.isArray(b.updates) ? b.updates : [], inserts: Array.isArray(b.inserts) ? b.inserts : [] }, "user"));
       }
       if (seg[3] === "delete" && m === "POST") {
         const b = await body();

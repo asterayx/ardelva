@@ -231,7 +231,7 @@ export interface FormulaSuggestion {
 }
 
 /// 谁改的：user 用户在表格页改的；assistant 助理用工具改的；suggestion 用户接受了助理的记录建议；import 从文件追加；restore 从修改记录恢复；form 外部收集表单提交
-export type RowActor = "user" | "assistant" | "suggestion" | "import" | "restore" | "form";
+export type RowActor = "user" | "assistant" | "suggestion" | "import" | "restore" | "form" | "automation";
 
 /// 修改记录或记录建议里的一格：列名、原来的值、新的值（都是显示用的文字）
 export interface ChangeField {

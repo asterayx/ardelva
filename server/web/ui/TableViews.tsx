@@ -1,9 +1,9 @@
 // Shared multi-view renderers for Ardelva tables: Board (Kanban), Calendar, Cards (Gallery),
 // Stats (Dashboard), and rule-based Conditional Formatting editor.
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, Calendar as CalIcon, ChevronLeft, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { formatNumber } from "../../src/tables/engine";
-import { COND_COLORS, type Column, type ColumnSummaryValue, type CondColor, type CondFormatRule, type DashboardChart, type FilterOp, type RowOut, type TableMeta, type TableView } from "../lib/tables";
+import { COND_COLORS, Tables, type Column, type ColumnSummaryValue, type CondColor, type CondFormatRule, type DashboardChart, type FilterOp, type RowOut, type SummaryFn, type TableMeta, type TableView } from "../lib/tables";
 import { CellView } from "./TableCells";
 import { DataView } from "../views/DataView";
 import { Modal } from "./common";
@@ -17,6 +17,22 @@ import {
   localTodayIso,
   shiftYearMonth,
 } from "./tableViewHelpers";
+
+function PartialBanner({ loaded, total, more, paging, onLoadMore }: {
+  loaded: number; total?: number; more?: boolean; paging?: boolean; onLoadMore?: () => void;
+}) {
+  if (!more || total === undefined || loaded >= total) return null;
+  return (
+    <div className="dt-alt-partial">
+      <span>{t("已载入 {loaded} / {total} 条", { loaded, total })}</span>
+      {onLoadMore && (
+        <button type="button" className="btn sm ghost" disabled={paging} onClick={onLoadMore}>
+          {paging ? t("正在载入…") : t("加载更多")}
+        </button>
+      )}
+    </div>
+  );
+}
 
 const titleOf = (row: RowOut, columns: Column[]) => {
   const c0 = columns[0];
@@ -35,6 +51,10 @@ export function BoardView({
   view,
   columns,
   rows,
+  total,
+  more,
+  paging,
+  onLoadMore,
   onSave,
   onOpenRow,
   onAddRowWith,
@@ -44,6 +64,10 @@ export function BoardView({
   view: TableView;
   columns: Column[];
   rows: RowOut[];
+  total?: number;
+  more?: boolean;
+  paging?: boolean;
+  onLoadMore?: () => void;
   onSave: (rowId: string, colId: string, value: unknown) => Promise<void>;
   onOpenRow: (rowId: string) => void;
   onAddRowWith: (values: Record<string, unknown>) => Promise<void>;
@@ -104,6 +128,7 @@ export function BoardView({
             </select>
           </label>
         )}
+        <PartialBanner loaded={rows.length} total={total} more={more} paging={paging} onLoadMore={onLoadMore} />
       </div>
       <div className="dt-board">
         {groups.map((g) => {
@@ -196,6 +221,10 @@ export function CalendarView({
   view,
   columns,
   rows,
+  total,
+  more,
+  paging,
+  onLoadMore,
   onSave,
   onOpenRow,
   onAddRowWith,
@@ -205,6 +234,10 @@ export function CalendarView({
   view: TableView;
   columns: Column[];
   rows: RowOut[];
+  total?: number;
+  more?: boolean;
+  paging?: boolean;
+  onLoadMore?: () => void;
   onSave: (rowId: string, colId: string, value: unknown) => Promise<void>;
   onOpenRow: (rowId: string) => void;
   onAddRowWith: (values: Record<string, unknown>) => Promise<void>;
@@ -256,6 +289,7 @@ export function CalendarView({
             </select>
           </label>
         )}
+        <PartialBanner loaded={rows.length} total={total} more={more} paging={paging} onLoadMore={onLoadMore} />
       </div>
       <div className="dt-cal-grid">
         {weekdays.map((w, i) => <div key={i} className="dt-cal-wday">{w}</div>)}
@@ -345,6 +379,10 @@ export function CardsView({
   view,
   columns,
   rows,
+  total,
+  more,
+  paging,
+  onLoadMore,
   selected,
   setSelected,
   onOpenRow,
@@ -354,6 +392,10 @@ export function CardsView({
   view: TableView;
   columns: Column[];
   rows: RowOut[];
+  total?: number;
+  more?: boolean;
+  paging?: boolean;
+  onLoadMore?: () => void;
   selected: Set<string>;
   setSelected: (s: Set<string>) => void;
   onOpenRow: (rowId: string) => void;
@@ -368,6 +410,11 @@ export function CardsView({
   };
   return (
     <div className="dt-alt-view">
+      {more && total !== undefined && rows.length < total && (
+        <div className="dt-alt-bar">
+          <PartialBanner loaded={rows.length} total={total} more={more} paging={paging} onLoadMore={onLoadMore} />
+        </div>
+      )}
       <div className="dt-cards-grid">
         {rows.map((r) => {
           const cond = evalCondFormats(view.condFormats, table.columns, r, today);
@@ -406,6 +453,7 @@ export function StatsView({
   columns,
   rows,
   total,
+  search,
   summaries,
   onAddChart,
   onRemoveChart,
@@ -415,20 +463,48 @@ export function StatsView({
   columns: Column[];
   rows: RowOut[];
   total: number;
+  search?: string;
   summaries: Record<string, ColumnSummaryValue>;
   onAddChart: () => void;
   onRemoveChart: (chartId: string) => void;
 }) {
   const numCols = useMemo(() => columns.filter((c) => c.type === "number" || c.type === "formula").slice(0, 3), [columns]);
+  const [autoSummaries, setAutoSummaries] = useState<Record<string, ColumnSummaryValue>>({});
+  const kpiReqRef = useRef(0);
+  const filterKey = useMemo(
+    () => JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", search?.trim() ?? "", table.seq, total]),
+    [view.filters, view.filterGroups, view.match, search, table.seq, total],
+  );
+  const missingKey = useMemo(
+    () => numCols.filter((c) => !summaries[c.id]).map((c) => c.id).join(","),
+    [numCols, summaries],
+  );
+  useEffect(() => {
+    const ids = missingKey ? missingKey.split(",") : [];
+    if (!ids.length) { setAutoSummaries({}); return; }
+    const req = ++kpiReqRef.current;
+    const spec: Record<string, SummaryFn> = Object.fromEntries(ids.map((cid) => [cid, "sum"]));
+    Tables.summaries(table.id, {
+      filters: view.filters,
+      filterGroups: view.filterGroups,
+      match: view.match,
+      search: search?.trim() || undefined,
+      summaries: spec,
+    }).then((res) => {
+      if (req === kpiReqRef.current) setAutoSummaries(res.summaries);
+    }).catch(() => undefined);
+    return () => { kpiReqRef.current++; };
+  }, [table.id, missingKey, filterKey]);
+
   const kpis = useMemo(() => {
     const items: { label: string; value: string; hint?: string }[] = [
       { label: t("总记录数"), value: total.toLocaleString() },
     ];
     for (const c of numCols) {
-      const s = summaries[c.id];
+      const s = summaries[c.id] ?? autoSummaries[c.id];
       if (s) {
-        items.push({ label: c.name, value: s.display });
-      } else {
+        items.push({ label: summaries[c.id] ? c.name : `${c.name} (${t("合计")})`, value: s.display });
+      } else if (rows.length >= total) {
         let sum = 0;
         let count = 0;
         for (const r of rows) {
@@ -436,10 +512,12 @@ export function StatsView({
           if (typeof v === "number" && Number.isFinite(v)) { sum += v; count++; }
         }
         items.push({ label: `${c.name} (${t("合计")})`, value: count ? formatNumber(sum, c.format) : "—" });
+      } else {
+        items.push({ label: `${c.name} (${t("合计")})`, value: "…" });
       }
     }
     return items;
-  }, [total, numCols, summaries, rows]);
+  }, [total, numCols, summaries, autoSummaries, rows]);
 
   const savedCharts = view.charts ?? [];
   const defaultCharts = useMemo<DashboardChart[]>(() => {
@@ -480,7 +558,11 @@ export function StatsView({
       ) : (
         <div className="dt-dash-grid">
           {defaultCharts.map((ch) => {
-            const spec = dashboardChartToViewSpec(table.id, view.id, ch, table.columns);
+            const spec = dashboardChartToViewSpec(table.id, undefined, ch, table.columns, {
+              filters: view.filters,
+              filterGroups: view.filterGroups,
+              match: view.match,
+            });
             const isSaved = savedCharts.some((x) => x.id === ch.id);
             return (
               <section key={ch.id} className="dt-dash-card">

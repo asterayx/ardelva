@@ -180,6 +180,7 @@ export function buildPastePlan(
   columns: Column[],
   editable: (col: Column, row?: RowOut) => boolean,
   maxRows = 500,
+  allowAppend = true,
 ): PastePlan {
   const updates: { id: string; values: Record<string, unknown> }[] = [];
   const inserts: Record<string, unknown>[] = [];
@@ -187,12 +188,16 @@ export function buildPastePlan(
   let skippedFormula = 0;
   let skippedCols = 0;
   const effectiveRows = Math.min(matrix.length, maxRows);
-  const truncatedRows = Math.max(0, matrix.length - maxRows);
+  let truncatedRows = Math.max(0, matrix.length - maxRows);
 
   for (let rOff = 0; rOff < effectiveRows; rOff++) {
     const line = matrix[rOff];
     const targetRowIdx = anchor.row + rOff;
     const existing = rows[targetRowIdx];
+    if (!existing && !allowAppend) {
+      truncatedRows++;
+      continue;
+    }
     const values: Record<string, unknown> = {};
     for (let cOff = 0; cOff < line.length; cOff++) {
       const targetColIdx = anchor.col + cOff;
@@ -312,7 +317,7 @@ export function buildFillPlan(
       }
     }
   }
-  // Horizontal fill (right or left)
+  // Horizontal fill (right or left): only copy across columns with matching type so numbers never inject choices into select columns
   if (t.right > s.right || t.left < s.left) {
     const srcWidth = s.right - s.left + 1;
     for (let ri = s.top; ri <= s.bottom; ri++) {
@@ -321,13 +326,23 @@ export function buildFillPlan(
       if (t.right > s.right) {
         for (let ci = s.right + 1; ci <= Math.min(columns.length - 1, t.right); ci++) {
           const srcCol = columns[s.left + ((ci - s.right - 1) % srcWidth)];
-          setCell(ri, ci, srcCol ? (row.values[srcCol.id] ?? null) : null);
+          const dstCol = columns[ci];
+          if (!srcCol || !dstCol || srcCol.type !== dstCol.type) {
+            skippedFormula++;
+            continue;
+          }
+          setCell(ri, ci, row.values[srcCol.id] ?? null);
         }
       }
       if (t.left < s.left) {
         for (let ci = s.left - 1; ci >= Math.max(0, t.left); ci--) {
           const srcCol = columns[s.right - ((s.left - 1 - ci) % srcWidth)];
-          setCell(ri, ci, srcCol ? (row.values[srcCol.id] ?? null) : null);
+          const dstCol = columns[ci];
+          if (!srcCol || !dstCol || srcCol.type !== dstCol.type) {
+            skippedFormula++;
+            continue;
+          }
+          setCell(ri, ci, row.values[srcCol.id] ?? null);
         }
       }
     }

@@ -3,9 +3,9 @@ import {folderRank,grant} from "./documentAccess";
 import {presentation,type Presentation} from "../tables/presentation";
 // A request-local data source. Never let a personal note or a table from another room
 // enter the engine, including during formula resolution, search, export and aggregation.
-import { Engine, normalizeValue, TableError, findColumn } from "../tables/engine";
+import { Engine, isComputed, normalizeValue, TableError, findColumn } from "../tables/engine";
 import { parseFormula, type Node } from "../tables/formula";
-import { COLUMN_TYPES, type TableMeta, type TableRow, type TableView, type CellValue } from "../tables/types";
+import { COLUMN_TYPES, ROLLUP_FNS, isReadOnlyColumn, type TableMeta, type TableRow, type TableView, type CellValue, type LookupConfig, type RollupConfig } from "../tables/types";
 import type { Field, RecordData } from "./spaceTypes";
 import { check, short, SpaceError, type Form } from "./spaceError";
 
@@ -40,13 +40,29 @@ export function fieldSpec(input: unknown, id = crypto.randomUUID() as string): F
   const b = (typeof input === "string" ? { name: input } : input) as Form;
   const type = (b?.type ?? "text") as Field["type"];
   check(COLUMN_TYPES.includes(type), "列权限无效", 400);
-  const f: Field = { id, name: short(b.name, 100), type, access: "edit" };
+  const f: Field = { id, name: short(b.name, 100), type, access: isReadOnlyColumn({ type }) ? "read" : "edit" };
+  if (typeof b.description === "string" && b.description.trim()) f.description = b.description.trim().slice(0, 300);
   if (type === "formula") f.formula = short(b.formula, 2000);
   if (type === "relation") {
     f.target = { table: short((b.target as Form)?.table, 100) };
     f.single = !!b.single;
   }
   if (type === "date") f.time = !!b.time;
+  if (type === "rating" && typeof b.max === "number" && Number.isInteger(b.max) && b.max >= 3 && b.max <= 10) f.max = b.max;
+  if (type === "auto_number") {
+    if (typeof b.prefix === "string" && b.prefix.trim()) f.prefix = b.prefix.trim().slice(0, 20);
+    if (typeof b.pad === "number" && Number.isInteger(b.pad) && b.pad >= 0 && b.pad <= 8) f.pad = b.pad;
+  }
+  if (type === "lookup") {
+    const lk = b.lookup as LookupConfig | undefined;
+    check(!!lk && typeof lk.relationCol === "string" && typeof lk.targetCol === "string" && !!lk.relationCol.trim() && !!lk.targetCol.trim(), "查找列配置无效", 400);
+    f.lookup = { relationCol: lk.relationCol.trim(), targetCol: lk.targetCol.trim() };
+  }
+  if (type === "rollup") {
+    const rl = b.rollup as RollupConfig | undefined;
+    check(!!rl && typeof rl.relationCol === "string" && !!rl.relationCol.trim() && (ROLLUP_FNS as readonly string[]).includes(rl.fn), "汇总列配置无效", 400);
+    f.rollup = { relationCol: rl.relationCol.trim(), ...(rl.targetCol ? { targetCol: String(rl.targetCol).trim() } : {}), fn: rl.fn };
+  }
   if (type === "select" || type === "multi") {
     check(Array.isArray(b.choices) && b.choices.length <= 100, "内容类型无效", 400);
     f.choices = b.choices.map((v) => ({
@@ -54,9 +70,14 @@ export function fieldSpec(input: unknown, id = crypto.randomUUID() as string): F
       color: typeof v?.color === "string" ? v.color.slice(0, 15) : "blue",
     }));
   }
+  if (!isReadOnlyColumn({ type })) {
+    if (b.required === true) f.required = true;
+    if (b.unique === true && !["checkbox", "multi", "relation", "attachment"].includes(type)) f.unique = true;
+    if (b.defaultValue !== undefined && b.defaultValue !== null) f.defaultValue = b.defaultValue as CellValue;
+  }
   const fmt = b.format as Form;
   if (
-    (type === "number" || type === "formula") &&
+    (type === "number" || type === "formula" || type === "rollup" || type === "progress") &&
     fmt &&
     ["plain", "percent", "currency"].includes(String(fmt.style ?? "plain"))
   ) {
@@ -249,7 +270,7 @@ export class TeamEngine {
     ]);
   }
   normalize(f: Field, input: unknown): string {
-    check(f.type !== "formula" && !f.reverse, "没有操作权限");
+    check(!isReadOnlyColumn(f) && !f.reverse, "没有操作权限");
     check(typeof input === "string" && input.length <= 4000, "内容过长", 400);
     const val = f.type === "relation" || f.type === "multi" ? asList(input) : input;
     try {
@@ -324,13 +345,13 @@ export class TeamEngine {
         values[f.id] = this.backlinks(f, r.id);
         continue;
       }
-      if (!v || f.type === "formula") continue;
+      if (!v || isComputed(f)) continue;
       values[f.id] =
-        f.type === "number"
+        f.type === "number" || f.type === "rating" || f.type === "progress"
           ? Number(v)
           : f.type === "checkbox"
             ? v === "true"
-            : f.type === "relation" || f.type === "multi"
+            : f.type === "relation" || f.type === "multi" || f.type === "attachment"
               ? asList(v)
               : v;
     }
@@ -343,7 +364,7 @@ export class TeamEngine {
       display: Record<string, string> = {};
     for (const f of t.columns) {
       const value = out.values[f.id];
-      if (f.type === "formula" || f.reverse) cells[f.id] = serialize(value);
+      if (isComputed(f) || f.reverse) cells[f.id] = serialize(value);
       if (f.type === "relation")
         display[f.id] = (out.links[f.id] ?? [])
           .filter((l) => !l.missing)

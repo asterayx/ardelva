@@ -545,4 +545,11 @@ export const tables: Record<string, string> = {
   "AI 自动填充（可选）": "AI autofill (optional)",
   "例如：根据 {标题} 和 {备注} 自动归类行业或提炼摘要": "e.g. Classify industry or summarize based on {Title} and {Notes}",
   "配置后可在列菜单一键批量填充空单元格": "Batch-fill empty cells anytime from the column menu",
+  "不能跨冻结列边界合并单元格": "Cannot merge cells across the frozen column boundary",
+  "已载入 {loaded} / {total} 条": "Loaded {loaded} / {total}",
+  "加载更多": "Load more",
+  "部分粘贴行超出已加载范围，请先加载更多行后重试": "Some pasted rows exceed loaded rows; load more rows and try again",
+  "AI 已填充 {n} 个单元格（{fail} 个失败或已变更跳过）": "AI filled {n} cells ({fail} failed or skipped due to edits)",
+  "AI 填充失败（{n} 个错误）": "AI fill failed ({n} errors)",
+  "所选单元格在 AI 生成期间已修改，已保留最新内容": "Selected cells changed during AI fill; newer values were kept",
 };

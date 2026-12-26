@@ -320,18 +320,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [formOpen, setFormOpen] = useState(false);
   const [autoOpen, setAutoOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches);
-  const [mobileView, setMobileView] = useState<"grid" | "cards" | null>(() => {
-    try {
-      const saved = localStorage.getItem(`ardelva.table.mobileView.${id}`);
-      return saved === "grid" || saved === "cards" ? saved : null;
-    } catch { return null; }
-  });
+  const view: TableView | null = meta ? (meta.views.find((v) => v.id === viewId) ?? meta.views[0] ?? null) : null;
+  const mobileKey = `ardelva.table.mobileView.${id}.${view?.id ?? ""}`;
+  const [mobileView, setMobileView] = useState<"grid" | "cards" | null>(null);
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(`ardelva.table.mobileView.${id}`);
+      const saved = localStorage.getItem(mobileKey) ?? localStorage.getItem(`ardelva.table.mobileView.${id}`);
       setMobileView(saved === "grid" || saved === "cards" ? saved : null);
     } catch { setMobileView(null); }
-  }, [id]);
+  }, [mobileKey, id]);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 560px)");
     const onChange = () => setIsMobile(mq.matches);
@@ -345,8 +342,6 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const ctx = useContextMenu();
   const file = useRef<HTMLInputElement>(null);
 
-  const view: TableView | null = meta ? (meta.views.find((v) => v.id === viewId) ?? meta.views[0] ?? null) : null;
-
   // One catalog read supplies both the active sheet and its siblings. In
   // device mode each separate request otherwise reopens the SQLite database.
   useEffect(() => {
@@ -357,7 +352,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       const current=r.tables.find(t=>t.id===id);
       setMissing(!current);
       if (current) setMeta(m=>{
-        if (!m || m.seq===current.seq) return m??current;
+        if (m && current.seq <= m.seq) return m;
+        if (!m) return current;
         // Catalog refreshes deserialize identical schemas after a cell or width change.
         const same=JSON.stringify(m.columns)===JSON.stringify(current.columns);
         return {...current,columns:same?m.columns:current.columns,views:pendingViews.current??current.views};
@@ -370,8 +366,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", view.sorts]) : "";
   const [summaries, setSummaries] = useState<Record<string, ColumnSummaryValue>>({});
-  const [undoStack, setUndoStack] = useState<number[][]>([]);
-  const [redoStack, setRedoStack] = useState<number[][]>([]);
+  type UndoFrame = { source: "local" | "server"; ids: number[] };
+  const [undoStack, setUndoStack] = useState<UndoFrame[]>([]);
+  const [redoStack, setRedoStack] = useState<UndoFrame[]>([]);
   const [undoBusy, setUndoBusy] = useState(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [rangeInfo, setRangeInfo] = useState<RangeStats | null>(null);
@@ -380,6 +377,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [inserted,setInserted]=useState("");
   const [merging,setMerging]=useState(false);
   const reqRef = useRef(0);
+  const summaryReqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
   const summariesRef = useRef<Record<string, SummaryFn> | undefined>(undefined);
@@ -389,18 +387,21 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setRedoStack([]);
     setRangeInfo(null);
   }, [id]);
-  const pushUndo = useCallback((logIds?: number[]) => {
+  const pushUndo = useCallback((logIds?: number[], source: "local" | "server" = "local") => {
     if (!logIds?.length) return;
-    setUndoStack((s) => [...s.slice(-39), logIds]);
+    setUndoStack((s) => [...s.slice(-39), { source, ids: logIds }]);
     setRedoStack([]);
   }, []);
   const refreshSummaries = useCallback((specOverride?: Record<string, SummaryFn>) => {
     if (!view) return;
+    const req = ++summaryReqRef.current;
     const spec = specOverride ?? summariesRef.current;
     if (!spec || !Object.keys(spec).length) { setSummaries({}); return; }
     Tables.summaries(id, {
       filters: view.filters, filterGroups: view.filterGroups, match: view.match, search: search.trim() || undefined, summaries: spec,
-    }).then((r) => setSummaries(r.summaries)).catch(() => undefined);
+    }).then((r) => {
+      if (req === summaryReqRef.current) setSummaries(r.summaries);
+    }).catch(() => undefined);
   }, [id, view?.id, viewKey, search]);
   const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }) => {
     if (!view) return;
@@ -446,7 +447,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       setSourceSeq(r.seq);
       setRows(merged);
       setTotal(r.total);
-      if (!previous) setSummaries(r.summaries ?? {});
+      if (!previous) {
+        summaryReqRef.current++;
+        setSummaries(r.summaries ?? {});
+      }
     } catch (e) {
       if (req === reqRef.current) setRowError({ message: errorText(e), append });
     }
@@ -459,6 +463,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     return () => { clearTimeout(h); reqRef.current++; };
   }, [loadRows, version, search,fxVersion,schemaRefresh]);
   useEffect(() => {
+    summaryReqRef.current++;
     setSelected(new Set());
     setRows([]);
     setTotal(0);
@@ -479,7 +484,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const persist=()=>{
       writes.current=writes.current.then(async()=>{
         if (pendingViews.current!==views) return;
-        try { await Tables.update(id,{views}); }
+        try {
+          const saved = await Tables.update(id,{views});
+          setMeta((m) => (m && saved.seq > m.seq
+            ? { ...saved, columns: JSON.stringify(m.columns) === JSON.stringify(saved.columns) ? m.columns : saved.columns, views: pendingViews.current ?? saved.views }
+            : m));
+        }
         catch(e) {
           toast(errorText(e),undefined,{error:true});
           if (pendingViews.current===views) useTablesVersion.getState().bump(id);
@@ -488,9 +498,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         }
       });
     };
-    if (patch.paint || patch.summaries !== undefined || patch.frozen !== undefined || patch.wrap !== undefined ||
-        patch.layout !== undefined || patch.groupBy !== undefined || patch.condFormats !== undefined || patch.charts !== undefined ||
-        patch.filterGroups !== undefined) persist();
+    if (patch.paint || "summaries" in patch || "frozen" in patch || "wrap" in patch ||
+        "layout" in patch || "groupBy" in patch || "condFormats" in patch || "charts" in patch ||
+        "filterGroups" in patch) persist();
     else saveTimer.current=setTimeout(persist,500);
   };
   const setColumnSummary = (colId: string, fn: SummaryFn | null) => {
@@ -550,12 +560,23 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (!updates.length && !inserts.length) return false;
     try {
       const allLogs: number[] = [];
-      if (updates.length) {
+      if (updates.length && inserts.length) {
+        const res = await Tables.batchWriteRows(id, { updates, inserts });
+        if (res.updated.length) replaceRows(res.updated);
+        if (res.inserted.length) {
+          setRows((list) => {
+            const seen = new Set(list.map((r) => r.id));
+            const added = res.inserted.filter((r) => !seen.has(r.id));
+            return added.length ? [...list, ...added] : list;
+          });
+          setTotal((n) => n + res.inserted.length);
+        }
+        allLogs.push(...res.logIds);
+      } else if (updates.length) {
         const res = await Tables.updateRows(id, updates);
         replaceRows(res.rows);
         allLogs.push(...res.logIds);
-      }
-      if (inserts.length) {
+      } else if (inserts.length) {
         const res = await Tables.insert(id, inserts);
         if (res.logIds?.length) allLogs.push(...res.logIds);
         setRows((list) => {
@@ -579,9 +600,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const frame = undoStack[undoStack.length - 1];
     setUndoBusy(true);
     try {
-      const res = await Tables.restoreLogs(id, frame);
+      const res = await Tables.restoreLogs(id, frame.ids, frame.source);
       setUndoStack((s) => s.slice(0, -1));
-      if (res.logIds.length) setRedoStack((s) => [...s.slice(-39), res.logIds]);
+      if (res.logIds.length) setRedoStack((s) => [...s.slice(-39), { source: frame.source, ids: res.logIds }]);
       toast(t("已撤销"));
       void loadRows();
     } catch (e) {
@@ -596,9 +617,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const frame = redoStack[redoStack.length - 1];
     setUndoBusy(true);
     try {
-      const res = await Tables.restoreLogs(id, frame);
+      const res = await Tables.restoreLogs(id, frame.ids, frame.source);
       setRedoStack((s) => s.slice(0, -1));
-      if (res.logIds.length) setUndoStack((s) => [...s.slice(-39), res.logIds]);
+      if (res.logIds.length) setUndoStack((s) => [...s.slice(-39), { source: frame.source, ids: res.logIds }]);
       toast(t("已重做"));
       void loadRows();
     } catch (e) {
@@ -822,7 +843,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const toggleMobileLayout = () => {
     const next: "grid" | "cards" = layout === "cards" ? "grid" : "cards";
     setMobileView(next);
-    try { localStorage.setItem(`ardelva.table.mobileView.${id}`, next); } catch {}
+    try { localStorage.setItem(mobileKey, next); } catch {}
     if (next !== "grid") { setMerging(false); paint.setActive(false); setPop(null); }
   };
   const condCount = view.condFormats?.length ?? 0;
@@ -843,10 +864,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (next === viewLayout && (!isMobile || !mobileView)) return;
     if (isMobile) {
       setMobileView(null);
-      try { localStorage.removeItem(`ardelva.table.mobileView.${id}`); } catch {}
+      try { localStorage.removeItem(mobileKey); localStorage.removeItem(`ardelva.table.mobileView.${id}`); } catch {}
     }
     if (next !== "grid") { setMerging(false); paint.setActive(false); setPop(null); }
-    setView({ layout: next === "grid" ? undefined : next });
+    if (next !== viewLayout) setView({ layout: next === "grid" ? undefined : next });
   };
   const groupableCols = meta.columns.filter((c) => c.type === "select" || c.type === "checkbox" || c.type === "text" || c.type === "date" || c.type === "relation");
 
@@ -987,21 +1008,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
         {(loaded || !rowError) && layout === "board" && (
-          <BoardView table={meta} view={view} columns={columns} rows={rows} onSave={save}
-            onOpenRow={(rid) => setRowDialog(rid)} onAddRowWith={(vals) => addRow(vals)}
+          <BoardView table={meta} view={view} columns={columns} rows={rows}
+            total={total} more={!rowError && rows.length < total} paging={paging} onLoadMore={() => void loadRows({ rows, seq: sourceSeq })}
+            onSave={save} onOpenRow={(rid) => setRowDialog(rid)} onAddRowWith={(vals) => addRow(vals)}
             onChangeGroupBy={(colId) => setView({ groupBy: colId })} />
         )}
         {(loaded || !rowError) && layout === "calendar" && (
-          <CalendarView table={meta} view={view} columns={columns} rows={rows} onSave={save}
-            onOpenRow={(rid) => setRowDialog(rid)} onAddRowWith={(vals) => addRow(vals)}
+          <CalendarView table={meta} view={view} columns={columns} rows={rows}
+            total={total} more={!rowError && rows.length < total} paging={paging} onLoadMore={() => void loadRows({ rows, seq: sourceSeq })}
+            onSave={save} onOpenRow={(rid) => setRowDialog(rid)} onAddRowWith={(vals) => addRow(vals)}
             onChangeGroupBy={(colId) => setView({ groupBy: colId })} />
         )}
         {(loaded || !rowError) && layout === "cards" && (
-          <CardsView table={meta} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+          <CardsView table={meta} view={view} columns={columns} rows={rows}
+            total={total} more={!rowError && rows.length < total} paging={paging} onLoadMore={() => void loadRows({ rows, seq: sourceSeq })}
+            selected={selected} setSelected={setSelected}
             onOpenRow={(rid) => setRowDialog(rid)} onAddRow={() => void addRow()} />
         )}
         {(loaded || !rowError) && layout === "stats" && (
-          <StatsView table={meta} view={view} columns={columns} rows={rows} total={total} summaries={summaries}
+          <StatsView table={meta} view={view} columns={columns} rows={rows} total={total} search={search} summaries={summaries}
             onAddChart={() => setChartOpen(true)}
             onRemoveChart={(cid) => {
               const next = (view.charts ?? []).filter((x) => x.id !== cid);
@@ -1035,10 +1060,21 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
                 toast(t("正在用 AI 填充「{name}」…", { name: c.name }));
                 try {
                   const res = await Tables.aiFillColumn(id, c.id, { onlyEmpty: true });
-                  if (res.logIds.length) pushUndo(res.logIds);
+                  if (res.logIds.length) pushUndo(res.logIds, "server");
                   for (const r of res.rows) replaceRow(r);
                   if (view.summaries && Object.keys(view.summaries).length) refreshSummaries();
-                  toast(res.filled ? t("AI 已填充 {n} 个单元格", { n: res.filled }) : t("没有需要填充的空单元格"));
+                  const issueCount = res.errors + (res.conflicts ?? 0);
+                  if (res.filled > 0 && issueCount > 0) {
+                    toast(t("AI 已填充 {n} 个单元格（{fail} 个失败或已变更跳过）", { n: res.filled, fail: issueCount }));
+                  } else if (res.filled > 0) {
+                    toast(t("AI 已填充 {n} 个单元格", { n: res.filled }));
+                  } else if (res.errors > 0) {
+                    toast(res.firstError || t("AI 填充失败（{n} 个错误）", { n: res.errors }), undefined, { error: true });
+                  } else if ((res.conflicts ?? 0) > 0) {
+                    toast(t("所选单元格在 AI 生成期间已修改，已保留最新内容"));
+                  } else {
+                    toast(t("没有需要填充的空单元格"));
+                  }
                 } catch (e) { toast(errorText(e), undefined, { error: true }); }
               },
             }] : []),
@@ -1268,8 +1304,30 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   const [range, setRange] = useState<CellRange | null>(null);
   const [fillPreview, setFillPreview] = useState<CellRange | null>(null);
   const draggedRangeRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { dragCleanupRef.current?.(); dragCleanupRef.current = null; }, []);
   const cellCtx = useContextMenu();
-  const spans=useMemo(()=>spanIndex(view.merges,rows,columns),[view.merges,rows,columns]);
+  const today = useMemo(() => localTodayIso(), []);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  useEffect(() => { setCollapsedGroups(new Set()); }, [table.id, view.id, view.groupBy]);
+  const groupCol = view.groupBy ? table.columns.find((c) => c.id === view.groupBy) : undefined;
+  const grouped = useMemo(
+    () => groupCol
+      ? groupTableRows(rows, groupCol, {
+          emptyLabel: t("未分组"),
+          checkedLabel: t("已勾选"),
+          uncheckedLabel: t("未勾选"),
+        })
+      : null,
+    [groupCol, rows],
+  );
+  const displayRows = useMemo(
+    () => (grouped ? grouped.filter((g) => !collapsedGroups.has(g.key)).flatMap((g) => g.rows) : rows),
+    [grouped, collapsedGroups, rows],
+  );
+  const displayRowSig = useMemo(() => displayRows.map((r) => r.id).join(","), [displayRows]);
+  const rowIdxMap = useMemo(() => (grouped ? new Map(displayRows.map((r, i) => [r.id, i])) : null), [grouped, displayRows]);
+  const spans=useMemo(()=>spanIndex(view.merges,displayRows,columns),[view.merges,displayRows,columns]);
   const [corner,setCorner]=useState<CellKey>();
   useEffect(()=>{
     if(!merging){setCorner(undefined);return}
@@ -1277,11 +1335,11 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     window.addEventListener("keydown",escape);
     return ()=>window.removeEventListener("keydown",escape);
   },[merging,finishMerge]);
-  useEffect(() => { setRange(null); setFillPreview(null); }, [table.id, view.id]);
+  useEffect(() => { setRange(null); setFillPreview(null); }, [table.id, view.id, displayRowSig]);
   useEffect(() => {
     if (!range || isSingleCell(range)) { onRangeInfo(null); return; }
-    onRangeInfo(rangeStats(range, rows, columns));
-  }, [range, rows, columns, onRangeInfo]);
+    onRangeInfo(rangeStats(range, displayRows, columns));
+  }, [range, displayRows, columns, onRangeInfo]);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
   const box=useRef<HTMLDivElement>(null);
@@ -1330,6 +1388,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     }
     const indexById = new Map(columns.map((c, i) => [c.id, i]));
     const mergeSpans: [number, number][] = [];
+    let crossesFrozen = false;
     for (const m of view.merges ?? []) {
       let lo = Infinity, hi = -1;
       for (const cid of m.columns) {
@@ -1339,9 +1398,12 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
           if (idx > hi) hi = idx;
         }
       }
-      if (lo < hi && hi >= frozen.count) mergeSpans.push([Math.max(frozen.count, lo), hi]);
+      if (lo < hi && hi >= frozen.count) {
+        if (lo < frozen.count) crossesFrozen = true;
+        mergeSpans.push([Math.max(frozen.count, lo), hi]);
+      }
     }
-    return { widths, offsets, totalScrollable: x, mergeSpans };
+    return { widths, offsets, totalScrollable: x, mergeSpans, crossesFrozen };
   }, [colVirtual, columns, view.widths, view.merges, frozen.count]);
   const colWindow: ColWindow | undefined = useMemo(() => {
     if (!colMetrics) return undefined;
@@ -1349,7 +1411,9 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     const minX = Math.max(0, scrollLeft - overscan);
     const maxX = scrollLeft + viewportWidth + overscan;
     let cStart = frozen.count;
-    while (cStart < columns.length && colMetrics.offsets[cStart] + colMetrics.widths[cStart] < minX) cStart++;
+    if (!colMetrics.crossesFrozen) {
+      while (cStart < columns.length && colMetrics.offsets[cStart] + colMetrics.widths[cStart] < minX) cStart++;
+    }
     let cEnd = cStart;
     while (cEnd < columns.length && colMetrics.offsets[cEnd] <= maxX) cEnd++;
     if (cEnd <= cStart && columns.length > frozen.count) cEnd = Math.min(columns.length, cStart + 1);
@@ -1386,6 +1450,17 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
         setFirst(line);
       }
       if (colVirtual && Math.abs(el.scrollLeft - scrollLeft) >= 180) {
+        if (editing && colMetrics && el.contains(document.activeElement)) {
+          const editCol = Number(el.querySelector(".dt-cell.editing")?.getAttribute("data-grid-col") ?? -1);
+          if (editCol >= frozen.count && editCol < colMetrics.offsets.length) {
+            const newMinX = Math.max(0, el.scrollLeft - 360);
+            const newMaxX = el.scrollLeft + viewportWidth + 360;
+            const cLeft = colMetrics.offsets[editCol];
+            const cRight = cLeft + colMetrics.widths[editCol];
+            if (cRight < newMinX || cLeft > newMaxX) (document.activeElement as HTMLElement).blur();
+          }
+        }
+        if (picker) setPicker(null);
         setScrollLeft(el.scrollLeft);
       }
       if (!requested && !pending.current && more && el.scrollHeight-el.scrollTop-el.clientHeight<=rowHeight*8) {
@@ -1398,7 +1473,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     el.addEventListener("scroll",scroll,{passive:true});
     check();
     return ()=>{cancelAnimationFrame(frame);el.removeEventListener("scroll",scroll);};
-  },[more,rowHeight,height,first,editing,picker,rows.length,colVirtual,scrollLeft]);
+  },[more,rowHeight,height,first,editing,picker,rows.length,colVirtual,scrollLeft,colMetrics,frozen.count,viewportWidth]);
   const start=Math.max(0,Math.min(rows.length-windowSize,first-8));
   const end=Math.min(rows.length,start+windowSize);
   const count = colWindow
@@ -1449,7 +1524,8 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   };
   const go=(row:number,col:number,edit=false,keepRangeStart=false)=>{
     const el=box.current;
-    if(!el || !columns[col] || row<0 || row>=total)return;
+    const maxRows = grouped ? displayRows.length : total;
+    if(!el || !columns[col] || row<0 || row>=maxRows)return;
     const span=spans.get(row)?.get(col);
     if(span){row=span.top;col=span.left}
     if (keepRangeStart) {
@@ -1460,7 +1536,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     const cell=cellAt(row,col);
     if(!cell){
       pending.current={row,col,edit,origin:document.activeElement};
-      if(row>=rows.length)more?.();
+      if(!grouped && row>=displayRows.length)more?.();
       else {
         el.scrollTop=row*rowHeight;
         setFirst(Math.floor(el.scrollTop/rowHeight));
@@ -1475,7 +1551,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     cell.focus({preventScroll:true});
     if(col < frozen.count)el.scrollLeft=0;
     cell.scrollIntoView({block:"nearest",inline:"nearest"});
-    if(edit)setEditing({row:rows[row].id,col:columns[col].id});
+    if(edit && displayRows[row])setEditing({row:displayRows[row].id,col:columns[col].id});
   };
   useLayoutEffect(()=>{
     if(!tabStop.current?.isConnected){
@@ -1484,29 +1560,30 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     }
     const p=pending.current;
     if(!p)return;
-    if(!loaded || !columns[p.col] || p.row>=total ||
+    const maxRows = grouped ? displayRows.length : total;
+    if(!loaded || !columns[p.col] || p.row>=maxRows ||
         (document.activeElement!==p.origin && document.activeElement!==document.body) ||
-        (p.row>=rows.length && !paging && !more)){
+        (p.row>=displayRows.length && !paging && !more)){
       pending.current=null;
       return;
     }
-    if(p.row<rows.length || !paging)go(p.row,p.col,p.edit);
+    if(p.row<displayRows.length || !paging)go(p.row,p.col,p.edit);
   });
   useLayoutEffect(()=>{
     if(!inserted||!loaded)return;
-    const row=rows.findIndex(r=>r.id===inserted);
+    const row=displayRows.findIndex(r=>r.id===inserted);
     if(row<0)return;
     const col=columns.findIndex(c=>["text","number","date"].includes(c.type));
     go(row,Math.max(0,col),col>=0);
     doneInsert();
-  },[inserted,rows,loaded]);
+  },[inserted,displayRows,loaded]);
 
   const clearRangeCells = async (target: CellRange) => {
     const n = normalizeRange(target);
     const updates: { id: string; values: Record<string, unknown> }[] = [];
     let countCells = 0;
-    for (let ri = Math.max(0, n.top); ri <= Math.min(rows.length - 1, n.bottom); ri++) {
-      const r = rows[ri];
+    for (let ri = Math.max(0, n.top); ri <= Math.min(displayRows.length - 1, n.bottom); ri++) {
+      const r = displayRows[ri];
       if (!r) continue;
       const vals: Record<string, unknown> = {};
       for (let ci = Math.max(0, n.left); ci <= Math.min(columns.length - 1, n.right); ci++) {
@@ -1524,13 +1601,14 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     if (painting || merging) return;
     const matrix = parseClipboardTsv(text);
     if (!matrix.length) return;
+    const allowAppend = !groupCol && rows.length >= total;
     // Single value pasted onto a multi-cell selection fills the entire selection (Excel behavior).
     if (matrix.length === 1 && matrix[0].length === 1 && range && !isSingleCell(range)) {
       const n = normalizeRange(range);
       const repeated = Array.from({ length: n.bottom - n.top + 1 }, () =>
         Array.from({ length: n.right - n.left + 1 }, () => matrix[0][0]),
       );
-      const plan = buildPastePlan(repeated, { row: n.top, col: n.left }, rows, columns, editable);
+      const plan = buildPastePlan(repeated, { row: n.top, col: n.left }, displayRows, columns, editable, 500, false);
       if (!plan.appliedCells) {
         if (plan.skippedFormula) toast(t("所选单元格均为公式列，无法粘贴"));
         return;
@@ -1540,21 +1618,22 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       await onSaveBatch(plan.updates, plan.inserts, parts.join(lang === "zh" ? "，" : ", "));
       return;
     }
-    const plan = buildPastePlan(matrix, { row: anchorRow, col: anchorCol }, rows, columns, editable);
+    const plan = buildPastePlan(matrix, { row: anchorRow, col: anchorCol }, displayRows, columns, editable, 500, allowAppend);
     if (!plan.appliedCells) {
-      if (plan.skippedFormula) toast(t("目标为公式列，无法粘贴"));
+      if (plan.truncatedRows && !allowAppend) toast(t("部分粘贴行超出已加载范围，请先加载更多行后重试"));
+      else if (plan.skippedFormula) toast(t("目标为公式列，无法粘贴"));
       return;
     }
     const parts: string[] = [];
-    if (plan.appliedCells > 1 || plan.inserts.length > 0 || plan.skippedFormula > 0) {
+    if (plan.appliedCells > 1 || plan.inserts.length > 0 || plan.skippedFormula > 0 || plan.truncatedRows > 0) {
       parts.push(t("已粘贴 {n} 格", { n: plan.appliedCells }));
       if (plan.inserts.length) parts.push(t("新增 {n} 行", { n: plan.inserts.length }));
       if (plan.skippedFormula) parts.push(t("跳过 {n} 个公式格", { n: plan.skippedFormula }));
-      if (plan.truncatedRows) parts.push(t("单次最多粘贴 500 行"));
+      if (plan.truncatedRows) parts.push(!allowAppend ? t("部分粘贴行超出已加载范围，请先加载更多行后重试") : t("单次最多粘贴 500 行"));
     }
     const ok = await onSaveBatch(plan.updates, plan.inserts, parts.length ? parts.join(lang === "zh" ? "，" : ", ") : undefined);
-    if (ok && (matrix.length > 1 || matrix[0].length > 1)) {
-      const endRow = Math.min(rows.length + plan.inserts.length - 1, anchorRow + Math.min(matrix.length, 500) - 1);
+    if (ok && !plan.inserts.length && (matrix.length > 1 || matrix[0].length > 1)) {
+      const endRow = Math.min(displayRows.length - 1, anchorRow + Math.min(matrix.length, 500) - 1);
       const endCol = Math.min(columns.length - 1, anchorCol + Math.max(...matrix.map((m) => m.length)) - 1);
       setRange({ start: { row: anchorRow, col: anchorCol }, end: { row: endRow, col: endCol } });
     }
@@ -1565,6 +1644,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     pending.current=null;
     const mod=e.ctrlKey || e.metaKey;
     const last=columns.length-1;
+    const maxRows = grouped ? displayRows.length : total;
     const span=spans.get(row)?.get(col);
     const page=Math.max(1,Math.floor((height-36)/rowHeight));
     if(mod && e.key.toLowerCase()==="f"){
@@ -1580,7 +1660,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     // Type-to-Edit: typing printable characters directly on a focused text/url/email/phone/number/progress/rating cell starts editing.
     if (!mod && !painting && !merging && !e.repeat && e.key.length === 1 && e.key !== " ") {
       const c = columns[col];
-      const r = rows[row];
+      const r = displayRows[row];
       if (c && r && editable(c, r) && (
         c.type === "text" || c.type === "url" || c.type === "email" || c.type === "phone" ||
         ((c.type === "number" || c.type === "progress" || c.type === "rating") && /^[0-9.\-+]$/.test(e.key))
@@ -1604,35 +1684,35 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
           else if(nextCol>last){nextRow++;nextCol=0;}
           const dest=spans.get(nextRow)?.get(nextCol);
           if(!dest||dest.top===nextRow&&dest.left===nextCol)break;
-        }while(nextRow>=0&&nextRow<rows.length);
-        if(nextRow<0 || nextRow>=total)return; // allow focus to leave the grid
+        }while(nextRow>=0&&nextRow<displayRows.length);
+        if(nextRow<0 || nextRow>=maxRows)return; // allow focus to leave the grid
         break;
       case "ArrowUp":nextRow=mod?0:curRow-1;break;
-      case "ArrowDown":nextRow=mod?total-1:(span?.bottom??curRow)+1;break;
+      case "ArrowDown":nextRow=mod?maxRows-1:(span?.bottom??curRow)+1;break;
       case "ArrowLeft":nextCol=mod?0:curCol-1;break;
       case "ArrowRight":nextCol=mod?last:(span?.right??curCol)+1;break;
       case "Home":nextCol=0;if(mod)nextRow=0;break;
-      case "End":nextCol=last;if(mod)nextRow=total-1;break;
+      case "End":nextCol=last;if(mod)nextRow=maxRows-1;break;
       case "PageUp":nextRow=Math.max(0,curRow-page);break;
-      case "PageDown":nextRow=Math.min(total-1,curRow+page);break;
+      case "PageDown":nextRow=Math.min(maxRows-1,curRow+page);break;
       case "Enter":case " ":case "F2":
         if(mod)return;
         e.preventDefault();
-        if(e.key===" " && e.shiftKey)handlers.toggle(rows[row].id);
+        if(e.key===" " && e.shiftKey && displayRows[row])handlers.toggle(displayRows[row].id);
         else cell.click();
         return;
       case "Delete":case "Backspace":
         if(!mod && !painting){
           e.preventDefault();
           if (range && !isSingleCell(range)) void clearRangeCells(range);
-          else if (editable(columns[col], rows[row])) void onSave(rows[row].id, columns[col].id, columns[col].type === "checkbox" ? false : columns[col].type === "multi" || columns[col].type === "relation" ? [] : null);
+          else if (displayRows[row] && editable(columns[col], displayRows[row])) void onSave(displayRows[row].id, columns[col].id, columns[col].type === "checkbox" ? false : columns[col].type === "multi" || columns[col].type === "relation" ? [] : null);
         }
         return;
       default:return;
     }
     e.preventDefault();
     if (shiftNav) {
-      const clampedRow = Math.max(0, Math.min(rows.length - 1, nextRow));
+      const clampedRow = Math.max(0, Math.min(displayRows.length - 1, nextRow));
       const clampedCol = Math.max(0, Math.min(last, nextCol));
       setRange((prev) => ({ start: prev?.start ?? { row, col }, end: { row: clampedRow, col: clampedCol } }));
       cellAt(clampedRow, clampedCol)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -1646,9 +1726,9 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       ? range
       : { start: { row: rowIdx, col: colIdx }, end: { row: rowIdx, col: colIdx } };
     const multi = !isSingleCell(activeRange);
-    const stats = rangeStats(activeRange, rows, columns);
+    const stats = rangeStats(activeRange, displayRows, columns);
     const copyText = multi
-      ? serializeRangeTsv(activeRange, rows, columns, formatCellPlain)
+      ? serializeRangeTsv(activeRange, displayRows, columns, formatCellPlain)
       : formatCellPlain(c, record);
     cellCtx.open(cell, [
       {
@@ -1687,7 +1767,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     if(merging){
       const key={row:r.id,col:c.id};
       try{
-        const result=changeMerge(corner,key,view.merges??[],rows,columns);
+        const result=changeMerge(corner,key,view.merges??[],displayRows,columns,frozen.count);
         if(result)finishMerge(result);else setCorner(key);
       }catch(err){toast(errorText(err));setCorner(undefined)}
       return;
@@ -1707,6 +1787,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
 
   const startRangeDrag = (e: React.PointerEvent, startRow: number, startCol: number) => {
     if (e.button !== 0 || !e.isPrimary || e.pointerType !== "mouse" || merging || painting || e.shiftKey) return;
+    dragCleanupRef.current?.();
     const anchor = { row: startRow, col: startCol };
     let moved = false;
     const onMove = (ev: PointerEvent) => {
@@ -1729,7 +1810,9 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       window.removeEventListener("pointerup", cleanup, true);
       window.removeEventListener("pointercancel", cleanup, true);
       window.removeEventListener("blur", cleanup);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", cleanup, true);
     window.addEventListener("pointercancel", cleanup, true);
@@ -1740,6 +1823,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     if (e.button !== 0 || !e.isPrimary || !range || merging || painting) return;
     e.preventDefault();
     e.stopPropagation();
+    dragCleanupRef.current?.();
     const src = normalizeRange(range);
     let latestPreview: CellRange | null = null;
     const onMove = (ev: PointerEvent) => {
@@ -1766,12 +1850,17 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       latestPreview = next;
       setFillPreview(next);
     };
+    const onCancel = () => {
+      cleanup();
+      latestPreview = null;
+      setFillPreview(null);
+    };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
       cleanup();
       setFillPreview(null);
       if (!latestPreview) return;
-      const plan = buildFillPlan(range, latestPreview, rows, columns, editable);
+      const plan = buildFillPlan(range, latestPreview, displayRows, columns, editable);
       if (!plan.appliedCells) {
         if (plan.skippedFormula) toast(t("目标为公式列，无法填充"));
         return;
@@ -1785,26 +1874,29 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp, true);
-      window.removeEventListener("pointercancel", cleanup, true);
-      window.removeEventListener("blur", cleanup);
+      window.removeEventListener("pointercancel", onCancel, true);
+      window.removeEventListener("blur", onCancel);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp, true);
-    window.addEventListener("pointercancel", cleanup, true);
-    window.addEventListener("blur", cleanup);
+    window.addEventListener("pointercancel", onCancel, true);
+    window.addEventListener("blur", onCancel);
   };
 
   const moveEdit = (r: RowOut, c: Column, dir: 1 | -1) => {
-    let row=rows.findIndex(x=>x.id===r.id),col=columns.indexOf(c);
+    let row=displayRows.findIndex(x=>x.id===r.id),col=columns.indexOf(c);
     setEditing(null);
     if(row<0||col<0)return;
-    while(row>=0&&row<total){
+    const maxRows = grouped ? displayRows.length : total;
+    while(row>=0&&row<maxRows){
       col+=dir;
       if(col<0){row--;col=columns.length-1}
       if(col>=columns.length){row++;col=0}
       const span=spans.get(row)?.get(col);
       if(span&&(row!==span.top||col!==span.left))continue;
-      if(["text","number","date","formula"].includes(columns[col].type) && editable(columns[col],rows[row])){go(row,col,true);return}
+      if(["text","number","date","formula"].includes(columns[col].type) && editable(columns[col],displayRows[row])){go(row,col,true);return}
       if(!columns.some(x=>["text","number","date"].includes(x.type)))return;
     }
   };
@@ -1833,7 +1925,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     const colIdx = Number(cell.dataset.gridCol);
     const rowIdx = Number(cell.parentElement?.firstElementChild?.getAttribute("data-grid-row"));
     const c = columns[colIdx];
-    const r = rows[rowIdx];
+    const r = displayRows[rowIdx];
     if (!c || !r) return null;
     const span = spans.get(rowIdx)?.get(colIdx);
     return { cell, colIdx, rowIdx, c, record: span?.anchor ?? r, span, isEditing: cell.classList.contains("editing") };
@@ -1870,7 +1962,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       if (!hit || (e.target as Node) !== hit.cell || !window.getSelection()?.isCollapsed) return;
       e.preventDefault();
       if (range && !isSingleCell(range)) {
-        e.clipboardData.setData("text/plain", serializeRangeTsv(range, rows, columns, formatCellPlain));
+        e.clipboardData.setData("text/plain", serializeRangeTsv(range, displayRows, columns, formatCellPlain));
         return;
       }
       const { c, record, cell } = hit;
@@ -1941,21 +2033,6 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     </tr>
   ) : undefined;
 
-  const today = useMemo(() => localTodayIso(), []);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
-  useEffect(() => { setCollapsedGroups(new Set()); }, [table.id, view.id, view.groupBy]);
-  const groupCol = view.groupBy ? table.columns.find((c) => c.id === view.groupBy) : undefined;
-  const grouped = useMemo(
-    () => groupCol
-      ? groupTableRows(rows, groupCol, {
-          emptyLabel: t("未分组"),
-          checkedLabel: t("已勾选"),
-          uncheckedLabel: t("未勾选"),
-        })
-      : null,
-    [groupCol, rows],
-  );
-  const rowIdxMap = useMemo(() => (grouped ? new Map(rows.map((r, i) => [r.id, i])) : null), [grouped, rows]);
   const firstNumCol = useMemo(
     () => columns.find((c) => (c.type === "number" || c.type === "formula") && c.id !== groupCol?.id),
     [columns, groupCol?.id],
@@ -2635,7 +2712,7 @@ function FilterValue({ tableId, col, op, value, onChange }: { tableId: string; c
 function BulkEditDialog({ table, count, onClose, onApply }: {
   table: TableMeta; count: number; onClose: () => void; onApply: (colId: string, value: unknown) => Promise<void>;
 }) {
-  const editableCols = useMemo(() => table.columns.filter((c) => c.type !== "formula" && c.type !== "relation"), [table.columns]);
+  const editableCols = useMemo(() => table.columns.filter((c) => !isReadOnlyColumn(c) && c.type !== "relation" && c.type !== "attachment"), [table.columns]);
   const [colId, setColId] = useState(editableCols[0]?.id ?? "");
   const [clearMode, setClearMode] = useState(false);
   const [val, setVal] = useState<string>("");
@@ -2836,7 +2913,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const save = async () => {
     setBusy(true);
     setError(null);
-    const c: Partial<Column> & { renames?: Record<string, string> } = { name: name.trim(), type, description: desc.trim() };
+    const c: Partial<Omit<Column, "ai">> & { ai?: Column["ai"] | null; renames?: Record<string, string> } = { name: name.trim(), type, description: desc.trim() };
     if (type==="select") c.choiceRange=linked ? preserved??{table:source,column:sourceCol,start:+start,...(end?{end:+end}:{})} : null;
     if (!linked && (type === "select" || type === "multi")) {
       c.choices = choices.filter((x) => x.name.trim()).map((x) => ({ name: x.name.trim(), color: x.color }));
@@ -2855,10 +2932,12 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
       c.required = required;
       if (canUnique) c.unique = unique;
       c.defaultValue = defaultText.trim() === "" ? null : defaultText.trim();
-      if (canAiFill) c.ai = aiPrompt.trim() ? { prompt: aiPrompt.trim(), ...(aiAuto ? { autoOnAdd: true } : {}) } : undefined;
+      if (canAiFill) {
+        c.ai = aiPrompt.trim() ? { prompt: aiPrompt.trim(), ...(aiAuto ? { autoOnAdd: true } : {}) } : (editing && column?.ai ? null : undefined);
+      }
     }
     try {
-      onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id,c,after,before,type==="text"?count:1));
+      onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id, c as Partial<Column>, after, before, type === "text" ? count : 1));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
 

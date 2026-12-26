@@ -1,6 +1,6 @@
 import {presentation} from "../tables/presentation";
 import { record } from "./activity";
-import type { TableRow } from "../tables/types";
+import { isReadOnlyColumn, type TableRow } from "../tables/types";
 import type { Field, RecordData, EditLog, Sheet, PendingCell } from "./spaceTypes";
 import { SpaceError, check, short, type Form } from "./spaceError";
 export { SpaceError, check, type Form, short } from "./spaceError";
@@ -331,7 +331,7 @@ export class SpaceTables {
         check(a === "read" || a === "edit" || a === "hidden", "列权限无效", 400);
         f.access = a;
         if (b.approval)
-          f.approval = (b.approval as Form)[f.id] === true && f.type !== "formula" && f.type !== "relation";
+          f.approval = (b.approval as Form)[f.id] === true && !isReadOnlyColumn(f) && f.type !== "relation";
       }
       const dateId = typeof b.remind === "string" ? b.remind : c.remind;
       const date = c.fields.find((f) => f.id === dateId && f.type === "date" && f.access !== "hidden");
@@ -402,7 +402,7 @@ export class SpaceTables {
       // An ordinary stored value has no formula dependencies. Relations still require
       // the full visibility walk, including the target title and inverse permissions.
       const field = c.fields.find((f) => f.id === b.field);
-      check(field && field.type !== "formula" && !field.reverse && (this.admin || field.access === "edit"));
+      check(field && !isReadOnlyColumn(field) && !field.reverse && (this.admin || field.access === "edit"));
       if (field.type === "relation") check(engine.visible()!.columns.some((f) => f.id === field.id));
       const key = field.id;
       const current = row.cells[key] ?? "";

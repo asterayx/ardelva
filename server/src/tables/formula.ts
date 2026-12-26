@@ -34,6 +34,39 @@ type Tok =
 export class FormulaError extends Error {}
 export class MissingReference extends FormulaError {}
 
+const REGEX_PRESERVE_ESCAPES = new Set([
+  "d", "D", "s", "S", "w", "W", "b", "B", ".", "+", "*", "?", "(", ")", "[", "]", "{", "}", "^", "$", "|",
+]);
+
+/// 统一扫描公式字符串字面量（供词法分析、引用改写和编辑器高亮共用，兼容旧转义与中文引号）
+export function scanFormulaString(src: string, start: number): { end: number; value: string; closed: boolean } {
+  const ch = src[start];
+  const close = ch === "“" ? "”" : ch;
+  let value = "";
+  let j = start + 1;
+  while (j < src.length) {
+    if (src[j] === "\\" && j + 1 < src.length) {
+      const nxt = src[j + 1];
+      if (nxt === close || (close === "”" && nxt === '"') || nxt === "\\") {
+        value += nxt;
+      } else if (REGEX_PRESERVE_ESCAPES.has(nxt)) {
+        value += "\\" + nxt;
+      } else {
+        // 保持旧版公式兼容：未知转义消费反斜杠，不改变 \n/\t/\'/\% 语义
+        value += nxt;
+      }
+      j += 2;
+      continue;
+    }
+    if (src[j] === close || (close === "”" && src[j] === '"')) {
+      return { end: j + 1, value, closed: true };
+    }
+    value += src[j];
+    j++;
+  }
+  return { end: src.length, value, closed: false };
+}
+
 function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
@@ -50,22 +83,10 @@ function tokenize(src: string): Tok[] {
       continue;
     }
     if (ch === '"' || ch === "'" || ch === "“" || ch === "”") {
-      const close = ch === "“" ? "”" : ch;
-      let s = "";
-      let j = i + 1;
-      for (; j < src.length; j++) {
-        if (src[j] === "\\" && j + 1 < src.length) {
-          const nxt = src[j + 1];
-          if (nxt === close || nxt === "\\") { s += nxt; j++; continue; }
-          if (nxt === "n") { s += "\n"; j++; continue; }
-          if (nxt === "t") { s += "\t"; j++; continue; }
-        }
-        if (src[j] === close || (close === "”" && src[j] === '"')) break;
-        s += src[j];
-      }
-      if (j >= src.length) throw new FormulaError("文字少了结尾的引号");
-      out.push({ t: "str", v: s });
-      i = j + 1;
+      const scanned = scanFormulaString(src, i);
+      if (!scanned.closed) throw new FormulaError("文字少了结尾的引号");
+      out.push({ t: "str", v: scanned.value });
+      i = scanned.end;
       continue;
     }
     const num = /^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(i));
@@ -309,15 +330,9 @@ export function rewriteRefs(src: string, fn: (ref: string) => string): string {
   while (i < src.length) {
     const ch = src[i];
     if (ch === '"' || ch === "'" || ch === "“" || ch === "”") {
-      const close = ch === "“" ? "”" : ch;
-      let end=i+1;
-      while (end<src.length) {
-        const c=src[end++];
-        if (c==="\\") { end++; continue; }
-        if (c===close || (close==="”" && c==='"')) break;
-      }
-      out += src.slice(i, end);
-      i = end;
+      const scanned = scanFormulaString(src, i);
+      out += src.slice(i, scanned.end);
+      i = scanned.end;
       continue;
     }
     if (ch === "{") {
@@ -347,12 +362,16 @@ export interface EvalEnv {
 }
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/;
-export const isDate = (v: unknown): v is string => typeof v === "string" && DATE_RE.test(v);
+export const isDate = (v: unknown): v is string => typeof v === "string" && dateParts(v) !== null;
 
 function dateParts(s: string): { y: number; m: number; d: number; h: number; min: number; time: boolean } | null {
   const m = DATE_RE.exec(s);
   if (!m) return null;
-  return { y: +m[1], m: +m[2], d: +m[3], h: m[4] ? +m[4] : 0, min: m[5] ? +m[5] : 0, time: !!m[4] };
+  const y = +m[1], mon = +m[2], d = +m[3], h = m[4] ? +m[4] : 0, min = m[5] ? +m[5] : 0;
+  if (mon < 1 || mon > 12 || d < 1 || d > 31 || h < 0 || h > 23 || min < 0 || min > 59) return null;
+  const dt = new Date(Date.UTC(y, mon - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mon || dt.getUTCDate() !== d) return null;
+  return { y, m: mon, d, h, min, time: !!m[4] };
 }
 /// 日期 → 从 1970-01-01 起的天数（带时间时含小数）
 function dayNumber(s: string): number | null {
@@ -558,8 +577,9 @@ function binary(op: string, a: Val, b: Val): Val {
 
 const MAX_REGEX_PATTERN = 200;
 const MAX_REGEX_INPUT = 10_000;
+const MAX_REGEX_REPLACEMENTS = 5_000;
 
-/// ReDoS 防护：限制模式长度、禁止嵌套量词与超大重复次数、禁止反向引用
+/// ReDoS 防护：限制模式长度、禁止嵌套量词、同层多个无界量词（O(n^k) 回溯）、超大重复次数与反向引用
 function safeRegex(pattern: string, flags = ""): RegExp | Err {
   if (pattern.length > MAX_REGEX_PATTERN) return E("#VALUE!");
   // Reject backreferences which can trigger exponential backtracking
@@ -571,26 +591,69 @@ function safeRegex(pattern: string, flags = ""): RegExp | Err {
     const a = Number(bm[1]), b = bm[2] ? Number(bm[2]) : a;
     if (a > 100 || b > 100) return E("#VALUE!");
   }
-  // Detect nested quantifiers: track whether any enclosing group contains a quantifier or alternation
-  const stack: { hasQuant: boolean; hasAlt: boolean }[] = [];
+  const readQuant = (idx: number): { isQuant: boolean; unbounded: boolean; end: number } => {
+    const c = pattern[idx];
+    if (c === "*" || c === "+") {
+      const end = pattern[idx + 1] === "?" ? idx + 1 : idx;
+      return { isQuant: true, unbounded: true, end };
+    }
+    if (c === "{") {
+      const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(idx));
+      if (m) {
+        const unbounded = !!m[2] && !m[3];
+        let end = idx + m[0].length - 1;
+        if (pattern[end + 1] === "?") end++;
+        return { isQuant: true, unbounded, end };
+      }
+    }
+    return { isQuant: false, unbounded: false, end: idx };
+  };
+  // Track per-group quantifiers, alternation, and unbounded quantifier count within each branch
+  const stack: { hasQuant: boolean; hasAlt: boolean; branchUnbounded: number; maxUnbounded: number }[] = [
+    { hasQuant: false, hasAlt: false, branchUnbounded: 0, maxUnbounded: 0 },
+  ];
   let inClass = false;
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
     if (ch === "\\") { i++; continue; }
     if (inClass) { if (ch === "]") inClass = false; continue; }
     if (ch === "[") { inClass = true; continue; }
-    if (ch === "(") { stack.push({ hasQuant: false, hasAlt: false }); continue; }
-    if (ch === "|") { if (stack.length) stack[stack.length - 1].hasAlt = true; continue; }
-    if (ch === ")") {
-      const grp = stack.pop();
-      const next = pattern[i + 1];
-      const grpQuant = next === "+" || next === "*" || next === "{";
-      if (grp && grpQuant && (grp.hasQuant || grp.hasAlt)) return E("#VALUE!");
-      if (grp && stack.length && (grp.hasQuant || grpQuant)) stack[stack.length - 1].hasQuant = true;
+    if (ch === "(") {
+      stack.push({ hasQuant: false, hasAlt: false, branchUnbounded: 0, maxUnbounded: 0 });
       continue;
     }
-    if (ch === "+" || ch === "*" || ch === "{") {
-      if (stack.length) stack[stack.length - 1].hasQuant = true;
+    if (ch === "|") {
+      const top = stack[stack.length - 1];
+      top.hasAlt = true;
+      top.maxUnbounded = Math.max(top.maxUnbounded, top.branchUnbounded);
+      top.branchUnbounded = 0;
+      continue;
+    }
+    if (ch === ")") {
+      if (stack.length <= 1) return E("#VALUE!");
+      const grp = stack.pop()!;
+      const grpMaxUnb = Math.max(grp.maxUnbounded, grp.branchUnbounded);
+      const q = readQuant(i + 1);
+      if (q.isQuant) {
+        if (grp.hasQuant || grp.hasAlt) return E("#VALUE!");
+        i = q.end;
+      }
+      const parent = stack[stack.length - 1];
+      if (grp.hasQuant || q.isQuant) parent.hasQuant = true;
+      const addedUnb = q.unbounded ? 1 : grpMaxUnb;
+      parent.branchUnbounded += addedUnb;
+      if (parent.branchUnbounded >= 2) return E("#VALUE!");
+      continue;
+    }
+    const q = readQuant(i);
+    if (q.isQuant) {
+      const top = stack[stack.length - 1];
+      top.hasQuant = true;
+      if (q.unbounded) {
+        top.branchUnbounded++;
+        if (top.branchUnbounded >= 2) return E("#VALUE!");
+      }
+      i = q.end;
     }
   }
   try {
@@ -600,29 +663,82 @@ function safeRegex(pattern: string, flags = ""): RegExp | Err {
   }
 }
 
-/// SUMIF / COUNTIF / AVERAGEIF / FILTER 共用条件匹配（支持 ">100"、">=10"、"<>空"、"=值" 或精确值匹配）
-function matchesCriteria(item: Val, criteria: Val): boolean {
-  const v = scalar(item);
+function normBoolString(v: Val): Val {
+  if (typeof v === "string") {
+    const up = v.trim().toUpperCase();
+    if (up === "TRUE") return true;
+    if (up === "FALSE") return false;
+  }
+  return v;
+}
+
+function matchesScalarOp(rawItem: Val, op: string, rawRhs: Val): boolean {
+  const v = scalar(rawItem);
+  const rhs = scalar(rawRhs);
+  if (isErr(v) || isErr(rhs)) return false;
+  const vBlank = v === null || v === "";
+  const rBlank = rhs === null || rhs === "";
+  if (op === "=" || op === "<>") {
+    if (vBlank || rBlank) return op === "=" ? (vBlank && rBlank) : !(vBlank && rBlank);
+    const nv = normBoolString(v), nr = normBoolString(rhs);
+    if (typeof nv === "boolean" || typeof nr === "boolean") {
+      const eq = typeof nv === "boolean" && typeof nr === "boolean" && nv === nr;
+      return op === "=" ? eq : !eq;
+    }
+    const eq = compareVals(nv, nr) === 0;
+    return op === "=" ? eq : !eq;
+  }
+  if (vBlank) return false;
+  if (typeof rhs === "number") {
+    const vn = typeof v === "number" ? v : typeof v === "boolean" ? null : toNum(v);
+    if (vn === null || isErr(vn)) return false;
+    switch (op) {
+      case "<": return vn < rhs;
+      case "<=": return vn <= rhs;
+      case ">": return vn > rhs;
+      case ">=": return vn >= rhs;
+    }
+    return false;
+  }
+  const cmp = compareVals(v, rhs);
+  switch (op) {
+    case "<": return cmp < 0;
+    case "<=": return cmp <= 0;
+    case ">": return cmp > 0;
+    case ">=": return cmp >= 0;
+  }
+  return false;
+}
+
+function parseCriteriaSpec(criteria: Val): { op: string; rhs: Val } | null {
   const c = scalar(criteria);
-  if (isErr(v) || isErr(c)) return false;
+  if (isErr(c)) return null;
   if (typeof c === "string") {
     const m = /^(<=|>=|<>|!=|=|<|>)(.*)$/.exec(c.trim());
     if (m) {
       const op = m[1] === "!=" ? "<>" : m[1];
       const rhsRaw = m[2].trim();
       const rhs: Val = rhsRaw !== "" && !isNaN(Number(rhsRaw)) ? Number(rhsRaw) : rhsRaw;
-      const cmp = compareVals(v, rhs);
-      switch (op) {
-        case "=": return cmp === 0;
-        case "<>": return cmp !== 0;
-        case "<": return v !== null && v !== "" && cmp < 0;
-        case "<=": return v !== null && v !== "" && cmp <= 0;
-        case ">": return v !== null && v !== "" && cmp > 0;
-        case ">=": return v !== null && v !== "" && cmp >= 0;
-      }
+      return { op, rhs };
     }
   }
-  return compareVals(v, c) === 0;
+  return { op: "=", rhs: c };
+}
+
+/// SUMIF / COUNTIF / AVERAGEIF / FILTER 共用条件匹配（按记录支持多值嵌套数组，避免展开错位）
+function matchesCriteria(item: Val, criteria: Val): boolean {
+  const spec = parseCriteriaSpec(criteria);
+  if (!spec) return false;
+  return matchesItemOp(item, spec.op, spec.rhs);
+}
+
+function matchesItemOp(item: Val, op: string, rhs: Val): boolean {
+  if (Array.isArray(item)) {
+    const els = flat(item);
+    if (op === "<>") return els.every((el) => matchesScalarOp(el, "<>", rhs));
+    return els.some((el) => matchesScalarOp(el, op, rhs));
+  }
+  return matchesScalarOp(item, op, rhs);
 }
 
 function formatDatePattern(s: string, fmt: string): string | Err {
@@ -640,7 +756,10 @@ function formatDatePattern(s: string, fmt: string): string | Err {
     mm: pad(p.min),
     m: String(p.min),
   };
-  return fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|m/g, (tok) => tokens[tok] ?? tok);
+  return fmt.replace(
+    /\[([^\]]*)\]|(?<![A-Za-z])(YYYY|YY|MM|M|DD|D|HH|H|mm|m)(?![A-Za-z])/g,
+    (match, lit?: string, tok?: string) => (lit !== undefined ? lit : tok ? (tokens[tok] ?? tok) : match),
+  );
 }
 
 function addWorkdays(start: string, days: number): string | Err {
@@ -678,6 +797,8 @@ function countWorkdays(start: string, end: string): number | Err {
   }
   return sign * count;
 }
+
+const CMP_OPS = new Set(["=", "<>", "<", ">", "<=", ">="]);
 
 function call(name: string, argNodes: Node[], env: EvalEnv): Val {
   // 惰性求值的几个
@@ -721,6 +842,58 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       }
       return null;
     }
+    case "FILTER": {
+      if (!argc(2, 3)) return E("#VALUE!");
+      const rawItems = ev(0);
+      const itemErr = flat(rawItems).find(isErr);
+      if (itemErr) return itemErr;
+      const items: Val[] = Array.isArray(rawItems) ? rawItems : [rawItems];
+      if (argNodes.length === 3) {
+        const rawKeys = ev(1), crit = ev(2);
+        const e = [rawKeys, crit].flatMap(flat).find(isErr);
+        if (e) return e;
+        const keys: Val[] = Array.isArray(rawKeys) ? rawKeys : [rawKeys];
+        if (keys.length !== items.length) return E("#VALUE!");
+        const out: Val[] = [];
+        for (let i = 0; i < items.length; i++) if (matchesCriteria(keys[i], crit)) out.push(items[i]);
+        return out;
+      }
+      // Support element-wise comparison predicate: FILTER({订单.名称}, {订单.金额} > 500)
+      const condNode = argNodes[1];
+      if (condNode.k === "bin" && CMP_OPS.has(condNode.op)) {
+        const lhs = evaluate(condNode.a, env);
+        const rhs = evaluate(condNode.b, env);
+        const e = [lhs, rhs].flatMap(flat).find(isErr);
+        if (e) return e;
+        if (Array.isArray(lhs) && !Array.isArray(rhs)) {
+          if (lhs.length !== items.length) return E("#VALUE!");
+          const out: Val[] = [];
+          for (let i = 0; i < items.length; i++) if (matchesItemOp(lhs[i], condNode.op, rhs)) out.push(items[i]);
+          return out;
+        }
+        if (!Array.isArray(lhs) && Array.isArray(rhs)) {
+          if (rhs.length !== items.length) return E("#VALUE!");
+          const flip: Record<string, string> = { "=": "=", "<>": "<>", "<": ">", ">": "<", "<=": ">=", ">=": "<=" };
+          const out: Val[] = [];
+          for (let i = 0; i < items.length; i++) if (matchesItemOp(rhs[i], flip[condNode.op], lhs)) out.push(items[i]);
+          return out;
+        }
+      }
+      const arg1 = ev(1);
+      const e1 = flat(arg1).find(isErr);
+      if (e1) return e1;
+      if (Array.isArray(arg1)) {
+        if (arg1.length !== items.length) return E("#VALUE!");
+        const out: Val[] = [];
+        for (let i = 0; i < items.length; i++) {
+          const b = toBool(arg1[i]);
+          if (isErr(b)) return b;
+          if (b) out.push(items[i]);
+        }
+        return out;
+      }
+      return items.filter((it) => matchesCriteria(it, arg1));
+    }
   }
   const args = argNodes.map((a) => evaluate(a, env));
   const s = (i: number) => scalar(args[i]);
@@ -729,15 +902,14 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
   const firstErr = () => args.flatMap(flat).find(isErr);
   switch (name) {
     case "XLOOKUP": {
-      if(args.some(isErr))return args.find(isErr)!;
-      // Exact match only. The key and result lists must have identical row order.
+      if (args.some(isErr)) return args.find(isErr)!;
+      // Exact match per record (supports nested multi-value array cells without index shift)
       if (!argc(3) || !Array.isArray(args[1]) || !Array.isArray(args[2]) || args[1].length !== args[2].length) return E("#VALUE!");
       const needle = s(0);
       if (isErr(needle)) return needle;
       for (const [i, value] of args[1].entries()) {
         if (isErr(value)) return value;
-        if (typeof needle === "string" && typeof value === "string"
-          ? needle.toLowerCase() === value.toLowerCase() : needle === value) return args[2][i];
+        if (matchesItemOp(value, "=", needle)) return args[2][i];
       }
       return E("#N/A");
     }
@@ -754,9 +926,9 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       if (!argc(2, 3)) return E("#VALUE!");
       const e = firstErr();
       if (e) return e;
-      const keys = flat(args[0]);
+      const keys: Val[] = Array.isArray(args[0]) ? args[0] : [args[0]];
       const crit = args[1];
-      const vals = args.length > 2 ? flat(args[2]) : keys;
+      const vals: Val[] = args.length > 2 ? (Array.isArray(args[2]) ? args[2] : [args[2]]) : keys;
       if (args.length > 2 && keys.length !== vals.length) return E("#VALUE!");
       const matched: Val[] = [];
       for (let i = 0; i < keys.length; i++) {
@@ -771,37 +943,11 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       if (!argc(2)) return E("#VALUE!");
       const e = firstErr();
       if (e) return e;
-      const items = flat(args[0]);
+      const items: Val[] = Array.isArray(args[0]) ? args[0] : [args[0]];
       const crit = args[1];
       let cnt = 0;
       for (const it of items) if (matchesCriteria(it, crit)) cnt++;
       return cnt;
-    }
-    case "FILTER": {
-      if (!argc(2, 3)) return E("#VALUE!");
-      const e = firstErr();
-      if (e) return e;
-      const items = flat(args[0]);
-      if (args.length === 3) {
-        const keys = flat(args[1]);
-        if (keys.length !== items.length) return E("#VALUE!");
-        const crit = args[2];
-        const out: Val[] = [];
-        for (let i = 0; i < items.length; i++) if (matchesCriteria(keys[i], crit)) out.push(items[i]);
-        return out;
-      }
-      if (Array.isArray(args[1])) {
-        const mask = flat(args[1]);
-        if (mask.length !== items.length) return E("#VALUE!");
-        const out: Val[] = [];
-        for (let i = 0; i < items.length; i++) {
-          const b = toBool(mask[i]);
-          if (isErr(b)) return b;
-          if (b) out.push(items[i]);
-        }
-        return out;
-      }
-      return items.filter((it) => matchesCriteria(it, args[1]));
     }
     case "UNIQUE": {
       if (!argc(1)) return E("#VALUE!");
@@ -961,11 +1107,41 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       if (isErr(t)) return t;
       if (isErr(pat)) return pat;
       if (isErr(rep)) return rep;
-      if (t.length > MAX_REGEX_INPUT) return E("#VALUE!");
+      if (t.length > MAX_REGEX_INPUT || rep.length > maxFormulaText) return E("#VALUE!");
       const re = safeRegex(pat, "g");
       if (isErr(re)) return re;
-      const res = t.replace(re, rep);
-      return res.length > maxFormulaText ? E("#VALUE!") : res;
+      const LIMIT_ERR = Symbol("regex_limit");
+      let outLen = 0;
+      let lastIdx = 0;
+      let count = 0;
+      try {
+        const res = t.replace(re, (...cbArgs: unknown[]) => {
+          count++;
+          if (count > MAX_REGEX_REPLACEMENTS) throw LIMIT_ERR;
+          const match = cbArgs[0] as string;
+          const offset = cbArgs[cbArgs.length - 2] as number;
+          const str = cbArgs[cbArgs.length - 1] as string;
+          const groups = cbArgs.slice(1, cbArgs.length - 2) as (string | undefined)[];
+          outLen += Math.max(0, offset - lastIdx);
+          lastIdx = offset + match.length;
+          const expanded = rep.replace(/\$(\$|&|`|'|\d{1,2})/g, (tok, kind: string) => {
+            if (kind === "$") return "$";
+            if (kind === "&") return match;
+            if (kind === "`") return str.slice(0, offset);
+            if (kind === "'") return str.slice(offset + match.length);
+            const idx = Number(kind);
+            return idx >= 1 && idx <= groups.length ? (groups[idx - 1] ?? "") : tok;
+          });
+          outLen += expanded.length;
+          if (outLen > maxFormulaText) throw LIMIT_ERR;
+          return expanded;
+        });
+        outLen += Math.max(0, t.length - lastIdx);
+        return outLen > maxFormulaText || res.length > maxFormulaText ? E("#VALUE!") : res;
+      } catch (err) {
+        if (err === LIMIT_ERR) return E("#VALUE!");
+        throw err;
+      }
     }
     case "TEXT": { if (!argc(1)) return E("#VALUE!"); const e = firstErr(); return e ?? toText(args[0]); }
     case "VALUE": { if (!argc(1)) return E("#VALUE!"); return num(0); }

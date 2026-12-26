@@ -281,7 +281,7 @@ export function copyTables(
     for (const r of rows) {
       const cells: Record<string, string> = {};
       for (const f of fields) {
-        if (f.reverse || f.type === "formula") continue;
+        if (f.reverse || f.type === "formula" || f.type === "created_time" || f.type === "updated_time" || f.type === "lookup" || f.type === "rollup") continue;
         const materialized = materializedValues.get(f.id);
         const v = materialized ? materialized.get(r.id) : r.values[f.id];
         if (v == null) continue;

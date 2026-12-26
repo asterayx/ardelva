@@ -156,7 +156,7 @@ export function applyArchive(svc:TablesService,sql:SqlStorage,book:Archive,mode:
   }
   let seq=version(sql);
   const schemas=new Set<string>();
-  for(let i=0;i<changes.length;i+=250)seq=applyTablePage(sql,seq,changes.slice(i,i+250),true,schemas);
+  for(let i=0;i<changes.length;i+=250)seq=applyTablePage(sql,seq,changes.slice(i,i+250),true,schemas,undefined,{preserveMtime:true});
   checkDefinitions(sql,schemas);
   return {id:defs[0].id,changed:changes.length,kept};
 }

@@ -86,11 +86,18 @@ try {
   await page.locator(".dt-kpi-grid .dt-kpi-card").first().waitFor();
   await page.getByRole("button", { name: "添加图表" }).click();
   await page.getByRole("button", { name: "添加到仪表盘" }).click();
-  await page.locator(".dt-dash-card").first().waitFor();
+  await page.locator(".dt-dash-card button[aria-label='删除图表']").first().waitFor();
+  // Wait for personalSync / API write to persist layout + saved chart + condFormats to server before reload
+  for (let i = 0; i < 40; i++) {
+    const m = await dev.api("GET", `/tables/${table.id}`);
+    const v = m.views?.[0];
+    if (v?.layout === "stats" && v?.charts?.length && v?.condFormats?.length) break;
+    await page.waitForTimeout(150);
+  }
 
   // Reload and verify layout ("stats") + saved dashboard chart + conditional format persisted
   await page.reload();
-  await page.locator(".dt-dash-card").first().waitFor();
+  await page.locator(".dt-dash-card button[aria-label='删除图表']").first().waitFor();
   await page.locator(".dt-layout-switch button[data-layout='grid']").click();
   await page.locator("td.dt-cell.cf-yellow").waitFor();
 

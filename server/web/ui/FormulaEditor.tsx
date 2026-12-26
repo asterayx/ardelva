@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
-import { FORMULA_FUNCTIONS, parseFormula, type FormulaFuncDoc, type RefResolver } from "../../src/tables/formula";
+import { FORMULA_FUNCTIONS, parseFormula, scanFormulaString, type FormulaFuncDoc, type RefResolver } from "../../src/tables/formula";
 import { formulaRefs } from "../../src/tables/formulaNames";
 import { Tables, type Column, type TableMeta } from "../lib/tables";
 import { lang, t } from "../lib/i18n";
@@ -29,15 +29,9 @@ function highlightTokens(src: string): { text: string; kind: HighlightKind }[] {
       break;
     }
     if (ch === '"' || ch === "'" || ch === "“" || ch === "”") {
-      const close = ch === "“" ? "”" : ch;
-      let j = i + 1;
-      while (j < src.length) {
-        if (src[j] === "\\" && j + 1 < src.length) { j += 2; continue; }
-        if (src[j] === close || (close === "”" && src[j] === '"')) { j++; break; }
-        j++;
-      }
-      push(src.slice(i, j), "str");
-      i = j;
+      const scanned = scanFormulaString(src, i);
+      push(src.slice(i, scanned.end), "str");
+      i = scanned.end;
       continue;
     }
     const num = /^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(i));
@@ -380,7 +374,7 @@ export function FormulaEditor({
           onClick={(e) => setCursor(e.currentTarget.selectionStart ?? 0)}
           onKeyUp={(e) => setCursor(e.currentTarget.selectionStart ?? 0)}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (suggestions.length > 0) {
               if (e.key === "ArrowDown") {
                 e.preventDefault();

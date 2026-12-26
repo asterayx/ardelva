@@ -19,7 +19,7 @@ export interface DataSource {
 }
 
 export class TableError extends Error {
-  constructor(message: string, public status = 400) { super(message); }
+  constructor(message: string, public status = 400, public columnId?: string) { super(message); }
 }
 
 // MARK: 列
@@ -281,8 +281,8 @@ export function normalizeValue(col: Column, raw: unknown, ctx: NormalizeCtx): Ce
 function choiceName(col: Column, name: string, ctx: NormalizeCtx): string {
   const hit = (col.choices ?? []).find((c) => c.name === name) ?? (col.choices ?? []).find((c) => c.name.toLowerCase() === name.toLowerCase());
   if (hit) return hit.name;
-  if (name.length > 100) throw new TableError(`选项「${name.slice(0, 20)}…」太长`);
-  if (!ctx.addChoice) throw new TableError(`「${col.name}」没有「${name}」这个选项`);
+  if (name.length > 100) throw new TableError(`选项「${name.slice(0, 20)}…」太长`, 400, col.id);
+  if (!ctx.addChoice) throw new TableError(`「${col.name}」没有「${name}」这个选项`, 400, col.id);
   ctx.addChoice(col, name);
   return name;
 }
@@ -516,7 +516,7 @@ export class Engine {
           const cc = t.columns.find((x) => x.id === id);
           return cc ? this.value(t, row, cc) : { err: "#REF!" };
         },
-        lookup: (relId, targetId) => this.lookup(t, row, relId, targetId),
+        lookup: (relId, targetId) => this.lookup(t, row, relId, targetId, true),
         today: this.src.today,
         now: this.src.now,
       });
@@ -535,21 +535,21 @@ export class Engine {
     return v;
   }
 
-  lookup(t: TableMeta, row: TableRow, relId: string, targetId: string): Val[] {
+  lookup(t: TableMeta, row: TableRow, relId: string, targetId: string, preserveRecords = false): Val[] {
     const rel = t.columns.find((c) => c.id === relId);
     if (!rel?.target || !("table" in rel.target)) return [];
     const target = this.src.table(rel.target.table);
     const tc = target?.columns.find((c) => c.id === targetId);
     if (!target || !tc) return [];
     if (rel.sheetRange) {
-      const rk = `${target.id}:${tc.id}`;
+      const rk = `${target.id}:${tc.id}:${preserveRecords ? "r" : "f"}`;
       const cached = this.rangeCache.get(rk);
       if (cached) return cached;
       const rows = this.rowsOf(target.id);
       const out: Val[] = [];
       for (const r of rows.values()) {
         const v = this.value(target, r, tc);
-        if (Array.isArray(v)) out.push(...v); else out.push(v);
+        if (!preserveRecords && Array.isArray(v)) out.push(...v); else out.push(v);
       }
       this.rangeCache.set(rk, out);
       return out;
@@ -562,7 +562,7 @@ export class Engine {
       const r = rows.get(id);
       if (!r) continue;
       const v = this.value(target, r, tc);
-      if (Array.isArray(v)) out.push(...v); else out.push(v);
+      if (!preserveRecords && Array.isArray(v)) out.push(...v); else out.push(v);
     }
     return out;
   }

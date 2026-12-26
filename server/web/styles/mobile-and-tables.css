@@ -726,6 +726,7 @@ button.dt-chip { cursor: pointer; }
 .dt-card-add:hover { background: var(--fill-hover); color: var(--ink); border-color: var(--accent); }
 
 /* 仪表盘视图 */
+.dt-alt-partial { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: var(--fs-xs); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .dt-stats-hint { font-size: var(--fs-xs); color: var(--ink-3); flex: 1; min-width: 0; }
 .dt-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 .dt-kpi-card { background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-xl); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }

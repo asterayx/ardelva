@@ -19,14 +19,18 @@ export function spanIndex(merges:Merge[]|undefined,rows:RowOut[],columns:Column[
   return index;
 }
 
-export function changeMerge(first:CellKey|undefined,last:CellKey,regions:Merge[],rows:RowOut[],columns:Column[]){
+export function changeMerge(first:CellKey|undefined,last:CellKey,regions:Merge[],rows:RowOut[],columns:Column[],frozenCount=0){
   const current=regions.find(m=>m.rows.includes(last.row)&&m.columns.includes(last.col));
   if(!first)return current?regions.filter(m=>m!==current):undefined;
   const y=[first.row,last.row].map(id=>rows.findIndex(r=>r.id===id));
   const x=[first.col,last.col].map(id=>columns.findIndex(c=>c.id===id));
   if(Math.min(...x,...y)<0)throw Error(t("选区已变化，请重新选择"));
+  const left = Math.min(...x), right = Math.max(...x);
+  if (frozenCount > 0 && left < frozenCount && right >= frozenCount) {
+    throw Error(t("不能跨冻结列边界合并单元格"));
+  }
   const region={rows:rows.slice(Math.min(...y),Math.max(...y)+1).map(r=>r.id),
-    columns:columns.slice(Math.min(...x),Math.max(...x)+1).map(c=>c.id)};
+    columns:columns.slice(left,right+1).map(c=>c.id)};
   if(region.rows.length*region.columns.length<2)throw Error(t("请至少选择两个单元格"));
   const rowSet = new Set(region.rows);
   const colSet = new Set(region.columns);

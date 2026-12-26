@@ -1,8 +1,12 @@
-import { parseBool, parseNumber, resolveFilterValue, splitList } from "./engine";
+import { findColumn, parseBool, parseNumber, resolveFilterValue, splitList } from "./engine";
 import { isDate } from "./formula";
 import type { Column, FilterGroup, TableMeta, TableRow, ViewFilter, ViewSort } from "./types";
 
 const SAFE_COL_ID = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_DO_PARAMS = 100;
+const FTS_BATCH_LIMIT = 2000;
+// Match JS String.prototype.trim() for common ASCII + NBSP + CJK full-width space
+const SQL_TRIM_CHARS = "' ' || char(9, 10, 13, 160, 12288)";
 
 const PUSHDOWN_TYPES = new Set<Column["type"]>([
   "text",
@@ -21,6 +25,11 @@ const PUSHDOWN_TYPES = new Set<Column["type"]>([
 const NUMERIC_TYPES = new Set<Column["type"]>(["number", "rating", "progress"]);
 
 const ftsState = new WeakMap<SqlStorage, boolean>();
+
+function hasNonAsciiCased(s: string): boolean {
+  const na = s.replace(/[\x00-\x7f]+/g, "");
+  return na.length > 0 && na.toLowerCase() !== na.toUpperCase();
+}
 
 /// 尝试初始化表级 FTS5 trigram 索引（由 SQLite 触发器自动追踪 tbl_rows 变更，含同步副本写入）
 export function initTableFts(sql: SqlStorage): boolean {
@@ -62,40 +71,78 @@ export function initTableFts(sql: SqlStorage): boolean {
   return true;
 }
 
-/// 将脏队列中的行批量同步到 tbl_rows_fts（仅索引单元格值，不索引 JSON 键名）
-export function syncTableFts(sql: SqlStorage): boolean {
+/// 每次调用最多同步 1 批（2,000 行）脏队列到 tbl_rows_fts（优先按目标表同步）；若目标表仍有积压则返回 false，让本次检索回退到权威行扫描
+export function syncTableFts(sql: SqlStorage, tableId?: string, batchLimit = FTS_BATCH_LIMIT): boolean {
   if (!initTableFts(sql)) return false;
-  const dirty = sql.exec<{ rid: number; table_id: string; data: string; deleted: number }>(
-    `SELECT p.id AS rid, r.table_id, r.data, r.deleted
-     FROM tbl_rows_fts_pending p
-     LEFT JOIN tbl_rows r ON r.rowid = p.id
-     LIMIT 2000`,
-  ).toArray();
-  if (!dirty.length) return true;
-  for (const row of dirty) {
-    sql.exec("DELETE FROM tbl_rows_fts WHERE rowid = ?", row.rid);
-    if (row.table_id && row.deleted === 0) {
-      let body = "";
-      try {
-        const obj = JSON.parse(row.data) as Record<string, unknown>;
-        const parts: string[] = [];
-        for (const v of Object.values(obj)) {
-          if (v === null || v === undefined || v === "") continue;
-          if (Array.isArray(v)) parts.push(v.map((x) => String(x)).join(" "));
-          else if (typeof v === "boolean") parts.push(v ? "true" : "");
-          else parts.push(String(v));
-        }
-        body = parts.join(" ");
-      } catch {}
-      if (body) {
-        sql.exec("INSERT INTO tbl_rows_fts(rowid, body) VALUES (?, ?)", row.rid, body);
-      }
+
+  // 自愈检测：若 .dump/VACUUM 重排了 rowid 导致最大 rowid 倒退，清空索引并分批重建
+  try {
+    const storedMax = Number(sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = 'fts_max_rowid'").toArray()[0]?.v ?? 0);
+    const curMax = sql.exec<{ m: number | null }>("SELECT MAX(rowid) AS m FROM tbl_rows").toArray()[0]?.m ?? 0;
+    if (storedMax > 0 && curMax > 0 && curMax < storedMax) {
+      sql.exec("DELETE FROM tbl_rows_fts");
+      sql.exec("DELETE FROM tbl_rows_fts_pending");
+      sql.exec("INSERT INTO tbl_rows_fts_pending(id) SELECT rowid FROM tbl_rows WHERE deleted = 0 ON CONFLICT(id) DO NOTHING");
+      sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES ('fts_max_rowid', '0')");
     }
-    sql.exec("DELETE FROM tbl_rows_fts_pending WHERE id = ?", row.rid);
+  } catch {}
+
+  const dirty = tableId
+    ? sql.exec<{ rid: number; table_id: string; data: string; deleted: number }>(
+        `SELECT p.id AS rid, r.table_id, r.data, r.deleted
+         FROM tbl_rows_fts_pending p
+         JOIN tbl_rows r ON r.rowid = p.id
+         WHERE r.table_id = ?
+         LIMIT ?`,
+        tableId,
+        batchLimit,
+      ).toArray()
+    : sql.exec<{ rid: number; table_id: string; data: string; deleted: number }>(
+        `SELECT p.id AS rid, r.table_id, r.data, r.deleted
+         FROM tbl_rows_fts_pending p
+         LEFT JOIN tbl_rows r ON r.rowid = p.id
+         LIMIT ?`,
+        batchLimit,
+      ).toArray();
+  if (dirty.length) {
+    for (const row of dirty) {
+      sql.exec("DELETE FROM tbl_rows_fts WHERE rowid = ?", row.rid);
+      if (row.table_id && row.deleted === 0) {
+        let body = "";
+        try {
+          const obj = JSON.parse(row.data) as Record<string, unknown>;
+          const parts: string[] = [];
+          for (const v of Object.values(obj)) {
+            if (v === null || v === undefined || v === "") continue;
+            if (Array.isArray(v)) parts.push(v.map((x) => String(x)).join(" "));
+            else if (typeof v === "boolean") parts.push(v ? "true" : "");
+            else parts.push(String(v));
+          }
+          body = parts.join(" ");
+        } catch {}
+        if (body) {
+          sql.exec("INSERT INTO tbl_rows_fts(rowid, body) VALUES (?, ?)", row.rid, body);
+        }
+      }
+      sql.exec("DELETE FROM tbl_rows_fts_pending WHERE id = ?", row.rid);
+    }
   }
-  // If more pending rows remain, flush recursively in batches
-  const rem = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tbl_rows_fts_pending").toArray()[0]?.n ?? 0;
-  if (rem > 0) return syncTableFts(sql);
+  const rem = tableId
+    ? sql.exec<{ n: number }>(
+        `SELECT COUNT(*) AS n
+         FROM tbl_rows_fts_pending p
+         JOIN tbl_rows r ON r.rowid = p.id
+         WHERE r.table_id = ?`,
+        tableId,
+      ).toArray()[0]?.n ?? 0
+    : sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tbl_rows_fts_pending").toArray()[0]?.n ?? 0;
+  if (rem > 0) return false;
+  if (!tableId) {
+    try {
+      const curMax = sql.exec<{ m: number | null }>("SELECT MAX(rowid) AS m FROM tbl_rows").toArray()[0]?.m ?? 0;
+      sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES ('fts_max_rowid', ?)", String(curMax));
+    } catch {}
+  }
   return true;
 }
 
@@ -105,7 +152,7 @@ function colExpr(col: Column): string | null {
 }
 
 function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unknown[]): string | null {
-  const col = t.columns.find((c) => c.id === f.column || c.name === f.column);
+  const col = findColumn(t, f.column);
   if (!col) return "1=1";
   const expr = colExpr(col);
   if (!expr) return null;
@@ -131,13 +178,16 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
 
   if (NUMERIC_TYPES.has(col.type)) {
     const numGuard = `(${expr} IS NOT NULL AND typeof(${expr}) IN ('integer','real'))`;
+    const emptyVal = val === null || val === undefined || (typeof val === "string" && val.trim() === "");
     if (f.op === "eq") {
+      if (emptyVal) return `(${expr} IS NULL OR ${expr} = '')`;
       const n = parseNumber(val);
       if (n === null) return "0=1";
       params.push(n);
       return `(${numGuard} AND ABS(${expr} - ?) < 1e-9)`;
     }
     if (f.op === "ne") {
+      if (emptyVal) return `(${expr} IS NOT NULL AND ${expr} != '')`;
       const n = parseNumber(val);
       if (n === null) return "1=1";
       params.push(n);
@@ -151,22 +201,26 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
       return `(${numGuard} AND ${expr} ${opSql} ?)`;
     }
     if (f.op === "in") {
-      const ns = splitList(val).map(parseNumber).filter((x): x is number => x !== null);
-      if (!ns.length) return "0=1";
-      const parts = ns.map((n) => { params.push(n); return `ABS(${expr} - ?) < 1e-9`; });
-      return `(${numGuard} AND (${parts.join(" OR ")}))`;
+      const rawItems = splitList(val);
+      if (!rawItems.length) return "0=1";
+      const ns = rawItems.map(parseNumber);
+      if (ns.some((x) => x === null)) return null;
+      const nums = ns as number[];
+      params.push(JSON.stringify(nums));
+      return `(${numGuard} AND EXISTS (SELECT 1 FROM json_each(?) j WHERE ABS(${expr} - CAST(j.value AS REAL)) < 1e-9))`;
     }
     return null;
   }
 
   if (col.type === "date") {
     const str = String(val ?? "").trim();
+    if (hasNonAsciiCased(str)) return null;
     if (f.op === "eq" || f.op === "ne") {
       if (!isDate(str as unknown)) {
         params.push(str.toLowerCase());
         return f.op === "eq"
-          ? `(LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), ''))) = ?)`
-          : `(LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), ''))) != ?)`;
+          ? `(LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), ''), ${SQL_TRIM_CHARS})) = ?)`
+          : `(LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), ''), ${SQL_TRIM_CHARS})) != ?)`;
       }
       params.push(str, str.length, str);
       const eq = `(${expr} IS NOT NULL AND (${expr} = ? OR substr(CAST(${expr} AS TEXT), 1, ?) = ?))`;
@@ -188,36 +242,43 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
   }
 
   // Scalar text-like columns (text, select, url, email, phone, auto_number)
-  const txt = `LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), '')))`;
+  const txt = `LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), ''), ${SQL_TRIM_CHARS}))`;
   const rawLower = `LOWER(COALESCE(CAST(${expr} AS TEXT), ''))`;
-  if (f.op === "eq") {
-    params.push(String(val ?? "").trim().toLowerCase());
-    return `(${txt} = ?)`;
+  if (f.op === "eq" || f.op === "ne") {
+    const s = String(val ?? "").trim();
+    // Unicode case folding or date-prefix matching in text columns falls back to Engine
+    if (hasNonAsciiCased(s) || isDate(s as unknown)) return null;
+    params.push(s.toLowerCase());
+    return f.op === "eq" ? `(${txt} = ?)` : `(${txt} != ?)`;
   }
-  if (f.op === "ne") {
-    params.push(String(val ?? "").trim().toLowerCase());
-    return `(${txt} != ?)`;
-  }
-  if (f.op === "contains") {
-    params.push(String(val ?? "").toLowerCase());
-    return `(INSTR(${rawLower}, ?) > 0)`;
-  }
-  if (f.op === "not_contains") {
-    params.push(String(val ?? "").toLowerCase());
-    return `(INSTR(${rawLower}, ?) = 0)`;
+  if (f.op === "contains" || f.op === "not_contains") {
+    const s = String(val ?? "");
+    if (hasNonAsciiCased(s)) return null;
+    params.push(s.toLowerCase());
+    return f.op === "contains"
+      ? `(INSTR(${rawLower}, ?) > 0)`
+      : `(INSTR(${rawLower}, ?) = 0)`;
   }
   if (f.op === "in") {
-    const vals = splitList(val).map((x) => x.trim().toLowerCase());
-    if (!vals.length) return "0=1";
-    params.push(...vals);
-    return `(${txt} IN (${vals.map(() => "?").join(",")}))`;
+    const rawItems = splitList(val);
+    if (!rawItems.length) return "0=1";
+    const vals: string[] = [];
+    for (const item of rawItems) {
+      const s = item.trim();
+      if (hasNonAsciiCased(s) || isDate(s as unknown)) return null;
+      vals.push(s.toLowerCase());
+    }
+    params.push(JSON.stringify(vals));
+    return `(${txt} IN (SELECT value FROM json_each(?)))`;
   }
   if (f.op === "gt" || f.op === "gte" || f.op === "lt" || f.op === "lte") {
-    const target = String(val ?? "").toLowerCase();
+    const target = String(val ?? "");
+    if (hasNonAsciiCased(target)) return null;
+    const lower = target.toLowerCase();
     // Avoid diverging from Engine.compareVals when comparing numeric strings vs text
-    if (target !== "" && !isNaN(Number(target))) return null;
+    if (lower !== "" && !isNaN(Number(lower))) return null;
     const opSql = f.op === "gt" ? ">" : f.op === "gte" ? ">=" : f.op === "lt" ? "<" : "<=";
-    params.push(target);
+    params.push(lower);
     return `(${expr} IS NOT NULL AND ${expr} != '' AND ${rawLower} ${opSql} ?)`;
   }
   return null;
@@ -245,7 +306,7 @@ export type RowDBLike = {
   mtime: number;
 };
 
-/// 尝试把纯存储列的筛选/搜索/排序/分页下推到 SQLite 执行；若涉及公式、关联、汇总或特殊语义，返回 null 回退到 Engine.select
+/// 尝试把纯存储列的筛选/搜索/排序/分页下推到 SQLite 执行；若涉及公式、关联、汇总、超参数预算或 Unicode 大小写差异，返回 null 回退到 Engine.select
 export function trySqlPushdown(
   sql: SqlStorage,
   t: TableMeta,
@@ -255,12 +316,12 @@ export function trySqlPushdown(
   const where: string[] = ["r.table_id = ?", "r.deleted = 0"];
   const params: unknown[] = [t.id];
 
-  // 1. Filters & filterGroups
-  const fs = (q.filters ?? []).filter((f) => t.columns.some((c) => c.id === f.column || c.name === f.column));
+  // 1. Filters & filterGroups (use findColumn for case-insensitive / trimmed name lookup matching Engine.select)
+  const fs = (q.filters ?? []).filter((f) => !!findColumn(t, f.column));
   const gs = (q.filterGroups ?? [])
     .map((g) => ({
       match: g.match === "any" ? ("any" as const) : ("all" as const),
-      filters: (g.filters ?? []).filter((f) => t.columns.some((c) => c.id === f.column || c.name === f.column)),
+      filters: (g.filters ?? []).filter((f) => !!findColumn(t, f.column)),
     }))
     .filter((g) => g.filters.length > 0);
 
@@ -283,18 +344,20 @@ export function trySqlPushdown(
     where.push(`(${topClauses.join(q.match === "any" ? " OR " : " AND ")})`);
   }
 
-  // 2. Search (only push down if every column in table is simple scalar text/number/date/select/url/email/phone/auto_number without custom formatting)
-  const search = q.search?.trim().toLowerCase();
-  if (search) {
-    // Only push down search when all columns are simple stored scalar text/date/select/url/email/phone/auto_number
-    // (formatted numbers, checkboxes, formulas, lookups, rollups, relations, attachments display differently so fall back to Engine.select)
+  // 2. Search (only push down if every column in table is simple scalar text/date/select/url/email/phone/auto_number)
+  const searchRaw = q.search?.trim() ?? "";
+  if (searchRaw) {
+    if (hasNonAsciiCased(searchRaw)) return null;
+    const search = searchRaw.toLowerCase();
     const searchCols = t.columns.filter((c) =>
       ["text", "date", "select", "url", "email", "phone", "auto_number"].includes(c.type) && SAFE_COL_ID.test(c.id),
     );
     if (searchCols.length !== t.columns.length) return null;
     const words = search.split(/\s+/).filter(Boolean);
     const ftsWords = words.filter((w) => [...w].length >= 3);
-    if (ftsWords.length && syncTableFts(sql)) {
+    if (ftsWords.length) {
+      // If FTS has backlog > 1 batch for this table, sync 1 batch and fall back to Engine for this request
+      if (!syncTableFts(sql, t.id)) return null;
       const matchExpr = ftsWords.map((w) => `"${w.replace(/"/g, '""')}"`).join(" AND ");
       where.push("r.rowid IN (SELECT rowid FROM tbl_rows_fts WHERE tbl_rows_fts MATCH ?)");
       params.push(matchExpr);
@@ -310,24 +373,37 @@ export function trySqlPushdown(
     }
   }
 
-  // 3. Sorts (blanks always last, matching Engine.select)
+  // 3. Sorts (blanks always last for non-checkbox; checkbox never blank, false < true matching Engine.select)
   const orderParts: string[] = [];
   for (const s of q.sorts ?? []) {
-    const col = t.columns.find((c) => c.id === s.column || c.name === s.column);
+    const col = findColumn(t, s.column);
     if (!col) continue;
     const expr = colExpr(col);
     if (!expr) return null;
     const dir = s.desc ? "DESC" : "ASC";
-    orderParts.push(`CASE WHEN ${expr} IS NULL OR ${expr} = '' THEN 1 ELSE 0 END ASC`);
-    if (NUMERIC_TYPES.has(col.type)) {
-      orderParts.push(`CAST(${expr} AS REAL) ${dir}`);
-    } else if (col.type === "checkbox") {
+    if (col.type === "checkbox") {
       orderParts.push(`CASE WHEN ${expr} = 1 THEN 1 ELSE 0 END ${dir}`);
+    } else if (NUMERIC_TYPES.has(col.type)) {
+      orderParts.push(`CASE WHEN ${expr} IS NULL OR ${expr} = '' THEN 1 ELSE 0 END ASC`);
+      orderParts.push(`CAST(${expr} AS REAL) ${dir}`);
+    } else if (col.type === "date") {
+      orderParts.push(`CASE WHEN ${expr} IS NULL OR ${expr} = '' THEN 1 ELSE 0 END ASC`);
+      orderParts.push(`CAST(${expr} AS TEXT) ${dir}`);
     } else {
+      // If sort column contains any non-ASCII UTF-8 bytes, SQLite LOWER() diverges from JS compareVals on cased Unicode
+      const nonAscii = sql.exec<{ x: number }>(
+        `SELECT 1 AS x FROM tbl_rows r WHERE r.table_id = ? AND r.deleted = 0 AND ${expr} IS NOT NULL AND LENGTH(CAST(${expr} AS BLOB)) != LENGTH(CAST(${expr} AS TEXT)) LIMIT 1`,
+        t.id,
+      ).toArray();
+      if (nonAscii.length) return null;
+      orderParts.push(`CASE WHEN ${expr} IS NULL OR ${expr} = '' THEN 1 ELSE 0 END ASC`);
       orderParts.push(`LOWER(CAST(${expr} AS TEXT)) ${dir}`);
     }
   }
   orderParts.push("r.ord ASC", "r.created ASC");
+
+  // 4. Budget check including LIMIT and OFFSET bound parameters (Cloudflare DO SQLite limit = 100)
+  if (params.length + 2 > MAX_DO_PARAMS) return null;
 
   const whereSql = where.join(" AND ");
   const total = sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM tbl_rows r WHERE ${whereSql}`, ...params).toArray()[0]?.n ?? 0;
