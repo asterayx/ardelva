@@ -416,25 +416,32 @@ export class Spaces {
       .toArray()
       .map((m) => ({ ...m, canEdit: !!m.canEdit }));
   }
-  private search(space: string, actor: string, admin: boolean, q: string, limit = 50,manager=false) {
+  private search(space: string, actor: string, admin: boolean, q: string, limit = 50, manager = false) {
+    if (limit <= 0) return [];
     const blocked = new Set(this.hidden(actor, manager, space));
     const tag = q.replace(/^(#|tag:)/, "");
+    const itemSelect = "i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra";
+    const matchesTag = (i: ItemRow) => {
+      if (!tag) return false;
+      const tags = meta(i).tags ?? [];
+      return tags.some((t) => t.toLowerCase() === tag || t.toLowerCase().startsWith(tag + "/"));
+    };
     const ftsQuery = buildTextQuery([q]);
     const ftsReady = ftsQuery ? backfillTextSearch(this.db, "space_items", 256) : false;
     if (ftsQuery && ftsReady) {
-      // 四路独立流（FTS5 标题/正文、带标签项部分索引、表格部分索引、可见评论）各自按 modified DESC 凑满 limit 条即停，
-      // 合并去重后按 modified DESC 取前 limit 条：结果与全表顺序扫描完全等价，同时避免罕见词全扫 space_versions 正文，
-      // 且 blocked 过滤在计数前执行，隐藏文档不会挤占可见结果名额。
-      const found = new Map<string, ItemRow>();
-      const add = (i: ItemRow) => { if (!found.has(i.id)) found.set(i.id, i); };
+      // 四路独立流（FTS5 标题/正文、带标签项部分索引、表格部分索引、可见评论）共享同一确定全序
+      // (modified DESC, rowid DESC) 各自凑满 limit 条即停，合并去重后按同一全序取前 limit 条：
+      // 响应投影、排序与结果集合和回退扫描 100% 等价，且 blocked 过滤在计数前执行。
+      const found = new Map<string, ItemRow & { rid: number }>();
+      const add = (i: ItemRow & { rid: number }) => { if (!found.has(i.id)) found.set(i.id, i); };
       const fts = textSearchTable("space_items");
       let textHits = 0;
-      for (const { body, ...i } of this.db.exec<ItemRow & { body: string }>(
-        `SELECT i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra,v.text AS body
+      for (const { body, ...i } of this.db.exec<ItemRow & { rid: number; body: string }>(
+        `SELECT i.rowid AS rid,${itemSelect},v.text AS body
          FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
          WHERE i.space=? AND i.deleted=0
            AND i.rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
-         ORDER BY i.modified DESC`,
+         ORDER BY i.modified DESC, i.rowid DESC`,
         space,
         ftsQuery.all,
       )) {
@@ -446,25 +453,24 @@ export class Spaces {
       }
       if (tag) {
         let tagHits = 0;
-        for (const i of this.db.exec<ItemRow>(
-          `SELECT ${itemCols} FROM space_items
+        for (const i of this.db.exec<ItemRow & { rid: number }>(
+          `SELECT rowid AS rid,${itemCols} FROM space_items
            WHERE space=? AND deleted=0 AND json_array_length(extra,'$.tags')>0
-           ORDER BY modified DESC`,
+           ORDER BY modified DESC, rowid DESC`,
           space,
         )) {
           if (blocked.has(i.id)) continue;
-          const tags = meta(i).tags ?? [];
-          if (tags.some((t) => t.toLowerCase() === tag || t.toLowerCase().startsWith(tag + "/"))) {
+          if (matchesTag(i)) {
             add(i);
             if (++tagHits >= limit) break;
           }
         }
       }
       let tableHits = 0;
-      for (const i of this.db.exec<ItemRow>(
-        `SELECT ${itemCols} FROM space_items
+      for (const i of this.db.exec<ItemRow & { rid: number }>(
+        `SELECT rowid AS rid,${itemCols} FROM space_items
          WHERE space=? AND deleted=0 AND kind='table'
-         ORDER BY modified DESC`,
+         ORDER BY modified DESC, rowid DESC`,
         space,
       )) {
         if (blocked.has(i.id)) continue;
@@ -475,11 +481,11 @@ export class Spaces {
       }
       let commentHits = 0;
       const commentSeen = new Set<string>();
-      for (const { ctext, ...i } of this.db.exec<ItemRow & { ctext: string }>(
-        `SELECT i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra,c.text AS ctext
+      for (const { ctext, ...i } of this.db.exec<ItemRow & { rid: number; ctext: string }>(
+        `SELECT i.rowid AS rid,${itemSelect},c.text AS ctext
          FROM space_visible_comments_v2 c JOIN space_items i ON i.id=c.item
          WHERE i.space=? AND i.deleted=0
-         ORDER BY i.modified DESC`,
+         ORDER BY i.modified DESC, i.rowid DESC`,
         space,
       )) {
         if (blocked.has(i.id) || commentSeen.has(i.id)) continue;
@@ -490,26 +496,79 @@ export class Spaces {
         }
       }
       return [...found.values()]
-        .sort((a, b) => b.modified - a.modified)
+        .sort((a, b) => b.modified - a.modified || b.rid - a.rid)
         .slice(0, limit)
-        .map(meta);
+        .map(({ rid: _rid, ...row }) => meta(row));
     }
+    // 回退路径（无 FTS5、正在回填、持续索引异常或单 ASCII 字符查询）：
+    // 按同一全序 (modified DESC, rowid DESC) 键集分页（每批 64 条），全部在 JS 中以统一 Unicode
+    // toLowerCase().includes() 语义核验标题、正文、标签、表格与可见评论，与 FTS 路径完全等价且内存有界。
     const result: Item[] = [];
-    // 回退路径（无 FTS5、正在回填或单字符查询）：按 modified 走 space_items_list 索引，游标边读边算，凑够 limit 条就停
-    const items = this.db.exec<ItemRow & { matched: number }>(
-      `SELECT i.*,
-      (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
-        SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0)) matched
-      FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
-      WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
-      q, q, q, space,
-    );
-    for (const { matched, ...i } of items) {
-      if(blocked.has(i.id))continue;
-      const tags=meta(i).tags??[];
-      if (tags.some(t=>t.toLowerCase()===tag||t.toLowerCase().startsWith(tag+"/")) || matched || (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q)))
-        result.push(meta(i));
-      if (result.length >= limit) break;
+    const PAGE = 64;
+    let cursorModified: number | null = null;
+    let cursorRowid: number | null = null;
+    while (result.length < limit) {
+      const batch: (ItemRow & { rid: number; body: string })[] = (cursorModified === null
+        ? this.db.exec<ItemRow & { rid: number; body: string }>(
+            `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+             FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+             WHERE i.space=? AND i.deleted=0
+             ORDER BY i.modified DESC, i.rowid DESC LIMIT ?`,
+            space,
+            PAGE,
+          )
+        : this.db.exec<ItemRow & { rid: number; body: string }>(
+            `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+             FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+             WHERE i.space=? AND i.deleted=0
+               AND (i.modified < ? OR (i.modified = ? AND i.rowid < ?))
+             ORDER BY i.modified DESC, i.rowid DESC LIMIT ?`,
+            space,
+            cursorModified,
+            cursorModified,
+            cursorRowid,
+            PAGE,
+          )
+      ).toArray();
+      if (!batch.length) break;
+      const last = batch[batch.length - 1];
+      cursorModified = last.modified;
+      cursorRowid = last.rid;
+
+      // 先对当前批做直接匹配（标题/正文/标签/表格），仅对未直接命中的可见项批量查一次可见评论
+      const needCommentIds: string[] = [];
+      const directHit = new Set<string>();
+      for (const { body, rid: _rid, ...i } of batch) {
+        if (blocked.has(i.id)) continue;
+        if (
+          i.title.toLowerCase().includes(q) ||
+          body.toLowerCase().includes(q) ||
+          matchesTag(i) ||
+          (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q))
+        ) {
+          directHit.add(i.id);
+        } else {
+          needCommentIds.push(i.id);
+        }
+      }
+      const commentHit = new Set<string>();
+      if (needCommentIds.length) {
+        const ph = needCommentIds.map(() => "?").join(",");
+        for (const c of this.db.exec<{ item: string; text: string }>(
+          `SELECT item,text FROM space_visible_comments_v2 WHERE item IN (${ph})`,
+          ...needCommentIds,
+        )) {
+          if (!commentHit.has(c.item) && c.text.toLowerCase().includes(q)) commentHit.add(c.item);
+        }
+      }
+      for (const { body: _body, rid: _rid, ...i } of batch) {
+        if (blocked.has(i.id)) continue;
+        if (directHit.has(i.id) || commentHit.has(i.id)) {
+          result.push(meta(i));
+          if (result.length >= limit) break;
+        }
+      }
+      if (batch.length < PAGE) break;
     }
     return result;
   }

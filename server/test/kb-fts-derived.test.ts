@@ -374,3 +374,373 @@ test("真实 sql.js（无 FTS5 模块）：NotesService 初始化、写入、检
     db.close();
   }
 });
+
+test("P1-01 企业库 Unicode 等价：>512 条 pending 回填前/中/后与持续 FTS 故障期间标题/正文/评论结果完全一致", () => {
+  let failFts = false;
+  const raw = fakeSql();
+  const db: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (failFts && /INSERT\s+OR\s+REPLACE\s+INTO\s+space_search_fts\b/i.test(q)) {
+        throw new Error("injected space fts failure");
+      }
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('owner','甲','active')");
+  const spaces = new Spaces(db, () => {}, true);
+  db.exec("INSERT INTO spaces VALUES('s1','Unicode库','owner',0,1)");
+
+  // 构造 515 条真实存量记录（>512 条 pending），覆盖标题/正文/可见评论的 É/é、Я/я、Σ、İ/i、K/k、NFC/NFD
+  const now = Date.now();
+  const insertLegacy = (id: string, title: string, text: string, modified: number, comment?: string) => {
+    db.exec("INSERT INTO space_items VALUES('s1',?,?,'note',1,'owner',?,0,'{}')", id, title, modified);
+    db.exec("INSERT INTO space_versions VALUES(?,1,?,'owner',?)", id, text, modified);
+    if (comment) {
+      db.exec("INSERT INTO space_comments VALUES(?,?, 'owner', ?, ?, '', '', 0, 0)", id, "c-" + id, comment, modified);
+    }
+  };
+  insertLegacy("u-title", "abc Éclair", "普通正文", now);
+  insertLegacy("u-body", "正文样例", "西里尔 Яблоко 希腊 ΣΩΜΑ 土耳其 İ 单位 Kilo", now + 1);
+  insertLegacy("u-comment", "评论样例", "无匹配正文", now + 2, "评论含 Éclair 与 Яблоко 与 ΣΩΜΑ");
+  insertLegacy("u-nfd", "组合字符", "NFD cafe\u0301 与 NFC café", now + 3);
+  for (let i = 0; i < 511; i++) {
+    insertLegacy(`pad-${i}`, `日常文档 ${i}`, `填充内容 ${i}`, now + 10 + i);
+  }
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 515);
+
+  const runSearch = (query: string) =>
+    (spaces.run("owner", "POST", ["spaces", "s1", "search", ""], { query }, false) as { id: string }[]).map((x) => x.id);
+
+  // 阶段 1：持续注入 FTS 写入失败（pending 一直保持 515）
+  failFts = true;
+  const queries = ["éclair", "яблоко", "σ", "i", "kilo", "cafe\u0301", "café", "e\u0301"];
+  const duringFault = Object.fromEntries(queries.map((q) => [q, runSearch(q)]));
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 515);
+
+  // 阶段 2：解除故障，首次查询只回填前 256 条（剩余 259 > 0，仍走回退扫描）
+  failFts = false;
+  const midBackfillEclair = runSearch("éclair");
+  const remMid = raw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n;
+  assert.ok(remMid > 0, `首轮后应仍有待回填项，实际 ${remMid}`);
+  assert.deepEqual(midBackfillEclair, duringFault["éclair"]);
+
+  // 阶段 3：继续查询排空所有 pending，走 FTS 就绪路径
+  runSearch("éclair");
+  runSearch("éclair");
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 0);
+  const afterFts = Object.fromEntries(queries.map((q) => [q, runSearch(q)]));
+
+  // 四个阶段结果完全一致，且每个 Unicode 类别均精确命中
+  assert.deepEqual(afterFts, duringFault);
+  assert.deepEqual(afterFts["éclair"], ["u-comment", "u-title"]);
+  assert.deepEqual(afterFts["яблоко"], ["u-comment", "u-body"]);
+  assert.deepEqual(afterFts["σ"], ["u-comment", "u-body"]);
+  assert.ok(afterFts["i"].includes("u-body"));
+  assert.deepEqual(afterFts["kilo"], ["u-body"]);
+  assert.deepEqual(afterFts["cafe\u0301"], ["u-nfd"]);
+  assert.deepEqual(afterFts["café"], ["u-nfd"]);
+  assert.deepEqual(afterFts["e\u0301"], ["u-nfd"]);
+});
+
+test("P1-01 个人库 Unicode 差分：Node SQLite（FTS/回退/持续故障）与真实 sql.js 结果 100% 一致", async () => {
+  const dataset = [
+    { path: "a/1.md", content: "土耳其点号 İ 仅此一处" },
+    { path: "a/2.md", content: "开尔文 Kilo 测试" },
+    { path: "a/3.md", content: "法语 Éclair 西里尔 Яблоко 希腊 ΣΩΜΑ" },
+    { path: "a/4.md", content: "NFD cafe\u0301 组合字符" },
+    { path: "a/5.md", content: "NFC café 预组合字符" },
+    { path: "a/6.md", content: "混合词 Alpha-Éclair-Kilo-青岚" },
+  ];
+  const queries = ["i", "kilo", "éclair", "яблоко", "σ", "cafe\u0301", "café", "e\u0301", "alpha Kilo", "青岚 éclair"];
+
+  const runOn = async (sql: SqlStorage, triggerFault?: { set: (v: boolean) => void }) => {
+    const svc = makeNotes(sql);
+    for (const d of dataset) await svc.saveMd({ path: d.path, content: d.content, baseRev: 0 }, null);
+    if (triggerFault) triggerFault.set(true);
+    const out: Record<string, string[]> = {};
+    for (const q of queries) out[q] = svc.search(q, 20).map((h) => h.note.path);
+    return out;
+  };
+
+  // 1) Node SQLite FTS5 就绪
+  const ftsRes = await runOn(fakeSql());
+  // 2) Node SQLite 无 FTS5 回退
+  const noFtsRes = await runOn(wrapSqlNoFts(fakeSql()));
+  // 3) 持续注入 FTS 写入故障（先清空 pending 再写入触发失败，保证 pending > 0）
+  const rawFault = fakeSql();
+  let failWrite = true;
+  const faultSql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (failWrite && /INSERT\s+OR\s+REPLACE\s+INTO\s+notes_fts\b/i.test(q)) throw new Error("fts write fail");
+      return rawFault.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const faultRes = await runOn(faultSql);
+  assert.ok(rawFault.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n > 0);
+  // 4) 真实 sql.js（无 FTS5）
+  const { default: initSqlJs } = await import("sql.js");
+  const SQL = await initSqlJs();
+  const jsDb = new SQL.Database();
+  const sqlJsAdapter: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      const stmt = jsDb.prepare(q);
+      try {
+        if (args.length) stmt.bind(args as (string | number | null | Uint8Array)[]);
+        const rows: T[] = [];
+        while (stmt.step()) rows.push(stmt.getAsObject() as T);
+        return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() } as any;
+      } finally {
+        stmt.free();
+      }
+    },
+  } as unknown as SqlStorage;
+  let sqlJsRes: Record<string, string[]>;
+  try {
+    sqlJsRes = await runOn(sqlJsAdapter);
+  } finally {
+    jsDb.close();
+  }
+
+  assert.deepEqual(noFtsRes, ftsRes, "无 FTS 回退必须与 FTS 就绪完全一致");
+  assert.deepEqual(faultRes, ftsRes, "持续 FTS 故障期间必须与 FTS 就绪完全一致");
+  assert.deepEqual(sqlJsRes, ftsRes, "真实 sql.js 必须与 Node FTS 就绪完全一致");
+  assert.ok(ftsRes["i"].includes("a/1.md"), "ASCII 单字 'i' 必须命中仅含 'İ' 的正文");
+  assert.ok(ftsRes["kilo"].includes("a/2.md"), "ASCII 'kilo' 必须命中 'Kilo'");
+  assert.deepEqual(ftsRes["cafe\u0301"], ["a/4.md"]);
+  assert.deepEqual(ftsRes["café"], ["a/5.md"]);
+  assert.deepEqual(ftsRes["e\u0301"], ["a/4.md"]);
+});
+
+test("P1-02 企业四路流与回退扫描完整等价：同 modified 截断（limit=1/50）、四路同戳、多路同篇、隐藏/重复评论与多空间", () => {
+  const buildFixture = (withFts: boolean) => {
+    const raw = fakeSql();
+    const db = withFts ? raw : wrapSqlNoFts(raw);
+    db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+      CREATE TABLE groups(id TEXT PRIMARY KEY);
+      CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+    db.exec("INSERT INTO members VALUES('owner','甲','active'),('reader','乙','active')");
+    const spaces = new Spaces(db, () => {}, true);
+    db.exec("INSERT INTO spaces VALUES('s1','空间一','owner',0,1),('s2','空间二','owner',0,1)");
+    db.exec("INSERT INTO space_grants VALUES('s1','u:reader','reader'),('s2','u:reader','reader')");
+
+    // 复现 reviewer 最小反例 + 四路（正文/标签/表格/评论）相同 modified=0 + 多路同篇 + 隐藏文档 + 重复评论
+    const addDoc = (space: string, id: string, title: string, text: string, modified: number, tags: string[] = []) => {
+      const extra = JSON.stringify(tags.length ? { tags } : {});
+      db.exec("INSERT INTO space_items VALUES(?,?,?,'note',1,'owner',?,0,?)", space, id, title, modified, extra);
+      db.exec("INSERT INTO space_versions VALUES(?,1,?,'owner',?)", id, text, modified);
+    };
+    addDoc("s1", "doc", "abc Éclair", "正文", 0);
+    addDoc("s1", "tag", "无标题匹配", "无正文匹配", 0, ["abc"]);
+    // 表格同 modified=0
+    const tblId = (spaces.run("owner", "POST", ["spaces", "s1", "create"], { kind: "table", title: "表", fields: ["名称"] }, false) as { id: string }).id;
+    const fid = (spaces.run("owner", "POST", ["spaces", "s1", "page", tblId], {}, false) as { fields: { id: string }[] }).fields[0].id;
+    spaces.run("owner", "POST", ["spaces", "s1", "append", tblId], { rows: [{ [fid]: "abc 单元格" }] }, false);
+    db.exec("UPDATE space_items SET modified=0 WHERE id=?", tblId);
+    // 评论同 modified=0（含同文档两条重复匹配评论）
+    addDoc("s1", "cmt", "仅评论命中", "普通正文", 0);
+    db.exec("INSERT INTO space_comments VALUES('cmt','c1','owner','abc 评论1',0,'','',0,0),('cmt','c2','owner','abc 评论2',0,'','',0,0)");
+    // 多路同时命中（标题 + 标签 + 评论）同 modified=0
+    addDoc("s1", "multi", "abc 多路命中", "abc 正文", 0, ["abc"]);
+    db.exec("INSERT INTO space_comments VALUES('multi','c3','owner','abc 评论3',0,'','',0,0)");
+    // 隐藏文档（对 reader 不可见，位于最前面 modified=500）
+    addDoc("s1", "secret", "abc 隐藏文档", "abc 机密", 500);
+    spaces.run("owner", "POST", ["spaces", "s1", "documentAccess", "secret"], { version: 0, inherit: false, rules: [] }, false);
+    // 48 篇更高时间戳文档使 limit=50 恰好落在 modified=0 的截断边界上
+    for (let i = 0; i < 48; i++) {
+      addDoc("s1", `a${i}`, `abc 文档 ${i}`, "正文", 100 + i);
+    }
+    // 空间二再放 10 篇，测试多空间联合搜索余量截断（50 - hits.length）
+    for (let i = 0; i < 10; i++) {
+      addDoc("s2", `b${i}`, `abc 二空间 ${i}`, "正文", 200 + i);
+    }
+    // 补齐 >512 条不命中项以同时覆盖回填积压
+    for (let i = 0; i < 500; i++) {
+      addDoc("s1", `pad-${i}`, `无关 ${i}`, `填充 ${i}`, 1);
+    }
+    return { db: raw, spaces };
+  };
+
+  const ftsEnv = buildFixture(true);
+  const fbEnv = buildFixture(false);
+
+  // 先在 pending > 0 时测一次（回退），再排空 pending 走 FTS 就绪，与无 FTS 组三方对比
+  const singleBeforeDrain = ftsEnv.spaces.run("reader", "POST", ["spaces", "s1", "search", ""], { query: "abc" }, false) as Record<string, unknown>[];
+  // 排空全部 pending
+  for (let i = 0; i < 4; i++) ftsEnv.spaces.run("reader", "POST", ["spaces", "s1", "search", ""], { query: "abc" }, false);
+  assert.equal(ftsEnv.db.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 0);
+
+  const singleFts = ftsEnv.spaces.run("reader", "POST", ["spaces", "s1", "search", ""], { query: "abc" }, false) as Record<string, unknown>[];
+  const singleNoFts = fbEnv.spaces.run("reader", "POST", ["spaces", "s1", "search", ""], { query: "abc" }, false) as Record<string, unknown>[];
+
+  // 完整断言结果 ID、顺序、以及全部返回字段（含确认无多余 space/rid 字段）完全等价
+  assert.equal(singleFts.length, 50);
+  assert.deepEqual(singleBeforeDrain, singleFts, "回填期间与 FTS 就绪的完整结果与字段必须逐字节等价");
+  assert.deepEqual(singleNoFts, singleFts, "无 FTS 回退与 FTS 就绪的完整结果与字段必须逐字节等价");
+  assert.ok(singleFts.every((x) => !("space" in x) && !("rid" in x)), "返回对象不得泄露内部 rid 或不一致的 space 字段");
+  assert.ok(!singleFts.some((x) => x.id === "secret"), "隐藏文档不得出现在 reader 结果中");
+
+  // limit=1 同时间戳截断测试（构造 s2 仅同戳 modified=0）
+  ftsEnv.db.exec("UPDATE space_items SET modified=0 WHERE space='s2'");
+  fbEnv.db.exec("UPDATE space_items SET modified=0 WHERE space='s2'");
+  const lim1Fts = (ftsEnv.spaces as any).search("s2", "reader", false, "abc", 1, false);
+  const lim1Fb = (fbEnv.spaces as any).search("s2", "reader", false, "abc", 1, false);
+  assert.equal(lim1Fts.length, 1);
+  assert.deepEqual(lim1Fb, lim1Fts, "limit=1 同时间戳截断必须完全一致");
+
+  // 多空间联合搜索（POST /spaces/search）剩余名额截断完全一致
+  const multiFts = ftsEnv.spaces.run("reader", "POST", ["spaces", "search", "", ""], { query: "abc" }, false);
+  const multiFb = fbEnv.spaces.run("reader", "POST", ["spaces", "search", "", ""], { query: "abc" }, false);
+  assert.deepEqual(multiFb, multiFts, "多空间联合搜索在余量截断下必须完全等价");
+});
+
+test("P1-03 派生故障隔离与原子移动/删除：INSERT/UPDATE/DELETE 独立故障注入、首/中/尾移动异常、权威失败回滚与自愈", async () => {
+  const sql = fakeSql();
+  let notifyCount = 0;
+  const unindexed: string[] = [];
+  const make = () => {
+    const svc = new NotesService({
+      sql,
+      bucket: makeBucket(),
+      blobPrefix: () => "u/p103/notes/",
+      timeZone: () => "Asia/Shanghai",
+      index: async () => {},
+      unindex: (id) => { unindexed.push(id); },
+      changed: () => { notifyCount++; },
+      conversation: () => null,
+    });
+    svc.init();
+    return svc;
+  };
+  const svc = make();
+
+  // 1) INSERT 故障注入：saveMd 权威数据、note_revs 与同步序列仍完整提交
+  sql.exec("CREATE TRIGGER fail_derived_ins BEFORE INSERT ON note_derived BEGIN SELECT RAISE(ABORT, 'derived ins fail'); END;");
+  const s1 = await svc.saveMd({ path: "x/a.md", content: "# A\n- [ ] taskA", baseRev: 0 }, null);
+  sql.exec("DROP TRIGGER fail_derived_ins;");
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM notes WHERE id=? AND deleted=0", s1.note.id).one().n, 1);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM note_revs WHERE note_id=?", s1.note.id).one().n, 1);
+  assert.ok(svc.derivedDiagnostics().sqliteErrors >= 1);
+
+  const s2 = await svc.saveMd({ path: "x/b.md", content: "# B\n- [ ] taskB", baseRev: 0 }, null);
+  const s3 = await svc.saveMd({ path: "x/c.md", content: "# C\n- [ ] taskC", baseRev: 0 }, null);
+  // 故障解除后冷启动自愈：自动补齐 x/a.md 缺失的 note_derived 行
+  assert.equal(make().allTasks().length, 3);
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM note_derived").one().n, 3);
+
+  // 2) 单篇重命名时 note_derived UPDATE 失败：权威路径与 note_revs 仍一致
+  sql.exec("CREATE TRIGGER fail_derived_upd_one BEFORE UPDATE ON note_derived BEGIN SELECT RAISE(ABORT, 'derived upd fail'); END;");
+  await svc.move({ from: "x/a.md" }, "x/a1.md", null);
+  sql.exec("DROP TRIGGER fail_derived_upd_one;");
+  assert.equal(svc.read({ path: "x/a1.md" }).note.rev, 2);
+  assert.equal(svc.revisions(s1.note.id).length, 2);
+
+  // 3) 目录移动时分别在第一篇、中间篇、最后一篇注入 note_derived UPDATE 异常：移动全部完成，无悬空 path_key
+  for (const [idx, [fromDir, toDir, targetId]] of [
+    ["x", "y", s1.note.id],
+    ["y", "z", s2.note.id],
+    ["z", "w", s3.note.id],
+  ].entries()) {
+    sql.exec(`CREATE TRIGGER fail_upd_${idx} BEFORE UPDATE ON note_derived WHEN OLD.note_id='${targetId}' BEGIN SELECT RAISE(ABORT, 'derived upd target fail'); END;`);
+    const mv = await svc.move({ from: fromDir }, toDir, null);
+    sql.exec(`DROP TRIGGER fail_upd_${idx};`);
+    assert.equal(mv.moved.length, 3);
+    const nullKeys = sql.exec<{ n: number }>("SELECT count(*) n FROM notes WHERE deleted=0 AND path_key IS NULL").one().n;
+    assert.equal(nullKeys, 0, "任何活跃记录不得出现悬空 path_key = NULL");
+  }
+
+  // 4) 目录移动中途权威 SQL 失败：atomic() 完整回滚，不存在半移动或 NULL path_key
+  sql.exec("CREATE TRIGGER fail_auth_mid BEFORE UPDATE OF path ON notes WHEN NEW.path='w2/b.md' BEGIN SELECT RAISE(ABORT, 'auth mid fail'); END;");
+  await assert.rejects(() => svc.move({ from: "w" }, "w2", null), /auth mid fail/);
+  sql.exec("DROP TRIGGER fail_auth_mid;");
+  const afterRollback = sql.exec<{ path: string; path_key: string | null }>(
+    "SELECT path, path_key FROM notes WHERE deleted=0 AND kind='md' ORDER BY path",
+  ).toArray();
+  assert.deepEqual(afterRollback, [
+    { path: "w/a1.md", path_key: "w/a1.md" },
+    { path: "w/b.md", path_key: "w/b.md" },
+    { path: "w/c.md", path_key: "w/c.md" },
+  ]);
+
+  // 5) 删除时 note_derived DELETE 失败：回收站、权威删除、unindex 与 notify 均正常完成
+  const notifyBefore = notifyCount;
+  sql.exec("CREATE TRIGGER fail_derived_del BEFORE DELETE ON note_derived BEGIN SELECT RAISE(ABORT, 'derived del fail'); END;");
+  const removed = await svc.remove({ path: "w/c.md" }, null, null);
+  sql.exec("DROP TRIGGER fail_derived_del;");
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].deleted, true);
+  assert.ok(unindexed.includes(s3.note.id), "unindex 必须正常执行");
+  assert.ok(notifyCount > notifyBefore, "notify 必须正常执行");
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM note_trash WHERE id=?", s3.note.id).one().n, 1);
+
+  // 6) 故障解除后重启服务：note_derived 从权威记录自动重建并自愈
+  const cold = make();
+  assert.deepEqual(cold.allTasks().map((t) => t.text).sort(), ["taskA", "taskB"]);
+  assert.equal(cold.pageIndex().length, 2);
+});
+
+test("P1-04 超大待办派生预算与流式重建：40k 待办不超限、冷启动零重复失败、完整返回、缩小自动恢复", async () => {
+  const rawSql = fakeSql();
+  let simulatedRowLimit = 8 * 1024 * 1024;
+  let derivedWriteAttempts = 0;
+  let maxBatchIds = 0;
+  const guardedSql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/INSERT\s+OR\s+REPLACE\s+INTO\s+note_derived\b/i.test(q)) {
+        derivedWriteAttempts++;
+        const total = args.reduce<number>((sum, a) => sum + (typeof a === "string" ? Buffer.byteLength(a) : 0), 0);
+        if (total > simulatedRowLimit) throw new Error("SQLITE_TOOBIG: string or blob too big");
+      }
+      if (/SELECT id, rev, hash, content FROM notes WHERE deleted = 0 AND id IN/.test(q)) {
+        maxBatchIds = Math.max(maxBatchIds, args.length);
+      }
+      return rawSql.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+
+  const svc = makeNotes(guardedSql);
+  // 1) 40,000 条待办（320 KB 合法 Markdown，tasks_json ~10 MB > 8 MiB）
+  const hugeContent = "- [ ] x\n".repeat(40_000);
+  const saved = await svc.saveMd({ path: "巨型待办.md", content: hugeContent, baseRev: 0 }, null);
+  assert.equal(saved.note.rev, 1);
+  assert.equal(rawSql.exec<{ tasks_json: string }>("SELECT tasks_json FROM note_derived WHERE note_id=?", saved.note.id).one().tasks_json, '{"overflow":true}');
+  assert.equal(rawSql.exec<{ n: number }>("SELECT count(*) n FROM note_revs WHERE note_id=?", saved.note.id).one().n, 1);
+
+  // 2) 连续 3 次冷启动：pageIndex() 零正文读取，allTasks() 完整返回 40,000 条且不重复执行 doomed 写入
+  const writesAfterSave = derivedWriteAttempts;
+  for (let round = 0; round < 3; round++) {
+    const cold = makeNotes(guardedSql);
+    assert.equal(cold.pageIndex().some((p) => p.id === saved.note.id), true);
+    const tasks = cold.allTasks().filter((t) => t.noteId === saved.note.id);
+    assert.equal(tasks.length, 40_000, `第 ${round + 1} 次冷启动必须完整返回 40,000 条待办`);
+  }
+  assert.equal(derivedWriteAttempts, writesAfterSave, "连续冷启动不得对已知超限版本重复写入 note_derived");
+
+  // 3) 模拟更严格的单行限制（32 KB）对 500 条待办（~120 KB）也自动降级写哨兵且后续冷启动不重试
+  simulatedRowLimit = 32 * 1024;
+  const med = await svc.saveMd({ path: "中大型待办.md", content: "- [ ] m\n".repeat(500), baseRev: 0 }, null);
+  assert.equal(rawSql.exec<{ tasks_json: string }>("SELECT tasks_json FROM note_derived WHERE note_id=?", med.note.id).one().tasks_json, '{"overflow":true}');
+  const writesAfterMed = derivedWriteAttempts;
+  const coldMed = makeNotes(guardedSql);
+  assert.equal(coldMed.allTasks().filter((t) => t.noteId === med.note.id).length, 500);
+  assert.equal(derivedWriteAttempts, writesAfterMed, "模拟单行限制命中哨兵后冷启动不得重复写入");
+
+  // 4) 修改正文使其回到可持久化范围：自动恢复正常 JSON 数组缓存
+  simulatedRowLimit = 8 * 1024 * 1024;
+  await svc.saveMd({ path: "巨型待办.md", content: "- [ ] 精简任务1\n- [ ] 精简任务2\n", baseRev: saved.note.rev }, null);
+  const healed = rawSql.exec<{ tasks_json: string }>("SELECT tasks_json FROM note_derived WHERE note_id=?", saved.note.id).one().tasks_json;
+  assert.notEqual(healed, '{"overflow":true}');
+  assert.equal((JSON.parse(healed) as unknown[]).length, 2);
+
+  // 5) 多篇高密度待办笔记同时缺失派生数据时，流式分批重建每批 <= 25 篇
+  for (let i = 0; i < 60; i++) {
+    await svc.saveMd({ path: `密度/d-${i}.md`, content: `- [ ] 任务 ${i}\n`.repeat(50), baseRev: 0 }, null);
+  }
+  rawSql.exec("DELETE FROM note_derived");
+  maxBatchIds = 0;
+  const coldRebuild = makeNotes(guardedSql);
+  assert.ok(coldRebuild.allTasks().length >= 3000);
+  assert.ok(maxBatchIds > 0 && maxBatchIds <= 25, `流式重建单批应 <= 25，实际 ${maxBatchIds}`);
+});

@@ -1459,7 +1459,7 @@ test("搜索、待办、页面索引只读命中或改过的笔记正文", async
   assert.equal(s.pageIndex().find((p) => p.path === "b.md")!.type, "项目");
   const reads: string[] = [];
   const exec = sql.exec.bind(sql);
-  sql.exec = ((q: string, ...args: unknown[]) => { if (/SELECT \* FROM notes WHERE deleted = 0 AND id IN/.test(q)) reads.push(...(args as string[])); return exec(q, ...args); }) as typeof sql.exec;
+  sql.exec = ((q: string, ...args: unknown[]) => { if (/SELECT (?:\*|id, rev, hash, content) FROM notes WHERE deleted = 0 AND id IN/.test(q)) reads.push(...(args as string[])); return exec(q, ...args); }) as typeof sql.exec;
   assert.equal(s.allTasks().length, 2);
   assert.equal(s.pageIndex().length, 3);
   assert.deepEqual(reads, []);
