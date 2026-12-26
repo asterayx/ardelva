@@ -1163,3 +1163,36 @@ test("R5 P0-02 & P0-03: HTML 属性/原始代码、外部 URL、转义括号与�
   assert.equal(privBlob.arrayBufferCalls, 0, "private.pdf 在所有场景下均不得被读取");
   assert.equal(visBlob.arrayBufferCalls, expectedVisReads, "visible.pdf 阳性对照全部正常读取");
 });
+
+test("R6 boundary: <details> 内围栏空行与 <pre><code> 语法边界显式回归", async () => {
+  const { s, blobs } = makeNotesFixture();
+  await s.saveBlob("private.pdf", new Uint8Array([1, 2, 3, 4]), "application/pdf", "web");
+  await s.saveBlob("visible.pdf", new Uint8Array([5, 6, 7, 8]), "application/pdf", "web");
+  const privBlob = [...blobs.values()][0];
+  const visBlob = [...blobs.values()][1];
+
+  // 1. 围栏前后带空行：CommonMark 解析为 FencedCode，不命中提及也不打包 private.pdf
+  const withBlankLines = "<details>\n\n~~~\n[[private.pdf]] Alpha\n~~~\n\n</details>\n\n[[visible.pdf]]\n";
+  assert.equal(findUnlinkedMentionsInMarkdown(withBlankLines, ["Alpha"], 10, { allPerLine: true }).length, 0);
+  const s1 = await s.saveMd({ path: "details-fenced.md", baseRev: 0, content: withBlankLines }, "web");
+  const z1 = readZip((await s.exportZip({ id: s1.note.id })).data);
+  assert.deepEqual(z1.names().sort(), ["assets/visible.pdf", "details-fenced.md"]);
+  assert.equal(await z1.text("details-fenced.md"), withBlankLines.replace("[[visible.pdf]]", "[visible.pdf](assets/visible.pdf)"));
+
+  // 2. HTML 块内使用 <pre><code>：不命中提及也不打包 private.pdf
+  const withPreCode = "<details>\n<pre><code>[[private.pdf]] Alpha</code></pre>\n</details>\n\n[[visible.pdf]]\n";
+  assert.equal(findUnlinkedMentionsInMarkdown(withPreCode, ["Alpha"], 10, { allPerLine: true }).length, 0);
+  const s2 = await s.saveMd({ path: "details-pre-code.md", baseRev: 0, content: withPreCode }, "web");
+  const z2 = readZip((await s.exportZip({ id: s2.note.id })).data);
+  assert.deepEqual(z2.names().sort(), ["assets/visible.pdf", "details-pre-code.md"]);
+  assert.equal(await z2.text("details-pre-code.md"), withPreCode.replace("[[visible.pdf]]", "[visible.pdf](assets/visible.pdf)"));
+  assert.equal(privBlob.arrayBufferCalls, 0, "合法代码块写法不得读取 private.pdf");
+  assert.equal(visBlob.arrayBufferCalls, 2);
+
+  // 3. 无空行写法按 CommonMark 属于普通 HTMLBlock 内可见文字（非代码块），显式固定其行为边界
+  const withoutBlankLines = "<details>\n~~~\n[[private.pdf]] Alpha\n~~~\n</details>\n\n[[visible.pdf]]\n";
+  assert.equal(findUnlinkedMentionsInMarkdown(withoutBlankLines, ["Alpha"], 10, { allPerLine: true }).length, 1);
+  const s3 = await s.saveMd({ path: "details-raw-html.md", baseRev: 0, content: withoutBlankLines }, "web");
+  const z3 = readZip((await s.exportZip({ id: s3.note.id })).data);
+  assert.deepEqual(z3.names().sort(), ["assets/private.pdf", "assets/visible.pdf", "details-raw-html.md"]);
+});

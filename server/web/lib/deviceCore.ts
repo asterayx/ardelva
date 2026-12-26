@@ -259,11 +259,30 @@ export async function prepare(db: Database) {
 
 export async function syncNativeTables(store: Store, send: (input: unknown) => Promise<unknown>) {
   const SQL = await getSqlEngine();
-  const db = new SQL.Database((await store.read("sqlite")) as Uint8Array | undefined);
+  const baseBytes = (await store.read("sqlite")) as Uint8Array | undefined;
+  const db = new SQL.Database(baseBytes);
+  let persistedPendingOp = false;
   try {
     await prepare(db);
-    const result = await syncTables(sqlAdapter(db), send);
-    if (result.changed) await commitLocal(store, db, new Map([["sqlite", db.export()]]), true);
+    const hadPendingOp = sqlAdapter(db).exec("SELECT 1 FROM tbl_meta WHERE k = 'sync.pending_op'").toArray().length > 0;
+    const result = await syncTables(sqlAdapter(db), send, false, {
+      persistPendingOp: async (op) => {
+        // 复用原生桥接 Store 的完整 sqlite+catalog+definitions 原子写契约：
+        // 仅在同步前干净快照中写入 sync.pending_op，避免提前落盘半途下载的远端变更
+        const metaDb = new SQL.Database(baseBytes);
+        try {
+          await prepare(metaDb);
+          sqlAdapter(metaDb).exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES('sync.pending_op', ?)", JSON.stringify(op));
+          await commitLocal(store, metaDb, new Map<string, unknown>([["sqlite", metaDb.export()]]), true);
+          persistedPendingOp = true;
+        } finally {
+          metaDb.close();
+        }
+      },
+    });
+    if (result.changed || hadPendingOp || persistedPendingOp) {
+      await commitLocal(store, db, new Map<string, unknown>([["sqlite", db.export()]]), true);
+    }
     const conflicts = sqlAdapter(db).exec("SELECT v FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray()
       .map((row) => JSON.parse(String(row.v)));
     return { ...result, conflicts };

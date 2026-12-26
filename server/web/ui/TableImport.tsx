@@ -7,10 +7,12 @@ import { Tables, type ColumnType, type ImportPlan, type ImportPreview, type Tabl
 import { Modal, errorText,askConfirm } from "./common";
 import { t } from "../lib/i18n";
 
-const TYPES: ColumnType[] = ["text", "number", "date", "select", "multi", "checkbox"];
-const typeName = (k: ColumnType) => ({
+const TYPES: ColumnType[] = ["text", "number", "date", "select", "multi", "checkbox", "url", "email", "phone", "rating", "progress"];
+const typeName = (k: ColumnType): string => ({
   text: t("文本"), number: t("数字"), date: t("日期"), select: t("单选"), multi: t("多选"), checkbox: t("勾选"), relation: t("关联"), formula: t("公式"),
-})[k];
+  url: t("链接"), email: t("邮箱"), phone: t("电话"), rating: t("评分"), progress: t("进度"), attachment: t("附件"),
+  auto_number: t("自动编号"), created_time: t("创建时间"), updated_time: t("更新时间"), lookup: t("查找"), rollup: t("汇总"),
+})[k] ?? k;
 
 const SHOW = 10;
 

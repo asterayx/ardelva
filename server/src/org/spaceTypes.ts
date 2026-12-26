@@ -100,6 +100,8 @@ export interface RecordData {
   display?: Record<string, string>;
   versions: Record<string, number>;
   deleted: number;
+  created?: number;
+  mtime?: number;
 }
 export interface EditLog {
   seq: number;

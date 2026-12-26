@@ -1,9 +1,9 @@
 // Declarative content only: no expressions, imports, URLs or executable renderers.
-import { FILTER_OPS, type Column, type RowOut, type ViewFilter, type ViewSort, type NumberFormat } from '../tables/types';
+import { FILTER_OPS, type Column, type FilterGroup, type RowOut, type ViewFilter, type ViewSort, type NumberFormat } from '../tables/types';
 export type ChartType = 'bar' | 'line' | 'share';
 export type Bucket = 'day' | 'week' | 'month' | 'quarter' | 'year';
 export type Metric = { id: string; fn: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'count_distinct'; columnId?: string };
-type QueryBase = { filters?: ViewFilter[]; match?: 'all' | 'any' };
+type QueryBase = { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: 'all' | 'any' };
 export type RowsQuery = QueryBase & { kind: 'rows'; columns?: string[]; sorts?: ViewSort[]; pageSize?: number };
 export type AggregateQuery = QueryBase & { kind: 'aggregate'; groupBy: [{ columnId: string; bucket?: Bucket }]; metrics: Metric[]; seriesColumnId?: string; groupLimit?: number };
 type Base = { version: 1; source: { kind: 'table'; tableId: string; viewId?: string } };
@@ -84,17 +84,24 @@ export function validateView(input: unknown): ViewSpecV1 {
   const s = obj(v.source, ['kind', 'tableId', 'viewId'], 'source');
   if (s.kind !== 'table') invalid('source.kind');
   str(s.tableId, 'source.tableId'); if (s.viewId !== undefined) str(s.viewId, 'source.viewId');
-  const q = obj(v.query, v.query?.kind === 'rows' ? ['kind', 'filters', 'match', 'columns', 'sorts', 'pageSize'] : ['kind', 'filters', 'match', 'groupBy', 'metrics', 'seriesColumnId', 'groupLimit'], 'query');
+  const q = obj(v.query, v.query?.kind === 'rows' ? ['kind', 'filters', 'filterGroups', 'match', 'columns', 'sorts', 'pageSize'] : ['kind', 'filters', 'filterGroups', 'match', 'groupBy', 'metrics', 'seriesColumnId', 'groupLimit'], 'query');
   if (q.match !== undefined && !['all', 'any'].includes(q.match)) invalid('query.match');
-  if (q.filters !== undefined) for (const f of list(q.filters, 'query.filters', 50)) {
-    obj(f, ['column', 'op', 'value'], 'query.filters'); str(f.column, 'filter.column');
-    if (!FILTER_OPS.includes(f.op)) invalid('filter.op');
+  const checkFilter = (f: any, path: string) => {
+    obj(f, ['column', 'op', 'value'], path); str(f.column, `${path}.column`);
+    if (!FILTER_OPS.includes(f.op)) invalid(`${path}.op`);
     if (!['empty', 'not_empty'].includes(f.op)) {
-      if (f.value === undefined || (f.value !== null && !['string', 'number', 'boolean'].includes(typeof f.value) && !Array.isArray(f.value))) invalid('filter.value');
-      if (Array.isArray(f.value) && (f.value.length > 100 || f.value.some((x: unknown) => !['string', 'number', 'boolean'].includes(typeof x)))) invalid('filter.value');
-      if (typeof f.value === 'number' && !Number.isFinite(f.value)) invalid('filter.value');
-      if (f.op === 'in' && !Array.isArray(f.value)) invalid('filter.value');
+      if (f.value === undefined || (f.value !== null && !['string', 'number', 'boolean'].includes(typeof f.value) && !Array.isArray(f.value))) invalid(`${path}.value`);
+      if (Array.isArray(f.value) && (f.value.length > 100 || f.value.some((x: unknown) => !['string', 'number', 'boolean'].includes(typeof x)))) invalid(`${path}.value`);
+      if (typeof f.value === 'number' && !Number.isFinite(f.value)) invalid(`${path}.value`);
+      if (f.op === 'in' && !Array.isArray(f.value)) invalid(`${path}.value`);
     }
+  };
+  if (q.filters !== undefined) for (const f of list(q.filters, 'query.filters', 50)) checkFilter(f, 'query.filters');
+  if (q.filterGroups !== undefined) for (const g of list(q.filterGroups, 'query.filterGroups', 10)) {
+    obj(g, ['id', 'match', 'filters'], 'query.filterGroups');
+    if (g.id !== undefined) str(g.id, 'query.filterGroups.id');
+    if (g.match !== undefined && !['all', 'any'].includes(g.match)) invalid('query.filterGroups.match');
+    for (const f of list(g.filters, 'query.filterGroups.filters', 50)) checkFilter(f, 'query.filterGroups.filters');
   }
   const p = obj(v.presentation, q.kind === 'rows' ? ['kind', 'title', 'density'] : ['kind', 'title', 'chartType'], 'presentation');
   if (p.title !== undefined) str(p.title, 'presentation.title');

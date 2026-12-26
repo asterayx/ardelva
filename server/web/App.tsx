@@ -127,6 +127,8 @@ export class RootBoundary extends Component<{ children: ReactNode }, { error: un
 type AuthState = "checking" | "in" | "out";
 
 const readingLink = location.pathname === "/l/";
+const openingForm = location.pathname === "/f/" || location.pathname === "/f";
+const PublicTableForm = lazy(() => import("./ui/TableForm").then((m) => ({ default: m.PublicTableForm })));
 if (readingLink) {
   try {
     const pending = sessionStorage.getItem("link.return");
@@ -136,6 +138,13 @@ if (readingLink) {
 }
 
 export function App() {
+  if (openingForm) {
+    return (
+      <Suspense fallback={<div className="dt-pubform-page"><div className="dt-pubform-card"><p className="hint">{t("正在载入表单…")}</p></div></div>}>
+        <PublicTableForm />
+      </Suspense>
+    );
+  }
   const signedInUser = useRef<string | null>(null);
   const [loginFailure, setLoginFailure] = useState<string | null>(null);
   const [offlineError, setOfflineError] = useState<string | null>(null);
