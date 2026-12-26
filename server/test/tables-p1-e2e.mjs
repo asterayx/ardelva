@@ -98,7 +98,7 @@ try {
 
   // 8. Date filter preset UI
   await page.getByRole("button", { name: "筛选" }).click();
-  await page.getByRole("button", { name: "加条件" }).click();
+  await page.getByRole("button", { name: "加条件", exact: true }).click();
   await page.locator(".dt-filter-row select").first().selectOption({ label: "截止" });
   await page.locator(".dt-filter-date select").waitFor();
 

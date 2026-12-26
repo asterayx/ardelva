@@ -41,11 +41,13 @@ export function initTableFts(sql: SqlStorage): boolean {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS tbl_rows_fts_pending (id INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS tbl_rows_fts_state (version INTEGER PRIMARY KEY);
-    CREATE TRIGGER IF NOT EXISTS tbl_rows_fts_ai AFTER INSERT ON tbl_rows BEGIN
-      INSERT OR IGNORE INTO tbl_rows_fts_pending VALUES (NEW.rowid);
+    DROP TRIGGER IF EXISTS tbl_rows_fts_ai;
+    DROP TRIGGER IF EXISTS tbl_rows_fts_au;
+    CREATE TRIGGER tbl_rows_fts_ai AFTER INSERT ON tbl_rows BEGIN
+      INSERT INTO tbl_rows_fts_pending(id) VALUES (NEW.rowid) ON CONFLICT(id) DO NOTHING;
     END;
-    CREATE TRIGGER IF NOT EXISTS tbl_rows_fts_au AFTER UPDATE OF data, deleted ON tbl_rows BEGIN
-      INSERT OR IGNORE INTO tbl_rows_fts_pending VALUES (NEW.rowid);
+    CREATE TRIGGER tbl_rows_fts_au AFTER UPDATE OF data, deleted ON tbl_rows BEGIN
+      INSERT INTO tbl_rows_fts_pending(id) VALUES (NEW.rowid) ON CONFLICT(id) DO NOTHING;
     END;
     CREATE TRIGGER IF NOT EXISTS tbl_rows_fts_ad AFTER DELETE ON tbl_rows BEGIN
       DELETE FROM tbl_rows_fts WHERE rowid = OLD.rowid;
@@ -53,7 +55,7 @@ export function initTableFts(sql: SqlStorage): boolean {
     END;
   `);
   if (!sql.exec("SELECT 1 FROM tbl_rows_fts_state WHERE version = 1").toArray().length) {
-    sql.exec("INSERT OR IGNORE INTO tbl_rows_fts_pending SELECT rowid FROM tbl_rows WHERE deleted = 0");
+    sql.exec("INSERT INTO tbl_rows_fts_pending(id) SELECT rowid FROM tbl_rows WHERE deleted = 0 ON CONFLICT(id) DO NOTHING");
     sql.exec("INSERT INTO tbl_rows_fts_state VALUES (1)");
   }
   ftsState.set(sql, true);

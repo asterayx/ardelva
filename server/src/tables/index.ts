@@ -529,11 +529,11 @@ export class TablesService extends TableReader {
     const now = localParts(Date.now(), tz);
     const p = (n: number) => String(n).padStart(2, "0");
     const stamp = `${now.y}-${p(now.m)}-${p(now.d)} ${p(now.h)}:${p(now.min)}`;
-    // Note titles can change outside tbl_meta seq; bypass Engine cache if any active table links notes.
-    const hasNoteLink = [...this.activeMeta().values()].some((t) =>
-      t.columns.some((c) => c.type === "relation" && c.target && "note" in c.target),
+    // Note titles and external FX quotes (sheetOps) can change outside tbl_meta seq.
+    const hasExternalDep = [...this.activeMeta().values()].some((t) =>
+      t.columns.some((c) => (c.type === "relation" && c.target && "note" in c.target) || !!c.sheetOps),
     );
-    if (hasNoteLink) return new Engine(this.source());
+    if (hasExternalDep) return new Engine(this.source());
     const key = `${this.seq()}|${tz}|${stamp}`;
     if (this.engCache?.key === key) return this.engCache.eng;
     const eng = new Engine(this.source());
@@ -2619,7 +2619,7 @@ export class TablesService extends TableReader {
           const tmp: Column = { id: editing?.id ?? "__suggest", name: editing?.name ?? this.uniqueColumnName(t, typeof parsed.name === "string" ? parsed.name : this.word("新列")), type: "formula", formula };
           const next = { ...t, columns: editing ? t.columns.map((c) => (c.id === editing.id ? { ...c, formula } : c)) : [...t.columns, tmp] };
           this.checkFormulas(next);
-          const eng = this.engine();
+          const eng = new Engine(this.source());
           const col = next.columns.find((c) => c.id === tmp.id)!;
           const preview = [...eng.rowsOf(t.id).values()].slice(0, 5).map((r) => ({ title: eng.title(next, r), value: eng.display(next, col, eng.value(next, r, col)) }));
           return { formula, name: typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim().slice(0, 100) : tmp.name, explain: typeof parsed.explain === "string" ? parsed.explain.trim().slice(0, 300) : "", preview };
@@ -2661,7 +2661,7 @@ export class TablesService extends TableReader {
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e), items: [] };
     }
-    const eng = this.engine();
+    const eng = new Engine(this.source());
     const col = next.columns.find((c) => c.id === tmp.id)!;
     const limit = Math.max(1, Math.min(opts.limit ?? 3, 10));
     const rows = [...eng.rowsOf(t.id).values()].slice(0, limit);
