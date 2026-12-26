@@ -281,7 +281,7 @@ export function copyTables(
     for (const r of rows) {
       const cells: Record<string, string> = {};
       for (const f of fields) {
-        if (f.reverse || f.type === "formula") continue;
+        if (f.reverse || f.type === "formula" || f.type === "created_time" || f.type === "updated_time" || f.type === "lookup" || f.type === "rollup") continue;
         const materialized = materializedValues.get(f.id);
         const v = materialized ? materialized.get(r.id) : r.values[f.id];
         if (v == null) continue;
@@ -295,12 +295,30 @@ export function copyTables(
         cells[f.id] = serialize(raw);
         check(cells[f.id].length <= 4000, "内容过长", 400);
       }
-      const json = JSON.stringify({ cells, versions: {} });
+      const json = JSON.stringify({ cells, versions: {}, created: r.created || now, mtime: r.mtime || r.created || now });
       bytes += new TextEncoder().encode(json).length;
       check(bytes <= 6 * 1024 * 1024, "表格已满", 400);
       db.exec("INSERT INTO space_rows VALUES (?,?,?,?,0)", id, ids.get(r.id)!, actor, json);
     }
     db.exec("UPDATE space_tables SET bytes=? WHERE item=?", bytes, id);
+    const autoFields = fields.filter((f) => f.type === "auto_number");
+    if (autoFields.length) {
+      db.exec("CREATE TABLE IF NOT EXISTS space_table_counters (item TEXT, field TEXT, next INTEGER NOT NULL, PRIMARY KEY (item, field))");
+      for (const af of autoFields) {
+        const prefix = af.prefix ?? "";
+        let maxN = 0;
+        for (const r of rows) {
+          const raw = r.values[af.id];
+          if (typeof raw !== "string" || (prefix && !raw.startsWith(prefix))) continue;
+          const tail = prefix ? raw.slice(prefix.length) : raw;
+          if (/^\d+$/.test(tail)) {
+            const n = Number(tail);
+            if (Number.isSafeInteger(n) && n > maxN) maxN = n;
+          }
+        }
+        db.exec("INSERT OR REPLACE INTO space_table_counters (item, field, next) VALUES (?, ?, ?)", id, af.id, maxN);
+      }
+    }
   }
   for (const key of keys.values()) new TeamEngine(db, key, actor, true).validate();
   return [...keys.values()];

@@ -13,7 +13,7 @@ import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { CompanySearch } from "./org/assistantSearch";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
-import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
+import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange, type ReplicaRowEvent } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
 import { localNoteTools, localFolderTools } from "./notes/tools";
 import { historyDependencies } from "./org/historyAccess";
@@ -344,6 +344,7 @@ export class UserAgent extends DurableObject<Env> {
       atomic: work => ctx.storage.transactionSync(work),
       journal: true,
       sql: ctx.storage.sql,
+      doAddress: ctx.id.toString(),
       removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
       removedView: source => {
         for (const revoke of this.shares.removeLive(source)) {
@@ -367,6 +368,14 @@ export class UserAgent extends DurableObject<Env> {
         return hits.filter((n) => n.kind === "md").map((n) => ({ id: n.id, title: n.title || n.path.replace(/\.md$/i, "").split("/").pop()!, path: n.path }));
       },
       readBlob: (k) => this.readBlob(k),
+      onAutomationNotify: (ev) => this.emit({ type: "table_automation_notify", ...ev }, false),
+      onRowAddedAi: (ev) => {
+        this.ctx.waitUntil(
+          this.tables.runAutoOnAddAi(ev.tableId, ev.colId, ev.rowIds).catch((e) => {
+            console.error("tables autoOnAdd ai", ev.tableId, ev.colId, e);
+          }),
+        );
+      },
       lang: () => this.lang,
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(tbl_tables)").toArray().length > 0);
@@ -1289,6 +1298,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.getMail.existing()?.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.getNotes.existing()?.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.getTables.existing()?.purgeExpired(); } catch (e) { console.error("tables trash", e); }
+      try { this.getTables.existing()?.runDateAutomations(); } catch (e) { console.error("tables date automations", e); }
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
@@ -1603,6 +1613,26 @@ export class UserAgent extends DurableObject<Env> {
       case "/internal/open-link":
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
+      case "/internal/form-read": {
+        if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
+        try {
+          return json(this.tables.readPublicForm(b.digest));
+        } catch (e) {
+          if (e instanceof ReplicaError) return fail(e.message, e.status);
+          return fail("表单读取失败，请稍后重试", 500);
+        }
+      }
+      case "/internal/form-submit": {
+        if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
+        try {
+          const vals = b.values && typeof b.values === "object" && !Array.isArray(b.values) ? (b.values as Record<string, unknown>) : {};
+          const reqId = typeof b.requestId === "string" ? b.requestId : undefined;
+          return json(this.tables.submitPublicForm(b.digest, vals, reqId), 201);
+        } catch (e) {
+          if (e instanceof ReplicaError) return fail(e.message, e.status);
+          return fail("提交失败，请稍后重试", 500);
+        }
+      }
       case "/internal/org-changed": {
         await this.membership.refresh(String(b.orgId ?? ""));
         // In separate mode no personal config changed, but active views must recheck access.
@@ -2281,8 +2311,9 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/personal/tables" && m === "POST") {
       if (this.localLibrary) return fail("请使用本机个人知识库", 403);
-      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[]}>();
+      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[];opId?:string}>();
       if (!Number.isSafeInteger(b.since) || b.since < 0) return fail("同步版本无效", 400);
+      const opId = typeof b.opId === "string" ? b.opId : undefined;
       const tables = this.tables, sql = this.ctx.storage.sql;
       const migrating = Array.isArray(b.directories) && b.directories.length === 2 &&
         b.directories.every(id => typeof id === "string" && /^t[a-z0-9]{9}$/.test(id));
@@ -2293,28 +2324,39 @@ export class UserAgent extends DurableObject<Env> {
             pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
           }, this.lang === "en"));
         }
-        const page = tablePage(sql,b.since);
+        const page = tablePage(sql, b.since, opId);
         if (!page.more) page.suggestions = tables.suggestionCounts();
         return json(page);
       }
       try {
+        const rewritten: TableChange[] = [];
+        const rowEvents = new Map<string, ReplicaRowEvent>();
+        const alreadyCommitted = { value: false };
         const seq = this.ctx.storage.transactionSync(() => {
           const skip = migrating && needsDirectories(sql) ? b.directories : undefined;
-          const next = applyReplicaUpload(sql,b.since,b.items!,b.batch,tables.journal,skip);
-          if (next===b.since) return next;
+          const next = applyReplicaUpload(sql, b.since, b.items!, b.batch, tables.journal, skip, { rewritten, rowEvents, opId, alreadyCommitted });
+          if (next === b.since || alreadyCommitted.value) return next;
           if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
           return next;
         });
-        if (seq !== b.since) {
+        if (seq !== b.since && !alreadyCommitted.value) {
           tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+          if (rowEvents.size) tables.onReplicaRowEvents([...rowEvents.values()]);
           if (b.batch || b.items.some(item => "definition" in item)) {
             this.getMail.existing()?.campaigns.reconcileSources();
             const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }
         }
-        return json({seq,more:false,items:[]});
+        if (alreadyCommitted.value) {
+          return json({ seq, more: true, items: [] });
+        }
+        const deduped = new Map<string, TableChange>();
+        for (const rw of rewritten) deduped.set(rw.id, rw);
+        const receipt = [...deduped.values()];
+        const tooBig = receipt.length > 0 && new TextEncoder().encode(JSON.stringify(receipt)).length > 1_500_000;
+        return json({ seq, more: tooBig, items: tooBig ? [] : receipt });
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);
         throw e;

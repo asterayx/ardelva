@@ -749,6 +749,8 @@ const tables: Record<string, string> = {
   "一张表最多 {n} 行": "A table can have at most {n} rows",
   "一张表最多 {n} 行，这个文件有 {m} 行": "A table can have at most {n} rows; this file has {m}",
   "一次最多加 1000 行": "At most 1000 rows at a time",
+  "单次最多批量修改 500 行": "At most 500 rows can be updated in one batch",
+  "单次最多恢复 500 条修改记录": "At most 500 history entries can be restored in one batch",
   "这一行的内容太多了": "This row has too much content",
   "列类型只能是：{types}": "Column type must be one of: {types}",
   "公式列要写公式": "A formula column needs a formula",

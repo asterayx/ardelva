@@ -5,11 +5,12 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, libraryFetch, APIError, saveBlob } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, FormulaSuggestion, PublicFormField, PublicFormView, QueryResult, RollupFn, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, LookupConfig, PublicFormField, PublicFormView, QueryResult, RollupConfig, RollupFn, RowOut, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export { COND_COLORS, ROLLUP_FNS, SUMMARY_FNS, isReadOnlyColumn, layouts } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
@@ -90,6 +91,12 @@ export const Tables = {
   history: (id: string, q: { row?: string | null; before?: number | null } = {}) =>
     api<{ entries: RowLogEntry[]; more: boolean }>("GET", `/tables/${enc(id)}/history?${q.row ? `row=${enc(q.row)}&` : ""}${q.before ? `before=${q.before}` : ""}`),
   restoreLog: (id: string, n: number) => api<{ ok: true; rowId: string }>("POST", `/tables/${enc(id)}/history/${n}/restore`),
+  restoreLogs: (id: string, ids: number[], target: "local" | "server" = "local") =>
+    api<{ ok: true; restored: number; logIds: number[] }>(
+      "POST",
+      `/tables/${enc(id)}/history/restore-batch${target === "server" ? "?target=server" : ""}`,
+      { ids },
+    ),
   /// 助理建议的记录
   suggestions: (id: string) => api<{ suggestions: RowSuggestionView[] }>("GET", `/tables/${enc(id)}/suggestions`),
   acceptSuggestion: (id: string, sid: string) => api<{ row: RowOut }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/accept`),
@@ -99,6 +106,8 @@ export const Tables = {
   /// 笔记里的 Markdown 表格转成表格（第一行是列名）
   fromMarkdown: (name: string, markdown: string) => api<TableMeta>("POST", "/tables/from-markdown", { name, markdown }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
+  previewFormula: (id: string, formula: string, column?: string, limit = 3) =>
+    api<{ ok: boolean; error?: string; items: { rowId: string; title: string; value: string; error?: string }[] }>("POST", `/tables/${enc(id)}/formula/preview`, { formula, column, limit }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
   update: (id: string, b: { name?: string; description?: string; views?: TableView[] }) => api<TableMeta>("PATCH", `/tables/${enc(id)}`, b),
@@ -108,18 +117,38 @@ export const Tables = {
   renameBook: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/workbook`, {name}),
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
-  query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }) =>
+  query: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
     api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),
+  summaries: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
+    api<{ summaries: Record<string, ColumnSummaryValue>; seq: number }>("POST", `/tables/${enc(id)}/summaries`, b),
   addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string,before?:string,count?:number) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after,before,count }),
-  updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
+  updateColumn: (id: string, col: string, patch: Omit<Partial<Column>, "ai"> & { ai?: Column["ai"] | null; renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
   reorderColumns: (id: string, ids: string[]) => api<TableMeta>("POST", `/tables/${enc(id)}/columns/order`, { ids }),
-  candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
-  insert: (id: string, rows: Record<string, unknown>[], after?: string | null,before?:string) => api<{ rows: RowOut[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after,before }),
+  candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string; preview?: string[] }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
+  aiFillColumn: (id: string, col: string, opts: { rowIds?: string[]; onlyEmpty?: boolean } = {}) =>
+    api<{ filled: number; skipped: number; errors: number; conflicts?: number; aborted?: boolean; firstError?: string; errorCode?: string; logIds: number[]; rows: RowOut[] }>("POST", `/tables/${enc(id)}/columns/${enc(col)}/ai-fill`, opts),
+  listForms: (id: string) => api<{ forms: TableFormConfig[] }>("GET", `/tables/${enc(id)}/forms`),
+  createForm: (id: string, b: { title?: string; intro?: string; successMsg?: string; enabled?: boolean; fields?: FormFieldConfig[] }) =>
+    api<TableFormConfig & { shareKey?: string }>("POST", `/tables/${enc(id)}/forms`, b),
+  updateForm: (id: string, formId: string, b: { title?: string; intro?: string; successMsg?: string; enabled?: boolean; fields?: FormFieldConfig[] }) =>
+    api<TableFormConfig>("PATCH", `/tables/${enc(id)}/forms/${enc(formId)}`, b),
+  deleteForm: (id: string, formId: string) => api<{ ok: true }>("DELETE", `/tables/${enc(id)}/forms/${enc(formId)}`),
+  listAutomations: (id: string) => api<{ automations: TableAutomation[]; logs: AutomationLogEntry[] }>("GET", `/tables/${enc(id)}/automations`),
+  createAutomation: (id: string, b: { name?: string; enabled?: boolean; trigger: AutomationTrigger; action: AutomationAction }) =>
+    api<TableAutomation>("POST", `/tables/${enc(id)}/automations`, b),
+  updateAutomation: (id: string, autoId: string, b: { name?: string; enabled?: boolean; trigger?: AutomationTrigger; action?: AutomationAction }) =>
+    api<TableAutomation>("PATCH", `/tables/${enc(id)}/automations/${enc(autoId)}`, b),
+  deleteAutomation: (id: string, autoId: string) => api<{ ok: true }>("DELETE", `/tables/${enc(id)}/automations/${enc(autoId)}`),
+  runDateAutomations: (id: string) => api<{ triggered: number }>("POST", `/tables/${enc(id)}/automations/run-dates`, {}),
+  insert: (id: string, rows: Record<string, unknown>[], after?: string | null,before?:string) => api<{ rows: RowOut[]; logIds?: number[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after,before }),
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
+  updateRows: (id: string, rows: { id: string; values: Record<string, unknown> }[]) => api<{ rows: RowOut[]; logIds: number[] }>("PATCH", `/tables/${enc(id)}/rows`, { rows }),
+  batchWriteRows: (id: string, payload: { updates?: { id: string; values: Record<string, unknown> }[]; inserts?: Record<string, unknown>[] }) =>
+    api<{ updated: RowOut[]; inserted: RowOut[]; logIds: number[] }>("POST", `/tables/${enc(id)}/rows/batch-write`, payload),
   deleteRows: (id: string, rows: Pick<RowOut, "id" | "rev">[], seq?: number) =>
-    api<{ deleted: number }>("POST", `/tables/${enc(id)}/rows/delete`, {
+    api<{ deleted: number; logIds?: number[] }>("POST", `/tables/${enc(id)}/rows/delete`, {
       ids: rows.map(row => row.id), revisions: rows.map(row => row.rev), seq,
     }),
   moveRows: (id: string, ids: string[], before: string | null,after?:string,position?:number) => api("POST", `/tables/${enc(id)}/rows/move`, { ids, before,after,position }),

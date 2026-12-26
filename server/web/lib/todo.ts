@@ -85,6 +85,7 @@ const writes = new Map<string, NoteQueue>();
 // notes. Never let a read started before a click undo optimistic feedback.
 let editGeneration = 0;
 let reconcile: ReturnType<typeof setTimeout> | undefined;
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
 function editing() {
   for (const [key,q] of writes) {
     if (!q.idle && key===JSON.stringify([auth.userId, auth.localLibraryId, q.noteId])) return true;
@@ -154,6 +155,7 @@ export const useTodos = create<TodoState>((set, get) => ({
   seq: -1,
   refresh: async () => {
     clearTimeout(reconcile);
+    clearTimeout(syncTimer);
     if (editing()) return; // the final writer schedules a fresh read
     if (inflight) { again = true; return inflight; }
     inflight = (async () => {
@@ -207,11 +209,12 @@ export function useTodoSync() {
   const st = useTodos();
   useEffect(() => {
     if (useTodos.getState().seq === seq && !useTodos.getState().error) return;
-    const t = setTimeout(() => {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
       const current = useTodos.getState();
       if (readingSeq !== seq && (current.seq !== seq || current.error)) void current.refresh();
     }, 300);
-    return () => clearTimeout(t);
+    return () => clearTimeout(syncTimer);
   }, [seq]);
   return st;
 }
