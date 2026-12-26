@@ -122,8 +122,8 @@ final class CloudSpeechSession {
         preRoll.clear()
         frameRemainder.removeAll(keepingCapacity: true)
         singleShotBuffer.removeAll(keepingCapacity: true)
-        utteranceAudio.removeAll(keepingCapacity: true)
-        pendingCommitAudio.removeAll(keepingCapacity: true)
+        utteranceAudio = Data()
+        pendingCommitAudio = Data()
         batchQueue.removeAll(keepingCapacity: true)
 
         if config.liveStream {
@@ -157,10 +157,16 @@ final class CloudSpeechSession {
         }
 
         frameRemainder.append(pcm)
-        while frameRemainder.count >= Self.frameBytes {
-            let frame = Data(frameRemainder.prefix(Self.frameBytes))
-            frameRemainder.removeFirst(Self.frameBytes)
+        var offset = 0
+        while frameRemainder.count - offset >= Self.frameBytes {
+            let start = frameRemainder.index(frameRemainder.startIndex, offsetBy: offset)
+            let end = frameRemainder.index(start, offsetBy: Self.frameBytes)
+            let frame = Data(frameRemainder[start..<end])
+            offset += Self.frameBytes
             processFrame(frame)
+        }
+        if offset > 0 {
+            frameRemainder = offset < frameRemainder.count ? Data(frameRemainder.dropFirst(offset)) : Data()
         }
     }
 
@@ -173,8 +179,8 @@ final class CloudSpeechSession {
             sendText(SpeechStreamClientMessage.commit, on: ws, gen: generation)
         }
         transcript.advanceSentence(to: wsCommitCount)
-        utteranceAudio.removeAll(keepingCapacity: true)
-        pendingCommitAudio.removeAll(keepingCapacity: true)
+        utteranceAudio = Data()
+        pendingCommitAudio = Data()
         preRoll.clear()
         cutter = SpeechCutter(frameMs: 20, hangoverMs: config.hangoverMs)
     }
@@ -276,7 +282,7 @@ final class CloudSpeechSession {
             sendAudioIfStreaming(frame)
             if batchOnly && step.cut && utteranceAudio.count >= Self.minBatchBytes {
                 let chunk = utteranceAudio
-                utteranceAudio.removeAll(keepingCapacity: true)
+                utteranceAudio = Data()
                 enqueueBatchTranscribe(chunk, gen: generation)
             }
             return
@@ -286,7 +292,7 @@ final class CloudSpeechSession {
             appendUtteranceBackup(frame)
             sendAudioIfStreaming(frame)
             let finishedAudio = utteranceAudio
-            utteranceAudio.removeAll(keepingCapacity: true)
+            utteranceAudio = Data()
 
             if !batchOnly && wsTask != nil {
                 pendingCommitAudio = finishedAudio
@@ -375,7 +381,7 @@ final class CloudSpeechSession {
         // 若刚发过 commit 还没收到结果就断线，用备份音频走整段补转写，避免丢句
         if pendingCommitAudio.count >= Self.minBatchBytes {
             let rescue = pendingCommitAudio
-            pendingCommitAudio.removeAll(keepingCapacity: true)
+            pendingCommitAudio = Data()
             enqueueBatchTranscribe(rescue, gen: gen)
         }
 
@@ -411,20 +417,20 @@ final class CloudSpeechSession {
 
         case .partial(let sentence, let text, _):
             lastReportedError = nil
-            pendingCommitAudio.removeAll(keepingCapacity: true)
+            pendingCommitAudio = Data()
             let promoted = transcript.applyPartial(sentence: sentence, text: text)
             onUpdate?(transcript.committed, transcript.live)
             if let promoted { onUtterance?(promoted) }
 
         case .delta(let text):
             lastReportedError = nil
-            pendingCommitAudio.removeAll(keepingCapacity: true)
+            pendingCommitAudio = Data()
             transcript.applyDelta(text)
             onUpdate?(transcript.committed, transcript.live)
 
         case .done(let text):
             lastReportedError = nil
-            pendingCommitAudio.removeAll(keepingCapacity: true)
+            pendingCommitAudio = Data()
             let final = transcript.applyDone(text)
             onUpdate?(transcript.committed, transcript.live)
             if isFinishing {
@@ -440,7 +446,7 @@ final class CloudSpeechSession {
             }
             // 无缝抢救刚结束但尚未转写的句子（即便用户已开始说下一句也不丢上一句）
             let committedRescue = pendingCommitAudio
-            pendingCommitAudio.removeAll(keepingCapacity: true)
+            pendingCommitAudio = Data()
             if isFinishing {
                 if committedRescue.count >= Self.minBatchBytes {
                     enqueueBatchTranscribe(committedRescue, gen: gen)
@@ -452,7 +458,7 @@ final class CloudSpeechSession {
                 enqueueBatchTranscribe(committedRescue, gen: gen)
             } else if !cutter.speaking && utteranceAudio.count >= Self.minBatchBytes {
                 let tail = utteranceAudio
-                utteranceAudio.removeAll(keepingCapacity: true)
+                utteranceAudio = Data()
                 enqueueBatchTranscribe(tail, gen: gen)
             }
             if transient && config.continuous && !batchOnly {
@@ -470,7 +476,7 @@ final class CloudSpeechSession {
             }
             if pendingCommitAudio.count >= Self.minBatchBytes {
                 let rescue = pendingCommitAudio
-                pendingCommitAudio.removeAll(keepingCapacity: true)
+                pendingCommitAudio = Data()
                 enqueueBatchTranscribe(rescue, gen: gen)
             }
             if config.continuous && !batchOnly {

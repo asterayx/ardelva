@@ -99,21 +99,21 @@ struct SpeechPreRollBuffer: Equatable, Sendable {
             var drop = data.count - maxBytes
             if drop % 2 != 0 { drop += 1 }
             if drop < data.count {
-                data.removeFirst(drop)
+                data = Data(data.dropFirst(drop))
             } else {
-                data.removeAll(keepingCapacity: true)
+                data = Data()
             }
         }
     }
 
     mutating func drain() -> Data {
         let out = data
-        data.removeAll(keepingCapacity: true)
+        data = Data()
         return out
     }
 
     mutating func clear() {
-        data.removeAll(keepingCapacity: false)
+        data = Data()
     }
 }
 

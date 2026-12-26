@@ -70,7 +70,7 @@ private final class CaptionBuffer: @unchecked Sendable {
         lock.withLock {
             stopped = false
             scheduled = false
-            pending.removeAll(keepingCapacity: true)
+            pending = Data()
         }
     }
 
@@ -81,7 +81,7 @@ private final class CaptionBuffer: @unchecked Sendable {
             guard !stopped else { return false }
             pending.append(data)
             if pending.count > batchBytes * 20 {
-                pending.removeFirst(pending.count - batchBytes * 20)
+                pending = Data(pending.dropFirst(pending.count - batchBytes * 20))
             }
             guard !scheduled, pending.count >= batchBytes else { return false }
             scheduled = true
@@ -95,11 +95,10 @@ private final class CaptionBuffer: @unchecked Sendable {
                 scheduled = false
                 return nil
             }
-            defer {
-                pending.removeAll(keepingCapacity: true)
-                scheduled = false
-            }
-            return pending
+            let out = pending
+            pending = Data()
+            scheduled = false
+            return out
         }
     }
 
@@ -107,7 +106,7 @@ private final class CaptionBuffer: @unchecked Sendable {
         lock.withLock {
             stopped = true
             scheduled = false
-            pending.removeAll(keepingCapacity: false)
+            pending = Data()
         }
     }
 }
