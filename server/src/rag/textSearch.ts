@@ -195,37 +195,47 @@ export function indexTextRow(db: SqlStorage, target: TextSearchTarget, rowid: nu
 }
 
 export function syncNoteTextSearch(db: SqlStorage, noteId: string): void {
-  if (!initTextSearch(db, "notes")) return;
-  const row = db.exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
-    "SELECT rowid, path, title, content, deleted, kind FROM notes WHERE id = ?",
-    noteId,
-  ).toArray()[0];
-  if (!row) return;
-  if (row.deleted || row.kind === "dir") {
-    const fts = tableName("notes");
-    db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, row.rowid);
-    db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, row.rowid);
-    return;
+  try {
+    if (!initTextSearch(db, "notes")) return;
+    const row = db.exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
+      "SELECT rowid, path, title, content, deleted, kind FROM notes WHERE id = ?",
+      noteId,
+    ).toArray()[0];
+    if (!row) return;
+    if (row.deleted || row.kind === "dir") {
+      const fts = tableName("notes");
+      db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, row.rowid);
+      db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, row.rowid);
+      return;
+    }
+    indexTextRow(db, "notes", row.rowid, `${row.path}\n${row.title}`, row.content ?? "");
+  } catch {
+    // Authoritative row is already committed and trigger-queued in *_fts_pending;
+    // search will fall back to exact scan until backfill succeeds.
   }
-  indexTextRow(db, "notes", row.rowid, `${row.path}\n${row.title}`, row.content ?? "");
 }
 
 export function syncSpaceItemTextSearch(db: SqlStorage, itemId: string): void {
-  if (!initTextSearch(db, "space_items")) return;
-  const row = db.exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
-    `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
-     FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
-     WHERE i.id = ?`,
-    itemId,
-  ).toArray()[0];
-  if (!row) return;
-  if (row.deleted) {
-    const fts = tableName("space_items");
-    db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, row.rowid);
-    db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, row.rowid);
-    return;
+  try {
+    if (!initTextSearch(db, "space_items")) return;
+    const row = db.exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
+      `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
+       FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+       WHERE i.id = ?`,
+      itemId,
+    ).toArray()[0];
+    if (!row) return;
+    if (row.deleted) {
+      const fts = tableName("space_items");
+      db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, row.rowid);
+      db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, row.rowid);
+      return;
+    }
+    indexTextRow(db, "space_items", row.rowid, row.title, row.text ?? "");
+  } catch {
+    // Authoritative row is already committed and trigger-queued in *_fts_pending;
+    // search will fall back to exact scan until backfill succeeds.
   }
-  indexTextRow(db, "space_items", row.rowid, row.title, row.text ?? "");
 }
 
 function isReady(db: SqlStorage, target: TextSearchTarget): boolean {
@@ -234,67 +244,71 @@ function isReady(db: SqlStorage, target: TextSearchTarget): boolean {
 }
 
 export function backfillTextSearch(db: SqlStorage, target: TextSearchTarget, limit = 256): boolean {
-  if (!initTextSearch(db, target)) return false;
-  if (isReady(db, target)) return true;
-  const fts = tableName(target);
-  const pending = fts + "_pending";
-  const ids = db.exec<{ id: number }>(`SELECT id FROM ${pending} ORDER BY id LIMIT ?`, limit).toArray().map((r) => r.id);
-  if (!ids.length) return true;
+  try {
+    if (!initTextSearch(db, target)) return false;
+    if (isReady(db, target)) return true;
+    const fts = tableName(target);
+    const pending = fts + "_pending";
+    const ids = db.exec<{ id: number }>(`SELECT id FROM ${pending} ORDER BY id LIMIT ?`, limit).toArray().map((r) => r.id);
+    if (!ids.length) return true;
 
-  if (target === "notes") {
-    const found = new Set<number>();
-    for (let i = 0; i < ids.length; i += 80) {
-      const part = ids.slice(i, i + 80);
-      const ph = part.map(() => "?").join(",");
-      const rows = db.exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
-        `SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN (${ph})`,
-        ...part,
-      ).toArray();
-      for (const r of rows) {
-        found.add(r.rowid);
-        if (r.deleted || r.kind === "dir") {
-          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
-          db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
-        } else {
-          indexTextRow(db, "notes", r.rowid, `${r.path}\n${r.title}`, r.content ?? "");
+    if (target === "notes") {
+      const found = new Set<number>();
+      for (let i = 0; i < ids.length; i += 80) {
+        const part = ids.slice(i, i + 80);
+        const ph = part.map(() => "?").join(",");
+        const rows = db.exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
+          `SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN (${ph})`,
+          ...part,
+        ).toArray();
+        for (const r of rows) {
+          found.add(r.rowid);
+          if (r.deleted || r.kind === "dir") {
+            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
+            db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
+          } else {
+            indexTextRow(db, "notes", r.rowid, `${r.path}\n${r.title}`, r.content ?? "");
+          }
+        }
+      }
+      for (const id of ids) {
+        if (!found.has(id)) {
+          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
+          db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
+        }
+      }
+    } else {
+      const found = new Set<number>();
+      for (let i = 0; i < ids.length; i += 80) {
+        const part = ids.slice(i, i + 80);
+        const ph = part.map(() => "?").join(",");
+        const rows = db.exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
+          `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
+           FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+           WHERE i.rowid IN (${ph})`,
+          ...part,
+        ).toArray();
+        for (const r of rows) {
+          found.add(r.rowid);
+          if (r.deleted) {
+            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
+            db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
+          } else {
+            indexTextRow(db, "space_items", r.rowid, r.title, r.text ?? "");
+          }
+        }
+      }
+      for (const id of ids) {
+        if (!found.has(id)) {
+          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
+          db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
         }
       }
     }
-    for (const id of ids) {
-      if (!found.has(id)) {
-        db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
-        db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
-      }
-    }
-  } else {
-    const found = new Set<number>();
-    for (let i = 0; i < ids.length; i += 80) {
-      const part = ids.slice(i, i + 80);
-      const ph = part.map(() => "?").join(",");
-      const rows = db.exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
-        `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
-         FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
-         WHERE i.rowid IN (${ph})`,
-        ...part,
-      ).toArray();
-      for (const r of rows) {
-        found.add(r.rowid);
-        if (r.deleted) {
-          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
-          db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
-        } else {
-          indexTextRow(db, "space_items", r.rowid, r.title, r.text ?? "");
-        }
-      }
-    }
-    for (const id of ids) {
-      if (!found.has(id)) {
-        db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
-        db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
-      }
-    }
+    return isReady(db, target);
+  } catch {
+    return false;
   }
-  return isReady(db, target);
 }
 
 export function textSearchTable(target: TextSearchTarget): string {

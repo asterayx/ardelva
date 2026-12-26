@@ -70,6 +70,7 @@ export class Spaces {
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
     private enterprise = false,
+    private thinEnabled = false,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER,version INTEGER);
       CREATE TABLE IF NOT EXISTS space_categories(space TEXT PRIMARY KEY,category TEXT);
@@ -89,6 +90,7 @@ export class Spaces {
         INSERT INTO space_list_rev VALUES(OLD.space,1) ON CONFLICT(space) DO UPDATE SET rev=rev+1;
       END;
       CREATE TABLE IF NOT EXISTS space_versions(item TEXT,rev INTEGER,text TEXT,author TEXT,modified INTEGER,PRIMARY KEY(item,rev));
+      CREATE TABLE IF NOT EXISTS space_version_meta(item TEXT NOT NULL,rev INTEGER NOT NULL,client TEXT,merged INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(item,rev));
       CREATE TABLE IF NOT EXISTS space_files(item TEXT,part INTEGER,data TEXT,PRIMARY KEY(item,part));
       CREATE TABLE IF NOT EXISTS space_comments(item TEXT,id TEXT PRIMARY KEY,author TEXT,text TEXT,created INTEGER,reply TEXT,mention TEXT,resolved INTEGER,ai INTEGER);
       CREATE TABLE IF NOT EXISTS space_comment_ops(item TEXT,actor TEXT,operation TEXT,comment TEXT,target INTEGER,base INTEGER,PRIMARY KEY(item,actor,operation));
@@ -235,15 +237,27 @@ export class Spaces {
        AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100
        AND NOT EXISTS (SELECT 1 FROM space_activity a WHERE a.item = space_versions.item AND a.rev = space_versions.rev)`;
     const n = this.db.exec<{ n: number }>(`SELECT COUNT(*) n FROM space_versions WHERE ${cond}`, before).one().n;
-    if (n) this.db.exec(`DELETE FROM space_versions WHERE ${cond}`, before);
+    if (n) {
+      this.db.exec(
+        `DELETE FROM space_version_meta WHERE (item, rev) IN (SELECT item, rev FROM space_versions WHERE ${cond})`,
+        before,
+      );
+      this.db.exec(`DELETE FROM space_versions WHERE ${cond}`, before);
+    }
     return n;
   }
 
-  /// 单篇安全抽稀：只删 10 分钟前同一作者连续保存的中间草稿；保留第 1 版、当前版、跨作者边界及所有带审阅/审批/活动记录的版本
-  thinItemVersions(item: string, now = Date.now(), grace = VERSION_GRACE, window = VERSION_WINDOW): number {
+  /// 单篇安全抽稀（需显式开启 ORG_VERSION_THIN）：
+  /// 仅清理带明确客户端来源标识（client）的同会话连续自动保存中间草稿；
+  /// 永久保留第 1 版、当前版、近期合并基准（mergeKeepRevs / mergeGrace）、跨作者/跨客户端边界、
+  /// 系统/空作者、合并版本、时间异常版本及所有被 space_activity 引用的版本。
+  thinItemVersions(item: string, now = Date.now(), opts?: ThinVersionOptions): number {
     const rows = this.db
-      .exec<{ rev: number; author: string; modified: number }>(
-        "SELECT rev,author,modified FROM space_versions WHERE item=? ORDER BY rev ASC",
+      .exec<{ rev: number; author: string | null; modified: number | null; client: string | null; merged: number }>(
+        `SELECT v.rev,v.author,v.modified,m.client,coalesce(m.merged,0) AS merged
+         FROM space_versions v
+         LEFT JOIN space_version_meta m ON m.item=v.item AND m.rev=v.rev
+         WHERE v.item=? ORDER BY v.rev ASC`,
         item,
       )
       .toArray();
@@ -256,24 +270,30 @@ export class Spaces {
     );
     const cur = this.db.exec<{ rev: number }>("SELECT rev FROM space_items WHERE id=?", item).toArray()[0];
     if (cur) protectedRevs.add(cur.rev);
-    const drop = thinSpaceVersions(rows, protectedRevs, now, grace, window);
+    const drop = thinSpaceVersions(rows, protectedRevs, now, opts);
     for (let i = 0; i < drop.length; i += 50) {
       const part = drop.slice(i, i + 50);
-      this.db.exec(`DELETE FROM space_versions WHERE item=? AND rev IN (${part.map(() => "?").join(",")})`, item, ...part);
+      const ph = part.map(() => "?").join(",");
+      this.db.exec(`DELETE FROM space_versions WHERE item=? AND rev IN (${ph})`, item, ...part);
+      this.db.exec(`DELETE FROM space_version_meta WHERE item=? AND rev IN (${ph})`, item, ...part);
     }
     return drop.length;
   }
 
-  /// 全组织每日安全抽稀：只扫描存在 10 分钟前多版保存的文档，跳过未频繁编辑的文档
-  thinVersions(now = Date.now(), grace = VERSION_GRACE, window = VERSION_WINDOW): number {
+  /// 全组织每日安全抽稀（需显式开启 ORG_VERSION_THIN）：仅扫描存在带客户端来源标识的旧版本文档
+  thinVersions(now = Date.now(), opts?: ThinVersionOptions): number {
+    const minAge = Math.max(opts?.grace ?? VERSION_GRACE, opts?.mergeGrace ?? MERGE_BASE_GRACE);
     const items = this.db
       .exec<{ item: string }>(
-        "SELECT item FROM space_versions WHERE rev > 1 AND modified <= ? GROUP BY item HAVING COUNT(*) >= 2",
-        now - grace,
+        `SELECT v.item FROM space_versions v
+         JOIN space_version_meta m ON m.item=v.item AND m.rev=v.rev
+         WHERE v.rev > 1 AND m.client IS NOT NULL AND m.client != '' AND v.modified <= ?
+         GROUP BY v.item HAVING COUNT(*) >= 1`,
+        now - minAge,
       )
       .toArray();
     let total = 0;
-    for (const { item } of items) total += this.thinItemVersions(item, now, grace, window);
+    for (const { item } of items) total += this.thinItemVersions(item, now, opts);
     return total;
   }
 
@@ -1413,6 +1433,16 @@ export class Spaces {
         }
       }
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);
+      const client = typeof b.client === "string" && b.client.trim() ? short(b.client, 128) : null;
+      if (op === "save" && (client || merged)) {
+        db.exec(
+          "INSERT OR REPLACE INTO space_version_meta(item,rev,client,merged) VALUES(?,?,?,?)",
+          id,
+          item.rev + 1,
+          client,
+          Number(merged),
+        );
+      }
       db.exec(
         "UPDATE space_items SET rev=rev+1,modified=?,title=?,extra=?,deleted=? WHERE id=?",
         now,
@@ -1422,7 +1452,7 @@ export class Spaces {
         id,
       );
       syncSpaceItemTextSearch(db, id);
-      if (op === "save" && item.rev + 1 >= 3) this.thinItemVersions(id, now);
+      if (this.thinEnabled && op === "save" && item.rev + 1 >= 3) this.thinItemVersions(id, now);
       if (op !== "save")
         record(
           db,
@@ -1467,32 +1497,99 @@ export class Spaces {
 
 const VERSION_GRACE = 10 * 60_000;
 const VERSION_WINDOW = 10 * 60_000;
+const MERGE_BASE_KEEP_REVS = 20;
+const MERGE_BASE_GRACE = 24 * 60 * 60_000;
+const SYSTEM_AUTHORS = new Set(["组织通讯录", "system", "assistant", "助理"]);
 
-/// 同作者连续保存的安全抽稀：rows 须按 rev 升序。
-/// 永远保留：第 1 版（rev <= 1）、当前版（最后一条）、grace 内版本、
-/// 跨作者编辑边界（与前后任一版作者不同）、被 space_activity 引用的审阅/审批/变更版本，
-/// 以及同一作者连续编辑中每隔 window 的里程碑。
+export interface SpaceVersionRow {
+  rev: number;
+  author: string | null;
+  modified: number | null;
+  client?: string | null;
+  merged?: number | boolean | null;
+}
+
+export interface ThinVersionOptions {
+  grace?: number;
+  window?: number;
+  mergeKeepRevs?: number;
+  mergeGrace?: number;
+}
+
+function validTimestamp(t: unknown): t is number {
+  return typeof t === "number" && Number.isFinite(t) && t > 0;
+}
+
+/// 同客户端连续自动保存的安全抽稀：rows 须按 rev 升序。
+/// 保守保留以下全部版本：
+/// 1. 第 1 版（rev <= 1）、当前版（最后一条）与所有被 space_activity 引用的版本；
+/// 2. 独立于 10 分钟宽限期的近期合并基准（最近 mergeKeepRevs 版，或距 now 不足 mergeGrace 的版本）；
+/// 3. 缺来源标识（client 为空）、合并版（merged=1）、空作者或系统作者（如「组织通讯录」）；
+/// 4. 缺失/非法/回拨/乱序时间戳（任一连续编辑间隔不在 [0, window) 内）；
+/// 5. 跨作者/跨客户端编辑边界，以及连续会话的开头、每隔 window 的节点与会话结尾版。
 export function thinSpaceVersions(
-  rows: readonly { rev: number; author: string; modified: number }[],
+  rows: readonly SpaceVersionRow[],
   protectedRevs: ReadonlySet<number>,
   now: number,
-  grace = VERSION_GRACE,
-  window = VERSION_WINDOW,
+  opts: ThinVersionOptions = {},
 ): number[] {
+  const grace = opts.grace ?? VERSION_GRACE;
+  const window = opts.window ?? VERSION_WINDOW;
+  const mergeKeepRevs = opts.mergeKeepRevs ?? MERGE_BASE_KEEP_REVS;
+  const mergeGrace = opts.mergeGrace ?? MERGE_BASE_GRACE;
+  if (!validTimestamp(now) || !(window > 0)) return [];
+  const minAge = Math.max(grace, mergeGrace);
+
   const drop: number[] = [];
   let keptAt = -Infinity;
+  let maxTime = -Infinity;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i], prev = rows[i - 1], next = rows[i + 1];
-    const isProtected = r.rev <= 1 || !prev || !next || protectedRevs.has(r.rev);
-    const sameAuthorMiddle = !isProtected
-      && !!r.author && prev.author === r.author && next.author === r.author
-      && now - r.modified >= grace
-      && next.modified - r.modified < window;
-    if (sameAuthorMiddle && r.modified - keptAt < window) {
-      drop.push(r.rev);
-      continue;
+    const author = typeof r.author === "string" ? r.author.trim() : "";
+    const client = typeof r.client === "string" ? r.client.trim() : "";
+    const prevAuthor = typeof prev?.author === "string" ? prev.author.trim() : "";
+    const nextAuthor = typeof next?.author === "string" ? next.author.trim() : "";
+    const prevClient = typeof prev?.client === "string" ? prev.client.trim() : "";
+    const nextClient = typeof next?.client === "string" ? next.client.trim() : "";
+
+    const rTime = validTimestamp(r.modified) ? r.modified : null;
+    const prevTime = validTimestamp(prev?.modified) ? prev!.modified : null;
+    const nextTime = validTimestamp(next?.modified) ? next!.modified : null;
+    const rolledBack = rTime !== null && rTime < maxTime;
+
+    const isProtected =
+      r.rev <= 1 ||
+      !prev ||
+      !next ||
+      protectedRevs.has(r.rev) ||
+      rows.length - 1 - i < mergeKeepRevs ||
+      !author ||
+      SYSTEM_AUTHORS.has(author) ||
+      !client ||
+      Boolean(r.merged) ||
+      rTime === null ||
+      prevTime === null ||
+      nextTime === null ||
+      rolledBack ||
+      now - rTime < minAge;
+
+    if (!isProtected && rTime !== null && prevTime !== null && nextTime !== null) {
+      const sameSource = prevAuthor === author && nextAuthor === author && prevClient === client && nextClient === client;
+      const monotonic = rTime >= prevTime && nextTime >= rTime;
+      const sinceKept = rTime - keptAt;
+      const toNext = nextTime - rTime;
+      if (sameSource && monotonic && sinceKept >= 0 && sinceKept < window && toNext >= 0 && toNext < window) {
+        drop.push(r.rev);
+        maxTime = Math.max(maxTime, rTime);
+        continue;
+      }
     }
-    keptAt = r.modified;
+    if (rTime === null || rolledBack) {
+      keptAt = -Infinity;
+    } else {
+      keptAt = rTime;
+      maxTime = Math.max(maxTime, rTime);
+    }
   }
   return drop;
 }

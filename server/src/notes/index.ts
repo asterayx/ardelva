@@ -260,11 +260,15 @@ export class NotesService {
     };
   }
   private persistDerived(id: string, rev: number, hash: string, value: ReturnType<NotesService["computeDerived"]>) {
-    this.d.sql.exec(
-      "INSERT OR REPLACE INTO note_derived (note_id, rev, hash, page_json, tasks_json, file_links) VALUES (?, ?, ?, ?, ?, ?)",
-      id, rev, hash, JSON.stringify(value.page), JSON.stringify(value.tasks), JSON.stringify(value.fileLinks),
-    );
     this.derivedCache.set(id, { key: `${rev}:${hash}`, value });
+    try {
+      this.d.sql.exec(
+        "INSERT OR REPLACE INTO note_derived (note_id, rev, hash, page_json, tasks_json, file_links) VALUES (?, ?, ?, ?, ?, ?)",
+        id, rev, hash, JSON.stringify(value.page), JSON.stringify(value.tasks), JSON.stringify(value.fileLinks),
+      );
+    } catch {
+      // 派生表写入失败不影响权威提交，下次冷启动按原文自愈
+    }
   }
   /// 每篇 Markdown 笔记按正文算出来的东西（待办、属性、摘要、附件链接）：
   /// 先查内存缓存，冷启动再批量读 note_derived（核对 rev:hash），只对缺项或过期项读正文重建。
@@ -1421,11 +1425,12 @@ export class NotesService {
          content = NULL, blob_key = excluded.blob_key, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0, device = excluded.device, title = excluded.title`,
         id, path, pathKey(path), rev, this.nextSeq(), key, data.byteLength, hash, now, now, device, baseName(path),
       );
-      syncNoteTextSearch(this.d.sql, id);
     } catch (e) {
       await this.d.bucket.delete(key).catch(() => undefined);
       throw e;
     }
+    // 派生检索索引必须在权威提交和对象清理边界之外同步，失败时保留待回填记录，绝不删除已提交附件对象
+    syncNoteTextSearch(this.d.sql, id);
     this.d.saved?.(id, path, "");
     const saved = this.meta(this.byId(id)!);
     if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);

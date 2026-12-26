@@ -297,3 +297,80 @@ test("企业库升级回填：超过 256 篇存量待回填文档在回填期间
   assert.deepEqual(search("orion-404"), ["legacy-0"]);
   assert.equal(db.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 0);
 });
+
+test("SSOT 故障隔离：saveBlob 提交后 FTS5 同步失败绝不删除已上传 R2 对象且搜索自动回退命中", async () => {
+  const rawSql = fakeSql();
+  const bucket = makeBucket();
+  let failFtsWrite = false;
+  const faultySql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (failFtsWrite && /INSERT\s+OR\s+REPLACE\s+INTO\s+notes_fts\b/i.test(q)) {
+        throw new Error("simulated FTS5 disk error");
+      }
+      return rawSql.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+
+  const svc = makeNotes(faultySql, bucket);
+  failFtsWrite = true;
+  const payload = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+  const meta = await svc.saveBlob("附件/重要合同-FINAL.pdf", payload, "application/pdf", "web");
+
+  // 1) 权威行与 R2 对象必须完好无损
+  const row = rawSql.exec<{ blob_key: string }>("SELECT blob_key FROM notes WHERE id = ?", meta.id).one();
+  assert.ok(row.blob_key, "notes 权威行应记录 blob_key");
+  const obj = await bucket.get(row.blob_key);
+  assert.ok(obj, "FTS5 写入失败绝不能误删已提交的 R2 附件对象");
+  assert.deepEqual(new Uint8Array(await obj.arrayBuffer()), payload);
+
+  // 2) pending 保留，search() 故障降级到权威表扫描仍可准确搜到
+  assert.ok(rawSql.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n >= 1);
+  assert.equal(svc.search("重要合同")[0]?.note.id, meta.id);
+
+  // 3) 恢复后下次搜索排空 pending 并切回 FTS5
+  failFtsWrite = false;
+  assert.equal(svc.search("重要合同")[0]?.note.id, meta.id);
+  assert.equal(rawSql.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+});
+
+test("真实 sql.js（无 FTS5 模块）：NotesService 初始化、写入、检索、待办、页面与附件反链完整可用", async () => {
+  const { default: initSqlJs } = await import("sql.js");
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  const sqlAdapter: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      const stmt = db.prepare(q);
+      try {
+        if (args.length) stmt.bind(args as (string | number | null | Uint8Array)[]);
+        const rows: T[] = [];
+        while (stmt.step()) rows.push(stmt.getAsObject() as T);
+        return {
+          toArray: () => rows,
+          one: () => rows[0],
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        } as any;
+      } finally {
+        stmt.free();
+      }
+    },
+  } as unknown as SqlStorage;
+
+  try {
+    const svc = makeNotes(sqlAdapter);
+    await svc.saveBlob("附件/报价单.pdf", new Uint8Array([1, 2, 3]), "application/pdf", "web");
+    await svc.saveMd({
+      path: "客户/Éclair-青岚.md",
+      content: "---\ntype: 组织\n---\n# 青岚科技\n\n- [ ] 发送 [[报价单.pdf]]\n\n关键词 Résumé。\n",
+      baseRev: 0,
+    }, "web");
+
+    assert.equal(svc.search("青岚")[0]?.note.path, "客户/Éclair-青岚.md");
+    assert.equal(svc.search("résumé")[0]?.note.path, "客户/Éclair-青岚.md");
+    assert.equal(svc.search("éclair")[0]?.note.path, "客户/Éclair-青岚.md");
+    assert.equal(svc.allTasks()[0]?.text, "发送 [[报价单.pdf]]");
+    assert.equal(svc.pageIndex()[0]?.type, "组织");
+    assert.equal(svc.backlinks("附件/报价单.pdf")[0]?.note.path, "客户/Éclair-青岚.md");
+  } finally {
+    db.close();
+  }
+});

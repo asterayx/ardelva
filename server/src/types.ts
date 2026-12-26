@@ -66,8 +66,10 @@ export interface Env {
   /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
   ORG_SINGLE?: string;
   ORG_VECTOR_LIMIT?: string;
-  /// 团队文档的历史版本保留天数（默认 180；0 永久保留）。最近 100 版和第一版总是保留
+  /// 团队文档的历史版本保留天数（默认不清理；填了正整数天数才清理）。最近 100 版、第一版和被审阅引用的版本总是保留
   ORG_VERSION_KEEP_DAYS?: string;
+  /// 可选（"on"/"1"）：开启同客户端连续自动保存的历史版本安全抽稀；默认关闭（永久保留）
+  ORG_VERSION_THIN?: string;
   MRAG_SHARD_MODE?: "shadow" | "exact";
   SHARDS?: DurableObjectNamespace<import("./rag/retrievalShard").RetrievalShard>;
   MRAG_COMPARE?: string;
