@@ -2465,7 +2465,7 @@ export class TablesService extends TableReader {
       "你帮用户给表格写公式列。只输出一个 JSON 对象，不要别的文字：{\"formula\": \"...\", \"name\": \"列名\", \"explain\": \"一句话说明\"}。",
       "公式写法：列名写在花括号里，例如 {单价}*{数量}；关联列取目标表的列写 {关联列.列名}，得到一组值，配合 SUM AVERAGE MIN MAX COUNT COUNTA JOIN 使用。",
       "文字用双引号，& 连接文字；比较 = <> > >= < <=；日期相减得到天数，日期加数字是往后推几天。",
-      "函数：IF(条件,是,否) IFS(条件1,值1,条件2,值2,…) SWITCH(值,情况1,结果1,…,默认) AND OR NOT IFERROR ISBLANK SUM AVERAGE MIN MAX COUNT COUNTA ROUND(x,位数) ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT CONCAT JOIN(列表,分隔) LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS(文字,找的) TEXT VALUE TODAY() NOW() DATE(年,月,日) YEAR MONTH DAY WEEKDAY DATEADD(日期,数,\"day|week|month|year\") DATEDIF(开始,结束,\"day|month|year\")。",
+      "函数：IF(条件,是,否) IFS(条件1,值1,条件2,值2,…) SWITCH(值,情况1,结果1,…,默认) COALESCE(值1,值2,…) AND OR NOT IFERROR ISBLANK SUM SUMIF(范围,条件,[求和范围]) AVERAGE AVERAGEIF(范围,条件,[均值范围]) MIN MAX COUNT COUNTA COUNTIF(范围,条件) FILTER(列表,条件或条件列,[条件]) UNIQUE(列表) SORT(列表,[降序]) INDEX(列表,位置) XLOOKUP ROUND(x,位数) ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT CONCAT JOIN(列表,分隔) LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS(文字,找的) REGEXMATCH(文本,正则) REGEXEXTRACT(文本,正则) REGEXREPLACE(文本,正则,替换) TEXT VALUE TODAY() NOW() DATE(年,月,日) YEAR MONTH DAY WEEKDAY DATEADD(日期,数,\"day|week|month|year\") DATEDIF(开始,结束,\"day|month|year\") DATEFORMAT(日期,模板) WORKDAY(起始日,工作日数) NETWORKDAYS(开始日,结束日)。",
       "只能引用表里已有的列，列名照抄。不要发明函数。",
       en ? "Write name and explain in English." : "name 和 explain 用中文。",
     ].join("\n");
@@ -2521,6 +2521,48 @@ export class TablesService extends TableReader {
       }
       throw e;
     }
+  }
+
+  /// 实时试算公式（校验语法、列引用、循环依赖，并对前几行返回实际计算预览）
+  previewFormula(tableId: string, rawFormula: string, opts: { column?: string; limit?: number } = {}): {
+    ok: boolean;
+    error?: string;
+    items: { rowId: string; title: string; value: string; error?: string }[];
+  } {
+    const t = this.need(tableId);
+    const formula = rawFormula.trim().replace(/^=/, "");
+    if (!formula) return { ok: false, error: "公式是空的", items: [] };
+    const editing = opts.column ? t.columns.find((c) => c.id === opts.column) ?? null : null;
+    const tmp: Column = {
+      id: editing?.id ?? "__preview",
+      name: editing?.name ?? "__preview",
+      type: "formula",
+      formula,
+      format: editing?.format,
+    };
+    const next: TableMeta = {
+      ...t,
+      columns: editing ? t.columns.map((c) => (c.id === editing.id ? { ...c, formula } : c)) : [...t.columns, tmp],
+    };
+    try {
+      this.checkFormulas(next);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e), items: [] };
+    }
+    const eng = this.engine();
+    const col = next.columns.find((c) => c.id === tmp.id)!;
+    const limit = Math.max(1, Math.min(opts.limit ?? 3, 10));
+    const rows = [...eng.rowsOf(t.id).values()].slice(0, limit);
+    const items = rows.map((r) => {
+      const val = eng.value(next, r, col);
+      return {
+        rowId: r.id,
+        title: eng.title(next, r),
+        value: eng.display(next, col, val),
+        ...(isErr(val) ? { error: val.err } : {}),
+      };
+    });
+    return { ok: true, items };
   }
 
   private relTargetName(c: Column): string {
@@ -3094,6 +3136,10 @@ export class TablesService extends TableReader {
     if (seg[2] === "formula" && seg[3] === "suggest" && m === "POST") {
       const b = await body();
       return json(await this.suggestFormula(id, String(b.prompt ?? ""), { column: typeof b.column === "string" ? b.column : undefined, signal: req.signal }));
+    }
+    if (seg[2] === "formula" && seg[3] === "preview" && m === "POST") {
+      const b = await body();
+      return json(this.previewFormula(id, String(b.formula ?? ""), { column: typeof b.column === "string" ? b.column : undefined, limit: typeof b.limit === "number" ? b.limit : undefined }));
     }
     if (seg[2] === "columns") {
       if (seg.length === 3 && m === "POST") { const b = await body(); return json(this.addColumn(id, b.column ?? b, b.after,b.before,b.count)); }

@@ -8,6 +8,7 @@ import { MailCampaigns } from "./MailCampaigns";
 import {paintStyle,useTablePaint,type PaintTarget} from "./TablePaint";
 import type {PaintMap} from "../../src/tables/paint";
 import {TablePage, TableGrid, useGridDensity, defaultWidth, type ColWindow, type GridDensity} from "./TableGrid";
+import { FormulaEditor } from "./FormulaEditor";
 
 function cellEqual(a: CellValue | undefined, b: CellValue | undefined): boolean {
   if (a === b) return true;
@@ -2660,14 +2661,6 @@ function FieldsEditor({ table, view, onChange, onReorder,moveTo }: { moveTo:(ids
 
 // MARK: 编辑列
 
-const FORMULA_HELP = [
-  "{单价} * {数量}",
-  "IF({状态} = \"完成\", \"✓\", \"\")",
-  "DATEDIF({开始}, TODAY(), \"day\")",
-  "SUM({订单.金额})",
-  "{名} & \"（\" & {城市} & \"）\"",
-];
-
 function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }: {
   table: TableMeta; tables: TableMeta[]; column?: Column; before?:string; after?: string; onClose: () => void; onSaved: (m: TableMeta) => void;
 }) {
@@ -2717,7 +2710,6 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const special=useMemo(()=>column?.sheetOps?rowFormulas(column,table,tables):[],[column,table,tables]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const formulaRef = useRef<HTMLTextAreaElement>(null);
   const [ask, setAsk] = useState("");
   const [asking, setAsking] = useState(false);
   const [suggestion, setSuggestion] = useState<FormulaSuggestion | null>(null);
@@ -2754,15 +2746,6 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
     try {
       onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id,c,after,before,type==="text"?count:1));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
-  };
-
-  const insert = (s: string) => {
-    const el = formulaRef.current;
-    if (!el) { setFormula(formula + s); return; }
-    const a = el.selectionStart, b = el.selectionEnd;
-    const next = formula.slice(0, a) + s + formula.slice(b);
-    setFormula(next);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(a + s.length, a + s.length); });
   };
 
   /// 一句话写公式：模型写好、服务器校验并用前几行试算，填进公式框；名字没填时顺便填上
@@ -2941,16 +2924,13 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
               )}
             </div>
           )}
-          <textarea ref={formulaRef} className="textarea dt-formula" rows={3} value={formula} spellCheck={false} onChange={(e) => setFormula(e.target.value)} placeholder="{单价} * {数量}" />
-          <div className="dt-chips dt-formula-cols">
-            {table.columns.filter((c) => c.id !== column?.id).map((c) => <button key={c.id} type="button" className="dt-chip c-gray" onClick={() => insert(`{${c.name}}`)}>{c.name}</button>)}
-          </div>
-          <details className="hint dt-formula-help">
-            <summary>{t("写法")}</summary>
-            <p>{t("列名写在花括号里；关联列可以取目标表的列：{关联列.列名}，一般配合 SUM、COUNTA、JOIN 使用。日期相减得到天数，日期加数字是往后推几天。")}</p>
-            <ul>{FORMULA_HELP.map((x) => <li key={x}><code>{x}</code></li>)}</ul>
-            <p>{t("函数：IF IFS SWITCH AND OR NOT IFERROR ISBLANK · SUM AVERAGE MIN MAX COUNT COUNTA ROUND ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT · CONCAT JOIN LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS TEXT VALUE · TODAY NOW DATE YEAR MONTH DAY WEEKDAY DATEADD DATEDIF")}</p>
-          </details></>
+          <FormulaEditor
+            table={table}
+            tables={tables}
+            editingCol={column}
+            value={formula}
+            onChange={setFormula}
+          /></>
           }
         </div>
       )}

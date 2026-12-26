@@ -101,6 +101,8 @@ export const Tables = {
   /// 笔记里的 Markdown 表格转成表格（第一行是列名）
   fromMarkdown: (name: string, markdown: string) => api<TableMeta>("POST", "/tables/from-markdown", { name, markdown }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
+  previewFormula: (id: string, formula: string, column?: string, limit = 3) =>
+    api<{ ok: boolean; error?: string; items: { rowId: string; title: string; value: string; error?: string }[] }>("POST", `/tables/${enc(id)}/formula/preview`, { formula, column, limit }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
   update: (id: string, b: { name?: string; description?: string; views?: TableView[] }) => api<TableMeta>("PATCH", `/tables/${enc(id)}`, b),
