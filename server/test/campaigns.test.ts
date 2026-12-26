@@ -162,7 +162,7 @@ test("Smartlead 导入区别于已发送，回调须验签并绑定活动与地�
   const r = requests[0];
   assert.equal(r.method, "POST");
   assert.equal(r.url, "https://server.smartlead.ai/api/v1/campaigns/241/leads");
-  assert.equal(r.redirect, "error");
+  assert.equal(r.redirect, "manual");
   assert.equal(r.headers.get("X-API-Key"), smart.password);
   assert.match((await r.json()).lead_list[0].custom_fields.ardelva_body, /&lt;script&gt;/);
   const event = (campaign_id: number, valid = true) => {
@@ -237,6 +237,24 @@ test("超时不自动重发，拒绝注入和过期预览", async () => {
   await c.tick();
   assert.equal(attempts, 1);
   assert.equal(c.details(id)[0].state, "unknown");
+});
+
+test("服务商返回重定向时结果记为不明并暂停，不自动重发", async () => {
+  const { c, call, approve, deps } = fixture();
+  await call("configure", sender);
+  let attempts = 0;
+  deps.dispatch = async () => {
+    attempts++;
+    return Response.json({ id: "gmail" }, { status: 302, headers: { Location: "https://elsewhere.example.org/" } });
+  };
+  const { id } = await call("preview", draft);
+  await approve(id);
+  await c.tick();
+  await c.tick();
+  assert.equal(attempts, 1);
+  assert.equal(c.details(id)[0].state, "unknown");
+  assert.equal(c.details(id)[0].sent, null);
+  assert.equal(c.activities()[0].state, "paused");
 });
 
 test("Apollo 按 ID 补全并限制对外参数，搜索不返回邮箱，移除密钥后旧工具也失效", async () => {

@@ -7,7 +7,8 @@ export function smartleadCampaign(
 ) {
   if (!/^[1-9]\d*$/.test(id)) throw new Error("Invalid Smartlead campaign ID");
   const headers = new Headers({ "X-API-Key": apiKey });
-  const init: RequestInit = { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(30000) };
+  // workerd throws on "error". Callers must treat any 3xx as a failure (check res.ok).
+  const init: RequestInit = { method: "GET", headers, redirect: "manual", signal: AbortSignal.timeout(30000) };
   if (request.path === "/leads") {
     headers.set("Content-Type", "application/json");
     init.method = "POST";
