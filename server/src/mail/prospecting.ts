@@ -37,7 +37,8 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
     const res = await dispatch("https://api.apollo.io/api/v1/" + path, {
       method: "POST",
       signal,
-      redirect: "error",
+      // workerd throws on "error". A 3xx is not ok, so it fails below without forwarding the key.
+      redirect: "manual",
       headers: { "Content-Type": "application/json", "X-Api-Key": secret, Accept: "application/json" },
       body: JSON.stringify(body),
     });

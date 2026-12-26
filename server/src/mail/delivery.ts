@@ -190,7 +190,8 @@ export async function deliver(
 ) {
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: "POST",
-    redirect: "error",
+    // workerd throws on "error". Never follow: read() turns any 3xx into an uncertain delivery.
+    redirect: "manual",
     signal: AbortSignal.timeout(30000),
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
@@ -198,6 +199,8 @@ export async function deliver(
   const read = async (res: Response) => {
     if (res.status === 429 || res.status === 408) throw new RetryLater(res.headers.get("Retry-After"));
     if (res.status >= 400 && res.status < 500) throw new Rejected("HTTP " + res.status);
+    // 5xx, and 3xx: a redirect is not an explicit rejection (303 may follow a processed
+    // POST), so it must not become "failed", which would allow sending again.
     if (!res.ok) throw Error("Uncertain delivery");
     return res.json<{ id?: string; MessageId?: string; ok?: boolean; upload_count?: number }>();
   };
@@ -265,7 +268,7 @@ export async function deliver(
       EmailTags: [{ Name: "ardelva", Value: m.token }],
     }),
   );
-  const { MessageId } = await read(await send(request, { redirect: "error", signal: AbortSignal.timeout(30000) }));
+  const { MessageId } = await read(await send(request, { redirect: "manual", signal: AbortSignal.timeout(30000) }));
   if (!MessageId) throw Error("Uncertain send");
   return MessageId;
 }
