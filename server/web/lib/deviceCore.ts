@@ -260,10 +260,21 @@ export async function prepare(db: Database) {
 export async function syncNativeTables(store: Store, send: (input: unknown) => Promise<unknown>) {
   const SQL = await getSqlEngine();
   const db = new SQL.Database((await store.read("sqlite")) as Uint8Array | undefined);
+  let pendingOp = ((await store.read("tables.pending_op")) ?? null) as import("./deviceServiceCore").PendingOpMeta | null;
   try {
     await prepare(db);
-    const result = await syncTables(sqlAdapter(db), send);
-    if (result.changed) await commitLocal(store, db, new Map([["sqlite", db.export()]]), true);
+    const result = await syncTables(sqlAdapter(db), send, false, {
+      pendingOp,
+      persistPendingOp: async (op) => {
+        await store.write(new Map<string, unknown>([["tables.pending_op", op]]));
+        pendingOp = op;
+      },
+    });
+    if (result.changed || pendingOp) {
+      const writes = new Map<string, unknown>([["tables.pending_op", null]]);
+      if (result.changed) writes.set("sqlite", db.export());
+      await commitLocal(store, db, writes, result.changed);
+    }
     const conflicts = sqlAdapter(db).exec("SELECT v FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray()
       .map((row) => JSON.parse(String(row.v)));
     return { ...result, conflicts };

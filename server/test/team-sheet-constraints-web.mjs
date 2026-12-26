@@ -150,9 +150,76 @@ try {
   await pendingCard.getByRole("button", { name: "批准", exact: true }).click();
   await admin.page.getByRole("button", { name: "编码 3", exact: true }).getByText("ED-99").waitFor();
 
+  // 6. R4-P1-02: Unique column with fixed default ("NEW") -> modal pre-fills default; 1st add accepts default,
+  // 2nd add shows unique error then succeeds after editing to "NEW-2"; approval toggle blocks non-admin bypass.
+  const uniqDefPersonal = await req(ADMIN_TOKEN, "POST", "/tables", {
+    name: "默认唯一台账",
+    columns: [
+      { name: "编号", type: "auto_number", prefix: "U-", pad: 2 },
+      { name: "编码", type: "text", required: true, unique: true, defaultValue: "NEW" },
+      { name: "备注", type: "text" },
+    ],
+  });
+  const listRes2 = await req(ADMIN_TOKEN, "GET", "/tables");
+  const copied2 = await req(ADMIN_TOKEN, "POST", `${orgPath}/spaces/${space.id}/copyTables`, {
+    seq: listRes2.seq,
+    ids: [uniqDefPersonal.id],
+  });
+  const item2Id = copied2.id;
+
+  await admin.page.goto(`${dev.base}/spaces?org=${org.id}&space=${space.id}&item=${item2Id}`);
+  await admin.page.getByRole("button", { name: "添加记录", exact: true }).waitFor();
+  await editor.page.goto(`${dev.base}/spaces?org=${org.id}&space=${space.id}&item=${item2Id}`);
+  await editor.page.getByRole("button", { name: "添加记录", exact: true }).waitFor();
+
+  // 6a. Editor adds row 1 accepting pre-filled default "NEW" -> U-01
+  await editor.page.getByRole("button", { name: "添加记录", exact: true }).click();
+  await editorDlg.getByLabel("编码", { exact: true }).waitFor();
+  assert.equal(await editorDlg.getByLabel("编码", { exact: true }).inputValue(), "NEW");
+  await editorDlg.getByRole("button", { name: "保存", exact: true }).click();
+  await editorDlg.waitFor({ state: "hidden" });
+  await editor.page.getByRole("button", { name: "编码 1", exact: true }).getByText("NEW").waitFor();
+  await editor.page.getByText("U-01", { exact: true }).waitFor();
+
+  // 6b. Editor adds row 2: keeping default "NEW" fails with unique error; editing to "NEW-2" succeeds -> U-02
+  await editor.page.getByRole("button", { name: "添加记录", exact: true }).click();
+  await editorDlg.getByLabel("编码", { exact: true }).waitFor();
+  assert.equal(await editorDlg.getByLabel("编码", { exact: true }).inputValue(), "NEW");
+  await editorDlg.getByRole("button", { name: "保存", exact: true }).click();
+  await editorDlg.locator("[role=alert]").filter({ hasText: /唯一/ }).waitFor();
+  await editorDlg.getByLabel("编码", { exact: true }).fill("NEW-2");
+  await editorDlg.getByRole("button", { name: "保存", exact: true }).click();
+  await editorDlg.waitFor({ state: "hidden" });
+  await editor.page.getByRole("button", { name: "编码 2", exact: true }).getByText("NEW-2").waitFor();
+  await editor.page.getByText("U-02", { exact: true }).waitFor();
+
+  // 6c. Admin turns on 修改需审批 for 编码 -> editor cannot bypass approval via addRow modal; admin still adds NEW-3 -> U-03
+  await admin.page.reload();
+  await admin.page.getByRole("button", { name: "添加记录", exact: true }).waitFor();
+  await admin.page.locator("summary", { hasText: "行列权限" }).click();
+  const codePermRow2 = admin.page.locator(".team-line", { hasText: "编码" }).first();
+  await codePermRow2.getByLabel("修改需审批").check();
+  await admin.page.getByRole("button", { name: "保存权限", exact: true }).click();
+  await admin.page.waitForTimeout(400);
+
+  await editor.page.reload();
+  await editor.page.getByRole("button", { name: "添加记录", exact: true }).waitFor();
+  await editor.page.getByRole("button", { name: "添加记录", exact: true }).click();
+  assert.equal(await editorDlg.count(), 0, "non-admin editor must not open direct-write modal for approval-gated unique column");
+  await editor.page.locator("[role=alert]").filter({ hasText: /唯一/ }).waitFor();
+
+  await admin.page.getByRole("button", { name: "添加记录", exact: true }).click();
+  await adminDlg.getByLabel("编码", { exact: true }).waitFor();
+  assert.equal(await adminDlg.getByLabel("编码", { exact: true }).inputValue(), "NEW");
+  await adminDlg.getByLabel("编码", { exact: true }).fill("NEW-3");
+  await adminDlg.getByRole("button", { name: "保存", exact: true }).click();
+  await adminDlg.waitFor({ state: "hidden" });
+  await admin.page.getByRole("button", { name: "编码 3", exact: true }).getByText("NEW-3").waitFor();
+  await admin.page.getByText("U-03", { exact: true }).waitFor();
+
   assert.deepEqual(admin.errors, []);
   assert.deepEqual(editor.errors, []);
-  console.log("✓ chromium TeamSheet required/unique/auto_number/approval addRow & approval E2E");
+  console.log("✓ chromium TeamSheet required/unique/default/auto_number/approval addRow & approval E2E");
   await adminCtx.close();
   await editorCtx.close();
 } finally {

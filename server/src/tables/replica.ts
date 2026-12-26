@@ -773,11 +773,32 @@ function applyChangesPaged(sql: SqlStorage, items: Change[]) {
   if (slice.length) applyTablePage(sql, version(sql), slice);
 }
 
-type PendingOpMeta = {
+export type PendingOpMeta = {
   opId: string;
   baseSeq: number;
   itemHashes: Record<string, string>;
 };
+
+export type SyncTablesOptions = {
+  /** 外部持久化层保存的上次未完成上传凭据（当本机 SQLite 临时变更被丢弃时仍可用于 opId 对账） */
+  pendingOp?: PendingOpMeta | null;
+  /** 发出首片上传前持久化操作身份、实际上传基准与变更哈希；返回 false 表示本机快照已过期需中止上传 */
+  persistPendingOp?: (op: PendingOpMeta) => Promise<boolean | void> | boolean | void;
+};
+
+function isValidPendingOp(v: unknown): v is PendingOpMeta {
+  if (!v || typeof v !== "object") return false;
+  const p = v as Partial<PendingOpMeta>;
+  return (
+    typeof p.opId === "string" &&
+    UUID_RE.test(p.opId) &&
+    typeof p.baseSeq === "number" &&
+    Number.isSafeInteger(p.baseSeq) &&
+    p.baseSeq >= 0 &&
+    !!p.itemHashes &&
+    typeof p.itemHashes === "object"
+  );
+}
 
 function changeHash(c: Change): string {
   const s = JSON.stringify(stripMtime(c));
@@ -805,10 +826,8 @@ function readPendingOp(sql: SqlStorage): PendingOpMeta | null {
   const raw = key(sql, "sync.pending_op");
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as PendingOpMeta;
-    if (parsed && UUID_RE.test(parsed.opId) && Number.isSafeInteger(parsed.baseSeq) && parsed.itemHashes && typeof parsed.itemHashes === "object") {
-      return parsed;
-    }
+    const parsed = JSON.parse(raw);
+    if (isValidPendingOp(parsed)) return parsed;
   } catch {}
   return null;
 }
@@ -853,10 +872,11 @@ function applyAuthoritativePurge(
   touched.add(owner);
 }
 
-export async function syncTables(sql: SqlStorage, send: Transport, audit=false) {
+export async function syncTables(sql: SqlStorage, send: Transport, audit=false, opts?: SyncTablesOptions) {
   audit ||= Date.now()-Number(key(sql,"sync.audit")??0)>=86400000;
   const local = Number(key(sql,"sync.local") ?? 0);
-  let since = audit ? 0 : Number(key(sql,"sync.remote") ?? 0);
+  const storedRemote = Number(key(sql,"sync.remote") ?? 0);
+  let since = audit ? 0 : storedRemote;
   const pending = new Map<string,Change>();
   const touched = new Set<string>();
   const conflicts: Change[] = [];
@@ -867,15 +887,16 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     cursor = page.seq;
   }
 
-  // 加载上次未收到回执的操作凭据；即使进程崩溃未落盘 tbl_meta，也能由 (since, pending) 确定性重算相同 opId
-  const savedOp = readPendingOp(sql);
+  // 加载上次未收到回执的持久化操作凭据（无论增量同步还是全量审计均核对）；
+  // 若尚无持久化凭据，仅在无外部持久化层时按本地 storedRemote 确定性兜底重算
+  const savedOp = isValidPendingOp(opts?.pendingOp) ? opts!.pendingOp : readPendingOp(sql);
   let candidateOp: PendingOpMeta | null = savedOp;
-  if (!candidateOp && pending.size > 0 && !audit) {
+  if (!candidateOp && pending.size > 0) {
     const sortedPending = [...pending.values()].sort((a, b) => Number("definition" in b) - Number("definition" in a));
-    const opId = await deterministicOpId(since, sortedPending);
+    const opId = await deterministicOpId(storedRemote, sortedPending);
     const itemHashes: Record<string, string> = {};
     for (const it of sortedPending) itemHashes[it.id] = changeHash(it);
-    candidateOp = { opId, baseSeq: since, itemHashes };
+    candidateOp = { opId, baseSeq: storedRemote, itemHashes };
   }
   let confirmedOp: CommittedOpReceipt | undefined;
   let sentCheckOp = false;
@@ -1108,7 +1129,12 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     const itemHashes: Record<string, string> = {};
     for (const item of sorted) itemHashes[item.id] = changeHash(item);
     uploadOpId = await deterministicOpId(since, sorted);
-    put(sql, "sync.pending_op", JSON.stringify({ opId: uploadOpId, baseSeq: since, itemHashes } satisfies PendingOpMeta));
+    const pendingMeta: PendingOpMeta = { opId: uploadOpId, baseSeq: since, itemHashes };
+    put(sql, "sync.pending_op", JSON.stringify(pendingMeta));
+    if (opts?.persistPendingOp) {
+      const ok = await opts.persistPendingOp(pendingMeta);
+      if (ok === false) return { changed: false, touched: [], conflicts: [], aborted: true };
+    }
   }
 
   for (const [index,items] of chunks.entries()) {

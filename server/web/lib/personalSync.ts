@@ -30,7 +30,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
   stage("engine");
   const SQL=await engine;
   stage("local");
-  const values=await readReplica(user,["generation","sqlite","remote.notes","replica.id","replica.local","replica.audit","replica.pending"]);
+  const values=await readReplica(user,["generation","sqlite","remote.notes","replica.id","replica.local","replica.audit","replica.pending","tables.pending_op"]);
   const snapshot={
     generation:values.get("generation"),
     bytes:values.get("sqlite") as Uint8Array|undefined,
@@ -39,6 +39,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     synced:values.get("replica.local"),
     lastAudit:Number(values.get("replica.audit")??0),
     pending:Number(values.get("replica.pending")??0),
+    pendingOp:(values.get("tables.pending_op") ?? null) as import("./deviceService").PendingOpMeta|null,
   };
   const {client,bytes,state}=snapshot;
   check();
@@ -111,20 +112,35 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       const res=await remote("/personal/tables",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(input)});
       if (!res.ok) throw Error((await res.json()).error || "表格同步失败");
       return res.json();
-    },audit).catch(e=>{tableError=e;return null;});
+    },audit,{
+      pendingOp: snapshot.pendingOp,
+      persistPendingOp: async (op) => {
+        stage("writer");
+        return await withLibrary(user, async (store) => {
+          if (await store.read("generation") !== snapshot.generation) return false;
+          await store.write(new Map<string, unknown>([["tables.pending_op", op]]));
+          snapshot.generation = await store.read("generation");
+          snapshot.pendingOp = op;
+          return true;
+        }, check);
+      },
+    }).catch(e=>{tableError=e;return null;});
+    if (tables?.aborted) return true;
     const changed=!!tables?.changed;
+    const clearPendingOp = !!snapshot.pendingOp && !tableError;
     const conflicts=Number(sql.exec("SELECT count(*) n FROM tbl_meta WHERE k LIKE 'conflict.%'").one().n);
     const recovery=Number(sql.exec("SELECT count(*) n FROM notes_meta WHERE k LIKE 'recovery/%'").one().n);
-    if (saved || changed) {
+    if (saved || changed || clearPendingOp) {
       if (!tableError) {
         writes.set("replica.pending",null);
+        if (clearPendingOp) writes.set("tables.pending_op", null);
         if (audit) writes.set("replica.audit",Date.now());
       }
       if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
       stage("writer");
       const committed=await withLibrary(user,async store=>{
         if (await store.read("generation")!==snapshot.generation) {
-          // 同步期间本机又有新编辑：不回写旧 sqlite，也不清除 replica.pending；
+          // 同步期间本机又有新编辑：不回写旧 sqlite，也不清除 replica.pending 或 tables.pending_op；
           // 但本轮若仅上传确认了远端版本（未改动本地 sqlite），仍应持久化已确认的 remote.notes 游标，
           // 避免下一轮带着过期 baseRev 反复重传。
           if (!writes.has("sqlite") && !notes.changed && !changed && writes.has("remote.notes")) {

@@ -9,6 +9,7 @@ import {
   tablePage,
   syncTables,
   version,
+  type PendingOpMeta,
   type ReplicaRowEvent,
 } from "../src/tables/replica";
 import { evaluate, parseFormula, type EvalEnv, type RefResolver, type Val } from "../src/tables/formula";
@@ -1613,4 +1614,150 @@ test("PR514 R3-P1-02: acceptCell re-validates unique constraint on approval and 
   assert.equal(afterPassSheet.pending.length, 0);
   assert.equal(afterPassSheet.rows.find((r) => r.id === row1.id)!.cells[cCode.id], "A-999");
 });
+
+test("PR514 R4-P1-01: persisted pendingOp survives discarded SQLite snapshot across remote unrelated changes, next-day audit, and real local edits", async () => {
+  const cloneSvc = (src: ReturnType<typeof makeSvc>) => {
+    const dst = makeSvc();
+    for (const tbl of ["tbl_tables", "tbl_rows", "tbl_meta", "tbl_removed"]) {
+      dst.sql.exec(`DELETE FROM ${tbl}`);
+      for (const r of src.sql.exec<Record<string, unknown>>(`SELECT * FROM ${tbl}`).toArray()) {
+        const cols = Object.keys(r);
+        dst.sql.exec(
+          `INSERT INTO ${tbl}(${cols.join(",")}) VALUES(${cols.map(() => "?").join(",")})`,
+          ...cols.map((c) => r[c]),
+        );
+      }
+    }
+    dst.svc.replicaCommitted();
+    return dst;
+  };
+
+  async function runScenario(mode: "remote_change" | "next_day_audit" | "real_local_edit") {
+    const server = makeSvc();
+    const t = server.svc.createTable({
+      name: "持久化对账表",
+      columns: [
+        { name: "编号", type: "auto_number", prefix: "P-", pad: 3 },
+        { name: "A", type: "text" },
+        { name: "B", type: "text" },
+      ],
+    });
+    const [, cA, cB] = t.columns;
+    server.svc.createAutomation(t.id, {
+      name: "新增回填B",
+      trigger: { type: "row_added" },
+      action: { type: "set_field", columnId: cB.id, value: "yes" },
+    });
+
+    let persistedSnapshot = makeSvc();
+    let persistedPendingOp: PendingOpMeta | null = null;
+    let offlineAfterDrop = false;
+    let dropFinalOnce = true;
+    let autoExecCount = 0;
+
+    const send = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+      if (offlineAfterDrop) throw new Error("network still offline");
+      if (!input.items) return tablePage(server.sql, input.since, input.opId);
+      const rewritten: any[] = [];
+      const rowEvents = new Map<string, ReplicaRowEvent>();
+      const alreadyCommitted = { value: false };
+      const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+        rewritten,
+        rowEvents,
+        opId: input.opId,
+        alreadyCommitted,
+      });
+      if (seq !== input.since && !alreadyCommitted.value) {
+        server.svc.replicaCommitted();
+        if (rowEvents.size) {
+          server.svc.onReplicaRowEvents([...rowEvents.values()]);
+          for (const ev of rowEvents.values()) autoExecCount += ev.added.length;
+        }
+      }
+      const isFinal = !input.batch || input.batch.index === input.batch.total - 1;
+      if (isFinal && dropFinalOnce) {
+        dropFinalOnce = false;
+        offlineAfterDrop = true; // immediate reconciliation pull also fails, matching real prolonged disconnect
+        throw new Error("lost final receipt");
+      }
+      return { seq, more: false, items: rewritten };
+    };
+
+    // Initial sync
+    await syncTables(persistedSnapshot.sql, send);
+    persistedSnapshot.svc.replicaCommitted();
+
+    // Client offline inserts 251 rows into persisted snapshot
+    const inserted = persistedSnapshot.svc.insertRows(
+      t.id,
+      Array.from({ length: 251 }, (_, i) => ({ [cA.id]: `项-${i + 1}` })),
+    );
+
+    // Server creates an unrelated table -> advances remote seq before client syncs!
+    server.svc.createTable({ name: "无关表", columns: [{ name: "名", type: "text" }] });
+
+    // Round 1: open temporary copy of persistedSnapshot, persist pendingOp before upload, drop receipt & discard temp SQLite!
+    const tempDb = cloneSvc(persistedSnapshot);
+    await assert.rejects(
+      () =>
+        syncTables(tempDb.sql, send, false, {
+          pendingOp: persistedPendingOp,
+          persistPendingOp: (op) => {
+            persistedPendingOp = op;
+            return true;
+          },
+        }),
+      /lost final receipt/,
+    );
+    assert.ok(persistedPendingOp, "pendingOp must be persisted via external writer before upload");
+    // Discard tempDb! persistedSnapshot still has pre-sync sync.remote and NO sync.pending_op inside SQLite!
+    assert.equal(persistedSnapshot.sql.exec("SELECT 1 FROM tbl_meta WHERE k = 'sync.pending_op'").toArray().length, 0);
+    assert.equal(server.svc.rowsOf(t.id).length, 251);
+    assert.equal(autoExecCount, 251);
+
+    // For real_local_edit scenario, user edits row 0 locally BEFORE retry
+    if (mode === "real_local_edit") {
+      persistedSnapshot.svc.updateRow(t.id, inserted[0].id, { [cB.id]: "local-override" });
+    }
+
+    // Network comes back; reopen from persistedSnapshot and retry (with audit=true for next_day_audit)
+    offlineAfterDrop = false;
+    const retryDb = cloneSvc(persistedSnapshot);
+    const res = await syncTables(retryDb.sql, send, mode === "next_day_audit", {
+      pendingOp: persistedPendingOp,
+      persistPendingOp: (op) => {
+        persistedPendingOp = op;
+        return true;
+      },
+    });
+    retryDb.svc.replicaCommitted();
+    persistedSnapshot = retryDb;
+    persistedPendingOp = null;
+
+    assert.equal(server.svc.rowsOf(t.id).length, 251, `${mode}: no duplicate server rows`);
+    assert.equal(persistedSnapshot.svc.rowsOf(t.id).length, 251, `${mode}: all 251 rows present locally`);
+    assert.equal(autoExecCount, 251, `${mode}: automation must not re-trigger on retry`);
+
+    if (mode === "real_local_edit") {
+      assert.equal(res.conflicts.length, 1, "locally edited row after failed upload must produce 1 real conflict");
+      assert.equal(res.conflicts[0].id, inserted[0].id);
+      const conflictRows = persistedSnapshot.sql.exec("SELECT k FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray();
+      assert.equal(conflictRows.length, 1);
+    } else {
+      assert.equal(res.conflicts.length, 0, `${mode}: zero false conflicts on snapshot recovery`);
+      const rows = persistedSnapshot.svc.rowsOf(t.id);
+      assert.ok(rows.every((r) => r.values[cB.id] === "yes"), `${mode}: server set_field backfill adopted`);
+    }
+
+    // Follow-up sync is a clean no-op
+    const res2 = await syncTables(persistedSnapshot.sql, send, false, { pendingOp: persistedPendingOp });
+    assert.equal(res2.conflicts.length, 0);
+    assert.equal(autoExecCount, 251);
+  }
+
+  await runScenario("remote_change");
+  await runScenario("next_day_audit");
+  await runScenario("real_local_edit");
+});
+
 

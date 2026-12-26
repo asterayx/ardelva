@@ -210,7 +210,14 @@ function SheetEditor({
     !(Array.isArray(f.defaultValue) && f.defaultValue.length === 0);
   const canFillOnAdd = (f: Field) =>
     editor && !isReadOnlyColumn(f) && !f.reverse && (admin || (!f.approval && f.access === "edit"));
-  const requiredAddFields = sheet.fields.filter((f) => f.required && !hasFieldDefault(f) && canFillOnAdd(f));
+  const addRowFields = sheet.fields.filter(
+    (f) => canFillOnAdd(f) && ((f.required && !hasFieldDefault(f)) || (f.unique && hasFieldDefault(f))),
+  );
+  const initialAddValue = (f: Field): string => {
+    if (!hasFieldDefault(f)) return "";
+    if (Array.isArray(f.defaultValue)) return JSON.stringify(f.defaultValue);
+    return String(f.defaultValue);
+  };
   const [adding, setAdding] = useState<Record<string, string> | null>(null);
   const [addError, setAddError] = useState("");
   const submitAddRow = async () => {
@@ -455,9 +462,9 @@ function SheetEditor({
             className="btn primary"
             disabled={busy}
             onClick={() => {
-              if (requiredAddFields.length > 0) {
+              if (addRowFields.length > 0) {
                 setAddError("");
-                setAdding(Object.fromEntries(requiredAddFields.map((f) => [f.id, ""])));
+                setAdding(Object.fromEntries(addRowFields.map((f) => [f.id, initialAddValue(f)])));
                 return;
               }
               filter("");
@@ -1023,10 +1030,10 @@ function SheetEditor({
               }
             }}
           >
-            {requiredAddFields.map((f, idx) => (
+            {addRowFields.map((f, idx) => (
               <div key={f.id} className="team-field">
                 <label>
-                  <strong>{f.name} *</strong>
+                  <strong>{f.name}{f.required ? " *" : ""}</strong>
                 </label>
                 <TeamInput
                   base={base}
