@@ -167,3 +167,90 @@ export function convertValue(v: PropValue, to: PropType): PropValue {
     default: return asText || null;
   }
 }
+
+/// 容错 Frontmatter 条目：标准字段进入可视化面板，注释 / 多行标量（| >） / 嵌套对象按原位置无损保留
+export type FrontmatterEntry =
+  | { kind: "prop"; prop: Prop }
+  | { kind: "raw"; raw: string; key?: string; comment?: boolean };
+
+export function parseFrontmatterEntries(fm: string): FrontmatterEntry[] {
+  const lines = fm.split(/\r?\n/);
+  const out: FrontmatterEntry[] = [];
+  const seenKeys = new Set<string>();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      out.push({ kind: "raw", raw: line, comment: true });
+      continue;
+    }
+    if (/^\s*#/.test(line)) {
+      out.push({ kind: "raw", raw: line, comment: true });
+      continue;
+    }
+    const m = KEY.exec(line);
+    if (!m) {
+      out.push({ kind: "raw", raw: line });
+      continue;
+    }
+    const key = unquote(m[1]).trim();
+    const v = (m[2] ?? "").trim();
+    const isDuplicate = !key || seenKeys.has(key);
+
+    // 块状列表或嵌套/多行块：先确定该 key 的完整行范围
+    const isMultilineHeader = v === "" || /^[|>][+-]?\d*$/.test(v);
+    let end = i + 1;
+    if (v === "" && end < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[end])) {
+      // 块状列表
+      const items: string[] = [];
+      let complex = false;
+      while (end < lines.length && (/^[ \t]*-([ \t]|$)/.test(lines[end]) || /^[ \t]{2,}\S/.test(lines[end]))) {
+        if (!/^[ \t]*-([ \t]|$)/.test(lines[end])) { complex = true; end++; continue; }
+        const item = lines[end].replace(/^[ \t]*-[ \t]*/, "").trim();
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item)) complex = true;
+        else if (item) items.push(unquote(item).replace(key.toLowerCase() === "tags" ? /^#/ : /^$/, ""));
+        end++;
+      }
+      const raw = lines.slice(i, end).join("\n");
+      if (!complex && !isDuplicate) {
+        seenKeys.add(key);
+        out.push({ kind: "prop", prop: { key, type: "list", value: items, raw } });
+      } else {
+        out.push({ kind: "raw", key: key || undefined, raw });
+      }
+      i = end - 1;
+      continue;
+    }
+    if (end < lines.length && /^[ \t]+\S/.test(lines[end])) {
+      // 嵌套对象或多行标量（| / > / 折行字符串）
+      while (end < lines.length && (/^[ \t]+\S/.test(lines[end]) || (isMultilineHeader && lines[end].trim() === "" && end + 1 < lines.length && /^[ \t]+\S/.test(lines[end + 1])))) {
+        end++;
+      }
+      out.push({ kind: "raw", key: key || undefined, raw: lines.slice(i, end).join("\n") });
+      if (key) seenKeys.add(key);
+      i = end - 1;
+      continue;
+    }
+    const s = isDuplicate ? null : scalar(key, v);
+    if (!s) {
+      out.push({ kind: "raw", key: key || undefined, raw: line });
+      if (key) seenKeys.add(key);
+      continue;
+    }
+    seenKeys.add(key);
+    out.push({ kind: "prop", prop: { key, ...s, raw: line } });
+  }
+  return out;
+}
+
+export function serializeFrontmatterEntries(entries: FrontmatterEntry[]): string {
+  return entries.map((e) => (e.kind === "prop" ? serializeProp(e.prop) : e.raw)).join("\n");
+}
+
+export function setFrontmatterEntries(md: string, entries: FrontmatterEntry[]): string {
+  const cur = splitFrontmatterBlock(md);
+  const body = cur ? md.slice(cur.end) : md;
+  const meaningful = entries.some((e) => e.kind === "prop" || e.raw.trim() !== "");
+  if (!meaningful) return body.replace(/^\n/, "");
+  const fm = `---\n${serializeFrontmatterEntries(entries)}\n---\n`;
+  return fm + (cur ? body : body ? "\n" + body : "");
+}

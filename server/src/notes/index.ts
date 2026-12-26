@@ -44,6 +44,7 @@ import { DUE_SYSTEM, dateFromWord, dueInText, dueUserMessage, looksTimed, parseD
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
+import { buildMarkdownZip, markdownToDocx, type ExportAttachment } from "./export";
 import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, createLinkResolver, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, plainMarkdownTitle, resolveLink, rewriteLinks, rewriteLinksBatch, safeFileName, sha256Hex } from "./paths";
 export { plainMarkdownTitle };
 
@@ -1758,14 +1759,14 @@ export class NotesService {
     return this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", id.toUpperCase(), rev).toArray()[0]?.content ?? null;
   }
 
-  /// 反向链接：哪些笔记链接到了这一篇，带上链接所在的那一行
-  backlinks(rawPath: string): { note: NoteMeta; lines: string[] }[] {
+  /// 反向链接：哪些笔记链接到了这一篇，带上链接所在的行号与上下文
+  backlinks(rawPath: string): { note: NoteMeta; lines: string[]; matches: { line: number; text: string }[] }[] {
     const path = this.requirePath(rawPath);
     const self = this.byPath(path);
     // 附件：哪些笔记用 [[附件]] / ![[附件]] 引用了它
     if (self && !self.deleted && self.kind === "file") {
       const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
-      const res: { note: NoteMeta; lines: string[] }[] = [];
+      const res: { note: NoteMeta; lines: string[]; matches: { line: number; text: string }[] }[] = [];
       // 先在数据库里按文件名筛一遍，少读正文。SQLite 的 lower() 只管英文字母，也不做 Unicode 归一：
       // 文件名里有带大小写的非英文字母（É/é）或者能拆成组合字符的（NFC/NFD 写法不同），数据库里筛会漏掉 resolveLink 认的链接，
       // 这种文件名只按「有没有 [[」筛
@@ -1779,22 +1780,152 @@ export class NotesService {
         if (!n.content) continue;
         const targets = [...n.content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter((t) => resolveLink(t, files, n.path) === self.path);
         if (!targets.length) continue;
-        const lines = n.content.split("\n").filter((l) => targets.some((t) => l.includes(t))).map((l) => l.trim()).slice(0, 5);
-        res.push({ note: this.meta(n), lines });
+        const matches: { line: number; text: string }[] = [];
+        const allLines = n.content.split("\n");
+        for (let idx = 0; idx < allLines.length && matches.length < 5; idx++) {
+          if (targets.some((t) => allLines[idx].includes(t))) matches.push({ line: idx, text: allLines[idx].trim() });
+        }
+        res.push({ note: this.meta(n), lines: matches.map((m) => m.text), matches });
       }
       return res;
     }
     const key = linkKey(path);
     const paths = this.mdPaths();
-    const out: { note: NoteMeta; lines: string[] }[] = [];
+    const out: { note: NoteMeta; lines: string[]; matches: { line: number; text: string }[] }[] = [];
     for (const n of this.linking(new Set([key]))) {
       if (pathKey(n.path) === pathKey(path)) continue;
       const hits = parseLinks(n.content ?? "").filter((l) => linkKey(l.target) === key && resolveLink(l.target, paths, n.path) === path);
       if (!hits.length) continue;
-      const lines = (n.content ?? "").split("\n").filter((l) => hits.some((h) => l.includes(h.target))).map((l) => l.trim()).slice(0, 5);
-      out.push({ note: this.meta(n), lines });
+      const matches: { line: number; text: string }[] = [];
+      const allLines = (n.content ?? "").split("\n");
+      for (let idx = 0; idx < allLines.length && matches.length < 5; idx++) {
+        if (hits.some((h) => allLines[idx].includes(h.target))) matches.push({ line: idx, text: allLines[idx].trim() });
+      }
+      out.push({ note: this.meta(n), lines: matches.map((m) => m.text), matches });
     }
     return out;
+  }
+
+  /// 未链接提及：正文里提到本篇标题或别名、但还没有写成 [[双链]] 的地方
+  unlinkedMentions(rawPath: string): { note: NoteMeta; matches: { line: number; text: string; term: string }[] }[] {
+    const path = this.requirePath(rawPath);
+    const self = this.byPath(path);
+    if (!self || self.deleted || self.kind !== "md") return [];
+    const meta = this.meta(self);
+    const terms = [baseName(self.path), ...(meta.aliases ?? [])]
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    const uniqueTerms = [...new Set(terms)].sort((a, b) => b.length - a.length);
+    if (!uniqueTerms.length) return [];
+
+    const out: { note: NoteMeta; matches: { line: number; text: string; term: string }[] }[] = [];
+    const candidates = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND id != ? ORDER BY mtime DESC LIMIT 300", self.id);
+    for (const n of candidates) {
+      if (!n.content) continue;
+      const lowerBody = n.content.toLowerCase();
+      const activeTerms = uniqueTerms.filter((t) => lowerBody.includes(t.toLowerCase()));
+      if (!activeTerms.length) continue;
+
+      const fm = splitFrontmatterBlock(n.content);
+      const fmLines = fm ? n.content.slice(0, fm.end).split("\n").length - 1 : 0;
+      const allLines = n.content.split("\n");
+      const matches: { line: number; text: string; term: string }[] = [];
+      let inFence: string | null = null;
+      for (let idx = 0; idx < allLines.length && matches.length < 3; idx++) {
+        const raw = allLines[idx];
+        if (idx < fmLines) continue;
+        const fmMatch = /^\s*(`{3,}|~{3,})/.exec(raw);
+        if (fmMatch) {
+          if (!inFence) inFence = fmMatch[1][0];
+          else if (fmMatch[1][0] === inFence) inFence = null;
+          continue;
+        }
+        if (inFence) continue;
+        // 去掉 [[...]]、行内代码、URL 后再检查是否存在裸提及
+        const stripped = raw
+          .replace(/!?\[\[[^\[\]\n]+?\]\]/g, " ")
+          .replace(/`[^`\n]+`/g, " ")
+          .replace(/https?:\/\/\S+/g, " ");
+        const strippedLower = stripped.toLowerCase();
+        for (const term of activeTerms) {
+          const at = strippedLower.indexOf(term.toLowerCase());
+          if (at < 0) continue;
+          // 英文词要求边界，避免把 "go" 匹配到 "good"
+          if (/^[A-Za-z0-9]/.test(term)) {
+            const before = at > 0 ? stripped[at - 1] : "";
+            const after = at + term.length < stripped.length ? stripped[at + term.length] : "";
+            if (/[A-Za-z0-9_]/.test(before) || /[A-Za-z0-9_]/.test(after)) continue;
+          }
+          matches.push({ line: idx, text: raw.trim(), term });
+          break;
+        }
+      }
+      if (matches.length) {
+        out.push({ note: this.meta(n), matches });
+        if (out.length >= 25) break;
+      }
+    }
+    return out;
+  }
+
+  /// 导出为 Word (.docx)
+  exportDocx(ref: { id?: string | null; path?: string | null }): { data: Uint8Array; name: string } {
+    const r = this.read(ref);
+    if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
+    const stem = baseName(r.note.path).replace(/\.md$/i, "") || "note";
+    const data = markdownToDocx(r.content, r.note.title || stem);
+    return { data, name: `${stem}.docx` };
+  }
+
+  /// 导出为 Markdown + 附件打包 (.zip)
+  async exportZip(ref: { id?: string | null; path?: string | null }): Promise<{ data: Uint8Array; name: string }> {
+    const r = this.read(ref);
+    if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
+    const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
+    const filePaths = files.map((f) => f.path);
+    const byPath = new Map(files.map((f) => [f.path, f]));
+
+    const attachments: ExportAttachment[] = [];
+    const seenIds = new Set<string>();
+    const usedNames = new Set<string>();
+    let totalBytes = 0;
+    const MAX_ZIP_ATTACHMENTS_BYTES = 25_000_000;
+
+    for (const m of r.content.matchAll(/!?\[\[([^\[\]\n]+?)\]\]/g)) {
+      const inner = m[1];
+      const target = inner.split("|")[0].split("#")[0].trim();
+      if (!target) continue;
+      const resolved = resolveLink(target, filePaths, r.note.path);
+      if (!resolved) continue;
+      const row = byPath.get(resolved);
+      if (!row || !row.blob_key || seenIds.has(row.id)) continue;
+      seenIds.add(row.id);
+      const obj = await this.d.bucket.get(row.blob_key);
+      if (!obj) continue;
+      const bytes = new Uint8Array(await obj.arrayBuffer());
+      if (totalBytes + bytes.byteLength > MAX_ZIP_ATTACHMENTS_BYTES) continue;
+      totalBytes += bytes.byteLength;
+
+      let assetName = baseName(row.path);
+      if (usedNames.has(assetName.toLowerCase())) {
+        const dot = assetName.lastIndexOf(".");
+        const stem = dot > 0 ? assetName.slice(0, dot) : assetName;
+        const ext = dot > 0 ? assetName.slice(dot) : "";
+        let k = 2;
+        while (usedNames.has(`${stem}-${k}${ext}`.toLowerCase())) k++;
+        assetName = `${stem}-${k}${ext}`;
+      }
+      usedNames.add(assetName.toLowerCase());
+      attachments.push({
+        originalTargets: [target, row.path, baseName(row.path)],
+        assetName,
+        data: bytes,
+      });
+    }
+
+    const stem = baseName(r.note.path).replace(/\.md$/i, "") || "note";
+    const data = buildMarkdownZip(r.content, r.note.path, attachments);
+    return { data, name: `${stem}.zip` };
   }
 
   /// 简单的全文搜索（路径、标题、正文包含关键词），按命中位置排序，返回片段

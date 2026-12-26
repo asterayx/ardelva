@@ -14,6 +14,8 @@ import { FIELD_SIGN, parseTaskLine, toggleTask, type DateField } from "../../../
 import { localToday, pickDate, relDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
 import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
+import { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec } from "./editorEnhancements";
+export { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec };
 
 export interface LiveOptions {
   library?:{table:import("./ViewSource").EmbedSource;list():NoteMeta[];read(id:string):Promise<{note:NoteMeta;content:string|null}>};
@@ -28,6 +30,8 @@ export interface LiveOptions {
   host?: () => NoteMeta | null;
   /// 光标附近露出多少原文：line = 光标所在的整行（默认），element = 只露出光标碰到的那个标记（加粗、链接、标题的 # …）
   reveal?: () => RevealMode;
+  /// 点图片放大查看（灯箱）
+  onImageClick?: (url: string, alt: string) => void;
 }
 
 export type RevealMode = "line" | "element";
@@ -248,16 +252,97 @@ class LinkWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(readonly target: string, readonly alt: string, readonly src: Promise<string | null> | null) { super(); }
-  eq(o: ImageWidget) { return o.target === this.target && o.alt === this.alt; }
-  toDOM() {
+  constructor(
+    readonly target: string,
+    readonly alt: string,
+    readonly src: Promise<string | null> | null,
+    readonly width: number | null,
+    readonly height: number | null,
+    readonly raw: string,
+    readonly onImageClick?: (url: string, alt: string) => void,
+  ) { super(); }
+  eq(o: ImageWidget) {
+    return o.target === this.target && o.alt === this.alt && o.width === this.width && o.height === this.height && o.raw === this.raw;
+  }
+  toDOM(view: EditorView) {
     const wrap = document.createElement("span");
     wrap.className = "cm-image";
-    if (!this.src) { wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.alt || this.target })}`; wrap.classList.add("missing"); return wrap; }
+    if (!this.src) {
+      wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.alt || this.target })}`;
+      wrap.classList.add("missing");
+      return wrap;
+    }
+    const frame = document.createElement("span");
+    frame.className = "cm-image-frame";
     const img = document.createElement("img");
     img.alt = this.alt;
-    wrap.appendChild(img);
-    void this.src.then((u) => { if (u) img.src = u; else { wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.target })}`; wrap.classList.add("missing"); } }).catch(() => undefined);
+    if (this.width) img.style.width = `${this.width}px`;
+    if (this.height) img.style.height = `${this.height}px`;
+    if (this.width || this.height) img.style.maxHeight = "none";
+    img.addEventListener("load", () => view.requestMeasure());
+    img.addEventListener("error", () => view.requestMeasure());
+    let loadedUrl = "";
+    img.addEventListener("click", (e) => {
+      if (!loadedUrl || !this.onImageClick) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.onImageClick(loadedUrl, this.alt || this.target);
+    });
+    frame.appendChild(img);
+
+    // 悬停右侧拖拽调宽（只读时隐藏）
+    if (!view.state.readOnly) {
+      const handle = document.createElement("span");
+      handle.className = "cm-image-resize";
+      handle.title = tr("拖动调整图片宽度");
+      handle.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = img.getBoundingClientRect().width || this.width || 320;
+        const maxW = Math.max(240, view.contentDOM.clientWidth - 16);
+        let curW = startW;
+        wrap.classList.add("resizing");
+        const onMove = (mv: MouseEvent) => {
+          curW = Math.max(80, Math.min(maxW, Math.round(startW + (mv.clientX - startX))));
+          img.style.width = `${curW}px`;
+          img.style.height = "";
+          img.style.maxHeight = "none";
+          view.requestMeasure();
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          wrap.classList.remove("resizing");
+          if (Math.abs(curW - startW) < 4) return;
+          try {
+            const from = view.posAtDOM(wrap);
+            if (view.state.doc.sliceString(from, from + this.raw.length) === this.raw) {
+              const next = updateImageWidthMarkdown(this.raw, curW);
+              if (next !== this.raw) {
+                view.dispatch({ changes: { from, to: from + this.raw.length, insert: next }, userEvent: "input.image" });
+              }
+            }
+          } catch { /* 节点已不在文档中 */ }
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+      frame.appendChild(handle);
+    }
+
+    wrap.appendChild(frame);
+    void this.src.then((u) => {
+      if (u) {
+        loadedUrl = u;
+        img.src = u;
+        if (this.onImageClick) img.classList.add("zoomable");
+      } else {
+        wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.target })}`;
+        wrap.classList.add("missing");
+        view.requestMeasure();
+      }
+    }).catch(() => undefined);
     return wrap;
   }
   ignoreEvent() { return true; }
@@ -350,13 +435,18 @@ class CalloutTitleWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
-/// 文中的脚注定义：「[^标签]: 内容」
-let fnCache: { doc: string; map: Map<string, string> } | null = null;
-function footnoteDefs(doc: string): Map<string, string> {
-  if (fnCache?.doc === doc) return fnCache.map;
+/// 文中的脚注定义：「[^标签]: 内容」（按文档 Text 对象 WeakMap 缓存，避免光标移动反复 doc.toString()）
+const fnCache = new WeakMap<EditorState["doc"], Map<string, string>>();
+function footnoteDefs(doc: EditorState["doc"]): Map<string, string> {
+  const cached = fnCache.get(doc);
+  if (cached) return cached;
   const map = new Map<string, string>();
-  for (const m of doc.matchAll(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/gm)) map.set(m[1], m[2]);
-  fnCache = { doc, map };
+  const iter = doc.iterLines();
+  while (!iter.next().done) {
+    const m = /^\[\^([^\]\s]+)\]:[ \t]*(.*)$/.exec(iter.value);
+    if (m) map.set(m[1], m[2]);
+  }
+  fnCache.set(doc, map);
   return map;
 }
 
@@ -535,7 +625,8 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             if (name === "Image") {
               if (shows(n.from, n.to)) return;
               const src = /^https?:/i.test(href) ? (o.library?null:Promise.resolve(href)) : o.imageURL(decodeSafe(href));
-              decos.push(Decoration.replace({ widget: new ImageWidget(href, label, src) }).range(n.from, n.to));
+              const spec = parseImageSpec(label);
+              decos.push(Decoration.replace({ widget: new ImageWidget(href, spec.alt, src, spec.width, spec.height, doc.sliceString(n.from, n.to), o.onImageClick) }).range(n.from, n.to));
               return false;
             }
             decos.push(Decoration.mark({ class: "cm-link", attributes: { "data-href": href } }).range(marks[0].to, marks[1].from));
@@ -561,12 +652,15 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
     for (const m of text.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
       if (inCode(a)) continue;
-      const [raw, alias] = m[2].split("|", 2);
+      const pipe = m[2].indexOf("|");
+      const raw = pipe >= 0 ? m[2].slice(0, pipe) : m[2];
+      const alias = pipe >= 0 ? m[2].slice(pipe + 1) : undefined;
       const target = raw.split("#")[0].trim();
       const cursorIn = focused && state.selection.ranges.some((r) => r.from <= b && r.to >= a);
       if (m[1] && IMG_EXT.test(target)) {
         if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }
-        decos.push(Decoration.replace({ widget: new ImageWidget(target, alias ?? "", o.imageURL(target)) }).range(a, b));
+        const spec = parseImageSpec(alias ?? "");
+        decos.push(Decoration.replace({ widget: new ImageWidget(target, spec.alt, o.imageURL(target), spec.width, spec.height, m[0], o.onImageClick) }).range(a, b));
         continue;
       }
       if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }
@@ -608,18 +702,20 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-math-src" }).range(a, b));
       else decos.push(Decoration.replace({ widget: new MathWidget(m[1]) }).range(a, b));
     }
-    // [^脚注] 引用和定义
-    const defs = footnoteDefs(doc.toString());
-    for (const m of text.matchAll(/\[\^([^\]\s]+)\](:)?/g)) {
-      const a = from + (m.index ?? 0), b = a + m[0].length;
-      if (inCode(a)) continue;
-      if (m[2]) {
-        const l = doc.lineAt(a);
-        if (l.from === a) { line(a, "cm-footnote-def"); decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b)); }
-        continue;
+    // [^脚注] 引用和定义（只在可见区出现 [^ 时读取按 Text 缓存的映射）
+    if (text.includes("[^")) {
+      const defs = footnoteDefs(doc);
+      for (const m of text.matchAll(/\[\^([^\]\s]+)\](:)?/g)) {
+        const a = from + (m.index ?? 0), b = a + m[0].length;
+        if (inCode(a)) continue;
+        if (m[2]) {
+          const l = doc.lineAt(a);
+          if (l.from === a) { line(a, "cm-footnote-def"); decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b)); }
+          continue;
+        }
+        if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
+        else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], defs.get(m[1]) ?? null) }).range(a, b));
       }
-      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
-      else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], defs.get(m[1]) ?? null) }).range(a, b));
     }
     // %%行内注释%%：不在编辑时隐藏
     for (const m of text.matchAll(/%%([^\n]*?)%%/g)) {

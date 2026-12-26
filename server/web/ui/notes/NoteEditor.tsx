@@ -23,6 +23,13 @@ import { dictationField } from "./dictation";
 import { onPrefsChange, prefs } from "../../lib/prefs";
 import { listExtensions, toggleListCommand } from "./listCommands";
 import type { ListKind } from "../../../src/notes/lists";
+import {
+  acceptAllAiHunksInView,
+  computeDiffHunks,
+  inlineAiDiffExtension,
+  inlineAiDiffField,
+  setInlineAiDiff,
+} from "./InlineAiDiff";
 import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./Suggestions";
 import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/suggestions";
 import type { OutlineItem } from "./Outline";
@@ -31,7 +38,15 @@ import { NotesAPI, TAB_CLIENT, baseName, cachedRaw, resolveLink, useNotes, type 
 import { draftSlot, type NoteDraft } from "../../lib/drafts";
 import { createPortal } from "react-dom";
 import { API, APIError } from "../../lib/api";
-import { errorText, toast } from "../common";
+import { errorText, Lightbox, toast } from "../common";
+import {
+  blockMoveKeymap,
+  countDocumentStats,
+  createNoteSearchPanel,
+  markdownFoldingExtension,
+  pasteUrlOverSelection,
+  type DocumentStats,
+} from "./editorEnhancements";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
@@ -131,6 +146,8 @@ export interface EditorHandle {
   setDue(anchor: HTMLElement): void;
   /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
   saveNow(): Promise<boolean>;
+  /// 以文内逐块（Hunk）差异的方式展示 AI 修改建议，返回建议块数量
+  showAiDiff?(before: string, after: string, label?: string): number;
 }
 
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
@@ -216,6 +233,16 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   const retry = useRef<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const editable = useRef(new Compartment());
+  const previewComp = useRef(new Compartment());
+  const previewExtRef = useRef<Extension>([]);
+  const [sourceMode, setSourceMode] = useState(false);
+  const sourceModeRef = useRef(false);
+  sourceModeRef.current = sourceMode;
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [aiDiffInfo, setAiDiffInfo] = useState<{ count: number; label?: string }>({ count: 0 });
+  const [stats, setStats] = useState<DocumentStats>({ words: 0, chars: 0, readingMin: 0 });
+  const [selWords, setSelWords] = useState(0);
+  const statsTimer = useRef<number | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const editableExt = (ro?: boolean) => [EditorView.editable.of(!ro), EditorState.readOnly.of(!!ro)];
@@ -267,16 +294,46 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     });
   };
   const outlineTimer = useRef<number | null>(null);
-  const pushOutline = (view: EditorView, target?: number) => {
+  const outlineItemsRef = useRef<OutlineItem[]>([]);
+  const outlineActiveRef = useRef<number>(-1);
+  const computeActiveOutline = (items: OutlineItem[], head: number) => {
+    let active = -1;
+    for (let i = 0; i < items.length; i++) if (items[i].from <= head) active = i; else break;
+    return active;
+  };
+  // 文档改动时重新解析大纲；仅光标移动时复用缓存的大纲列表，避免全篇 doc.toString() + parseStructure()
+  const reparseOutline = (view: EditorView, target?: number) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
     outlineTimer.current = window.setTimeout(() => {
       if (!cb.current.onOutline || !view.dom.isConnected) return;
       const items = parseStructure(view.state.doc.toString()).headings.map((h) => ({ level: h.level, text: h.text, from: h.from }));
-      const head = target ?? view.state.selection.main.head;
-      let active = -1;
-      items.forEach((h, i) => { if (h.from <= head) active = i; });
+      const active = computeActiveOutline(items, target ?? view.state.selection.main.head);
+      outlineItemsRef.current = items;
+      outlineActiveRef.current = active;
       cb.current.onOutline(items, active);
     }, 150);
+  };
+  const syncOutlineActive = (view: EditorView, target?: number) => {
+    if (!cb.current.onOutline || !view.dom.isConnected) return;
+    const items = outlineItemsRef.current;
+    const active = computeActiveOutline(items, target ?? view.state.selection.main.head);
+    if (active === outlineActiveRef.current) return;
+    outlineActiveRef.current = active;
+    cb.current.onOutline(items, active);
+  };
+  const scheduleStats = (view: EditorView, immediate = false) => {
+    const run = () => {
+      if (!view.dom.isConnected) return;
+      setStats(countDocumentStats(view.state.doc.toString()));
+    };
+    if (statsTimer.current) clearTimeout(statsTimer.current);
+    if (immediate) { statsTimer.current = null; run(); }
+    else statsTimer.current = window.setTimeout(run, 250);
+  };
+  const syncSelStats = (view: EditorView) => {
+    const r = view.state.selection.main;
+    if (r.empty) { setSelWords(0); return; }
+    setSelWords(countDocumentStats(view.state.sliceDoc(r.from, r.to), false).words);
   };
 
   const save = async (opts?: { keepalive?: boolean }): Promise<void> => {
@@ -493,6 +550,25 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           })),
         };
       };
+      const livePreviewExt = livePreview({
+        nativeCopy,
+        reveal: () => prefs.reveal,
+        openLink: (target) => cb.current.onOpen(target),
+        exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
+        host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
+        library:source ? {
+          table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
+          list:()=>current.current!.list(),
+          read:id=>current.current!.read(id),
+        } : undefined,
+        imageURL: (target) => {
+          const f = fileByTarget(target.replace(/^\.\//, ""));
+          return f ? source ? current.current!.image(f) : cachedRaw(f) : null;
+        },
+        onImageClick: (url) => setLightboxUrl(url),
+      });
+      previewExtRef.current = livePreviewExt;
+      const sourceModeExt = EditorView.editorAttributes.of({ class: "cm-source-mode" });
       const extensions: Extension[] = [
         editable.current.of(editableExt(readOnlyRef.current)),
         flashField,
@@ -506,10 +582,12 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           reject: (id) => suggestActions.current.reject(id),
           edit: (id, patch) => suggestActions.current.edit(id, patch),
         }),
+        inlineAiDiffExtension(),
         history(), drawSelection(), highlightActiveLine(), indentUnit.of("  "),
         EditorView.lineWrapping,
         // 代码块按语言高亮（语言包用到时才加载）
         markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages }),
+        markdownFoldingExtension(),
         syntaxHighlighting(highlight),
         closeBrackets(),
         autocompletion({
@@ -520,31 +598,17 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           })), completeTodo, completeSub, complete],
           icons: false,
         }),
-        search({ top: true }),
+        search({ top: true, createPanel: createNoteSearchPanel }),
         placeholder(tr("开始写… 输入「/」插入标题、表格等，[[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
         uploadField,
         dictationField,
         ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v), openSpeechFix)] : []),
-        livePreview({
-          nativeCopy,
-          reveal: () => prefs.reveal,
-          openLink: (target) => cb.current.onOpen(target),
-          exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
-          host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
-          library:source ? {
-            table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
-            list:()=>current.current!.list(),
-            read:id=>current.current!.read(id),
-          } : undefined,
-          imageURL: (target) => {
-            const f = fileByTarget(target.replace(/^\.\//, ""));
-            return f ? source ? current.current!.image(f) : cachedRaw(f) : null;
-          },
-        }),
+        previewComp.current.of(sourceModeRef.current ? sourceModeExt : livePreviewExt),
         Prec.high(keymap.of([
           { key: "Mod-b", run: toggleMark("**") },
           { key: "Mod-i", run: toggleMark("*") },
           { key: "Mod-e", run: toggleMark("`") },
+          { key: "Mod-Shift-m", run: () => { setSourceMode((v) => !v); return true; } },
           { key: "Mod-Shift-x", run: toggleMark("~~") },
           { key: "Mod-Shift-h", run: toggleMark("==") },
           { key: "Mod-k", run: (v) => { v.dispatch(linkSpec(v.state)); return true; } },
@@ -566,9 +630,21 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         } }])),
         // 列表项 Tab / Shift+Tab 缩进、删除 / 回车后重新编号（不在列表里时 Tab 照旧）
         listExtensions(),
+        blockMoveKeymap(),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged || u.selectionSet) pushOutline(u.view);
+          const prevAi = u.startState.field(inlineAiDiffField, false);
+          const nextAi = u.state.field(inlineAiDiffField, false);
+          if (prevAi?.hunks !== nextAi?.hunks || prevAi?.label !== nextAi?.label) {
+            setAiDiffInfo({ count: nextAi?.hunks.length ?? 0, label: nextAi?.label });
+          }
+          if (u.docChanged) {
+            reparseOutline(u.view);
+            scheduleStats(u.view);
+          } else if (u.selectionSet) {
+            syncOutlineActive(u.view);
+          }
+          if (u.selectionSet || u.docChanged) syncSelStats(u.view);
           if (!u.docChanged || u.transactions.every(tr=>tr.annotation(fromServer))) return;
           current.current?.changed?.(u.state.doc.toString());
           if (sinceSave.current) sinceSave.current = sinceSave.current.compose(u.changes);
@@ -588,7 +664,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             return true;
           },
           copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
-          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
+          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteUrlOverSelection(e.clipboardData, view, e) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),
       ];
@@ -596,7 +672,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       const view: EditorView = new EditorView({ state: EditorState.create({ doc: initial, extensions, selection: { anchor: bodyStart(initial) } }), parent: host.current });
       viewRef.current = view;
       if (suggestions.current.length) view.dispatch({ effects: setSuggestions.of(suggestions.current) });
-      pushOutline(view);
+      reparseOutline(view);
+      scheduleStats(view, true);
       const jumpToSub = (sub: string) => {
         const pos = subpathPos(view.state.doc.toString(), sub);
         if (pos === null) return false;
@@ -623,11 +700,22 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           await save();
           return !!viewRef.current && view.state.doc.toString() === saved.current;
         },
+        showAiDiff: (before, after, label) => {
+          if (view.state.readOnly || view.state.doc.toString() !== before) return 0;
+          const hunks = computeDiffHunks(before, after);
+          if (!hunks.length) return 0;
+          const firstLine = Math.min(Math.max(1, hunks[0].startLine + 1), view.state.doc.lines);
+          const pos = view.state.doc.line(firstLine).from;
+          view.dispatch({
+            effects: [setInlineAiDiff.of({ hunks, label }), EditorView.scrollIntoView(pos, { y: "center" })],
+          });
+          return hunks.length;
+        },
         jumpTo: (pos) => {
           // 大纲跟随跳转，保留选区，也不唤起手机键盘。继续编辑时再跟随光标。
           const target = Math.max(0, Math.min(pos, view.state.doc.length));
           scrollToPos(view, target);
-          pushOutline(view, target);
+          syncOutlineActive(view, target);
         },
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
@@ -757,6 +845,18 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     viewRef.current?.dispatch({ effects: editable.current.reconfigure(editableExt(readOnly)) });
   }, [readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const ext = sourceMode ? EditorView.editorAttributes.of({ class: "cm-source-mode" }) : previewExtRef.current;
+    view.dispatch({ effects: previewComp.current.reconfigure(ext) });
+  }, [sourceMode]);
+
+  useEffect(() => () => {
+    if (statsTimer.current) clearTimeout(statsTimer.current);
+    if (outlineTimer.current) clearTimeout(outlineTimer.current);
+  }, []);
+
   // 页面修改建议：打开时、服务器说这一页的建议变了时（新增、处理了、页面内容变了）重新拉
   useEffect(() => {
     if (source) return;
@@ -817,6 +917,27 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   // Capture external files across the whole editor, including preview widgets
   // and empty margins. Leave text drags to CodeMirror's native move handler.
   return <>
+    {aiDiffInfo.count > 0 && (
+      <div className="ai-review-banner" role="region" aria-label={tr("AI 修改审阅")}>
+        <span className="ai-review-title">
+          {aiDiffInfo.label || tr("AI 建议了 {n} 处改动，可逐块接受或忽略", { n: aiDiffInfo.count })}
+        </span>
+        <button
+          type="button"
+          className="btn sm primary"
+          onClick={() => { if (viewRef.current) acceptAllAiHunksInView(viewRef.current); }}
+        >
+          {tr("全部接受")}
+        </button>
+        <button
+          type="button"
+          className="btn sm ghost"
+          onClick={() => { viewRef.current?.dispatch({ effects: setInlineAiDiff.of(null) }); }}
+        >
+          {tr("全部放弃")}
+        </button>
+      </div>
+    )}
     <div className="note-editor" ref={host}
       onDragOverCapture={e=>{
         if (!e.dataTransfer.types.includes("Files")) return;
@@ -835,6 +956,27 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         pasteFiles(files,view);
       }}
     />
+    <div className="note-status-bar" aria-live="polite">
+      <span className="note-status-counts">
+        {selWords > 0
+          ? tr("已选 {sel} 字 / 共 {total} 字", { sel: selWords.toLocaleString(), total: stats.words.toLocaleString() })
+          : stats.readingMin > 0
+            ? tr("{total} 字 · 约 {min} 分钟", { total: stats.words.toLocaleString(), min: stats.readingMin })
+            : tr("{total} 字", { total: stats.words.toLocaleString() })}
+      </span>
+      {!readOnly && (
+        <button
+          type="button"
+          className={`note-mode-btn${sourceMode ? " on" : ""}`}
+          title={tr("切换实时预览与 Markdown 源码模式（⌘⇧M）")}
+          aria-pressed={sourceMode}
+          onClick={() => setSourceMode((v) => !v)}
+        >
+          {sourceMode ? tr("实时预览") : tr("源码")}
+        </button>
+      )}
+    </div>
+    {lightboxUrl && createPortal(<Lightbox url={lightboxUrl} onClose={() => setLightboxUrl(null)} />, document.body)}
     {speechFix && createPortal(
       <SpeechFixPopover
         wrong={speechFix.wrong}

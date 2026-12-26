@@ -65,6 +65,7 @@ export class Spaces {
       headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
     });
   }
+  private presenceMap = new Map<string, Map<string, { actor: string; name: string; client: string; editing: boolean; at: number }>>();
   constructor(
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
@@ -1087,6 +1088,41 @@ export class Spaces {
       });
       if (op !== "activity") this.audit(actor, "space." + op, id);
       return result;
+    }
+    if (op === "presence") {
+      const TTL = 25_000;
+      const client = typeof b.client === "string" && b.client ? short(b.client, 64) : "default";
+      const key = `${actor}:${client}`;
+      let room = this.presenceMap.get(id);
+      if (!room) {
+        room = new Map();
+        this.presenceMap.set(id, room);
+      }
+      for (const [k, v] of room) {
+        if (now - v.at > TTL) room.delete(k);
+      }
+      if (this.presenceMap.size > 200) {
+        for (const [docId, r] of this.presenceMap) {
+          for (const [k, v] of r) if (now - v.at > TTL) r.delete(k);
+          if (!r.size) this.presenceMap.delete(docId);
+        }
+      }
+      if (b.leave === true) {
+        room.delete(key);
+      } else {
+        const display = this.members().find((m) => m.id === actor)?.name || actor;
+        room.set(key, { actor, name: display, client, editing: b.editing === true && editor, at: now });
+      }
+      if (!room.size) this.presenceMap.delete(id);
+      const byActor = new Map<string, { actor: string; name: string; editing: boolean; at: number }>();
+      for (const [k, v] of room) {
+        if (k === key) continue;
+        const prev = byActor.get(v.actor);
+        if (!prev || (!prev.editing && v.editing) || v.at > prev.at) {
+          byActor.set(v.actor, { actor: v.actor, name: v.name, editing: prev?.editing || v.editing, at: Math.max(prev?.at ?? 0, v.at) });
+        }
+      }
+      return { others: [...byActor.values()] };
     }
     if (op === "page" || op === "summary") {
       check(item.kind === "table", "表格不存在", 404);

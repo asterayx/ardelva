@@ -24,8 +24,8 @@ import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { CodePreviewCard, HtmlCard, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
-import { deleteCol, deleteRow, insertCol, insertRow, parseTable, setAlign, setCell, splitRow, tableMarkdown } from "../../../src/notes/table";
-import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop, type PropValue } from "../../../src/notes/properties";
+import { cellToEditorText, deleteCol, deleteRow, insertCol, insertRow, moveCol, parseTable, parseTsvGrid, pasteTabularGrid, setAlign, setCellMultiline, splitRow, tableMarkdown } from "../../../src/notes/table";
+import { parseFrontmatterEntries, setFrontmatterEntries, splitFrontmatterBlock, type FrontmatterEntry, type Prop, type PropValue } from "../../../src/notes/properties";
 import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
 import { t as tl } from "../../lib/i18n";
@@ -102,9 +102,18 @@ class MermaidWidget extends WidgetType {
 
 // MARK: 网页 / SVG
 
+/// 监听异步渲染或折叠展开引起的高度变化，替代固定 50ms 延迟，避免滚动跳动和点击落点偏移
+function observeResize(el: HTMLElement, view: EditorView): ResizeObserver | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  const ro = new ResizeObserver(() => view.requestMeasure());
+  ro.observe(el);
+  return ro;
+}
+
 /// ```html / ```svg 代码块：显示预览（网页在沙盒外壳页里运行），「编辑代码」进入原文
 class CodePreviewWidget extends WidgetType {
   root: Root | null = null;
+  private resize: ResizeObserver | null = null;
   constructor(readonly code: string, readonly svg: boolean) { super(); }
   eq(o: CodePreviewWidget) { return o.code === this.code && o.svg === this.svg; }
   toDOM(view: EditorView) {
@@ -113,16 +122,17 @@ class CodePreviewWidget extends WidgetType {
     d.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(d);
     this.root.render(createElement(CodePreviewCard, { code: this.code, svg: this.svg, onEdit: () => enter(view, d) }));
-    setTimeout(() => view.requestMeasure(), 50);
+    this.resize = observeResize(d, view);
     return d;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
 /// 整行的 ![[页面.html]]：附件里的网页直接显示
 class HtmlEmbedWidget extends WidgetType {
   root: Root | null = null;
+  private resize: ResizeObserver | null = null;
   constructor(readonly note: NoteMeta) { super(); }
   eq(o: HtmlEmbedWidget) { return o.note.id === this.note.id && o.note.rev === this.note.rev; }
   toDOM(view: EditorView) {
@@ -133,10 +143,10 @@ class HtmlEmbedWidget extends WidgetType {
     const download = () => void cachedRaw(n).then((u) => saveBlobUrl(u, baseName(n.path)));
     this.root = createRoot(d);
     this.root.render(createElement(HtmlCard, { load: () => cachedText(n), title: baseName(n.path), onDownload: download, onEdit: () => enter(view, d) }));
-    setTimeout(() => view.requestMeasure(), 50);
+    this.resize = observeResize(d, view);
     return d;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
@@ -209,6 +219,7 @@ async function embedContent(link: string, from: NoteMeta | null, depth: number):
 class EmbedWidget extends WidgetType {
   root: Root | null = null;
   unsub: (() => void) | null = null;
+  private resize: ResizeObserver | null = null;
   constructor(readonly link: string, readonly host: NoteMeta | null, readonly o: LiveOptions) { super(); }
   eq(o: EmbedWidget) { return o.link === this.link; }
   toDOM(view: EditorView) {
@@ -236,6 +247,7 @@ class EmbedWidget extends WidgetType {
       if (href.startsWith("#note:")) { e.preventDefault(); e.stopPropagation(); this.o.openLink(decodeURIComponent(href.slice(6))); }
     }, true);
     body.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.resize = observeResize(wrap, view);
 
     let lastRev = -1, generation=0;
     const load = () => {
@@ -265,7 +277,6 @@ class EmbedWidget extends WidgetType {
           openNote:this.o.openLink,
           view:source=>createElement(DataView,{source,network:library.table})
         }},markdown):markdown);
-        setTimeout(()=>view.requestMeasure(),50);
       }).catch(()=>{
         if(request!==generation||!wrap.isConnected)return;
         this.root??=createRoot(body);
@@ -289,6 +300,8 @@ class EmbedWidget extends WidgetType {
     return wrap;
   }
   destroy() {
+    this.resize?.disconnect();
+    this.resize = null;
     this.unsub?.();
     const r = this.root;
     this.root = null;
@@ -416,12 +429,12 @@ class TableWidget extends WidgetType {
       showAll();
     };
 
-    // 把正在编辑的格写回 model（不改原文）
+    // 把正在编辑的格写回 model（不改原文；保留 Shift+Enter 换行为 <br>）
     const finish = () => {
       if (!cur) return;
       const td = cellEl(cur.r, cur.c);
       const ta = td?.querySelector("textarea");
-      if (ta) model = setCell(model, cur.r, cur.c, ta.value);
+      if (ta) model = setCellMultiline(model, cur.r, cur.c, ta.value);
       cur = null;
       wrap.classList.remove("active");
       showAll();
@@ -456,6 +469,22 @@ class TableWidget extends WidgetType {
       view.focus();
     };
 
+    const parseHtmlTableGrid = (html: string): string[][] | null => {
+      if (!html.includes("<tr") && !html.includes("<TR")) return null;
+      try {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const trs = Array.from(doc.querySelectorAll("tr"));
+        if (!trs.length) return null;
+        const grid = trs.map((tr) =>
+          Array.from(tr.children).map((cell) => (cell.textContent ?? "").replace(/\r?\n/g, " ").trim()),
+        );
+        if (grid.length === 1 && grid[0].length <= 1) return null;
+        return grid;
+      } catch {
+        return null;
+      }
+    };
+
     const edit = (r: number, c: number, select = false) => {
       finish();
       const td = cellEl(r, c);
@@ -469,10 +498,22 @@ class TableWidget extends WidgetType {
       const ta = document.createElement("textarea");
       ta.className = "cm-cell-input";
       ta.rows = 1;
-      ta.value = model.rows[r][c];
+      ta.value = cellToEditorText(model.rows[r][c]);
       ta.spellcheck = false;
       const fit = () => { ta.style.height = "auto"; ta.style.height = `${ta.scrollHeight}px`; };
-      ta.addEventListener("input", () => { ta.value = ta.value.replace(/\r?\n/g, " "); fit(); });
+      ta.addEventListener("input", () => { fit(); });
+      ta.addEventListener("paste", (e) => {
+        const html = e.clipboardData?.getData("text/html") ?? "";
+        const plain = e.clipboardData?.getData("text/plain") ?? "";
+        const grid = parseHtmlTableGrid(html) ?? parseTsvGrid(plain);
+        if (!grid) return;
+        e.preventDefault();
+        e.stopPropagation();
+        cur = null;
+        wrap.classList.remove("active");
+        model = pasteTabularGrid(model, r, c, grid);
+        commit({ r, c });
+      });
       ta.addEventListener("mousedown", (e) => e.stopPropagation());
       ta.addEventListener("keydown", (e) => {
         e.stopPropagation();
@@ -483,10 +524,10 @@ class TableWidget extends WidgetType {
         if (e.key === "Tab" && !e.shiftKey) { if (c + 1 < cols) go(r, c + 1); else if (r + 1 < rows) go(r + 1, 0); else grow(r + 1, 0); }
         else if (e.key === "Tab" && e.shiftKey) { if (c > 0) go(r, c - 1); else if (r > 0) go(r - 1, cols - 1); else e.preventDefault(); }
         else if (e.key === "Enter" && !e.shiftKey) { if (r + 1 < rows) go(r + 1, c); else grow(r + 1, c); }
-        else if (e.key === "Enter") e.preventDefault();
+        // Shift+Enter：格内换行（写回时序列化为 <br>）
         else if (e.key === "Escape") { e.preventDefault(); leave(); }
         else if (e.key === "ArrowUp" && !ta.value.slice(0, ta.selectionStart).includes("\n") && ta.selectionStart === ta.selectionEnd && ta.scrollHeight <= 40) { if (r > 0) go(r - 1, c); else { e.preventDefault(); leave(true); } }
-        else if (e.key === "ArrowDown" && ta.selectionStart === ta.selectionEnd && ta.scrollHeight <= 40) { if (r + 1 < rows) go(r + 1, c); else { e.preventDefault(); leave(); } }
+        else if (e.key === "ArrowDown" && !ta.value.slice(ta.selectionEnd).includes("\n") && ta.selectionStart === ta.selectionEnd && ta.scrollHeight <= 40) { if (r + 1 < rows) go(r + 1, c); else { e.preventDefault(); leave(); } }
       });
       // 焦点离开整张表：写回原文
       ta.addEventListener("blur", () => setTimeout(() => {
@@ -519,6 +560,8 @@ class TableWidget extends WidgetType {
     };
     btn(tl("＋行"), tl("在下面插入一行"), () => structural(({ r, c }) => { const nr = Math.max(1, r + 1); model = insertRow(model, nr); return { r: nr, c }; }));
     btn(tl("＋列"), tl("在右边插入一列"), () => structural(({ r, c }) => { model = insertCol(model, c + 1); return { r, c: c + 1 }; }));
+    const moveColLeft = btn("←", tl("这一列左移"), () => structural(({ r, c }) => { const nc = Math.max(0, c - 1); model = moveCol(model, c, nc); return { r, c: nc }; }));
+    const moveColRight = btn("→", tl("这一列右移"), () => structural(({ r, c }) => { const nc = Math.min(model.aligns.length - 1, c + 1); model = moveCol(model, c, nc); return { r, c: nc }; }));
     const delRow = btn(tl("删行"), tl("删除这一行"), () => structural(({ r, c }) => { model = deleteRow(model, r); return { r: Math.min(r, model.rows.length - 1), c }; }), "danger");
     const delCol = btn(tl("删列"), tl("删除这一列"), () => structural(({ r, c }) => { model = deleteCol(model, c); return { r, c: Math.min(c, model.aligns.length - 1) }; }), "danger");
     const sep = document.createElement("span");
@@ -594,6 +637,8 @@ class TableWidget extends WidgetType {
       const { r, c } = at();
       delRow.disabled = r < 1;
       delCol.disabled = model.aligns.length <= 1;
+      moveColLeft.disabled = c <= 0;
+      moveColRight.disabled = c >= model.aligns.length - 1;
       alignBtns.forEach((b, i) => b.classList.toggle("on", model.aligns[c] === (["left", "center", "right"] as const)[i]));
     };
 
@@ -614,32 +659,34 @@ class TableWidget extends WidgetType {
 /// ```tasks 查询块：列出符合条件的待办（可以直接勾选、改到期日，点一条打开它所在的笔记）
 class TasksQueryWidget extends WidgetType {
   private root: Root | null = null;
+  private resize: ResizeObserver | null = null;
   constructor(readonly query: string, readonly open: (target: string) => void,readonly source?:import("./ViewSource").EmbedSource) { super(); }
   eq(o: TasksQueryWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
     const { dom, mount } = queryShell(view);
     this.root = createRoot(mount);
     this.root.render(this.source ? createElement(NetworkQuery,{source:this.source,query:this.query,open:this.open}):createElement(TaskQueryView, { query: this.query, onOpen: (t: TaskItem) => this.open(t.path.replace(/\.md$/i, "")) }));
-    setTimeout(() => view.requestMeasure(), 50);
+    this.resize = observeResize(dom, view);
     return dom;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
 /// ```calendar 查询块：一段时间的日程（只读）
 class CalendarQueryWidget extends WidgetType {
   private root: Root | null = null;
+  private resize: ResizeObserver | null = null;
   constructor(readonly query: string) { super(); }
   eq(o: CalendarQueryWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
     const { dom, mount } = queryShell(view);
     this.root = createRoot(mount);
     this.root.render(createElement(CalendarQueryView, { query: this.query }));
-    setTimeout(() => view.requestMeasure(), 50);
+    this.resize = observeResize(dom, view);
     return dom;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
@@ -653,11 +700,10 @@ class DataViewWidget extends WidgetType {
     const { dom, mount } = queryShell(view);
     this.root = createRoot(mount);
     this.root.render(createElement(DataView, { source: this.query, network:this.source }));
-    this.resize = new ResizeObserver(() => view.requestMeasure());
-    this.resize.observe(dom);
+    this.resize = observeResize(dom, view);
     return dom;
   }
-  destroy() { this.resize?.disconnect(); const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
@@ -665,6 +711,7 @@ class DataViewWidget extends WidgetType {
 type PageSelf = { path: string; props: Record<string, PropValue> } | null;
 class PagesQueryWidget extends WidgetType {
   private root: Root | null = null;
+  private resize: ResizeObserver | null = null;
   private readonly selfKey: string;
   constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void,readonly source?:import("./ViewSource").EmbedSource) { super(); this.selfKey = JSON.stringify(self); }
   eq(o: PagesQueryWidget) { return o.query === this.query && o.selfKey === this.selfKey; }
@@ -672,42 +719,47 @@ class PagesQueryWidget extends WidgetType {
     const { dom, mount } = queryShell(view);
     this.root = createRoot(mount);
     this.root.render(this.source ? createElement(NetworkQuery,{source:this.source,query:this.query,open:this.open,self:this.self}):createElement(PagesQueryView, { query: this.query, self: this.self, onOpen: this.open }));
-    setTimeout(() => view.requestMeasure(), 50);
+    this.resize = observeResize(dom, view);
     return dom;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
 class PropertiesWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly fm: string, readonly props: Prop[],readonly tags?:string[]) { super(); }
+  private resize: ResizeObserver | null = null;
+  constructor(readonly fm: string, readonly props: Prop[], readonly entries: FrontmatterEntry[], readonly tags?: string[]) { super(); }
   eq(other: PropertiesWidget) { return other.fm === this.fm; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-props-w";
     this.root = createRoot(dom);
     // 失去焦点时提交可能发生在编辑器更新途中（比如面板正被移除），放到下一轮再改；属性已经被别处改过就不覆盖
-    const apply = (props: Prop[]) => {
+    const apply = (entries: FrontmatterEntry[]) => {
       const doc = view.state.doc.toString();
       const cur = splitFrontmatterBlock(doc);
       if ((cur?.fm ?? null) !== this.fm) return;
-      const next = setFrontmatter(doc, props);
+      const next = setFrontmatterEntries(doc, entries);
       const end = cur ? cur.end : 0;
       const head = next.slice(0, next.length - (doc.length - end));
       view.dispatch({ changes: { from: 0, to: end, insert: head } });
     };
-    const commit = (props: Prop[]) => {
-      try { apply(props); } catch { setTimeout(() => apply(props), 0); }
+    const commitEntries = (entries: FrontmatterEntry[]) => {
+      try { apply(entries); } catch { setTimeout(() => apply(entries), 0); }
     };
     this.root.render(createElement(PropertiesPanel, {
-      props: this.props,tags:this.tags,
-      onChange: commit,
+      props: this.props,
+      entries: this.entries,
+      tags: this.tags,
+      onChange: (props) => commitEntries(props.map((prop) => ({ kind: "prop", prop }))),
+      onChangeEntries: commitEntries,
       onRaw: () => { view.dispatch({ selection: { anchor: 4 } }); view.focus(); },
     }));
+    this.resize = observeResize(dom, view);
     return dom;
   }
-  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
@@ -727,16 +779,33 @@ export const calloutToggled = StateField.define<number[]>({
 
 export const CALLOUT = /^\s*>\s*\[!([\w-]+)\]([-+]?)[ \t]*(.*)$/;
 
-// MARK: 扫描
+// MARK: 结构块缓存与按需渲染（文档变更时扫描一次，光标移动仅 O(块数) 比对触碰掩码）
 
-function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null): DecorationSet {
+type ParsedBlock =
+  | { kind: "table"; from: number; to: number; source: string }
+  | { kind: "frontmatter"; from: number; to: number; fm: string; props: Prop[]; entries: FrontmatterEntry[] }
+  | { kind: "fence"; from: number; to: number; lang: string; code: string }
+  | { kind: "math"; from: number; to: number; src: string }
+  | { kind: "comment"; from: number; to: number; lines: number }
+  | { kind: "embed"; from: number; to: number; raw: string; target: string }
+  | { kind: "callout"; from: number; to: number; bodyFrom: number; flag: "-" | "+" }
+  | { kind: "jot"; pos: number; text: string };
+
+interface ScannedDoc {
+  blocks: ParsedBlock[];
+  pageProps: Record<string, PropValue>;
+}
+
+interface BlockFieldState {
+  scanned: ScannedDoc;
+  mask: string;
+  decos: DecorationSet;
+}
+
+export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: () => NoteMeta | null): ScannedDoc {
   const doc = state.doc;
-  const decos: Range<Decoration>[] = [];
-  const sel = state.selection.ranges;
-  // 只读（App 的阅读模式）：点到哪里都不露出原文
-  const ro = state.readOnly;
-  const touched = (from: number, to: number) => !ro && sel.some((r) => r.from <= to && r.to >= from);
-  const toggled = state.field(calloutToggled, false) ?? [];
+  const blocks: ParsedBlock[] = [];
+  let pageProps: Record<string, PropValue> = {};
 
   // 表格：用语法树（GFM）
   syntaxTree(state).iterate({
@@ -744,25 +813,26 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       if (n.name === "FencedCode" || n.name === "CodeBlock") return false;
       if (n.name !== "Table") return;
       const from = doc.lineAt(n.from).from, to = doc.lineAt(n.to).to;
-      if (!touched(from, to)) decos.push(Decoration.replace({ widget: new TableWidget(doc.sliceString(from, to), o), block: true }).range(from, to));
+      blocks.push({ kind: "table", from, to, source: doc.sliceString(from, to) });
       return false;
     },
   });
 
   // 其他按行扫描
   let ln = 1;
-  let pageProps: Record<string, PropValue> = {};
-  // 开头的属性：光标不在里面时显示成属性面板（不支持的写法显示原文）
+  // 开头的属性：使用容错解析，支持在含注释/多行/嵌套 YAML 时仍展示属性面板并无损保留原字段
   if (doc.lines > 1 && doc.line(1).text === "---") {
     for (let i = 2; i <= doc.lines; i++) if (doc.line(i).text.trim() === "---") { ln = i + 1; break; }
     const to = ln > 1 ? doc.line(ln - 1).to : 0;
     const block = ln > 1 ? splitFrontmatterBlock(doc.sliceString(0, to) + "\n") : null;
-    const props = block ? parseProperties(block.fm) : null;
-    const inside = sel.some((r) => r.from > 0 && r.from < to);
-    if (props) pageProps = Object.fromEntries(props.map((p) => [p.key, p.value]));
-    if (block && ro) decos.push(Decoration.replace({block:true}).range(0,to));
-    else if (block && props && !inside) decos.push(Decoration.replace({ widget: new PropertiesWidget(block.fm, props,o.library?[...new Set(o.library.list().flatMap(n=>n.tags))]:undefined), block: true }).range(0, to));
+    if (block) {
+      const entries = parseFrontmatterEntries(block.fm);
+      const props = entries.filter((e): e is { kind: "prop"; prop: Prop } => e.kind === "prop").map((e) => e.prop);
+      pageProps = Object.fromEntries(props.map((p) => [p.key, p.value]));
+      blocks.push({ kind: "frontmatter", from: 0, to, fm: block.fm, props, entries });
+    }
   }
+
   while (ln <= doc.lines) {
     const line = doc.line(ln);
     const t = line.text;
@@ -771,37 +841,17 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       let end = ln + 1;
       while (end <= doc.lines && !doc.line(end).text.trimStart().startsWith(fence[1])) end++;
       const last = doc.line(Math.min(end, doc.lines));
-      if (fence[2].toLowerCase() === "mermaid" && end <= doc.lines && end > ln + 1 && !touched(line.from, last.to)) {
-        const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
-        if (code.trim()) decos.push(Decoration.replace({ widget: new MermaidWidget(code), block: true }).range(line.from, last.to));
-      }
       const flang = fence[2].toLowerCase();
-      // These widgets use personal stores. Never invoke them for a network note.
-      if (o.library && ["calendar","html","htm","svg"].includes(flang)) {
-        ln=end+1;
-        continue;
-      }
-      if ((flang === "html" || flang === "htm" || flang === "svg") && end <= doc.lines && end > ln + 1 && !touched(line.from, last.to)) {
-        const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
-        if (code.trim()) decos.push(Decoration.replace({ widget: new CodePreviewWidget(code, flang === "svg"), block: true }).range(line.from, last.to));
-      }
-      if (fence[2].toLowerCase() === "tasks" && end <= doc.lines && !touched(line.from, last.to)) {
-        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new TasksQueryWidget(code, o.openLink,o.library?.table), block: true }).range(line.from, last.to));
-      }
-      if (fence[2].toLowerCase() === "pages" && end <= doc.lines && !touched(line.from, last.to)) {
-        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        const host = o.host?.();
-        const self = host ? { path: host.path, props: pageProps } : null;
-        decos.push(Decoration.replace({ widget: new PagesQueryWidget(code, self, o.openLink,o.library?.table), block: true }).range(line.from, last.to));
-      }
-      if (fence[2].toLowerCase() === "view" && end <= doc.lines && !touched(line.from, last.to)) {
-        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new DataViewWidget(code,o.library?.table), block: true }).range(line.from, last.to));
-      }
-      if (fence[2].toLowerCase() === "calendar" && end <= doc.lines && !touched(line.from, last.to)) {
-        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new CalendarQueryWidget(code), block: true }).range(line.from, last.to));
+      if (end <= doc.lines && !(o.library && ["calendar", "html", "htm", "svg"].includes(flang))) {
+        if (flang === "mermaid" || flang === "html" || flang === "htm" || flang === "svg") {
+          if (end > ln + 1) {
+            const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
+            if (code.trim()) blocks.push({ kind: "fence", from: line.from, to: last.to, lang: flang, code });
+          }
+        } else if (flang === "tasks" || flang === "pages" || flang === "view" || flang === "calendar") {
+          const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
+          blocks.push({ kind: "fence", from: line.from, to: last.to, lang: flang, code });
+        }
       }
       ln = end + 1;
       continue;
@@ -820,7 +870,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
         src = [first, ...Array.from({ length: end - ln - 1 }, (_, i) => doc.line(ln + 1 + i).text), lastText].join("\n").trim();
       }
       const last = doc.line(end);
-      if (!touched(line.from, last.to) && src.trim()) decos.push(Decoration.replace({ widget: new MathBlockWidget(src), block: true }).range(line.from, last.to));
+      if (src.trim()) blocks.push({ kind: "math", from: line.from, to: last.to, src });
       ln = end + 1;
       continue;
     }
@@ -831,39 +881,34 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       while (end <= doc.lines && !doc.line(end).text.includes("%%")) end++;
       if (end <= doc.lines) {
         const last = doc.line(end);
-        if (!touched(line.from, last.to)) decos.push(Decoration.replace({ widget: new CommentWidget(end - ln + 1), block: true }).range(line.from, last.to));
+        blocks.push({ kind: "comment", from: line.from, to: last.to, lines: end - ln + 1 });
         ln = end + 1;
         continue;
       }
     }
     // 整行的嵌入 ![[笔记]]（图片由行内处理）
     const em = /^\s*!\[\[([^\[\]\n|]+?)(?:\|[^\[\]\n]*)?\]\]\s*$/.exec(t);
-    const emFile = !o.library && em && isHtmlFile(em[1].split("#")[0].trim()) ? fileByName(em[1].split("#")[0].trim(), host()?.path) : undefined;
-    if (emFile && !touched(line.from, line.to)) {
-      decos.push(Decoration.replace({ widget: new HtmlEmbedWidget(emFile), block: true }).range(line.from, line.to));
-      ln++;
-      continue;
-    }
-    if (em && !IMG_EXT.test(em[1].split("#")[0].trim()) && !touched(line.from, line.to)) {
-      decos.push(Decoration.replace({ widget: new EmbedWidget(em[1].trim(), host(), o), block: true }).range(line.from, line.to));
-      ln++;
-      continue;
+    if (em) {
+      const raw = em[1].trim();
+      const target = raw.split("#")[0].trim();
+      if (!IMG_EXT.test(target)) {
+        blocks.push({ kind: "embed", from: line.from, to: line.to, raw, target });
+        ln++;
+        continue;
+      }
     }
     // 可折叠的提示框：收起时只留第一行
     const co = CALLOUT.exec(t);
-    if (co && co[2]) {
+    if (co && (co[2] === "-" || co[2] === "+")) {
       let end = ln;
       while (end + 1 <= doc.lines && /^\s*>/.test(doc.line(end + 1).text)) end++;
-      const isToggled = toggled.includes(line.from);
-      const folded = co[2] === "-" ? !isToggled : isToggled;
-      if (folded && end > ln && !touched(line.from, doc.line(end).to)) {
-        decos.push(Decoration.replace({ block: true }).range(line.to + 1, doc.line(end).to));
-      }
+      if (end > ln) blocks.push({ kind: "callout", from: line.from, to: doc.line(end).to, bodyFrom: line.to + 1, flag: co[2] });
       ln = end + 1;
       continue;
     }
     ln++;
   }
+
   // 「## 随手记」「## 随心聊」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
   const hostNote = host();
   if (hostNote && !o.library) {
@@ -877,7 +922,92 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       if (!item) continue;
       let text = item[1];
       for (let j = i + 1; j <= doc.lines && /^[ \t]+\S/.test(doc.line(j).text); j++) text += "\n" + doc.line(j).text.trim();
-      decos.push(Decoration.widget({ widget: new JotActionsWidget(text, hostNote.id), side: 1 }).range(line.to));
+      blocks.push({ kind: "jot", pos: line.to, text });
+    }
+  }
+
+  return { blocks, pageProps };
+}
+
+function computeBlockMask(blocks: ParsedBlock[], state: EditorState, toggled: number[], hostId: string): string {
+  const ro = state.readOnly;
+  const sel = state.selection.ranges;
+  const touched = (from: number, to: number) => !ro && sel.some((r) => r.from <= to && r.to >= from);
+  let mask = `${ro ? "R" : "E"}:${hostId}:`;
+  for (const b of blocks) {
+    if (b.kind === "jot") continue;
+    if (b.kind === "frontmatter") {
+      const inside = !ro && sel.some((r) => r.from > 0 && r.from < b.to);
+      mask += inside ? "1" : "0";
+    } else if (b.kind === "callout") {
+      const isToggled = toggled.includes(b.from);
+      const folded = b.flag === "-" ? !isToggled : isToggled;
+      mask += folded && !touched(b.from, b.to) ? "F" : "O";
+    } else {
+      mask += touched(b.from, b.to) ? "1" : "0";
+    }
+  }
+  return mask;
+}
+
+function buildDecorations(scanned: ScannedDoc, state: EditorState, o: LiveOptions, host: () => NoteMeta | null): DecorationSet {
+  const decos: Range<Decoration>[] = [];
+  const sel = state.selection.ranges;
+  const ro = state.readOnly;
+  const touched = (from: number, to: number) => !ro && sel.some((r) => r.from <= to && r.to >= from);
+  const toggled = state.field(calloutToggled, false) ?? [];
+  const hostNote = host();
+
+  for (const b of scanned.blocks) {
+    switch (b.kind) {
+      case "table":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new TableWidget(b.source, o), block: true }).range(b.from, b.to));
+        break;
+      case "frontmatter": {
+        const inside = sel.some((r) => r.from > 0 && r.from < b.to);
+        if (ro) decos.push(Decoration.replace({ block: true }).range(b.from, b.to));
+        else if (!inside) {
+          decos.push(Decoration.replace({
+            widget: new PropertiesWidget(b.fm, b.props, b.entries, o.library ? [...new Set(o.library.list().flatMap((n) => n.tags))] : undefined),
+            block: true,
+          }).range(b.from, b.to));
+        }
+        break;
+      }
+      case "fence":
+        if (touched(b.from, b.to)) break;
+        if (b.lang === "mermaid") decos.push(Decoration.replace({ widget: new MermaidWidget(b.code), block: true }).range(b.from, b.to));
+        else if (b.lang === "html" || b.lang === "htm" || b.lang === "svg") decos.push(Decoration.replace({ widget: new CodePreviewWidget(b.code, b.lang === "svg"), block: true }).range(b.from, b.to));
+        else if (b.lang === "tasks") decos.push(Decoration.replace({ widget: new TasksQueryWidget(b.code, o.openLink, o.library?.table), block: true }).range(b.from, b.to));
+        else if (b.lang === "pages") {
+          const h = o.host?.();
+          const self = h ? { path: h.path, props: scanned.pageProps } : null;
+          decos.push(Decoration.replace({ widget: new PagesQueryWidget(b.code, self, o.openLink, o.library?.table), block: true }).range(b.from, b.to));
+        } else if (b.lang === "view") decos.push(Decoration.replace({ widget: new DataViewWidget(b.code, o.library?.table), block: true }).range(b.from, b.to));
+        else if (b.lang === "calendar") decos.push(Decoration.replace({ widget: new CalendarQueryWidget(b.code), block: true }).range(b.from, b.to));
+        break;
+      case "math":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new MathBlockWidget(b.src), block: true }).range(b.from, b.to));
+        break;
+      case "comment":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new CommentWidget(b.lines), block: true }).range(b.from, b.to));
+        break;
+      case "embed": {
+        if (touched(b.from, b.to)) break;
+        const emFile = !o.library && isHtmlFile(b.target) ? fileByName(b.target, hostNote?.path) : undefined;
+        if (emFile) decos.push(Decoration.replace({ widget: new HtmlEmbedWidget(emFile), block: true }).range(b.from, b.to));
+        else decos.push(Decoration.replace({ widget: new EmbedWidget(b.raw, hostNote, o), block: true }).range(b.from, b.to));
+        break;
+      }
+      case "callout": {
+        const isToggled = toggled.includes(b.from);
+        const folded = b.flag === "-" ? !isToggled : isToggled;
+        if (folded && !touched(b.from, b.to)) decos.push(Decoration.replace({ block: true }).range(b.bodyFrom, b.to));
+        break;
+      }
+      case "jot":
+        if (hostNote && !o.library) decos.push(Decoration.widget({ widget: new JotActionsWidget(b.text, hostNote.id), side: 1 }).range(b.pos));
+        break;
     }
   }
   return Decoration.set(decos, true);
@@ -907,15 +1037,28 @@ class JotActionsWidget extends WidgetType {
 }
 
 export function blockPreview(o: LiveOptions, host: () => NoteMeta | null) {
+  const createState = (state: EditorState): BlockFieldState => {
+    const scanned = scanStructuralBlocks(state, o, host);
+    const toggled = state.field(calloutToggled, false) ?? [];
+    const mask = computeBlockMask(scanned.blocks, state, toggled, host()?.id ?? "");
+    return { scanned, mask, decos: buildDecorations(scanned, state, o, host) };
+  };
   return [
     calloutToggled,
-    StateField.define<DecorationSet>({
-      create: (state) => build(state, o, host),
+    StateField.define<BlockFieldState>({
+      create: createState,
       update(value, tr) {
-        if (tr.docChanged || tr.selection || tr.startState.readOnly !== tr.state.readOnly || tr.effects.some((e) => e.is(toggleCallout)) || syntaxTree(tr.startState) !== syntaxTree(tr.state)) return build(tr.state, o, host);
-        return value;
+        const treeChanged = syntaxTree(tr.startState) !== syntaxTree(tr.state);
+        if (tr.docChanged || treeChanged) return createState(tr.state);
+        const roChanged = tr.startState.readOnly !== tr.state.readOnly;
+        const calloutChanged = tr.effects.some((e) => e.is(toggleCallout));
+        if (!tr.selection && !roChanged && !calloutChanged) return value;
+        const toggled = tr.state.field(calloutToggled, false) ?? [];
+        const mask = computeBlockMask(value.scanned.blocks, tr.state, toggled, host()?.id ?? "");
+        if (mask === value.mask && !calloutChanged) return value;
+        return { scanned: value.scanned, mask, decos: buildDecorations(value.scanned, tr.state, o, host) };
       },
-      provide: (f) => EditorView.decorations.from(f),
+      provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
     }),
   ];
 }

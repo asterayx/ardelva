@@ -105,6 +105,68 @@ export function setCell(t: MdTable, r: number, c: number, text: string): MdTable
   return n;
 }
 
+/// 单元格文本转为编辑器多行文本（<br> → \n）
+export function cellToEditorText(cell: string): string {
+  return cell.replace(/<br\s*\/?>/gi, "\n");
+}
+
+/// 多行单元格写回（保留 Shift+Enter 换行为 <br>，避免破坏 GFM 表格行结构）
+export function setCellMultiline(t: MdTable, r: number, c: number, text: string): MdTable {
+  const n = clone(t);
+  if (n.rows[r] && c >= 0 && c < n.aligns.length) {
+    n.rows[r][c] = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "<br>");
+  }
+  return n;
+}
+
+/// 左右移动整列（同步移动对齐方式与每一行对应单元格）
+export function moveCol(t: MdTable, from: number, to: number): MdTable {
+  const cols = t.aligns.length;
+  if (from === to || from < 0 || from >= cols || to < 0 || to >= cols) return t;
+  const n = clone(t);
+  const [align] = n.aligns.splice(from, 1);
+  n.aligns.splice(to, 0, align);
+  for (const row of n.rows) {
+    const [cell] = row.splice(from, 1);
+    row.splice(to, 0, cell);
+  }
+  return n;
+}
+
+/// 解析来自 Excel / 飞书 / 表格工具的 TSV 多格粘贴（至少 2 格或包含制表符）
+export function parseTsvGrid(plain: string): string[][] | null {
+  const normalized = plain.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n$/, "");
+  if (!normalized || (!normalized.includes("\t") && !normalized.includes("\n"))) return null;
+  const lines = normalized.split("\n");
+  const hasTab = lines.some((l) => l.includes("\t"));
+  if (!hasTab && lines.length < 2) return null;
+  const grid = lines.map((l) => l.split("\t").map((cell) => cell.trim()));
+  if (grid.length === 1 && grid[0].length <= 1) return null;
+  return grid;
+}
+
+/// 将二维单元格矩阵从 (startRow, startCol) 起贴入表格，超出时自动扩展行列
+export function pasteTabularGrid(t: MdTable, startRow: number, startCol: number, grid: string[][]): MdTable {
+  if (!grid.length) return t;
+  let n = clone(t);
+  const maxGridCols = Math.max(...grid.map((r) => r.length), 1);
+  const needCols = startCol + maxGridCols;
+  while (n.aligns.length < needCols) {
+    n.aligns.push(null);
+    n.rows.forEach((r) => r.push(""));
+  }
+  const needRows = startRow + grid.length;
+  while (n.rows.length < needRows) {
+    n.rows.push(n.aligns.map(() => ""));
+  }
+  for (let dr = 0; dr < grid.length; dr++) {
+    for (let dc = 0; dc < grid[dr].length; dc++) {
+      n = setCellMultiline(n, startRow + dr, startCol + dc, grid[dr][dc] ?? "");
+    }
+  }
+  return n;
+}
+
 /// 新插入的空表格：cols 列、rows 行数据（不算表头）
 export function newTable(cols = 3, rows = 2): string {
   return tableMarkdown({ aligns: Array(cols).fill(null), rows: [Array.from({ length: cols }, (_, i) => `列 ${i + 1}`), ...Array.from({ length: rows }, () => Array(cols).fill(""))] });

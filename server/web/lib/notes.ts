@@ -173,7 +173,22 @@ export const NotesAPI = {
   },
   /// 第一次用时放进默认模板（服务器只放一次）；restore：用户点了「补回默认模板」，删掉的也重新放一份
   seedTemplates: (prefs?: {notesTemplateFolder:string;language?:string;notesDailyTemplate:string}, restore = false) => api<{ seeded: string[] }>("POST", `/notes/seed-templates${restore ? "?restore=1" : ""}`,prefs),
-  backlinks: (path: string) => api<{ note: NoteMeta; lines: string[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
+  backlinks: (path: string) => api<{ note: NoteMeta; lines: string[]; matches?: { line: number; text: string }[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
+  unlinkedMentions: (path: string) => api<{ note: NoteMeta; matches: { line: number; text: string; term: string }[] }[]>("GET", `/notes/mentions?${q({ path })}`),
+  exportDocx: async (id: string): Promise<Blob> => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await libraryFetch(`/notes/export/docx?${q({ id })}`, { headers: h });
+    if (!res.ok) throw new APIError(t("导出失败（{status}）", { status: res.status }), res.status);
+    return res.blob();
+  },
+  exportZip: async (id: string): Promise<Blob> => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await libraryFetch(`/notes/export/zip?${q({ id })}`, { headers: h });
+    if (!res.ok) throw new APIError(t("导出失败（{status}）", { status: res.status }), res.status);
+    return res.blob();
+  },
   search: (text: string) => api<{ note: NoteMeta; snippet: string }[]>("GET", `/notes/search?${q({ q: text })}`),
   revisions: (id: string) => api<{ rev: number; mtime: number; device: string | null; size: number }[]>("GET", `/notes/revisions?${q({ id })}`),
   revision: (id: string, rev: number) => api<{ rev: number; content: string }>("GET", `/notes/revisions?${q({ id, rev })}`),
