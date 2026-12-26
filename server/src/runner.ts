@@ -158,11 +158,12 @@ export class Runner {
   // MARK: 外部入口
 
   /// 发送用户消息，开始新任务；任务进行中则排队，在下一步开始前插入（插话）
-  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" | "manual" = "user", localEvidence?:string, localLibraryId?: string): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string; code?: "conversation_busy" } {
+  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" | "manual" = "user", localEvidence?:string, localLibraryId?: string): { ok: true; queued?: boolean; duplicate?: boolean; run?: RunRecord } | { error: string; code?: "conversation_busy" } {
     // 网络抖动时客户端会重发同一条（同一个 id）：已经收到过就当成功，不重复开始或插话
     if (trigger === "user" && this.store.hasUserMessage(user.id)) {
       const queued = this.store.queued(convId).some((m) => m.id === user.id);
-      return queued ? { ok: true, duplicate: true, queued: true } : { ok: true, duplicate: true };
+      const cur = this.store.run(convId) ?? undefined;
+      return queued ? { ok: true, duplicate: true, queued: true, ...(cur ? { run: cur } : {}) } : { ok: true, duplicate: true, ...(cur ? { run: cur } : {}) };
     }
     const scopeSubject = this.store.conversation(convId)?.subject;
     if (scopeSubject?.kind === "folder") user.context = { ...user.context, note: null, table: null, folder: { id: scopeSubject.id, path: scopeSubject.path } };
@@ -186,7 +187,7 @@ export class Runner {
       this.store.enqueue(convId, user);
       const run = this.store.run(convId)!;
       this.h.emit({ type: "run", convId, run });
-      return { ok: true, queued: true };
+      return { ok: true, queued: true, run };
     }
     let conv = this.store.conversation(convId);
     // 回收站里的对话又说话了：拿出来，各端重新列出
@@ -247,11 +248,11 @@ export class Runner {
     this.h.emit({ type: "run", convId, run });
     this.toolCache.delete(convId);
     this.h.schedule();
-    return { ok: true };
+    return { ok: true, run };
   }
 
   /// 上一次任务出错结束后，从最后一条用户消息重新开始，不新增用户消息
-  retry(convId: string, localLibraryId?: string): { ok: true } | { error: string } {
+  retry(convId: string, localLibraryId?: string): { ok: true; run?: RunRecord } | { error: string } {
     if (this.store.run(convId)) return { error: this.t("这个对话已经有任务在进行") };
     const msgs = this.store.messages(convId);
     const plan = retryPlan(msgs);
@@ -283,7 +284,7 @@ export class Runner {
     this.h.emit({ type: "run", convId, run });
     this.toolCache.delete(convId);
     this.h.schedule();
-    return { ok: true };
+    return { ok: true, run };
   }
 
   cancel(convId: string, silent = false) {

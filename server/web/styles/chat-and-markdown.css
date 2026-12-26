@@ -106,7 +106,8 @@
 
 .composer-wrap { flex: none; padding: 0 24px 18px; }
 .composer {
-  max-width: var(--col); margin: 0 auto; border: 1px solid var(--hairline-strong); background: var(--card); border-radius: var(--r-3xl);
+  container-type: inline-size; min-width: 0; box-sizing: border-box;
+  max-width: min(var(--col), 100%); margin: 0 auto; border: 1px solid var(--hairline-strong); background: var(--card); border-radius: var(--r-3xl);
   box-shadow: var(--shadow); padding: 8px 8px 8px 14px; transition: border-color 0.15s;
 }
 .composer.drag { border-color: var(--accent); background: var(--accent-soft); }
@@ -114,13 +115,13 @@
   display: block; width: 100%; border: 0; outline: none; background: none; resize: none; font-size: var(--fs-lg); line-height: var(--lh-normal);
   max-height: 240px; padding: 6px 0 4px; font-family: var(--sans);
 }
-.composer-bar { display: flex; align-items: center; gap: 4px; }
-.composer-bar .spacer { flex: 1; }
+.composer-bar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.composer-bar .spacer { flex: 1; min-width: 0; }
 /* 保留同一个 textarea 和工具按钮，收起时将输入区排在两侧操作之间。 */
 /* 减少动态效果模式的全局过渡也会延迟一帧，测量 scrollHeight 时需要新布局。 */
 .composer-entry, .composer-field, .composer-entry textarea, .composer-entry .composer-bar { transition-property: none; }
 .composer-entry .circle { transition-property: background-color, color, opacity; }
-.composer-entry.compact { display: flex; align-items: center; gap: 4px; }
+.composer-entry.compact { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .composer-entry.compact .composer-bar { display: contents; }
 .composer-entry.compact .spacer { display: none; }
 .composer-entry.compact .composer-field { order: 1; flex: 1; min-width: 0; position: relative; }
@@ -132,9 +133,17 @@
 }
 .agent-panel .composer-entry.compact .draft-summary { font-size: var(--fs-md); }
 .composer-entry.compact .spacer ~ button { order: 2; }
-@media (max-width: 560px) {
+@container (max-width: 560px) {
   .composer-entry.compact .effort-btn span, .composer-entry.compact .effort-btn svg:last-child { display: none; }
   .composer-entry.compact .effort-btn { padding: 0 8px; }
+}
+@container (max-width: 480px) {
+  .composer-bar .effort-btn span, .composer-bar .effort-btn svg:last-child { display: none; }
+  .composer-bar .effort-btn { padding: 0 8px; }
+  .composer-bar { gap: 2px; position: relative; }
+  .composer-entry.compact { position: relative; }
+  .composer-bar .effort { position: static; }
+  .composer-bar .effort-menu { left: 0; max-width: min(260px, 100cqi); }
 }
 .circle { width: 34px; height: 34px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
 .circle.primary { background: var(--action); color: var(--card); }

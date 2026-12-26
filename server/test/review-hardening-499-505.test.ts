@@ -94,7 +94,7 @@ test("P0-01：运行中任务拒绝不同 executionMode 的插话（409 conversa
 
   const first = newMessage("user", { text: "整理资料" });
   const r0 = runner.start("c1", first);
-  assert.deepEqual(r0, { ok: true });
+  assert.ok("ok" in r0 && r0.ok === true && r0.run?.state === "running");
   assert.equal(activeRun?.executionMode, undefined);
 
   // Switching to plan or confirm mid-run must be rejected with conversation_busy
@@ -113,7 +113,7 @@ test("P0-01：运行中任务拒绝不同 executionMode 的插话（409 conversa
   // Same mode follow-up queues normally
   const sameMode = newMessage("user", { text: "顺便补充一点" });
   const rSame = runner.start("c1", sameMode);
-  assert.deepEqual(rSame, { ok: true, queued: true });
+  assert.ok("ok" in rSame && rSame.ok === true && rSame.queued === true && rSame.run?.convId === "c1");
   assert.equal(queued.length, 1);
 });
 
@@ -155,7 +155,8 @@ test("P0-02：plan 强制退回 output=answer 且清空 anchor；confirm 禁止�
       anchor: { selected: true, before: "前", after: "后" },
     },
   });
-  assert.deepEqual(makeRunner().start("c1", planMsg), { ok: true });
+  const rPlanStart = makeRunner().start("c1", planMsg);
+  assert.ok("ok" in rPlanStart && rPlanStart.ok === true && rPlanStart.run?.convId === "c1");
   assert.equal(planMsg.context?.output, "answer");
   assert.equal(planMsg.context?.anchor, null);
   assert.equal(planMsg.context?.selection, "原文段落");
@@ -172,7 +173,8 @@ test("P0-02：plan 强制退回 output=answer 且清空 anchor；confirm 禁止�
       anchor: { selected: true, before: "前", after: "后" },
     },
   });
-  assert.deepEqual(makeRunner().start("c2", confirmAnchorMsg), { ok: true });
+  const rConfirmAnchor = makeRunner().start("c2", confirmAnchorMsg);
+  assert.ok("ok" in rConfirmAnchor && rConfirmAnchor.ok === true && rConfirmAnchor.run?.convId === "c2");
   assert.equal(confirmAnchorMsg.context?.output, "answer");
   assert.equal(confirmAnchorMsg.context?.anchor, null);
 
@@ -183,7 +185,8 @@ test("P0-02：plan 强制退回 output=answer 且清空 anchor；confirm 禁止�
     executionMode: "confirm",
     context: { note: { id: "n1", path: "a.md" }, output: "new_note", local: true },
   });
-  assert.deepEqual(makeRunner().start("c3", confirmLocalNew, "user", "local body"), { ok: true });
+  const rConfirmLocal = makeRunner().start("c3", confirmLocalNew, "user", "local body");
+  assert.ok("ok" in rConfirmLocal && rConfirmLocal.ok === true && rConfirmLocal.run?.convId === "c3");
   assert.equal(confirmLocalNew.context?.output, "answer");
 
   // Confirm mode with synced library output="note" WITHOUT anchor still keeps output="note"
@@ -194,7 +197,8 @@ test("P0-02：plan 强制退回 output=answer 且清空 anchor；confirm 禁止�
     executionMode: "confirm",
     context: { note: { id: "n1", path: "a.md" }, output: "note", anchor: null },
   });
-  assert.deepEqual(makeRunner().start("c4", confirmSyncedNote), { ok: true });
+  const rConfirmSynced = makeRunner().start("c4", confirmSyncedNote);
+  assert.ok("ok" in rConfirmSynced && rConfirmSynced.ok === true && rConfirmSynced.run?.convId === "c4");
   assert.equal(confirmSyncedNote.context?.output, "note");
 });
 

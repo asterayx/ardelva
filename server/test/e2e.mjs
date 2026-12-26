@@ -819,9 +819,13 @@ async function main() {
     await new Promise((r) => setTimeout(r, 800));
     const steer = userMsg("另外顺便问候一下");
     const q = await api("POST", `/api/conversations/${conv16}/send`, { message: steer });
-    assert.deepEqual(q.data, { ok: true, queued: true });
+    assert.equal(q.data.ok, true);
+    assert.equal(q.data.queued, true);
+    assert.equal(q.data.run?.convId, conv16);
     const retry = await api("POST", `/api/conversations/${conv16}/send`, { message: steer });
-    assert.deepEqual(retry.data, { ok: true, queued: true, duplicate: true });
+    assert.equal(retry.data.ok, true);
+    assert.equal(retry.data.queued, true);
+    assert.equal(retry.data.duplicate, true);
     const queuedRun = await c4.wait((e) => e.type === "run" && e.convId === conv16 && e.run?.queued?.length === 1);
     assert.equal(queuedRun.run.queued[0].id, steer.id);
     await c4.wait((e) => e.type === "run" && e.convId === conv16 && e.run === null, 20000);
