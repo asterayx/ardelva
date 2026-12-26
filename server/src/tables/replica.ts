@@ -107,11 +107,36 @@ export function valid(item: Change) {
 
 const isCellEmpty = (c: Column, v: CellValue | undefined) => {
   if (v === undefined || v === null || v === "") return true;
+  if (typeof v === "string" && v.trim() === "") return true;
   if (Array.isArray(v) && v.length === 0) return true;
   if (c.type === "checkbox" && v === false) return true;
   return false;
 };
 const normUniqueKey = (v: CellValue) => (typeof v === "string" ? v.trim().toLowerCase() : String(v));
+
+function calibrateServerAutoNumber(sql: SqlStorage, tableId: string, col: Column, raw: unknown) {
+  const prefix = col.prefix ?? "";
+  if (typeof raw !== "string" || (prefix && !raw.startsWith(prefix))) return;
+  const tail = prefix ? raw.slice(prefix.length) : raw;
+  if (!/^\d+$/.test(tail)) return;
+  const n = Number(tail);
+  if (!Number.isSafeInteger(n) || n <= 0) return;
+  const k = `autonum:${tableId}:${col.id}`;
+  const cur = Number(key(sql, k) ?? 0);
+  if (!Number.isFinite(cur) || n > cur) put(sql, k, String(n));
+}
+
+function isAutoNumberTaken(sql: SqlStorage, tableId: string, colId: string, value: string, excludeRowId?: string): boolean {
+  const rows = excludeRowId
+    ? sql.exec<{ data: string }>("SELECT data FROM tbl_rows WHERE table_id = ? AND deleted = 0 AND id != ?", tableId, excludeRowId).toArray()
+    : sql.exec<{ data: string }>("SELECT data FROM tbl_rows WHERE table_id = ? AND deleted = 0", tableId).toArray();
+  for (const r of rows) {
+    try {
+      if ((JSON.parse(r.data) as Record<string, unknown>)[colId] === value) return true;
+    } catch {}
+  }
+  return false;
+}
 
 function allocServerAutoNumber(sql: SqlStorage, tableId: string, col: Column): string {
   const k = `autonum:${tableId}:${col.id}`;
@@ -133,10 +158,16 @@ function allocServerAutoNumber(sql: SqlStorage, tableId: string, col: Column): s
       } catch {}
     }
   }
-  const next = cur + 1;
-  put(sql, k, String(next));
   const pad = col.pad && col.pad > 0 ? col.pad : 0;
-  return `${prefix}${pad ? String(next).padStart(pad, "0") : String(next)}`;
+  let next = cur;
+  let candidate = "";
+  for (;;) {
+    next++;
+    candidate = `${prefix}${pad ? String(next).padStart(pad, "0") : String(next)}`;
+    if (!isAutoNumberTaken(sql, tableId, col.id, candidate)) break;
+  }
+  put(sql, k, String(next));
+  return candidate;
 }
 
 // Compare the stored representation with the current schema. Never coerce
@@ -184,7 +215,7 @@ function schemaFits(sql:SqlStorage, id:string) {
   }
 }
 
-/// 服务端在整批提交事务末尾校验 required / unique / relation 最终一致性
+/// 服务端在整批提交事务末尾校验 required / unique / auto_number / relation 最终一致性
 export function checkReplicaConstraints(sql: SqlStorage, touchedTables: Set<string>, touchedRowsByTable?: Map<string, Set<string>>) {
   for (const tableId of touchedTables) {
     const row = sql.exec<{ columns: string; deleted: number }>("SELECT columns, deleted FROM tbl_tables WHERE id = ?", tableId).toArray()[0];
@@ -192,8 +223,9 @@ export function checkReplicaConstraints(sql: SqlStorage, touchedTables: Set<stri
     const cols = JSON.parse(row.columns) as Column[];
     const reqCols = cols.filter((c) => c.required && !isReadOnlyColumn(c));
     const uniqCols = cols.filter((c) => c.unique && !isReadOnlyColumn(c));
+    const autoCols = cols.filter((c) => c.type === "auto_number");
     const relCols = cols.filter((c) => c.type === "relation" && c.target && "table" in c.target);
-    if (!reqCols.length && !uniqCols.length && !relCols.length) continue;
+    if (!reqCols.length && !uniqCols.length && !autoCols.length && !relCols.length) continue;
 
     const uploadedIds = touchedRowsByTable?.get(tableId);
     const liveRows = sql.exec<{ id: string; data: string }>("SELECT id, data FROM tbl_rows WHERE table_id = ? AND deleted = 0", tableId).toArray();
@@ -221,6 +253,22 @@ export function checkReplicaConstraints(sql: SqlStorage, touchedTables: Set<stri
             throw new TableError(`「${c.name}」要求唯一，值「${String(v)}」已存在`, 409, c.id);
           }
           seen.add(k);
+        }
+      }
+    }
+
+    if (autoCols.length) {
+      for (const c of autoCols) {
+        const seen = new Set<string>();
+        for (const r of parsedRows) {
+          const v = r.values[c.id];
+          if (typeof v !== "string" || !v.trim()) {
+            throw new TableError(`「${c.name}」自动编号不能为空`, 409, c.id);
+          }
+          if (seen.has(v)) {
+            throw new TableError(`「${c.name}」编号「${v}」重复，请同步后重试`, 409, c.id);
+          }
+          seen.add(v);
         }
       }
     }
@@ -259,12 +307,77 @@ export function checkDefinitions(sql:SqlStorage, ids:Set<string>) {
   for(const id of ids) if (!schemaFits(sql,id)) throw new TableError("表结构与现有记录冲突，请同步后检查",409);
 }
 
+/// 当列在本次提交中由非自动编号类型改为 auto_number（或向已有表新增 auto_number 列）时，
+/// 由服务器按确定顺序（ord, created, id）统一回填并覆盖任何旧文本，确保各副本最终一致
+export function backfillConvertedAutoNumbers(
+  sql: SqlStorage,
+  convertedAutoCols: Map<string, Set<string>>,
+  seq: number,
+  touchedRowsByTable: Map<string, Set<string>>,
+  rewritten?: Change[],
+): number {
+  if (!convertedAutoCols.size) return seq;
+  const rewrittenById = new Map<string, number>();
+  if (rewritten) {
+    for (let i = 0; i < rewritten.length; i++) rewrittenById.set(rewritten[i].id, i);
+  }
+  for (const [tableId, colIds] of convertedAutoCols) {
+    if (!colIds.size) continue;
+    const tRow = sql.exec<{ columns: string; deleted: number }>("SELECT columns, deleted FROM tbl_tables WHERE id = ?", tableId).toArray()[0];
+    if (!tRow || tRow.deleted) continue;
+    const cols = (JSON.parse(tRow.columns) as Column[]).filter((c) => c.type === "auto_number" && colIds.has(c.id));
+    if (!cols.length) continue;
+    for (const c of cols) put(sql, `autonum:${tableId}:${c.id}`, "0");
+    const live = sql.exec<{ id: string; ord: number; created: number; mtime: number; data: string; seq: number }>(
+      "SELECT id, ord, created, mtime, data, seq FROM tbl_rows WHERE table_id = ? AND deleted = 0 ORDER BY ord ASC, created ASC, id ASC",
+      tableId,
+    ).toArray();
+    const touchedSet = touchedRowsByTable.get(tableId);
+    for (let i = 0; i < live.length; i++) {
+      const row = live[i];
+      const vals = JSON.parse(row.data) as Values;
+      let changed = false;
+      for (const c of cols) {
+        const prefix = c.prefix ?? "";
+        const pad = c.pad && c.pad > 0 ? c.pad : 0;
+        const nextNum = `${prefix}${pad ? String(i + 1).padStart(pad, "0") : String(i + 1)}`;
+        if (vals[c.id] !== nextNum) {
+          vals[c.id] = nextNum;
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      const newData = JSON.stringify(vals);
+      const alreadyTouched = !!touchedSet?.has(row.id);
+      if (alreadyTouched) {
+        sql.exec("UPDATE tbl_rows SET data = ? WHERE id = ?", newData, row.id);
+      } else {
+        sql.exec("UPDATE tbl_rows SET data = ?, seq = ?, rev = rev + 1 WHERE id = ?", newData, ++seq, row.id);
+      }
+      if (rewritten) {
+        const entry: Change = { id: row.id, created: row.created, mtime: row.mtime, deleted: false, table: tableId, ord: row.ord, values: vals };
+        const prevIdx = rewrittenById.get(row.id);
+        if (prevIdx !== undefined) rewritten[prevIdx] = entry;
+        else {
+          rewrittenById.set(row.id, rewritten.length);
+          rewritten.push(entry);
+        }
+      }
+    }
+    for (const c of cols) put(sql, `autonum:${tableId}:${c.id}`, String(live.length));
+  }
+  return seq;
+}
+
 export interface ApplyPageOpts {
   preserveMtime?: boolean;
+  /** 仅用于归档 copy/restore：保留归档内未冲突的既有编号，冲突或缺失仍由服务端权威分配 */
+  preserveArchiveAutoNumber?: boolean;
   rewritten?: Change[];
   rowEvents?: Map<string, ReplicaRowEvent>;
   touchedTables?: Set<string>;
   touchedRowsByTable?: Map<string, Set<string>>;
+  convertedAutoCols?: Map<string, Set<string>>;
 }
 
 // Called inside the user's storage.transactionSync on the server and on an uncommitted
@@ -282,6 +395,7 @@ export function applyTablePage(
   if (!Array.isArray(items) || items.length > maxBatch || items.some(x => !valid(x))) throw new TableError("表格同步数据无效");
   const touched = opts?.touchedTables ?? new Set<string>();
   const touchedRows = opts?.touchedRowsByTable ?? new Map<string, Set<string>>();
+  const convertedAutoCols = opts?.convertedAutoCols ?? new Map<string, Set<string>>();
   const schemas = batchSchemas ?? new Set<string>();
   const autoColCache = new Map<string, Column[]>();
   const getAutoCols = (tableId: string): Column[] => {
@@ -312,6 +426,17 @@ export function applyTablePage(
         const old = sql.exec<{columns:string;deleted:number}>("SELECT columns,deleted FROM tbl_tables WHERE id=?",id).toArray()[0];
         if (activity && !old) changes(id).created = true;
         if (!old || old.deleted || old.columns !== JSON.stringify(d.columns)) schemas.add(id);
+        // 在覆盖定义前保留旧列类型：仅原类型已为 auto_number 的列允许沿用旧值，改型或新增 auto_number 列由服务器统一重算
+        if (old && !old.deleted) {
+          const oldTypes = new Map((JSON.parse(old.columns) as Column[]).map((c) => [c.id, c.type]));
+          for (const col of d.columns) {
+            if (col.type === "auto_number" && oldTypes.get(col.id) !== "auto_number") {
+              let set = convertedAutoCols.get(id);
+              if (!set) { set = new Set<string>(); convertedAutoCols.set(id, set); }
+              set.add(col.id);
+            }
+          }
+        }
       }
       sql.exec(`INSERT INTO tbl_tables(id,name,description,columns,views,workbook,rev,seq,created,mtime,deleted)
         VALUES(?,?,?,?,?,?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
@@ -323,17 +448,56 @@ export function applyTablePage(
       if (server && !compatible(item)) throw new TableError("表结构已更新，请同步后检查冲突记录",409);
       const old = sql.exec<{table_id:string;data:string;rev:number;deleted:number}>("SELECT table_id,data,rev,deleted FROM tbl_rows WHERE id=?", id).toArray()[0];
       if (old && old.table_id !== item.table) throw new TableError("记录所属表不可更改", 409);
+      const isRestore = !deleted && !!old && old.deleted === 1;
       let finalValues: Values = deleted ? {} : { ...item.values };
       let mutatedByServer = false;
-      // 服务端权威分配自动编号：新行一律由服务端分配，已有行保留服务端原编号，避免多副本离线重复编号
-      if (server && !opts?.preserveMtime && !deleted) {
+      // 服务端权威分配自动编号：
+      // 1) 改型为 auto_number 的列留待整批末尾确定性回填；
+      // 2) 既有有效行保留服务端原编号；
+      // 3) 墓碑恢复行依据服务端可信删除日志核验原编号未占用时保留原号；
+      // 4) 全新行由服务端权威分配（归档 copy/restore 允许保留未冲突编号）。
+      if (server && !deleted) {
         const autoCols = getAutoCols(item.table);
         if (autoCols.length) {
+          const converted = convertedAutoCols.get(item.table);
           const oldVals = old && !old.deleted ? (JSON.parse(old.data) as Values) : null;
+          let restoredFromLog: Values | null = null;
+          if (isRestore) {
+            const delLog = sql.exec<{ before: string | null }>(
+              "SELECT before FROM tbl_row_log WHERE table_id = ? AND row_id = ? AND action = 'delete' ORDER BY n DESC LIMIT 1",
+              item.table, id,
+            ).toArray()[0];
+            if (delLog?.before) {
+              try { restoredFromLog = JSON.parse(delLog.before) as Values; } catch {}
+            }
+          }
           for (const ac of autoCols) {
-            const authoritative = oldVals && typeof oldVals[ac.id] === "string" && oldVals[ac.id]
-              ? oldVals[ac.id]
-              : allocServerAutoNumber(sql, item.table, ac);
+            if (converted?.has(ac.id)) continue;
+            let authoritative: string;
+            if (oldVals && typeof oldVals[ac.id] === "string" && oldVals[ac.id]) {
+              authoritative = oldVals[ac.id] as string;
+            } else if (
+              isRestore &&
+              restoredFromLog &&
+              typeof restoredFromLog[ac.id] === "string" &&
+              restoredFromLog[ac.id] &&
+              finalValues[ac.id] === restoredFromLog[ac.id] &&
+              !isAutoNumberTaken(sql, item.table, ac.id, restoredFromLog[ac.id] as string, id)
+            ) {
+              authoritative = restoredFromLog[ac.id] as string;
+              calibrateServerAutoNumber(sql, item.table, ac, authoritative);
+            } else if (
+              !old &&
+              opts?.preserveArchiveAutoNumber &&
+              typeof finalValues[ac.id] === "string" &&
+              (finalValues[ac.id] as string).trim() &&
+              !isAutoNumberTaken(sql, item.table, ac.id, finalValues[ac.id] as string, id)
+            ) {
+              authoritative = finalValues[ac.id] as string;
+              calibrateServerAutoNumber(sql, item.table, ac, authoritative);
+            } else {
+              authoritative = allocServerAutoNumber(sql, item.table, ac);
+            }
             if (finalValues[ac.id] !== authoritative) {
               finalValues[ac.id] = authoritative;
               mutatedByServer = true;
@@ -356,12 +520,14 @@ export function applyTablePage(
       }
       if (server && (!old || old.data !== data || old.deleted !== +deleted)) {
         const action = deleted ? "delete" : !old || old.deleted ? "add" : "update";
+        const actor = isRestore ? "restore" : "user";
         if (activity && (!deleted || (old && !old.deleted))) {
           (changes(item.table)[action] ??= []).push(id);
         }
-        sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,before,after,ord) VALUES(?,?,?,?,'user',?,?,?)`,
-          item.table, id, itemMtime, action, old?.data ?? null, deleted ? null : data, item.ord);
-        if (opts?.rowEvents && !deleted) {
+        sql.exec(`INSERT INTO tbl_row_log(table_id,row_id,ts,action,actor,before,after,ord) VALUES(?,?,?,?,?,?,?,?)`,
+          item.table, id, itemMtime, action, actor, old?.data ?? null, deleted ? null : data, item.ord);
+        // 墓碑恢复不视为全新新增，避免重复触发 row_added 自动化或 autoOnAdd AI 填充
+        if (opts?.rowEvents && !deleted && !isRestore) {
           const ev: ReplicaRowEvent = opts.rowEvents.get(item.table) ?? { tableId: item.table, added: [], updated: [], beforeMap: new Map() };
           const newRev = old ? old.rev + 1 : 1;
           const committedRow: TableRow = { id, rev: newRev, seq, created, mtime: itemMtime, values: finalValues };
@@ -384,8 +550,9 @@ export function applyTablePage(
     }
   }
   if (server && !batchSchemas) {
+    seq = backfillConvertedAutoNumbers(sql, convertedAutoCols, seq, touchedRows, opts?.rewritten);
     checkDefinitions(sql, schemas);
-    if (!opts?.preserveMtime) checkReplicaConstraints(sql, touched, touchedRows);
+    checkReplicaConstraints(sql, touched, touchedRows);
   }
   put(sql,"seq",String(seq));
   return seq;
@@ -432,13 +599,16 @@ export function applyReplicaUpload(
   const schemas=new Set<string>();
   const touchedTables = new Set<string>();
   const touchedRowsByTable = new Map<string, Set<string>>();
-  const pageOpts: ApplyPageOpts = { ...opts, touchedTables, touchedRowsByTable };
+  const convertedAutoCols = new Map<string, Set<string>>();
+  const pageOpts: ApplyPageOpts = { ...opts, touchedTables, touchedRowsByTable, convertedAutoCols };
   let seq=since;
   for (let i=0;i<index;i++) {
     const chunk=sql.exec<{data:string}>("SELECT data FROM tbl_replica_stage WHERE id=? AND part=?",id,i).one();
     seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas,activity,pageOpts);
   }
   seq=applyTablePage(sql,seq,items,true,schemas,activity,pageOpts);
+  seq=backfillConvertedAutoNumbers(sql, convertedAutoCols, seq, touchedRowsByTable, opts?.rewritten);
+  put(sql, "seq", String(seq));
   checkDefinitions(sql,schemas);
   checkReplicaConstraints(sql, touchedTables, touchedRowsByTable);
   sql.exec("DELETE FROM tbl_replica_stage WHERE base=?",since);
@@ -453,10 +623,18 @@ function mergeViews(base: unknown, local: unknown, remote: unknown): TableView[]
   const bMap = new Map((base as TableView[]).map((v) => [v.id, v]));
   const lMap = new Map((local as TableView[]).map((v) => [v.id, v]));
   const rMap = new Map((remote as TableView[]).map((v) => [v.id, v]));
-  // If view lists added/removed/reordered views differently on both sides, treat as conflict.
   const bIds = (base as TableView[]).map((v) => v.id);
   const lIds = (local as TableView[]).map((v) => v.id);
   const rIds = (remote as TableView[]).map((v) => v.id);
+  // 先遍历三方视图 ID 并集：任何一侧删除而被另一侧修改的视图都必须产出可恢复冲突，禁止静默丢弃或复活
+  for (const id of new Set([...bIds, ...lIds, ...rIds])) {
+    const bv = bMap.get(id);
+    const lv = lMap.get(id);
+    const rv = rMap.get(id);
+    if (bv && lv && !rv && !same(bv, lv)) return null;
+    if (bv && !lv && rv && !same(bv, rv)) return null;
+    if (!bv && lv && rv && !same(lv, rv)) return null;
+  }
   let targetIds: string[];
   if (same(lIds, rIds) || same(bIds, lIds)) targetIds = rIds;
   else if (same(bIds, rIds)) targetIds = lIds;
@@ -516,6 +694,42 @@ function storedChange(sql:SqlStorage, remote:Change):Change | undefined {
     const row=sql.exec<Raw>("SELECT *,table_id owner FROM tbl_rows WHERE id=?",remote.id).toArray()[0];
     if(row) return {id:row.id,created:row.created,mtime:row.mtime,deleted:!!row.deleted,table:row.owner!,ord:row.ord,values:JSON.parse(row.data)};
   }
+}
+
+/// 按条数（maxBatch=250）和字节预算（pageBytes=768KB）分页应用权威回执到本机 SQLite
+function applyChangesPaged(sql: SqlStorage, items: Change[]) {
+  if (!items.length) return;
+  const encoder = new TextEncoder();
+  let slice: Change[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const itemBytes = encoder.encode(JSON.stringify(item)).length + 1;
+    if (slice.length && (slice.length >= maxBatch || bytes + itemBytes > pageBytes)) {
+      applyTablePage(sql, version(sql), slice);
+      slice = [];
+      bytes = 0;
+    }
+    slice.push(item);
+    bytes += itemBytes;
+  }
+  if (slice.length) applyTablePage(sql, version(sql), slice);
+}
+
+/// 判断本机待上传的新行与服务端已提交的同行是否仅在服务端权威 auto_number/mtime 上不同（用于丢回执后的安全对账）
+function sameExceptAutoNumber(sql: SqlStorage, a: Change, b: Change): boolean {
+  if (sameChange(a, b)) return true;
+  if ("definition" in a || "definition" in b) return false;
+  if (a.id !== b.id || a.table !== b.table || a.deleted !== b.deleted || a.created !== b.created || a.ord !== b.ord) return false;
+  const row = sql.exec<{ columns: string }>("SELECT columns FROM tbl_tables WHERE id = ?", a.table).toArray()[0];
+  if (!row) return false;
+  const autoIds = new Set((JSON.parse(row.columns) as Column[]).filter((c) => c.type === "auto_number").map((c) => c.id));
+  if (!autoIds.size) return false;
+  const strip = (vals: Values) => {
+    const out: Record<string, CellValue> = {};
+    for (const [k, v] of Object.entries(vals)) if (!autoIds.has(k)) out[k] = v;
+    return out;
+  };
+  return same(strip(a.values), strip(b.values));
 }
 
 export async function syncTables(sql: SqlStorage, send: Transport, audit=false) {
@@ -579,7 +793,13 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
           put(sql,"conflict."+remote.id+".audit."+page.seq,JSON.stringify(stored));
         }
       }
-      const next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
+      let next: Change | null;
+      if (mine && !base && sameExceptAutoNumber(sql, mine, remote)) {
+        // 上一轮最后分片回执丢失但服务端已提交并重写了自动编号：直接采纳服务端权威记录，不判冲突不重传
+        next = remote;
+      } else {
+        next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
+      }
       if (mine && !next) {
         conflicts.push(mine);
         put(sql, "conflict."+mine.id+"."+page.seq, JSON.stringify(mine));
@@ -593,7 +813,7 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
       }
       remember(remote);
     }
-    if (incoming.length) applyTablePage(sql,version(sql),incoming);
+    if (incoming.length) applyChangesPaged(sql, incoming);
     if (page.seq !== since) changed = true;
     since = page.seq;
     if (!page.more) break;
@@ -697,22 +917,80 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
   }
   if (chunks.length>batchLimit) throw new TableError("单次同步表格过大，请拆分导入");
   const id=chunks.length>1 ? crypto.randomUUID() : "";
+  const dirs = JSON.parse(key(sql,"personal.directories") ?? "[]");
+  const pullAuthoritativeFrom = async (fromSeq: number): Promise<{ seq: number; items: Change[] }> => {
+    let cursor = fromSeq;
+    const all: Change[] = [];
+    for (;;) {
+      const p = await send({ since: cursor, directories: dirs });
+      if (p.seq < cursor || (p.more && p.seq <= cursor)) throw new Error("表格同步版本不连续");
+      for (const it of p.items) if (!it.purged) all.push(it);
+      cursor = p.seq;
+      if (!p.more) break;
+    }
+    return { seq: cursor, items: all };
+  };
   for (const [index,items] of chunks.entries()) {
     const batch=id ? {id,index,total:chunks.length} : undefined;
-    const page=await send({since,items,batch,directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
     const final=index===chunks.length-1;
-    if (page.seq !== since + (final ? sorted.length : 0)) throw new Error("服务器未确认表格更新");
+    let page: Page;
+    try {
+      page=await send({since,items,batch,directories:dirs});
+    } catch (err) {
+      // 最后一片回执丢失（网络超时/断开）时，先向服务端拉取核对是否已提交，避免误报失败或重复上传
+      if (final && !(err instanceof TableError)) {
+        try {
+          const pulled = await pullAuthoritativeFrom(since);
+          if (pulled.seq >= since + sorted.length) {
+            const byId = new Map(pulled.items.map((it) => [it.id, it]));
+            const allCommitted = sorted.every((s) => {
+              const r = byId.get(s.id);
+              return !!r && (sameExceptAutoNumber(sql, s, r) || ("definition" in s && "definition" in r && sameChange(s, r)));
+            });
+            if (allCommitted) {
+              applyChangesPaged(sql, pulled.items);
+              for (const it of pulled.items) touched.add("definition" in it ? it.id : it.table);
+              for (const item of sorted) remember(byId.get(item.id) ?? item);
+              for (const it of pulled.items) remember(it);
+              since = pulled.seq;
+              changed = true;
+              break;
+            }
+          }
+        } catch {
+          // 核对本身也失败时保留原游标并抛出原始网络错误
+        }
+      }
+      throw err;
+    }
+    if (final ? page.seq < since + sorted.length : page.seq !== since) {
+      throw new Error("服务器未确认表格更新");
+    }
     if (final) {
-      since=page.seq;
+      const uploadBase = since;
       const rewrittenMap = new Map<string, Change>();
-      if (page.items?.length) {
-        applyTablePage(sql, version(sql), page.items);
-        for (const rw of page.items) {
+      let authoritativeItems: Change[] = page.items ?? [];
+      if (page.more) {
+        // 服务端回执超出单响应体预算：按页拉取本次提交的权威记录
+        const pulled = await pullAuthoritativeFrom(uploadBase);
+        authoritativeItems = pulled.items;
+        since = pulled.seq;
+      } else {
+        since = page.seq;
+      }
+      if (authoritativeItems.length) {
+        // 同一行可能既因改写进入又因回填更新，按 id 去重保留最新权威快照后分页落盘
+        const deduped = new Map<string, Change>();
+        for (const rw of authoritativeItems) deduped.set(rw.id, rw);
+        const list = [...deduped.values()];
+        applyChangesPaged(sql, list);
+        for (const rw of list) {
           rewrittenMap.set(rw.id, rw);
           touched.add("definition" in rw ? rw.id : rw.table);
         }
       }
       for (const item of sorted) remember(rewrittenMap.get(item.id) ?? item);
+      for (const rw of rewrittenMap.values()) remember(rw);
       changed=true;
     }
   }

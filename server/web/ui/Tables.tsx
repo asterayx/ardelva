@@ -608,6 +608,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } catch (e) {
       setUndoStack((s) => s.slice(0, -1));
       toast(errorText(e), undefined, { error: true });
+      void loadRows();
     } finally {
       setUndoBusy(false);
     }
@@ -625,6 +626,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } catch (e) {
       setRedoStack((s) => s.slice(0, -1));
       toast(errorText(e), undefined, { error: true });
+      void loadRows();
     } finally {
       setUndoBusy(false);
     }
@@ -1998,7 +2000,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     const sum = summaries[c.id];
     const isFrozen = i < frozen.count;
     const isEdge = isFrozen && i === frozen.count - 1;
-    const cls = `dt-sum-cell${isFrozen ? ` dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : ""}${activeFn ? " has-sum" : ""}`;
+    const cls = `dt-sum-cell${isFrozen ? ` dt-frozen${isEdge ? " dt-frozen-edge" : ""}` : ""}${activeFn ? " has-sum" : ""}`;
     return (
       <td key={c.id} className={cls} style={isFrozen ? { left: frozen.lefts[i] } : undefined}>
         <button type="button" className="dt-sum-btn" onClick={(e) => openSummaryMenu(e.currentTarget, c)}
@@ -2016,7 +2018,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     );
   };
 
-  const summaryFooter = loaded && columns.length > 0 ? (
+  const summaryFooter = loaded && columns.length > 0 && rows.length > 0 ? (
     <tr className="dt-sum-row">
       <td className="dt-idx dt-sum-idx" aria-hidden="true"><Sigma size={12} /></td>
       {colWindow ? (

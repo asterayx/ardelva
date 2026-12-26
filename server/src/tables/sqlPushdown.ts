@@ -151,7 +151,14 @@ function colExpr(col: Column): string | null {
   return `json_extract(r.data, '$.${col.id}')`;
 }
 
-function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unknown[]): string | null {
+function compileFilter(
+  sql: SqlStorage,
+  t: TableMeta,
+  f: ViewFilter,
+  today: string,
+  params: unknown[],
+  flags: { needCaseFoldCheck: boolean; needTrimCheck: boolean },
+): string | null {
   const col = findColumn(t, f.column);
   if (!col) return "1=1";
   const expr = colExpr(col);
@@ -217,6 +224,8 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
     if (hasNonAsciiCased(str)) return null;
     if (f.op === "eq" || f.op === "ne") {
       if (!isDate(str as unknown)) {
+        flags.needCaseFoldCheck = true;
+        flags.needTrimCheck = true;
         params.push(str.toLowerCase());
         return f.op === "eq"
           ? `(LOWER(TRIM(COALESCE(CAST(${expr} AS TEXT), ''), ${SQL_TRIM_CHARS})) = ?)`
@@ -233,6 +242,7 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
       return `(${expr} IS NOT NULL AND ${expr} != '' AND CAST(${expr} AS TEXT) ${opSql} ?)`;
     }
     if (f.op === "contains" || f.op === "not_contains") {
+      flags.needCaseFoldCheck = true;
       params.push(str.toLowerCase());
       return f.op === "contains"
         ? `(INSTR(LOWER(COALESCE(CAST(${expr} AS TEXT), '')), ?) > 0)`
@@ -248,12 +258,15 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
     const s = String(val ?? "").trim();
     // Unicode case folding or date-prefix matching in text columns falls back to Engine
     if (hasNonAsciiCased(s) || isDate(s as unknown)) return null;
+    flags.needCaseFoldCheck = true;
+    flags.needTrimCheck = true;
     params.push(s.toLowerCase());
     return f.op === "eq" ? `(${txt} = ?)` : `(${txt} != ?)`;
   }
   if (f.op === "contains" || f.op === "not_contains") {
     const s = String(val ?? "");
     if (hasNonAsciiCased(s)) return null;
+    flags.needCaseFoldCheck = true;
     params.push(s.toLowerCase());
     return f.op === "contains"
       ? `(INSTR(${rawLower}, ?) > 0)`
@@ -268,6 +281,8 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
       if (hasNonAsciiCased(s) || isDate(s as unknown)) return null;
       vals.push(s.toLowerCase());
     }
+    flags.needCaseFoldCheck = true;
+    flags.needTrimCheck = true;
     params.push(JSON.stringify(vals));
     return `(${txt} IN (SELECT value FROM json_each(?)))`;
   }
@@ -277,11 +292,28 @@ function compileFilter(t: TableMeta, f: ViewFilter, today: string, params: unkno
     const lower = target.toLowerCase();
     // Avoid diverging from Engine.compareVals when comparing numeric strings vs text
     if (lower !== "" && !isNaN(Number(lower))) return null;
+    // Stored non-ASCII cased characters fold differently in SQLite LOWER() vs JS toLowerCase()
+    const nonAscii = sql.exec<{ x: number }>(
+      `SELECT 1 AS x FROM tbl_rows r WHERE r.table_id = ? AND r.deleted = 0 AND ${expr} IS NOT NULL AND LENGTH(CAST(${expr} AS BLOB)) != LENGTH(CAST(${expr} AS TEXT)) LIMIT 1`,
+      t.id,
+    ).toArray();
+    if (nonAscii.length) return null;
     const opSql = f.op === "gt" ? ">" : f.op === "gte" ? ">=" : f.op === "lt" ? "<" : "<=";
     params.push(lower);
     return `(${expr} IS NOT NULL AND ${expr} != '' AND ${rawLower} ${opSql} ?)`;
   }
   return null;
+}
+
+/// 检查表内是否存在会被 JS toLowerCase() 折叠到 ASCII 的 Unicode 字符（U+212A K→k、U+0130 İ→i̇），或特殊 Unicode 空白符
+function hasStoredUnicodeDivergence(sql: SqlStorage, tableId: string, checkTrim: boolean): boolean {
+  const cond = checkTrim
+    ? "(INSTR(data, char(8490)) > 0 OR INSTR(data, char(304)) > 0 OR data GLOB '*[' || char(8192) || '-' || char(8202) || char(8232) || char(8233) || char(8239) || char(8287) || char(65279) || ']*')"
+    : "(INSTR(data, char(8490)) > 0 OR INSTR(data, char(304)) > 0)";
+  return sql.exec<{ x: number }>(
+    `SELECT 1 AS x FROM tbl_rows WHERE table_id = ? AND deleted = 0 AND ${cond} LIMIT 1`,
+    tableId,
+  ).toArray().length > 0;
 }
 
 export interface SqlPushdownQuery {
@@ -315,6 +347,7 @@ export function trySqlPushdown(
 ): { total: number; rows: TableRow[] } | null {
   const where: string[] = ["r.table_id = ?", "r.deleted = 0"];
   const params: unknown[] = [t.id];
+  const flags = { needCaseFoldCheck: false, needTrimCheck: false };
 
   // 1. Filters & filterGroups (use findColumn for case-insensitive / trimmed name lookup matching Engine.select)
   const fs = (q.filters ?? []).filter((f) => !!findColumn(t, f.column));
@@ -328,14 +361,14 @@ export function trySqlPushdown(
   if (fs.length || gs.length) {
     const topClauses: string[] = [];
     for (const f of fs) {
-      const c = compileFilter(t, f, q.today, params);
+      const c = compileFilter(sql, t, f, q.today, params, flags);
       if (!c) return null;
       topClauses.push(c);
     }
     for (const g of gs) {
       const sub: string[] = [];
       for (const f of g.filters) {
-        const c = compileFilter(t, f, q.today, params);
+        const c = compileFilter(sql, t, f, q.today, params, flags);
         if (!c) return null;
         sub.push(c);
       }
@@ -348,6 +381,7 @@ export function trySqlPushdown(
   const searchRaw = q.search?.trim() ?? "";
   if (searchRaw) {
     if (hasNonAsciiCased(searchRaw)) return null;
+    flags.needCaseFoldCheck = true;
     const search = searchRaw.toLowerCase();
     const searchCols = t.columns.filter((c) =>
       ["text", "date", "select", "url", "email", "phone", "auto_number"].includes(c.type) && SAFE_COL_ID.test(c.id),
@@ -371,6 +405,10 @@ export function trySqlPushdown(
     } else {
       where.push("0=1");
     }
+  }
+
+  if (flags.needCaseFoldCheck && hasStoredUnicodeDivergence(sql, t.id, flags.needTrimCheck)) {
+    return null;
   }
 
   // 3. Sorts (blanks always last for non-checkbox; checkbox never blank, false < true matching Engine.select)

@@ -1,6 +1,6 @@
 import {readZip} from "../attach/zip";
 import {ZipWriter,crc32} from "../export/zip";
-import {applyTablePage,checkDefinitions,valid,type Change,version} from "./replica";
+import {applyTablePage,backfillConvertedAutoNumbers,checkDefinitions,checkReplicaConstraints,valid,type Change,version} from "./replica";
 import {TableError} from "./engine";
 import {LIMITS,SUMMARY_FNS,type TableMeta,type Column,type TableView} from "./types";
 import {validCondFormats,validDashboardCharts,validFilterGroups} from "./presentation";
@@ -156,7 +156,20 @@ export function applyArchive(svc:TablesService,sql:SqlStorage,book:Archive,mode:
   }
   let seq=version(sql);
   const schemas=new Set<string>();
-  for(let i=0;i<changes.length;i+=250)seq=applyTablePage(sql,seq,changes.slice(i,i+250),true,schemas,undefined,{preserveMtime:true});
+  const touchedTables=new Set<string>();
+  const touchedRowsByTable=new Map<string,Set<string>>();
+  const convertedAutoCols=new Map<string,Set<string>>();
+  const pageOpts={
+    preserveMtime:true,
+    preserveArchiveAutoNumber:mode!=="merge",
+    touchedTables,
+    touchedRowsByTable,
+    convertedAutoCols,
+  };
+  for(let i=0;i<changes.length;i+=250)seq=applyTablePage(sql,seq,changes.slice(i,i+250),true,schemas,undefined,pageOpts);
+  seq=backfillConvertedAutoNumbers(sql,convertedAutoCols,seq,touchedRowsByTable);
+  sql.exec("INSERT OR REPLACE INTO tbl_meta(k,v) VALUES ('seq',?)",String(seq));
   checkDefinitions(sql,schemas);
+  checkReplicaConstraints(sql,touchedTables,touchedRowsByTable);
   return {id:defs[0].id,changed:changes.length,kept};
 }

@@ -26,7 +26,7 @@ export function changeMerge(first:CellKey|undefined,last:CellKey,regions:Merge[]
   const x=[first.col,last.col].map(id=>columns.findIndex(c=>c.id===id));
   if(Math.min(...x,...y)<0)throw Error(t("选区已变化，请重新选择"));
   const left = Math.min(...x), right = Math.max(...x);
-  if (frozenCount > 0 && left < frozenCount && right >= frozenCount) {
+  if (frozenCount > 1 && left < frozenCount && right >= frozenCount) {
     throw Error(t("不能跨冻结列边界合并单元格"));
   }
   const region={rows:rows.slice(Math.min(...y),Math.max(...y)+1).map(r=>r.id),

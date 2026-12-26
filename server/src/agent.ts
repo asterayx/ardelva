@@ -371,7 +371,9 @@ export class UserAgent extends DurableObject<Env> {
       onAutomationNotify: (ev) => this.emit({ type: "table_automation_notify", ...ev }, false),
       onRowAddedAi: (ev) => {
         this.ctx.waitUntil(
-          this.tables.aiFillColumn(ev.tableId, ev.colId, { rowIds: ev.rowIds, onlyEmpty: true }).catch(() => undefined),
+          this.tables.runAutoOnAddAi(ev.tableId, ev.colId, ev.rowIds).catch((e) => {
+            console.error("tables autoOnAdd ai", ev.tableId, ev.colId, e);
+          }),
         );
       },
       lang: () => this.lang,
@@ -2345,7 +2347,11 @@ export class UserAgent extends DurableObject<Env> {
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }
         }
-        return json({ seq, more: false, items: rewritten });
+        const deduped = new Map<string, TableChange>();
+        for (const rw of rewritten) deduped.set(rw.id, rw);
+        const receipt = [...deduped.values()];
+        const tooBig = receipt.length > 0 && new TextEncoder().encode(JSON.stringify(receipt)).length > 1_500_000;
+        return json({ seq, more: tooBig, items: tooBig ? [] : receipt });
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);
         throw e;

@@ -4,7 +4,7 @@ import { isReadOnlyColumn, type TableRow } from "../tables/types";
 import type { Field, RecordData, EditLog, Sheet, PendingCell } from "./spaceTypes";
 import { SpaceError, check, short, type Form } from "./spaceError";
 export { SpaceError, check, type Form, short } from "./spaceError";
-import { TeamEngine, fieldSpec } from "./teamEngine";
+import { TeamEngine, fieldSpec, serialize } from "./teamEngine";
 import { addMissingColumns } from "../schema";
 import { aggregate, AGG_FNS, type AggFn } from "../tables/engine";
 const uuid = () => crypto.randomUUID();
@@ -31,6 +31,7 @@ export class SpaceTables {
       CREATE INDEX IF NOT EXISTS deadline_pending ON space_deadlines(sent,due);
       CREATE TABLE IF NOT EXISTS space_pending(id TEXT PRIMARY KEY,item TEXT,rowId TEXT,field TEXT,author TEXT,value TEXT,created INTEGER,version INTEGER);
       CREATE INDEX IF NOT EXISTS space_pending_item ON space_pending(item,created);
+      CREATE TABLE IF NOT EXISTS space_table_counters(item TEXT,field TEXT,next INTEGER NOT NULL,PRIMARY KEY(item,field));
       CREATE TRIGGER IF NOT EXISTS sheet_new AFTER INSERT ON space_rows BEGIN UPDATE space_tables SET generation=generation+1 WHERE item=NEW.item; END;
       CREATE TRIGGER IF NOT EXISTS sheet_delete AFTER UPDATE OF deleted ON space_rows BEGIN UPDATE space_tables SET generation=generation+1 WHERE item=NEW.item; END;
       CREATE TRIGGER IF NOT EXISTS sheet_pending AFTER INSERT ON space_pending BEGIN UPDATE space_tables SET generation=generation+1 WHERE item=NEW.item; END;
@@ -247,14 +248,137 @@ export class SpaceTables {
       groups: [...groups].map(([label, rs]) => ({ label, count: rs.length, value: sum(rs) })),
     };
   }
-  change(op: string, b: Form, editor: boolean, engine = this.engine()) {
+  private isEmptyTeamCell(f: Field, raw: string | undefined): boolean {
+    if (!raw || raw.trim() === "") return true;
+    if (f.type === "checkbox" && raw === "false") return true;
+    if (f.type === "multi" || f.type === "relation" || f.type === "attachment") {
+      if (raw.startsWith("[")) {
+        try {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) return arr.length === 0;
+        } catch {}
+      }
+      return raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean).length === 0;
+    }
+    return false;
+  }
+
+  private normTeamUnique(f: Field, raw: string): string {
+    if (f.type === "number" || f.type === "rating" || f.type === "progress") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return String(n);
+    }
+    return raw.trim().toLowerCase();
+  }
+
+  private allocTeamAutoNumbers(fields: Field[], count: number): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    const autoFields = fields.filter((f) => f.type === "auto_number");
+    if (!autoFields.length || count <= 0) return out;
+    this.db.exec("CREATE TABLE IF NOT EXISTS space_table_counters(item TEXT,field TEXT,next INTEGER NOT NULL,PRIMARY KEY(item,field))");
+    const allRows = this.records();
+    for (const af of autoFields) {
+      const prefix = af.prefix ?? "";
+      const pad = af.pad && af.pad > 0 ? af.pad : 0;
+      const liveTaken = new Set<string>();
+      let maxSeen = 0;
+      for (const r of allRows) {
+        const raw = r.cells[af.id];
+        if (typeof raw !== "string" || !raw) continue;
+        if (!r.deleted) liveTaken.add(raw);
+        if (!prefix || raw.startsWith(prefix)) {
+          const tail = prefix ? raw.slice(prefix.length) : raw;
+          if (/^\d+$/.test(tail)) {
+            const n = Number(tail);
+            if (Number.isSafeInteger(n) && n > maxSeen) maxSeen = n;
+          }
+        }
+      }
+      const stored = this.db.exec<{ next: number }>(
+        "SELECT next FROM space_table_counters WHERE item=? AND field=?",
+        this.item,
+        af.id,
+      ).toArray()[0]?.next;
+      let cur = Math.max(Number(stored ?? 0), maxSeen);
+      const list: string[] = [];
+      for (let i = 0; i < count; i++) {
+        let candidate = "";
+        for (;;) {
+          cur++;
+          candidate = `${prefix}${pad ? String(cur).padStart(pad, "0") : String(cur)}`;
+          if (!liveTaken.has(candidate)) { liveTaken.add(candidate); break; }
+        }
+        list.push(candidate);
+      }
+      this.db.exec("INSERT OR REPLACE INTO space_table_counters(item,field,next) VALUES(?,?,?)", this.item, af.id, cur);
+      out.set(af.id, list);
+    }
+    return out;
+  }
+
+  private validateTeamRows(fields: Field[], touched: { id: string; cells: Record<string, string> }[]) {
+    if (!touched.length) return;
+    const reqFields = fields.filter((f) => f.required && !isReadOnlyColumn(f) && !f.reverse);
+    const uniqFields = fields.filter((f) => f.unique && !isReadOnlyColumn(f) && !f.reverse);
+    const autoFields = fields.filter((f) => f.type === "auto_number");
+    for (const row of touched) {
+      for (const f of reqFields) {
+        if (this.isEmptyTeamCell(f, row.cells[f.id])) {
+          throw new SpaceError(`「${f.name}」为必填列，不能为空`, 400);
+        }
+      }
+    }
+    if (!uniqFields.length && !autoFields.length) return;
+    const touchedIds = new Set(touched.map((r) => r.id));
+    const live = this.records().filter((r) => !r.deleted && !touchedIds.has(r.id));
+    for (const f of uniqFields) {
+      const seen = new Set<string>();
+      for (const r of live) {
+        const v = r.cells[f.id];
+        if (!this.isEmptyTeamCell(f, v)) seen.add(this.normTeamUnique(f, v));
+      }
+      for (const r of touched) {
+        const v = r.cells[f.id];
+        if (this.isEmptyTeamCell(f, v)) continue;
+        const k = this.normTeamUnique(f, v);
+        if (seen.has(k)) throw new SpaceError(`「${f.name}」要求唯一，值「${v}」已存在`, 409);
+        seen.add(k);
+      }
+    }
+    for (const f of autoFields) {
+      const seen = new Set<string>();
+      for (const r of live) {
+        const v = r.cells[f.id];
+        if (v) seen.add(v);
+      }
+      for (const r of touched) {
+        const v = r.cells[f.id];
+        if (!v || !v.trim()) throw new SpaceError(`「${f.name}」自动编号不能为空`, 400);
+        if (seen.has(v)) throw new SpaceError(`「${f.name}」编号「${v}」已被其他记录占用`, 409);
+        seen.add(v);
+      }
+    }
+  }
+
+  private applyFieldDefaults(fields: Field[], cells: Record<string, string>) {
+    for (const f of fields) {
+      if (isReadOnlyColumn(f) || f.reverse) continue;
+      if (f.defaultValue !== undefined && f.defaultValue !== null && !(f.id in cells)) {
+        cells[f.id] = serialize(f.defaultValue);
+      }
+    }
+  }
+
+  change(op: string, b: Form, editor: boolean, engine = this.engine(), batchTouched?: Map<string, Record<string, string>>) {
     const c = engine.config();
     if (op === "batch") {
       check(editor && Array.isArray(b.edits) && b.edits.length > 0 && b.edits.length <= 100, "无效请求", 400);
+      const touched = new Map<string, Record<string, string>>();
       for (const edit of b.edits) {
         check(edit && typeof edit === "object");
-        this.change("cell", edit, editor, engine);
+        this.change("cell", edit, editor, engine, touched);
       }
+      this.validateTeamRows(c.fields, [...touched.entries()].map(([id, cells]) => ({ id, cells })));
       return;
     }
     if (op === "append") {
@@ -269,8 +393,8 @@ export class SpaceTables {
         400,
       );
       const fields = engine.visible()!.columns;
-      let size = 0;
-      const data = rows.map((raw) => {
+      const now = Date.now();
+      const prepared: { id: string; cells: Record<string, string> }[] = rows.map((raw) => {
         check(raw && typeof raw === "object" && !Array.isArray(raw));
         const cells: Record<string, string> = {};
         for (const [key, value] of Object.entries(raw)) {
@@ -278,11 +402,23 @@ export class SpaceTables {
           check(f && (this.admin || (!f.approval && f.access === "edit")));
           cells[key] = engine.normalize(f, value);
         }
-        const id = uuid(),
-          data = JSON.stringify({ cells, versions: {} });
+        this.applyFieldDefaults(c.fields, cells);
+        return { id: uuid(), cells };
+      });
+      // 先在预校验前分配自动编号（若校验失败事务回滚或未落盘；为避免无事务环境下浪费号段，仅在校验必填/唯一后推进计数）
+      const nonAutoFields = c.fields.filter((f) => f.type !== "auto_number");
+      this.validateTeamRows(nonAutoFields, prepared);
+      const autoBatches = this.allocTeamAutoNumbers(c.fields, prepared.length);
+      prepared.forEach((p, idx) => {
+        for (const [fid, nums] of autoBatches) p.cells[fid] = nums[idx];
+      });
+      this.validateTeamRows(c.fields, prepared);
+      let size = 0;
+      const data = prepared.map(({ id, cells }) => {
+        const json = JSON.stringify({ cells, versions: {}, created: now, mtime: now });
         if (c.remind && cells[c.remind]) this.deadline(id, this.actor, cells[c.remind]);
-        size += new TextEncoder().encode(data).length;
-        return [id, data];
+        size += new TextEncoder().encode(json).length;
+        return [id, json];
       });
       check(size <= 800000, "内容过长", 400);
       check(
@@ -348,14 +484,32 @@ export class SpaceTables {
           "表格已满",
           400,
         );
-        const data = JSON.stringify({ cells: {}, versions: {} });
-        this.reserve(data);
+        const now = Date.now();
         const added = uuid();
+        const cells: Record<string, string> = {};
+        if (b.cells && typeof b.cells === "object" && !Array.isArray(b.cells)) {
+          const visibleFields = engine.visible()!.columns;
+          for (const [key, value] of Object.entries(b.cells as Form)) {
+            const f = visibleFields.find((x) => x.id === key);
+            check(f && (this.admin || (!f.approval && f.access === "edit")));
+            cells[key] = engine.normalize(f, value);
+          }
+        }
+        this.applyFieldDefaults(c.fields, cells);
+        // 校验必填与唯一后再分配自动编号，防止校验失败造成跳号
+        this.validateTeamRows(c.fields.filter((f) => f.type !== "auto_number"), [{ id: added, cells }]);
+        const autoBatches = this.allocTeamAutoNumbers(c.fields, 1);
+        for (const [fid, nums] of autoBatches) cells[fid] = nums[0];
+        this.validateTeamRows(c.fields, [{ id: added, cells }]);
+        const data = JSON.stringify({ cells, versions: {}, created: now, mtime: now });
+        this.reserve(data);
+        if (c.remind && cells[c.remind]) this.deadline(added, this.actor, cells[c.remind]);
         this.db.exec("INSERT INTO space_rows VALUES (?,?,?,?,0)", this.item, added, this.actor, data);
         record(this.db, this.item, this.actor, "addRow", "", 0, { target: added });
-        return;
+        return { id: added };
       }
       let proposer: string | undefined;
+      let pendingProposal: (PendingCell & Record<string, SqlStorageValue>) | undefined;
       const reviewing = op === "acceptCell" || op === "rejectCell";
       if (reviewing) {
         check(this.admin);
@@ -365,19 +519,22 @@ export class SpaceTables {
           >("SELECT * FROM space_pending WHERE item=? AND id=?", this.item, short(b.id))
           .toArray()[0];
         check(proposal, "记录不存在", 404);
-        this.db.exec("DELETE FROM space_pending WHERE item=? AND id=?", this.item, proposal.id);
-        record(
-          this.db,
-          this.item,
-          this.actor,
-          op,
-          JSON.stringify([proposal.author, proposal.value, b.reason ? short(b.reason, 2000) : ""]),
-          0,
-          { target: proposal.rowId, field: proposal.field, restrictedTo: proposal.author },
-        );
-        if (op === "rejectCell") return;
+        if (op === "rejectCell") {
+          this.db.exec("DELETE FROM space_pending WHERE item=? AND id=?", this.item, proposal.id);
+          record(
+            this.db,
+            this.item,
+            this.actor,
+            op,
+            JSON.stringify([proposal.author, proposal.value, b.reason ? short(b.reason, 2000) : ""]),
+            0,
+            { target: proposal.rowId, field: proposal.field, restrictedTo: proposal.author },
+          );
+          return;
+        }
+        pendingProposal = proposal;
         proposer = proposal.author;
-        b = { row: proposal.rowId, field: proposal.field, value: proposal.value, version: proposal.version };
+        b = { row: proposal.rowId, field: proposal.field, value: proposal.value, version: proposal.version, reason: b.reason };
       }
       const row = this.records(short(b.row))[0];
       check(row && (this.admin || !c.ownOnly || row.owner === this.actor), "记录不存在", 404);
@@ -389,13 +546,23 @@ export class SpaceTables {
           "记录已更改，请刷新",
           409,
         );
+        if (op === "restoreRow") {
+          this.validateTeamRows(c.fields, [{ id: row.id, cells: row.cells }]);
+        }
         record(this.db, this.item, this.actor, op, "", 0, { target: row.id });
-        this.db.exec(
-          "UPDATE space_rows SET deleted=? WHERE item=? AND id=?",
-          op === "deleteRow" ? Date.now() : 0,
-          this.item,
-          row.id,
-        );
+        const now = Date.now();
+        if (op === "restoreRow") {
+          const nextData = JSON.stringify({
+            cells: row.cells,
+            versions: row.versions,
+            created: row.created ?? now,
+            mtime: now,
+          });
+          this.reserve(nextData, row.id);
+          this.db.exec("UPDATE space_rows SET deleted=0, data=? WHERE item=? AND id=?", nextData, this.item, row.id);
+        } else {
+          this.db.exec("UPDATE space_rows SET deleted=? WHERE item=? AND id=?", now, this.item, row.id);
+        }
         return;
       }
       check(!row.deleted, "记录已删除", 409);
@@ -411,7 +578,13 @@ export class SpaceTables {
       if (current === value && !reviewing) return;
       if (version !== b.version) throw new SpaceError("单元格已被修改", 409, { current, version });
       if (reviewing) check(field.approval && field.access === "edit", "表格设置已变化，请刷新", 409);
+      const candidateCells = { ...row.cells, [key]: value };
+      if (!batchTouched && (!field.approval || this.admin)) {
+        this.validateTeamRows(c.fields, [{ id: row.id, cells: candidateCells }]);
+      }
       if (field.approval && !this.admin) {
+        // 提案提交前同样核对必填/唯一，减少必失败的无效待审项
+        this.validateTeamRows(c.fields, [{ id: row.id, cells: candidateCells }]);
         record(this.db, this.item, this.actor, "propose", JSON.stringify([this.actor, value, ""]), 0, {
           target: row.id,
           field: key,
@@ -430,6 +603,19 @@ export class SpaceTables {
         );
         return { pending: true };
       }
+      if (pendingProposal) {
+        this.db.exec("DELETE FROM space_pending WHERE item=? AND id=?", this.item, pendingProposal.id);
+        record(
+          this.db,
+          this.item,
+          this.actor,
+          op,
+          JSON.stringify([pendingProposal.author, pendingProposal.value, b.reason ? short(b.reason, 2000) : ""]),
+          0,
+          { target: pendingProposal.rowId, field: pendingProposal.field, restrictedTo: pendingProposal.author },
+        );
+      }
+      const now = Date.now();
       const log = this.db
         .exec(
           "INSERT INTO space_edits(item,rowId,field,author,created,old,value) VALUES(?,?,?,?,?,?,?) RETURNING seq",
@@ -437,7 +623,7 @@ export class SpaceTables {
           row.id,
           key,
           this.actor,
-          Date.now(),
+          now,
           current,
           value,
         )
@@ -445,7 +631,13 @@ export class SpaceTables {
       if (c.remind === key) this.deadline(row.id, row.owner, value);
       row.cells[key] = value;
       row.versions[key] = Number(log.seq);
-      const data = JSON.stringify({ cells: row.cells, versions: row.versions });
+      if (batchTouched) batchTouched.set(row.id, { ...row.cells });
+      const data = JSON.stringify({
+        cells: row.cells,
+        versions: row.versions,
+        created: row.created ?? now,
+        mtime: now,
+      });
       this.reserve(data, row.id);
       this.db.exec("UPDATE space_rows SET data=? WHERE item=? AND id=?", data, this.item, row.id);
       return { scheduled: c.remind === key };

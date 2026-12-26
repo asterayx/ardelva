@@ -15,8 +15,10 @@ import { evaluate, parseFormula, type EvalEnv, type RefResolver, type Val } from
 import { syncTableFts } from "../src/tables/sqlPushdown";
 import { ViewService } from "../src/views/service";
 import { Spaces } from "../src/org/spaces";
+import { SpaceTables } from "../src/org/spaceTables";
 import { copyTables } from "../src/org/tableCopy";
 import { TeamEngine } from "../src/org/teamEngine";
+import { snapshot, pack, unpack, applyArchive } from "../src/tables/archive";
 import { buildFillPlan, buildPastePlan } from "../web/ui/tableGridHelpers";
 import { changeMerge } from "../web/ui/TableMerges";
 import { dashboardChartToViewSpec } from "../web/ui/tableViewHelpers";
@@ -653,9 +655,637 @@ test("PR514 P1-04/P1-08/P1-11/P0-07/R2 P1-10: team copy & read-only enforcement,
   );
   assert.equal(hFill.appliedCells, 0);
 
-  // Cross-frozen merge rejected
+  // Cross-frozen merge rejected when multi-column freeze (>1) is active, while default 1-column sticky permits (0,0)-(1,1) merge
+  const mCols: Column[] = [
+    { id: "c000001", name: "标题", type: "text" },
+    { id: "c000002", name: "数值", type: "number" },
+    { id: "c000003", name: "日期", type: "date" },
+  ];
+  const mRows: RowOut[] = [
+    { id: "r000000001", rev: 1, seq: 1, created: 1, mtime: 1, links: {}, values: { c000001: "A", c000002: 10 } },
+    { id: "r000000002", rev: 1, seq: 2, created: 2, mtime: 2, links: {}, values: { c000001: "B", c000002: 20 } },
+  ];
+  assert.doesNotThrow(
+    () => changeMerge({ row: "r000000001", col: "c000001" }, { row: "r000000002", col: "c000002" }, [], mRows, mCols, 1),
+  );
   assert.throws(
-    () => changeMerge({ row: "r1", col: "c1" }, { row: "r1", col: "c2" }, [], sampleRows, cols, 1),
+    () => changeMerge({ row: "r000000001", col: "c000001" }, { row: "r000000001", col: "c000003" }, [], mRows, mCols, 2),
     /冻结|frozen/,
   );
+});
+
+// MARK: Round-2 Regression Tests (R2-P0-01 .. R2-P2-02)
+
+test("PR514 R2-P0-01 & R2-P1-04: DO transactionSync without SAVEPOINT + unique value swap undo & redo", () => {
+  const rawSql = fakeSql();
+  // Simulate Cloudflare Durable Objects SQLite: forbid SAVEPOINT / BEGIN TRANSACTION statements
+  const doSql: SqlStorage = {
+    ...rawSql,
+    exec(query: string, ...args: unknown[]) {
+      if (/\b(SAVEPOINT|BEGIN\s+TRANSACTION)\b/i.test(query)) {
+        throw new Error("To execute a transaction, please use storage.transactionSync() instead of SQL SAVEPOINT");
+      }
+      return rawSql.exec(query, ...args);
+    },
+  } as SqlStorage;
+  const doAtomic = <T>(work: () => T): T => {
+    rawSql.exec("SAVEPOINT do_tx");
+    try {
+      const res = work();
+      rawSql.exec("RELEASE do_tx");
+      return res;
+    } catch (e) {
+      rawSql.exec("ROLLBACK TO do_tx");
+      rawSql.exec("RELEASE do_tx");
+      throw e;
+    }
+  };
+  const svc = new TablesService({
+    sql: doSql,
+    atomic: doAtomic,
+    changed: () => {},
+    timeZone: () => "Asia/Shanghai",
+    lang: () => "zh",
+    notes: () => [],
+    doAddress: "b".repeat(64),
+  });
+  svc.init();
+
+  const t = svc.createTable({
+    name: "DO恢复表",
+    columns: [
+      { name: "编号", type: "auto_number", prefix: "T-" },
+      { name: "唯一键", type: "text", unique: true, required: true },
+    ],
+  });
+  const [cAuto, cKey] = t.columns;
+  const [r1, r2] = svc.insertRows(t.id, [{ [cKey.id]: "A" }, { [cKey.id]: "B" }]);
+  assert.equal(r1.values[cAuto.id], "T-1");
+  assert.equal(r2.values[cAuto.id], "T-2");
+
+  const lastLogId = () => rawSql.exec<{ n: number }>("SELECT COALESCE(max(n), 0) n FROM tbl_row_log WHERE table_id = ?", t.id).one().n;
+  const logsSince = (after: number) =>
+    rawSql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ? ORDER BY n", t.id, after).toArray().map((r) => r.n);
+
+  // R2-P0-01: Single delete restoreLog in DO mode must NOT execute SAVEPOINT and must succeed
+  const beforeDel = lastLogId();
+  svc.deleteRows(t.id, [r1.id]);
+  const delLogs = logsSince(beforeDel);
+  const restored = svc.restoreLog(t.id, delLogs[0]);
+  assert.equal(restored.ok, true);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cAuto.id], "T-1");
+
+  // R2-P1-04: Valid unique swap A,B -> B,A can be undone AND redone atomically via restoreLogs
+  const beforeSwap = lastLogId();
+  svc.updateRows(t.id, [
+    { id: r1.id, values: { [cKey.id]: "B" } },
+    { id: r2.id, values: { [cKey.id]: "A" } },
+  ]);
+  const swapLogs = logsSince(beforeSwap);
+  assert.equal(swapLogs.length, 2);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cKey.id], "B");
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r2.id)!.values[cKey.id], "A");
+
+  const undoRes = svc.restoreLogs(t.id, swapLogs);
+  assert.equal(undoRes.restored, 2);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cKey.id], "A");
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r2.id)!.values[cKey.id], "B");
+
+  const redoRes = svc.restoreLogs(t.id, undoRes.logIds);
+  assert.equal(redoRes.restored, 2);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cKey.id], "B");
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r2.id)!.values[cKey.id], "A");
+
+  // Failed batch restore rolls back cleanly in DO mode
+  const beforeFail = lastLogId();
+  svc.deleteRows(t.id, [r1.id]);
+  const delAgainLogs = logsSince(beforeFail);
+  svc.insertRows(t.id, [{ [cKey.id]: "B" }]); // occupies unique value "B"
+  assert.throws(
+    () => svc.restoreLogs(t.id, delAgainLogs),
+    (e: unknown) => e instanceof TableError && e.status === 409,
+  );
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === r1.id), undefined);
+});
+
+test("PR514 R2-P0-02: chunked sync for 250/251/500/501 rows + lost final receipt reconciliation without duplicates or re-triggers", async () => {
+  for (const rowCount of [250, 251, 500, 501]) {
+    const server = makeSvc();
+    const client = makeSvc();
+    const t = server.svc.createTable({
+      name: `大批量${rowCount}`,
+      columns: [
+        { name: "编号", type: "auto_number", prefix: "B-" },
+        { name: "名称", type: "text" },
+      ],
+    });
+    const send = async (input: { since: number; items?: any[]; batch?: any }) => {
+      if (!input.items) return tablePage(server.sql, input.since);
+      const rewritten: any[] = [];
+      const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten });
+      return { seq, more: false, items: rewritten };
+    };
+    await syncTables(client.sql, send);
+    client.svc.replicaCommitted();
+    const rowsInput = Array.from({ length: rowCount }, (_, i) => ({ 名称: `行${i + 1}` }));
+    client.svc.insertRows(t.id, rowsInput);
+    const res = await syncTables(client.sql, send);
+    client.svc.replicaCommitted();
+    server.svc.replicaCommitted();
+    assert.equal(res.conflicts.length, 0);
+    assert.equal(server.svc.rowsOf(t.id).length, rowCount);
+    assert.equal(client.svc.rowsOf(t.id).length, rowCount);
+    const serverNums = new Set(server.svc.rowsOf(t.id).map((r) => r.values[t.columns[0].id]));
+    assert.equal(serverNums.size, rowCount);
+  }
+
+  // Lost final chunk receipt after server commit: reconcile without duplicate writes or duplicate automation triggers
+  const server = makeSvc();
+  const client = makeSvc();
+  let triggeredCount = 0;
+  const serverWithAuto = new TablesService({
+    sql: server.sql,
+    changed: () => {},
+    timeZone: () => "Asia/Shanghai",
+    lang: () => "zh",
+    notes: () => [],
+    doAddress: "c".repeat(64),
+    onAutomationNotify: () => { triggeredCount++; },
+  });
+  serverWithAuto.init();
+  const t = serverWithAuto.createTable({
+    name: "丢回执表",
+    columns: [{ name: "编号", type: "auto_number", prefix: "L-" }, { name: "名", type: "text" }],
+  });
+  serverWithAuto.createAutomation(t.id, {
+    name: "新增通知",
+    trigger: { type: "row_added" },
+    action: { type: "notify", message: "新增 {名}" },
+  });
+  let dropFinalOnce = true;
+  const sendWithDrop = async (input: { since: number; items?: any[]; batch?: any }) => {
+    if (!input.items) return tablePage(server.sql, input.since);
+    const rewritten: any[] = [];
+    const rowEvents = new Map<string, ReplicaRowEvent>();
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten, rowEvents });
+    if (seq !== input.since) {
+      serverWithAuto.replicaCommitted();
+      if (rowEvents.size) serverWithAuto.onReplicaRowEvents([...rowEvents.values()]);
+    }
+    const isFinalChunk = !input.batch || input.batch.index === input.batch.total - 1;
+    if (isFinalChunk && dropFinalOnce) {
+      dropFinalOnce = false;
+      throw new Error("Simulated network drop after server commit");
+    }
+    return { seq, more: false, items: rewritten };
+  };
+
+  await syncTables(client.sql, sendWithDrop);
+  client.svc.replicaCommitted();
+  client.svc.insertRows(t.id, Array.from({ length: 251 }, (_, i) => ({ 名: `记录${i + 1}` })));
+  const res1 = await syncTables(client.sql, sendWithDrop);
+  client.svc.replicaCommitted();
+  assert.equal(res1.conflicts.length, 0);
+  assert.equal(serverWithAuto.rowsOf(t.id).length, 251);
+  assert.equal(client.svc.rowsOf(t.id).length, 251);
+  assert.equal(triggeredCount, 251);
+
+  // Subsequent sync must be a clean no-op (no re-upload, no duplicate trigger)
+  const res2 = await syncTables(client.sql, sendWithDrop);
+  assert.equal(res2.conflicts.length, 0);
+  assert.equal(serverWithAuto.rowsOf(t.id).length, 251);
+  assert.equal(triggeredCount, 251);
+});
+
+test("PR514 R2-P0-03: text -> auto_number column conversion syncs deterministically and converges across replicas", async () => {
+  const server = makeSvc();
+  const repA = makeSvc();
+  const repB = makeSvc();
+  const send = async (input: { since: number; items?: any[]; batch?: any }) => {
+    if (!input.items) return tablePage(server.sql, input.since);
+    const rewritten: any[] = [];
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten });
+    if (seq !== input.since) server.svc.replicaCommitted();
+    return { seq, more: false, items: rewritten };
+  };
+
+  const t = server.svc.createTable({
+    name: "改型表",
+    columns: [{ name: "标题", type: "text" }, { name: "旧号", type: "text" }],
+  });
+  const [cTitle, cNum] = t.columns;
+  server.svc.insertRows(t.id, [
+    { [cTitle.id]: "一", [cNum.id]: "abc" },
+    { [cTitle.id]: "二", [cNum.id]: "abc" },
+  ]);
+
+  await syncTables(repA.sql, send);
+  repA.svc.replicaCommitted();
+  await syncTables(repB.sql, send);
+  repB.svc.replicaCommitted();
+
+  // Replica A converts cNum from text to auto_number (prefix Z) -> gets Z1, Z2 locally
+  repA.svc.updateColumn(t.id, cNum.id, { type: "auto_number", prefix: "Z" });
+  assert.deepEqual(repA.svc.rowsOf(t.id).map((r) => r.values[cNum.id]), ["Z1", "Z2"]);
+
+  // Sync Replica A -> server MUST NOT revert to "abc", "abc"!
+  const syncA = await syncTables(repA.sql, send);
+  repA.svc.replicaCommitted();
+  assert.equal(syncA.conflicts.length, 0);
+  assert.deepEqual(server.svc.rowsOf(t.id).map((r) => r.values[cNum.id]), ["Z1", "Z2"]);
+  assert.deepEqual(repA.svc.rowsOf(t.id).map((r) => r.values[cNum.id]), ["Z1", "Z2"]);
+
+  // Replica B pulls and converges identically
+  const syncB = await syncTables(repB.sql, send);
+  repB.svc.replicaCommitted();
+  assert.equal(syncB.conflicts.length, 0);
+  assert.deepEqual(repB.svc.rowsOf(t.id).map((r) => r.values[cNum.id]), ["Z1", "Z2"]);
+});
+
+test("PR514 R2-P0-04: stale undo frame blocked by field/row precondition without overwriting newer synced edit", async () => {
+  const server = makeSvc();
+  const repA = makeSvc();
+  const repB = makeSvc();
+  const send = async (input: { since: number; items?: any[]; batch?: any }) => {
+    if (!input.items) return tablePage(server.sql, input.since);
+    const rewritten: any[] = [];
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten });
+    if (seq !== input.since) server.svc.replicaCommitted();
+    return { seq, more: false, items: rewritten };
+  };
+
+  const t = server.svc.createTable({ name: "协同撤销", columns: [{ name: "内容", type: "text" }] });
+  const cText = t.columns[0];
+  const [row] = server.svc.insertRows(t.id, [{ [cText.id]: "first" }]);
+  await syncTables(repA.sql, send);
+  repA.svc.replicaCommitted();
+  await syncTables(repB.sql, send);
+  repB.svc.replicaCommitted();
+
+  // A edits first -> "A edit" and records log ID, then syncs
+  const beforeA = repA.sql.exec<{ n: number }>("SELECT COALESCE(max(n), 0) n FROM tbl_row_log WHERE table_id = ?", t.id).one().n;
+  repA.svc.updateRow(t.id, row.id, { [cText.id]: "A edit" });
+  const aLogId = repA.sql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ?", t.id, beforeA).one().n;
+  await syncTables(repA.sql, send);
+  repA.svc.replicaCommitted();
+
+  // B pulls "A edit", edits to "B edit", and syncs
+  await syncTables(repB.sql, send);
+  repB.svc.replicaCommitted();
+  repB.svc.updateRow(t.id, row.id, { [cText.id]: "B edit" });
+  await syncTables(repB.sql, send);
+  repB.svc.replicaCommitted();
+
+  // A pulls "B edit", then tries to undo A's stale log -> MUST fail 409 and preserve "B edit" + undone=0
+  await syncTables(repA.sql, send);
+  repA.svc.replicaCommitted();
+  assert.equal(repA.svc.rowsOf(t.id).find((r) => r.id === row.id)!.values[cText.id], "B edit");
+  assert.throws(
+    () => repA.svc.restoreLogs(t.id, [aLogId]),
+    (e: unknown) => e instanceof TableError && e.status === 409,
+  );
+  assert.equal(repA.svc.rowsOf(t.id).find((r) => r.id === row.id)!.values[cText.id], "B edit");
+  assert.equal(repA.sql.exec<{ undone: number }>("SELECT undone FROM tbl_row_log WHERE n = ?", aLogId).one().undone, 0);
+
+  // Also test undoing an "add" after subsequent edit -> MUST fail 409
+  const beforeAdd = server.sql.exec<{ n: number }>("SELECT COALESCE(max(n), 0) n FROM tbl_row_log WHERE table_id = ?", t.id).one().n;
+  const [addedRow] = server.svc.insertRows(t.id, [{ [cText.id]: "init" }]);
+  const addLogId = server.sql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ?", t.id, beforeAdd).one().n;
+  server.svc.updateRow(t.id, addedRow.id, { [cText.id]: "edited later" });
+  assert.throws(
+    () => server.svc.restoreLogs(t.id, [addLogId]),
+    (e: unknown) => e instanceof TableError && e.status === 409,
+  );
+  assert.equal(server.svc.rowsOf(t.id).find((r) => r.id === addedRow.id)!.values[cText.id], "edited later");
+});
+
+test("PR514 R2-P0-05: archive merge enforces unique constraints and arbitrates colliding auto_numbers", async () => {
+  const libA = makeSvc();
+  const libB = makeSvc();
+  const t = libA.svc.createTable({
+    name: "归档表",
+    columns: [
+      { name: "编号", type: "auto_number" },
+      { name: "唯一值", type: "text", unique: true },
+    ],
+  });
+  const [cAuto, cUniq] = t.columns;
+  libA.svc.insertRows(t.id, [{ [cUniq.id]: "seed" }]);
+
+  // Copy initial archive from libA to libB
+  const initBytes = pack(snapshot(libA.sql, [libA.svc.get(t.id)!]));
+  const initUnpacked = await unpack(initBytes, true);
+  assert.ok(initUnpacked);
+  let idSeq = 0;
+  const genId = (p: string) => `${p}${String(++idSeq).padStart(9, "0")}`;
+  applyArchive(libB.svc, libB.sql, initUnpacked.book, "restore", genId);
+  libB.svc.replicaCommitted();
+
+  // Case 1: Both add row with SAME unique value "common" and auto_number "2" -> merge MUST fail 409 and preserve libB
+  libA.svc.insertRows(t.id, [{ [cUniq.id]: "common" }]);
+  libB.svc.insertRows(t.id, [{ [cUniq.id]: "common" }]);
+  const conflictBytes = pack(snapshot(libA.sql, [libA.svc.get(t.id)!]));
+  const conflictUnpacked = await unpack(conflictBytes, true);
+  assert.ok(conflictUnpacked);
+  assert.throws(() => {
+    libB.sql.exec("SAVEPOINT merge_test");
+    try {
+      applyArchive(libB.svc, libB.sql, conflictUnpacked.book, "merge", genId);
+      libB.sql.exec("RELEASE merge_test");
+    } catch (e) {
+      libB.sql.exec("ROLLBACK TO merge_test");
+      libB.sql.exec("RELEASE merge_test");
+      throw e;
+    }
+  }, (e: unknown) => e instanceof TableError && e.status === 409);
+  libB.svc.replicaCommitted();
+  assert.equal(libB.svc.rowsOf(t.id).length, 2);
+
+  // Case 2: Different unique values but colliding auto_number "2" -> merge succeeds and re-numbers incoming row to "3"
+  const libC = makeSvc();
+  const init2 = await unpack(initBytes, true);
+  applyArchive(libC.svc, libC.sql, init2!.book, "restore", genId);
+  libC.svc.replicaCommitted();
+  libC.svc.insertRows(t.id, [{ [cUniq.id]: "unique-c" }]);
+  const mergeUnpacked = await unpack(conflictBytes, true);
+  applyArchive(libC.svc, libC.sql, mergeUnpacked!.book, "merge", genId);
+  libC.svc.replicaCommitted();
+  const mergedRows = libC.svc.rowsOf(t.id);
+  assert.equal(mergedRows.length, 3);
+  const autoNums = mergedRows.map((r) => r.values[cAuto.id]);
+  assert.equal(new Set(autoNums).size, 3);
+  assert.deepEqual(autoNums.sort(), ["1", "2", "3"]);
+});
+
+test("PR514 R2-P1-01: synced tombstone restore preserves original auto_number and does not re-trigger row_added or autoOnAdd", async () => {
+  const server = makeSvc();
+  const client = makeSvc();
+  let autoAddedCount = 0;
+  let aiAddedCount = 0;
+  const serverSvc = new TablesService({
+    sql: server.sql,
+    changed: () => {},
+    timeZone: () => "Asia/Shanghai",
+    lang: () => "zh",
+    notes: () => [],
+    doAddress: "d".repeat(64),
+    onAutomationNotify: () => { autoAddedCount++; },
+    onRowAddedAi: (ev) => { aiAddedCount += ev.rowIds.length; },
+  });
+  serverSvc.init();
+  const t = serverSvc.createTable({
+    name: "恢复编号表",
+    columns: [
+      { name: "编号", type: "auto_number" },
+      { name: "标题", type: "text" },
+      { name: "摘要", type: "text", ai: { prompt: "摘要 {标题}", autoOnAdd: true } },
+    ],
+  });
+  const [cAuto, cTitle] = t.columns;
+  serverSvc.createAutomation(t.id, {
+    name: "新增提醒",
+    trigger: { type: "row_added" },
+    action: { type: "notify", message: "新增 {标题}" },
+  });
+  const send = async (input: { since: number; items?: any[]; batch?: any }) => {
+    if (!input.items) return tablePage(server.sql, input.since);
+    const rewritten: any[] = [];
+    const rowEvents = new Map<string, ReplicaRowEvent>();
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten, rowEvents });
+    if (seq !== input.since) {
+      serverSvc.replicaCommitted();
+      if (rowEvents.size) serverSvc.onReplicaRowEvents([...rowEvents.values()]);
+    }
+    return { seq, more: false, items: rewritten };
+  };
+
+  const [r1] = serverSvc.insertRows(t.id, [{ [cTitle.id]: "一" }, { [cTitle.id]: "二" }]);
+  assert.equal(r1.values[cAuto.id], "1");
+  const baseAuto = autoAddedCount;
+  const baseAi = aiAddedCount;
+
+  await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+
+  // Delete r1 locally and sync tombstone to server
+  const beforeDel = client.sql.exec<{ n: number }>("SELECT COALESCE(max(n), 0) n FROM tbl_row_log WHERE table_id = ?", t.id).one().n;
+  client.svc.deleteRows(t.id, [r1.id]);
+  const delLog = client.sql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ?", t.id, beforeDel).one().n;
+  await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(serverSvc.rowsOf(t.id).length, 1);
+
+  // Restore r1 locally -> gets original "1", sync back to server -> MUST stay "1" (NOT "3") and MUST NOT re-trigger automations/AI
+  client.svc.restoreLog(t.id, delLog);
+  assert.equal(client.svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cAuto.id], "1");
+  await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(serverSvc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cAuto.id], "1");
+  assert.equal(client.svc.rowsOf(t.id).find((r) => r.id === r1.id)!.values[cAuto.id], "1");
+  assert.equal(autoAddedCount, baseAuto);
+  assert.equal(aiAddedCount, baseAi);
+});
+
+test("PR514 R2-P1-02: team tables enforce required, unique, auto_number, created_time across addRow/append/cell/acceptCell/restoreRow", () => {
+  const src = makeSvc();
+  const main = src.svc.createTable({
+    name: "团队约束表",
+    columns: [
+      { name: "编号", type: "auto_number", prefix: "TM-", pad: 2 },
+      { name: "编码", type: "text", required: true, unique: true },
+      { name: "创建时间", type: "created_time" },
+    ],
+  });
+  const [cAuto, cCode, cCreated] = main.columns;
+  src.svc.insertRows(main.id, [{ [cCode.id]: "INIT-1" }]);
+
+  const orgDb = fakeSql();
+  orgDb.exec(`CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  orgDb.exec("INSERT INTO members VALUES('owner','Owner','active'),('member','Member','active')");
+  const spaces = new Spaces(orgDb, () => {}, true);
+  spaces.ensureCommon("owner");
+  const common = orgDb.exec<{ space: string }>("SELECT space FROM space_categories WHERE category='common'").one().space;
+  const [teamTableId] = copyTables(orgDb, "owner", common, [
+    { meta: src.svc.get(main.id)!, rows: src.svc.rowsOf(main.id) },
+  ]);
+
+  const ownerSt = new SpaceTables(orgDb, teamTableId, "owner", true);
+  // 1. Empty addRow rejected because 编码 is required
+  assert.throws(() => ownerSt.change("addRow", {}, true), /必填/);
+  // 2. Duplicate unique value rejected on addRow
+  assert.throws(() => ownerSt.change("addRow", { cells: { [cCode.id]: "init-1" } }, true), /唯一/);
+  // 3. Valid addRow allocates TM-02 and sets real non-zero created_time
+  const added = ownerSt.change("addRow", { cells: { [cCode.id]: "NEW-2" } }, true) as { id: string };
+  assert.ok(added.id);
+  const sheet = ownerSt.read();
+  const newRow = sheet.rows.find((r) => r.id === added.id)!;
+  assert.equal(newRow.cells[cAuto.id], "TM-02");
+  assert.ok(newRow.display?.[cCreated.id] && newRow.display[cCreated.id].startsWith("20"));
+  // 4. Editing cell to existing unique value rejected (409)
+  assert.throws(
+    () => ownerSt.change("cell", { row: added.id, field: cCode.id, value: "INIT-1", version: 0 }, true),
+    /唯一/,
+  );
+  // 5. Append enforces required/unique and allocates TM-03
+  assert.throws(() => ownerSt.change("append", { rows: [{ [cCode.id]: "NEW-2" }] }, true), /唯一/);
+  ownerSt.change("append", { rows: [{ [cCode.id]: "APP-3" }] }, true);
+  const sheet2 = ownerSt.read();
+  assert.equal(sheet2.rows.find((r) => r.cells[cCode.id] === "APP-3")!.cells[cAuto.id], "TM-03");
+  // 6. Delete row & re-use unique code -> restoreRow MUST fail 409
+  const rev0 = Math.max(0, ...Object.values(newRow.versions));
+  ownerSt.change("deleteRow", { row: added.id, rev: rev0, deleted: 0 }, true);
+  ownerSt.change("addRow", { cells: { [cCode.id]: "NEW-2" } }, true);
+  const delRow = orgDb.exec<{ deleted: number }>("SELECT deleted FROM space_rows WHERE item=? AND id=?", teamTableId, added.id).one();
+  assert.throws(() => ownerSt.change("restoreRow", { row: added.id, rev: rev0, deleted: delRow.deleted }, true), /唯一/);
+});
+
+test("PR514 R2-P1-03: concurrent view edit vs delete produces recoverable conflict instead of silent drop", async () => {
+  const server = makeSvc();
+  const repA = makeSvc();
+  const repB = makeSvc();
+  const send = async (input: { since: number; items?: any[]; batch?: any }) => {
+    if (!input.items) return tablePage(server.sql, input.since);
+    const rewritten: any[] = [];
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten });
+    if (seq !== input.since) server.svc.replicaCommitted();
+    return { seq, more: false, items: rewritten };
+  };
+
+  const t = server.svc.createTable({ name: "视图并发", columns: [{ name: "名", type: "text" }] });
+  const v2 = { id: "v_second", name: "第二视图", filters: [], sorts: [], hidden: [], layout: "grid" as const };
+  server.svc.updateTable(t.id, { views: [...t.views, v2] });
+
+  await syncTables(repA.sql, send);
+  repA.svc.replicaCommitted();
+  await syncTables(repB.sql, send);
+  repB.svc.replicaCommitted();
+
+  // Device A edits v2 to layout="cards" offline
+  const aMeta = repA.svc.get(t.id)!;
+  repA.svc.updateTable(t.id, {
+    views: aMeta.views.map((v) => (v.id === v2.id ? { ...v, layout: "cards" } : v)),
+  });
+  // Device B deletes v2 and syncs first
+  const bMeta = repB.svc.get(t.id)!;
+  repB.svc.updateTable(t.id, { views: bMeta.views.filter((v) => v.id !== v2.id) });
+  await syncTables(repB.sql, send);
+
+  // Device A syncs -> MUST record a conflict (NOT silently drop A's edit!)
+  const resA = await syncTables(repA.sql, send);
+  assert.equal(resA.conflicts.length, 1);
+  const storedConflicts = repA.sql.exec<{ k: string }>("SELECT k FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray();
+  assert.ok(storedConflicts.length >= 1);
+});
+
+test("PR514 R2-P1-05 & R2-P1-06: failed automation does not write dedup + autoOnAdd batches all 31+ rows with persistent job status", async () => {
+  // R2-P1-05: Failed unique set_field does NOT mark dedup; releasing value allows same-day retry
+  const { svc } = makeSvc();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date());
+  const t = svc.createTable({
+    name: "自动化重试",
+    columns: [
+      { name: "唯一状态", type: "text", unique: true },
+      { name: "截止", type: "date" },
+    ],
+  });
+  const [cUniq, cDate] = t.columns;
+  const [rHold, rTarget] = svc.insertRows(t.id, [
+    { [cUniq.id]: "URGENT" },
+    { [cUniq.id]: "OLD", [cDate.id]: today },
+  ]);
+  svc.createAutomation(t.id, {
+    name: "临期抢占唯一值",
+    trigger: { type: "date_approaching", columnId: cDate.id, daysBefore: 1 },
+    action: { type: "set_field", columnId: cUniq.id, value: "URGENT" },
+  });
+  const firstRun = svc.runDateAutomations(t.id);
+  assert.equal(firstRun.matched, 1);
+  assert.equal(firstRun.triggered, 0);
+  assert.equal(firstRun.failed, 1);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === rTarget.id)!.values[cUniq.id], "OLD");
+
+  // Release "URGENT" and retry same day -> MUST succeed now!
+  svc.updateRow(t.id, rHold.id, { [cUniq.id]: "FREE" });
+  const secondRun = svc.runDateAutomations(t.id);
+  assert.equal(secondRun.matched, 1);
+  assert.equal(secondRun.triggered, 1);
+  assert.equal(secondRun.failed, 0);
+  assert.equal(svc.rowsOf(t.id).find((r) => r.id === rTarget.id)!.values[cUniq.id], "URGENT");
+  // Third run is deduped because second run succeeded
+  const thirdRun = svc.runDateAutomations(t.id);
+  assert.equal(thirdRun.triggered, 0);
+
+  // R2-P1-06: autoOnAdd with 31 rows schedules across batches of 30 and fills ALL 31 rows
+  let aiCalls = 0;
+  const aiSvc = makeSvc({
+    complete: async (_sys, usr) => {
+      aiCalls++;
+      const m = /标题:\s*(\S+)/.exec(usr);
+      return JSON.stringify({ value: `已填:${m?.[1] ?? aiCalls}` });
+    },
+  });
+  const ta = aiSvc.svc.createTable({
+    name: "批量AI表",
+    columns: [
+      { name: "标题", type: "text" },
+      { name: "摘要", type: "text", ai: { prompt: "总结 {标题}", autoOnAdd: true } },
+    ],
+  });
+  const added31 = aiSvc.svc.insertRows(ta.id, Array.from({ length: 31 }, (_, i) => ({ 标题: `项${i + 1}` })));
+  const jobRes = await aiSvc.svc.runAutoOnAddAi(ta.id, ta.columns[1].id, added31.map((r) => r.id));
+  assert.equal(jobRes.status, "done");
+  assert.equal(jobRes.total, 31);
+  assert.equal(jobRes.processed, 31);
+  assert.equal(jobRes.filled, 31);
+  assert.equal(aiCalls, 31);
+  const persisted = aiSvc.svc.aiFillJob(jobRes.jobId);
+  assert.ok(persisted);
+  assert.equal(persisted.filled, 31);
+  assert.equal(aiSvc.svc.rowsOf(ta.id).every((r) => typeof r.values[ta.columns[1].id] === "string"), true);
+});
+
+test("PR514 R2-P2-01 & R2-P2-02: stored Unicode U+212A Kelvin matches ASCII query & legacy formula escapes preserved outside REGEX*", () => {
+  // R2-P2-01: Stored Kelvin (U+212A) searched/filtered with ASCII "kelvin" matches Engine.select (incl. pagination & summaries)
+  const { svc } = makeSvc();
+  const t = svc.createTable({
+    name: "Unicode测试",
+    columns: [{ name: "词条", type: "text" }],
+  });
+  const cWord = t.columns[0];
+  svc.insertRows(t.id, [
+    { [cWord.id]: "\u212Aelvin" }, // Kelvin
+    { [cWord.id]: "Celsius" },
+    { [cWord.id]: "Kelvin-2" },
+  ]);
+  for (const q of [
+    { search: "kelvin" },
+    { search: "kelvin", offset: 1, limit: 1 },
+    { filters: [{ column: cWord.id, op: "eq" as const, value: "kelvin" }] },
+    { filters: [{ column: cWord.id, op: "contains" as const, value: "kelvin" }] },
+    { search: "kelvin", summaries: { [cWord.id]: "count" as const } },
+  ]) {
+    const qRes = svc.query(t.id, q);
+    const engAll = svc.engine().select(svc.get(t.id)!, q);
+    assert.equal(qRes.total, engAll.length);
+    const off = q.offset ?? 0;
+    const lim = q.limit ?? 200;
+    assert.deepEqual(qRes.rows.map((r) => r.id), engAll.slice(off, off + lim).map((r) => r.id));
+  }
+
+  // R2-P2-02: Ordinary string literals keep legacy demo escape semantics; REGEX* pattern literals preserve regex escapes
+  const refs: RefResolver = { column: () => null, targetColumn: () => null };
+  const env: EvalEnv = { get: () => null, lookup: () => [], today: "2026-01-01", now: "2026-01-01 00:00" };
+  const ev = (expr: string) => evaluate(parseFormula(expr, refs), env);
+  assert.equal(ev('"\\d"'), "d");
+  assert.equal(ev('"\\s"'), "s");
+  assert.equal(ev('"\\."'), ".");
+  assert.equal(ev('CONCAT("a", "\\d", "\\.")'), "ad.");
+  assert.equal(ev('REGEXMATCH("a123", "\\d+")'), true);
+  assert.equal(ev('REGEXMATCH("a123", "\\\\d+")'), true);
+  assert.equal(ev('REGEXEXTRACT("v1.2", "\\d\\.\\d")'), "1.2");
+  assert.equal(ev('REGEXEXTRACT("v1.2", "\\\\d\\\\.\\\\d")'), "1.2");
+  assert.equal(ev('REGEXREPLACE("a 1 b 2", "\\s+", "-")'), "a-1-b-2");
 });

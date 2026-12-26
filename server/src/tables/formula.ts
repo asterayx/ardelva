@@ -25,7 +25,7 @@ const E = (err: string): Err => ({ err });
 
 type Tok =
   | { t: "num"; v: number }
-  | { t: "str"; v: string }
+  | { t: "str"; v: string; raw?: string }
   | { t: "ref"; v: string }
   | { t: "id"; v: string }
   | { t: "op"; v: string }
@@ -38,33 +38,38 @@ const REGEX_PRESERVE_ESCAPES = new Set([
   "d", "D", "s", "S", "w", "W", "b", "B", ".", "+", "*", "?", "(", ")", "[", "]", "{", "}", "^", "$", "|",
 ]);
 
-/// 统一扫描公式字符串字面量（供词法分析、引用改写和编辑器高亮共用，兼容旧转义与中文引号）
-export function scanFormulaString(src: string, start: number): { end: number; value: string; closed: boolean } {
+/// 统一扫描公式字符串字面量（供词法分析、引用改写和编辑器高亮共用）：
+/// value 保持与历史版本一致的普通转义语义；rawValue 保留正则转义供 REGEX* 函数的模式字面量使用
+export function scanFormulaString(src: string, start: number): { end: number; value: string; rawValue: string; closed: boolean } {
   const ch = src[start];
   const close = ch === "“" ? "”" : ch;
   let value = "";
+  let rawValue = "";
   let j = start + 1;
   while (j < src.length) {
     if (src[j] === "\\" && j + 1 < src.length) {
       const nxt = src[j + 1];
+      // 普通字面量：保持旧版语义（消费反斜杠，仅转义后续单字符）
+      value += nxt;
+      // 正则模式字面量：仅双反斜杠与闭合引号解转义，其余正则转义保留反斜杠
       if (nxt === close || (close === "”" && nxt === '"') || nxt === "\\") {
-        value += nxt;
+        rawValue += nxt;
       } else if (REGEX_PRESERVE_ESCAPES.has(nxt)) {
-        value += "\\" + nxt;
+        rawValue += "\\" + nxt;
       } else {
-        // 保持旧版公式兼容：未知转义消费反斜杠，不改变 \n/\t/\'/\% 语义
-        value += nxt;
+        rawValue += nxt;
       }
       j += 2;
       continue;
     }
     if (src[j] === close || (close === "”" && src[j] === '"')) {
-      return { end: j + 1, value, closed: true };
+      return { end: j + 1, value, rawValue, closed: true };
     }
     value += src[j];
+    rawValue += src[j];
     j++;
   }
-  return { end: src.length, value, closed: false };
+  return { end: src.length, value, rawValue, closed: false };
 }
 
 function tokenize(src: string): Tok[] {
@@ -85,7 +90,7 @@ function tokenize(src: string): Tok[] {
     if (ch === '"' || ch === "'" || ch === "“" || ch === "”") {
       const scanned = scanFormulaString(src, i);
       if (!scanned.closed) throw new FormulaError("文字少了结尾的引号");
-      out.push({ t: "str", v: scanned.value });
+      out.push(scanned.rawValue !== scanned.value ? { t: "str", v: scanned.value, raw: scanned.rawValue } : { t: "str", v: scanned.value });
       i = scanned.end;
       continue;
     }
@@ -111,7 +116,7 @@ function tokenize(src: string): Tok[] {
 // MARK: 语法
 
 export type Node =
-  | { k: "lit"; v: Val }
+  | { k: "lit"; v: Val; rawStr?: string }
   | { k: "col"; id: string }
   | { k: "lookup"; rel: string; target: string }
   | { k: "un"; op: string; a: Node }
@@ -279,7 +284,7 @@ export function parseFormula(src: string, refs: RefResolver): Node {
     if (!t) throw new FormulaError("公式不完整");
     switch (t.t) {
       case "num": return { k: "lit", v: t.v };
-      case "str": return { k: "lit", v: t.v };
+      case "str": return t.raw !== undefined ? { k: "lit", v: t.v, rawStr: t.raw } : { k: "lit", v: t.v };
       case "ref": return resolve(t.v);
       case "(": { const e = cmp(); expect(")"); return e; }
       case "id": {
@@ -1081,7 +1086,9 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
     }
     case "REGEXMATCH": {
       if (!argc(2)) return E("#VALUE!");
-      const t = text(0), pat = text(1);
+      const t = text(0);
+      const patNode = argNodes[1];
+      const pat = patNode?.k === "lit" && patNode.rawStr !== undefined ? patNode.rawStr : text(1);
       if (isErr(t)) return t;
       if (isErr(pat)) return pat;
       if (t.length > MAX_REGEX_INPUT) return E("#VALUE!");
@@ -1091,7 +1098,9 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
     }
     case "REGEXEXTRACT": {
       if (!argc(2)) return E("#VALUE!");
-      const t = text(0), pat = text(1);
+      const t = text(0);
+      const patNode = argNodes[1];
+      const pat = patNode?.k === "lit" && patNode.rawStr !== undefined ? patNode.rawStr : text(1);
       if (isErr(t)) return t;
       if (isErr(pat)) return pat;
       if (t.length > MAX_REGEX_INPUT) return E("#VALUE!");
@@ -1103,7 +1112,10 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
     }
     case "REGEXREPLACE": {
       if (!argc(3)) return E("#VALUE!");
-      const t = text(0), pat = text(1), rep = text(2);
+      const t = text(0);
+      const patNode = argNodes[1];
+      const pat = patNode?.k === "lit" && patNode.rawStr !== undefined ? patNode.rawStr : text(1);
+      const rep = text(2);
       if (isErr(t)) return t;
       if (isErr(pat)) return pat;
       if (isErr(rep)) return rep;

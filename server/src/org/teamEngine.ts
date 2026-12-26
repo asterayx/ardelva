@@ -355,7 +355,7 @@ export class TeamEngine {
               ? asList(v)
               : v;
     }
-    return { id: r.id, values, rev: 0, seq: 0, mtime: 0, created: 0 };
+    return { id: r.id, values, rev: 0, seq: 0, mtime: r.mtime ?? r.created ?? 0, created: r.created ?? 0 };
   }
   output(row: RecordData) {
     const t = this.visible()!;

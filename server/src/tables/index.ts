@@ -294,6 +294,7 @@ export class TablesService extends TableReader {
   private metaCache: Map<string, TableMeta> | null = null;
   private engCache: { key: string; eng: Engine } | null = null;
   private automationDepth = 0;
+  private savepointSeq = 0;
 
   readonly journal?: TableJournal;
   constructor(private d: TablesDeps) {
@@ -301,6 +302,36 @@ export class TablesService extends TableReader {
     if (d.journal) this.journal = new TableJournal(d.sql, d.timeZone);
   }
   protected language(){ return this.d.lang?.(); }
+
+  private runAtomic<T>(fn: () => T): T {
+    const clearCaches = () => {
+      this.cache.clear();
+      this.metaCache = null;
+      this.engCache = null;
+    };
+    if (this.d.atomic) {
+      return this.d.atomic(() => {
+        try {
+          return fn();
+        } catch (err) {
+          clearCaches();
+          throw err;
+        }
+      });
+    }
+    const sp = `tbl_sp_${++this.savepointSeq}`;
+    this.d.sql.exec(`SAVEPOINT ${sp}`);
+    try {
+      const res = fn();
+      this.d.sql.exec(`RELEASE ${sp}`);
+      return res;
+    } catch (err) {
+      try { this.d.sql.exec(`ROLLBACK TO ${sp}`); } catch {}
+      try { this.d.sql.exec(`RELEASE ${sp}`); } catch {}
+      clearCaches();
+      throw err;
+    }
+  }
 
   init() {
     this.d.sql.exec(`
@@ -1987,80 +2018,11 @@ export class TablesService extends TableReader {
     return { entries, more: rows.length > limit };
   }
 
-  /// 按一条修改记录恢复：新增的删掉，改过的改回去，删掉的放回来（保留原自动编号并校验唯一/必填约束）。恢复本身也记一条
+  /// 按一条修改记录恢复：复用原子批次恢复逻辑，兼容 DO transactionSync、前置条件冲突校验与最终态约束校验
   restoreLog(tableId: string, n: number): { ok: true; rowId: string } {
     const t = this.need(tableId);
-    type L = { row_id: string; action: string; title: string; before: string | null; ord: number | null; undone: number };
-    const e = this.d.sql.exec<L>("SELECT row_id, action, title, before, ord, undone FROM tbl_row_log WHERE n = ? AND table_id = ?", n, t.id).toArray()[0];
-    if (!e) throw new TableError("这条修改记录不存在", 404);
-    if (e.undone) throw new TableError("这一条已经恢复过了");
-    let before: Record<string, CellValue | null> = {};
-    try { before = e.before ? JSON.parse(e.before) : {}; } catch { /* 当作没有 */ }
-    const live = this.liveRow(t.id, e.row_id);
-    if (e.action === "add") {
-      if (!live) throw new TableError("这一行已经不在了");
-      this.deleteRows(t.id, [e.row_id], "restore");
-    } else if (e.action === "update") {
-      if (!live) throw new TableError("这一行已经不在了");
-      const values = this.restorable(t, before, this.engine());
-      if (!Object.keys(values).length) throw new TableError("这些列已经不在了");
-      this.updateRows(t.id, [{ id: e.row_id, values }], "restore");
-    } else {
-      if (live) throw new TableError("这一行已经在表里了");
-      if (t.rows + 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
-      const now = Date.now();
-      const previous = this.rangeOrder(t.id);
-      const ord = e.ord ?? now;
-      const sql = this.d.sql;
-      const runDelRestore = () => {
-        const restored = this.restorable(t, before, this.engine());
-        // 核对自动编号是否被其他有效行占用
-        const autoCols = t.columns.filter((c) => c.type === "auto_number");
-        if (autoCols.length) {
-          const liveRows = this.rowsOf(t.id);
-          for (const ac of autoCols) {
-            const v = restored[ac.id];
-            if (typeof v === "string" && v && liveRows.some((r) => r.values[ac.id] === v)) {
-              throw new TableError(`「${ac.name}」编号「${v}」已被其他记录占用`, 409, ac.id);
-            }
-          }
-        }
-        const tomb = sql.exec("SELECT id FROM tbl_rows WHERE id = ? AND table_id = ?", e.row_id, t.id).toArray().length > 0;
-        if (tomb) sql.exec("UPDATE tbl_rows SET deleted = 0, data = '{}', ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", ord, this.nextSeq(), now, e.row_id, t.id);
-        else sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, '{}', 1, ?, ?, ?, 0)", e.row_id, t.id, ord, this.nextSeq(), now, now);
-        this.cache.delete(t.id);
-        this.metaCache = null;
-        this.engCache = null;
-        const w = new Writer(this);
-        const curT = this.get(t.id)!;
-        const row = w.get(t.id, e.row_id)!;
-        const pendingChoices = new Map<string, Choice[]>();
-        this.applyValues(w, curT, row, restored, this.engine(), { allowAutoNumber: true, pendingChoices });
-        this.validateConstraints(curT, w, [e.row_id]);
-        if (pendingChoices.size) {
-          this.saveTable({ ...curT, columns: curT.columns.map((c) => (pendingChoices.has(c.id) ? { ...c, choices: pendingChoices.get(c.id) } : c)) });
-        }
-        this.commit(w, { silent: true });
-        for (const ac of autoCols) this.calibrateAutoNumber(t.id, ac);
-        this.adjustReferences(t.id, previous, [e.row_id]);
-        this.log(t.id, e.row_id, "add", "restore", e.title, null, Object.keys(row.values).length ? row.values : null, null, now);
-        this.cache.delete(t.id);
-        this.metaCache = null;
-        this.engCache = null;
-        this.d.changed(t.id, this.seq());
-      };
-      sql.exec("SAVEPOINT restore_del");
-      try { runDelRestore(); }
-      catch (err) {
-        sql.exec("ROLLBACK TO restore_del");
-        this.cache.clear();
-        this.metaCache = null;
-        this.engCache = null;
-        throw err;
-      } finally { sql.exec("RELEASE restore_del"); }
-    }
-    this.d.sql.exec("UPDATE tbl_row_log SET undone = 1 WHERE n = ?", n);
-    return { ok: true, rowId: e.row_id };
+    const res = this.runAtomic(() => this.restoreLogsInTx(t.id, [n], { checkAddModified: false }));
+    return { ok: true, rowId: res.rowIds[0] };
   }
 
   private maxLogId(tableId: string): number {
@@ -2071,30 +2033,224 @@ export class TablesService extends TableReader {
     return this.d.sql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ? ORDER BY n", tableId, afterN).toArray().map((r) => r.n);
   }
 
+  /// 事务内统一执行单条或整批逆序恢复（无嵌套 SAVEPOINT，适用于 DO transactionSync 与本地 SQLite）
+  private restoreLogsInTx(
+    tableId: string,
+    ids: number[],
+    opts: { checkAddModified?: boolean } = {},
+  ): { ok: true; restored: number; logIds: number[]; rowIds: string[] } {
+    let t = this.need(tableId);
+    const beforeN = this.maxLogId(t.id);
+    type LogRow = { n: number; row_id: string; action: string; title: string; before: string | null; after: string | null; ord: number | null; undone: number };
+    const entries: LogRow[] = [];
+    for (const n of ids) {
+      const e = this.d.sql.exec<LogRow>(
+        "SELECT n, row_id, action, title, before, after, ord, undone FROM tbl_row_log WHERE n = ? AND table_id = ?",
+        n, t.id,
+      ).toArray()[0];
+      if (!e) throw new TableError("这条修改记录不存在", 404);
+      if (e.undone) throw new TableError("这一条已经恢复过了");
+      entries.push(e);
+    }
+
+    const parseJson = (s: string | null): Record<string, CellValue | null> => {
+      try { return s ? JSON.parse(s) : {}; } catch { return {}; }
+    };
+    const normCell = (v: unknown) => (v === undefined ? null : v);
+    const sameCell = (a: unknown, b: unknown) => JSON.stringify(normCell(a)) === JSON.stringify(normCell(b));
+
+    const eng = this.engine();
+    const colsById = new Map(t.columns.map((c) => [c.id, c]));
+    const liveMap = new Map<string, Record<string, CellValue>>();
+    for (const r of this.rowsOf(t.id)) liveMap.set(r.id, { ...r.values });
+
+    // 1. 按逆序模拟整批反向操作并逐项核对前置条件（防止旧撤销帧覆盖其他设备或后续已提交修改）
+    const simLive = new Map<string, Record<string, CellValue>>();
+    for (const [rid, vals] of liveMap) simLive.set(rid, { ...vals });
+    const simDeleted = new Set<string>();
+    const simRevived = new Map<string, { ord: number; title: string; values: Record<string, unknown> }>();
+    const simUpdated = new Map<string, { title: string; patch: Record<string, unknown> }>();
+
+    for (const e of entries) {
+      const before = parseJson(e.before);
+      const after = parseJson(e.after);
+      const cur = simLive.get(e.row_id);
+
+      if (e.action === "add") {
+        if (!cur) throw new TableError("这一行已经不在了");
+        // 撤销新增帧时核对整行在新增后是否被其他编辑修改过（忽略只读/自动编号列与已删列）
+        if (opts.checkAddModified !== false) {
+          for (const col of t.columns) {
+            if (isReadOnly(col) || col.sheetRange) continue;
+            if (!sameCell(cur[col.id], after[col.id])) {
+              throw new TableError("该行在新增后已有更新的修改，为避免覆盖已停止撤销，请刷新后核对", 409, col.id);
+            }
+          }
+        }
+        simLive.delete(e.row_id);
+        simUpdated.delete(e.row_id);
+        if (simRevived.has(e.row_id)) simRevived.delete(e.row_id);
+        else simDeleted.add(e.row_id);
+      } else if (e.action === "update") {
+        if (!cur) throw new TableError("这一行已经不在了");
+        const values = this.restorable(t, before, eng);
+        if (!Object.keys(values).length) throw new TableError("这些列已经不在了");
+        // 字段级前置条件：当前值必须仍等于本次日志写入后的 after 值
+        const touchedKeys = new Set([...Object.keys(before), ...Object.keys(after)]);
+        for (const k of touchedKeys) {
+          const col = colsById.get(k);
+          if (!col || isReadOnly(col) || col.sheetRange) continue;
+          if (!sameCell(cur[k], after[k])) {
+            throw new TableError(`「${col.name}」在此之后已有更新的修改，为避免覆盖已停止撤销，请刷新后核对`, 409, col.id);
+          }
+        }
+        for (const [k, v] of Object.entries(values)) {
+          if (v === null || v === undefined) delete cur[k];
+          else cur[k] = v as CellValue;
+        }
+        if (simRevived.has(e.row_id)) {
+          const rev = simRevived.get(e.row_id)!;
+          rev.values = { ...rev.values, ...values };
+        } else {
+          const prev = simUpdated.get(e.row_id);
+          simUpdated.set(e.row_id, { title: e.title, patch: { ...(prev?.patch ?? {}), ...values } });
+        }
+      } else {
+        if (cur) throw new TableError("这一行已经在表里了");
+        const restored = this.restorable(t, before, eng);
+        const nextVals: Record<string, CellValue> = {};
+        for (const [k, v] of Object.entries(restored)) {
+          if (v !== null && v !== undefined) nextVals[k] = v as CellValue;
+        }
+        simLive.set(e.row_id, nextVals);
+        if (simDeleted.has(e.row_id)) {
+          simDeleted.delete(e.row_id);
+          simUpdated.set(e.row_id, { title: e.title, patch: restored });
+        } else {
+          simRevived.set(e.row_id, { ord: e.ord ?? Date.now(), title: e.title, values: restored });
+        }
+      }
+    }
+
+    // 2. 在同一事务内落地删除、恢复墓碑与整批反向写入，并按最终态一次性校验唯一/必填/自动编号约束
+    const now = Date.now();
+    const sql = this.d.sql;
+    const needRefAdjust = simRevived.size > 0;
+    const previousOrder = needRefAdjust ? this.rangeOrder(t.id) : undefined;
+
+    if (simDeleted.size) {
+      this.deleteRows(t.id, [...simDeleted], "restore");
+      t = this.need(t.id);
+    }
+
+    if (simRevived.size && t.rows + simRevived.size > LIMITS.rowsPerTable) {
+      throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
+    }
+
+    const revivedIds = [...simRevived.keys()];
+    for (const [rid, info] of simRevived) {
+      const tomb = sql.exec("SELECT id FROM tbl_rows WHERE id = ? AND table_id = ?", rid, t.id).toArray().length > 0;
+      if (tomb) {
+        sql.exec("UPDATE tbl_rows SET deleted = 0, data = '{}', ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?",
+          info.ord, this.nextSeq(), now, rid, t.id);
+      } else {
+        sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, '{}', 1, ?, ?, ?, 0)",
+          rid, t.id, info.ord, this.nextSeq(), now, now);
+      }
+    }
+    if (simRevived.size) {
+      this.cache.delete(t.id);
+      this.metaCache = null;
+      this.engCache = null;
+    }
+
+    const curT = this.need(t.id);
+    const curEng = this.engine();
+    const w = new Writer(this);
+    const pendingChoices = new Map<string, Choice[]>();
+    const touchedIds: string[] = [];
+
+    for (const [rid, info] of simRevived) {
+      const row = w.get(curT.id, rid)!;
+      this.applyValues(w, curT, row, info.values, curEng, { allowAutoNumber: true, pendingChoices });
+      touchedIds.push(rid);
+    }
+    for (const [rid, info] of simUpdated) {
+      const row = w.get(curT.id, rid);
+      if (!row) throw new TableError("这一行已经不在了");
+      this.applyValues(w, curT, row, info.patch, curEng, { pendingChoices });
+      touchedIds.push(rid);
+    }
+
+    // 核对自动编号在最终活行集合内唯一
+    const autoCols = curT.columns.filter((c) => c.type === "auto_number");
+    if (autoCols.length && simRevived.size) {
+      const touchedSet = new Set(touchedIds);
+      const existingRows = this.rowsOf(curT.id);
+      for (const ac of autoCols) {
+        const seen = new Set<string>();
+        for (const r of existingRows) {
+          if (touchedSet.has(r.id)) continue;
+          const v = r.values[ac.id];
+          if (typeof v === "string" && v) seen.add(v);
+        }
+        for (const rid of touchedIds) {
+          const entry = w.rows.get(`${curT.id}:${rid}`);
+          if (!entry) continue;
+          const v = entry.row.values[ac.id];
+          if (typeof v === "string" && v) {
+            if (seen.has(v)) throw new TableError(`「${ac.name}」编号「${v}」已被其他记录占用`, 409, ac.id);
+            seen.add(v);
+          }
+        }
+      }
+    }
+
+    // 最终态统一校验必填与唯一（允许同批次合法交换唯一值如 A↔B 的撤销与重做）
+    if (touchedIds.length) {
+      this.validateConstraints(curT, w, touchedIds);
+      if (pendingChoices.size) {
+        this.saveTable({ ...curT, columns: curT.columns.map((c) => (pendingChoices.has(c.id) ? { ...c, choices: pendingChoices.get(c.id) } : c)) });
+      }
+      this.commit(w, { silent: true });
+      for (const rid of revivedIds) {
+        const row = w.rows.get(`${curT.id}:${rid}`)!.row;
+        const info = simRevived.get(rid)!;
+        this.log(curT.id, rid, "add", "restore", info.title, null, Object.keys(row.values).length ? row.values : null, null, now);
+      }
+      for (const [rid] of simUpdated) {
+        const entry = w.rows.get(`${curT.id}:${rid}`)!;
+        const d = diffValues(entry.before ?? {}, entry.row.values);
+        if (d) {
+          const title = curEng.title(curT, entry.row).slice(0, 200);
+          this.log(curT.id, rid, "update", "restore", title, d.before, d.after, null, now);
+        }
+      }
+      for (const ac of autoCols) this.calibrateAutoNumber(curT.id, ac);
+      if (needRefAdjust) this.adjustReferences(curT.id, previousOrder, revivedIds);
+      this.cache.delete(curT.id);
+      this.metaCache = null;
+      this.engCache = null;
+      this.d.changed(curT.id, this.seq());
+    }
+
+    for (const n of ids) sql.exec("UPDATE tbl_row_log SET undone = 1 WHERE n = ?", n);
+    return {
+      ok: true,
+      restored: ids.length,
+      logIds: this.logsSince(curT.id, beforeN),
+      rowIds: entries.map((e) => e.row_id),
+    };
+  }
+
   /// 按批次逆序恢复一组修改记录（供网格 ⌘Z / ⇧⌘Z 撤销重做使用），返回新生成的恢复记录 ID 以便重做
   restoreLogs(tableId: string, ns: number[]): { ok: true; restored: number; logIds: number[] } {
     const t = this.need(tableId);
     const ids = [...new Set(ns.filter((n) => Number.isSafeInteger(n) && n > 0))].sort((a, b) => b - a);
     if (!ids.length) return { ok: true, restored: 0, logIds: [] };
     if (ids.length > 500) throw new TableError("单次最多恢复 500 条修改记录");
-    const sql = this.d.sql;
-    const work = () => {
-      const beforeN = this.maxLogId(t.id);
-      for (const n of ids) this.restoreLog(t.id, n);
-      return { ok: true as const, restored: ids.length, logIds: this.logsSince(t.id, beforeN) };
-    };
-    const atomic = this.d.atomic ?? ((run: typeof work) => {
-      sql.exec("SAVEPOINT restore_batch");
-      try { return run(); }
-      catch (e) {
-        sql.exec("ROLLBACK TO restore_batch");
-        this.cache.clear();
-        this.metaCache = null;
-        this.engCache = null;
-        throw e;
-      } finally { sql.exec("RELEASE restore_batch"); }
-    });
-    return atomic(work);
+    const res = this.runAtomic(() => this.restoreLogsInTx(t.id, ids));
+    return { ok: true, restored: res.restored, logIds: res.logIds };
   }
 
   // MARK: 记录建议（助理从对话里看出该记一笔、但没有写进表格的：等用户在表格页确认）
@@ -3353,6 +3509,126 @@ export class TablesService extends TableReader {
     };
   }
 
+  /// 读取自动 AI 填充批处理任务状态（含进度与失败原因）
+  aiFillJob(jobId: string): {
+    id: string;
+    tableId: string;
+    colId: string;
+    total: number;
+    processed: number;
+    filled: number;
+    skipped: number;
+    errors: number;
+    conflicts: number;
+    status: "running" | "done" | "partial" | "error";
+    firstError?: string;
+    errorCode?: string;
+    updatedAt: number;
+  } | null {
+    const raw = this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = ?", `ai_job:${jobId}`).toArray()[0]?.v;
+    return raw ? safeJSON(raw, null) : null;
+  }
+
+  /// autoOnAdd 分批调度器：按每批最多 30 行顺序续批处理全部新增行，去重并持久化任务身份、进度与失败状态
+  async runAutoOnAddAi(
+    tableId: string,
+    colId: string,
+    rowIds: string[],
+    opts: { jobId?: string; batchSize?: number; signal?: AbortSignal } = {},
+  ): Promise<{
+    jobId: string;
+    status: "done" | "partial" | "error";
+    total: number;
+    processed: number;
+    filled: number;
+    skipped: number;
+    errors: number;
+    conflicts: number;
+    firstError?: string;
+    errorCode?: string;
+    logIds: number[];
+  }> {
+    const uniqueIds = [...new Set(rowIds.filter((x) => typeof x === "string" && x.length > 0))];
+    const batchSize = Math.max(1, Math.min(30, Math.trunc(opts.batchSize ?? 30)));
+    const jobId = opts.jobId || shortId("j");
+    const state = {
+      id: jobId,
+      tableId,
+      colId,
+      total: uniqueIds.length,
+      processed: 0,
+      filled: 0,
+      skipped: 0,
+      errors: 0,
+      conflicts: 0,
+      status: "running" as "running" | "done" | "partial" | "error",
+      firstError: undefined as string | undefined,
+      errorCode: undefined as string | undefined,
+      updatedAt: Date.now(),
+    };
+    const saveJob = () => {
+      state.updatedAt = Date.now();
+      this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta (k, v) VALUES (?, ?)", `ai_job:${jobId}`, JSON.stringify(state));
+    };
+    const logIds: number[] = [];
+    if (!uniqueIds.length) {
+      state.status = "done";
+      saveJob();
+      return { jobId, status: "done", total: 0, processed: 0, filled: 0, skipped: 0, errors: 0, conflicts: 0, logIds };
+    }
+    saveJob();
+    try {
+      for (let i = 0; i < uniqueIds.length; i += batchSize) {
+        if (opts.signal?.aborted) {
+          state.status = state.filled > 0 ? "partial" : "error";
+          state.errorCode ??= "aborted";
+          saveJob();
+          break;
+        }
+        const batch = uniqueIds.slice(i, i + batchSize);
+        const res = await this.aiFillColumn(tableId, colId, { rowIds: batch, onlyEmpty: true, signal: opts.signal });
+        state.processed += batch.length;
+        state.filled += res.filled;
+        state.skipped += res.skipped;
+        state.errors += res.errors;
+        state.conflicts += res.conflicts;
+        if (res.logIds.length) logIds.push(...res.logIds);
+        if (!state.firstError && res.firstError) state.firstError = res.firstError;
+        if (!state.errorCode && res.errorCode) state.errorCode = res.errorCode;
+        const fatal = res.aborted || res.errorCode === "schema_conflict" || res.errorCode === "unauthorized" || res.errorCode === "rate_limited";
+        if (fatal) {
+          state.status = state.filled > 0 ? "partial" : "error";
+          saveJob();
+          break;
+        }
+        saveJob();
+      }
+      if (state.status === "running") {
+        state.status = state.errors > 0 || state.conflicts > 0 ? (state.filled > 0 ? "partial" : "error") : "done";
+        saveJob();
+      }
+    } catch (e) {
+      state.errors++;
+      state.firstError ??= e instanceof Error ? e.message : String(e);
+      state.errorCode ??= (e as { code?: string })?.code ?? "failed";
+      state.status = state.filled > 0 ? "partial" : "error";
+      saveJob();
+    }
+    return {
+      jobId,
+      status: state.status,
+      total: state.total,
+      processed: state.processed,
+      filled: state.filled,
+      skipped: state.skipped,
+      errors: state.errors,
+      conflicts: state.conflicts,
+      ...(state.firstError ? { firstError: state.firstError } : {}),
+      ...(state.errorCode ? { errorCode: state.errorCode } : {}),
+      logIds,
+    };
+  }
+
   // MARK: Phase 6 — 轻量自动化规则（Automations）
 
   private cleanAutomation(t: TableMeta, triggerRaw: unknown, actionRaw: unknown): { trigger: AutomationTrigger; action: AutomationAction } {
@@ -3468,8 +3744,8 @@ export class TablesService extends TableReader {
     return { ok: true };
   }
 
-  /// 执行 date_approaching 规则（可由定时任务或用户手动触发；按 (rule_id, row_id, biz_date, rule_rev) 去重防同日重复执行）
-  runDateAutomations(tableId?: string): { triggered: number } {
+  /// 执行 date_approaching 规则（可由定时任务或用户手动触发；仅对执行成功的行写入去重记录，失败项可重试）
+  runDateAutomations(tableId?: string): { triggered: number; matched: number; failed: number } {
     const tables = tableId ? [this.need(tableId)] : this.list();
     const tz = this.d.timeZone();
     const now = Date.now();
@@ -3477,6 +3753,8 @@ export class TablesService extends TableReader {
     const todayMs = Date.UTC(lp.y, lp.m - 1, lp.d);
     const bizDate = `${String(lp.y).padStart(4, "0")}-${String(lp.m).padStart(2, "0")}-${String(lp.d).padStart(2, "0")}`;
     let triggered = 0;
+    let totalMatched = 0;
+    let totalFailed = 0;
     for (const t of tables) {
       const rules = this.d.sql.exec<{ id: string; name: string; trigger_json: string; action_json: string; mtime: number }>(
         "SELECT id, name, trigger_json, action_json, mtime FROM tbl_automations WHERE table_id = ? AND enabled = 1",
@@ -3510,23 +3788,26 @@ export class TablesService extends TableReader {
           matched.push(row);
         }
         if (matched.length) {
-          this.execAutomationAction(t, eng, rule, matched);
-          for (const row of matched) {
+          totalMatched += matched.length;
+          const res = this.execAutomationAction(t, eng, rule, matched);
+          for (const rowId of res.succeeded) {
             this.d.sql.exec(
               "INSERT OR IGNORE INTO tbl_automation_dedup (rule_id, row_id, biz_date, rule_rev, ts) VALUES (?, ?, ?, ?, ?)",
-              rule.id, row.id, bizDate, rule.mtime, now,
+              rule.id, rowId, bizDate, rule.mtime, now,
             );
           }
-          triggered += matched.length;
+          triggered += res.succeeded.length;
+          totalFailed += res.failed.length;
         }
       }
     }
-    return { triggered };
+    return { triggered, matched: totalMatched, failed: totalFailed };
   }
 
-  /// 副本同步在服务端提交后触发自动化（按 (rule_id, row_id, sync:<rev>, rule_rev) 幂等去重，输出经 updateRows 推进 seq 同步回各端）
-  onReplicaRowEvents(events: { tableId: string; added: TableRow[]; updated: TableRow[]; beforeMap: Map<string, Record<string, CellValue>> }[]) {
-    if (this.automationDepth >= 2 || !events.length) return;
+  /// 副本同步在服务端提交后触发自动化（按 (rule_id, row_id, sync:<rev>, rule_rev) 仅对成功项幂等去重，失败项不写完成记录以便重试）
+  onReplicaRowEvents(events: { tableId: string; added: TableRow[]; updated: TableRow[]; beforeMap: Map<string, Record<string, CellValue>> }[]): { matched: number; succeeded: number; failed: number } {
+    const summary = { matched: 0, succeeded: 0, failed: 0 };
+    if (this.automationDepth >= 2 || !events.length) return summary;
     const now = Date.now();
     for (const ev of events) {
       const t = this.get(ev.tableId);
@@ -3566,13 +3847,19 @@ export class TablesService extends TableReader {
             return !dup.length;
           });
           if (fresh.length) {
-            this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, fresh);
-            for (const row of fresh) {
+            summary.matched += fresh.length;
+            const rowById = new Map(fresh.map((row) => [row.id, row]));
+            const res = this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, fresh);
+            for (const rowId of res.succeeded) {
+              const row = rowById.get(rowId);
+              if (!row) continue;
               this.d.sql.exec(
                 "INSERT OR IGNORE INTO tbl_automation_dedup (rule_id, row_id, biz_date, rule_rev, ts) VALUES (?, ?, ?, ?, ?)",
                 r.id, row.id, `sync:${row.rev}`, r.mtime, now,
               );
             }
+            summary.succeeded += res.succeeded.length;
+            summary.failed += res.failed.length;
           }
         }
       }
@@ -3585,6 +3872,7 @@ export class TablesService extends TableReader {
         }
       }
     }
+    return summary;
   }
 
   private execAutomationAction(
@@ -3592,55 +3880,83 @@ export class TablesService extends TableReader {
     eng: Engine,
     rule: { id: string; name: string; action: AutomationAction },
     rows: TableRow[],
-  ): boolean {
+  ): { mutated: boolean; succeeded: string[]; failed: { rowId: string; error: string }[] } {
     const now = Date.now();
     let mutated = false;
+    const succeeded: string[] = [];
+    const failed: { rowId: string; error: string }[] = [];
     const act = rule.action;
     if (act.type === "set_field") {
       const targetCol = t.columns.find((c) => c.id === act.columnId);
-      if (!targetCol || isReadOnly(targetCol)) return false;
-      const updates: { id: string; values: Record<string, unknown> }[] = [];
+      if (!targetCol || isReadOnly(targetCol)) {
+        for (const row of rows) {
+          const msg = "目标列不存在或不可写";
+          this.d.sql.exec(
+            "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'error', ?, ?)",
+            t.id, rule.id, row.id, msg, now,
+          );
+          failed.push({ rowId: row.id, error: msg });
+        }
+        return { mutated: false, succeeded, failed };
+      }
+      let appliedCount = 0;
       for (const row of rows) {
         const rawVal = act.value;
         const val = typeof rawVal === "string" ? this.interpolateRowTemplate(rawVal, t, eng, row) : rawVal;
-        if (JSON.stringify(row.values[targetCol.id] ?? null) === JSON.stringify(val ?? null)) continue;
-        updates.push({ id: row.id, values: { [targetCol.id]: val } });
-      }
-      if (updates.length) {
+        if (JSON.stringify(row.values[targetCol.id] ?? null) === JSON.stringify(val ?? null)) {
+          succeeded.push(row.id);
+          continue;
+        }
         this.automationDepth++;
         try {
-          this.updateRows(t.id, updates, "automation", rule.id);
+          this.updateRows(t.id, [{ id: row.id, values: { [targetCol.id]: val } }], "automation", rule.id);
           mutated = true;
-          for (const u of updates) {
-            this.d.sql.exec(
-              "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'ok', ?, ?)",
-              t.id, rule.id, u.id, `[${rule.id}] 已更新「${targetCol.name}」`, now,
-            );
-          }
-          this.d.sql.exec("UPDATE tbl_automations SET last_run = ?, run_count = run_count + ? WHERE id = ?", now, updates.length, rule.id);
+          appliedCount++;
+          succeeded.push(row.id);
+          this.d.sql.exec(
+            "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'ok', ?, ?)",
+            t.id, rule.id, row.id, `[${rule.id}] 已更新「${targetCol.name}」`, now,
+          );
         } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          failed.push({ rowId: row.id, error: msg });
           this.d.sql.exec(
             "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'error', ?, ?)",
-            t.id, rule.id, updates[0].id, e instanceof Error ? e.message : String(e), now,
+            t.id, rule.id, row.id, msg, now,
           );
         } finally {
           this.automationDepth--;
         }
       }
+      if (appliedCount > 0) {
+        this.d.sql.exec("UPDATE tbl_automations SET last_run = ?, run_count = run_count + ? WHERE id = ?", now, appliedCount, rule.id);
+      }
     } else if (act.type === "notify") {
+      let okCount = 0;
       for (const row of rows) {
         const msg = this.interpolateRowTemplate(act.message, t, eng, row);
-        this.d.sql.exec(
-          "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'ok', ?, ?)",
-          t.id, rule.id, row.id, msg, now,
-        );
         try {
           this.d.onAutomationNotify?.({ tableId: t.id, tableName: t.name, automationName: rule.name, rowId: row.id, message: msg });
-        } catch {}
+          this.d.sql.exec(
+            "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'ok', ?, ?)",
+            t.id, rule.id, row.id, msg, now,
+          );
+          succeeded.push(row.id);
+          okCount++;
+        } catch (e) {
+          const errMsg = e instanceof Error ? e.message : String(e);
+          this.d.sql.exec(
+            "INSERT INTO tbl_automation_logs (table_id, automation_id, row_id, status, message, ts) VALUES (?, ?, ?, 'error', ?, ?)",
+            t.id, rule.id, row.id, errMsg, now,
+          );
+          failed.push({ rowId: row.id, error: errMsg });
+        }
       }
-      this.d.sql.exec("UPDATE tbl_automations SET last_run = ?, run_count = run_count + ? WHERE id = ?", now, rows.length, rule.id);
+      if (okCount > 0) {
+        this.d.sql.exec("UPDATE tbl_automations SET last_run = ?, run_count = run_count + ? WHERE id = ?", now, okCount, rule.id);
+      }
     }
-    return mutated;
+    return { mutated, succeeded, failed };
   }
 
   /// 行新增/修改后的同步自动化触发器（严格限制递归深度 <= 2，避免循环触发）
@@ -3664,7 +3980,7 @@ export class TablesService extends TableReader {
       const trigger = JSON.parse(r.trigger_json) as AutomationTrigger;
       const action = JSON.parse(r.action_json) as AutomationAction;
       if (event === "row_added" && trigger.type === "row_added") {
-        if (this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, rows)) mutated = true;
+        if (this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, rows).mutated) mutated = true;
       } else if (trigger.type === "field_changed") {
         const matched = rows.filter((row) => {
           const curVal = row.values[trigger.columnId] ?? null;
@@ -3681,7 +3997,7 @@ export class TablesService extends TableReader {
           }
           return true;
         });
-        if (matched.length && this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, matched)) {
+        if (matched.length && this.execAutomationAction(t, eng, { id: r.id, name: r.name, action }, matched).mutated) {
           mutated = true;
         }
       }
@@ -4148,13 +4464,7 @@ export class TablesService extends TableReader {
         if(seg[2]==="preview")return json({...previewOf(names[0],[names]),archive:{names,rows}});
         if(mode==="restore"&&url.searchParams.get("confirm")!=="1")throw new TableError("请确认覆盖已有记录");
         const sql=this.d.sql;
-        const work=()=>applyArchive(this,sql,book,mode,shortId);
-        const atomic=this.d.atomic??((run:typeof work)=>{
-          sql.exec("SAVEPOINT workbook_import");
-          try{return run()}catch(e){sql.exec("ROLLBACK TO workbook_import");throw e}
-          finally{sql.exec("RELEASE workbook_import")}
-        });
-        const result=atomic(work);
+        const result=this.runAtomic(()=>applyArchive(this,sql,book,mode,shortId));
         if(result.changed)this.replicaCommitted();
         return json({...this.need(result.id),importResult:result});
       }
