@@ -773,10 +773,14 @@ function applyChangesPaged(sql: SqlStorage, items: Change[]) {
   if (slice.length) applyTablePage(sql, version(sql), slice);
 }
 
+const MAX_SUBMITTED_SNAPSHOT_BYTES = 512 * 1024;
+
 export type PendingOpMeta = {
   opId: string;
   baseSeq: number;
   itemHashes: Record<string, string>;
+  /** 体积在预算内时保留本次上传条目快照，用于在丢回执后本机再次编辑（含改回原值或撤销）时重建真实三方合并基线 */
+  submittedItems?: Record<string, Change>;
 };
 
 export type SyncTablesOptions = {
@@ -945,10 +949,18 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false, 
         }
       }
       let next: Change | null;
-      if (mine && confirmedOp && candidateOp && candidateOp.itemHashes[remote.id] === changeHash(mine)) {
-        // 服务端持久化凭据已确认本操作 opId 落库，且该行自提交后无本机新编辑：
-        // 直接采纳服务端权威快照（含自动编号、set_field 自动化与 AI 回填），不判伪冲突不重传
-        next = remote;
+      if (mine && confirmedOp && candidateOp && Object.hasOwn(candidateOp.itemHashes, remote.id)) {
+        if (candidateOp.itemHashes[remote.id] === changeHash(mine)) {
+          // 服务端持久化凭据已确认本操作 opId 落库，且该行自提交后无本机新编辑：
+          // 直接采纳服务端权威快照（含自动编号、set_field 自动化与 AI 回填），不判伪冲突不重传
+          next = remote;
+        } else {
+          // 本机在丢回执后又主动修改了该行（包括改回原值或撤销）：
+          // 必须以已提交版本（submittedItems）作为三方合并基线，绝不能退回提交前的旧 base 误判为“未编辑”；
+          // 若超出快照预算未保存 submittedItems，则保守保留可恢复冲突。
+          const submitted = candidateOp.submittedItems?.[remote.id];
+          next = submitted ? mergeChange(submitted, mine, remote) : null;
+        }
       } else {
         next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
       }
@@ -1127,9 +1139,27 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false, 
   let uploadOpId = "";
   if (sorted.length > 0) {
     const itemHashes: Record<string, string> = {};
-    for (const item of sorted) itemHashes[item.id] = changeHash(item);
+    let snapshotBytes = 0;
+    let snapshotOk = true;
+    const submittedItems: Record<string, Change> = {};
+    for (const item of sorted) {
+      itemHashes[item.id] = changeHash(item);
+      if (snapshotOk) {
+        snapshotBytes += encoder.encode(JSON.stringify(item)).length + item.id.length + 4;
+        if (snapshotBytes <= MAX_SUBMITTED_SNAPSHOT_BYTES) {
+          submittedItems[item.id] = stripMtime(item) as Change;
+        } else {
+          snapshotOk = false;
+        }
+      }
+    }
     uploadOpId = await deterministicOpId(since, sorted);
-    const pendingMeta: PendingOpMeta = { opId: uploadOpId, baseSeq: since, itemHashes };
+    const pendingMeta: PendingOpMeta = {
+      opId: uploadOpId,
+      baseSeq: since,
+      itemHashes,
+      ...(snapshotOk ? { submittedItems } : {}),
+    };
     put(sql, "sync.pending_op", JSON.stringify(pendingMeta));
     if (opts?.persistPendingOp) {
       const ok = await opts.persistPendingOp(pendingMeta);

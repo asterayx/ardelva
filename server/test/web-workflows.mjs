@@ -110,17 +110,34 @@ try {
   await input.press("Enter");
   const todo = page.locator(".todo-row").filter({ hasText: "核对独立网页" }).first();
   await todo.waitFor();
-  await page.route("**/api/notes/tasks/toggle", route => route.fulfill({ status: 503, json: { error: "模拟写入失败" } }), { times: 1 });
+  // 等 addTask 广播的 notes_changed 与防抖自动刷新落定，避免旧刷新在故障注入期间误清重试条
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(350);
+  let toggleRequests = 0;
+  await page.route("**/api/notes/tasks/toggle", route => {
+    toggleRequests++;
+    return route.fulfill({ status: 503, json: { error: "模拟写入失败" } });
+  }, { times: 1 });
   await page.route("**/api/notes/tasks?*", route => route.fulfill({ status: 503, json: { error: "模拟刷新失败" } }));
   await todo.locator("input.cm-task").click();
   await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor();
   assert.equal(await todo.locator("input.cm-task").isChecked(), false);
+  assert.equal(toggleRequests, 1);
   await page.unroute("**/api/notes/tasks?*");
+  // 手动点击重试并与自动刷新交错：错误条消失且不触发任何重复写入
+  const retryDone = page.waitForResponse(r => r.url().includes("/api/notes/tasks?") && r.ok());
   await button("重试", page.locator(".todo-panel")).click();
+  await retryDone;
   await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor({ state: "hidden" });
+  assert.equal(toggleRequests, 1);
+  let successToggles = 0;
+  const onReq = r => { if (r.url().endsWith("/api/notes/tasks/toggle") && r.method() === "POST") successToggles++; };
+  page.on("request", onReq);
   const toggled = page.waitForResponse(r => r.url().endsWith("/api/notes/tasks/toggle"));
   await todo.locator("input.cm-task").click();
   assert.ok((await toggled).ok());
+  page.off("request", onReq);
+  assert.equal(successToggles, 1);
   await page.locator(".todo-row:not(.done)").filter({ hasText: "核对独立网页" }).waitFor({ state: "hidden" });
   await page.locator('.plan-tabs a[href="/plan/calendar"]').tap();
   await page.waitForURL("**/plan/calendar");
