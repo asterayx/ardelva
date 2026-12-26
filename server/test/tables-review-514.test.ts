@@ -823,12 +823,18 @@ test("PR514 R2-P0-02: chunked sync for 250/251/500/501 rows + lost final receipt
     action: { type: "notify", message: "新增 {名}" },
   });
   let dropFinalOnce = true;
-  const sendWithDrop = async (input: { since: number; items?: any[]; batch?: any }) => {
-    if (!input.items) return tablePage(server.sql, input.since);
+  const sendWithDrop = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+    if (!input.items) return tablePage(server.sql, input.since, input.opId);
     const rewritten: any[] = [];
     const rowEvents = new Map<string, ReplicaRowEvent>();
-    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], { rewritten, rowEvents });
-    if (seq !== input.since) {
+    const alreadyCommitted = { value: false };
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+      rewritten,
+      rowEvents,
+      opId: input.opId,
+      alreadyCommitted,
+    });
+    if (seq !== input.since && !alreadyCommitted.value) {
       serverWithAuto.replicaCommitted();
       if (rowEvents.size) serverWithAuto.onReplicaRowEvents([...rowEvents.values()]);
     }
@@ -1289,3 +1295,322 @@ test("PR514 R2-P2-01 & R2-P2-02: stored Unicode U+212A Kelvin matches ASCII quer
   assert.equal(ev('REGEXEXTRACT("v1.2", "\\\\d\\\\.\\\\d")'), "1.2");
   assert.equal(ev('REGEXREPLACE("a 1 b 2", "\\s+", "-")'), "a-1-b-2");
 });
+
+// MARK: PR #514 Round-3 复审回归测试（先复现再修复）
+
+test("PR514 R3-P0-01: large-receipt paginated pull applies table and row purges and fails safely without advancing cursor on midway error", async () => {
+  const server = makeSvc();
+  const client = makeSvc();
+
+  // 1. Create trashed+expired tables (T_old, T_old2) and a table with a trashed+expired row (T_row) plus main auto-number table (T_main)
+  const tOld = server.svc.createTable({ name: "待过期表", columns: [{ name: "名", type: "text" }] });
+  const [oldRow] = server.svc.insertRows(tOld.id, [{ [tOld.columns[0].id]: "旧数据" }]);
+  server.svc.deleteTable(tOld.id);
+
+  const tOld2 = server.svc.createTable({ name: "待过期表2", columns: [{ name: "名", type: "text" }] });
+  const [oldRow2] = server.svc.insertRows(tOld2.id, [{ [tOld2.columns[0].id]: "旧数据2" }]);
+  server.svc.deleteTable(tOld2.id);
+
+  const tRow = server.svc.createTable({ name: "行过期表", columns: [{ name: "名", type: "text" }] });
+  const [delRow, keepRow] = server.svc.insertRows(tRow.id, [
+    { [tRow.columns[0].id]: "待物理删除行" },
+    { [tRow.columns[0].id]: "保留行" },
+  ]);
+  server.svc.deleteRows(tRow.id, [delRow.id]);
+
+  const tMain = server.svc.createTable({
+    name: "大回执表",
+    columns: [
+      { name: "编号", type: "auto_number", prefix: "B-", pad: 3 },
+      { name: "正文", type: "text" },
+    ],
+  });
+  const cBody = tMain.columns[1];
+
+  // Mark T_old and delRow as already expired (31 days ago); keep T_old2 un-expired until step 2
+  const expiredTs = Date.now() - 31 * 86_400_000;
+  server.sql.exec("UPDATE tbl_tables SET mtime = ? WHERE id = ?", expiredTs, tOld.id);
+  server.sql.exec("UPDATE tbl_rows SET mtime = ? WHERE id = ?", expiredTs, delRow.id);
+
+  let purgeOnNextPull = false;
+  let failPullPageNumber = 0;
+  let pullCount = 0;
+  let sawMoreTrue = 0;
+
+  const send = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+    if (!input.items) {
+      if (purgeOnNextPull) {
+        purgeOnNextPull = false;
+        server.svc.purgeExpired();
+      }
+      pullCount++;
+      if (failPullPageNumber && pullCount === failPullPageNumber) {
+        throw new Error("simulated midway pull network error");
+      }
+      return tablePage(server.sql, input.since, input.opId);
+    }
+    const rewritten: any[] = [];
+    const alreadyCommitted = { value: false };
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+      rewritten,
+      opId: input.opId,
+      alreadyCommitted,
+    });
+    if (seq !== input.since && !alreadyCommitted.value) server.svc.replicaCommitted();
+    const dedup = new Map<string, any>();
+    for (const r of rewritten) dedup.set(r.id, r);
+    const receipt = [...dedup.values()];
+    const tooBig = receipt.length > 0 && new TextEncoder().encode(JSON.stringify(receipt)).length > 1_500_000;
+    if (tooBig) {
+      sawMoreTrue++;
+      purgeOnNextPull = true;
+    }
+    return { seq, more: tooBig, items: tooBig ? [] : receipt };
+  };
+
+  // Initial sync so client has T_old, oldRow, T_old2, oldRow2, delRow, keepRow, T_main
+  await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_tables WHERE id = ?", tOld.id).toArray().length, 1);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_rows WHERE id = ?", oldRow.id).toArray().length, 1);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_rows WHERE id = ?", delRow.id).toArray().length, 1);
+
+  // Part A: Direct large-receipt (more:true) paginated pull with table + row purges occurring between upload and pull
+  const payload = "x".repeat(7_500);
+  client.svc.insertRows(
+    tMain.id,
+    Array.from({ length: 220 }, (_, i) => ({ [cBody.id]: `A-${i}:${payload}` })),
+  );
+  const resA = await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(resA.conflicts.length, 0);
+  assert.equal(sawMoreTrue, 1, "expected large receipt more:true branch");
+
+  // Server purged T_old and delRow; client MUST also have purged them (table, rows, row_log, base.*)
+  assert.equal(server.sql.exec("SELECT 1 FROM tbl_tables WHERE id = ?", tOld.id).toArray().length, 0);
+  assert.equal(server.sql.exec("SELECT 1 FROM tbl_rows WHERE id = ?", delRow.id).toArray().length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_tables WHERE id = ?", tOld.id).toArray().length, 0, "purged table must be removed locally");
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_rows WHERE table_id = ?", tOld.id).toArray().length, 0, "purged table rows must be removed locally");
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_row_log WHERE table_id = ?", tOld.id).toArray().length, 0, "purged table row_log must be removed locally");
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_meta WHERE k = ?", `base.${tOld.id}`).toArray().length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_meta WHERE k = ?", `base.${oldRow.id}`).toArray().length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_rows WHERE id = ?", delRow.id).toArray().length, 0, "purged row must be removed locally");
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_meta WHERE k = ?", `base.${delRow.id}`).toArray().length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_rows WHERE id = ?", keepRow.id).toArray().length, 1);
+  assert.equal(client.svc.rowsOf(tMain.id).length, 220);
+
+  // Part B: Midway failure during multi-page large-receipt pull must NOT advance sync.remote past unapplied events
+  server.sql.exec("UPDATE tbl_tables SET mtime = ? WHERE id = ?", expiredTs, tOld2.id);
+  client.svc.insertRows(
+    tMain.id,
+    Array.from({ length: 260 }, (_, i) => ({ [cBody.id]: `B-${i}:${payload}` })),
+  );
+  pullCount = 0;
+  failPullPageNumber = 3; // pull #1 = initial download, pull #2 = 1st page of post-upload pull (250 items, more:true), pull #3 = 2nd page fails midway
+  const remoteBefore = Number(client.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = 'sync.remote'").one().v);
+  await assert.rejects(() => syncTables(client.sql, send), /simulated midway pull network error/);
+  const remoteAfterFail = Number(client.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = 'sync.remote'").one().v);
+  assert.equal(remoteAfterFail, remoteBefore, "midway failure must not advance sync.remote past unapplied events");
+
+  // Retry sync cleanly -> must reconcile via opId and converge completely, purging T_old2 + oldRow2 with zero conflicts/duplicates
+  failPullPageNumber = 0;
+  const resB = await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(resB.conflicts.length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_tables WHERE id = ?", tOld2.id).toArray().length, 0, "purged table 2 must be removed on retry");
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_rows WHERE table_id = ?", tOld2.id).toArray().length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_meta WHERE k = ?", `base.${oldRow2.id}`).toArray().length, 0);
+  assert.equal(client.svc.rowsOf(tMain.id).length, 480);
+  assert.equal(server.svc.rowsOf(tMain.id).length, 480);
+
+  // Repeat incremental sync: clean no-op with zero residue
+  const res3 = await syncTables(client.sql, send);
+  assert.equal(res3.conflicts.length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_tables WHERE id = ?", tOld.id).toArray().length, 0);
+  assert.equal(client.sql.exec("SELECT 1 FROM tbl_tables WHERE id = ?", tOld2.id).toArray().length, 0);
+});
+
+test("PR514 R3-P1-01: lost final receipt with row_added set_field & AI backfill reconciles with zero false conflicts; real concurrent edits still conflict", async () => {
+  const server = makeSvc();
+  const client = makeSvc();
+
+  const t = server.svc.createTable({
+    name: "回填对账表",
+    columns: [
+      { name: "A", type: "text" },
+      { name: "B", type: "text" },
+      { name: "C", type: "text", ai: { prompt: "生成摘要", autoOnAdd: true } },
+      { name: "N", type: "auto_number", prefix: "N-", pad: 3 },
+    ],
+  });
+  const [cA, cB, cC, cN] = t.columns;
+
+  // Configure automation: row_added -> set_field(B, "yes")
+  server.svc.createAutomation(t.id, {
+    name: "自动填充B",
+    trigger: { type: "row_added" },
+    action: { type: "set_field", columnId: cB.id, value: "yes" },
+    enabled: true,
+  });
+
+  let dropFinalOnce = true;
+  let blockPullDuringError = true;
+  let aiCallCount = 0;
+
+  const runServerAiBackfill = (tableId: string, rowIds: string[]) => {
+    for (const rid of rowIds) {
+      aiCallCount++;
+      server.svc.updateRow(tableId, rid, { [cC.id]: `AI:${rid.slice(-4)}` });
+    }
+  };
+
+  const send = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+    if (!input.items) {
+      if (blockPullDuringError) throw new Error("network still down");
+      return tablePage(server.sql, input.since, input.opId);
+    }
+    const rewritten: any[] = [];
+    const rowEvents = new Map<string, ReplicaRowEvent>();
+    const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+      rewritten,
+      rowEvents,
+      opId: input.opId,
+    });
+    if (seq !== input.since) {
+      server.svc.replicaCommitted();
+      if (rowEvents.size) {
+        server.svc.onReplicaRowEvents([...rowEvents.values()]);
+        for (const ev of rowEvents.values()) {
+          if (ev.added.length) runServerAiBackfill(ev.tableId, ev.added.map((r) => r.id));
+        }
+      }
+    }
+    const isFinal = !input.batch || input.batch.index === input.batch.total - 1;
+    if (isFinal && dropFinalOnce) {
+      dropFinalOnce = false;
+      blockPullDuringError = true;
+      throw new Error("simulated lost final receipt");
+    }
+    return { seq, more: false, items: rewritten };
+  };
+
+  // Initial sync
+  blockPullDuringError = false;
+  await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+
+  // Offline add 251 rows (2 chunks: 250 + 1)
+  client.svc.insertRows(
+    t.id,
+    Array.from({ length: 251 }, (_, i) => ({ [cA.id]: `item-${i}` })),
+  );
+
+  // First sync: server commits all 251 rows + runs set_field(B="yes") + runs AI backfill(C), then drops final receipt & network stays down
+  await assert.rejects(
+    () => syncTables(client.sql, send),
+    /simulated lost final receipt/,
+  );
+  assert.equal(server.svc.rowsOf(t.id).length, 251);
+  assert.equal(aiCallCount, 251);
+
+  // Network recovers -> retry syncTables: MUST reconcile cleanly via stable opId receipt with ZERO conflicts, ZERO duplicate rows/triggers, and full B="yes" + AI values on client!
+  blockPullDuringError = false;
+  const retry = await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(retry.conflicts.length, 0, "lost final receipt with automation/AI backfill must produce 0 false conflicts");
+  assert.equal(server.svc.rowsOf(t.id).length, 251, "no duplicate rows on server");
+  assert.equal(client.svc.rowsOf(t.id).length, 251, "exact 251 rows on client");
+  assert.equal(aiCallCount, 251, "AI backfill must not re-trigger on retry");
+
+  const sRows = new Map(server.svc.rowsOf(t.id).map((r) => [r.id, r]));
+  for (const cr of client.svc.rowsOf(t.id)) {
+    const sr = sRows.get(cr.id)!;
+    assert.ok(sr);
+    assert.equal(cr.values[cB.id], "yes");
+    assert.equal(cr.values[cC.id], sr.values[cC.id]);
+    assert.equal(cr.values[cN.id], sr.values[cN.id]);
+  }
+  const dedupCount = server.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM tbl_automation_dedup").one().n;
+  assert.equal(dedupCount, 251, "automation must fire exactly once per row");
+
+  // Control case: REAL concurrent edit on the same field MUST still produce a recoverable conflict!
+  const targetRow = client.svc.rowsOf(t.id)[0];
+  server.svc.updateRow(t.id, targetRow.id, { [cA.id]: "server-concurrent-edit" });
+  client.svc.updateRow(t.id, targetRow.id, { [cA.id]: "client-concurrent-edit" });
+  const concRes = await syncTables(client.sql, send);
+  client.svc.replicaCommitted();
+  assert.equal(concRes.conflicts.length, 1, "real concurrent edit must still produce a recoverable conflict");
+  assert.equal(concRes.conflicts[0].id, targetRow.id);
+  assert.equal(client.svc.rowsOf(t.id).find((r) => r.id === targetRow.id)!.values[cA.id], "server-concurrent-edit");
+  const conflictMeta = client.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k LIKE ?", `conflict.${targetRow.id}.%`).toArray();
+  assert.equal(conflictMeta.length, 1, "local conflicting edit must be preserved in tbl_meta for recovery");
+});
+
+test("PR514 R3-P1-02: acceptCell re-validates unique constraint on approval and preserves pending proposal on conflict", () => {
+  const src = makeSvc();
+  const main = src.svc.createTable({
+    name: "审批唯一表",
+    columns: [
+      { name: "编码", type: "text", required: true, unique: true },
+      { name: "备注", type: "text" },
+    ],
+  });
+  const [cCode, cNote] = main.columns;
+  src.svc.insertRows(main.id, [{ [cCode.id]: "A-001" }, { [cCode.id]: "A-002" }]);
+
+  const orgDb = fakeSql();
+  orgDb.exec(`CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  orgDb.exec("INSERT INTO members VALUES('owner','Owner','active'),('editor1','Editor','active')");
+  const spaces = new Spaces(orgDb, () => {}, true);
+  spaces.ensureCommon("owner");
+  const common = orgDb.exec<{ space: string }>("SELECT space FROM space_categories WHERE category='common'").one().space;
+  const [teamTableId] = copyTables(orgDb, "owner", common, [
+    { meta: src.svc.get(main.id)!, rows: src.svc.rowsOf(main.id) },
+  ]);
+
+  const ownerSt = new SpaceTables(orgDb, teamTableId, "owner", true);
+  const editorSt = new SpaceTables(orgDb, teamTableId, "editor1", false);
+
+  // Enable approval on 编码 column
+  ownerSt.change(
+    "columns",
+    { ownOnly: false, access: { [cCode.id]: "edit", [cNote.id]: "edit" }, approval: { [cCode.id]: true, [cNote.id]: false }, remind: "" },
+    true,
+  );
+
+  // Non-admin editor cannot directly set approval-gated field in addRow
+  assert.throws(() => editorSt.change("addRow", { cells: { [cCode.id]: "A-003" } }, true), /无权|403|权限/);
+
+  const rows0 = ownerSt.read().rows;
+  const row1 = rows0.find((r) => r.cells[cCode.id] === "A-001")!;
+  const row2 = rows0.find((r) => r.cells[cCode.id] === "A-002")!;
+
+  // Editor proposes changing row1 from A-001 -> A-999 (currently unused -> enters space_pending)
+  const propRes = editorSt.change("cell", { row: row1.id, field: cCode.id, value: "A-999", version: 0 }, true) as { pending?: boolean };
+  assert.equal(propRes.pending, true);
+  const pending1 = ownerSt.read().pending;
+  assert.equal(pending1.length, 1);
+
+  // Before approval, admin takes A-999 on row2!
+  ownerSt.change("cell", { row: row2.id, field: cCode.id, value: "A-999", version: 0 }, true);
+
+  // Admin tries to approve editor's pending proposal -> MUST fail 409 unique conflict AND preserve the pending record!
+  assert.throws(
+    () => ownerSt.change("acceptCell", { id: pending1[0].id, reason: "ok" }, true),
+    (e: any) => e?.status === 409 && /唯一/.test(e?.message ?? ""),
+  );
+  const afterFailSheet = ownerSt.read();
+  assert.equal(afterFailSheet.pending.length, 1, "failed acceptCell must keep pending proposal intact");
+  assert.equal(afterFailSheet.rows.find((r) => r.id === row1.id)!.cells[cCode.id], "A-001", "row1 must stay unchanged on failed approval");
+
+  // Once row2 frees A-999, re-running acceptCell succeeds and removes pending proposal
+  ownerSt.change("cell", { row: row2.id, field: cCode.id, value: "A-002-NEW", version: 1 }, true);
+  ownerSt.change("acceptCell", { id: pending1[0].id, reason: "approved" }, true);
+  const afterPassSheet = ownerSt.read();
+  assert.equal(afterPassSheet.pending.length, 0);
+  assert.equal(afterPassSheet.rows.find((r) => r.id === row1.id)!.cells[cCode.id], "A-999");
+});
+

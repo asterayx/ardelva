@@ -869,8 +869,16 @@ export class TablesService extends TableReader {
     this.d.sql.exec("DELETE FROM tbl_suggestions WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     this.d.sql.exec("DELETE FROM tbl_form_submissions WHERE ts < ?", now - 30 * 86400_000);
     this.d.sql.exec("DELETE FROM tbl_automation_dedup WHERE ts < ?", now - 90 * 86400_000);
-    // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用）
-    this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) SELECT id,table_id,seq FROM tbl_rows WHERE deleted=1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
+    // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用，需分配新 seq 才能被增量同步拉取）
+    const expiredRows = this.d.sql
+      .exec<{ id: string; table_id: string }>(
+        "SELECT id, table_id FROM tbl_rows WHERE deleted = 1 AND mtime < ?",
+        now - TRASH_DAYS * 86400_000,
+      )
+      .toArray();
+    for (const r of expiredRows) {
+      this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) VALUES(?,?,?)", r.id, r.table_id, this.nextSeq());
+    }
     this.d.sql.exec("DELETE FROM tbl_rows WHERE deleted = 1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     return old.length;
   }

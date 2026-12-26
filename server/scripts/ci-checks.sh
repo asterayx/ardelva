@@ -118,6 +118,7 @@ case "${1:-}" in
     node test/tables-p4-e2e.mjs
     node test/tables-p5-e2e.mjs
     node test/tables-p6-e2e.mjs
+    node test/team-sheet-constraints-web.mjs
     ;;
   *)
     echo "Unknown test group: ${1:-missing}" >&2

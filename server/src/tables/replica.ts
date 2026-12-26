@@ -13,11 +13,13 @@ type Definition = { workbook?: WorkbookMembership; name: string; description: st
 type Values = Record<string, CellValue>;
 type Common = { purged?: boolean; id: string; created: number; mtime?: number; deleted: boolean };
 export type Change = Common & ({ table: string; ord: number; values: Values } | { definition: Definition });
-export type Page = { seq: number; more: boolean; items: Change[]; suggestions?: Record<string, number> };
+export type CommittedOpReceipt = { opId: string; baseSeq: number; commitSeq: number; ids: string[] };
+export type Page = { seq: number; more: boolean; items: Change[]; suggestions?: Record<string, number>; committedOp?: CommittedOpReceipt };
 export type ReplicaRowEvent = { tableId: string; added: TableRow[]; updated: TableRow[]; beforeMap: Map<string, Record<string, CellValue>> };
 type Raw = { id: string; created: number; mtime: number; deleted: number; seq: number; owner: string | null;
   ord: number; data: string; name: string; description: string; columns: string; workbook: string | null; views: string };
 const maxBatch = 250;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const key = (sql: SqlStorage, k: string) => sql.exec<{v:string}>("SELECT v FROM tbl_meta WHERE k=?", k).toArray()[0]?.v;
 const put = (sql: SqlStorage, k: string, v: string) => sql.exec("INSERT OR REPLACE INTO tbl_meta(k,v) VALUES (?,?)", k, v);
 export const version = (sql: SqlStorage) => Number(key(sql, "seq") ?? 0);
@@ -29,7 +31,27 @@ const stripMtime = (x: unknown) => {
 };
 const sameChange = (a: unknown, b: unknown) => JSON.stringify(stripMtime(a)) === JSON.stringify(stripMtime(b));
 
-export function tablePage(sql: SqlStorage, since: number): Page {
+function ensureCommitReceiptsTable(sql: SqlStorage) {
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS tbl_replica_commits (op_id TEXT PRIMARY KEY, base_seq INTEGER NOT NULL, commit_seq INTEGER NOT NULL, ts INTEGER NOT NULL, ids TEXT NOT NULL)",
+  );
+}
+
+export function readCommitReceipt(sql: SqlStorage, opId?: string): CommittedOpReceipt | undefined {
+  if (!opId || !UUID_RE.test(opId)) return undefined;
+  const exists = sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tbl_replica_commits'").toArray().length > 0;
+  if (!exists) return undefined;
+  const row = sql
+    .exec<{ op_id: string; base_seq: number; commit_seq: number; ids: string }>(
+      "SELECT op_id, base_seq, commit_seq, ids FROM tbl_replica_commits WHERE op_id = ?",
+      opId,
+    )
+    .toArray()[0];
+  if (!row) return undefined;
+  return { opId: row.op_id, baseSeq: row.base_seq, commitSeq: row.commit_seq, ids: JSON.parse(row.ids) as string[] };
+}
+
+export function tablePage(sql: SqlStorage, since: number, opId?: string): Page {
   const data = sql.exec<Raw>(`
     SELECT id,created,mtime,deleted,seq,NULL owner,NULL ord,NULL data,name,description,columns,views,workbook FROM tbl_tables WHERE seq>?
     UNION ALL SELECT id,created,mtime,deleted,seq,table_id,ord,data,NULL,NULL,NULL,NULL,NULL FROM tbl_rows WHERE seq>?
@@ -46,7 +68,8 @@ export function tablePage(sql: SqlStorage, since: number): Page {
       ? { ...base, mtime: r.mtime, definition: { name: r.name, description: r.description, columns: JSON.parse(r.columns), views: JSON.parse(r.views), ...(r.workbook ? { workbook:JSON.parse(r.workbook) } : {}) } }
       : { ...base, mtime: r.mtime, table: r.owner, ord: r.ord, values: JSON.parse(r.data) };
   });
-  return { seq: more ? data[data.length - 1].seq : version(sql), more, items };
+  const committedOp = readCommitReceipt(sql, opId);
+  return { seq: more ? data[data.length - 1].seq : version(sql), more, items, ...(committedOp ? { committedOp } : {}) };
 }
 
 export function valid(item: Change) {
@@ -571,18 +594,48 @@ export function applyReplicaUpload(
   batch?: UploadBatch,
   journal?: TableJournal,
   exclude: string[] = [],
-  opts?: { rewritten?: Change[]; rowEvents?: Map<string, ReplicaRowEvent> },
+  opts?: { rewritten?: Change[]; rowEvents?: Map<string, ReplicaRowEvent>; opId?: string; alreadyCommitted?: { value: boolean } },
 ) {
+  const effectiveOpId = opts?.opId ?? batch?.id;
+  if (effectiveOpId !== undefined && effectiveOpId !== "" && !UUID_RE.test(effectiveOpId)) {
+    throw new TableError("同步操作标识无效");
+  }
+  if (effectiveOpId) {
+    ensureCommitReceiptsTable(sql);
+    const prev = readCommitReceipt(sql, effectiveOpId);
+    if (prev) {
+      if (opts?.alreadyCommitted) opts.alreadyCommitted.value = true;
+      return batch && batch.index < batch.total - 1 ? since : prev.commitSeq;
+    }
+  }
   const activity = journal ? new Map<string, Changes>() : undefined;
-  function finish(seq: number) {
+  function recordCommit(seq: number, committedIds: string[]) {
+    if (!effectiveOpId) return;
+    ensureCommitReceiptsTable(sql);
+    const now = Date.now();
+    sql.exec(
+      "INSERT OR REPLACE INTO tbl_replica_commits(op_id, base_seq, commit_seq, ts, ids) VALUES(?,?,?,?,?)",
+      effectiveOpId,
+      since,
+      seq,
+      now,
+      JSON.stringify(committedIds),
+    );
+    sql.exec("DELETE FROM tbl_replica_commits WHERE ts < ?", now - 7 * 86_400_000);
+  }
+  function finish(seq: number, committedIds?: string[]) {
+    if (committedIds) recordCommit(seq, committedIds);
     if (activity) for (const [id, change] of activity) {
       if (!exclude.includes(id)) journal!.record(seq, id, change, "replica");
     }
     return seq;
   }
-  if (!batch) return finish(applyTablePage(sql, since, items, true, undefined, activity, opts));
+  if (!batch) {
+    const nextSeq = applyTablePage(sql, since, items, true, undefined, activity, opts);
+    return finish(nextSeq, items.map((x) => x.id));
+  }
   const {id,index,total}=batch;
-  if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
+  if (!UUID_RE.test(id) || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
       index<0 || index>=total || total<2 || total>batchLimit || !Array.isArray(items) ||
       !items.length || items.length>maxBatch || items.some(x=>!valid(x))) throw new TableError("表格上传分片无效");
   if (version(sql)!==since) throw new TableError("表格已更新，请重新同步",409);
@@ -590,6 +643,7 @@ export function applyReplicaUpload(
   if (new TextEncoder().encode(payload).length > 1500000) throw new TableError("表格分片过大");
   sql.exec("CREATE TABLE IF NOT EXISTS tbl_replica_stage (id TEXT, part INTEGER, total INTEGER, base INTEGER, ts INTEGER, data TEXT, PRIMARY KEY(id,part))");
   sql.exec("DELETE FROM tbl_replica_stage WHERE base<>? OR ts<?",since,Date.now()-3600000);
+  if (index === 0) sql.exec("DELETE FROM tbl_replica_stage WHERE id=?", id);
   const count=sql.exec<{n:number}>("SELECT COUNT(*) n FROM tbl_replica_stage WHERE id=? AND total=?",id,total).one().n;
   if (count!==index) throw new TableError("表格上传分片不连续，请重新同步",409);
   if (index < total-1) {
@@ -601,21 +655,25 @@ export function applyReplicaUpload(
   const touchedRowsByTable = new Map<string, Set<string>>();
   const convertedAutoCols = new Map<string, Set<string>>();
   const pageOpts: ApplyPageOpts = { ...opts, touchedTables, touchedRowsByTable, convertedAutoCols };
+  const committedIds: string[] = [];
   let seq=since;
   for (let i=0;i<index;i++) {
     const chunk=sql.exec<{data:string}>("SELECT data FROM tbl_replica_stage WHERE id=? AND part=?",id,i).one();
-    seq=applyTablePage(sql,seq,JSON.parse(chunk.data),true,schemas,activity,pageOpts);
+    const parsed = JSON.parse(chunk.data) as Change[];
+    for (const c of parsed) committedIds.push(c.id);
+    seq=applyTablePage(sql,seq,parsed,true,schemas,activity,pageOpts);
   }
+  for (const c of items) committedIds.push(c.id);
   seq=applyTablePage(sql,seq,items,true,schemas,activity,pageOpts);
   seq=backfillConvertedAutoNumbers(sql, convertedAutoCols, seq, touchedRowsByTable, opts?.rewritten);
   put(sql, "seq", String(seq));
   checkDefinitions(sql,schemas);
   checkReplicaConstraints(sql, touchedTables, touchedRowsByTable);
   sql.exec("DELETE FROM tbl_replica_stage WHERE base=?",since);
-  return finish(seq);
+  return finish(seq, committedIds);
 }
 
-type Transport = (input: {since: number; items?: Change[]; batch?:UploadBatch; directories?: string[]}) => Promise<Page>;
+type Transport = (input: {since: number; items?: Change[]; batch?:UploadBatch; directories?: string[]; opId?: string}) => Promise<Page>;
 const fields = (c: Change) => "definition" in c ? c.definition : { ...c.values, $order: c.ord };
 
 function mergeViews(base: unknown, local: unknown, remote: unknown): TableView[] | null {
@@ -715,21 +773,84 @@ function applyChangesPaged(sql: SqlStorage, items: Change[]) {
   if (slice.length) applyTablePage(sql, version(sql), slice);
 }
 
-/// 判断本机待上传的新行与服务端已提交的同行是否仅在服务端权威 auto_number/mtime 上不同（用于丢回执后的安全对账）
-function sameExceptAutoNumber(sql: SqlStorage, a: Change, b: Change): boolean {
-  if (sameChange(a, b)) return true;
-  if ("definition" in a || "definition" in b) return false;
-  if (a.id !== b.id || a.table !== b.table || a.deleted !== b.deleted || a.created !== b.created || a.ord !== b.ord) return false;
-  const row = sql.exec<{ columns: string }>("SELECT columns FROM tbl_tables WHERE id = ?", a.table).toArray()[0];
-  if (!row) return false;
-  const autoIds = new Set((JSON.parse(row.columns) as Column[]).filter((c) => c.type === "auto_number").map((c) => c.id));
-  if (!autoIds.size) return false;
-  const strip = (vals: Values) => {
-    const out: Record<string, CellValue> = {};
-    for (const [k, v] of Object.entries(vals)) if (!autoIds.has(k)) out[k] = v;
-    return out;
-  };
-  return same(strip(a.values), strip(b.values));
+type PendingOpMeta = {
+  opId: string;
+  baseSeq: number;
+  itemHashes: Record<string, string>;
+};
+
+function changeHash(c: Change): string {
+  const s = JSON.stringify(stripMtime(c));
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((ch * 31) ^ i), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0") + ":" + s.length;
+}
+
+async function deterministicOpId(baseSeq: number, items: Change[]): Promise<string> {
+  const payload = `ardelva-table-sync-v1:${baseSeq}:` + JSON.stringify(items.map((it) => [it.id, changeHash(it)]));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload)));
+  // Format first 16 bytes as RFC 4122 v5-like UUID
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = Array.from(digest.slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function readPendingOp(sql: SqlStorage): PendingOpMeta | null {
+  const raw = key(sql, "sync.pending_op");
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as PendingOpMeta;
+    if (parsed && UUID_RE.test(parsed.opId) && Number.isSafeInteger(parsed.baseSeq) && parsed.itemHashes && typeof parsed.itemHashes === "object") {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function clearPendingOp(sql: SqlStorage) {
+  sql.exec("DELETE FROM tbl_meta WHERE k = 'sync.pending_op'");
+}
+
+/// 统一的权威物理删除落盘：供普通下载、大回执分页回拉和丢回执对账共用，清理表/行、基线与相关历史
+function applyAuthoritativePurge(
+  sql: SqlStorage,
+  remote: Change,
+  pageSeq: number,
+  pending: Map<string, Change>,
+  conflicts: Change[],
+  touched: Set<string>,
+  purgedIds?: Set<string>,
+  purgedTables?: Set<string>,
+) {
+  const owner = "table" in remote ? remote.table : remote.id;
+  for (const [id, item] of pending) {
+    if (id !== remote.id && !("definition" in remote && "table" in item && item.table === owner)) continue;
+    if (!item.deleted) {
+      conflicts.push(item);
+      put(sql, "conflict." + id + "." + pageSeq, JSON.stringify(item));
+    }
+    pending.delete(id);
+  }
+  if ("definition" in remote) {
+    const rows = sql.exec<{ id: string }>("SELECT id FROM tbl_rows WHERE table_id=?", owner).toArray();
+    for (const r of rows) purgedIds?.add(r.id);
+    purgedTables?.add(owner);
+    sql.exec("DELETE FROM tbl_meta WHERE k IN (SELECT 'base.'||id FROM tbl_rows WHERE table_id=?)", owner);
+    sql.exec("DELETE FROM tbl_rows WHERE table_id=?", owner);
+    sql.exec("DELETE FROM tbl_row_log WHERE table_id=?", owner);
+    sql.exec("DELETE FROM tbl_tables WHERE id=?", owner);
+  } else {
+    sql.exec("DELETE FROM tbl_rows WHERE id=?", remote.id);
+  }
+  sql.exec("DELETE FROM tbl_meta WHERE k=?", "base." + remote.id);
+  purgedIds?.add(remote.id);
+  touched.add(owner);
 }
 
 export async function syncTables(sql: SqlStorage, send: Transport, audit=false) {
@@ -745,10 +866,29 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     for (const item of page.items) pending.set(item.id, item);
     cursor = page.seq;
   }
+
+  // 加载上次未收到回执的操作凭据；即使进程崩溃未落盘 tbl_meta，也能由 (since, pending) 确定性重算相同 opId
+  const savedOp = readPendingOp(sql);
+  let candidateOp: PendingOpMeta | null = savedOp;
+  if (!candidateOp && pending.size > 0 && !audit) {
+    const sortedPending = [...pending.values()].sort((a, b) => Number("definition" in b) - Number("definition" in a));
+    const opId = await deterministicOpId(since, sortedPending);
+    const itemHashes: Record<string, string> = {};
+    for (const it of sortedPending) itemHashes[it.id] = changeHash(it);
+    candidateOp = { opId, baseSeq: since, itemHashes };
+  }
+  let confirmedOp: CommittedOpReceipt | undefined;
+  let sentCheckOp = false;
+
   let changed = false;
   do {
-    const page = await send({since, directories:JSON.parse(key(sql,"personal.directories") ?? "[]")});
+    const checkOpId = !sentCheckOp && candidateOp ? candidateOp.opId : undefined;
+    sentCheckOp = true;
+    const page = await send({since, directories:JSON.parse(key(sql,"personal.directories") ?? "[]"), ...(checkOpId ? { opId: checkOpId } : {})});
     if (page.seq < since || page.more && page.seq <= since) throw new Error("表格同步版本不连续");
+    if (checkOpId && page.committedOp?.opId === checkOpId) {
+      confirmedOp = page.committedOp;
+    }
     // Accepting or dismissing a suggestion can change the badge without advancing
     // the row cursor. This is a server projection, never part of the upload.
     if (!page.more && page.suggestions) {
@@ -761,26 +901,16 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
       }
       if (touched.size) put(sql,"sync.suggestions",JSON.stringify(page.suggestions));
     }
-    const incoming = [];
+    const incoming: Change[] = [];
+    const flushIncoming = () => {
+      if (!incoming.length) return;
+      applyChangesPaged(sql, incoming);
+      incoming.length = 0;
+    };
     for (const remote of page.items) {
       if (remote.purged) {
-        const owner = "table" in remote ? remote.table : remote.id;
-        for (const [id, item] of pending) {
-          if (id !== remote.id && !("definition" in remote && "table" in item && item.table === owner)) continue;
-          if (!item.deleted) {
-            conflicts.push(item);
-            put(sql,"conflict."+id+"."+page.seq,JSON.stringify(item));
-          }
-          pending.delete(id);
-        }
-        if ("definition" in remote) {
-          sql.exec("DELETE FROM tbl_meta WHERE k IN (SELECT 'base.'||id FROM tbl_rows WHERE table_id=?)",owner);
-          sql.exec("DELETE FROM tbl_rows WHERE table_id=?",owner);
-          sql.exec("DELETE FROM tbl_row_log WHERE table_id=?",owner);
-          sql.exec("DELETE FROM tbl_tables WHERE id=?",owner);
-        } else sql.exec("DELETE FROM tbl_rows WHERE id=?",remote.id);
-        sql.exec("DELETE FROM tbl_meta WHERE k=?","base."+remote.id);
-        touched.add(owner);
+        flushIncoming();
+        applyAuthoritativePurge(sql, remote, page.seq, pending, conflicts, touched);
         continue;
       }
       const mine = pending.get(remote.id);
@@ -794,8 +924,9 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
         }
       }
       let next: Change | null;
-      if (mine && !base && sameExceptAutoNumber(sql, mine, remote)) {
-        // 上一轮最后分片回执丢失但服务端已提交并重写了自动编号：直接采纳服务端权威记录，不判冲突不重传
+      if (mine && confirmedOp && candidateOp && candidateOp.itemHashes[remote.id] === changeHash(mine)) {
+        // 服务端持久化凭据已确认本操作 opId 落库，且该行自提交后无本机新编辑：
+        // 直接采纳服务端权威快照（含自动编号、set_field 自动化与 AI 回填），不判伪冲突不重传
         next = remote;
       } else {
         next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
@@ -813,11 +944,15 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
       }
       remember(remote);
     }
-    if (incoming.length) applyChangesPaged(sql, incoming);
+    flushIncoming();
     if (page.seq !== since) changed = true;
     since = page.seq;
     if (!page.more) break;
   } while (true);
+
+  if (savedOp && ((confirmedOp && since >= confirmedOp.commitSeq) || pending.size === 0)) {
+    clearPendingOp(sql);
+  }
   // Reject a destructive local schema edit as a unit with its row rewrites.
   // Preserve the rejected data for export and restore the remote baseline.
   const rejected=new Set<string>();
@@ -916,49 +1051,97 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     size+=bytes;
   }
   if (chunks.length>batchLimit) throw new TableError("单次同步表格过大，请拆分导入");
-  const id=chunks.length>1 ? crypto.randomUUID() : "";
   const dirs = JSON.parse(key(sql,"personal.directories") ?? "[]");
-  const pullAuthoritativeFrom = async (fromSeq: number): Promise<{ seq: number; items: Change[] }> => {
+
+  // 完整拉取所有权威分页（先拉齐全部页再落盘，防止中途失败越过未应用事件或留下半截状态）
+  const pullAuthoritativePages = async (fromSeq: number, opId?: string): Promise<{ seq: number; pages: Page[]; committedOp?: CommittedOpReceipt }> => {
     let cursor = fromSeq;
-    const all: Change[] = [];
+    const pages: Page[] = [];
+    let receipt: CommittedOpReceipt | undefined;
+    let first = true;
     for (;;) {
-      const p = await send({ since: cursor, directories: dirs });
+      const p = await send({ since: cursor, directories: dirs, ...(first && opId ? { opId } : {}) });
+      first = false;
       if (p.seq < cursor || (p.more && p.seq <= cursor)) throw new Error("表格同步版本不连续");
-      for (const it of p.items) if (!it.purged) all.push(it);
+      if (opId && p.committedOp?.opId === opId) receipt = p.committedOp;
+      pages.push(p);
       cursor = p.seq;
       if (!p.more) break;
     }
-    return { seq: cursor, items: all };
+    return { seq: cursor, pages, committedOp: receipt };
   };
+
+  // 按服务端顺序应用所有权威事件（与普通下载共用权威物理删除处理，并记录最新权威快照与被删 ID）
+  const applyAuthoritativePages = (pages: Page[], rewrittenMap: Map<string, Change>, purgedIds: Set<string>, purgedTables: Set<string>) => {
+    const emptyPending = new Map<string, Change>();
+    const buffered: Change[] = [];
+    const flush = () => {
+      if (!buffered.length) return;
+      const deduped = new Map<string, Change>();
+      for (const rw of buffered) deduped.set(rw.id, rw);
+      const list = [...deduped.values()];
+      applyChangesPaged(sql, list);
+      for (const rw of list) {
+        rewrittenMap.set(rw.id, rw);
+        touched.add("definition" in rw ? rw.id : rw.table);
+      }
+      buffered.length = 0;
+    };
+    for (const p of pages) {
+      for (const it of p.items) {
+        if (it.purged) {
+          flush();
+          rewrittenMap.delete(it.id);
+          applyAuthoritativePurge(sql, it, p.seq, emptyPending, conflicts, touched, purgedIds, purgedTables);
+        } else {
+          purgedIds.delete(it.id);
+          if ("definition" in it) purgedTables.delete(it.id);
+          buffered.push(it);
+        }
+      }
+    }
+    flush();
+  };
+
+  let uploadOpId = "";
+  if (sorted.length > 0) {
+    const itemHashes: Record<string, string> = {};
+    for (const item of sorted) itemHashes[item.id] = changeHash(item);
+    uploadOpId = await deterministicOpId(since, sorted);
+    put(sql, "sync.pending_op", JSON.stringify({ opId: uploadOpId, baseSeq: since, itemHashes } satisfies PendingOpMeta));
+  }
+
   for (const [index,items] of chunks.entries()) {
-    const batch=id ? {id,index,total:chunks.length} : undefined;
-    const final=index===chunks.length-1;
+    const batch = chunks.length > 1 ? { id: uploadOpId, index, total: chunks.length } : undefined;
+    const final = index === chunks.length - 1;
     let page: Page;
     try {
-      page=await send({since,items,batch,directories:dirs});
+      page = await send({ since, items, batch, directories: dirs, opId: uploadOpId });
     } catch (err) {
-      // 最后一片回执丢失（网络超时/断开）时，先向服务端拉取核对是否已提交，避免误报失败或重复上传
-      if (final && !(err instanceof TableError)) {
+      // 最后一片回执丢失（网络超时/断开）时，用稳定 opId 向服务端持久化提交凭据对账，再拉取全部权威事件（含 purged）
+      if (final && !(err instanceof TableError) && uploadOpId) {
         try {
-          const pulled = await pullAuthoritativeFrom(since);
-          if (pulled.seq >= since + sorted.length) {
-            const byId = new Map(pulled.items.map((it) => [it.id, it]));
-            const allCommitted = sorted.every((s) => {
-              const r = byId.get(s.id);
-              return !!r && (sameExceptAutoNumber(sql, s, r) || ("definition" in s && "definition" in r && sameChange(s, r)));
-            });
-            if (allCommitted) {
-              applyChangesPaged(sql, pulled.items);
-              for (const it of pulled.items) touched.add("definition" in it ? it.id : it.table);
-              for (const item of sorted) remember(byId.get(item.id) ?? item);
-              for (const it of pulled.items) remember(it);
-              since = pulled.seq;
-              changed = true;
-              break;
+          const pulled = await pullAuthoritativePages(since, uploadOpId);
+          if (pulled.committedOp?.opId === uploadOpId && pulled.seq >= pulled.committedOp.commitSeq) {
+            const rewrittenMap = new Map<string, Change>();
+            const purgedIds = new Set<string>();
+            const purgedTables = new Set<string>();
+            applyAuthoritativePages(pulled.pages, rewrittenMap, purgedIds, purgedTables);
+            for (const item of sorted) {
+              if (purgedIds.has(item.id) || ("table" in item && purgedTables.has(item.table))) continue;
+              remember(rewrittenMap.get(item.id) ?? item);
             }
+            for (const rw of rewrittenMap.values()) {
+              if (purgedIds.has(rw.id) || ("table" in rw && purgedTables.has(rw.table))) continue;
+              remember(rw);
+            }
+            clearPendingOp(sql);
+            since = pulled.seq;
+            changed = true;
+            break;
           }
         } catch {
-          // 核对本身也失败时保留原游标并抛出原始网络错误
+          // 核对本身也失败时保留 sync.pending_op 与原游标，抛出原始网络错误，下次同步继续凭 opId 对账
         }
       }
       throw err;
@@ -969,29 +1152,27 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false) 
     if (final) {
       const uploadBase = since;
       const rewrittenMap = new Map<string, Change>();
-      let authoritativeItems: Change[] = page.items ?? [];
+      const purgedIds = new Set<string>();
+      const purgedTables = new Set<string>();
       if (page.more) {
-        // 服务端回执超出单响应体预算：按页拉取本次提交的权威记录
-        const pulled = await pullAuthoritativeFrom(uploadBase);
-        authoritativeItems = pulled.items;
+        // 服务端回执超出单响应体预算：按页拉取本次提交及期间的全部权威事件（含 purged），全部拉齐后再落盘与推进游标
+        const pulled = await pullAuthoritativePages(uploadBase, uploadOpId);
+        applyAuthoritativePages(pulled.pages, rewrittenMap, purgedIds, purgedTables);
         since = pulled.seq;
       } else {
+        applyAuthoritativePages([page], rewrittenMap, purgedIds, purgedTables);
         since = page.seq;
       }
-      if (authoritativeItems.length) {
-        // 同一行可能既因改写进入又因回填更新，按 id 去重保留最新权威快照后分页落盘
-        const deduped = new Map<string, Change>();
-        for (const rw of authoritativeItems) deduped.set(rw.id, rw);
-        const list = [...deduped.values()];
-        applyChangesPaged(sql, list);
-        for (const rw of list) {
-          rewrittenMap.set(rw.id, rw);
-          touched.add("definition" in rw ? rw.id : rw.table);
-        }
+      for (const item of sorted) {
+        if (purgedIds.has(item.id) || ("table" in item && purgedTables.has(item.table))) continue;
+        remember(rewrittenMap.get(item.id) ?? item);
       }
-      for (const item of sorted) remember(rewrittenMap.get(item.id) ?? item);
-      for (const rw of rewrittenMap.values()) remember(rw);
-      changed=true;
+      for (const rw of rewrittenMap.values()) {
+        if (purgedIds.has(rw.id) || ("table" in rw && purgedTables.has(rw.table))) continue;
+        remember(rw);
+      }
+      clearPendingOp(sql);
+      changed = true;
     }
   }
   if (audit) put(sql,"sync.audit",String(Date.now()));

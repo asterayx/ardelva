@@ -2311,8 +2311,9 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/personal/tables" && m === "POST") {
       if (this.localLibrary) return fail("请使用本机个人知识库", 403);
-      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[]}>();
+      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[];opId?:string}>();
       if (!Number.isSafeInteger(b.since) || b.since < 0) return fail("同步版本无效", 400);
+      const opId = typeof b.opId === "string" ? b.opId : undefined;
       const tables = this.tables, sql = this.ctx.storage.sql;
       const migrating = Array.isArray(b.directories) && b.directories.length === 2 &&
         b.directories.every(id => typeof id === "string" && /^t[a-z0-9]{9}$/.test(id));
@@ -2323,22 +2324,23 @@ export class UserAgent extends DurableObject<Env> {
             pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
           }, this.lang === "en"));
         }
-        const page = tablePage(sql,b.since);
+        const page = tablePage(sql, b.since, opId);
         if (!page.more) page.suggestions = tables.suggestionCounts();
         return json(page);
       }
       try {
         const rewritten: TableChange[] = [];
         const rowEvents = new Map<string, ReplicaRowEvent>();
+        const alreadyCommitted = { value: false };
         const seq = this.ctx.storage.transactionSync(() => {
           const skip = migrating && needsDirectories(sql) ? b.directories : undefined;
-          const next = applyReplicaUpload(sql, b.since, b.items!, b.batch, tables.journal, skip, { rewritten, rowEvents });
-          if (next===b.since) return next;
+          const next = applyReplicaUpload(sql, b.since, b.items!, b.batch, tables.journal, skip, { rewritten, rowEvents, opId, alreadyCommitted });
+          if (next === b.since || alreadyCommitted.value) return next;
           if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
           return next;
         });
-        if (seq !== b.since) {
+        if (seq !== b.since && !alreadyCommitted.value) {
           tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
           if (rowEvents.size) tables.onReplicaRowEvents([...rowEvents.values()]);
           if (b.batch || b.items.some(item => "definition" in item)) {
@@ -2346,6 +2348,9 @@ export class UserAgent extends DurableObject<Env> {
             const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }
+        }
+        if (alreadyCommitted.value) {
+          return json({ seq, more: true, items: [] });
         }
         const deduped = new Map<string, TableChange>();
         for (const rw of rewritten) deduped.set(rw.id, rw);

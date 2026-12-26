@@ -13,6 +13,7 @@ import { TeamInsights } from "./TeamInsights";
 import { TeamCalendar } from "./TeamCalendar";
 import { TYPE_ICON, CellView } from "./TableCells";
 import { useEffect, useState, useRef } from "react";
+import { isReadOnlyColumn } from "../../src/tables/types";
 import type { SpaceData, Entry, Field, Sheet } from "../../src/org/spaceTypes";
 import type { Send } from "./TeamSpaces";
 import { api, APIError } from "../lib/api";
@@ -201,7 +202,32 @@ function SheetEditor({
     (f) => !sheet.views.find((v) => v.id === params.view)?.hidden.includes(f.id),
   );
   const cell = (r: Sheet["rows"][number], f: Field) => r.display?.[f.id] ?? r.cells[f.id];
-  const editable = (f: Field) => editor && f.type !== "formula" && !f.reverse && (admin || f.access === "edit");
+  const editable = (f: Field) => editor && !isReadOnlyColumn(f) && !f.reverse && (admin || f.access === "edit");
+  const hasFieldDefault = (f: Field) =>
+    f.defaultValue !== undefined &&
+    f.defaultValue !== null &&
+    f.defaultValue !== "" &&
+    !(Array.isArray(f.defaultValue) && f.defaultValue.length === 0);
+  const canFillOnAdd = (f: Field) =>
+    editor && !isReadOnlyColumn(f) && !f.reverse && (admin || (!f.approval && f.access === "edit"));
+  const requiredAddFields = sheet.fields.filter((f) => f.required && !hasFieldDefault(f) && canFillOnAdd(f));
+  const [adding, setAdding] = useState<Record<string, string> | null>(null);
+  const [addError, setAddError] = useState("");
+  const submitAddRow = async () => {
+    if (!adding || busy) return;
+    setAddError("");
+    setBusy(true);
+    try {
+      await submit("addRow", { cells: adding });
+      filter("");
+      setAdding(null);
+      setAddError("");
+    } catch (e) {
+      setAddError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [batch, paste] = useState(false);
   const [tools, expand] = useState(false);
   const [threshold, thresholdAt] = useState(""),
@@ -429,6 +455,11 @@ function SheetEditor({
             className="btn primary"
             disabled={busy}
             onClick={() => {
+              if (requiredAddFields.length > 0) {
+                setAddError("");
+                setAdding(Object.fromEntries(requiredAddFields.map((f) => [f.id, ""])));
+                return;
+              }
               filter("");
               void run("addRow");
             }}
@@ -960,6 +991,58 @@ function SheetEditor({
             />
             {column(draft.field).approval && !admin && <small>{t("修改需审批")}</small>}
             {failure}
+          </div>
+        </Modal>
+      )}
+      {adding && (
+        <Modal
+          protect
+          title={t("添加记录")}
+          onClose={() => { if (!busy) { setAdding(null); setAddError(""); } }}
+          actions={
+            <>
+              <button className="btn ghost" disabled={busy} onClick={() => { setAdding(null); setAddError(""); }}>
+                {t("取消")}
+              </button>
+              <button className="btn primary" disabled={busy} onClick={() => void submitAddRow()}>
+                {t("保存")}
+              </button>
+            </>
+          }
+        >
+          <div
+            className="modal-scroll sheet-cell-editor"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.key !== "Enter") return;
+              if (
+                (e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
+                ((e.metaKey || e.ctrlKey) && (e.target as HTMLElement).matches("textarea"))
+              ) {
+                e.preventDefault();
+                void submitAddRow();
+              }
+            }}
+          >
+            {requiredAddFields.map((f, idx) => (
+              <div key={f.id} className="team-field">
+                <label>
+                  <strong>{f.name} *</strong>
+                </label>
+                <TeamInput
+                  base={base}
+                  field={f}
+                  label={f.name}
+                  autoFocus={idx === 0}
+                  value={adding[f.id] ?? ""}
+                  change={(value) => setAdding((prev) => (prev ? { ...prev, [f.id]: value } : prev))}
+                />
+              </div>
+            ))}
+            {addError && (
+              <p className="error-text" role="alert">
+                {addError}
+              </p>
+            )}
           </div>
         </Modal>
       )}
