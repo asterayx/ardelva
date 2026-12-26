@@ -316,6 +316,7 @@ export const chat: Record<string, string> = {
   "没有找到麦克风": "No microphone found",
   "无法打开麦克风": "Couldn't open the microphone",
   "无法打开麦克风（需要 HTTPS 访问）": "Couldn't open the microphone (HTTPS is required)",
+  "麦克风断开了，录音已停止": "Microphone disconnected; recording stopped",
   "和服务器的连接中断了": "The connection to the server was interrupted",
   "下载失败（{status}）": "Download failed ({status})",
   "搜索": "Search",

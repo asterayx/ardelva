@@ -1,15 +1,16 @@
+import AVFoundation
 import Foundation
 
 // 原生 Swift 云端语音识别引擎（直连 /api/speech/stream WebSocket 与 /api/speech/transcribe HTTP）：
 // - 统一替代 VoiceConversation 的 Apple SFSpeechRecognizer，以及 MeetingCaptions / SpeechInput 的隐藏 WKWebView 桥接
 // - 音频帧在内存中直接以 16 kHz 单声道 PCM16 二进制送出，零 base64 往返、锁屏不挂起
-// - 支持 Qwen3-ASR / ElevenLabs 实时流式识别；遇到自建 Cohere Transcribe 2 等仅支持整段转写的服务时自动无感降级为 WAV 整段识别（携带 x-speech-context 跨段续接）
+// - 支持 Qwen3-ASR / ElevenLabs 实时流式识别；遇到自建 Cohere Transcribe 2 等仅支持整段转写的服务时自动无感降级为 32 kbps M4A（失败回退 WAV）整段识别（携带 x-speech-context 跨段续接）
 
 @MainActor
 final class CloudSpeechSession {
     struct Configuration: Sendable {
         var serviceID: UUID? = nil
-        /// 是否启用实时 WebSocket（false 时仅在 finish() 发一次 WAV 整段识别，适合关闭实时预览的聊天听写）
+        /// 是否启用实时 WebSocket（false 时仅在 finish() 发一次整段识别，适合关闭实时预览的聊天听写）
         var liveStream: Bool = true
         /// true = 持续多句模式（会议字幕、实时语音对话）；false = 单次听写模式（聊天输入）
         var continuous: Bool = false
@@ -17,6 +18,10 @@ final class CloudSpeechSession {
         var maxCommittedChars: Int? = nil
         /// VAD 句尾静默判定（毫秒）
         var hangoverMs: Double = 500
+        /// 单次模式结束后是否在短预算内调用 /speech/tidy 轻整理（配 SpeechRevisionGuard 保真守卫）
+        var tidyOnFinish: Bool = false
+        /// 停录后轻整理的等待上限（毫秒，超时直接采用原始转写）
+        var tidyBudgetMs: Int = 1500
     }
 
     /// (committed 黑字, live 灰字)
@@ -620,12 +625,62 @@ final class CloudSpeechSession {
         finishTimeoutTask?.cancel()
         finishTimeoutTask = nil
         closeWebSocket()
-        onFinished?(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard config.tidyOnFinish, !raw.isEmpty, VoiceEchoFilter.normalize(raw).count >= 6 else {
+            onFinished?(raw)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let final = await self.tidyWithinBudget(raw, gen: gen)
+            guard self.generation == gen, !self.isCancelled else { return }
+            self.onFinished?(final)
+        }
+    }
+
+    private func tidyWithinBudget(_ raw: String, gen: Int) async -> String {
+        guard isSameAccount(), let api else { return raw }
+        let budgetMs = max(300, config.tidyBudgetMs)
+        let reqTask = Task<String?, Never> {
+            do {
+                let payload = try JSONSerialization.data(withJSONObject: ["text": raw])
+                let data = try await api.raw("POST", "/speech/tidy", body: payload, contentType: "application/json", timeout: 8)
+                return (try? JSONDecoder().decode(CloudTranscribeReply.self, from: data))?.text
+            } catch {
+                return nil
+            }
+        }
+        let outcome: String? = await withTaskGroup(of: String?.self) { group in
+            group.addTask { await reqTask.value }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(budgetMs) * 1_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            reqTask.cancel()
+            return first
+        }
+        guard generation == gen, !isCancelled, let tidied = outcome, !tidied.isEmpty else { return raw }
+        return SpeechRevisionGuard.faithfulRevision(raw: raw, revised: tidied)
     }
 
     private func requestTranscribe(pcm: Data, context: String?) async throws -> String {
         guard isSameAccount(), let api else { throw CancellationError() }
-        let wav = SpeechWavEncoder.encodePCM16(pcm)
+        // 优先在后台编成 32 kbps M4A（比 WAV 小约 8 倍）；编码失败则无感回退 WAV
+        let compressed = await Task.detached(priority: .userInitiated) {
+            SpeechAudioCompressor.encodeM4A(pcm16: pcm)
+        }.value
+        guard isSameAccount(), !isCancelled else { throw CancellationError() }
+        let body: Data
+        let contentType: String
+        if let m4a = compressed, !m4a.isEmpty, m4a.count < pcm.count + 44 {
+            body = m4a
+            contentType = "audio/mp4"
+        } else {
+            body = SpeechWavEncoder.encodePCM16(pcm)
+            contentType = "audio/wav"
+        }
         let path = "/speech/transcribe" + (config.serviceID.map { "?serviceId=" + $0.uuidString } ?? "")
         var headers: [String: String] = [:]
         if let context, let encoded = SpeechTextJoin.encodedContextHeader(context) {
@@ -633,10 +688,10 @@ final class CloudSpeechSession {
         }
         let data: Data
         do {
-            data = try await api.raw("POST", path, body: wav, contentType: "audio/wav", headers: headers, timeout: 120)
+            data = try await api.raw("POST", path, body: body, contentType: contentType, headers: headers, timeout: 120)
         } catch let e as URLError where e.code == .networkConnectionLost {
             guard isSameAccount() else { throw CancellationError() }
-            data = try await api.raw("POST", path, body: wav, contentType: "audio/wav", headers: headers, timeout: 120)
+            data = try await api.raw("POST", path, body: body, contentType: contentType, headers: headers, timeout: 120)
         }
         return ((try? JSONDecoder().decode(CloudTranscribeReply.self, from: data))?.text ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -657,4 +712,51 @@ final class CloudSpeechSession {
 
 private struct CloudTranscribeReply: Decodable {
     var text: String?
+}
+
+/// 16 kHz 单声道 PCM16 → 32 kbps AAC（.m4a），与会议录音 TrackWriter 同款系统硬编参数，失败返回 nil 自动回退 WAV
+enum SpeechAudioCompressor {
+    static func encodeM4A(pcm16: Data, sampleRate: Double = 16_000) -> Data? {
+        let totalSamples = pcm16.count / 2
+        guard totalSamples > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
+            return nil
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ardelva-speech-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32_000,
+        ]
+        do {
+            // 在独立作用域里释放 AVAudioFile，确保 moov 容器尾完整落盘后再读取
+            do {
+                let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                let chunkFrames = 16_000
+                guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunkFrames)),
+                      let ch = buf.floatChannelData else { return nil }
+                try pcm16.withUnsafeBytes { raw in
+                    let bytes = raw.bindMemory(to: UInt8.self)
+                    var offset = 0
+                    while offset < totalSamples {
+                        let count = min(chunkFrames, totalSamples - offset)
+                        buf.frameLength = AVAudioFrameCount(count)
+                        let dst = ch[0]
+                        for i in 0..<count {
+                            let idx = (offset + i) * 2
+                            let sample = Int16(bitPattern: UInt16(bytes[idx]) | (UInt16(bytes[idx + 1]) << 8))
+                            dst[i] = Float(sample) / 32768.0
+                        }
+                        try file.write(from: buf)
+                        offset += count
+                    }
+                }
+            }
+            return try Data(contentsOf: url)
+        } catch {
+            return nil
+        }
+    }
 }

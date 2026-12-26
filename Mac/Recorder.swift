@@ -43,6 +43,7 @@ final class Recorder {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var engineObserver: NSObjectProtocol?
     @ObservationIgnored private var sleepObserver: NSObjectProtocol?
+    @ObservationIgnored private var tapRestartTask: Task<Void, Never>?
     @ObservationIgnored private var voiceProcessing = false
     /// 引擎上一次起不来时系统给的原始错误（带错误码）
     @ObservationIgnored private var lastEngineError: Error?
@@ -128,7 +129,7 @@ final class Recorder {
             try tap.start { buffer in sys.append(buffer) }
             system = sys
             withSystem = true
-            tap.onOutputChange { [weak self] in Task { @MainActor in self?.restartTap() } }
+            tap.onOutputChange { [weak self] in Task { @MainActor in self?.scheduleRestartTap() } }
         } catch {
             system = nil
             withSystem = false
@@ -156,6 +157,8 @@ final class Recorder {
 
     private func stopCapture() {
         AppHandoff.stopped(meeting?.id)
+        tapRestartTask?.cancel()
+        tapRestartTask = nil
         timer?.invalidate(); timer = nil
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         sleepObserver = nil
@@ -262,10 +265,29 @@ final class Recorder {
         }
     }
 
-    private func restartTap() {
+    /// 输出设备或蓝牙采样率切换时常在几百毫秒内连续抖动多次，合并为一次重建并在瞬时失败时短重试一次
+    private func scheduleRestartTap() {
+        guard isRecording, system != nil else { return }
+        tapRestartTask?.cancel()
+        tapRestartTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            await self.restartTap()
+        }
+    }
+
+    private func restartTap() async {
         guard isRecording, let sys = system else { return }
-        do { try tap.start { buffer in sys.append(buffer) } } catch {
-            self.error = String(localized: "换了声音输出设备后录不了电脑的声音：\(error.localizedDescription)")
+        do {
+            try tap.start { buffer in sys.append(buffer) }
+        } catch {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, isRecording, let sys2 = system else { return }
+            do {
+                try tap.start { buffer in sys2.append(buffer) }
+            } catch {
+                self.error = String(localized: "换了声音输出设备后录不了电脑的声音：\(error.localizedDescription)")
+            }
         }
     }
 

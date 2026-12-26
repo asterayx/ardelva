@@ -18,6 +18,11 @@ final class SystemAudioTap: @unchecked Sendable {
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "ardelva.recorder.tap", qos: .userInitiated)
     private var outputListener: AudioObjectPropertyListenerBlock?
+    private var watchedDeviceID = AudioObjectID(kAudioObjectUnknown)
+    private var sampleRateListener: AudioObjectPropertyListenerBlock?
+    private var watchedTapID = AudioObjectID(kAudioObjectUnknown)
+    private var tapFormatListener: AudioObjectPropertyListenerBlock?
+    private var routeChangeAction: (() -> Void)?
 
     var isRunning: Bool { procID != nil }
 
@@ -63,6 +68,9 @@ final class SystemAudioTap: @unchecked Sendable {
             }, String(localized: "接收系统声音"))
             procID = proc
             try Self.check(AudioDeviceStart(agg, proc), String(localized: "开始录系统声音"))
+            if let action = routeChangeAction {
+                installFormatListeners(action)
+            }
         } catch {
             stop()
             throw error
@@ -70,6 +78,7 @@ final class SystemAudioTap: @unchecked Sendable {
     }
 
     func stop() {
+        removeFormatListeners()
         if let procID, aggregateID != kAudioObjectUnknown {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -81,21 +90,62 @@ final class SystemAudioTap: @unchecked Sendable {
         tapID = AudioObjectID(kAudioObjectUnknown)
     }
 
-    /// 默认输出设备变了（插上耳机、连上 AirPods）时调用，用来重建旁路
+    /// 默认输出设备变更、或同一设备的采样率/旁路格式变化（如蓝牙耳机 A2DP ↔ HFP 切换）时调用，用来重建旁路
     func onOutputChange(_ action: @escaping () -> Void) {
         removeOutputListener()
+        routeChangeAction = action
         var addr = Self.defaultOutputAddress
         let block: AudioObjectPropertyListenerBlock = { _, _ in action() }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block) == noErr {
             outputListener = block
         }
+        installFormatListeners(action)
     }
 
     func removeOutputListener() {
+        removeFormatListeners()
+        routeChangeAction = nil
         guard let block = outputListener else { return }
         var addr = Self.defaultOutputAddress
         AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
         outputListener = nil
+    }
+
+    private func installFormatListeners(_ action: @escaping () -> Void) {
+        removeFormatListeners()
+        let outDev = Self.defaultDevice(input: false)
+        if outDev != kAudioObjectUnknown {
+            var srAddr = Self.sampleRateAddress
+            let srBlock: AudioObjectPropertyListenerBlock = { _, _ in action() }
+            if AudioObjectAddPropertyListenerBlock(outDev, &srAddr, queue, srBlock) == noErr {
+                watchedDeviceID = outDev
+                sampleRateListener = srBlock
+            }
+        }
+        if tapID != kAudioObjectUnknown {
+            var fmtAddr = Self.tapFormatAddress
+            let fmtBlock: AudioObjectPropertyListenerBlock = { _, _ in action() }
+            if AudioObjectAddPropertyListenerBlock(tapID, &fmtAddr, queue, fmtBlock) == noErr {
+                watchedTapID = tapID
+                tapFormatListener = fmtBlock
+            }
+        }
+    }
+
+    private func removeFormatListeners() {
+        if let srBlock = sampleRateListener, watchedDeviceID != kAudioObjectUnknown {
+            var srAddr = Self.sampleRateAddress
+            AudioObjectRemovePropertyListenerBlock(watchedDeviceID, &srAddr, queue, srBlock)
+        }
+        sampleRateListener = nil
+        watchedDeviceID = AudioObjectID(kAudioObjectUnknown)
+
+        if let fmtBlock = tapFormatListener, watchedTapID != kAudioObjectUnknown {
+            var fmtAddr = Self.tapFormatAddress
+            AudioObjectRemovePropertyListenerBlock(watchedTapID, &fmtAddr, queue, fmtBlock)
+        }
+        tapFormatListener = nil
+        watchedTapID = AudioObjectID(kAudioObjectUnknown)
     }
 
     deinit {
@@ -107,6 +157,10 @@ final class SystemAudioTap: @unchecked Sendable {
 
     private static let defaultOutputAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private static let sampleRateAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private static let tapFormatAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
     static func defaultOutputUID() throws -> String {
         var device = AudioObjectID(kAudioObjectUnknown)

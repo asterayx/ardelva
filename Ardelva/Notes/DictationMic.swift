@@ -390,8 +390,11 @@ final class EmbedDictation {
               path == "/speech/transcribe" || path == "/speech/tidy" else { return false }
         let query = path == "/speech/transcribe" ? (serviceID.map { "?serviceId=" + $0.uuidString } ?? "") : ""
         let text = body["body"] as? String, b64 = body["base64"] as? String, type = body["contentType"] as? String
+        let speechContext = body["speechContext"] as? String
+        let headers = speechContext.map { ["x-speech-context": $0] } ?? [:]
         Task { [weak page] in
             let r = await CloudBridge.send(method: "POST", path: path + query, body: text, base64: b64, contentType: type,
+                                           headers: headers,
                                            offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
             page?.call("apiReply", id, r.status, r.body)
         }

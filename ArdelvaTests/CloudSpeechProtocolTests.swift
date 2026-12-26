@@ -114,4 +114,35 @@ final class CloudSpeechProtocolTests: XCTestCase {
         XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查下天气", isFinal: false), 900)
         XCTAssertEqual(VoiceEndpointing.delayMs(for: "帮我查下天气", isFinal: true), 500)
     }
+
+    func testSpeechRevisionGuardProtectsNumbersAndLength() {
+        // 正常补标点、去语气词：接受
+        XCTAssertEqual(
+            SpeechRevisionGuard.faithfulRevision(raw: "嗯 帮我查一下明天下午三点的日程", revised: "帮我查一下明天下午三点的日程。"),
+            "帮我查一下明天下午三点的日程。"
+        )
+        // 篡改阿拉伯数字（3.5 -> 35）：拒绝，保留原话
+        XCTAssertEqual(
+            SpeechRevisionGuard.faithfulRevision(raw: "预算控制在 3.5 万以内", revised: "预算控制在 35 万以内。"),
+            "预算控制在 3.5 万以内"
+        )
+        // 篡改中文数词（周二 -> 周三）且无改口词：拒绝
+        XCTAssertEqual(
+            SpeechRevisionGuard.faithfulRevision(raw: "会议定在周二上午", revised: "会议定在周三上午。"),
+            "会议定在周二上午"
+        )
+        // 明确改口（周二不对周四 -> 周四）：允许
+        XCTAssertEqual(
+            SpeechRevisionGuard.faithfulRevision(raw: "会议定在周二不对周四上午", revised: "会议定在周四上午。"),
+            "会议定在周四上午。"
+        )
+        // 擅自大幅续写：拒绝
+        XCTAssertEqual(
+            SpeechRevisionGuard.faithfulRevision(
+                raw: "帮我整理一下今天开会的重点",
+                revised: "帮我整理一下今天开会的重点，并顺便给所有参会同事发一封详细的会议纪要邮件以及后续行动清单。"
+            ),
+            "帮我整理一下今天开会的重点"
+        )
+    }
 }

@@ -194,7 +194,7 @@ export async function noteEdit(
 
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
-  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
+  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "none" | "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
     noStream?: boolean; responseFormat?: import("./llm/core").ResponseFormat;
     /// 模型的思考过程（有的模型先想再写，期间没有正文）：只用来报进度
     onReasoning?: (text: string) => void },
@@ -202,9 +202,11 @@ export async function complete(
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
-  const configured = resolveEffort(p, () => req.effort ?? "medium");
+  const fastNoReasoning = req.effort === "none";
+  const configured = resolveEffort(p, () => (req.effort === "none" ? "low" : req.effort) ?? "medium");
   const direct = !req.noStream && !req.responseFormat && req.directLookup && configured==="low" && autoEffort(p) &&
     p.format==="openai" && /^inkling-2-small$/i.test(p.model);
+  const tryQuick = fastNoReasoning || !!direct;
   let started=false;
   const first=new AbortController();
   const timer=direct && p.stream ? setTimeout(()=>first.abort(),8000) : null;
@@ -213,8 +215,8 @@ export async function complete(
     system: req.system, messages: [userMessage(req.user)], tools: [],
     noStream: req.noStream,
     responseFormat: req.responseFormat,
-    signal:quick?AbortSignal.any([signal,first.signal]):signal,
-    effort:quick?"none":configured, thinkingTokenBudget:quick?32:undefined,
+    signal:quick && direct?AbortSignal.any([signal,first.signal]):signal,
+    effort:quick?"none":configured, thinkingTokenBudget:quick && direct?32:undefined,
     onDelta: d => {
       if(d.kind==="reasoning" && d.text) req.onReasoning?.(d.text);
       if(d.kind==="text" && d.text && !(quick && first.signal.aborted)){
@@ -224,12 +226,12 @@ export async function complete(
       }
     },
   }, req.instruction);
-  const r=await generate(!!direct).finally(()=>clearTimeout(timer)).catch(async error=>{
+  const r=await generate(tryQuick).finally(()=>clearTimeout(timer)).catch(async error=>{
     // Only the first, uncommitted fast attempt may be repeated. Revalidate
     // document revisions and authorization before sending any material again.
     const unsupported=error instanceof LLMError && [400,422].includes(error.status) &&
       /reasoning|effort|thinking_token_budget/i.test(error.message);
-    if(!direct || started || signal.aborted || !(first.signal.aborted || unsupported))throw error;
+    if(!tryQuick || started || signal.aborted || !((direct && first.signal.aborted) || unsupported))throw error;
     signal.throwIfAborted();
     return generate(false);
   });
@@ -253,12 +255,21 @@ export function tidyDictationPrompt(hints: string[]): string {
   ].join("\n");
 }
 
-/// 听写：识别的文字交给模型整理（去口头语、改识别错误、标点、分段）
+/// 听写：识别的文字交给模型整理（去口头语、改识别错误、标点、分段）。
+/// 强制走非推理低延迟路径并设 12 秒上限，避免高思考强度主模型长时间思考导致客户端整理预算超时。
 export async function tidyDictation(deps: AssistDeps, body: { text?: string; providerId?: string }, signal: AbortSignal): Promise<string> {
   const text = (body.text ?? "").trim();
   if (!text) return "";
   if (text.length > MAX_DICTATION_CHARS) throw new AssistError("听写太长了，没有整理", 413);
-  const out = await complete(deps, { system: tidyDictationPrompt(deps.speechHints()), user: text, label: "听写整理", beforeSend:deps.beforeSend, effort: "low", providerId: body.providerId }, () => undefined, signal);
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+  const out = await complete(deps, {
+    system: tidyDictationPrompt(deps.speechHints()),
+    user: text,
+    label: "听写整理",
+    beforeSend: deps.beforeSend,
+    effort: "none",
+    providerId: body.providerId,
+  }, () => undefined, bounded);
   return out.trim() || text;
 }
 
