@@ -423,6 +423,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
         </div>}
         {/* 回答已经在出字时不再挂着「思考中…」；别的状态（搜索、撰写、重试……）照常显示 */}
+        {id && !run && !retry && (preparing || sending || justLeftInFlight) && (
+          <div className="working" role="status"><i />{t("准备中…")}</div>
+        )}
         {id && run && run.state === "running" && !run.pending.length && <QuietTime run={run} last={last} />}
         {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess
           && !(last?.role === "assistant" && !!last.text && !last.isNote && (!run.status || run.status === "思考中…" || run.status === t("思考中…")))} />}

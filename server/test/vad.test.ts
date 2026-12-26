@@ -82,3 +82,20 @@ test("VAD：环境一直有噪声时，十几秒后不再当成说话", () => {
   feed(vad, speech(300));
   assert.ok(vad.inSpeech, "噪声里说话没有判断出来");
 });
+
+test("VAD：连续讲话 25 秒（含稳定音量与高低起伏）不会被噪声底漂移拦腰截断", () => {
+  // 场景 1：稳定中等音量连续讲话 25 秒（RMS ≈ 1414）
+  const vad1 = new Vad();
+  feed(vad1, silence(400));
+  const ev1 = feed(vad1, tone(25000, 2000));
+  assert.ok(vad1.inSpeech, "稳定持续讲话 25 秒后仍应保持说话状态");
+  assert.equal(ev1.filter((e) => e.type === "end").length, 0, "连续讲话期间不应误触发 end");
+
+  // 场景 2：高低起伏人声（RMS 600 / 2500 交替）持续 25 秒
+  const vad2 = new Vad();
+  feed(vad2, silence(400));
+  const ev2: VadEvent[] = [];
+  for (let i = 0; i < 250; i++) ev2.push(...vad2.push(tone(100, i % 2 ? 850 : 3500)));
+  assert.ok(vad2.inSpeech, "起伏人声持续 25 秒后仍应保持说话状态");
+  assert.equal(ev2.filter((e) => e.type === "end").length, 0, "起伏人声期间不应误触发 end");
+});

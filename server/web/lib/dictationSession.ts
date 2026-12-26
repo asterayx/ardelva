@@ -25,7 +25,7 @@ import { DictationRevision, joiner, joinSentences } from "./dictationRevision";
 import { cutPreview, extendPreview, joinPreview, liveTail, previewBehind, resumePreview, trimAligned } from "./livealign";
 import { Vad } from "./vad";
 import { SpeechTransport } from "./speechTransport";
-import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, speechAudio, streamRecentlyUnavailable, streamWorthTrying,
+import { PcmCapture, STREAM_RATE, createSpeechAudioContext, markStreamUnavailable, openSpeechStream, speechAudio, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type StreamEvent } from "./speechstream";
 
 function sameOpening(a: string, b: string): boolean {
@@ -88,7 +88,7 @@ export function micSource(): PcmSource {
           : name === "NotFoundError" ? t("没有找到麦克风") : t("无法打开麦克风"));
       }
       try {
-        ctx = new AudioContext();
+        ctx = createSpeechAudioContext();
         capture = new PcmCapture(ctx, stream, onPcm);
       } catch {
         stop();
@@ -417,10 +417,11 @@ export class DictationSession {
     if (peak(parts) < SILENCE) return "";
     // Ogg Opus 比 WAV 小十几倍，识别服务收得快得多；浏览器编不了时送 WAV
     const audio = await speechAudio(parts);
+    const context = this.output.body().trim().slice(-100) || undefined;
     for (let i = 0; ; i++) {
       if (this.ended) return "";
       try {
-        return (await this.service.transcribe(audio)).text.trim();
+        return (await this.service.transcribe(audio, context)).text.trim();
       } catch (e) {
         if (this.ended || !retry || i >= RETRY_MS.length || !transient(e)) throw e;
         await new Promise((r) => setTimeout(r, RETRY_MS[i]));
@@ -748,8 +749,8 @@ export class DictationSession {
         break;
       case "error":
       case "unavailable":
-        if (e.type === "unavailable" && !e.disabled) markStreamUnavailable();
-        this.fallback(e.type === "error");
+        if (e.type === "unavailable" && !e.disabled && !e.transient) markStreamUnavailable();
+        this.fallback(e.type === "error" || (e.type === "unavailable" && !!e.transient));
         break;
     }
   }

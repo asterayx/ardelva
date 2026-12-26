@@ -14,6 +14,7 @@ import {
   applySpeechFixes, enhancePrompt, stripCitations, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
   TRANSCRIPT_INTRO, dropFailedLines, failedLineText, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
+import { isSpeechNoise } from "../speech-noise";
 
 export interface MeetingDeps {
   sql: SqlStorage;
@@ -23,8 +24,8 @@ export interface MeetingDeps {
   notes: NotesService;
   settings: () => NoteSettings;
   timeZone: () => string;
-  /// 语音识别（hints 是这场会议的标题、参会人，追加在用户的识别提示词前面）
-  transcribe: (audio: Uint8Array, contentType: string, hints: string[], signal: AbortSignal) => Promise<string>;
+  /// 语音识别（hints 是这场会议的标题、参会人，追加在用户的识别提示词前面；context 是同轨上一段末尾，用于跨段续接）
+  transcribe: (audio: Uint8Array, contentType: string, hints: string[], signal: AbortSignal, context?: string) => Promise<string>;
   /// 语音识别纠错（记忆里的纠错表）：confirmed 的转写时直接替换，全部交给整理纪要的模型参考
   speechFixes?: () => SpeechFixRef[];
   /// 文字生成（流式）
@@ -576,10 +577,13 @@ export class MeetingService {
         return;
       }
       const info = this.info(r);
-      const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal)).trim());
+      const prevTail = this.rows<{ text: string | null }>(
+        `SELECT text FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = ? AND status = 'done' AND seq < ? AND text IS NOT NULL AND text != ''
+         ORDER BY seq DESC LIMIT 1`, c.meeting, c.session, c.track, c.seq)[0]?.text?.trim().slice(-100) || undefined;
+      const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal, prevTail)).trim());
       line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
       // 先写进转写稿，写好了才算这一段完成（写失败按失败重试，不会显示完成了却没有字）
-      if (line && !isNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: line }]);
+      if (line && !isSpeechNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: line }]);
       this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -935,12 +939,6 @@ export class MeetingService {
 
 /// 文件名里不能有冒号：「会议 17:22」→「会议 17.22」
 const fileName = (title: string) => safeFileName(title.replace(/(\d{1,2}):(\d{2})/g, "$1.$2"));
-
-/// 识别服务对静音常给出的套话
-function isNoise(text: string): boolean {
-  const t = text.replace(/[\s。.,，!！?？…]/g, "");
-  return !t || /^(谢谢观看|字幕由.*提供|请不吝点赞订阅转发打赏支持明镜与点点栏目|Thanksforwatching|ご視聴ありがとうございました)$/i.test(t);
-}
 
 /// 已有的笔记开会议记录：frontmatter 里加上 transcript（没有 frontmatter 就加一个）
 function addTranscriptProp(md: string, link: string): string {

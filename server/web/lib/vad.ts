@@ -26,6 +26,10 @@ const START_FRAMES = 2;
 const SPEECH_RATIO = 3.2;
 /// 再安静的环境，低于这个也不算说话（约 -46 dBFS）
 const MIN_SPEECH_RMS = 160;
+/// 说话状态中，仅当能量持续低于此值且起伏极小（平稳环境底噪，而非有起伏的人声）时，才允许噪声底缓慢抬升
+const MAX_SPEECH_NOISE = 800;
+const FLAT_RATIO = 1.8;
+const FLAT_MS = 1000;
 
 function frameRms(pcm: Int16Array, from: number, to: number): number {
   let sum = 0;
@@ -37,6 +41,7 @@ export class Vad {
   private readonly frame: number;
   private readonly preRollFrames: number;
   private readonly hangoverFrames: number;
+  private readonly flatLimit: number;
   /// 没凑满一帧的样本
   private rest = new Int16Array(0);
   /// 静音时留着的最近几帧（开始说话时补上）
@@ -44,8 +49,10 @@ export class Vad {
   private speaking = false;
   private loud = 0;
   private quiet = 0;
-  /// 噪声底（均方根）：从很低开始，遇到更安静的快速降下来，否则慢慢往上走（每秒约 16%）。
-  /// 一开口就说话也不会把说话当成噪声；环境一直很吵时十来秒后跟上
+  private flatFrames = 0;
+  private flatRef = 0;
+  /// 噪声底（均方根）：遇到更安静的快速降下来；非说话状态或持续平稳中低底噪时缓慢往上跟上，
+  /// 连续讲话期间绝不随人声指数抬升（防止长句中途被误判静音截断）。
   private noise = 60;
 
   constructor(opts: VadOptions = {}) {
@@ -53,6 +60,7 @@ export class Vad {
     this.frame = Math.round(rate * FRAME_MS / 1000);
     this.preRollFrames = Math.ceil((opts.preRollMs ?? 300) / FRAME_MS);
     this.hangoverFrames = Math.ceil((opts.hangoverMs ?? 500) / FRAME_MS);
+    this.flatLimit = Math.max(1, Math.ceil(FLAT_MS / FRAME_MS));
   }
 
   get inSpeech() { return this.speaking; }
@@ -69,7 +77,21 @@ export class Vad {
   private onFrame(f: Int16Array, out: VadEvent[]) {
     const level = frameRms(f, 0, f.length);
     const voiced = level >= Math.max(MIN_SPEECH_RMS, this.noise * SPEECH_RATIO);
-    this.noise = level < this.noise ? this.noise * 0.7 + level * 0.3 : this.noise * 1.003;
+    if (level < this.noise) {
+      this.noise = this.noise * 0.7 + level * 0.3;
+    } else if (!this.speaking) {
+      this.noise = Math.min(level, this.noise * 1.003);
+    } else {
+      if (level <= MAX_SPEECH_NOISE && this.flatRef > 0 && level <= this.flatRef * FLAT_RATIO && this.flatRef <= level * FLAT_RATIO) {
+        this.flatFrames++;
+      } else {
+        this.flatFrames = 0;
+        this.flatRef = level;
+      }
+      if (this.flatFrames >= this.flatLimit) {
+        this.noise = Math.min(level, this.noise * 1.003);
+      }
+    }
     if (!this.speaking) {
       this.ring.push(f.slice());
       if (this.ring.length > this.preRollFrames + START_FRAMES) this.ring.shift();
@@ -77,6 +99,8 @@ export class Vad {
       if (this.loud >= START_FRAMES) {
         this.speaking = true;
         this.quiet = 0;
+        this.flatFrames = 0;
+        this.flatRef = level;
         for (const r of this.ring) out.push({ type: "audio", pcm: r });
         this.ring = [];
       }
@@ -87,6 +111,8 @@ export class Vad {
     if (this.quiet >= this.hangoverFrames) {
       this.speaking = false;
       this.loud = 0;
+      this.flatFrames = 0;
+      this.flatRef = 0;
       out.push({ type: "end" });
     }
   }

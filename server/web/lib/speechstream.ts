@@ -16,26 +16,85 @@ export function markStreamUnavailable() { unavailableUntil = Date.now() + UNAVAI
 /// 最近试过、识别服务没有实时接口（App 里经 App 转发时也看这个）
 export function streamRecentlyUnavailable(): boolean { return Date.now() < unavailableUntil; }
 
-/// 抽样到 16 kHz（每个输出样本取对应输入的平均值），转成 16 位整数
+/// 优先使用 16 kHz 原生采样率让浏览器内置多相重采样器工作；不支持时回退默认采样率并由抗混叠 Downsampler 处理。
+export function createSpeechAudioContext(): AudioContext {
+  try {
+    return new AudioContext({ sampleRate: STREAM_RATE });
+  } catch {
+    return new AudioContext();
+  }
+}
+
+/// 抽样到 16 kHz 并转成 16 位整数：输入采样率高于 16 kHz 时先过二阶 Butterworth 抗混叠低通滤波（截止 7.2 kHz）再线性插值降采样，
+/// 避免高频混叠进 0–8 kHz 语音频段影响擦音/塞擦音识别。
 export class Downsampler {
-  private acc = 0;
-  private n = 0;
-  private t = 0;
   private readonly ratio: number;
-  constructor(inputRate: number) { this.ratio = Math.max(1, inputRate / STREAM_RATE); }
+  private readonly needFilter: boolean;
+  private readonly b0: number;
+  private readonly b1: number;
+  private readonly b2: number;
+  private readonly a1: number;
+  private readonly a2: number;
+  private z1 = 0;
+  private z2 = 0;
+  private prev = 0;
+  private hasPrev = false;
+  private phase = 0;
+
+  constructor(inputRate: number) {
+    this.ratio = Math.max(1, inputRate / STREAM_RATE);
+    this.needFilter = inputRate > STREAM_RATE * 1.01;
+    if (this.needFilter) {
+      const fc = Math.min(STREAM_RATE * 0.45, inputRate * 0.45);
+      const w0 = (2 * Math.PI * fc) / inputRate;
+      const cos = Math.cos(w0);
+      const alpha = Math.sin(w0) / Math.SQRT2;
+      const a0 = 1 + alpha;
+      this.b0 = ((1 - cos) / 2) / a0;
+      this.b1 = (1 - cos) / a0;
+      this.b2 = this.b0;
+      this.a1 = (-2 * cos) / a0;
+      this.a2 = (1 - alpha) / a0;
+    } else {
+      this.b0 = 1;
+      this.b1 = this.b2 = this.a1 = this.a2 = 0;
+    }
+  }
+
   push(input: Float32Array): Int16Array {
-    const out = new Int16Array(Math.ceil(input.length / this.ratio) + 1);
+    if (!input.length) return new Int16Array(0);
+    if (!this.needFilter) {
+      const out = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+      }
+      return out;
+    }
+    const out = new Int16Array(Math.ceil(input.length / this.ratio) + 2);
     let k = 0;
     for (let i = 0; i < input.length; i++) {
-      this.acc += input[i];
-      this.n++;
-      if (++this.t >= this.ratio) {
-        this.t -= this.ratio;
-        const s = Math.max(-1, Math.min(1, this.acc / this.n));
-        out[k++] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        this.acc = 0;
-        this.n = 0;
+      const x = input[i];
+      const y = this.b0 * x + this.z1;
+      this.z1 = this.b1 * x - this.a1 * y + this.z2;
+      this.z2 = this.b2 * x - this.a2 * y;
+      if (!this.hasPrev) {
+        this.prev = y;
+        this.hasPrev = true;
+        this.phase = 0;
+        const s = Math.max(-1, Math.min(1, y));
+        out[k++] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+        this.phase += this.ratio;
+        continue;
       }
+      while (this.phase <= 1) {
+        const interp = this.prev + (y - this.prev) * this.phase;
+        const s = Math.max(-1, Math.min(1, interp));
+        out[k++] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+        this.phase += this.ratio;
+      }
+      this.phase -= 1;
+      this.prev = y;
     }
     return out.slice(0, k);
   }
@@ -56,26 +115,114 @@ export function pcmWav(chunks: Int16Array[]): Blob {
   return new Blob([buf], { type: "audio/wav" });
 }
 
-/// 从麦克风取 PCM（ScriptProcessor：各浏览器都支持，不需要单独的脚本文件）
+const WORKLET_NAME = "ardelva-pcm-capture";
+const WORKLET_SOURCE = `
+class ArdelvaPcmProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.target = Math.max(128, Math.round(sampleRate * 0.02));
+    this.buf = new Float32Array(this.target);
+    this.pos = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch || !ch.length) return true;
+    let i = 0;
+    while (i < ch.length) {
+      const take = Math.min(this.target - this.pos, ch.length - i);
+      this.buf.set(ch.subarray(i, i + take), this.pos);
+      this.pos += take;
+      i += take;
+      if (this.pos >= this.target) {
+        const out = this.buf;
+        this.port.postMessage(out, [out.buffer]);
+        this.buf = new Float32Array(this.target);
+        this.pos = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("${WORKLET_NAME}", ArdelvaPcmProcessor);
+`;
+const workletModules = new WeakMap<AudioContext, Promise<boolean>>();
+
+function ensureWorklet(ctx: AudioContext): Promise<boolean> {
+  const cached = workletModules.get(ctx);
+  if (cached) return cached;
+  if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined" || typeof Blob === "undefined" || typeof URL?.createObjectURL !== "function") {
+    const no = Promise.resolve(false);
+    workletModules.set(ctx, no);
+    return no;
+  }
+  const url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: "application/javascript" }));
+  const p = ctx.audioWorklet.addModule(url).then(() => true, () => false).finally(() => URL.revokeObjectURL(url));
+  workletModules.set(ctx, p);
+  return p;
+}
+
+/// 从麦克风取 PCM：优先使用独立音频线程的 AudioWorkletNode（约 20 ms 帧、不阻塞主线程渲染），
+/// 不支持或受限环境自动回退 ScriptProcessorNode。
 export class PcmCapture {
-  private node: ScriptProcessorNode | null = null;
+  private worklet: AudioWorkletNode | null = null;
+  private legacy: ScriptProcessorNode | null = null;
+  private mute: GainNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-  constructor(ctx: AudioContext, stream: MediaStream, onPcm: (pcm: Int16Array) => void) {
+  private stopped = false;
+
+  constructor(private ctx: AudioContext, stream: MediaStream, private onPcm: (pcm: Int16Array) => void) {
     const down = new Downsampler(ctx.sampleRate);
     this.source = ctx.createMediaStreamSource(stream);
-    this.node = ctx.createScriptProcessor(4096, 1, 1);
-    this.node.onaudioprocess = (e) => {
-      const pcm = down.push(e.inputBuffer.getChannelData(0));
-      if (pcm.length) onPcm(pcm);
-    };
-    this.source.connect(this.node);
-    // 要接到输出才会运行；输出缓冲区是静音
-    this.node.connect(ctx.destination);
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      void ensureWorklet(ctx).then((ok) => {
+        if (this.stopped || !this.source) return;
+        if (!ok) { this.attachLegacy(down); return; }
+        try {
+          const node = new AudioWorkletNode(this.ctx, WORKLET_NAME, { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+          node.port.onmessage = (e: MessageEvent<Float32Array>) => {
+            if (this.stopped || !(e.data instanceof Float32Array)) return;
+            const pcm = down.push(e.data);
+            if (pcm.length) this.onPcm(pcm);
+          };
+          const mute = this.ctx.createGain();
+          mute.gain.value = 0;
+          this.source.connect(node);
+          node.connect(mute);
+          mute.connect(this.ctx.destination);
+          this.worklet = node;
+          this.mute = mute;
+        } catch {
+          this.attachLegacy(down);
+        }
+      });
+    } else {
+      this.attachLegacy(down);
+    }
   }
+
+  private attachLegacy(down: Downsampler) {
+    if (this.stopped || !this.source) return;
+    const size = this.ctx.sampleRate <= STREAM_RATE * 1.1 ? 1024 : 2048;
+    const node = this.ctx.createScriptProcessor(size, 1, 1);
+    node.onaudioprocess = (e) => {
+      if (this.stopped) return;
+      const pcm = down.push(e.inputBuffer.getChannelData(0));
+      if (pcm.length) this.onPcm(pcm);
+    };
+    this.source.connect(node);
+    // 要接到输出才会运行；输出缓冲区是静音
+    node.connect(this.ctx.destination);
+    this.legacy = node;
+  }
+
   stop() {
-    if (this.node) this.node.onaudioprocess = null;
-    try { this.source?.disconnect(); this.node?.disconnect(); } catch { /* 忽略 */ }
-    this.node = null;
+    this.stopped = true;
+    if (this.worklet) this.worklet.port.onmessage = null;
+    if (this.legacy) this.legacy.onaudioprocess = null;
+    try { this.source?.disconnect(); this.worklet?.disconnect(); this.legacy?.disconnect(); this.mute?.disconnect(); } catch { /* 忽略 */ }
+    this.worklet = null;
+    this.legacy = null;
+    this.mute = null;
     this.source = null;
   }
 }
@@ -87,8 +234,8 @@ export type StreamEvent =
   | { type: "partial"; sentence: number; text: string; revision?: number; stable_chars?: number; final?: boolean; provisional?: boolean }
   | { type: "done"; text: string }
   | { type: "error"; message: string }
-  /// disabled：用户在识别服务里关掉了实时识别（不记成没有实时接口，打开后马上就用）
-  | { type: "unavailable"; reason: string; disabled?: boolean };
+  /// disabled：用户在识别服务里关掉了实时识别；transient：瞬时超时/5xx（不记成永久没有实时接口）
+  | { type: "unavailable"; reason: string; disabled?: boolean; transient?: boolean };
 
 /// 实时识别的连接：浏览器里就是 WebSocket；App 里网页连不了服务器，由 App 转发（server/web/embed/editor.tsx）。
 /// readyState 和 WebSocket 一样：0 连接中、1 已连上、2/3 关了。onmessage / onclose 置空后不再回调

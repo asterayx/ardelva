@@ -27,7 +27,7 @@ try {
         window.render = n => root.render(createElement(MessageList, {
           id: "c", run, messages: [user, { role: "assistant", id: "a", text: "回复".repeat(n), reasoning: "思考中".repeat(n), toolCalls: [] }]
         }));
-        window.renderRun = (run, messages) => root.render(createElement(MessageList, { id: "c", run, messages }));
+        window.renderRun = (run, messages, id = "c") => root.render(createElement(MessageList, { id, run, messages }));
         window.renderComposer = (running = false) => root.render(createElement("div", { className: "convs-main", style: { display: "flex", flexDirection: "column", flex: 1, justifyContent: "flex-end" } },
           createElement(Composer, { running, onSend: async () => undefined, onStop: () => undefined })));
         RUN_CHECK.every = 100;
@@ -190,7 +190,7 @@ try {
       API.send = () => sendReq.promise;
       const syncRender = () => {
         const s = useStore.getState();
-        window.renderRun(s.runs["c-retry"] ?? null, s.messages["c-retry"] ?? []);
+        window.renderRun(s.runs["c-retry"] ?? null, s.messages["c-retry"] ?? [], "c-retry");
       };
       useStore.setState(s => ({ messages: { ...s.messages, "c-retry": [] }, runs: { ...s.runs, "c-retry": null } }));
       const unsub = useStore.subscribe(syncRender);
@@ -203,11 +203,13 @@ try {
         await new Promise(requestAnimationFrame);
         await new Promise(requestAnimationFrame);
         const duringPrepare = document.querySelectorAll(".run-retry").length;
+        const workingDuringPrepare = document.querySelectorAll(".working").length;
         prep.resolve(undefined);
         await new Promise(r => setTimeout(r, 20));
         syncRender();
         await new Promise(requestAnimationFrame);
         const duringSend = document.querySelectorAll(".run-retry").length;
+        const workingDuringSend = document.querySelectorAll(".working").length;
         sendReq.resolve({ ok: true, run: startedRun });
         await sending;
         syncRender();
@@ -228,12 +230,12 @@ try {
         syncRender();
         await new Promise(requestAnimationFrame);
         const afterError = document.querySelectorAll(".run-retry").length;
-        return { duringPrepare, duringSend, afterReceipt, hasRun, afterError };
+        return { duringPrepare, workingDuringPrepare, duringSend, workingDuringSend, afterReceipt, hasRun, afterError };
       } finally {
         unsub();
       }
     });
-    assert.deepEqual(retryStates, { duringPrepare: 0, duringSend: 0, afterReceipt: 0, hasRun: true, afterError: 1 });
+    assert.deepEqual(retryStates, { duringPrepare: 0, workingDuringPrepare: 1, duringSend: 0, workingDuringSend: 1, afterReceipt: 0, hasRun: true, afterError: 1 });
 
     // 窄屏展开输入（同时显示思考强度 + 执行模式 + 语音 + 停止/发送按钮）时，所有按钮和下拉菜单均不能超出边框或视口
     await page.evaluate(() => {

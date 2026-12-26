@@ -17,6 +17,9 @@ struct SpeechCutter {
     static let speechRatio = 3.2
     static let minSpeechRMS = 160.0
     private static let startMs = 40.0
+    private static let maxSpeechNoise = 800.0
+    private static let flatRatio = 1.8
+    private static let flatMs = 1000.0
 
     private let frameMs: Double
     private let startFrames: Int
@@ -24,10 +27,13 @@ struct SpeechCutter {
     private let minFrames: Int
     private let softFrames: Int
     private let maxFrames: Int
+    private let flatLimit: Int
     private var noise = 60.0
     private(set) var speaking = false
     private var loud = 0
     private var quiet = 0
+    private var flatFrames = 0
+    private var flatRef = 0.0
     private var frames = 0
 
     init(frameMs: Double = 20, minMs: Double = 15000, softMs: Double = 27000, maxMs: Double = 30000, hangoverMs: Double = 500) {
@@ -37,6 +43,7 @@ struct SpeechCutter {
         minFrames = Int((minMs / frameMs).rounded())
         softFrames = Int((softMs / frameMs).rounded())
         maxFrames = Int((maxMs / frameMs).rounded())
+        flatLimit = max(1, Int((Self.flatMs / frameMs).rounded(.up)))
     }
 
     /// 这一段已经录了多少毫秒
@@ -45,14 +52,41 @@ struct SpeechCutter {
     /// 一帧的音量（均方根，16 位整数的刻度：0～32768）
     mutating func push(_ level: Double) -> Step {
         let voiced = level >= max(Self.minSpeechRMS, noise * Self.speechRatio)
-        noise = level < noise ? noise * 0.7 + level * 0.3 : noise * pow(1.003, frameMs / 20)
+        let upStep = pow(1.003, frameMs / 20)
+        if level < noise {
+            noise = noise * 0.7 + level * 0.3
+        } else if !speaking {
+            noise = min(level, noise * upStep)
+        } else {
+            if level <= Self.maxSpeechNoise && flatRef > 0 && level <= flatRef * Self.flatRatio && flatRef <= level * Self.flatRatio {
+                flatFrames += 1
+            } else {
+                flatFrames = 0
+                flatRef = level
+            }
+            if flatFrames >= flatLimit {
+                noise = min(level, noise * upStep)
+            }
+        }
         var step = Step()
         if !speaking {
             loud = voiced ? loud + 1 : 0
-            if loud >= startFrames { speaking = true; quiet = 0; step.started = true }
+            if loud >= startFrames {
+                speaking = true
+                quiet = 0
+                flatFrames = 0
+                flatRef = level
+                step.started = true
+            }
         } else {
             quiet = voiced ? 0 : quiet + 1
-            if quiet >= hangoverFrames { speaking = false; loud = 0; step.ended = true }
+            if quiet >= hangoverFrames {
+                speaking = false
+                loud = 0
+                flatFrames = 0
+                flatRef = 0
+                step.ended = true
+            }
         }
         frames += 1
         let cut = (frames >= minFrames && !speaking) || (frames >= softFrames && !voiced) || frames >= maxFrames
