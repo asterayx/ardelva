@@ -47,12 +47,13 @@ import { Link, useLocation, useSearch } from "wouter";
 import {
   Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2, SlidersHorizontal,
   Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
+  Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
 import { QuoteStatus } from "./QuoteStatus";
 import { usesQuote } from "../../src/tables/special";
 import { SheetTabs } from "./SheetTabs";
-import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
+import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type ColumnSummaryValue, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type SummaryFn, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
 import { auth } from "../lib/api";
@@ -64,6 +65,11 @@ import { viewSource, tableViewSpec } from "../../src/views/protocol";
 import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
 import { t, lang } from "../lib/i18n";
+import {
+  DATE_FILTER_PRESETS, buildFillPlan, buildPastePlan, computeFrozenOffsets, inRange, isSingleCell, normalizeRange,
+  parseClipboardTsv, rangeStats, serializeRangeTsv, summaryFnsForColumn,
+  type CellRange, type RangeStats,
+} from "./tableGridHelpers";
 
 import { tableSource } from "../lib/tables";
 
@@ -79,6 +85,17 @@ const typeLabel = (k: ColumnType) => ({
   text: t("文本"), number: t("数字"), date: t("日期"), select: t("单选"), multi: t("多选"), checkbox: t("勾选"), relation: t("关联"), formula: t("公式"),
 })[k];
 
+const SUMMARY_LABEL: Record<SummaryFn, () => string> = {
+  count: () => t("行数"),
+  count_filled: () => t("已填"),
+  count_empty: () => t("未填"),
+  count_distinct: () => t("去重"),
+  sum: () => t("合计"),
+  avg: () => t("平均"),
+  min: () => t("最小"),
+  max: () => t("最大"),
+};
+
 const OPS: Record<FilterOp, () => string> = {
   eq: () => t("等于"), ne: () => t("不等于"), gt: () => t("大于"), gte: () => t("大于等于"), lt: () => t("小于"), lte: () => t("小于等于"),
   contains: () => t("包含"), not_contains: () => t("不包含"), empty: () => t("为空"), not_empty: () => t("不为空"), in: () => t("是其中之一"),
@@ -87,8 +104,9 @@ function opsFor(c: Column): FilterOp[] {
   switch (c.type) {
     case "number": case "date": return ["eq", "ne", "gt", "gte", "lt", "lte", "empty", "not_empty"];
     case "checkbox": return ["eq", "ne"];
-    case "select": return ["eq", "ne", "empty", "not_empty"];
-    case "multi": case "relation": return ["eq", "ne", "contains", "empty", "not_empty"];
+    case "select": return ["eq", "ne", "in", "empty", "not_empty"];
+    case "multi": return ["eq", "ne", "in", "contains", "empty", "not_empty"];
+    case "relation": return ["eq", "ne", "contains", "empty", "not_empty"];
     case "formula": return ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "not_contains", "empty", "not_empty"];
     default: return ["contains", "not_contains", "eq", "ne", "empty", "not_empty"];
   }
@@ -313,6 +331,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   },[id,listVersion]);
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
+  const [summaries, setSummaries] = useState<Record<string, ColumnSummaryValue>>({});
+  const [undoStack, setUndoStack] = useState<number[][]>([]);
+  const [redoStack, setRedoStack] = useState<number[][]>([]);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [rangeInfo, setRangeInfo] = useState<RangeStats | null>(null);
   const [sourceSeq,setSourceSeq] = useState<number>();
   const [schemaRefresh,refreshSchema]=useState(0);
   const [inserted,setInserted]=useState("");
@@ -320,6 +344,26 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const reqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
+  const summariesRef = useRef<Record<string, SummaryFn> | undefined>(undefined);
+  summariesRef.current = view?.summaries;
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setRangeInfo(null);
+  }, [id]);
+  const pushUndo = useCallback((logIds?: number[]) => {
+    if (!logIds?.length) return;
+    setUndoStack((s) => [...s.slice(-39), logIds]);
+    setRedoStack([]);
+  }, []);
+  const refreshSummaries = useCallback((specOverride?: Record<string, SummaryFn>) => {
+    if (!view) return;
+    const spec = specOverride ?? summariesRef.current;
+    if (!spec || !Object.keys(spec).length) { setSummaries({}); return; }
+    Tables.summaries(id, {
+      filters: view.filters, match: view.match, search: search.trim() || undefined, summaries: spec,
+    }).then((r) => setSummaries(r.summaries)).catch(() => undefined);
+  }, [id, view?.id, viewKey, search]);
   const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }) => {
     if (!view) return;
     const req = ++reqRef.current;
@@ -330,23 +374,25 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setRowError(null);
     setPaging(true);
     try {
-      const query = (offset: number) => Tables.query(id, {
+      const curSummaries = summariesRef.current;
+      const query = (offset: number, withSummaries = false) => Tables.query(id, {
         filters: view.filters, match: view.match, sorts: view.sorts,
         search: search.trim() || undefined, offset,
         limit: depth<=FIRST_PAGE ? FIRST_PAGE : Math.min(1000,Math.max(PAGE,depth-offset)),
+        ...(withSummaries && curSummaries && Object.keys(curSummaries).length ? { summaries: curSummaries } : {}),
       });
-      let r = await query(previous?.rows.length ?? 0);
+      let r = await query(previous?.rows.length ?? 0, !previous);
       if (req !== reqRef.current) return;
       // 版本变化后的偏移量不再可靠。重新定位到第一页，不拼接两个版本。
       if (previous && previous.seq !== r.seq) {
         previous = undefined;
-        r = await query(0);
+        r = await query(0, true);
         if (req !== reqRef.current) return;
       }
       const next = previous ? [...previous.rows, ...r.rows] : r.rows;
       // 保持当前浏览深度。全部页面属于同一快照后再替换，避免刷新时滚动条缩回第一页。
       while (!previous && next.length < Math.min(depth, r.total)) {
-        const page = await query(next.length);
+        const page = await query(next.length, false);
         if (req !== reqRef.current) return;
         if (page.seq !== r.seq || !page.rows.length)
           throw Error(t("表格已变化，请重新加载。"));
@@ -362,11 +408,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       setSourceSeq(r.seq);
       setRows(merged);
       setTotal(r.total);
+      if (!previous) setSummaries(r.summaries ?? {});
     } catch (e) {
       if (req === reqRef.current) setRowError({ message: errorText(e), append });
     }
     finally { if (req === reqRef.current) setPaging(false); }
-  }, [id, view?.id, viewKey, search,inserted]);
+  }, [id, view?.id, viewKey, search, inserted]);
   useEffect(() => {
     setPaging(true);
     // Coalesce the write response and the matching change notification.
@@ -379,6 +426,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setTotal(0);
     setLoaded(false);
     setRowError(null);
+    setSummaries({});
+    setRangeInfo(null);
   }, [id, view?.id, viewKey, search]);
 
   // 视图改了：先在本地生效，停一会儿再存到服务器
@@ -401,8 +450,23 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         }
       });
     };
-    if (patch.paint) persist();
+    if (patch.paint || patch.summaries !== undefined || patch.frozen !== undefined || patch.wrap !== undefined) persist();
     else saveTimer.current=setTimeout(persist,500);
+  };
+  const setColumnSummary = (colId: string, fn: SummaryFn | null) => {
+    if (!view) return;
+    const next: Record<string, SummaryFn> = { ...(view.summaries ?? {}) };
+    if (fn) next[colId] = fn;
+    else delete next[colId];
+    setView({ summaries: Object.keys(next).length ? next : undefined });
+    refreshSummaries(next);
+  };
+  const toggleColumnWrap = (colId: string) => {
+    if (!view) return;
+    const next: Record<string, boolean> = { ...(view.wrap ?? {}) };
+    if (next[colId]) delete next[colId];
+    else next[colId] = true;
+    setView({ wrap: Object.keys(next).length ? next : undefined });
   };
   const paint=useTablePaint(view?.paint,next=>setView({paint:next}),selected,()=>{setSelecting(false);setMerging(false);});
   const setViews = async (views: TableView[], select?: string): Promise<boolean> => {
@@ -422,9 +486,109 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const columns = useMemo(() => (meta && view ? meta.columns.filter((c) => !view.hidden.includes(c.id)) : []), [meta, view]);
 
   const replaceRow = (r: RowOut) => setRows((list) => list.map((x) => (x.id === r.id && x.rev <= r.rev ? r : x)));
-  const save = async (rowId: string, colId: string, value: unknown) => {
-    try { replaceRow(await Tables.updateRow(id, rowId, { [colId]: value })); } catch (e) { toast(errorText(e), undefined, { error: true }); }
+  const replaceRows = (updated: RowOut[]) => {
+    if (!updated.length) return;
+    const byId = new Map(updated.map((r) => [r.id, r]));
+    setRows((list) => list.map((x) => {
+      const next = byId.get(x.id);
+      return next && x.rev <= next.rev ? next : x;
+    }));
   };
+  const save = async (rowId: string, colId: string, value: unknown) => {
+    try {
+      const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value } }]);
+      replaceRows(res.rows);
+      pushUndo(res.logIds);
+      if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
+    } catch (e) { toast(errorText(e), undefined, { error: true }); }
+  };
+  const saveBatch = async (
+    updates: { id: string; values: Record<string, unknown> }[],
+    inserts: Record<string, unknown>[] = [],
+    message?: string,
+  ): Promise<boolean> => {
+    if (!updates.length && !inserts.length) return false;
+    try {
+      const allLogs: number[] = [];
+      if (updates.length) {
+        const res = await Tables.updateRows(id, updates);
+        replaceRows(res.rows);
+        allLogs.push(...res.logIds);
+      }
+      if (inserts.length) {
+        const res = await Tables.insert(id, inserts);
+        if (res.logIds?.length) allLogs.push(...res.logIds);
+        setRows((list) => {
+          const seen = new Set(list.map((r) => r.id));
+          const added = res.rows.filter((r) => !seen.has(r.id));
+          return added.length ? [...list, ...added] : list;
+        });
+        setTotal((n) => n + res.rows.length);
+      }
+      pushUndo(allLogs);
+      if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
+      if (message) toast(message);
+      return true;
+    } catch (e) {
+      toast(errorText(e), undefined, { error: true });
+      return false;
+    }
+  };
+  const undo = useCallback(async () => {
+    if (undoBusy || !undoStack.length) return;
+    const frame = undoStack[undoStack.length - 1];
+    setUndoBusy(true);
+    try {
+      const res = await Tables.restoreLogs(id, frame);
+      setUndoStack((s) => s.slice(0, -1));
+      if (res.logIds.length) setRedoStack((s) => [...s.slice(-39), res.logIds]);
+      toast(t("已撤销"));
+      void loadRows();
+    } catch (e) {
+      setUndoStack((s) => s.slice(0, -1));
+      toast(errorText(e), undefined, { error: true });
+    } finally {
+      setUndoBusy(false);
+    }
+  }, [id, undoBusy, undoStack, loadRows]);
+  const redo = useCallback(async () => {
+    if (undoBusy || !redoStack.length) return;
+    const frame = redoStack[redoStack.length - 1];
+    setUndoBusy(true);
+    try {
+      const res = await Tables.restoreLogs(id, frame);
+      setRedoStack((s) => s.slice(0, -1));
+      if (res.logIds.length) setUndoStack((s) => [...s.slice(-39), res.logIds]);
+      toast(t("已重做"));
+      void loadRows();
+    } catch (e) {
+      setRedoStack((s) => s.slice(0, -1));
+      toast(errorText(e), undefined, { error: true });
+    } finally {
+      setUndoBusy(false);
+    }
+  }, [id, undoBusy, redoStack, loadRows]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.altKey) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest("input, textarea, select, [contenteditable='true'], .modal-scrim")) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) {
+        if (!undoStack.length) return;
+        e.preventDefault();
+        void undo();
+      } else if ((key === "z" && e.shiftKey) || (key === "y" && !e.metaKey)) {
+        if (!redoStack.length) return;
+        e.preventDefault();
+        void redo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo, redo, undoStack.length, redoStack.length]);
 
   const creatingRow=useRef(false);
   const [deleting,setDeleting]=useState(false);
@@ -444,7 +608,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     creatingRow.current=true;
     const now=Date.now();
     const draft:RowOut={id:"",rev:0,seq:0,created:now,mtime:now,links:{},values:values as RowOut["values"]};
-    const ready=Tables.insert(id,[values]).then(result=>result.rows[0]);
+    const ready=Tables.insert(id,[values]).then(result=>{
+      pushUndo(result.logIds);
+      return result.rows[0];
+    });
     const creating={draft,ready};
     setRowDialog(creating);
     try {
@@ -454,6 +621,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         setRows(list=>list.some(r=>r.id===row.id)?list:[...list,row]);
         setTotal(n=>n+1);
       }
+      if (view.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) {
       setRowDialog(old=>old===creating?null:old);
       toast(errorText(e), undefined, { error: true });
@@ -472,12 +640,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         return;
       }
       setDeleting(true);
-      await Tables.deleteRows(id, chosen, sourceSeq);
+      const res = await Tables.deleteRows(id, chosen, sourceSeq);
+      pushUndo(res.logIds);
       setSelected(new Set());
       if(snapshot.current.rows===rows){
         setRows(list=>list.filter(r=>!selection.has(r.id)));
         setTotal(n=>Math.max(0,n-ids.length));
       }
+      if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) { toast(errorText(e)); void loadRows(); }
     finally { setDeleting(false); }
   };
@@ -562,8 +732,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     ]);
   };
 
+  const ordered = !view?.sorts.length && !view?.filters.length && !search.trim();
   const arrange=useArrange({id,table:meta,columns,rows,total,selected,
-    ordered:!view?.sorts.length&&!view?.filters.length&&!search.trim(),open:setRowDialog,
+    ordered,open:setRowDialog,
     remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta});
   useEffect(()=>{setMerging(false);paint.setActive(false);},[view?.id,viewKey,search]);
   if (missing) {
@@ -583,6 +754,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (next) { setSelecting(false); paint.setActive(false); }
     setMerging(next);
   };
+  const hasWrap = columns.some((c) => !!view.wrap?.[c.id]);
+  const effectiveRowHeight = hasWrap ? Math.max(density.height, 56) : density.height;
+  const frozenCount = view.frozen ?? 1;
 
   return (
     <>
@@ -646,14 +820,19 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             {search && <button className="icon-btn xs" onClick={() => setSearch("")} aria-label={t("清除")}><X size={12} /></button>}
           </div>
           <span className="dt-space" />
+          {(undoStack.length > 0 || redoStack.length > 0) && <>
+            <button className="icon-btn" disabled={undoBusy || !undoStack.length} title={t("撤销")} aria-label={t("撤销")} onClick={() => void undo()}><Undo2 size={15} /></button>
+            <button className="icon-btn" disabled={undoBusy || !redoStack.length} title={t("重做")} aria-label={t("重做")} onClick={() => void redo()}><Redo2 size={15} /></button>
+          </>}
           {merging && <button className="icon-btn dt-active" aria-label={t("合并或拆分单元格")} title={t("合并或拆分单元格")} aria-pressed={true} onClick={()=>setMerging(false)}><Combine size={16}/></button>}
           {paint.active && <button className="icon-btn dt-paint" aria-label={t("颜色与对齐")} title={t("颜色与对齐")} aria-pressed={true} onClick={()=>paint.setActive(false)}><Palette size={16}/></button>}
           <button aria-label={t("格式")} title={t("格式")} aria-expanded={pop?.kind === "format"}
-            className={`btn sm ${merging || paint.active || density.mode !== "standard" ? "dt-active" : "ghost"}`}
+            className={`btn sm ${merging || paint.active || density.mode !== "standard" || frozenCount !== 1 ? "dt-active" : "ghost"}`}
             onClick={(e) => setPop(pop?.kind === "format" ? null : { kind: "format", anchor: e.currentTarget })}>
             <SlidersHorizontal size={14} /><span className="dt-tool-label">{t("格式")}</span>
           </button>
           {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
+          {selected.size > 0 && <button className="btn sm ghost" onClick={() => setBulkEditOpen(true)}><Pencil size={14} />{t("批量修改")}</button>}
           {selected.size > 0 && <button className="btn sm danger" disabled={deleting} aria-busy={deleting} onClick={()=>void deleteSelected()}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
@@ -681,8 +860,19 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
         {(loaded || !rowError) && <Grid density={density.mode} total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
-          ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
-          onSave={save} rowMenu={arrange.rowMenu} drop={arrange.drop} onAddRow={addRow}
+          ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={effectiveRowHeight} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+          summaries={summaries} onSetSummary={setColumnSummary} ordered={ordered}
+          onSave={save} onSaveBatch={saveBatch} onOpenRow={(rid) => setRowDialog(rid)} onHistory={(rid) => setHistory({ row: rid })}
+          onInsertRelative={async (anchorId, below) => {
+            try {
+              const res = await Tables.insert(id, [{}], below ? anchorId : null, below ? undefined : anchorId);
+              pushUndo(res.logIds);
+              setInserted(res.rows[0].id);
+              refreshSchema((n) => n + 1);
+            } catch (e) { toast(errorText(e), undefined, { error: true }); }
+          }}
+          onRangeInfo={setRangeInfo}
+          rowMenu={arrange.rowMenu} drop={arrange.drop} onAddRow={addRow}
           inserted={inserted} doneInsert={()=>setInserted("")}
           merging={merging} finishMerge={merges=>{
             setMerging(false);
@@ -690,6 +880,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           }}
           onColumnMenu={(el, c) => paint.active ? paint.open({col:c.id,label:c.name}) : ctx.open(el, [
             { label:t("整列颜色与对齐"),icon:Palette,run:()=>paint.open({col:c.id,label:c.name}) },
+            { label: view.wrap?.[c.id] ? t("取消自动换行") : t("自动换行"), icon: WrapText, run: () => toggleColumnWrap(c.id) },
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
             { label: t("升序排列"), icon: ArrowUp, run: () => setView({ sorts: [{ column: c.id }] }) },
             { label: t("降序排列"), icon: ArrowDown, run: () => setView({ sorts: [{ column: c.id, desc: true }] }) },
@@ -714,6 +905,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
               <button className="btn sm" disabled={paging} onClick={() => void loadRows(rowError.append ? { rows, seq: sourceSeq } : undefined)}>{t("重试")}</button>
             </div>}
             {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
+            {rangeInfo && rangeInfo.count > 1 && (
+              <span className="dt-range-stats">
+                {t("已选 {n} 格", { n: rangeInfo.count })}
+                {rangeInfo.numericCount > 0 && ` · ${t("合计")} ${Number(rangeInfo.sum.toFixed(4)).toLocaleString()} · ${t("平均")} ${Number(rangeInfo.avg.toFixed(4)).toLocaleString()}`}
+              </span>
+            )}
             {!rowError && rows.length < total && <button className="btn sm ghost" disabled={paging} onClick={() => void loadRows({ rows, seq: sourceSeq })}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
             {usesQuote(meta) && <QuoteStatus refresh={refreshFx}/>}
           </div>
@@ -721,19 +918,37 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
       {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}
+      {bulkEditOpen && selected.size > 0 && (
+        <BulkEditDialog table={meta} count={selected.size} onClose={() => setBulkEditOpen(false)} onApply={async (colId, value) => {
+          const ids = [...selected];
+          const ok = await saveBatch(ids.map((rid) => ({ id: rid, values: { [colId]: value } })), [], t("已修改 {n} 行", { n: ids.length }));
+          if (ok) { setBulkEditOpen(false); setSelected(new Set()); }
+        }} />
+      )}
       {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}
         prepare={() => tableSource(id, view, [], sourceSeq)}
         onSubmit={(prompt, attachments, source) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), source, prompt, attachments }); }} />}
-      {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); }} /></Popover>}
+      {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={500}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); }} /></Popover>}
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>
         <FieldsEditor moveTo={ids=>{setPop(null);arrange.moveTo(ids)}} table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
       </Popover>}
-      {pop?.kind === "format" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={248}>
+      {pop?.kind === "format" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={264}>
         <div className="dt-editor">
           <div className="field" style={{ margin: 0 }}>
             <span>{t("行高")}</span>
             {density.picker}
+          </div>
+          <div className="field" style={{ margin: 0 }}>
+            <span>{t("冻结列")}</span>
+            <div className="segmented" role="group" aria-label={t("冻结列")}>
+              {([0, 1, 2, 3] as const).map((n) => (
+                <button key={n} type="button" className={frozenCount === n ? "on" : ""} aria-pressed={frozenCount === n}
+                  onClick={() => setView({ frozen: n === 1 ? undefined : n })}>
+                  {n === 0 ? t("无") : t("{n} 列", { n })}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="dt-picker-list">
             <button type="button" className="dt-picker-item" aria-pressed={paint.active} onClick={() => { setPop(null); paint.trigger(); }}>
@@ -802,7 +1017,15 @@ type GridProps={
   total:number; paging:boolean; more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
+  summaries: Record<string, ColumnSummaryValue>;
+  onSetSummary: (colId: string, fn: SummaryFn | null) => void;
+  ordered: boolean;
   onSave: (rowId: string, colId: string, v: unknown) => Promise<void>;
+  onSaveBatch: (updates: { id: string; values: Record<string, unknown> }[], inserts?: Record<string, unknown>[], message?: string) => Promise<boolean>;
+  onOpenRow: (rowId: string) => void;
+  onHistory: (rowId: string) => void;
+  onInsertRelative: (anchorId: string, below: boolean) => Promise<void>;
+  onRangeInfo: (stats: RangeStats | null) => void;
   rowMenu:(el:HTMLElement,i:number)=>void;drop:Drop;onAddRow:()=>void;
   inserted:string;doneInsert:()=>void;merging:boolean;finishMerge:(merges?:Merge[])=>void;
   onColumnMenu: (el: HTMLElement, c: Column) => void; onAddColumn: () => void;
@@ -819,6 +1042,12 @@ function Grid(props:GridProps){
     onAddColumn:()=>latest.current.onAddColumn(),
     onResize:(id:string,w:number)=>latest.current.onResize(id,w),
     onSave:(r:string,c:string,v:unknown)=>latest.current.onSave(r,c,v),
+    onSaveBatch:(u:{id:string;values:Record<string,unknown>}[],ins?:Record<string,unknown>[],msg?:string)=>latest.current.onSaveBatch(u,ins,msg),
+    onSetSummary:(colId:string,fn:SummaryFn|null)=>latest.current.onSetSummary(colId,fn),
+    onOpenRow:(rid:string)=>latest.current.onOpenRow(rid),
+    onHistory:(rid:string)=>latest.current.onHistory(rid),
+    onInsertRelative:(anchorId:string,below:boolean)=>latest.current.onInsertRelative(anchorId,below),
+    onRangeInfo:(stats:RangeStats|null)=>latest.current.onRangeInfo(stats),
     openPaint:(x:PaintTarget)=>latest.current.openPaint(x),
     onAddRow:()=>latest.current.onAddRow(),
     drop:((...args)=>latest.current.drop(...args)) as Drop,
@@ -829,9 +1058,17 @@ function Grid(props:GridProps){
   }),[]);
   return <GridWindow {...props} {...actions} more={props.more?actions.more:undefined}/>;
 }
-const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
-  const [editing, setEditing] = useState<{ row: string; col: string } | null>(null);
+
+type RowRangeSlice = { left: number; right: number; topEdge: boolean; bottomEdge: boolean; handleCol: number };
+type RowFillSlice = { left: number; right: number };
+
+const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, summaries, onSetSummary, ordered, onSave, onSaveBatch, onOpenRow, onHistory, onInsertRelative, onRangeInfo, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
+  const [editing, setEditing] = useState<{ row: string; col: string; seed?: string } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
+  const [range, setRange] = useState<CellRange | null>(null);
+  const [fillPreview, setFillPreview] = useState<CellRange | null>(null);
+  const draggedRangeRef = useRef(false);
+  const cellCtx = useContextMenu();
   const spans=useMemo(()=>spanIndex(view.merges,rows,columns),[view.merges,rows,columns]);
   const [corner,setCorner]=useState<CellKey>();
   useEffect(()=>{
@@ -840,6 +1077,11 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     window.addEventListener("keydown",escape);
     return ()=>window.removeEventListener("keydown",escape);
   },[merging,finishMerge]);
+  useEffect(() => { setRange(null); setFillPreview(null); }, [table.id, view.id]);
+  useEffect(() => {
+    if (!range || isSingleCell(range)) { onRangeInfo(null); return; }
+    onRangeInfo(rangeStats(range, rows, columns));
+  }, [range, rows, columns, onRangeInfo]);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
   const box=useRef<HTMLDivElement>(null);
@@ -871,33 +1113,37 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     observer.observe(box.current!);
     return ()=>observer.disconnect();
   },[]);
+  const frozen = useMemo(
+    () => computeFrozenOffsets(columns, view.widths, defaultWidth, view.frozen ?? 1, 44),
+    [columns, view.widths, view.frozen],
+  );
   const windowSize=Math.ceil(height/rowHeight)+18;
   const colVirtual = columns.length > 24 && !(view.merges?.length);
   const colMetrics = useMemo(() => {
     if (!colVirtual) return null;
     const widths = columns.map((c, i) => view.widths?.[c.id] ?? defaultWidth(c, i === 0));
-    const offsets: number[] = [0];
+    const offsets: number[] = new Array(widths.length).fill(0);
     let x = 0;
-    for (let i = 1; i < widths.length; i++) {
+    for (let i = frozen.count; i < widths.length; i++) {
       offsets[i] = x;
       x += widths[i];
     }
     return { widths, offsets, totalScrollable: x };
-  }, [colVirtual, columns, view.widths]);
+  }, [colVirtual, columns, view.widths, frozen.count]);
   const colWindow: ColWindow | undefined = useMemo(() => {
     if (!colMetrics) return undefined;
     const overscan = 360;
     const minX = Math.max(0, scrollLeft - overscan);
     const maxX = scrollLeft + viewportWidth + overscan;
-    let cStart = 1;
+    let cStart = frozen.count;
     while (cStart < columns.length && colMetrics.offsets[cStart] + colMetrics.widths[cStart] < minX) cStart++;
     let cEnd = cStart;
     while (cEnd < columns.length && colMetrics.offsets[cEnd] <= maxX) cEnd++;
-    if (cEnd <= cStart && columns.length > 1) cEnd = Math.min(columns.length, cStart + 1);
-    const leftWidth = cStart > 1 ? colMetrics.offsets[cStart] : 0;
+    if (cEnd <= cStart && columns.length > frozen.count) cEnd = Math.min(columns.length, cStart + 1);
+    const leftWidth = cStart > frozen.count ? colMetrics.offsets[cStart] : 0;
     const rightWidth = cEnd < columns.length ? colMetrics.totalScrollable - colMetrics.offsets[cEnd] : 0;
     return { start: cStart, end: cEnd, leftWidth, rightWidth };
-  }, [colMetrics, scrollLeft, viewportWidth, columns.length]);
+  }, [colMetrics, scrollLeft, viewportWidth, columns.length, frozen.count]);
   // Reconcile the real offset after a page/resize as well as on scroll.
   // WebKit can coalesce scroll events with a layout change.
   useEffect(()=>{
@@ -930,7 +1176,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   const start=Math.max(0,Math.min(rows.length-windowSize,first-8));
   const end=Math.min(rows.length,start+windowSize);
   const count = colWindow
-    ? 2 + 1 + (colWindow.leftWidth > 0 ? 1 : 0) + (colWindow.end - colWindow.start) + (colWindow.rightWidth > 0 ? 1 : 0)
+    ? 2 + frozen.count + (colWindow.leftWidth > 0 ? 1 : 0) + (colWindow.end - colWindow.start) + (colWindow.rightWidth > 0 ? 1 : 0)
     : columns.length + 2;
   // WebKit can discard empty table rows during virtual scrolling.
   const spacer=(n:number)=><tr aria-hidden="true"><td colSpan={count}
@@ -962,17 +1208,29 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   };
   const editable=(c:Column,row?:RowOut)=>c.type!=="formula" || !!(c.formula==='""' && c.sheetOps && row &&
     !c.sheetOps[row.id] && Object.values(c.sheetOps).some(op=>op.kind==="block"));
+  const formatCellPlain = (c: Column, record: RowOut): string => {
+    if (record.errors?.[c.id]) return record.errors[c.id];
+    if (c.type === "relation") return (record.links[c.id] ?? []).filter((l) => !l.missing).map((l) => l.title).join(", ");
+    const v = record.values[c.id];
+    if (typeof v === "number") return String(v);
+    return formatValue(c, v ?? null);
+  };
   const cellAt=(row:number,col:number)=>{
     const span=spans.get(row)?.get(col);
     const y=span?Math.max(start,span.top):row,x=span?.left??col;
     return box.current?.querySelector<HTMLTableCellElement>('[data-grid-row="'+y+'"]')?.parentElement
       ?.querySelector<HTMLTableCellElement>('[data-grid-col="'+x+'"]');
   };
-  const go=(row:number,col:number,edit=false)=>{
+  const go=(row:number,col:number,edit=false,keepRangeStart=false)=>{
     const el=box.current;
     if(!el || !columns[col] || row<0 || row>=total)return;
     const span=spans.get(row)?.get(col);
     if(span){row=span.top;col=span.left}
+    if (keepRangeStart) {
+      setRange((prev) => ({ start: prev?.start ?? { row, col }, end: { row, col } }));
+    } else {
+      setRange({ start: { row, col }, end: { row, col } });
+    }
     const cell=cellAt(row,col);
     if(!cell){
       pending.current={row,col,edit,origin:document.activeElement};
@@ -980,7 +1238,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       else {
         el.scrollTop=row*rowHeight;
         setFirst(Math.floor(el.scrollTop/rowHeight));
-        if (colMetrics && col > 0) {
+        if (colMetrics && col >= frozen.count) {
           el.scrollLeft = Math.max(0, colMetrics.offsets[col] - 40);
           setScrollLeft(el.scrollLeft);
         }
@@ -989,7 +1247,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     }
     pending.current=null;
     cell.focus({preventScroll:true});
-    if(!col)el.scrollLeft=0;
+    if(col < frozen.count)el.scrollLeft=0;
     cell.scrollIntoView({block:"nearest",inline:"nearest"});
     if(edit)setEditing({row:rows[row].id,col:columns[col].id});
   };
@@ -1016,6 +1274,66 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     go(row,Math.max(0,col),col>=0);
     doneInsert();
   },[inserted,rows,loaded]);
+
+  const clearRangeCells = async (target: CellRange) => {
+    const n = normalizeRange(target);
+    const updates: { id: string; values: Record<string, unknown> }[] = [];
+    let countCells = 0;
+    for (let ri = Math.max(0, n.top); ri <= Math.min(rows.length - 1, n.bottom); ri++) {
+      const r = rows[ri];
+      if (!r) continue;
+      const vals: Record<string, unknown> = {};
+      for (let ci = Math.max(0, n.left); ci <= Math.min(columns.length - 1, n.right); ci++) {
+        const c = columns[ci];
+        if (!c || !editable(c, r)) continue;
+        vals[c.id] = c.type === "checkbox" ? false : c.type === "multi" || c.type === "relation" ? [] : null;
+        countCells++;
+      }
+      if (Object.keys(vals).length) updates.push({ id: r.id, values: vals });
+    }
+    if (updates.length) await onSaveBatch(updates, [], countCells > 1 ? t("已清空 {n} 格", { n: countCells }) : undefined);
+  };
+
+  const applyPasteText = async (anchorRow: number, anchorCol: number, text: string) => {
+    if (painting || merging) return;
+    const matrix = parseClipboardTsv(text);
+    if (!matrix.length) return;
+    // Single value pasted onto a multi-cell selection fills the entire selection (Excel behavior).
+    if (matrix.length === 1 && matrix[0].length === 1 && range && !isSingleCell(range)) {
+      const n = normalizeRange(range);
+      const repeated = Array.from({ length: n.bottom - n.top + 1 }, () =>
+        Array.from({ length: n.right - n.left + 1 }, () => matrix[0][0]),
+      );
+      const plan = buildPastePlan(repeated, { row: n.top, col: n.left }, rows, columns, editable);
+      if (!plan.appliedCells) {
+        if (plan.skippedFormula) toast(t("所选单元格均为公式列，无法粘贴"));
+        return;
+      }
+      const parts = [t("已粘贴 {n} 格", { n: plan.appliedCells })];
+      if (plan.skippedFormula) parts.push(t("跳过 {n} 个公式格", { n: plan.skippedFormula }));
+      await onSaveBatch(plan.updates, plan.inserts, parts.join(lang === "zh" ? "，" : ", "));
+      return;
+    }
+    const plan = buildPastePlan(matrix, { row: anchorRow, col: anchorCol }, rows, columns, editable);
+    if (!plan.appliedCells) {
+      if (plan.skippedFormula) toast(t("目标为公式列，无法粘贴"));
+      return;
+    }
+    const parts: string[] = [];
+    if (plan.appliedCells > 1 || plan.inserts.length > 0 || plan.skippedFormula > 0) {
+      parts.push(t("已粘贴 {n} 格", { n: plan.appliedCells }));
+      if (plan.inserts.length) parts.push(t("新增 {n} 行", { n: plan.inserts.length }));
+      if (plan.skippedFormula) parts.push(t("跳过 {n} 个公式格", { n: plan.skippedFormula }));
+      if (plan.truncatedRows) parts.push(t("单次最多粘贴 500 行"));
+    }
+    const ok = await onSaveBatch(plan.updates, plan.inserts, parts.length ? parts.join(lang === "zh" ? "，" : ", ") : undefined);
+    if (ok && (matrix.length > 1 || matrix[0].length > 1)) {
+      const endRow = Math.min(rows.length + plan.inserts.length - 1, anchorRow + Math.min(matrix.length, 500) - 1);
+      const endCol = Math.min(columns.length - 1, anchorCol + Math.max(...matrix.map((m) => m.length)) - 1);
+      setRange({ start: { row: anchorRow, col: anchorCol }, end: { row: endRow, col: endCol } });
+    }
+  };
+
   const keyDown=(e:React.KeyboardEvent,row:number,col:number,cell:HTMLTableCellElement)=>{
     if(e.target!==cell || e.nativeEvent.isComposing || e.keyCode===229 || e.altKey)return;
     pending.current=null;
@@ -1028,26 +1346,46 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       if(search){e.preventDefault();e.stopPropagation();search.focus();search.select();}
       return;
     }
+    if (e.key === "Escape" && range && !isSingleCell(range)) {
+      e.preventDefault();
+      setRange({ start: { row, col }, end: { row, col } });
+      return;
+    }
+    // Type-to-Edit: typing printable characters directly on a focused text/number cell starts editing.
+    if (!mod && !painting && !merging && !e.repeat && e.key.length === 1 && e.key !== " ") {
+      const c = columns[col];
+      const r = rows[row];
+      if (c && r && editable(c, r) && (c.type === "text" || (c.type === "number" && /^[0-9.\-+]$/.test(e.key)))) {
+        e.preventDefault();
+        setRange({ start: { row, col }, end: { row, col } });
+        setEditing({ row: r.id, col: c.id, seed: e.key });
+        return;
+      }
+    }
+    const shiftNav = e.shiftKey && !mod && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key);
+    const curRow = shiftNav && range ? range.end.row : row;
+    const curCol = shiftNav && range ? range.end.col : col;
+    let nextRow = curRow, nextCol = curCol;
     switch(e.key){
       case "Tab":
         if(mod)return;
         do {
-          col+=e.shiftKey?-1:1;
-          if(col<0){row--;col=last;}
-          else if(col>last){row++;col=0;}
-          const dest=spans.get(row)?.get(col);
-          if(!dest||dest.top===row&&dest.left===col)break;
-        }while(row>=0&&row<rows.length);
-        if(row<0 || row>=total)return; // allow focus to leave the grid
+          nextCol+=e.shiftKey?-1:1;
+          if(nextCol<0){nextRow--;nextCol=last;}
+          else if(nextCol>last){nextRow++;nextCol=0;}
+          const dest=spans.get(nextRow)?.get(nextCol);
+          if(!dest||dest.top===nextRow&&dest.left===nextCol)break;
+        }while(nextRow>=0&&nextRow<rows.length);
+        if(nextRow<0 || nextRow>=total)return; // allow focus to leave the grid
         break;
-      case "ArrowUp":row=mod?0:row-1;break;
-      case "ArrowDown":row=mod?total-1:(span?.bottom??row)+1;break;
-      case "ArrowLeft":col=mod?0:col-1;break;
-      case "ArrowRight":col=mod?last:(span?.right??col)+1;break;
-      case "Home":col=0;if(mod)row=0;break;
-      case "End":col=last;if(mod)row=total-1;break;
-      case "PageUp":row=Math.max(0,row-page);break;
-      case "PageDown":row=Math.min(total-1,row+page);break;
+      case "ArrowUp":nextRow=mod?0:curRow-1;break;
+      case "ArrowDown":nextRow=mod?total-1:(span?.bottom??curRow)+1;break;
+      case "ArrowLeft":nextCol=mod?0:curCol-1;break;
+      case "ArrowRight":nextCol=mod?last:(span?.right??curCol)+1;break;
+      case "Home":nextCol=0;if(mod)nextRow=0;break;
+      case "End":nextCol=last;if(mod)nextRow=total-1;break;
+      case "PageUp":nextRow=Math.max(0,curRow-page);break;
+      case "PageDown":nextRow=Math.min(total-1,curRow+page);break;
       case "Enter":case " ":case "F2":
         if(mod)return;
         e.preventDefault();
@@ -1055,18 +1393,68 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
         else cell.click();
         return;
       case "Delete":case "Backspace":
-        if(!mod && !painting && editable(columns[col],rows[row])){
+        if(!mod && !painting){
           e.preventDefault();
-          void onSave(rows[row].id,columns[col].id,null);
+          if (range && !isSingleCell(range)) void clearRangeCells(range);
+          else if (editable(columns[col], rows[row])) void onSave(rows[row].id, columns[col].id, columns[col].type === "checkbox" ? false : columns[col].type === "multi" || columns[col].type === "relation" ? [] : null);
         }
         return;
       default:return;
     }
     e.preventDefault();
-    go(row,col);
+    if (shiftNav) {
+      const clampedRow = Math.max(0, Math.min(rows.length - 1, nextRow));
+      const clampedCol = Math.max(0, Math.min(last, nextCol));
+      setRange((prev) => ({ start: prev?.start ?? { row, col }, end: { row: clampedRow, col: clampedCol } }));
+      cellAt(clampedRow, clampedCol)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else {
+      go(nextRow, nextCol);
+    }
   };
   const color=(r:RowOut,c:Column)=>openPaint({row:r.id,col:c.id,label:c.name+" · "+String(r.values[c.id]??"")});
-  const clickCell = (cell: HTMLTableCellElement, r: RowOut, c: Column) => {
+  const openCellMenu = (cell: HTMLTableCellElement, rowIdx: number, colIdx: number, record: RowOut, c: Column) => {
+    const activeRange: CellRange = range && inRange(range, rowIdx, colIdx)
+      ? range
+      : { start: { row: rowIdx, col: colIdx }, end: { row: rowIdx, col: colIdx } };
+    const multi = !isSingleCell(activeRange);
+    const stats = rangeStats(activeRange, rows, columns);
+    const copyText = multi
+      ? serializeRangeTsv(activeRange, rows, columns, formatCellPlain)
+      : formatCellPlain(c, record);
+    cellCtx.open(cell, [
+      {
+        label: multi ? t("复制所选 {n} 格", { n: stats.count }) : t("复制"),
+        icon: Copy,
+        run: () => void navigator.clipboard.writeText(copyText).then(() => toast(t("已复制"))).catch((err) => toast(errorText(err))),
+      },
+      {
+        label: t("粘贴"),
+        icon: ClipboardPaste,
+        run: () => {
+          if (!navigator.clipboard?.readText) { toast(t("请使用快捷键粘贴（⌘V / Ctrl+V）")); return; }
+          void navigator.clipboard.readText().then((txt) => applyPasteText(rowIdx, colIdx, txt)).catch(() => toast(t("请使用快捷键粘贴（⌘V / Ctrl+V）")));
+        },
+      },
+      {
+        label: multi ? t("清空所选 {n} 格", { n: stats.count }) : t("清空单元格"),
+        icon: Eraser,
+        disabled: !multi && !editable(c, record),
+        run: () => void clearRangeCells(activeRange),
+      },
+      "-",
+      { label: t("展开这一行"), icon: Maximize2, run: () => onOpenRow(record.id) },
+      { label: t("在上方插入行"), icon: Plus, disabled: !ordered, run: () => void onInsertRelative(record.id, false) },
+      { label: t("在下方插入行"), icon: Plus, disabled: !ordered, run: () => void onInsertRelative(record.id, true) },
+      "-",
+      { label: t("颜色与对齐"), icon: Palette, run: () => color(record, c) },
+      { label: t("查看此行修改记录"), icon: History, run: () => onHistory(record.id) },
+    ]);
+  };
+  const clickCell = (cell: HTMLTableCellElement, r: RowOut, c: Column, rowIdx: number, colIdx: number, shiftKey: boolean) => {
+    if (draggedRangeRef.current) {
+      draggedRangeRef.current = false;
+      return;
+    }
     if(merging){
       const key={row:r.id,col:c.id};
       try{
@@ -1076,10 +1464,104 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       return;
     }
     if (painting) {color(r,c);return;}
+    if (shiftKey && range) {
+      setRange({ start: range.start, end: { row: rowIdx, col: colIdx } });
+      return;
+    }
+    setRange({ start: { row: rowIdx, col: colIdx }, end: { row: rowIdx, col: colIdx } });
     if (!editable(c,r)) return;
     if (c.type === "checkbox") { void onSave(r.id, c.id, !(r.values[c.id] === true)); return; }
     if (c.type === "select" || c.type === "multi" || c.type === "relation") { setPicker({ row: r, col: c, anchor: cell }); return; }
     setEditing({ row: r.id, col: c.id });
+  };
+
+  const startRangeDrag = (e: React.PointerEvent, startRow: number, startCol: number) => {
+    if (e.button !== 0 || !e.isPrimary || e.pointerType !== "mouse" || merging || painting || e.shiftKey) return;
+    const anchor = { row: startRow, col: startCol };
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const hit = resolveCell(el);
+      if (!hit) return;
+      if (hit.rowIdx !== anchor.row || hit.colIdx !== anchor.col) {
+        if (!moved) {
+          moved = true;
+          draggedRangeRef.current = true;
+          setEditing(null);
+          setPicker(null);
+        }
+        setRange({ start: anchor, end: { row: hit.rowIdx, col: hit.colIdx } });
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup, true);
+      window.removeEventListener("pointercancel", cleanup, true);
+      window.removeEventListener("blur", cleanup);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup, true);
+    window.addEventListener("pointercancel", cleanup, true);
+    window.addEventListener("blur", cleanup);
+  };
+
+  const startFillDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0 || !e.isPrimary || !range || merging || painting) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const src = normalizeRange(range);
+    let latestPreview: CellRange | null = null;
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const hit = resolveCell(el);
+      if (!hit) return;
+      const dVert = hit.rowIdx > src.bottom ? hit.rowIdx - src.bottom : hit.rowIdx < src.top ? src.top - hit.rowIdx : 0;
+      const dHoriz = hit.colIdx > src.right ? hit.colIdx - src.right : hit.colIdx < src.left ? src.left - hit.colIdx : 0;
+      if (!dVert && !dHoriz) {
+        latestPreview = null;
+        setFillPreview(null);
+        return;
+      }
+      const next: CellRange = dVert >= dHoriz
+        ? {
+            start: { row: Math.min(src.top, hit.rowIdx), col: src.left },
+            end: { row: Math.max(src.bottom, hit.rowIdx), col: src.right },
+          }
+        : {
+            start: { row: src.top, col: Math.min(src.left, hit.colIdx) },
+            end: { row: src.bottom, col: Math.max(src.right, hit.colIdx) },
+          };
+      latestPreview = next;
+      setFillPreview(next);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      cleanup();
+      setFillPreview(null);
+      if (!latestPreview) return;
+      const plan = buildFillPlan(range, latestPreview, rows, columns, editable);
+      if (!plan.appliedCells) {
+        if (plan.skippedFormula) toast(t("目标为公式列，无法填充"));
+        return;
+      }
+      const msg = plan.skippedFormula
+        ? t("已填充 {n} 格，跳过 {s} 个公式格", { n: plan.appliedCells, s: plan.skippedFormula })
+        : t("已填充 {n} 格", { n: plan.appliedCells });
+      setRange(latestPreview);
+      void onSaveBatch(plan.updates, [], msg);
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", cleanup, true);
+      window.removeEventListener("blur", cleanup);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", cleanup, true);
+    window.addEventListener("blur", cleanup);
   };
 
   const moveEdit = (r: RowOut, c: Column, dir: 1 | -1) => {
@@ -1097,11 +1579,10 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     }
   };
 
-  const handlers={
-    color,clickCell,mark,keyDown,rowMenu,
-    paste:(r:RowOut,c:Column,text:string)=>{
-      if(!painting && ["text","number","date"].includes(c.type) && !/[\t\n\r]/.test(text))
-        void onSave(r.id,c.id,text);
+  const handlers: GridEvents = {
+    color,openCellMenu,clickCell,startRangeDrag,startFillDrag,mark,keyDown,rowMenu,
+    paste:(rowIdx:number,colIdx:number,text:string)=>{
+      void applyPasteText(rowIdx, colIdx, text);
     },
     toggle:(id:string)=>{const s=new Set(selected);if(s.has(id))s.delete(id);else s.add(id);setSelected(s);},
     finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>{
@@ -1129,15 +1610,21 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   };
 
   const bodyProps: React.HTMLAttributes<HTMLTableSectionElement> = {
-    onClick: (e) => {
+    onPointerDown: (e) => {
+      if ((e.target as HTMLElement | null)?.closest("[data-fill-handle]")) return;
       const hit = resolveCell(e.target);
-      if (hit && !hit.isEditing) events.current.clickCell(hit.cell, hit.record, hit.c);
+      if (hit && !hit.isEditing) events.current.startRangeDrag(e, hit.span?.top ?? hit.rowIdx, hit.colIdx);
+    },
+    onClick: (e) => {
+      if ((e.target as HTMLElement | null)?.closest("[data-fill-handle]")) return;
+      const hit = resolveCell(e.target);
+      if (hit && !hit.isEditing) events.current.clickCell(hit.cell, hit.record, hit.c, hit.span?.top ?? hit.rowIdx, hit.colIdx, e.shiftKey);
     },
     onContextMenu: (e) => {
       const hit = resolveCell(e.target);
       if (hit && !hit.isEditing) {
         e.preventDefault();
-        events.current.color(hit.record, hit.c);
+        events.current.openCellMenu(hit.cell, hit.span?.top ?? hit.rowIdx, hit.colIdx, hit.record, hit.c);
       }
     },
     onFocus: (e) => {
@@ -1152,17 +1639,77 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       const hit = resolveCell(e.target);
       if (!hit || (e.target as Node) !== hit.cell || !window.getSelection()?.isCollapsed) return;
       e.preventDefault();
+      if (range && !isSingleCell(range)) {
+        e.clipboardData.setData("text/plain", serializeRangeTsv(range, rows, columns, formatCellPlain));
+        return;
+      }
       const { c, record, cell } = hit;
-      e.clipboardData.setData("text/plain", c.type === "relation" ? cell.innerText :
-        record.errors?.[c.id] ?? (typeof record.values[c.id] === "number" ? String(record.values[c.id]) : formatValue(c, record.values[c.id] ?? null)));
+      e.clipboardData.setData("text/plain", c.type === "relation" ? cell.innerText : formatCellPlain(c, record));
     },
     onPaste: (e) => {
       const hit = resolveCell(e.target);
       if (!hit || (e.target as Node) !== hit.cell || !e.clipboardData.types.includes("text/plain")) return;
       e.preventDefault();
-      events.current.paste(hit.record, hit.c, e.clipboardData.getData("text/plain"));
+      events.current.paste(hit.span?.top ?? hit.rowIdx, hit.colIdx, e.clipboardData.getData("text/plain"));
     },
   };
+
+  const normRange = useMemo(() => (range ? normalizeRange(range) : null), [range]);
+  const normFill = useMemo(() => (fillPreview ? normalizeRange(fillPreview) : null), [fillPreview]);
+
+  const openSummaryMenu = (el: HTMLElement, col: Column) => {
+    const current = view.summaries?.[col.id];
+    const fns = summaryFnsForColumn(col);
+    cellCtx.open(el, [
+      { label: t("不汇总"), icon: current ? undefined : Check, run: () => onSetSummary(col.id, null) },
+      "-",
+      ...fns.map((fn) => ({
+        label: SUMMARY_LABEL[fn](),
+        icon: current === fn ? Check : undefined,
+        run: () => onSetSummary(col.id, fn),
+      })),
+    ]);
+  };
+
+  const renderSummaryCell = (c: Column, i: number) => {
+    const activeFn = view.summaries?.[c.id];
+    const sum = summaries[c.id];
+    const isFrozen = i < frozen.count;
+    const isEdge = isFrozen && i === frozen.count - 1;
+    const cls = `dt-sum-cell${isFrozen ? ` dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : ""}${activeFn ? " has-sum" : ""}`;
+    return (
+      <td key={c.id} className={cls} style={isFrozen ? { left: frozen.lefts[i] } : undefined}>
+        <button type="button" className="dt-sum-btn" onClick={(e) => openSummaryMenu(e.currentTarget, c)}
+          aria-label={t("{name} 列汇总", { name: c.name })}>
+          {activeFn ? (
+            <>
+              <span className="dt-sum-label">{SUMMARY_LABEL[activeFn]()}</span>
+              <span className="dt-sum-val">{sum ? sum.display : "…"}</span>
+            </>
+          ) : (
+            <span className="dt-sum-add">{t("汇总")}</span>
+          )}
+        </button>
+      </td>
+    );
+  };
+
+  const summaryFooter = loaded && columns.length > 0 ? (
+    <tr className="dt-sum-row">
+      <td className="dt-idx dt-sum-idx" aria-hidden="true"><Sigma size={12} /></td>
+      {colWindow ? (
+        <>
+          {columns.slice(0, frozen.count).map((c, idx) => renderSummaryCell(c, idx))}
+          {colWindow.leftWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
+          {columns.slice(colWindow.start, colWindow.end).map((c, j) => renderSummaryCell(c, colWindow.start + j))}
+          {colWindow.rightWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
+        </>
+      ) : (
+        columns.map((c, i) => renderSummaryCell(c, i))
+      )}
+      <td className="dt-sum-end" />
+    </tr>
+  ) : undefined;
 
   return (
     <>
@@ -1170,23 +1717,41 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       <span>{corner?t("再点选对角的单元格完成合并"):t("点选两个对角单元格合并，或点已合并区域拆分")}</span>
       <button className="btn sm ghost" onClick={()=>finishMerge()}>{t("取消")}</button>
     </div>}
-    <div className="dt-wrap" data-density={density} data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??(columns[0]?defaultWidth(columns[0],true):0))+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
+    <div className="dt-wrap" data-density={density} data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":frozen.totalWidth+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
       >
       {/* Keep a stable scroll extent while React swaps the spacer and the
           visible rows. WebKit otherwise clamps the offset to the shorter
           intermediate table and jumps back to the top. */}
-      <div style={{minHeight:rows.length*rowHeight+36+rowHeight}}>
-      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}} formulaTitle={c=>titles.get(c.id)??""} rows={rows.slice(start,end)}
+      <div style={{minHeight:rows.length*rowHeight+36+rowHeight+32}}>
+      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}} frozenLefts={frozen.lefts} tfoot={summaryFooter} formulaTitle={c=>titles.get(c.id)??""} rows={rows.slice(start,end)}
         before={start>0?spacer(start):undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
               <input type="checkbox" ref={el=>{if(el)el.indeterminate=!allSelected&&selected.size>0;}} aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
-        row={(r,ri)=><GridRow r={r} index={start+ri} columns={columns} colWindow={colWindow} events={events} paint={view.paint}
-          spans={spans.get(start+ri)} firstVisible={ri===0} end={spans.has(start+ri)?end:0}
-          corner={corner?.row===r.id?corner.col:undefined}
-          editing={editing?.row===r.id?editing.col:undefined} checked={selected.has(r.id)}/>}
+        row={(r,ri)=>{
+          const rowIdx = start + ri;
+          const rowRange: RowRangeSlice | undefined = normRange && rowIdx >= normRange.top && rowIdx <= normRange.bottom
+            ? {
+                left: normRange.left,
+                right: normRange.right,
+                topEdge: rowIdx === normRange.top,
+                bottomEdge: rowIdx === normRange.bottom,
+                handleCol: !editing && !merging && !painting && rowIdx === normRange.bottom ? normRange.right : -1,
+              }
+            : undefined;
+          const rowFill: RowFillSlice | undefined = normFill && rowIdx >= normFill.top && rowIdx <= normFill.bottom
+            ? { left: normFill.left, right: normFill.right }
+            : undefined;
+          return <GridRow r={r} index={rowIdx} columns={columns} colWindow={colWindow} frozenLefts={frozen.lefts} wrap={view.wrap}
+            events={events} paint={view.paint} spans={spans.get(rowIdx)} firstVisible={ri===0} end={spans.has(rowIdx)?end:0}
+            corner={corner?.row===r.id?corner.col:undefined}
+            rowRange={rowRange} rowFill={rowFill}
+            editing={editing?.row===r.id?editing.col:undefined}
+            editingSeed={editing?.row===r.id?editing.seed:undefined}
+            checked={selected.has(r.id)}/>;
+        }}
         footer={<>
           {end<rows.length && spacer(rows.length-end)}
           {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
@@ -1210,16 +1775,21 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
               }} />}
         </Popover>
       )}
+      {cellCtx.node}
     </div></>
   );
 });
 
 type GridEvents={
-  color:(r:RowOut,c:Column)=>void;toggle:(id:string)=>void;rowMenu:(el:HTMLElement,index:number)=>void;
-  clickCell:(cell:HTMLTableCellElement,r:RowOut,c:Column)=>void;
+  color:(r:RowOut,c:Column)=>void;
+  openCellMenu:(cell:HTMLTableCellElement,rowIdx:number,colIdx:number,record:RowOut,c:Column)=>void;
+  toggle:(id:string)=>void;rowMenu:(el:HTMLElement,index:number)=>void;
+  clickCell:(cell:HTMLTableCellElement,r:RowOut,c:Column,rowIdx:number,colIdx:number,shiftKey:boolean)=>void;
+  startRangeDrag:(e:React.PointerEvent,rowIdx:number,colIdx:number)=>void;
+  startFillDrag:(e:React.PointerEvent)=>void;
   mark:(cell:HTMLTableCellElement)=>void;
   keyDown:(e:React.KeyboardEvent,row:number,col:number,cell:HTMLTableCellElement)=>void;
-  paste:(r:RowOut,c:Column,text:string)=>void;
+  paste:(rowIdx:number,colIdx:number,text:string)=>void;
   finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>void;
 };
 // A saved row can have a new revision while most of its cells are unchanged.
@@ -1228,9 +1798,15 @@ const GridValue=memo(CellView,(a,b)=>{
   return a.col===b.col && a.row.values[id]===b.row.values[id] &&
     a.row.errors?.[id]===b.row.errors?.[id] && a.row.links[id]===b.row.links[id];
 });
-const GridRow=memo(function GridRow({r,index,columns,colWindow,editing,checked,events,paint,spans,firstVisible,end,corner}:{
-  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;
-  r:RowOut;index:number;columns:Column[];editing?:string;checked:boolean;
+const sliceEqual = (a?: RowRangeSlice, b?: RowRangeSlice) =>
+  a === b || (!!a && !!b && a.left === b.left && a.right === b.right && a.topEdge === b.topEdge && a.bottomEdge === b.bottomEdge && a.handleCol === b.handleCol);
+const fillEqual = (a?: RowFillSlice, b?: RowFillSlice) =>
+  a === b || (!!a && !!b && a.left === b.left && a.right === b.right);
+
+const GridRow=memo(function GridRow({r,index,columns,colWindow,frozenLefts,wrap,editing,editingSeed,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
+  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;frozenLefts:number[];wrap?:Record<string,boolean>;
+  rowRange?:RowRangeSlice;rowFill?:RowFillSlice;
+  r:RowOut;index:number;columns:Column[];editing?:string;editingSeed?:string;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
   const renderCell = (c: Column, i: number) => {
@@ -1238,18 +1814,43 @@ const GridRow=memo(function GridRow({r,index,columns,colWindow,editing,checked,e
     if (span && (span.left !== i || (span.top !== index && !firstVisible))) return null;
     const isEditing = editing === c.id;
     const record = span?.anchor ?? r;
+    const isFrozen = i < frozenLefts.length;
+    const isEdge = isFrozen && i === frozenLefts.length - 1;
+    const inSel = !!rowRange && i >= rowRange.left && i <= rowRange.right;
+    const inFill = !!rowFill && i >= rowFill.left && i <= rowFill.right;
+    const showHandle = !!rowRange && rowRange.handleCol === i;
+    const cellStyle: React.CSSProperties | undefined = isFrozen
+      ? { ...paintStyle(paint, record.id, c.id), left: frozenLefts[i] }
+      : paintStyle(paint, record.id, c.id);
+    const cls = [
+      "dt-cell",
+      `t-${c.type}`,
+      isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "",
+      wrap?.[c.id] ? "dt-wrap-cell" : "",
+      isEditing ? "editing" : "",
+      inSel ? "in-range" : "",
+      inSel && rowRange.topEdge ? "range-t" : "",
+      inSel && rowRange.bottomEdge ? "range-b" : "",
+      inSel && i === rowRange.left ? "range-l" : "",
+      inSel && i === rowRange.right ? "range-r" : "",
+      inFill && !inSel ? "in-fill" : "",
+    ].filter(Boolean).join(" ");
     return (
       <td key={c.id} data-grid-col={i} data-corner={corner === c.id || undefined}
         rowSpan={span ? Math.min(end - 1, span.bottom) - index + 1 : undefined}
         colSpan={span ? span.right - span.left + 1 : undefined}
-        style={paintStyle(paint, record.id, c.id)}
+        style={cellStyle}
         data-numeric={typeof record.values[c.id] === "number" || undefined}
-        className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
+        className={cls}
         tabIndex={-1}>
         {isEditing
-          ? <InlineEditor col={c} value={record.values[c.id] ?? null}
+          ? <InlineEditor col={c} value={record.values[c.id] ?? null} seed={editingSeed}
             onDone={(v, move) => events.current.finish(record, c, v, move)} />
           : <GridValue col={c} row={record} />}
+        {showHandle && (
+          <span className="dt-fill-handle" data-fill-handle="1" title={t("拖拽填充")}
+            onPointerDown={(e) => events.current.startFillDrag(e)} />
+        )}
       </td>
     );
   };
@@ -1264,7 +1865,7 @@ const GridRow=memo(function GridRow({r,index,columns,colWindow,editing,checked,e
     </td>
     {colWindow ? (
       <>
-        {columns[0] && renderCell(columns[0], 0)}
+        {columns.slice(0, frozenLefts.length).map((c, idx) => renderCell(c, idx))}
         {colWindow.leftWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
         {columns.slice(colWindow.start, colWindow.end).map((c, j) => renderCell(c, colWindow.start + j))}
         {colWindow.rightWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
@@ -1274,23 +1875,25 @@ const GridRow=memo(function GridRow({r,index,columns,colWindow,editing,checked,e
     )}
     <td/>
   </>;
-},(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing &&
+},(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing && a.editingSeed===b.editingSeed &&
   a.spans===b.spans && a.firstVisible===b.firstVisible && a.end===b.end && a.corner===b.corner &&
-  a.paint===b.paint && a.events===b.events &&
+  a.paint===b.paint && a.events===b.events && a.wrap===b.wrap &&
+  sliceEqual(a.rowRange, b.rowRange) && fillEqual(a.rowFill, b.rowFill) &&
+  a.frozenLefts.length===b.frozenLefts.length && a.frozenLefts.every((x,i)=>x===b.frozenLefts[i]) &&
   a.colWindow?.start===b.colWindow?.start && a.colWindow?.end===b.colWindow?.end &&
   a.colWindow?.leftWidth===b.colWindow?.leftWidth && a.colWindow?.rightWidth===b.colWindow?.rightWidth &&
   (a.columns===b.columns || (a.columns.length===b.columns.length && a.columns.every((c,i)=>c===b.columns[i]))) &&
   // A dependency or FX quote can change computed cells without changing row.rev.
   (a.r===b.r || rowContentEqual(a.r,b.r)));
 
-function InlineEditor({ col, value, onDone }: { col: Column; value: CellValue; onDone: (v: unknown, move?: 1 | -1) => void }) {
+function InlineEditor({ col, value, seed, onDone }: { col: Column; value: CellValue; seed?: string; onDone: (v: unknown, move?: 1 | -1) => void }) {
   const initial = value === null || value === undefined ? "" : col.type === "date" && col.time ? String(value).replace(" ", "T") : String(value);
-  const [text, setText] = useState(initial);
+  const [text, setText] = useState(seed ?? initial);
   const done = useRef(false);
   const finish = (move?: 1 | -1, cancel = false) => {
     if (done.current) return;
     done.current = true;
-    if (cancel || text === initial) { onDone(undefined, move); return; }
+    if (cancel || (seed === undefined && text === initial)) { onDone(undefined, move); return; }
     onDone(col.type === "date" ? text.replace("T", " ") : text, move);
   };
   const props = {
@@ -1486,7 +2089,7 @@ function FilterEditor({ table, view, onChange }: { table: TableMeta; view: Table
             <select className="select" value={ops.includes(f.op) ? f.op : ops[0]} onChange={(e) => upd({ op: e.target.value as FilterOp })}>
               {ops.map((o) => <option key={o} value={o}>{OPS[o]()}</option>)}
             </select>
-            {f.op !== "empty" && f.op !== "not_empty" && <FilterValue col={c} value={f.value} onChange={(v) => upd({ value: v })} />}
+            {f.op !== "empty" && f.op !== "not_empty" && <FilterValue tableId={table.id} col={c} op={ops.includes(f.op) ? f.op : ops[0]} value={f.value} onChange={(v) => upd({ value: v })} />}
             <button className="icon-btn xs" onClick={() => set(view.filters.filter((_, j) => j !== i))} aria-label={t("删除条件")}><X size={13} /></button>
           </div>
         );
@@ -1496,23 +2099,164 @@ function FilterEditor({ table, view, onChange }: { table: TableMeta; view: Table
   );
 }
 
-function FilterValue({ col, value, onChange }: { col: Column; value: unknown; onChange: (v: unknown) => void }) {
-  const [text, setText] = useState(value === undefined || value === null ? "" : String(value));
-  useEffect(() => { setText(value === undefined || value === null ? "" : String(value)); }, [value]);
+function FilterValue({ tableId, col, op, value, onChange }: { tableId: string; col: Column; op: FilterOp; value: unknown; onChange: (v: unknown) => void }) {
+  const [text, setText] = useState(value === undefined || value === null ? "" : Array.isArray(value) ? value.join(", ") : String(value));
+  const [relItems, setRelItems] = useState<{ id: string; title: string }[]>([]);
+  useEffect(() => {
+    setText(value === undefined || value === null ? "" : Array.isArray(value) ? value.join(", ") : String(value));
+  }, [value]);
+  useEffect(() => {
+    if (col.type !== "relation") return;
+    let active = true;
+    Tables.candidates(tableId, col.id, "").then((r) => { if (active) setRelItems(r.items); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [tableId, col.id, col.type]);
+
   if (col.type === "checkbox") {
     return <select className="select" value={value === true || value === "true" ? "true" : "false"} onChange={(e) => onChange(e.target.value === "true")}>
       <option value="true">{t("已勾选")}</option><option value="false">{t("未勾选")}</option>
     </select>;
   }
   if ((col.type === "select" || col.type === "multi") && col.choices?.length) {
+    if (op === "in") {
+      const picked = Array.isArray(value)
+        ? value.map(String)
+        : typeof value === "string" && value.trim()
+          ? value.split(/[,，、]+/).map((s) => s.trim()).filter(Boolean)
+          : [];
+      const toggle = (name: string) => {
+        const next = picked.includes(name) ? picked.filter((x) => x !== name) : [...picked, name];
+        onChange(next);
+      };
+      return (
+        <div className="dt-filter-in">
+          {col.choices.map((c) => (
+            <button key={c.name} type="button" className={`dt-chip c-${c.color || "gray"} ${picked.includes(c.name) ? "on" : "off"}`}
+              aria-pressed={picked.includes(c.name)} onClick={() => toggle(c.name)}>
+              {c.name}
+            </button>
+          ))}
+        </div>
+      );
+    }
     return <select className="select" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
       <option value="" />
       {col.choices.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
     </select>;
   }
-  return <input className="input" value={text} placeholder={col.type === "date" ? t("YYYY-MM-DD 或 today-7") : t("值")}
+  if (col.type === "date") {
+    const str = String(value ?? "");
+    const presetHit = DATE_FILTER_PRESETS.some((p) => p.value === str);
+    return (
+      <div className="dt-filter-date">
+        <select className="select" aria-label={t("日期预设")} value={presetHit ? str : "__custom"}
+          onChange={(e) => {
+            if (e.target.value === "__custom") onChange(presetHit ? "" : str);
+            else onChange(e.target.value);
+          }}>
+          <option value="__custom">{t("指定日期")}</option>
+          {DATE_FILTER_PRESETS.map((p) => (
+            <option key={p.value} value={p.value}>{lang === "en" ? p.en : p.zh}</option>
+          ))}
+        </select>
+        {!presetHit && (
+          <input className="input" type="date" value={/^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : ""}
+            onChange={(e) => { setText(e.target.value); onChange(e.target.value); }} />
+        )}
+      </div>
+    );
+  }
+  if (col.type === "relation" && relItems.length > 0 && (op === "eq" || op === "ne")) {
+    return (
+      <select className="select" value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
+        <option value="" />
+        {relItems.map((it) => <option key={it.id} value={it.title}>{it.title || t("（未命名）")}</option>)}
+      </select>
+    );
+  }
+  return <input className="input" value={text} placeholder={t("值")}
     onChange={(e) => setText(e.target.value)} onBlur={() => text !== String(value ?? "") && onChange(text)}
     onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) onChange(text); }} />;
+}
+
+function BulkEditDialog({ table, count, onClose, onApply }: {
+  table: TableMeta; count: number; onClose: () => void; onApply: (colId: string, value: unknown) => Promise<void>;
+}) {
+  const editableCols = useMemo(() => table.columns.filter((c) => c.type !== "formula" && c.type !== "relation"), [table.columns]);
+  const [colId, setColId] = useState(editableCols[0]?.id ?? "");
+  const [clearMode, setClearMode] = useState(false);
+  const [val, setVal] = useState<string>("");
+  const [boolVal, setBoolVal] = useState(true);
+  const [multiVal, setMultiVal] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const col = editableCols.find((c) => c.id === colId) ?? editableCols[0];
+
+  const submit = async () => {
+    if (!col || busy) return;
+    setBusy(true);
+    try {
+      let nextVal: unknown;
+      if (clearMode) nextVal = col.type === "checkbox" ? false : col.type === "multi" ? [] : null;
+      else if (col.type === "checkbox") nextVal = boolVal;
+      else if (col.type === "multi") nextVal = multiVal;
+      else if (col.type === "date") nextVal = val.replace("T", " ") || null;
+      else nextVal = val === "" ? null : val;
+      await onApply(col.id, nextVal);
+    } finally { setBusy(false); }
+  };
+
+  if (!col) {
+    return (
+      <Modal closeButton title={t("批量修改")} onClose={onClose} actions={<button className="btn ghost" onClick={onClose}>{t("关闭")}</button>}>
+        <p className="hint">{t("这张表没有可批量修改的列。")}</p>
+      </Modal>
+    );
+  }
+  return (
+    <Modal closeButton title={t("批量修改 {n} 行", { n: count })} onClose={() => { if (!busy) onClose(); }} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy} onClick={() => void submit()}>{busy ? t("正在保存…") : t("应用修改")}</button>
+    </>}>
+      <label className="field"><span>{t("目标列")}</span>
+        <select className="select" value={col.id} onChange={(e) => { setColId(e.target.value); setVal(""); setMultiVal([]); setClearMode(false); }}>
+          {editableCols.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </label>
+      <div className="field-inline">
+        <Toggle checked={clearMode} onChange={setClearMode} />
+        <span>{t("清空该列的值")}</span>
+      </div>
+      {!clearMode && (
+        <div className="field"><span>{t("新值")}</span>
+          {col.type === "checkbox" ? (
+            <select className="select" value={boolVal ? "true" : "false"} onChange={(e) => setBoolVal(e.target.value === "true")}>
+              <option value="true">{t("已勾选")}</option>
+              <option value="false">{t("未勾选")}</option>
+            </select>
+          ) : col.type === "select" && col.choices?.length ? (
+            <select className="select" value={val} onChange={(e) => setVal(e.target.value)}>
+              <option value="">{t("（空）")}</option>
+              {col.choices.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+            </select>
+          ) : col.type === "multi" && col.choices?.length ? (
+            <div className="dt-filter-in">
+              {col.choices.map((c) => (
+                <button key={c.name} type="button" className={`dt-chip c-${c.color || "gray"} ${multiVal.includes(c.name) ? "on" : "off"}`}
+                  onClick={() => setMultiVal((cur) => cur.includes(c.name) ? cur.filter((x) => x !== c.name) : [...cur, c.name])}>
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <input className="input" autoFocus type={col.type === "date" ? (col.time ? "datetime-local" : "date") : "text"}
+              inputMode={col.type === "number" ? "decimal" : undefined} value={val}
+              onChange={(e) => setVal(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
+          )}
+        </div>
+      )}
+    </Modal>
+  );
 }
 
 function SortEditor({ table, view, onChange }: { table: TableMeta; view: TableView; onChange: (p: Partial<TableView>) => void }) {

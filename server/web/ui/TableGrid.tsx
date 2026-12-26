@@ -90,7 +90,9 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   selected,
   before,
   footer,
+  tfoot,
   colWindow,
+  frozenLefts,
   bodyProps,
 }: {
   view: TableView;
@@ -107,7 +109,9 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   selected?: Set<string>;
   before?: ReactNode;
   footer?: ReactNode;
+  tfoot?: ReactNode;
   colWindow?: ColWindow;
+  frozenLefts?: number[];
   bodyProps?: React.HTMLAttributes<HTMLTableSectionElement>;
 }) {
   const width = (c: Column) => view.widths?.[c.id] ?? defaultWidth(c,c===columns[0]);
@@ -164,10 +168,15 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   const renderTh = (c: C, i: number) => {
     const Icon = TYPE_ICON[c.type];
     const sorted = view.sorts.find((s) => s.column === c.id);
+    const isFrozen = frozenLefts ? i < frozenLefts.length : (i === 0 && indexWidth === 44);
+    const isEdge = frozenLefts ? i === frozenLefts.length - 1 : isFrozen;
+    const thClass = isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "";
+    const thStyle = frozenLefts && isFrozen ? { left: frozenLefts[i] } : undefined;
     return (
       <th
         key={c.id}
-        className={i === 0 && indexWidth === 44 ? "dt-first" : ""}
+        className={thClass}
+        style={thStyle}
         scope="col" data-kind={c.type}
         aria-sort={sorted?(sorted.desc?"descending":"ascending"):undefined}
         title={c.description || (formulaTitle ? formulaTitle(c) : c.formula) || c.name}
@@ -197,6 +206,8 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     );
   };
 
+  const pinnedCount = colWindow ? Math.max(0, Math.min(columns.length, frozenLefts ? frozenLefts.length : 1)) : 0;
+  const pinnedCols = colWindow ? columns.slice(0, pinnedCount) : [];
   const visibleCols = colWindow ? columns.slice(colWindow.start, colWindow.end) : columns;
 
   return (
@@ -208,7 +219,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
         <col style={{ width: indexWidth }} />
         {colWindow ? (
           <>
-            {columns[0] && <col key={columns[0].id} style={{ width: width(columns[0]) }} />}
+            {pinnedCols.map((c) => <col key={c.id} style={{ width: width(c) }} />)}
             {colWindow.leftWidth > 0 && <col style={{ width: colWindow.leftWidth }} />}
             {visibleCols.map((c) => <col key={c.id} style={{ width: width(c) }} />)}
             {colWindow.rightWidth > 0 && <col style={{ width: colWindow.rightWidth }} />}
@@ -223,7 +234,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
           {indexHeader}
           {colWindow ? (
             <>
-              {columns[0] && renderTh(columns[0], 0)}
+              {pinnedCols.map((c, idx) => renderTh(c, idx))}
               {colWindow.leftWidth > 0 && <th className="dt-hspacer" aria-hidden="true" />}
               {visibleCols.map((c, j) => renderTh(c, colWindow.start + j))}
               {colWindow.rightWidth > 0 && <th className="dt-hspacer" aria-hidden="true" />}
@@ -243,6 +254,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
         ))}
         {footer}
       </tbody>
+      {tfoot && <tfoot>{tfoot}</tfoot>}
     </table>
   );
 }

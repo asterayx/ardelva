@@ -362,7 +362,8 @@ export async function personalRequest(path:string,init:RequestInit) {
   }
   const job=/^\/notes\/(brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
-    || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
+    || (/^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) && !path.endsWith("/history/restore-batch"))
+    || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
     if (write || path==="/light-apps/sources" || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
       init=await prepareCommand(path,init);
@@ -401,7 +402,7 @@ export async function personalRequest(path:string,init:RequestInit) {
   check();
   const result=await localRequest(user,path,init);
   check();
-  if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();
+  if (write && result.ok && !/\/(query|view|preview|summaries)(?:[?]|$)/.test(path)) schedulePersonal();
   if (result.status===404 && !write && path.startsWith("/notes/file")) {
     await synchronize();
     check();

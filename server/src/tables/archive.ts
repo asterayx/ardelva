@@ -2,7 +2,7 @@ import {readZip} from "../attach/zip";
 import {ZipWriter,crc32} from "../export/zip";
 import {applyTablePage,checkDefinitions,valid,type Change,version} from "./replica";
 import {TableError} from "./engine";
-import {LIMITS,type TableMeta,type Column,type TableView} from "./types";
+import {LIMITS,SUMMARY_FNS,type TableMeta,type Column,type TableView} from "./types";
 import type {TablesService} from "./index";
 
 type Entry=Change & {mtime:number};
@@ -42,7 +42,10 @@ function invalidColumn(c:Column){
 function invalidView(v:TableView){
   return !v.id||v.id.length>20||v.hidden.some(id=>typeof id!=="string")||
     v.filters.some(f=>!f||typeof f.column!=="string")||v.sorts.some(s=>!s||typeof s.column!=="string")||
-    !!v.widths&&Object.values(v.widths).some(n=>!Number.isFinite(n)||n<=0);
+    !!v.widths&&Object.values(v.widths).some(n=>!Number.isFinite(n)||n<=0)||
+    !!v.summaries&&(typeof v.summaries!=="object"||Array.isArray(v.summaries)||Object.values(v.summaries).some(fn=>!(SUMMARY_FNS as readonly string[]).includes(fn)))||
+    v.frozen!==undefined&&(!Number.isInteger(v.frozen)||v.frozen<0||v.frozen>3)||
+    !!v.wrap&&(typeof v.wrap!=="object"||Array.isArray(v.wrap)||Object.values(v.wrap).some(on=>typeof on!=="boolean"));
 }
 export async function unpack(data:Uint8Array,native:boolean) {
   try {

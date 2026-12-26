@@ -5,7 +5,7 @@ import {validOp} from "./special";
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
-import { COLUMN_TYPES, LIMITS, type CellValue, type Column, type TableView, type WorkbookMembership } from "./types";
+import { COLUMN_TYPES, LIMITS, SUMMARY_FNS, type CellValue, type Column, type TableView, type WorkbookMembership } from "./types";
 import { TableError, normalizeValue } from "./engine";
 
 type Definition = { workbook?: WorkbookMembership; name: string; description: string; columns: Column[]; views: TableView[] };
@@ -66,7 +66,13 @@ export function valid(item: Change) {
         (!c.formula || typeof c.formula === "string")) &&
       new Set(d.columns.map(c => c.id)).size === d.columns.length &&
       Array.isArray(d.views) && d.views.length <= LIMITS.views &&
-      d.views.every(v => v && (v.merges===undefined||validMerges(v.merges)) && (v.paint===undefined || validPaint(v.paint)) && typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
+      d.views.every(v => v && (v.merges===undefined||validMerges(v.merges)) && (v.paint===undefined || validPaint(v.paint)) &&
+        (v.summaries===undefined || (!!v.summaries && typeof v.summaries==="object" && !Array.isArray(v.summaries) &&
+          Object.entries(v.summaries).every(([cid,fn])=>/^c[a-z0-9]{6}$/.test(cid) && (SUMMARY_FNS as readonly string[]).includes(fn)))) &&
+        (v.frozen===undefined || (typeof v.frozen==="number" && Number.isInteger(v.frozen) && v.frozen>=0 && v.frozen<=3)) &&
+        (v.wrap===undefined || (!!v.wrap && typeof v.wrap==="object" && !Array.isArray(v.wrap) &&
+          Object.entries(v.wrap).every(([cid,on])=>/^c[a-z0-9]{6}$/.test(cid) && typeof on==="boolean"))) &&
+        typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
   }
   return /^r[a-z0-9]{9}$/.test(item.id) && /^t[a-z0-9]{9}$/.test(item.table) && Number.isFinite(item.ord) &&
     item.values && typeof item.values === "object" && !Array.isArray(item.values) &&

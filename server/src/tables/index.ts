@@ -39,8 +39,8 @@ const CHART_TYPES = ["bar", "line", "share"] as const;
 import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, widthOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
 import {
-  COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
-  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type FormulaSuggestion, type FilterOp,
+  COLUMN_TYPES, FILTER_OPS, LIMITS, SUMMARY_FNS, type CellValue, type Choice, type Column, type ColumnSummaryValue, type ColumnType, type QueryResult, type RowOut,
+  type SummaryFn, type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type FormulaSuggestion, type FilterOp,
   type RowActor, type RowLogEntry, type ChangeField, type RowSuggestionView,
 } from "./types";
 
@@ -143,22 +143,66 @@ export abstract class TableReader {
 
   protected pageRows(_id:string,_offset:number,_limit:number):TableRow[]|undefined { return undefined; }
 
-  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }): QueryResult {
+  protected computeSummaries(t: TableMeta, eng: Engine, rows: TableRow[], spec?: Record<string, SummaryFn>): Record<string, ColumnSummaryValue> | undefined {
+    if (!spec || typeof spec !== "object") return undefined;
+    const out: Record<string, ColumnSummaryValue> = {};
+    for (const [colId, fn] of Object.entries(spec)) {
+      if (!(SUMMARY_FNS as readonly string[]).includes(fn)) continue;
+      const col = t.columns.find((c) => c.id === colId);
+      if (!col) continue;
+      const raw: Val = fn === "count" ? rows.length : aggregate(fn, rows.map((r) => eng.value(t, r, col)));
+      const value: CellValue = isErr(raw) || Array.isArray(raw) ? null : raw;
+      const isCount = fn === "count" || fn === "count_empty" || fn === "count_filled" || fn === "count_distinct";
+      const display = isCount
+        ? String(value ?? 0)
+        : value === null
+          ? "—"
+          : typeof value === "number"
+            ? eng.display(t, col.type === "number" || col.type === "formula" ? col : { ...col, type: "number" }, value)
+            : eng.display(t, col, value);
+      out[col.id] = { fn, value, display };
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }): QueryResult {
     const t = this.need(tableId);
     const eng = this.engine();
     const view = q.view ? t.views.find((v) => v.id === q.view) : null;
     const offset = Math.max(0, Math.trunc(q.offset ?? 0));
     const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
+    const summarySpec = q.summaries ?? view?.summaries;
     if (!q.ids && !q.search?.trim() && !(q.filters??view?.filters)?.length && !(q.sorts??view?.sorts)?.length &&
         Number.isSafeInteger(offset) && Number.isSafeInteger(limit)) {
       const page=this.pageRows(t.id,offset,limit);
-      if (page) return {total:t.rows,rows:page.map(row=>eng.out(t,row))};
+      if (page) {
+        const summaries = summarySpec && Object.keys(summarySpec).length
+          ? this.computeSummaries(t, eng, eng.select(t, {}), summarySpec)
+          : undefined;
+        return {total:t.rows,rows:page.map(row=>eng.out(t,row)),...(summaries?{summaries}:{})};
+      }
     }
     let rows = eng.select(t, {
       filters: q.filters ?? view?.filters, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
     });
     if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
-    return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)) };
+    const summaries = summarySpec && Object.keys(summarySpec).length
+      ? this.computeSummaries(t, eng, rows, summarySpec)
+      : undefined;
+    return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)), ...(summaries ? { summaries } : {}) };
+  }
+
+  columnSummaries(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }): Record<string, ColumnSummaryValue> {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const view = q.view ? t.views.find((v) => v.id === q.view) : null;
+    const spec = q.summaries ?? view?.summaries;
+    if (!spec || !Object.keys(spec).length) return {};
+    let rows = eng.select(t, {
+      filters: q.filters ?? view?.filters, match: q.match ?? view?.match, search: q.search,
+    });
+    if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
+    return this.computeSummaries(t, eng, rows, spec) ?? {};
   }
 
   view(spec: unknown, page?: unknown) { return new ViewService(this, this.language() === 'en').execute(spec, page); }
@@ -983,7 +1027,20 @@ export class TablesService extends TableReader {
     // json_type distinguishes explicit null overrides from absent cells.
     const affected = this.d.sql.exec<{id:string}>(`SELECT id FROM tbl_rows
       WHERE table_id=? AND deleted=0 AND json_type(data,?) IS NOT NULL ORDER BY ord,created`, t.id,path).toArray();
-    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id).map(x=>adjustBlocks(invalidate(t,x),"cols",undefined,undefined,undefined,removed)), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id), ...(v.merges?{merges:v.merges.filter(m=>!m.columns.includes(c.id))}:{}) })) });
+    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id).map(x=>adjustBlocks(invalidate(t,x),"cols",undefined,undefined,undefined,removed)), views: t.views.map((v) => {
+      const nextSummaries = v.summaries ? Object.fromEntries(Object.entries(v.summaries).filter(([k]) => k !== c.id)) : undefined;
+      const nextWrap = v.wrap ? Object.fromEntries(Object.entries(v.wrap).filter(([k]) => k !== c.id)) : undefined;
+      const { summaries: _s, wrap: _w, ...restView } = v;
+      return {
+        ...restView,
+        filters: v.filters.filter((f) => f.column !== c.id),
+        sorts: v.sorts.filter((s) => s.column !== c.id),
+        hidden: v.hidden.filter((h) => h !== c.id),
+        ...(v.merges ? { merges: v.merges.filter(m => !m.columns.includes(c.id)) } : {}),
+        ...(nextSummaries && Object.keys(nextSummaries).length ? { summaries: nextSummaries } : {}),
+        ...(nextWrap && Object.keys(nextWrap).length ? { wrap: nextWrap } : {}),
+      };
+    }) });
     if (affected.length) {
       // Unary + excludes the (table_id,deleted,ord) index for these joins.
       // SQLite must scan the JSON batch once and probe rows by primary key.
@@ -1559,6 +1616,39 @@ export class TablesService extends TableReader {
     }
     this.d.sql.exec("UPDATE tbl_row_log SET undone = 1 WHERE n = ?", n);
     return { ok: true, rowId: e.row_id };
+  }
+
+  private maxLogId(tableId: string): number {
+    return Number(this.d.sql.exec<{ n: number }>("SELECT COALESCE(MAX(n), 0) AS n FROM tbl_row_log WHERE table_id = ?", tableId).toArray()[0]?.n ?? 0);
+  }
+
+  private logsSince(tableId: string, afterN: number): number[] {
+    return this.d.sql.exec<{ n: number }>("SELECT n FROM tbl_row_log WHERE table_id = ? AND n > ? ORDER BY n", tableId, afterN).toArray().map((r) => r.n);
+  }
+
+  /// 按批次逆序恢复一组修改记录（供网格 ⌘Z / ⇧⌘Z 撤销重做使用），返回新生成的恢复记录 ID 以便重做
+  restoreLogs(tableId: string, ns: number[]): { ok: true; restored: number; logIds: number[] } {
+    const t = this.need(tableId);
+    const ids = [...new Set(ns.filter((n) => Number.isSafeInteger(n) && n > 0))].sort((a, b) => b - a);
+    if (!ids.length) return { ok: true, restored: 0, logIds: [] };
+    if (ids.length > 500) throw new TableError("单次最多恢复 500 条修改记录");
+    const sql = this.d.sql;
+    const work = () => {
+      const beforeN = this.maxLogId(t.id);
+      for (const n of ids) this.restoreLog(t.id, n);
+      return { ok: true as const, restored: ids.length, logIds: this.logsSince(t.id, beforeN) };
+    };
+    const atomic = this.d.atomic ?? ((run: typeof work) => {
+      sql.exec("SAVEPOINT restore_batch");
+      try { return run(); }
+      catch (e) {
+        sql.exec("ROLLBACK TO restore_batch");
+        this.cache.clear();
+        this.metaCache = null;
+        throw e;
+      } finally { sql.exec("RELEASE restore_batch"); }
+    });
+    return atomic(work);
   }
 
   // MARK: 记录建议（助理从对话里看出该记一笔、但没有写进表格的：等用户在表格页确认）
@@ -2798,6 +2888,11 @@ export class TablesService extends TableReader {
       if (seg.length === 3 && m === "GET") {
         return json(this.history(id, { row: url.searchParams.get("row"), before: Number(url.searchParams.get("before")) || null, limit: Number(url.searchParams.get("limit")) || undefined }));
       }
+      if (seg.length === 4 && seg[3] === "restore-batch" && m === "POST") {
+        const b = await body();
+        const ids = Array.isArray(b.ids) ? b.ids.map(Number) : [];
+        return json(this.restoreLogs(id, ids));
+      }
       if (seg.length === 5 && seg[4] === "restore" && m === "POST") return json(this.restoreLog(id, Number(seg[3]) || 0));
     }
     if (seg[2] === "suggestions") {
@@ -2807,7 +2902,11 @@ export class TablesService extends TableReader {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
-      return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }),seq:this.seq()});
+      return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids, summaries: b.summaries }),seq:this.seq()});
+    }
+    if (seg[2] === "summaries" && m === "POST") {
+      const b = await body();
+      return json({ summaries: this.columnSummaries(id, { view: b.view, filters: b.filters, match: b.match, search: b.search, ids: b.ids, summaries: b.summaries }), seq: this.seq() });
     }
     if (seg[2] === "export" && m === "GET") {
       const fmt = url.searchParams.get("format")==="ardelva"?"ardelva":url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
@@ -2838,9 +2937,25 @@ export class TablesService extends TableReader {
       if (seg.length === 3 && m === "POST") {
         const b = await body();
         const list = Array.isArray(b.rows) ? b.rows : [b.values ?? {}];
-        return json({ rows: this.insertRows(id, list, { after: b.after ?? null,before:b.before }) });
+        const beforeN = this.maxLogId(id);
+        const rows = this.insertRows(id, list, { after: b.after ?? null,before:b.before });
+        return json({ rows, logIds: this.logsSince(id, beforeN) });
       }
-      if (seg[3] === "delete" && m === "POST") { const b = await body(); return json({ deleted: this.deleteRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], "user", b.revisions, b.seq) }); }
+      if (seg.length === 3 && m === "PATCH") {
+        const b = await body();
+        const list = Array.isArray(b.rows) ? b.rows : [];
+        if (!list.length) return json({ rows: [], logIds: [] });
+        if (list.length > 500) throw new TableError("单次最多批量修改 500 行");
+        const beforeN = this.maxLogId(id);
+        const rows = this.updateRows(id, list, "user");
+        return json({ rows, logIds: this.logsSince(id, beforeN) });
+      }
+      if (seg[3] === "delete" && m === "POST") {
+        const b = await body();
+        const beforeN = this.maxLogId(id);
+        const deleted = this.deleteRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], "user", b.revisions, b.seq);
+        return json({ deleted, logIds: this.logsSince(id, beforeN) });
+      }
       if (seg[3] === "move" && m === "POST") { const b = await body(); this.moveRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], b.before ?? null,b.after,b.position); return json({ ok: true }); }
       if (seg.length === 4 && m === "GET") { const r = this.row(id, seg[3]); return r ? json(r) : json({ error: "这一行不存在" }, 404); }
       if (seg.length === 4 && m === "PATCH") { const b = await body(); return json(this.updateRow(id, seg[3], b.values ?? {})); }

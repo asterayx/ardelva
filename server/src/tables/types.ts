@@ -138,9 +138,18 @@ export interface RowOut extends TableRow {
   errors?: Record<string, string>;
 }
 
+export { SUMMARY_FNS, type SummaryFn } from "./presentation";
+
+export interface ColumnSummaryValue {
+  fn: import("./presentation").SummaryFn;
+  value: CellValue;
+  display: string;
+}
+
 export interface QueryResult {
   total: number;
   rows: RowOut[];
+  summaries?: Record<string, ColumnSummaryValue>;
 }
 
 export const LIMITS = {
