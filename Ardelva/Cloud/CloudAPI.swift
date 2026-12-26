@@ -81,6 +81,7 @@ struct CloudAPI: Sendable {
 
     /// 发出请求，返回响应体；非 2xx 时解析 {"error": "..."} 抛出
     func raw(_ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json",
+             headers: [String: String] = [:],
              timeout: TimeInterval = 60, delegate: URLSessionTaskDelegate? = nil) async throws -> Data {
         if path == "/notes" || path.hasPrefix("/notes/") || path.hasPrefix("/notes?") {
             if try await DeviceLibrary.scope(self) != nil {
@@ -92,6 +93,9 @@ struct CloudAPI: Sendable {
         req.httpMethod = method
         req.timeoutInterval = timeout
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        for (k, v) in headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         if let body {
             req.httpBody = body
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")

@@ -13,16 +13,21 @@ final class DictationMic {
 
     private var engine: AVAudioEngine?
     private var observers: [NSObjectProtocol] = []
-    private var onPcm: ((String) -> Void)?
-    /// 被打断（来电等）或者出错停了：通知网页
+    private var onRawPcm: ((Data) -> Void)?
+    /// 被打断（来电等）或者出错停了：通知调用方
     private var onEnd: ((String?) -> Void)?
     /// 每次 start / stop 加一：start 等权限、等录音会话时用户已经停了（或又开了一次），就不再接着开
     private var generation = 0
 
     var running: Bool { engine != nil }
 
-    /// onPcm 在主线程调用，参数是 base64 的 PCM16；onEnd：不是自己 stop 而停了（打断），参数是给用户看的原因
+    /// onPcm 在主线程调用，参数是 base64 的 PCM16（供内置编辑器网页桥接）；onEnd：被打断停了的原因
     func start(onPcm: @escaping (String) -> Void, onEnd: @escaping (String?) -> Void) async throws {
+        try await startRaw(onPcm: { data in onPcm(data.base64EncodedString()) }, onEnd: onEnd)
+    }
+
+    /// 原生直连版本：直接交付 16 kHz 单声道 PCM16 字节，免去 base64 往返编解码
+    func startRaw(onPcm: @escaping (Data) -> Void, onEnd: @escaping (String?) -> Void) async throws {
         stop()
         let gen = generation
         if MeetingRecorder.shared.state == .recording || MeetingRecorder.shared.state == .interrupted {
@@ -35,14 +40,14 @@ final class DictationMic {
         try await AudioSessionQueue.activate()
         guard gen == generation else { AudioSessionQueue.deactivate(); throw CancellationError() }
 
-        self.onPcm = onPcm
+        self.onRawPcm = onPcm
         self.onEnd = onEnd
         let engine: AVAudioEngine
         do {
             engine = try await buildEngine(gen: gen, onPcm: onPcm)
         } catch {
             if gen == generation {
-                self.onPcm = nil
+                self.onRawPcm = nil
                 self.onEnd = nil
                 AudioSessionQueue.deactivate()
             }
@@ -52,17 +57,16 @@ final class DictationMic {
         installObservers(for: engine, gen: gen)
     }
 
-    private func buildEngine(gen: Int, onPcm: @escaping (String) -> Void) async throws -> AVAudioEngine {
+    private func buildEngine(gen: Int, onPcm: @escaping (Data) -> Void) async throws -> AVAudioEngine {
         // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
         let box = try await AudioSessionQueue.perform { () throws -> EngineBox in
             let engine = AVAudioEngine()
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0,
-                  let converter = PcmConverter(from: format) else { throw Failure(message: "") }
+                  let converter = SpeechPcmConverter(from: format) else { throw Failure(message: "") }
             converter.tap(input, format: format) { data in
-                let b64 = data.base64EncodedString()
-                DispatchQueue.main.async { onPcm(b64) }
+                DispatchQueue.main.async { onPcm(data) }
             }
             do {
                 engine.prepare()
@@ -97,11 +101,11 @@ final class DictationMic {
     }
 
     private func restartAfterRouteChange(gen: Int) async {
-        guard gen == generation, let onPcm, let old = engine else { return }
+        guard gen == generation, let onRawPcm, let old = engine else { return }
         self.engine = nil
         AudioSessionQueue.later { old.inputNode.removeTap(onBus: 0); old.stop() }
         do {
-            let rebuilt = try await buildEngine(gen: gen, onPcm: onPcm)
+            let rebuilt = try await buildEngine(gen: gen, onPcm: onRawPcm)
             installObservers(for: rebuilt, gen: gen)
         } catch is CancellationError {
             return
@@ -113,7 +117,7 @@ final class DictationMic {
     func stop() {
         generation += 1
         guard let engine else {
-            onPcm = nil
+            onRawPcm = nil
             onEnd = nil
             observers.forEach { NotificationCenter.default.removeObserver($0) }
             observers = []
@@ -121,7 +125,7 @@ final class DictationMic {
         }
         AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
         self.engine = nil
-        onPcm = nil
+        onRawPcm = nil
         onEnd = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
@@ -145,14 +149,14 @@ final class SpeechSocketRelay {
     private final class Delegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         weak var owner: SpeechSocketRelay?
         func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-            Task { @MainActor [weak owner] in owner?.handleOpen(webSocketTask) }
+            Task { @MainActor [weak owner = self.owner] in owner?.handleOpen(webSocketTask) }
         }
         func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-            Task { @MainActor [weak owner] in owner?.handleClose(webSocketTask) }
+            Task { @MainActor [weak owner = self.owner] in owner?.handleClose(webSocketTask) }
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             guard let ws = task as? URLSessionWebSocketTask, error != nil else { return }
-            Task { @MainActor [weak owner] in owner?.handleClose(ws) }
+            Task { @MainActor [weak owner = self.owner] in owner?.handleClose(ws) }
         }
     }
 
@@ -329,7 +333,7 @@ enum AudioSessionQueue {
 private struct EngineBox: @unchecked Sendable { let engine: AVAudioEngine }
 
 /// 麦克风的格式 → 16 kHz 单声道 PCM16（在录音线程上调用）
-private final class PcmConverter: @unchecked Sendable {
+final class SpeechPcmConverter: @unchecked Sendable {
     private let converter: AVAudioConverter
     private let out: AVAudioFormat
 

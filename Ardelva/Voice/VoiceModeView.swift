@@ -148,8 +148,10 @@ struct VoiceModeView: View {
             voice = v
             v.setPausedForApproval(runner.pendingApproval != nil || runner.pendingQuestion != nil)
             let speechCfg = store.activeService(.speech)
-            let language = speechCfg?.kind == .appleSpeech ? (speechCfg?.language ?? "") : ""
-            await v.start(hints: memory.speechHints(), fixes: memory.recognitionFixes(), language: language)
+            let cloudServiceID: UUID? = (speechCfg?.kind == .appleSpeech)
+                ? store.servicesOf(.speech).first(where: { $0.kind != .appleSpeech })?.id
+                : speechCfg?.id
+            await v.start(serviceID: cloudServiceID, hints: memory.speechHints(), fixes: memory.recognitionFixes())
         }
         .onDisappear { voice?.stop() }
     }
