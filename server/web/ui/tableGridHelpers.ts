@@ -358,10 +358,10 @@ export function computeFrozenOffsets(
 }
 
 export function summaryFnsForColumn(col: Column): SummaryFn[] {
-  if (col.type === "number" || col.type === "formula") {
+  if (col.type === "number" || col.type === "formula" || col.type === "rating" || col.type === "progress" || col.type === "rollup") {
     return ["sum", "avg", "min", "max", "count_filled", "count_empty", "count_distinct", "count"];
   }
-  if (col.type === "date") {
+  if (col.type === "date" || col.type === "created_time" || col.type === "updated_time") {
     return ["min", "max", "count_filled", "count_empty", "count_distinct", "count"];
   }
   return ["count_filled", "count_empty", "count_distinct", "count"];

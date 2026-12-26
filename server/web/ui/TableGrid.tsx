@@ -51,15 +51,31 @@ export function defaultWidth(c: Column, first:boolean): number {
     case "checkbox":
       return 62;
     case "number":
+    case "auto_number":
       return 100;
+    case "rating":
+      return 112;
+    case "progress":
+      return 124;
     case "date":
       return c.time ? 140 : 108;
+    case "created_time":
+    case "updated_time":
+      return 140;
     case "select":
       return 100;
     case "multi":
     case "relation":
+    case "attachment":
+    case "lookup":
       return 164;
+    case "url":
+    case "email":
+      return 180;
+    case "phone":
+      return 132;
     case "formula":
+    case "rollup":
       return 124;
     default:
       return 128;

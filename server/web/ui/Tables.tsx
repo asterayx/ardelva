@@ -47,17 +47,17 @@ import { Link, useLocation, useSearch } from "wouter";
 import {
   Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2, SlidersHorizontal,
   Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
-  Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2,
+  Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2, Paperclip,
   Kanban, Calendar as CalIcon, LayoutGrid, Layers, Highlighter, ChevronDown, ChevronRight,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
 import { QuoteStatus } from "./QuoteStatus";
 import { usesQuote } from "../../src/tables/special";
 import { SheetTabs } from "./SheetTabs";
-import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type ColumnSummaryValue, type CondFormatRule, type DashboardChart, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type SummaryFn, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
+import { ROLLUP_FNS, Tables, isReadOnlyColumn, tableHost, useTablesVersion, type CellValue, type Choice, type ColumnSummaryValue, type CondFormatRule, type DashboardChart, type FilterGroup, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RollupFn, type RowOut, type SummaryFn, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
-import { auth } from "../lib/api";
+import { API, auth, saveBlob } from "../lib/api";
 import { showPersonal } from "../lib/libraryNavigation";
 import { ImportDialog } from "./TableImport";
 import { ChartDialog } from "./Chart";
@@ -73,11 +73,16 @@ import {
 } from "./tableGridHelpers";
 import { BoardView, CalendarView, CardsView, CondFormatDialog, StatsView } from "./TableViews";
 import { evalCondFormats, groupTableRows, localTodayIso } from "./tableViewHelpers";
-import { formatNumber } from "../../src/tables/engine";
+import { formatAttachmentRef, formatNumber, parseAttachmentRef } from "../../src/tables/engine";
 
 import { tableSource } from "../lib/tables";
 
-type NewRow = {draft:RowOut;ready:Promise<RowOut>};
+type NewRow = {
+  draft: RowOut;
+  ready?: Promise<RowOut>;
+  deferred?: boolean;
+  onCreate?: (vals: Record<string, unknown>) => Promise<RowOut>;
+};
 const FIRST_PAGE = 100;
 // Per-session only. Remember fractional rows so density changes do not shift the anchor.
 const gridPositions=new Map<string,{line:number;left:number}>();
@@ -87,6 +92,8 @@ const AGENT_KEY = "ardelva.tableAgent";
 
 const typeLabel = (k: ColumnType) => ({
   text: t("文本"), number: t("数字"), date: t("日期"), select: t("单选"), multi: t("多选"), checkbox: t("勾选"), relation: t("关联"), formula: t("公式"),
+  url: t("链接"), email: t("邮箱"), phone: t("电话"), rating: t("评分"), progress: t("进度"), attachment: t("附件"),
+  auto_number: t("自动编号"), created_time: t("创建时间"), updated_time: t("更新时间"), lookup: t("查找"), rollup: t("汇总"),
 })[k];
 
 const SUMMARY_LABEL: Record<SummaryFn, () => string> = {
@@ -106,12 +113,15 @@ const OPS: Record<FilterOp, () => string> = {
 };
 function opsFor(c: Column): FilterOp[] {
   switch (c.type) {
-    case "number": case "date": return ["eq", "ne", "gt", "gte", "lt", "lte", "empty", "not_empty"];
+    case "number": case "date": case "rating": case "progress": case "created_time": case "updated_time":
+      return ["eq", "ne", "gt", "gte", "lt", "lte", "empty", "not_empty"];
     case "checkbox": return ["eq", "ne"];
     case "select": return ["eq", "ne", "in", "empty", "not_empty"];
     case "multi": return ["eq", "ne", "in", "contains", "empty", "not_empty"];
     case "relation": return ["eq", "ne", "contains", "empty", "not_empty"];
-    case "formula": return ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "not_contains", "empty", "not_empty"];
+    case "attachment": return ["contains", "not_contains", "empty", "not_empty"];
+    case "formula": case "lookup": case "rollup":
+      return ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "not_contains", "empty", "not_empty"];
     default: return ["contains", "not_contains", "eq", "ne", "empty", "not_empty"];
   }
 }
@@ -335,7 +345,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     return ()=>{ active=false; };
   },[id,listVersion]);
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
-  const viewKey = view ? JSON.stringify([view.filters, view.match ?? "all", view.sorts]) : "";
+  const viewKey = view ? JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", view.sorts]) : "";
   const [summaries, setSummaries] = useState<Record<string, ColumnSummaryValue>>({});
   const [undoStack, setUndoStack] = useState<number[][]>([]);
   const [redoStack, setRedoStack] = useState<number[][]>([]);
@@ -366,7 +376,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const spec = specOverride ?? summariesRef.current;
     if (!spec || !Object.keys(spec).length) { setSummaries({}); return; }
     Tables.summaries(id, {
-      filters: view.filters, match: view.match, search: search.trim() || undefined, summaries: spec,
+      filters: view.filters, filterGroups: view.filterGroups, match: view.match, search: search.trim() || undefined, summaries: spec,
     }).then((r) => setSummaries(r.summaries)).catch(() => undefined);
   }, [id, view?.id, viewKey, search]);
   const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }) => {
@@ -381,7 +391,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     try {
       const curSummaries = summariesRef.current;
       const query = (offset: number, withSummaries = false) => Tables.query(id, {
-        filters: view.filters, match: view.match, sorts: view.sorts,
+        filters: view.filters, filterGroups: view.filterGroups, match: view.match, sorts: view.sorts,
         search: search.trim() || undefined, offset,
         limit: depth<=FIRST_PAGE ? FIRST_PAGE : Math.min(1000,Math.max(PAGE,depth-offset)),
         ...(withSummaries && curSummaries && Object.keys(curSummaries).length ? { summaries: curSummaries } : {}),
@@ -456,7 +466,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       });
     };
     if (patch.paint || patch.summaries !== undefined || patch.frozen !== undefined || patch.wrap !== undefined ||
-        patch.layout !== undefined || patch.groupBy !== undefined || patch.condFormats !== undefined || patch.charts !== undefined) persist();
+        patch.layout !== undefined || patch.groupBy !== undefined || patch.condFormats !== undefined || patch.charts !== undefined ||
+        patch.filterGroups !== undefined) persist();
     else saveTimer.current=setTimeout(persist,500);
   };
   const setColumnSummary = (colId: string, fn: SummaryFn | null) => {
@@ -601,12 +612,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const addRow = async (extraValues?: Record<string, unknown>) => {
     if(creatingRow.current)return;
     if (!meta || !view) return;
-    // 新行先带上「等于」筛选的值，免得刚加的行被筛掉
+    // 新行先带上默认值与「等于」筛选的值，免得刚加的行被筛掉
     const values: Record<string, unknown> = {};
+    for (const c of meta.columns) {
+      if (c.defaultValue !== undefined && !isReadOnlyColumn(c)) values[c.id] = c.defaultValue;
+    }
     if (view.match !== "any") {
       for (const f of view.filters) {
         const c = meta.columns.find((x) => x.id === f.column);
-        if (!c || f.op !== "eq" || c.type === "formula" || f.value === undefined || f.value === "") continue;
+        if (!c || f.op !== "eq" || isReadOnlyColumn(c) || f.value === undefined || f.value === "") continue;
         if (c.type === "date" && typeof f.value === "string" && /today/i.test(f.value)) continue;
         values[c.id] = c.type === "multi" || c.type === "relation" ? [f.value] : f.value;
       }
@@ -616,9 +630,28 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         if (v !== undefined) values[k] = v;
       }
     }
-    creatingRow.current=true;
+    const missingRequired = meta.columns.some((c) => c.required && !isReadOnlyColumn(c) && (values[c.id] === undefined || values[c.id] === null || values[c.id] === ""));
     const now=Date.now();
     const draft:RowOut={id:"",rev:0,seq:0,created:now,mtime:now,links:{},values:values as RowOut["values"]};
+    if (missingRequired) {
+      setRowDialog({
+        draft,
+        deferred: true,
+        onCreate: async (vals) => {
+          const result = await Tables.insert(id, [vals]);
+          pushUndo(result.logIds);
+          const row = result.rows[0];
+          if (!snapshot.current.rows.some((r) => r.id === row.id)) {
+            setRows((list) => (list.some((r) => r.id === row.id) ? list : [...list, row]));
+            setTotal((n) => n + 1);
+          }
+          if (view.summaries && Object.keys(view.summaries).length) refreshSummaries();
+          return row;
+        },
+      });
+      return;
+    }
+    creatingRow.current=true;
     const ready=Tables.insert(id,[values]).then(result=>{
       pushUndo(result.logIds);
       return result.rows[0];
@@ -743,7 +776,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     ]);
   };
 
-  const ordered = !view?.sorts.length && !view?.filters.length && !search.trim();
+  const ordered = !view?.sorts.length && !view?.filters.length && !(view?.filterGroups?.length) && !search.trim();
   const arrange=useArrange({id,table:meta,columns,rows,total,selected,
     ordered,open:setRowDialog,
     remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta});
@@ -756,7 +789,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   }
   if (!meta || !view) return <><TopBar menu={menu} title={t("表格")} /><div className="page"><div className="empty">{error ?? t("正在载入…")}</div></div></>;
 
-  const filterCount = view.filters.length, sortCount = view.sorts.length, hiddenCount = view.hidden.length;
+  const filterCount = view.filters.length + (view.filterGroups?.reduce((n, g) => n + g.filters.length, 0) ?? 0), sortCount = view.sorts.length, hiddenCount = view.hidden.length;
   const layout = view.layout ?? "grid";
   const condCount = view.condFormats?.length ?? 0;
   const gridGroupCol = layout === "grid" && view.groupBy ? meta.columns.find((c) => c.id === view.groupBy) : undefined;
@@ -1307,7 +1340,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     tabStop.current=cell;
     cell.tabIndex=0;
   };
-  const editable=(c:Column,row?:RowOut)=>c.type!=="formula" || !!(c.formula==='""' && c.sheetOps && row &&
+  const editable=(c:Column,row?:RowOut)=>!isReadOnlyColumn(c) || !!(c.type==="formula" && c.formula==='""' && c.sheetOps && row &&
     !c.sheetOps[row.id] && Object.values(c.sheetOps).some(op=>op.kind==="block"));
   const formatCellPlain = (c: Column, record: RowOut): string => {
     if (record.errors?.[c.id]) return record.errors[c.id];
@@ -1452,11 +1485,14 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       setRange({ start: { row, col }, end: { row, col } });
       return;
     }
-    // Type-to-Edit: typing printable characters directly on a focused text/number cell starts editing.
+    // Type-to-Edit: typing printable characters directly on a focused text/url/email/phone/number/progress/rating cell starts editing.
     if (!mod && !painting && !merging && !e.repeat && e.key.length === 1 && e.key !== " ") {
       const c = columns[col];
       const r = rows[row];
-      if (c && r && editable(c, r) && (c.type === "text" || (c.type === "number" && /^[0-9.\-+]$/.test(e.key)))) {
+      if (c && r && editable(c, r) && (
+        c.type === "text" || c.type === "url" || c.type === "email" || c.type === "phone" ||
+        ((c.type === "number" || c.type === "progress" || c.type === "rating") && /^[0-9.\-+]$/.test(e.key))
+      )) {
         e.preventDefault();
         setRange({ start: { row, col }, end: { row, col } });
         setEditing({ row: r.id, col: c.id, seed: e.key });
@@ -1572,7 +1608,8 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     setRange({ start: { row: rowIdx, col: colIdx }, end: { row: rowIdx, col: colIdx } });
     if (!editable(c,r)) return;
     if (c.type === "checkbox") { void onSave(r.id, c.id, !(r.values[c.id] === true)); return; }
-    if (c.type === "select" || c.type === "multi" || c.type === "relation") { setPicker({ row: r, col: c, anchor: cell }); return; }
+    if (c.type === "rating") return;
+    if (c.type === "select" || c.type === "multi" || c.type === "relation" || c.type === "attachment") { setPicker({ row: r, col: c, anchor: cell }); return; }
     setEditing({ row: r.id, col: c.id });
   };
 
@@ -1925,18 +1962,21 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
           </tr></>}/>
       </div>
       {picker && (
-        <Popover anchor={picker.anchor} onClose={() => setPicker(null)} width={picker.col.type === "relation" ? 320 : 260}>
+        <Popover anchor={picker.anchor} onClose={() => setPicker(null)} width={picker.col.type === "relation" || picker.col.type === "attachment" ? 320 : 260}>
           {picker.col.type === "relation"
             ? <LinkPicker table={table} tables={tables} col={picker.col} links={picker.row.links[picker.col.id] ?? []}
               onChange={async (ids) => { await onSave(picker.row.id, picker.col.id, ids); }} />
-            : <ChoicePicker tableId={table.id} col={picker.col} value={picker.row.values[picker.col.id] ?? null}
-              onChange={v=>{
-                if(picker.col.type==="select"){
-                  setPicker(null);
-                  picker.anchor.focus({preventScroll:true});
-                }
-                return onSave(picker.row.id,picker.col.id,v);
-              }} />}
+            : picker.col.type === "attachment"
+              ? <AttachmentPicker value={picker.row.values[picker.col.id] ?? null}
+                onChange={async (items) => { await onSave(picker.row.id, picker.col.id, items); }} />
+              : <ChoicePicker tableId={table.id} col={picker.col} value={picker.row.values[picker.col.id] ?? null}
+                onChange={v=>{
+                  if(picker.col.type==="select"){
+                    setPicker(null);
+                    picker.anchor.focus({preventScroll:true});
+                  }
+                  return onSave(picker.row.id,picker.col.id,v);
+                }} />}
         </Popover>
       )}
       {cellCtx.node}
@@ -2015,7 +2055,8 @@ const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozen
         {isEditing
           ? <InlineEditor col={c} value={record.values[c.id] ?? null} seed={editingSeed}
             onDone={(v, move) => events.current.finish(record, c, v, move)} />
-          : <GridValue col={c} row={record} />}
+          : <GridValue col={c} row={record}
+              onQuickSave={c.type === "rating" ? (val) => events.current.finish(record, c, val) : undefined} />}
         {showHandle && (
           <span className="dt-fill-handle" data-fill-handle="1" title={t("拖拽填充")}
             onPointerDown={(e) => events.current.startFillDrag(e)} />
@@ -2079,8 +2120,15 @@ function InlineEditor({ col, value, seed, onDone }: { col: Column; value: CellVa
   };
   // A single-line input silently strips pasted newlines, including on re-edit.
   if(col.type==="text")return <textarea {...props} rows={1}/>;
-  const type = col.type === "date" ? (col.time ? "datetime-local" : "date") : "text";
-  return <input {...props} type={type} inputMode={col.type === "number" ? "decimal" : undefined}/>;
+  const type = col.type === "date"
+    ? (col.time ? "datetime-local" : "date")
+    : col.type === "url" ? "url"
+    : col.type === "email" ? "email"
+    : col.type === "phone" ? "tel"
+    : "text";
+  const numericMode = col.type === "number" || col.type === "progress" || col.type === "rating";
+  return <input {...props} type={type} inputMode={numericMode ? "decimal" : undefined}
+    placeholder={col.type === "progress" ? "0–100" : col.type === "url" ? "https://" : undefined} />;
 }
 
 // MARK: 显示一格
@@ -2186,10 +2234,59 @@ function ChoicePicker({ tableId,col, value, onChange }: { tableId:string; col: C
   );
 }
 
+function AttachmentPicker({ value, onChange }: { value: CellValue; onChange: (items: string[]) => Promise<void> | void }) {
+  const [cur, setCur] = useState<string[]>(() => (Array.isArray(value) ? value : []));
+  const [uploading, setUploading] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const set = (next: string[]) => { setCur(next); void onChange(next); };
+  const handleFiles = async (files: FileList | null) => {
+    if (!files?.length || uploading) return;
+    setUploading(true);
+    try {
+      const added: string[] = [];
+      for (const f of Array.from(files).slice(0, Math.max(0, 20 - cur.length))) {
+        const key = await API.upload(f, f.name);
+        added.push(formatAttachmentRef(key, f.name));
+      }
+      if (added.length) set([...cur, ...added]);
+    } catch (e) {
+      toast(errorText(e), undefined, { error: true });
+    } finally {
+      setUploading(false);
+    }
+  };
+  return (
+    <div className="dt-picker">
+      {cur.length > 0 ? (
+        <div className="dt-att-list">
+          {cur.map((raw) => {
+            const { key, name } = parseAttachmentRef(raw);
+            return (
+              <div key={raw} className="dt-att-item">
+                <button type="button" className="dt-att-open" onClick={() => void API.blob(key).then((b) => saveBlob(b, name)).catch((e) => toast(errorText(e)))}>
+                  <Paperclip size={13} /><span>{name}</span>
+                </button>
+                <button type="button" className="icon-btn xs" aria-label={t("去掉")} onClick={() => set(cur.filter((x) => x !== raw))}><X size={12} /></button>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="hint" style={{ padding: 4 }}>{t("还没有附件。")}</div>
+      )}
+      <input ref={inputRef} type="file" multiple hidden onChange={(e) => { void handleFiles(e.target.files); e.target.value = ""; }} />
+      <button type="button" className="btn sm" disabled={uploading || cur.length >= 20} onClick={() => inputRef.current?.click()}>
+        <Upload size={13} />{uploading ? t("正在上传…") : t("上传附件")}
+      </button>
+    </div>
+  );
+}
+
 function LinkPicker({ table, tables, col, links, onChange }: { table: TableMeta; tables: TableMeta[]; col: Column; links: LinkRef[]; onChange: (ids: string[]) => Promise<void> | void }) {
   const [q, setQ] = useState("");
-  const [items, setItems] = useState<{ id: string; title: string }[]>([]);
+  const [items, setItems] = useState<{ id: string; title: string; preview?: string[] }[]>([]);
   const [cur, setCur] = useState<LinkRef[]>(links);
+  const [creating, setCreating] = useState(false);
   const [, navigate] = useLocation();
   useEffect(() => {
     let live = true;
@@ -2207,6 +2304,27 @@ function LinkPicker({ table, tables, col, links, onChange }: { table: TableMeta;
     if (toNote) navigate(`/notes/${l.id}`);
     else if (target) navigate(`/tables/${target.id}?row=${encodeURIComponent(l.id)}`);
   };
+  const trimmed = q.trim();
+  const canQuickCreate = !toNote && !!target && !!trimmed && !target.columns[0]?.required &&
+    !target.columns.slice(1).some((c) => c.required && c.defaultValue === undefined) &&
+    !items.some((it) => it.title.trim().toLowerCase() === trimmed.toLowerCase());
+  const quickCreate = async () => {
+    if (!target || !trimmed || creating) return;
+    setCreating(true);
+    try {
+      const firstCol = target.columns[0];
+      const res = await Tables.insert(target.id, [{ [firstCol.id]: trimmed }]);
+      const created = res.rows[0];
+      const item = { id: created.id, title: trimmed };
+      setItems((list) => [item, ...list]);
+      add(item);
+      setQ("");
+    } catch (e) {
+      toast(errorText(e), undefined, { error: true });
+    } finally {
+      setCreating(false);
+    }
+  };
   return (
     <div className="dt-picker">
       {cur.length > 0 && (
@@ -2223,11 +2341,22 @@ function LinkPicker({ table, tables, col, links, onChange }: { table: TableMeta;
         placeholder={toNote ? t("搜索知识库的页面") : t("在「{table}」里搜索", { table: target?.name ?? "" })} />
       <div className="dt-picker-list">
         {items.filter((it) => !cur.some((l) => l.id === it.id)).map((it) => (
-          <button key={it.id} className="dt-picker-item" onClick={() => add(it)}>
-            {toNote ? <FileText size={13} /> : <Table2 size={13} />}<span>{it.title || t("（未命名）")}</span>
+          <button key={it.id} className="dt-picker-item dt-link-cand" onClick={() => add(it)}>
+            {toNote ? <FileText size={13} /> : <Table2 size={13} />}
+            <span className="dt-link-cand-main">
+              <span className="dt-link-cand-title">{it.title || t("（未命名）")}</span>
+              {it.preview && it.preview.length > 0 && (
+                <span className="dt-link-cand-sub">{it.preview.join(" · ")}</span>
+              )}
+            </span>
           </button>
         ))}
-        {!items.length && <div className="hint" style={{ padding: 8 }}>{toNote ? t("没有找到页面。") : t("没有找到记录。")}</div>}
+        {canQuickCreate && (
+          <button type="button" className="dt-picker-item dt-link-create" disabled={creating} onClick={() => void quickCreate()}>
+            <Plus size={13} /><span>{t("新建并关联「{name}」", { name: trimmed })}</span>
+          </button>
+        )}
+        {!items.length && !canQuickCreate && <div className="hint" style={{ padding: 8 }}>{toNote ? t("没有找到页面。") : t("没有找到记录。")}</div>}
       </div>
     </div>
   );
@@ -2237,34 +2366,77 @@ function LinkPicker({ table, tables, col, links, onChange }: { table: TableMeta;
 
 function FilterEditor({ table, view, onChange }: { table: TableMeta; view: TableView; onChange: (p: Partial<TableView>) => void }) {
   const set = (filters: ViewFilter[]) => onChange({ filters });
+  const groups = view.filterGroups ?? [];
+  const setGroups = (next: FilterGroup[]) => onChange({ filterGroups: next.length ? next : undefined });
   const cols = table.columns;
+  const totalClauses = view.filters.length + groups.length;
+  const renderRow = (f: ViewFilter, idx: number, onUpdate: (p: Partial<ViewFilter>) => void, onRemove: () => void) => {
+    const c = cols.find((x) => x.id === f.column) ?? cols[0];
+    const ops = opsFor(c);
+    return (
+      <div key={idx} className="dt-filter-row">
+        <select className="select" value={c.id} onChange={(e) => { const nc = cols.find((x) => x.id === e.target.value)!; onUpdate({ column: nc.id, op: opsFor(nc)[0], value: undefined }); }}>
+          {cols.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </select>
+        <select className="select" value={ops.includes(f.op) ? f.op : ops[0]} onChange={(e) => onUpdate({ op: e.target.value as FilterOp })}>
+          {ops.map((o) => <option key={o} value={o}>{OPS[o]()}</option>)}
+        </select>
+        {f.op !== "empty" && f.op !== "not_empty" && <FilterValue tableId={table.id} col={c} op={ops.includes(f.op) ? f.op : ops[0]} value={f.value} onChange={(v) => onUpdate({ value: v })} />}
+        <button className="icon-btn xs" onClick={onRemove} aria-label={t("删除条件")}><X size={13} /></button>
+      </div>
+    );
+  };
   return (
     <div className="dt-editor">
-      {view.filters.length > 1 && (
+      {totalClauses > 1 && (
         <div className="segmented" style={{ marginBottom: 8 }}>
           <button className={view.match !== "any" ? "on" : ""} onClick={() => onChange({ match: "all" })}>{t("全部满足")}</button>
           <button className={view.match === "any" ? "on" : ""} onClick={() => onChange({ match: "any" })}>{t("满足任一")}</button>
         </div>
       )}
-      {view.filters.length === 0 && <p className="hint">{t("还没有筛选条件。")}</p>}
-      {view.filters.map((f, i) => {
-        const c = cols.find((x) => x.id === f.column) ?? cols[0];
-        const ops = opsFor(c);
-        const upd = (p: Partial<ViewFilter>) => set(view.filters.map((x, j) => (j === i ? { ...x, ...p } : x)));
-        return (
-          <div key={i} className="dt-filter-row">
-            <select className="select" value={c.id} onChange={(e) => { const nc = cols.find((x) => x.id === e.target.value)!; upd({ column: nc.id, op: opsFor(nc)[0], value: undefined }); }}>
-              {cols.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-            </select>
-            <select className="select" value={ops.includes(f.op) ? f.op : ops[0]} onChange={(e) => upd({ op: e.target.value as FilterOp })}>
-              {ops.map((o) => <option key={o} value={o}>{OPS[o]()}</option>)}
-            </select>
-            {f.op !== "empty" && f.op !== "not_empty" && <FilterValue tableId={table.id} col={c} op={ops.includes(f.op) ? f.op : ops[0]} value={f.value} onChange={(v) => upd({ value: v })} />}
-            <button className="icon-btn xs" onClick={() => set(view.filters.filter((_, j) => j !== i))} aria-label={t("删除条件")}><X size={13} /></button>
+      {totalClauses === 0 && <p className="hint">{t("还没有筛选条件。")}</p>}
+      {view.filters.map((f, i) =>
+        renderRow(
+          f,
+          i,
+          (p) => set(view.filters.map((x, j) => (j === i ? { ...x, ...p } : x))),
+          () => set(view.filters.filter((_, j) => j !== i)),
+        ),
+      )}
+      {groups.map((g, gi) => (
+        <div key={gi} className="dt-filter-group">
+          <div className="dt-filter-group-head">
+            <div className="segmented">
+              <button type="button" className={g.match !== "any" ? "on" : ""} onClick={() => setGroups(groups.map((x, j) => (j === gi ? { ...x, match: "all" } : x)))}>{t("组内全部满足")}</button>
+              <button type="button" className={g.match === "any" ? "on" : ""} onClick={() => setGroups(groups.map((x, j) => (j === gi ? { ...x, match: "any" } : x)))}>{t("组内满足任一")}</button>
+            </div>
+            <button type="button" className="icon-btn xs" aria-label={t("删除条件组")} onClick={() => setGroups(groups.filter((_, j) => j !== gi))}><X size={13} /></button>
           </div>
-        );
-      })}
-      <button className="btn sm ghost" onClick={() => set([...view.filters, { column: cols[0].id, op: opsFor(cols[0])[0] }])}><Plus size={13} />{t("加条件")}</button>
+          {g.filters.map((f, fi) =>
+            renderRow(
+              f,
+              fi,
+              (p) => setGroups(groups.map((x, j) => (j === gi ? { ...x, filters: x.filters.map((rf, k) => (k === fi ? { ...rf, ...p } : rf)) } : x))),
+              () => {
+                const nextFilters = g.filters.filter((_, k) => k !== fi);
+                if (!nextFilters.length) setGroups(groups.filter((_, j) => j !== gi));
+                else setGroups(groups.map((x, j) => (j === gi ? { ...x, filters: nextFilters } : x)));
+              },
+            ),
+          )}
+          <button type="button" className="btn sm ghost" onClick={() => setGroups(groups.map((x, j) => (j === gi ? { ...x, filters: [...x.filters, { column: cols[0].id, op: opsFor(cols[0])[0] }] } : x)))}>
+            <Plus size={13} />{t("组内加条件")}
+          </button>
+        </div>
+      ))}
+      <div className="dt-filter-actions">
+        <button className="btn sm ghost" onClick={() => set([...view.filters, { column: cols[0].id, op: opsFor(cols[0])[0] }])}><Plus size={13} />{t("加条件")}</button>
+        {groups.length < 10 && (
+          <button type="button" className="btn sm ghost" onClick={() => setGroups([...groups, { match: "any", filters: [{ column: cols[0].id, op: opsFor(cols[0])[0] }] }])}>
+            <Plus size={13} />{t("加条件组")}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -2512,6 +2684,22 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const [symbol, setSymbol] = useState(column?.format?.symbol ?? (lang === "zh" ? "¥" : "$"));
   const [target, setTarget] = useState<string>(() => (column?.target ? ("note" in column.target ? "__notes" : column.target.table) : tables.find((x) => x.id !== table.id)?.id ?? "__notes"));
   const [single, setSingle] = useState(!!column?.single);
+  const [ratingMax, setRatingMax] = useState(column?.max ?? 5);
+  const [prefix, setPrefix] = useState(column?.prefix ?? "");
+  const [padWidth, setPadWidth] = useState(column?.pad ?? 4);
+  const relCols = useMemo(() => table.columns.filter((c) => c.type === "relation" && c.target && "table" in c.target && c.id !== column?.id), [table.columns, column?.id]);
+  const [relColId, setRelColId] = useState(column?.lookup?.relationCol ?? column?.rollup?.relationCol ?? relCols[0]?.id ?? "");
+  const selectedRel = relCols.find((c) => c.id === relColId);
+  const relTargetTable = selectedRel?.target && "table" in selectedRel.target ? tables.find((x) => x.id === (selectedRel.target as { table: string }).table) : null;
+  const [targetColId, setTargetColId] = useState(column?.lookup?.targetCol ?? column?.rollup?.targetCol ?? "");
+  const [rollupFn, setRollupFn] = useState<RollupFn>(column?.rollup?.fn ?? "sum");
+  const [required, setRequired] = useState(!!column?.required);
+  const [unique, setUnique] = useState(!!column?.unique);
+  const [defaultText, setDefaultText] = useState(() => {
+    const dv = column?.defaultValue;
+    if (dv === undefined || dv === null) return "";
+    return Array.isArray(dv) ? dv.join(", ") : String(dv);
+  });
   const [source,setSource]=useState(column?.choiceRange?.table??"");
   const [sourceCol,setSourceCol]=useState(column?.choiceRange?.column??"");
   const [start,setStart]=useState(String(column?.choiceRange?.start??1));
@@ -2535,6 +2723,10 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   const [suggestion, setSuggestion] = useState<FormulaSuggestion | null>(null);
   const isFirst = table.columns[0]?.id === column?.id || (!editing && (table.columns.length === 0||before===table.columns[0]?.id));
   const relTarget = editing && column?.type === "relation" && type === "relation";
+  const isReadOnlyType = isReadOnlyColumn({ type });
+  const canUnique = !isReadOnlyType && type !== "checkbox" && type !== "attachment" && type !== "multi" && type !== "relation";
+  const lookupInvalid = type === "lookup" && (!relColId || !targetColId);
+  const rollupInvalid = type === "rollup" && (!relColId || (rollupFn !== "count" && !targetColId));
 
   const save = async () => {
     setBusy(true);
@@ -2546,10 +2738,19 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
       c.renames = Object.fromEntries(choices.filter((x) => x.from && x.from !== x.name.trim() && x.name.trim()).map((x) => [x.from!, x.name.trim()]));
     }
     if (type === "date") c.time = time;
-    if (type === "number" || type === "formula") c.format = { grouping, style: style as "plain", decimals: decimals === "" ? null : Number(decimals), ...(style === "currency" ? { symbol } : {}) };
+    if (type === "number" || type === "formula" || type === "rollup") c.format = { grouping, style: style as "plain", decimals: decimals === "" ? null : Number(decimals), ...(style === "currency" ? { symbol } : {}) };
+    if (type === "rating") c.max = ratingMax;
+    if (type === "auto_number") { c.prefix = prefix; c.pad = padWidth; }
+    if (type === "lookup") c.lookup = { relationCol: relColId, targetCol: targetColId };
+    if (type === "rollup") c.rollup = { relationCol: relColId, ...(targetColId ? { targetCol: targetColId } : {}), fn: rollupFn };
     if (type === "relation" && !relTarget) c.target = target === "__notes" ? { note: true } : { table: target };
     if (type === "relation") c.single = single;
     if (type === "formula") c.formula = formula===original ? column?.formula : formulaRefs(formula,table,tables,true);
+    if (!isReadOnlyType) {
+      c.required = required;
+      if (canUnique) c.unique = unique;
+      c.defaultValue = defaultText.trim() === "" ? null : defaultText.trim();
+    }
     try {
       onSaved(editing ? await Tables.updateColumn(table.id, column!.id, c) : await Tables.addColumn(table.id,c,after,before,type==="text"?count:1));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
@@ -2582,7 +2783,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
   return (
     <Modal closeButton title={editing ? t("编辑列") : t("加一列")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!name.trim() || busy || invalid || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
+      <button className="btn primary" disabled={!name.trim() || busy || invalid || lookupInvalid || rollupInvalid || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
     </>}>
       {!editing&&type==="text"&&<label className="field"><span>{t("插入列数")}</span><input type="number" className="input" min={1} max={120-table.columns.length} value={count||""} onChange={e=>setCount(Number(e.target.value))}/></label>}
       <label className="field"><span>{t("列名")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></label>
@@ -2635,8 +2836,65 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
 
       {type === "date" && <div className="field-inline"><Toggle checked={time} onChange={setTime} /><span>{t("带时间")}</span></div>}
 
-      {(type === "number" || type === "formula") && (
-        <div className="field"><span>{type === "formula" ? t("结果是数字时的显示方式") : t("显示方式")}</span>
+      {type === "rating" && (
+        <label className="field"><span>{t("最高星级")}</span>
+          <select className="select" value={ratingMax} onChange={(e) => setRatingMax(Number(e.target.value))}>
+            {[3, 4, 5, 6, 7, 8, 9, 10].map((n) => <option key={n} value={n}>{t("{n} 星", { n })}</option>)}
+          </select>
+        </label>
+      )}
+
+      {type === "auto_number" && (
+        <div className="field"><span>{t("编号格式")}</span>
+          <div className="field-inline">
+            <label style={{ flex: 1 }}><span>{t("前缀（可选）")}</span>
+              <input className="input" value={prefix} maxLength={20} placeholder="REQ-" onChange={(e) => setPrefix(e.target.value)} />
+            </label>
+            <label style={{ width: 110 }}><span>{t("补零位数")}</span>
+              <select className="select" value={padWidth} onChange={(e) => setPadWidth(Number(e.target.value))}>
+                <option value={0}>{t("不补零")}</option>
+                {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{t("{n} 位", { n })}</option>)}
+              </select>
+            </label>
+          </div>
+          <p className="hint">{t("示例：{sample}，新增记录时由服务端按序自动生成。", { sample: `${prefix}${padWidth ? String(1).padStart(padWidth, "0") : "1"}` })}</p>
+        </div>
+      )}
+
+      {(type === "lookup" || type === "rollup") && (
+        <div className="field">
+          <span>{type === "lookup" ? t("查找配置") : t("汇总配置")}</span>
+          {relCols.length === 0 ? (
+            <p className="error-text">{t("当前表还没有指向其他表的关联列，请先添加关联列。")}</p>
+          ) : (
+            <div className="dt-editor">
+              <label>{t("经由关联列")}
+                <select className="select" value={relColId} onChange={(e) => { setRelColId(e.target.value); setTargetColId(""); }}>
+                  {relCols.map((rc) => <option key={rc.id} value={rc.id}>{rc.name}</option>)}
+                </select>
+              </label>
+              {type === "rollup" && (
+                <label>{t("汇总方式")}
+                  <select className="select" value={rollupFn} onChange={(e) => setRollupFn(e.target.value as RollupFn)}>
+                    {ROLLUP_FNS.map((fn) => <option key={fn} value={fn}>{SUMMARY_LABEL[fn]()}</option>)}
+                  </select>
+                </label>
+              )}
+              {(type === "lookup" || rollupFn !== "count") && (
+                <label>{t("目标字段")}
+                  <select className="select" value={targetColId} onChange={(e) => setTargetColId(e.target.value)}>
+                    <option value="">{t("选择一列")}</option>
+                    {(relTargetTable?.columns ?? []).map((tc) => <option key={tc.id} value={tc.id}>{tc.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(type === "number" || type === "formula" || type === "rollup") && (
+        <div className="field"><span>{type === "formula" || type === "rollup" ? t("结果是数字时的显示方式") : t("显示方式")}</span>
           <div className="dt-format">
             <div className="segmented">
               {([["plain", t("数字")], ["percent", t("百分比")], ["currency", t("货币")]] as const).map(([k, l]) =>
@@ -2694,6 +2952,20 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
             <p>{t("函数：IF IFS SWITCH AND OR NOT IFERROR ISBLANK · SUM AVERAGE MIN MAX COUNT COUNTA ROUND ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT · CONCAT JOIN LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS TEXT VALUE · TODAY NOW DATE YEAR MONTH DAY WEEKDAY DATEADD DATEDIF")}</p>
           </details></>
           }
+        </div>
+      )}
+
+      {!isReadOnlyType && (
+        <div className="field dt-constraints">
+          <span>{t("校验与默认值")}</span>
+          <div className="field-inline">
+            <Toggle checked={required} onChange={setRequired} /><span>{t("必填")}</span>
+            {canUnique && <><Toggle checked={unique} onChange={setUnique} /><span>{t("唯一值")}</span></>}
+          </div>
+          {type !== "attachment" && type !== "relation" && (
+            <input className="input" value={defaultText} onChange={(e) => setDefaultText(e.target.value)}
+              placeholder={t("默认值（可选，新增行时自动填充）")} />
+          )}
         </div>
       )}
 
@@ -2814,16 +3086,18 @@ function RowDialog({ initial, table, tables, record, onClose, onChanged, onDelet
   initial?:RowOut; table: TableMeta; tables: TableMeta[]; record: string | NewRow; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: (id:string) => void;
 }) {
   const [row, setRow] = useState<RowOut | null>(initial??null);
+  const deferred = typeof record !== "string" && !!record.deferred && !row?.id;
   const rowId=typeof record==="string"?record:row?.id;
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<{ col: Column; anchor: HTMLElement } | null>(null);
   const [removing,setRemoving]=useState(false);
+  const [creating,setCreating]=useState(false);
   const version = useTablesVersion((s) => s.tables[table.id] ?? 0);
   const confirm = useConfirm();
   const accept = (r: RowOut) => setRow(old => old?.id===r.id && old.rev>r.rev ? old : r);
   const observed=useRef(initial?version:-1);
   useEffect(()=>{
-    if(typeof record==="string")return;
+    if(typeof record==="string" || !record.ready)return;
     let active=true;
     record.ready.then(r=>{if(active)accept(r)},()=>{}); // Parent reports insertion errors.
     return ()=>{active=false};
@@ -2835,17 +3109,39 @@ function RowDialog({ initial, table, tables, record, onClose, onChanged, onDelet
     Tables.row(table.id,rowId).then(r=>{if(active)accept(r)}).catch(e=>{if(active)setError(errorText(e))});
     return ()=>{active=false};
   }, [table.id, rowId, version]);
+  const draftRef = useRef<Record<string, CellValue>>(initial?.values ?? {});
   // Keep the editor mounted while the server allocates the ID. Queue early
   // blur events in order, even when the user closes before insert returns.
   const writes=useRef(Promise.resolve());
   const save = (colId:string,v:unknown) => {
+    if (deferred) {
+      draftRef.current = { ...draftRef.current, [colId]: v as CellValue };
+      setRow((old) => (old ? { ...old, values: { ...old.values, [colId]: v as CellValue } } : old));
+      return Promise.resolve();
+    }
     writes.current=writes.current.then(async()=>{
-      const id=typeof record==="string"?record:(await record.ready).id;
+      const id=typeof record==="string"?record:(await record.ready!).id;
       const r=await Tables.updateRow(table.id,id,{[colId]:v});
       accept(r);
       onChanged(r);
     }).catch(e=>{toast(errorText(e),undefined,{error:true})});
     return writes.current;
+  };
+  const submitDeferred = async () => {
+    if (typeof record === "string" || !record.onCreate || !row || creating) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".dt-form")) active.blur();
+    setCreating(true);
+    setError(null);
+    try {
+      const created = await record.onCreate(draftRef.current);
+      accept(created);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setCreating(false);
+    }
   };
   const close=()=>{
     // Escape and tapping the backdrop can unmount a focused input before blur.
@@ -2861,7 +3157,14 @@ function RowDialog({ initial, table, tables, record, onClose, onChanged, onDelet
         try { setRemoving(true);await Tables.deleteRows(table.id, [row]); onDeleted(rowId); } catch (e) { setRemoving(false);toast(errorText(e)); }
       }}><Trash2 size={14} />{t("删除")}</button>}
       {row && rowId && <button className="btn" onClick={()=>onHistory(rowId)}><History size={14} />{t("修改记录")}</button>}
-      <button className="btn primary" onClick={close}>{t("完成")}</button>
+      {deferred ? (
+        <>
+          <button className="btn ghost" onClick={close}>{t("取消")}</button>
+          <button className="btn primary" disabled={creating} onClick={() => void submitDeferred()}>{creating ? t("正在保存…") : t("创建")}</button>
+        </>
+      ) : (
+        <button className="btn primary" onClick={close}>{t("完成")}</button>
+      )}
     </>}>
       {error && <p className="error-text">{error}</p>}
       {row && <div className="modal-scroll dt-form">
@@ -2869,20 +3172,22 @@ function RowDialog({ initial, table, tables, record, onClose, onChanged, onDelet
           const Icon = TYPE_ICON[c.type];
           return (
             <div key={c.id} className="dt-form-row">
-              <div className="dt-form-label" title={c.description ?? ""}><Icon size={13} />{c.name}</div>
+              <div className="dt-form-label" title={c.description ?? ""}><Icon size={13} />{c.name}{c.required && <span className="dt-req">*</span>}</div>
               <div className="dt-form-value">
                 <FieldEditor table={table} col={c} row={row} onSave={(v) => save(c.id, v)} onPick={(anchor) => setPick({ col: c, anchor })} />
               </div>
             </div>
           );
         })}
-        <p className="hint">{rowId?t("创建于 {a} · 修改于 {b}", { a: formatTime(row.created), b: formatTime(row.mtime) }):t("正在添加行…")}</p>
+        <p className="hint">{rowId?t("创建于 {a} · 修改于 {b}", { a: formatTime(row.created), b: formatTime(row.mtime) }):deferred?t("填写必填字段后点击「创建」保存。"):t("正在添加行…")}</p>
       </div>}
       {pick && row && (
-        <Popover anchor={pick.anchor} onClose={() => setPick(null)} width={pick.col.type === "relation" ? 320 : 260}>
+        <Popover anchor={pick.anchor} onClose={() => setPick(null)} width={pick.col.type === "relation" || pick.col.type === "attachment" ? 320 : 260}>
           {pick.col.type === "relation"
             ? <LinkPicker table={table} tables={tables} col={pick.col} links={row.links[pick.col.id] ?? []} onChange={(ids) => save(pick.col.id, ids)} />
-            : <ChoicePicker tableId={table.id} col={pick.col} value={row.values[pick.col.id] ?? null} onChange={async (v) => { await save(pick.col.id, v); if (pick.col.type === "select") setPick(null); }} />}
+            : pick.col.type === "attachment"
+              ? <AttachmentPicker value={row.values[pick.col.id] ?? null} onChange={(items) => save(pick.col.id, items)} />
+              : <ChoicePicker tableId={table.id} col={pick.col} value={row.values[pick.col.id] ?? null} onChange={async (v) => { await save(pick.col.id, v); if (pick.col.type === "select") setPick(null); }} />}
         </Popover>
       )}
       {confirm.node}
@@ -2896,23 +3201,35 @@ function FieldEditor({ table, col, row, onSave, onPick }: { table: TableMeta; co
   const [text, setText] = useState(initial);
   useEffect(() => setText(initial), [initial]);
   const commit = () => { if (text !== initial) onSave(col.type === "date" ? text.replace("T", " ") : text); };
+  if (isReadOnlyColumn(col)) {
+    return <div className="dt-form-ro"><CellView table={table} col={col} row={row} /></div>;
+  }
   switch (col.type) {
-    case "formula":
-      return <div className="dt-form-ro"><CellView table={table} col={col} row={row} /></div>;
     case "checkbox":
       return <Toggle checked={v === true} onChange={(x) => onSave(x)} />;
-    case "select": case "multi": case "relation":
+    case "rating":
+      return <div className="dt-form-ro"><CellView table={table} col={col} row={row} onQuickSave={(val) => onSave(val)} /></div>;
+    case "select": case "multi": case "relation": case "attachment":
       return (
         <button className="dt-form-pick" onClick={(e) => onPick(e.currentTarget)}>
           {(col.type === "relation" ? (row.links[col.id] ?? []).length : Array.isArray(v) ? v.length : v ? 1 : 0)
             ? <CellView table={table} col={col} row={row} />
-            : <span className="dt-placeholder">{col.type === "relation" ? t("选择…") : t("选择选项…")}</span>}
+            : <span className="dt-placeholder">{col.type === "attachment" ? t("上传附件…") : col.type === "relation" ? t("选择…") : t("选择选项…")}</span>}
         </button>
       );
     case "text":
       return <textarea className="textarea dt-form-text" rows={Math.min(8, Math.max(1, text.split("\n").length))} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} />;
-    default:
-      return <input className="input" type={col.type === "date" ? (col.time ? "datetime-local" : "date") : "text"} inputMode={col.type === "number" ? "decimal" : undefined}
+    default: {
+      const inputType = col.type === "date"
+        ? (col.time ? "datetime-local" : "date")
+        : col.type === "url" ? "url"
+        : col.type === "email" ? "email"
+        : col.type === "phone" ? "tel"
+        : "text";
+      const numeric = col.type === "number" || col.type === "progress";
+      return <input className="input" type={inputType} inputMode={numeric ? "decimal" : undefined}
+        placeholder={col.type === "progress" ? "0–100" : col.type === "url" ? "https://" : undefined}
         value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />;
+    }
   }
 }

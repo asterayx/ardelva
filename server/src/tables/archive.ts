@@ -3,7 +3,7 @@ import {ZipWriter,crc32} from "../export/zip";
 import {applyTablePage,checkDefinitions,valid,type Change,version} from "./replica";
 import {TableError} from "./engine";
 import {LIMITS,SUMMARY_FNS,type TableMeta,type Column,type TableView} from "./types";
-import {validCondFormats,validDashboardCharts} from "./presentation";
+import {validCondFormats,validDashboardCharts,validFilterGroups} from "./presentation";
 import type {TablesService} from "./index";
 
 type Entry=Change & {mtime:number};
@@ -48,7 +48,8 @@ function invalidView(v:TableView){
     v.frozen!==undefined&&(!Number.isInteger(v.frozen)||v.frozen<0||v.frozen>3)||
     !!v.wrap&&(typeof v.wrap!=="object"||Array.isArray(v.wrap)||Object.values(v.wrap).some(on=>typeof on!=="boolean"))||
     v.condFormats!==undefined&&!validCondFormats(v.condFormats)||
-    v.charts!==undefined&&!validDashboardCharts(v.charts);
+    v.charts!==undefined&&!validDashboardCharts(v.charts)||
+    v.filterGroups!==undefined&&!validFilterGroups(v.filterGroups);
 }
 export async function unpack(data:Uint8Array,native:boolean) {
   try {
@@ -106,7 +107,7 @@ function fork(book:Archive,newId:(prefix:string)=>string){
       for(const v of d.views){
         for(const m of v.merges??[])m.rows=m.rows.map(ref);
         if(v.paint)v.paint=Object.fromEntries(Object.entries(v.paint).map(([key,p])=>[key.split("/").map(ref).join("/"),p]));
-        for(const f of v.filters)if(d.columns.some(c=>c.id===f.column&&c.type==="relation")){
+        for(const f of [...v.filters,...(v.filterGroups??[]).flatMap(g=>g.filters)])if(d.columns.some(c=>c.id===f.column&&c.type==="relation")){
           if(typeof f.value==="string")f.value=ref(f.value);
           else if(Array.isArray(f.value))f.value=f.value.map(ref);
         }

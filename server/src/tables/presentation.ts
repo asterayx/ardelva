@@ -57,6 +57,21 @@ export function validDashboardCharts(charts: unknown): charts is DashboardChart[
   );
 }
 
+export function validFilterGroups(value: unknown): value is import("./types").FilterGroup[] {
+  if (!Array.isArray(value) || value.length > 10) return false;
+  return value.every(
+    (g) =>
+      g &&
+      typeof g === "object" &&
+      ((g as { match?: unknown }).match === "all" || (g as { match?: unknown }).match === "any") &&
+      Array.isArray((g as { filters?: unknown }).filters) &&
+      (g as { filters: unknown[] }).filters.length <= 20 &&
+      (g as { filters: unknown[] }).filters.every(
+        (f) => f && typeof f === "object" && typeof (f as { column?: unknown }).column === "string" && FILTER_OPS.includes((f as { op?: unknown }).op as FilterOp),
+      ),
+  );
+}
+
 export interface Presentation {
   layout?: (typeof layouts)[number];
   groupBy?: string;

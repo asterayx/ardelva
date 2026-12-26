@@ -29,7 +29,7 @@ import {resolvePaint} from "./paint";
 import { importWorkbook, planWorkbook } from "./workbook";
 import { xlsxSheets, type WorkbookSheet } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
-import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, parseNumber, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
+import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, isReadOnly, needColumn, nextChoiceColor, normalizeValue, parseNumber, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
 import { plainCell } from "./cells";
 import { ViewService } from "../views/service";
@@ -39,7 +39,7 @@ const CHART_TYPES = ["bar", "line", "share"] as const;
 import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, widthOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
 import {
-  COLUMN_TYPES, FILTER_OPS, LIMITS, SUMMARY_FNS, type CellValue, type Choice, type Column, type ColumnSummaryValue, type ColumnType, type QueryResult, type RowOut,
+  COLUMN_TYPES, FILTER_OPS, LIMITS, ROLLUP_FNS, SUMMARY_FNS, type CellValue, type Choice, type Column, type ColumnSummaryValue, type ColumnType, type FilterGroup, type QueryResult, type RollupFn, type RowOut,
   type SummaryFn, type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type FormulaSuggestion, type FilterOp,
   type RowActor, type RowLogEntry, type ChangeField, type RowSuggestionView,
 } from "./types";
@@ -103,6 +103,8 @@ export function shortId(prefix: string, n = 9): string {
 
 const TYPE_NAMES: Record<ColumnType, string> = {
   text: "文本", number: "数字", date: "日期", select: "单选", multi: "多选", checkbox: "勾选", relation: "关联", formula: "公式",
+  url: "链接", email: "邮箱", phone: "电话", rating: "评分", progress: "进度", attachment: "附件",
+  auto_number: "自动编号", created_time: "创建时间", updated_time: "更新时间", lookup: "查找", rollup: "汇总",
 };
 
 /// 写入过程中改过的行（提交时统一分配 rev、seq）
@@ -158,21 +160,23 @@ export abstract class TableReader {
         : value === null
           ? "—"
           : typeof value === "number"
-            ? eng.display(t, col.type === "number" || col.type === "formula" ? col : { ...col, type: "number" }, value)
+            ? eng.display(t, col.type === "number" || col.type === "formula" || col.type === "rollup" || col.type === "progress" ? col : { ...col, type: "number" }, value)
             : eng.display(t, col, value);
       out[col.id] = { fn, value, display };
     }
     return Object.keys(out).length ? out : undefined;
   }
 
-  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }): QueryResult {
+  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }): QueryResult {
     const t = this.need(tableId);
     const eng = this.engine();
     const view = q.view ? t.views.find((v) => v.id === q.view) : null;
     const offset = Math.max(0, Math.trunc(q.offset ?? 0));
     const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
     const summarySpec = q.summaries ?? view?.summaries;
-    if (!q.ids && !q.search?.trim() && !(q.filters??view?.filters)?.length && !(q.sorts??view?.sorts)?.length &&
+    const activeFilters = q.filters ?? view?.filters;
+    const activeGroups = q.filterGroups ?? view?.filterGroups;
+    if (!q.ids && !q.search?.trim() && !activeFilters?.length && !activeGroups?.length && !(q.sorts??view?.sorts)?.length &&
         Number.isSafeInteger(offset) && Number.isSafeInteger(limit)) {
       const page=this.pageRows(t.id,offset,limit);
       if (page) {
@@ -183,7 +187,7 @@ export abstract class TableReader {
       }
     }
     let rows = eng.select(t, {
-      filters: q.filters ?? view?.filters, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
+      filters: activeFilters, filterGroups: activeGroups, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
     });
     if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
     const summaries = summarySpec && Object.keys(summarySpec).length
@@ -192,14 +196,14 @@ export abstract class TableReader {
     return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)), ...(summaries ? { summaries } : {}) };
   }
 
-  columnSummaries(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }): Record<string, ColumnSummaryValue> {
+  columnSummaries(tableId: string, q: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }): Record<string, ColumnSummaryValue> {
     const t = this.need(tableId);
     const eng = this.engine();
     const view = q.view ? t.views.find((v) => v.id === q.view) : null;
     const spec = q.summaries ?? view?.summaries;
     if (!spec || !Object.keys(spec).length) return {};
     let rows = eng.select(t, {
-      filters: q.filters ?? view?.filters, match: q.match ?? view?.match, search: q.search,
+      filters: q.filters ?? view?.filters, filterGroups: q.filterGroups ?? view?.filterGroups, match: q.match ?? view?.match, search: q.search,
     });
     if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
     return this.computeSummaries(t, eng, rows, spec) ?? {};
@@ -212,11 +216,11 @@ export abstract class TableReader {
   protected tr(s: string): string { return trError(this.language() === "en" ? "en" : "zh", s); }
 
   /// 分组汇总
-  summarize(tableId: string, q: { ids?: string[]; filters?: ViewFilter[]; match?: "all" | "any"; search?: string; groupBy?: string[]; metrics: { fn: AggFn; column?: string }[] }): { groups: { key: string[]; values: Val[]; count: number }[]; columns: string[]; metricNames: string[] } {
+  summarize(tableId: string, q: { ids?: string[]; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; groupBy?: string[]; metrics: { fn: AggFn; column?: string }[] }): { groups: { key: string[]; values: Val[]; count: number }[]; columns: string[]; metricNames: string[] } {
     const t = this.need(tableId);
     const eng = this.engine();
     const allowed = q.ids ? new Set(q.ids) : null;
-    const rows = eng.select(t, { filters: q.filters, match: q.match, search: q.search }).filter(r => !allowed || allowed.has(r.id));
+    const rows = eng.select(t, { filters: q.filters, filterGroups: q.filterGroups, match: q.match, search: q.search }).filter(r => !allowed || allowed.has(r.id));
     // 「列名:month」按月分组（year、quarter、month、week、day），用于日期列
     const groupCols = (q.groupBy ?? []).map((g) => {
       const m = /^(.*):(year|quarter|month|week|day)$/i.exec(g.trim());
@@ -437,7 +441,8 @@ export class TablesService extends TableReader {
   }
 
   private source(): DataSource {
-    const now = localParts(Date.now(), this.d.timeZone());
+    const tz = this.d.timeZone();
+    const now = localParts(Date.now(), tz);
     const p = (n: number) => String(n).padStart(2, "0");
     const today = `${now.y}-${p(now.m)}-${p(now.d)}`;
     return {
@@ -445,6 +450,11 @@ export class TablesService extends TableReader {
       rows: (id) => this.rowsOf(id),
       note: (id) => this.d.note(id),
       today, now: `${today} ${p(now.h)}:${p(now.min)}`,
+      formatTime: (ms: number) => {
+        if (!Number.isFinite(ms) || ms <= 0) return "";
+        const lp = localParts(ms, tz);
+        return `${lp.y}-${p(lp.m)}-${p(lp.d)} ${p(lp.h)}:${p(lp.min)}`;
+      },
     };
   }
 
@@ -803,12 +813,52 @@ export class TablesService extends TableReader {
         .map((x, i) => ({ ...x, color: x.color || ["gray", "blue", "green", "orange", "purple", "red", "teal", "yellow", "pink"][i % 9] }));
     }
     if (type === "date") c.time = !!(input.time ?? base?.time);
-    if (type === "number" || type === "formula") {
+    if (type === "number" || type === "formula" || type === "rollup") {
       const f = input.format ?? base?.format;
       if (f) {
         const decimals = f.decimals === null || f.decimals === undefined ? null : Math.max(0, Math.min(10, Math.trunc(Number(f.decimals))));
         c.format = { ...(typeof f.grouping==="boolean"?{grouping:f.grouping}:{}), decimals: Number.isFinite(decimals as number) ? decimals : null, style: ["percent", "currency"].includes(f.style as string) ? f.style : "plain", ...(f.symbol ? { symbol: String(f.symbol).slice(0, 4) } : {}) };
       }
+    }
+    if (type === "rating") {
+      const m = input.max ?? base?.max ?? 5;
+      const clamped = Math.max(3, Math.min(10, Math.round(Number(m) || 5)));
+      if (clamped !== 5) c.max = clamped;
+    }
+    if (type === "auto_number") {
+      const pref = input.prefix !== undefined ? String(input.prefix ?? "") : (base?.prefix ?? "");
+      if (pref.trim()) c.prefix = pref.slice(0, 20);
+      const padRaw = input.pad !== undefined ? Number(input.pad) : (base?.pad ?? 0);
+      if (Number.isInteger(padRaw) && padRaw > 0 && padRaw <= 8) c.pad = padRaw;
+    }
+    if (type === "lookup") {
+      const cfg = input.lookup ?? base?.lookup;
+      if (!cfg?.relationCol || !cfg.targetCol) throw new TableError("查找列需要指定关联列和目标字段");
+      const rel = findColumn(t, cfg.relationCol);
+      if (!rel || rel.type !== "relation" || !rel.target || !("table" in rel.target)) throw new TableError("查找列指定的关联列无效");
+      const target = this.get(rel.target.table);
+      if (!target) throw new TableError("关联的目标表不存在");
+      const tc = findColumn(target, cfg.targetCol);
+      if (!tc) throw new TableError("目标表里找不到指定的查找字段");
+      c.lookup = { relationCol: rel.id, targetCol: tc.id };
+    }
+    if (type === "rollup") {
+      const cfg = input.rollup ?? base?.rollup;
+      if (!cfg?.relationCol || !cfg.fn) throw new TableError("汇总列需要指定关联列和汇总方式");
+      if (!(ROLLUP_FNS as readonly string[]).includes(cfg.fn)) throw new TableError(`汇总方式只能是：${ROLLUP_FNS.join("、")}`);
+      const rel = findColumn(t, cfg.relationCol);
+      if (!rel || rel.type !== "relation" || !rel.target || !("table" in rel.target)) throw new TableError("汇总列指定的关联列无效");
+      const target = this.get(rel.target.table);
+      if (!target) throw new TableError("关联的目标表不存在");
+      let targetCol: string | undefined;
+      if (cfg.targetCol) {
+        const tc = findColumn(target, cfg.targetCol);
+        if (!tc) throw new TableError("目标表里找不到指定的汇总字段");
+        targetCol = tc.id;
+      } else if (cfg.fn !== "count") {
+        throw new TableError("这种汇总方式需要选择目标字段");
+      }
+      c.rollup = { relationCol: rel.id, ...(targetCol ? { targetCol } : {}), fn: cfg.fn as RollupFn };
     }
     if (type === "formula") {
       if (base?.mixed) c.mixed=true;
@@ -829,6 +879,17 @@ export class TablesService extends TableReader {
       if (base?.sheetRange) c.sheetRange=true;
       if (base?.formulaLink)c.formulaLink=true;
       c.inverse = base?.inverse ?? null;
+    }
+    if (!isReadOnly(c)) {
+      const req = input.required !== undefined ? !!input.required : !!base?.required;
+      if (req) c.required = true;
+      const uniq = input.unique !== undefined ? !!input.unique : !!base?.unique;
+      if (uniq && type !== "checkbox" && type !== "attachment" && type !== "multi" && type !== "relation") c.unique = true;
+      const defRaw = input.defaultValue !== undefined ? input.defaultValue : (base && base.type === type ? base.defaultValue : undefined);
+      if (defRaw !== undefined && defRaw !== null && defRaw !== "") {
+        const dv = normalizeValue(c, defRaw, { resolveLink: (_col, ref) => ref });
+        if (dv !== null && !(type === "checkbox" && dv === false)) c.defaultValue = dv;
+      }
     }
     return c;
   }
@@ -859,6 +920,19 @@ export class TablesService extends TableReader {
       this.d.changed(target.id, this.seq());
     }
     const saved = this.saveTable(next);
+    // 新增自动编号列：给已有行按序回填编号，并推进计数器
+    if (c.type === "auto_number") {
+      const existing = this.rowsOf(t.id);
+      if (existing.length) {
+        const nums = this.nextAutoNumbers(t.id, c, existing.length);
+        const w = new Writer(this);
+        for (let i = 0; i < existing.length; i++) {
+          const row = w.get(t.id, existing[i].id)!;
+          row.values[c.id] = nums[i];
+        }
+        this.commit(w, { silent: true });
+      }
+    }
     if(pos && pos+count<cols.length){
       for(const other of this.activeMeta().values()){
         if(other.id===t.id || other.deleted)continue;
@@ -1032,11 +1106,13 @@ export class TablesService extends TableReader {
       const nextWrap = v.wrap ? Object.fromEntries(Object.entries(v.wrap).filter(([k]) => k !== c.id)) : undefined;
       const nextCond = v.condFormats?.filter((r) => r.column !== c.id);
       const nextCharts = v.charts?.filter((ch) => ch.groupBy !== c.id && ch.metricCol !== c.id).map((ch) => (ch.seriesCol === c.id ? { ...ch, seriesCol: undefined } : ch));
-      const { summaries: _s, wrap: _w, groupBy: prevGroup, condFormats: _cf, charts: _ch, ...restView } = v;
+      const nextGroups = v.filterGroups?.map((g) => ({ ...g, filters: g.filters.filter((f) => f.column !== c.id) })).filter((g) => g.filters.length > 0);
+      const { summaries: _s, wrap: _w, groupBy: prevGroup, condFormats: _cf, charts: _ch, filterGroups: _fg, ...restView } = v;
       return {
         ...restView,
         ...(prevGroup && prevGroup !== c.id ? { groupBy: prevGroup } : {}),
         filters: v.filters.filter((f) => f.column !== c.id),
+        ...(nextGroups?.length ? { filterGroups: nextGroups } : {}),
         sorts: v.sorts.filter((s) => s.column !== c.id),
         hidden: v.hidden.filter((h) => h !== c.id),
         ...(v.merges ? { merges: v.merges.filter(m => !m.columns.includes(c.id)) } : {}),
@@ -1191,6 +1267,80 @@ export class TablesService extends TableReader {
     if (!opts.silent) for (const id of touched) this.d.changed(id, this.seq());
   }
 
+  /// 原子分配自动编号序列（结合 tbl_meta 与已有行最大值，同步副本也不会从 1 重置，删除行不回退）
+  private nextAutoNumbers(tableId: string, col: Column, count: number): string[] {
+    if (count <= 0) return [];
+    const k = `autonum:${tableId}:${col.id}`;
+    let cur = Number(this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = ?", k).toArray()[0]?.v ?? 0);
+    if (!Number.isFinite(cur) || cur < 0) cur = 0;
+    const prefix = col.prefix ?? "";
+    const existing = this.d.sql.exec<{ data: string }>("SELECT data FROM tbl_rows WHERE table_id = ?", tableId).toArray();
+    for (const r of existing) {
+      try {
+        const raw = (JSON.parse(r.data) as Record<string, unknown>)[col.id];
+        if (typeof raw !== "string" || (prefix && !raw.startsWith(prefix))) continue;
+        const tail = prefix ? raw.slice(prefix.length) : raw;
+        if (/^\d+$/.test(tail)) {
+          const n = Number(tail);
+          if (Number.isSafeInteger(n) && n > cur) cur = n;
+        }
+      } catch {}
+    }
+    const next = cur + count;
+    this.d.sql.exec("INSERT OR REPLACE INTO tbl_meta(k, v) VALUES (?, ?)", k, String(next));
+    const pad = col.pad && col.pad > 0 ? col.pad : 0;
+    const out: string[] = [];
+    for (let n = cur + 1; n <= next; n++) {
+      out.push(`${prefix}${pad ? String(n).padStart(pad, "0") : String(n)}`);
+    }
+    return out;
+  }
+
+  /// 校验必填与唯一约束（同时覆盖库中已有行与本次批内重复）
+  private validateConstraints(t: TableMeta, w: Writer, touchedIds: string[]) {
+    const reqCols = t.columns.filter((c) => c.required && !isReadOnly(c));
+    const uniqCols = t.columns.filter((c) => c.unique && !isReadOnly(c));
+    if (!reqCols.length && !uniqCols.length) return;
+    const isEmpty = (c: Column, v: CellValue | undefined) => {
+      if (v === undefined || v === null || v === "") return true;
+      if (Array.isArray(v) && v.length === 0) return true;
+      if (c.type === "checkbox" && v === false) return true;
+      return false;
+    };
+    for (const rid of touchedIds) {
+      const entry = w.rows.get(`${t.id}:${rid}`);
+      if (!entry) continue;
+      for (const c of reqCols) {
+        if (isEmpty(c, entry.row.values[c.id])) {
+          throw new TableError(`「${c.name}」为必填列，不能为空`, 400);
+        }
+      }
+    }
+    if (!uniqCols.length) return;
+    const normKey = (v: CellValue) => (typeof v === "string" ? v.trim().toLowerCase() : String(v));
+    const touchedSet = new Set(touchedIds);
+    const existingRows = this.rowsOf(t.id);
+    for (const c of uniqCols) {
+      const seen = new Set<string>();
+      for (const r of existingRows) {
+        if (touchedSet.has(r.id)) continue;
+        const v = r.values[c.id];
+        if (!isEmpty(c, v)) seen.add(normKey(v!));
+      }
+      for (const rid of touchedIds) {
+        const entry = w.rows.get(`${t.id}:${rid}`);
+        if (!entry) continue;
+        const v = entry.row.values[c.id];
+        if (isEmpty(c, v)) continue;
+        const k = normKey(v!);
+        if (seen.has(k)) {
+          throw new TableError(`「${c.name}」要求唯一，值「${String(v)}」已存在`, 409);
+        }
+        seen.add(k);
+      }
+    }
+  }
+
   /// 外部输入的一行（列名或列 id → 值）规整成存的值
   private applyValues(w: Writer, t: TableMeta, row: TableRow, input: Record<string, unknown>, eng: Engine): TableMeta {
     let meta = t;
@@ -1212,7 +1362,7 @@ export class TablesService extends TableReader {
         row.values[col0.id]=normalizeValue({...col0,type:"number"},raw,ctx);
         continue;
       }
-      if (isComputed(col0) || col0.sheetRange) continue;
+      if (isReadOnly(col0) || col0.sheetRange) continue;
       const col = { ...col0, choices: choiceAdds.get(col0.id) ?? col0.choices };
       if (col.choiceRange && raw!=null && raw!=="") {
         const key=JSON.stringify(col.choiceRange);
@@ -1304,10 +1454,12 @@ export class TablesService extends TableReader {
       const max = this.d.sql.exec<{ m: number | null }>("SELECT MAX(ord) AS m FROM tbl_rows WHERE table_id = ?", t.id).toArray()[0]?.m ?? 0;
       ord = Math.max(max + 1, 1);
     }
-    // New records inherit a common fixed lookup, never a varying per-row
-    // assignment. Uniformity is checked once per batch.
-    const defaults:Record<string,string[]>={};
+    // New records inherit column defaultValue and common fixed lookup.
+    const defaults:Record<string,CellValue>={};
     for(const c of t.columns){
+      if (c.defaultValue !== undefined && !isReadOnly(c)) {
+        defaults[c.id] = Array.isArray(c.defaultValue) ? [...c.defaultValue] : c.defaultValue;
+      }
       if(!formulaLink(t,c))continue;
       const rows=this.rowsOf(t.id);
       const first=rows[0]?.values[c.id];
@@ -1316,15 +1468,23 @@ export class TablesService extends TableReader {
         return Array.isArray(ids) && ids.length===first.length && ids.every((id,i)=>id===first[i]);
       }))defaults[c.id]=first;
     }
+    const autoCols = t.columns.filter((c) => c.type === "auto_number");
+    const autoBatches = new Map<string, string[]>();
+    for (const ac of autoCols) autoBatches.set(ac.id, this.nextAutoNumbers(t.id, ac, list.length));
     const ids: string[] = [];
     const now = Date.now();
-    for (const input of list) {
-      const row: TableRow & { ord: number } = { id: shortId("r"), rev: 1, seq: 0, created: now, mtime: now, values: {...defaults}, ord };
+    for (let idx = 0; idx < list.length; idx++) {
+      const input = list[idx];
+      const initVals: Record<string, CellValue> = {};
+      for (const [k, v] of Object.entries(defaults)) initVals[k] = Array.isArray(v) ? [...v] : v;
+      for (const ac of autoCols) initVals[ac.id] = autoBatches.get(ac.id)![idx];
+      const row: TableRow & { ord: number } = { id: shortId("r"), rev: 1, seq: 0, created: now, mtime: now, values: initVals, ord };
       ord += step;
       w.add(t.id, row);
       t = this.applyValues(w, t, row, input ?? {}, eng);
       ids.push(row.id);
     }
+    if (opts.by !== "restore") this.validateConstraints(t, w, ids);
     const middle=!!(opts.before||opts.after) && ids.length>0;
     const previous=middle?this.rangeOrder(t.id):undefined;
     this.commit(w, opts.by === null ? {} : { log: { keys: new Set(ids.map((id) => `${t.id}:${id}`)), actor: opts.by ?? "user" } });
@@ -1356,6 +1516,7 @@ export class TablesService extends TableReader {
       if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
       t = this.applyValues(w, t, row, u.values ?? {}, eng);
     }
+    if (by !== "restore") this.validateConstraints(t, w, list.map((u) => String(u.id)));
     const keys = new Set(list.map(u => `${t.id}:${String(u.id)}`));
     this.commit(w, { log: { keys, actor: by, tableId: t.id, conv } });
     const e2 = this.engine();
@@ -1868,8 +2029,8 @@ export class TablesService extends TableReader {
     return out;
   }
 
-  /// 关联列的候选：目标表的行或笔记，按名字搜索
-  candidates(tableId: string, colId: string, q: string, limit = 50): { id: string; title: string }[] {
+  /// 关联列的候选：目标表的行或笔记，按名字搜索（附带最多 2 个辅助字段预览）
+  candidates(tableId: string, colId: string, q: string, limit = 50): { id: string; title: string; preview?: string[] }[] {
     const t = this.need(tableId);
     const c = needColumn(t, colId);
     if (c.type !== "relation" || !c.target) throw new TableError("这一列不是关联列");
@@ -1878,10 +2039,13 @@ export class TablesService extends TableReader {
     if (!target) return [];
     const eng = this.engine();
     const needle = q.trim().toLowerCase();
-    const out: { id: string; title: string }[] = [];
+    const previewCols = target.columns.slice(1).filter((col) => col.type !== "relation" && !col.sheetRange).slice(0, 2);
+    const out: { id: string; title: string; preview?: string[] }[] = [];
     for (const r of eng.rowsOf(target.id).values()) {
       const title = eng.title(target, r);
-      if (!needle || title.toLowerCase().includes(needle)) out.push({ id: r.id, title });
+      const preview = previewCols.map((pc) => eng.display(target, pc, eng.value(target, r, pc))).filter(Boolean);
+      const hit = !needle || title.toLowerCase().includes(needle) || preview.some((p) => p.toLowerCase().includes(needle));
+      if (hit) out.push(preview.length ? { id: r.id, title, preview } : { id: r.id, title });
       if (out.length >= limit) break;
     }
     return out;
@@ -1900,7 +2064,7 @@ export class TablesService extends TableReader {
     if (!cols.length) return null;
     const engine = this.engine();
     const rows: string[][] = [];
-    const selected = engine.select(t, { filters: view.filters, match: view.match, sorts: view.sorts });
+    const selected = engine.select(t, { filters: view.filters, filterGroups: view.filterGroups, match: view.match, sorts: view.sorts });
     // 实时链接发布后数据仍会增长，逐行检查，避免先构造整张超大表。
     const encoder = new TextEncoder();
     let bytes = 0;
@@ -1914,7 +2078,7 @@ export class TablesService extends TableReader {
   }
 
   /// 表格 → 二维文字（第一行是列名）
-  matrix(tableId: string, q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { header: string[]; rows: (string | number | boolean)[][] } {
+  matrix(tableId: string, q: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { header: string[]; rows: (string | number | boolean)[][] } {
     const t = this.need(tableId);
     const eng = this.engine();
     const cols = q.columns?.length ? q.columns.map((c) => needColumn(t, c)) : t.columns;
@@ -1923,7 +2087,7 @@ export class TablesService extends TableReader {
       header: cols.map((c) => c.name),
       rows: rows.map((r) => cols.map((c) => {
         const v = eng.value(t, r, c);
-        if (c.type === "number" && typeof v === "number") return v;
+        if ((c.type === "number" || c.type === "rating" || c.type === "progress" || c.type === "rollup") && typeof v === "number") return v;
         if (c.type === "formula" && (typeof v === "number" || typeof v === "boolean")) return v;
         if (c.type === "checkbox") return v === true;
         return eng.display(t, c, v);
@@ -1931,7 +2095,7 @@ export class TablesService extends TableReader {
     };
   }
 
-  exportFile(tableId: string, format: "csv" | "xlsx" | "ardelva", q: { viewId?:string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { data: Uint8Array; filename: string; mimeType: string } {
+  exportFile(tableId: string, format: "csv" | "xlsx" | "ardelva", q: { viewId?:string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { data: Uint8Array; filename: string; mimeType: string } {
     const t = this.need(tableId);
     if (format==="ardelva"&&Object.keys(q).length)throw new TableError("原生格式仅支持完整导出");
     if ((format==="xlsx"||format==="ardelva")&&!Object.keys(q).length) {
@@ -2907,11 +3071,11 @@ export class TablesService extends TableReader {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
-      return json({...this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids, summaries: b.summaries }),seq:this.seq()});
+      return json({...this.query(id, { view: b.view, filters: b.filters, filterGroups: b.filterGroups, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids, summaries: b.summaries }),seq:this.seq()});
     }
     if (seg[2] === "summaries" && m === "POST") {
       const b = await body();
-      return json({ summaries: this.columnSummaries(id, { view: b.view, filters: b.filters, match: b.match, search: b.search, ids: b.ids, summaries: b.summaries }), seq: this.seq() });
+      return json({ summaries: this.columnSummaries(id, { view: b.view, filters: b.filters, filterGroups: b.filterGroups, match: b.match, search: b.search, ids: b.ids, summaries: b.summaries }), seq: this.seq() });
     }
     if (seg[2] === "export" && m === "GET") {
       const fmt = url.searchParams.get("format")==="ardelva"?"ardelva":url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
@@ -2919,7 +3083,7 @@ export class TablesService extends TableReader {
       const t = this.need(id);
       const v = view ? t.views.find((x) => x.id === view) : null;
       if (view && !v) throw new TableError("视图不存在",404);
-      const f = this.exportFile(id, fmt, v ? { viewId:v.id,filters: v.filters, match: v.match, sorts: v.sorts, columns: t.columns.filter((c) => !v.hidden.includes(c.id)).map((c) => c.id) } : {});
+      const f = this.exportFile(id, fmt, v ? { viewId:v.id,filters: v.filters, filterGroups: v.filterGroups, match: v.match, sorts: v.sorts, columns: t.columns.filter((c) => !v.hidden.includes(c.id)).map((c) => c.id) } : {});
       return new Response(f.data, { headers: { "content-type": f.mimeType, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.filename)}` } });
     }
     if (seg[2] === "import" && m === "POST") {
@@ -3002,15 +3166,28 @@ function cleanViews(views: TableView[], t: TableMeta): TableView[] {
   if (Array.isArray(views)&&views.some(v=>v?.merges!==undefined&&!validMerges(v.merges)))throw new TableError("合并区域重叠或超出范围");
   if (!Array.isArray(views)) throw new TableError("views 要是数组");
   const ids = new Set(t.columns.map((c) => c.id));
-  const out = views.slice(0, LIMITS.views).map((v) => ({
-    id: typeof v.id === "string" && v.id ? v.id.slice(0, 20) : shortId("v", 6),
-    name: String(v.name ?? "").trim().slice(0, 60) || "视图",
-    filters: (Array.isArray(v.filters) ? v.filters : []).filter((f) => ids.has(f.column) && FILTER_OPS.includes(f.op)).slice(0, 20).map((f) => ({ column: f.column, op: f.op, ...(f.value !== undefined ? { value: f.value } : {}) })),
-    match: v.match === "any" ? "any" as const : "all" as const,
-    sorts: (Array.isArray(v.sorts) ? v.sorts : []).filter((s) => ids.has(s.column)).slice(0, 5).map((s) => ({ column: s.column, desc: !!s.desc })),
-    hidden: (Array.isArray(v.hidden) ? v.hidden : []).filter((h) => ids.has(h)),
-    ...presentation(v,t.columns),
-  }));
+  const cleanFilter = (f: ViewFilter) => ({ column: f.column, op: f.op, ...(f.value !== undefined ? { value: f.value } : {}) });
+  const out = views.slice(0, LIMITS.views).map((v) => {
+    const cleanGroups = Array.isArray(v.filterGroups)
+      ? v.filterGroups.slice(0, 10)
+          .filter((g) => g && typeof g === "object" && Array.isArray(g.filters))
+          .map((g) => ({
+            match: g.match === "any" ? "any" as const : "all" as const,
+            filters: g.filters.filter((f) => f && ids.has(f.column) && FILTER_OPS.includes(f.op)).slice(0, 20).map(cleanFilter),
+          }))
+          .filter((g) => g.filters.length > 0)
+      : undefined;
+    return {
+      id: typeof v.id === "string" && v.id ? v.id.slice(0, 20) : shortId("v", 6),
+      name: String(v.name ?? "").trim().slice(0, 60) || "视图",
+      filters: (Array.isArray(v.filters) ? v.filters : []).filter((f) => ids.has(f.column) && FILTER_OPS.includes(f.op)).slice(0, 20).map(cleanFilter),
+      ...(cleanGroups?.length ? { filterGroups: cleanGroups } : {}),
+      match: v.match === "any" ? "any" as const : "all" as const,
+      sorts: (Array.isArray(v.sorts) ? v.sorts : []).filter((s) => ids.has(s.column)).slice(0, 5).map((s) => ({ column: s.column, desc: !!s.desc })),
+      hidden: (Array.isArray(v.hidden) ? v.hidden : []).filter((h) => ids.has(h)),
+      ...presentation(v,t.columns),
+    };
+  });
   return out.length ? out : [defaultView()];
 }
 

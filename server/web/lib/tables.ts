@@ -5,12 +5,12 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, libraryFetch, APIError, saveBlob } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { Column, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { Column, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormulaSuggestion, QueryResult, RollupFn, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { Column, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, QueryResult, RowOut, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
-export { COND_COLORS, SUMMARY_FNS, layouts } from "../../src/tables/types";
+export type { Column, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, FilterGroup, LookupConfig, QueryResult, RollupConfig, RollupFn, RowOut, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export { COND_COLORS, ROLLUP_FNS, SUMMARY_FNS, isReadOnlyColumn, layouts } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
@@ -110,15 +110,15 @@ export const Tables = {
   renameBook: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/workbook`, {name}),
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
-  query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
+  query: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
     api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),
-  summaries: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
+  summaries: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
     api<{ summaries: Record<string, ColumnSummaryValue>; seq: number }>("POST", `/tables/${enc(id)}/summaries`, b),
   addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string,before?:string,count?:number) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after,before,count }),
   updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
   deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
   reorderColumns: (id: string, ids: string[]) => api<TableMeta>("POST", `/tables/${enc(id)}/columns/order`, { ids }),
-  candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
+  candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string; preview?: string[] }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
   insert: (id: string, rows: Record<string, unknown>[], after?: string | null,before?:string) => api<{ rows: RowOut[]; logIds?: number[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after,before }),
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),

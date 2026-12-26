@@ -2,12 +2,12 @@ import {validMerges} from "./merges";
 import {validPaint} from "./paint";
 import {validChoiceRange} from "./choiceRange";
 import {validOp} from "./special";
-import {validCondFormats, validDashboardCharts} from "./presentation";
+import {validCondFormats, validDashboardCharts, validFilterGroups} from "./presentation";
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
-import { COLUMN_TYPES, LIMITS, SUMMARY_FNS, type CellValue, type Column, type TableView, type WorkbookMembership } from "./types";
-import { TableError, normalizeValue } from "./engine";
+import { COLUMN_TYPES, LIMITS, ROLLUP_FNS, SUMMARY_FNS, type CellValue, type Column, type TableView, type WorkbookMembership } from "./types";
+import { TableError, isComputed, normalizeValue } from "./engine";
 
 type Definition = { workbook?: WorkbookMembership; name: string; description: string; columns: Column[]; views: TableView[] };
 type Values = Record<string, CellValue>;
@@ -64,6 +64,16 @@ export function valid(item: Change) {
         (c.mixed===undefined || (c.mixed===true && c.type==="formula")) &&
         (c.formulaLink===undefined || (c.formulaLink===true && c.type==="relation" && c.target && "table" in c.target && !c.inverse)) &&
         (c.sheetRange===undefined || (c.sheetRange===true && c.type==="relation" && c.target && "table" in c.target)) &&
+        (c.max===undefined || (c.type==="rating" && typeof c.max==="number" && Number.isInteger(c.max) && c.max>=3 && c.max<=10)) &&
+        (c.prefix===undefined || (c.type==="auto_number" && typeof c.prefix==="string" && c.prefix.length<=20)) &&
+        (c.pad===undefined || (c.type==="auto_number" && typeof c.pad==="number" && Number.isInteger(c.pad) && c.pad>=0 && c.pad<=8)) &&
+        (c.lookup===undefined || (c.type==="lookup" && !!c.lookup && /^c[a-z0-9]{6}$/.test(c.lookup.relationCol) && /^c[a-z0-9]{6}$/.test(c.lookup.targetCol))) &&
+        (c.rollup===undefined || (c.type==="rollup" && !!c.rollup && /^c[a-z0-9]{6}$/.test(c.rollup.relationCol) &&
+          (c.rollup.targetCol===undefined || /^c[a-z0-9]{6}$/.test(c.rollup.targetCol)) && (ROLLUP_FNS as readonly string[]).includes(c.rollup.fn))) &&
+        (c.required===undefined || typeof c.required==="boolean") &&
+        (c.unique===undefined || typeof c.unique==="boolean") &&
+        (c.defaultValue===undefined || c.defaultValue===null || typeof c.defaultValue==="string" || typeof c.defaultValue==="boolean" ||
+          Number.isFinite(c.defaultValue) || (Array.isArray(c.defaultValue) && c.defaultValue.every(x=>typeof x==="string"))) &&
         (!c.formula || typeof c.formula === "string")) &&
       new Set(d.columns.map(c => c.id)).size === d.columns.length &&
       Array.isArray(d.views) && d.views.length <= LIMITS.views &&
@@ -75,6 +85,7 @@ export function valid(item: Change) {
           Object.entries(v.wrap).every(([cid,on])=>/^c[a-z0-9]{6}$/.test(cid) && typeof on==="boolean"))) &&
         (v.condFormats===undefined || validCondFormats(v.condFormats)) &&
         (v.charts===undefined || validDashboardCharts(v.charts)) &&
+        (v.filterGroups===undefined || validFilterGroups(v.filterGroups)) &&
         typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
   }
   return /^r[a-z0-9]{9}$/.test(item.id) && /^t[a-z0-9]{9}$/.test(item.table) && Number.isFinite(item.ord) &&
@@ -99,7 +110,7 @@ function rowValidator(sql: SqlStorage) {
     for (const [id,value] of Object.entries(item.values)) {
       const col = columns.get(id);
       if (col?.type==="formula" && col.mixed && (value===null || Number.isFinite(value) || (!!col.sheetOps && typeof value==="string"))) continue;
-      if (!col || col.type === "formula" || col.sheetRange) return false;
+      if (!col || isComputed(col) || col.sheetRange) return false;
       // Historical selections remain valid stored text if the source later changes.
       if (value === null || (col.choiceRange && typeof value==="string")) continue;
       try {

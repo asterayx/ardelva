@@ -3,16 +3,38 @@ import type {Presentation} from "./presentation";
 // 数据存在用户自己的 SQLite（tbl_tables、tbl_rows），网页和服务器共用这里的类型。
 
 export type ColumnType =
-  | "text"      // 文本
-  | "number"    // 数字
-  | "date"      // 日期（YYYY-MM-DD，可带时间 YYYY-MM-DD HH:MM）
-  | "select"    // 单选
-  | "multi"     // 多选
-  | "checkbox"  // 勾选
-  | "relation"  // 关联：指向另一张表的行，或者知识库里的笔记
-  | "formula";  // 公式：按同一行的其他列算出来
+  | "text"         // 文本
+  | "number"       // 数字
+  | "date"         // 日期（YYYY-MM-DD，可带时间 YYYY-MM-DD HH:MM）
+  | "select"       // 单选
+  | "multi"        // 多选
+  | "checkbox"     // 勾选
+  | "relation"     // 关联：指向另一张表的行，或者知识库里的笔记
+  | "formula"      // 公式：按同一行的其他列算出来
+  | "url"          // 链接
+  | "email"        // 邮箱
+  | "phone"        // 电话
+  | "rating"       // 评分（1..max 星）
+  | "progress"     // 进度（0..100%）
+  | "attachment"   // 附件（["<key>|<filename>", ...]）
+  | "auto_number"  // 自动编号（服务器按序分配，只读）
+  | "created_time" // 创建时间（系统只读）
+  | "updated_time" // 更新时间（系统只读）
+  | "lookup"       // 查找（沿关联列读取目标字段，只读）
+  | "rollup";      // 汇总（沿关联列对目标字段聚合，只读）
 
-export const COLUMN_TYPES: ColumnType[] = ["text", "number", "date", "select", "multi", "checkbox", "relation", "formula"];
+export const COLUMN_TYPES: ColumnType[] = [
+  "text", "number", "date", "select", "multi", "checkbox", "relation", "formula",
+  "url", "email", "phone", "rating", "progress", "attachment",
+  "auto_number", "created_time", "updated_time", "lookup", "rollup",
+];
+
+export type RollupFn = "count" | "sum" | "avg" | "min" | "max" | "count_distinct" | "count_empty" | "count_filled";
+export const ROLLUP_FNS: RollupFn[] = ["count", "sum", "avg", "min", "max", "count_distinct", "count_empty", "count_filled"];
+
+export function isReadOnlyColumn(c: Pick<Column, "type">): boolean {
+  return c.type === "formula" || c.type === "auto_number" || c.type === "created_time" || c.type === "updated_time" || c.type === "lookup" || c.type === "rollup";
+}
 
 export interface Choice {
   name: string;
@@ -31,6 +53,17 @@ export interface NumberFormat {
   symbol?: string;
 }
 
+export interface LookupConfig {
+  relationCol: string;
+  targetCol: string;
+}
+
+export interface RollupConfig {
+  relationCol: string;
+  targetCol?: string;
+  fn: RollupFn;
+}
+
 export interface Column {
   /// 固定 id（改名不变）
   id: string;
@@ -41,7 +74,7 @@ export interface Column {
   choiceRange?: import("./choiceRange").ChoiceRange | null;
   /// 日期是否带时间
   time?: boolean;
-  /// 数字和公式结果的显示格式
+  /// 数字、公式和汇总结果的显示格式
   format?: NumberFormat;
   /// 关联：目标。table 为目标表 id；note 为 true 时关联知识库笔记
   target?: { table: string } | { note: true };
@@ -51,6 +84,19 @@ export interface Column {
   single?: boolean;
   /// 公式（见 formula.ts）
   formula?: string;
+  /// 评分上限（3..10，默认 5）
+  max?: number;
+  /// 自动编号前缀与补零位数（0..8）
+  prefix?: string;
+  pad?: number;
+  /// 可视化查找（Lookup）配置
+  lookup?: LookupConfig;
+  /// 可视化汇总（Rollup）配置
+  rollup?: RollupConfig;
+  /// 字段约束与默认值（仅存储型可编辑列生效）
+  required?: boolean;
+  unique?: boolean;
+  defaultValue?: CellValue;
   /// Excel formula cells with explicit numeric or blank exceptions stored on rows.
   mixed?: boolean;
   sheetOps?: Record<string,import("./special").SheetOp>;
@@ -67,6 +113,11 @@ export interface ViewFilter {
   value?: unknown;
 }
 
+export interface FilterGroup {
+  match: "all" | "any";
+  filters: ViewFilter[];
+}
+
 export type FilterOp =
   | "eq" | "ne" | "gt" | "gte" | "lt" | "lte"
   | "contains" | "not_contains" | "empty" | "not_empty" | "in";
@@ -79,6 +130,8 @@ export interface TableView extends Presentation {
   id: string;
   name: string;
   filters: ViewFilter[];
+  /// 二级嵌套条件组（与平铺 filters 共同按顶层 match 组合，向后兼容）
+  filterGroups?: FilterGroup[];
   /// 多个筛选条件是「全部满足」还是「满足任一」
   match?: "all" | "any";
   sorts: ViewSort[];
@@ -115,7 +168,7 @@ export interface TableMeta {
   rows: number;
 }
 
-/// 单元格里存的值：文本、数字、日期是字符串或数字；多选、关联是字符串数组；勾选是布尔
+/// 单元格里存的值：文本、数字、日期是字符串或数字；多选、关联、附件是字符串数组；勾选是布尔
 export type CellValue = string | number | boolean | string[] | null;
 
 export interface TableRow {
@@ -124,12 +177,12 @@ export interface TableRow {
   seq: number;
   created: number;
   mtime: number;
-  /// 列 id → 值（公式列、反向关联列是算出来的）
+  /// 列 id → 值（公式列、查找/汇总列、时间系统列是算出来的）
   values: Record<string, CellValue>;
 }
 
-/// 关联列里一条的显示：行（或笔记）的 id 和名字
-export interface LinkRef { id: string; title: string; missing?: boolean }
+/// 关联列里一条的显示：行（或笔记）的 id 和名字，可选附带前两个辅助字段预览
+export interface LinkRef { id: string; title: string; missing?: boolean; preview?: string[] }
 
 /// 发给网页的一行：values 带上算好的公式；links 是关联列每个 id 对应的名字
 export interface RowOut extends TableRow {

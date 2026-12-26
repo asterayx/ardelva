@@ -749,3 +749,44 @@ button.dt-chip { cursor: pointer; }
   .dt-cf-row { grid-template-columns: 1fr 1fr; }
 }
 
+/* Phase 3: 业务字段、附件、星级、进度条、关联预览与嵌套筛选组 */
+.dt-ext-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); text-decoration: none; max-width: 100%; overflow: hidden; }
+.dt-ext-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-ext-link:hover { text-decoration: underline; }
+.dt-ext-link svg { flex: none; opacity: 0.8; }
+
+.dt-stars { display: inline-flex; align-items: center; gap: 2px; color: var(--ink-3); }
+.dt-star.on, .dt-star-btn.on { color: var(--warn, var(--accent)); }
+.dt-star-btn { border: 0; background: none; padding: 2px; color: var(--ink-3); cursor: pointer; display: inline-flex; align-items: center; border-radius: var(--r-xs); }
+.dt-star-btn:hover { background: var(--fill-hover); color: var(--warn, var(--accent)); }
+
+.dt-progress { display: inline-flex; align-items: center; gap: 8px; width: 100%; min-width: 72px; }
+.dt-progress-track { flex: 1; height: 6px; border-radius: var(--r-xs); background: var(--fill-active); overflow: hidden; }
+.dt-progress-bar { display: block; height: 100%; background: var(--accent); border-radius: var(--r-xs); }
+.dt-progress-val { font-size: var(--fs-xs); color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
+
+.dt-att-chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: var(--r-sm); border: 1px solid var(--hairline); background: var(--fill-hover); color: var(--ink); font-size: var(--fs-xs); cursor: pointer; max-width: 160px; }
+.dt-att-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-att-chip:hover { border-color: var(--accent); color: var(--accent); }
+.dt-att-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.dt-att-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: var(--r-md); background: var(--fill-hover); }
+.dt-att-open { flex: 1; min-width: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; text-align: left; }
+.dt-att-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-att-open:hover { color: var(--accent); }
+
+.dt-autonum { display: inline-flex; align-items: center; padding: 0 6px; height: 20px; border-radius: var(--r-sm); background: var(--fill-hover); color: var(--ink-2); font-family: var(--mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.dt-systime { font-size: var(--fs-xs); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.dt-req { color: var(--danger); margin-left: 2px; font-weight: 600; }
+
+.dt-link-cand { align-items: flex-start; }
+.dt-link-cand-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.dt-link-cand-title { font-size: var(--fs-sm); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-link-cand-sub { font-size: var(--fs-xs); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-link-create { color: var(--accent); font-weight: 500; }
+
+.dt-filter-group { border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 8px; background: var(--fill-hover); display: flex; flex-direction: column; gap: 6px; }
+.dt-filter-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dt-filter-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dt-constraints { display: flex; flex-direction: column; gap: 8px; }
+
+
