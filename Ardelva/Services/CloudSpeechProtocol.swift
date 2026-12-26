@@ -356,11 +356,27 @@ enum VoiceEchoFilter {
         return false
     }
 
-    /// 去掉开头残留的回声前缀（精确前缀优先，其次按有效字符数对齐剥离）
+    private static let leadingSeparatorPunctuation = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "，,。！？!?;；：:、"))
+
+    private static func dropLeadingSeparators(_ s: String) -> String {
+        var idx = s.startIndex
+        while idx < s.endIndex {
+            let scalars = s[idx].unicodeScalars
+            if scalars.allSatisfy({ leadingSeparatorPunctuation.contains($0) }) {
+                idx = s.index(after: idx)
+            } else {
+                break
+            }
+        }
+        return String(s[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 去掉开头残留的回声前缀（精确前缀优先，其次按有效字符数对齐剥离，保留句末正常标点）
     static func stripLeadingEcho(_ text: String, echoPrefix: String) -> String {
         guard !echoPrefix.isEmpty else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
         if text.hasPrefix(echoPrefix) {
-            return String(text.dropFirst(echoPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return dropLeadingSeparators(String(text.dropFirst(echoPrefix.count)))
         }
         let normEcho = normalize(echoPrefix)
         let normText = normalize(text)
@@ -376,9 +392,7 @@ enum VoiceEchoFilter {
             if isWord { remaining -= 1 }
             idx = text.index(after: idx)
         }
-        let tail = String(text[idx...])
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,。！？!?;；：:、")))
-        return tail
+        return dropLeadingSeparators(String(text[idx...]))
     }
 }
 
