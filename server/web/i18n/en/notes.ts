@@ -673,4 +673,7 @@ export const notes: Record<string, string> = {
   "已在本机另存为 {name}": "Saved locally as {name}",
   "另存为新文件": "Save a new copy",
   "组织管理": "Organization management",
+  "加入语音纠错：以后自动改成正确写法": "Add speech fix: auto-correct next time",
+  "纠错": "Fix",
+  "已加入语音纠错：{wrong} → {right}": "Added speech fix: {wrong} → {right}",
 };

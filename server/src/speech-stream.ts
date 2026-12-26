@@ -68,7 +68,7 @@ export interface StreamTarget {
 export class StreamDisabled extends Error {}
 
 export interface StreamDeps {
-  createOpusDecoder?: () => import("./opus").StreamDecoder;
+  createOpusDecoder?: (skip?: number) => import("./opus").StreamDecoder;
   /// 准备连接参数（出错时抛出的消息作为 unavailable 的原因）
   target(): Promise<StreamTarget>;
   /// 连上游；连不上返回 null 和原因（HTTP 状态码等）
@@ -529,7 +529,9 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     // 二进制默认始终是 PCM，只有 ready 明确支持、客户端显式选择后才切换。
     if (msg?.type === "opus") {
       if (phase !== "streaming" || !deps.createOpusDecoder || receivedAudio || decoder || ended) return fail("opus");
-      try { decoder = deps.createOpusDecoder(); } catch { fail("opus"); }
+      const skip = msg.skip;
+      if (skip !== undefined && (typeof skip !== "number" || !Number.isInteger(skip) || skip < 0 || skip > 320)) return fail("opus");
+      try { decoder = deps.createOpusDecoder(skip); } catch { fail("opus"); }
       return;
     }
     if (msg?.type === "end" && !ended) {

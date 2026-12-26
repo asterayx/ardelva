@@ -426,6 +426,7 @@ export const API = {
   /// 语音识别：服务器用当前的语音识别服务和热词
   /// 听写停止后整理整段文字（去口头语、改识别错误、标点、分段）
   tidyDictation: (text: string) => api<{ text: string }>("POST", "/speech/tidy", { text }),
+  addSpeechFix: (wrong: string, right: string) => api<{ speechFixes: { wrong: string; right: string }[] }>("POST", "/memory/speech-fixes", { wrong, right }),
   transcribe: (audio: Blob, context?: string) => {
     const clean = context?.trim().slice(-120).trim();
     return api<{ text: string }>("POST", "/speech/transcribe", audio, {

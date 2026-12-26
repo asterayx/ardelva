@@ -70,6 +70,58 @@ enum SpeechWavEncoder {
         return (sum / Double(count)).squareRoot()
     }
 
+    /// 解析标准 RIFF/WAVE（支持 fmt 前后的扩展块）提取 16-bit PCM 数据，供 iOS 17–18 内置网页 WAV→M4A 压缩使用
+    static func extractPCM16(fromWav wav: Data) -> (pcm: Data, sampleRate: Int, channels: Int)? {
+        guard wav.count >= 44 else { return nil }
+        let bytes = [UInt8](wav)
+        guard bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46, // "RIFF"
+              bytes[8] == 0x57, bytes[9] == 0x41, bytes[10] == 0x56, bytes[11] == 0x45 // "WAVE"
+        else { return nil }
+
+        func u16(_ offset: Int) -> UInt16 {
+            UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        }
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+
+        var audioFormat: UInt16 = 0
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample: UInt16 = 0
+        var offset = 12
+        while offset + 8 <= bytes.count {
+            let chunkSize = Int(u32(offset + 4))
+            let payloadStart = offset + 8
+            guard chunkSize >= 0, payloadStart + chunkSize <= bytes.count else { return nil }
+
+            let isFmt = bytes[offset] == 0x66 && bytes[offset + 1] == 0x6D
+                && bytes[offset + 2] == 0x74 && bytes[offset + 3] == 0x20 // "fmt "
+            let isData = bytes[offset] == 0x64 && bytes[offset + 1] == 0x61
+                && bytes[offset + 2] == 0x74 && bytes[offset + 3] == 0x61 // "data"
+
+            if isFmt, chunkSize >= 16 {
+                audioFormat = u16(payloadStart)
+                channels = Int(u16(payloadStart + 2))
+                sampleRate = Int(u32(payloadStart + 4))
+                bitsPerSample = u16(payloadStart + 14)
+            } else if isData {
+                guard audioFormat == 1, bitsPerSample == 16, channels >= 1, sampleRate > 0, chunkSize > 0 else {
+                    return nil
+                }
+                let startIdx = wav.index(wav.startIndex, offsetBy: payloadStart)
+                let endIdx = wav.index(startIdx, offsetBy: chunkSize)
+                return (Data(wav[startIdx..<endIdx]), sampleRate, channels)
+            }
+            // RIFF 块长度若为奇数，块尾有 1 字节对齐填充
+            offset = payloadStart + chunkSize + (chunkSize & 1)
+        }
+        return nil
+    }
+
     private static func appendLE16(_ data: inout Data, _ v: UInt16) {
         var le = v.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
@@ -123,10 +175,14 @@ enum SpeechStreamClientMessage {
     static let hello = #"{"type":"hello","partial":true}"#
     static let commit = #"{"type":"commit"}"#
     static let end = #"{"type":"end"}"#
+    static func opus(skip: Int) -> String {
+        let clamped = max(0, min(320, skip))
+        return #"{"type":"opus","skip":\#(clamped)}"#
+    }
 }
 
 enum SpeechStreamServerEvent: Equatable, Sendable {
-    case ready(chunkMs: Int?, mode: String?)
+    case ready(chunkMs: Int?, mode: String?, opus: Bool = false)
     case partial(sentence: Int, text: String, stable: String?)
     case delta(text: String)
     case done(text: String)
@@ -141,7 +197,8 @@ enum SpeechStreamServerEvent: Equatable, Sendable {
         case "ready":
             let chunkMs = (obj["chunkMs"] as? Int) ?? (obj["chunkMs"] as? NSNumber)?.intValue
             let mode = obj["mode"] as? String
-            return .ready(chunkMs: chunkMs, mode: mode)
+            let opus = obj["opus"] as? Bool ?? false
+            return .ready(chunkMs: chunkMs, mode: mode, opus: opus)
         case "partial":
             let sentence = (obj["sentence"] as? Int) ?? (obj["sentence"] as? NSNumber)?.intValue ?? 0
             let text = obj["text"] as? String ?? ""
@@ -491,4 +548,100 @@ enum SpeechRevisionGuard {
         return revTrimmed
     }
 }
+
+// MARK: - 实时 Opus 分组打包器（与 server/src/opus.ts 及 server/web/lib/streamOpus.ts 字节级对齐）
+
+/// 把 20 ms（320 样本）的 Opus 包按最多 5 包一组打成大端二进制帧：[u16 有效样本数, (u16 包长, Opus 包)...]
+struct SpeechOpusPacketFramer: Equatable, Sendable {
+    static let samplesPerPacket = 320
+    static let maxPacketsPerFrame = 5
+
+    let initialSkip: Int
+    private(set) var inputSamples = 0
+    private(set) var sentSamples = 0
+    private var packets: [Data] = []
+
+    init(initialSkip: Int = 104) {
+        self.initialSkip = max(0, min(Self.samplesPerPacket, initialSkip))
+    }
+
+    /// 登记实际喂给编码器的有效样本数（不含尾部刷缓冲补零）
+    mutating func addInputSamples(_ count: Int) {
+        guard count > 0 else { return }
+        inputSamples += count
+    }
+
+    /// 收入一个 20 ms Opus 包；凑满 5 包时立刻返回一个待发送帧
+    mutating func appendPacket(_ packet: Data) -> Data? {
+        guard !packet.isEmpty, packet.count <= 1275 else { return nil }
+        packets.append(packet)
+        if packets.count >= Self.maxPacketsPerFrame {
+            return emit()
+        }
+        return nil
+    }
+
+    /// 刷出当前缓存的剩余包（句尾 commit / end 时调用）
+    mutating func flush() -> Data? {
+        emit()
+    }
+
+    /// 句尾重置（与服务端收到 commit 后调用 decoder.reset() 对齐）
+    mutating func reset() {
+        inputSamples = 0
+        sentSamples = 0
+        packets.removeAll(keepingCapacity: true)
+    }
+
+    private mutating func emit() -> Data? {
+        guard !packets.isEmpty else { return nil }
+        let batch = packets
+        packets.removeAll(keepingCapacity: true)
+        let remaining = inputSamples - sentSamples
+        let decoded = batch.count * Self.samplesPerPacket - (sentSamples == 0 ? initialSkip : 0)
+        let count = min(remaining, decoded)
+        guard count > 0, count <= UInt16.max else { return nil }
+
+        let totalBytes = 2 + batch.reduce(0) { $0 + 2 + $1.count }
+        var out = Data(capacity: totalBytes)
+        Self.appendBE16(&out, UInt16(count))
+        for p in batch {
+            Self.appendBE16(&out, UInt16(p.count))
+            out.append(p)
+        }
+        sentSamples += count
+        return out
+    }
+
+    private static func appendBE16(_ data: inout Data, _ v: UInt16) {
+        var be = v.bigEndian
+        withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+    }
+}
+
+// MARK: - 实时音量平滑器（0...1，用于静音检测视觉反馈）
+
+/// 将 PCM16 均方根映射为平滑的 0...1 视觉电平（快起慢落、抑制底噪）
+struct SpeechLevelMeter: Equatable, Sendable {
+    private(set) var level: Double = 0
+
+    mutating func update(pcm16: Data) -> Double {
+        update(rms: SpeechWavEncoder.pcm16RMS(pcm16))
+    }
+
+    mutating func update(rms: Double) -> Double {
+        // 底噪门限约 220（-43 dBFS），正常说话峰值约 4500（-17 dBFS）
+        let normalized = max(0.0, min(1.0, (rms - 220.0) / 4200.0))
+        // 快起（0.55）慢落（0.25）避免指针抖动
+        let alpha = normalized > level ? 0.55 : 0.25
+        level = level + (normalized - level) * alpha
+        if level < 0.01 { level = 0 }
+        return level
+    }
+
+    mutating func reset() {
+        level = 0
+    }
+}
+
 

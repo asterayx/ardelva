@@ -393,7 +393,27 @@ final class EmbedDictation {
         let speechContext = body["speechContext"] as? String
         let headers = speechContext.map { ["x-speech-context": $0] } ?? [:]
         Task { [weak page] in
-            let r = await CloudBridge.send(method: "POST", path: path + query, body: text, base64: b64, contentType: type,
+            var sendB64 = b64
+            var sendType = type
+            // iOS 17–18 WKWebView 缺少 WebCodecs AudioEncoder，内置编辑器会送出未压缩 WAV；
+            // 在原生层后台转成 32 kbps M4A（体积缩小约 8 倍），编码失败自动回退原 WAV
+            if path == "/speech/transcribe",
+               type?.lowercased().hasPrefix("audio/wav") == true,
+               let rawB64 = b64 {
+                if let transcoded = await Task.detached(priority: .userInitiated, operation: { () -> String? in
+                    guard let wav = Data(base64Encoded: rawB64),
+                          let parsed = SpeechWavEncoder.extractPCM16(fromWav: wav),
+                          parsed.channels == 1,
+                          let m4a = SpeechAudioCompressor.encodeM4A(pcm16: parsed.pcm, sampleRate: Double(parsed.sampleRate)),
+                          !m4a.isEmpty,
+                          m4a.count < wav.count else { return nil }
+                    return m4a.base64EncodedString()
+                }).value {
+                    sendB64 = transcoded
+                    sendType = "audio/mp4"
+                }
+            }
+            let r = await CloudBridge.send(method: "POST", path: path + query, body: text, base64: sendB64, contentType: sendType,
                                            headers: headers,
                                            offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
             page?.call("apiReply", id, r.status, r.body)

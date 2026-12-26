@@ -29,8 +29,9 @@ import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
 import { NotesAPI, TAB_CLIENT, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { draftSlot, type NoteDraft } from "../../lib/drafts";
-import { APIError } from "../../lib/api";
-import { errorText } from "../common";
+import { createPortal } from "react-dom";
+import { API, APIError } from "../../lib/api";
+import { errorText, toast } from "../common";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
@@ -243,6 +244,28 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   };
   const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate });
   cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate };
+  const [speechFix, setSpeechFix] = useState<{ from: number; to: number; wrong: string; lead: string; trail: string; left: number; top: number } | null>(null);
+  const openSpeechFix = (view: EditorView) => {
+    const r = view.state.selection.main;
+    if (r.empty || view.state.readOnly) return;
+    const raw = view.state.sliceDoc(r.from, r.to);
+    const wrong = raw.trim();
+    if (!wrong || wrong.length > 20 || /[\r\n]/.test(wrong)) return;
+    const leadLen = raw.length - raw.trimStart().length;
+    const trailLen = raw.length - raw.trimEnd().length;
+    const at = view.coordsAtPos(r.from);
+    const left = Math.max(12, Math.min(window.innerWidth - 280, (at?.left ?? 24)));
+    const top = Math.max(12, (at?.top ?? 80) - 52);
+    setSpeechFix({
+      from: r.from,
+      to: r.to,
+      wrong,
+      lead: raw.slice(0, leadLen),
+      trail: trailLen ? raw.slice(raw.length - trailLen) : "",
+      left,
+      top,
+    });
+  };
   const outlineTimer = useRef<number | null>(null);
   const pushOutline = (view: EditorView, target?: number) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
@@ -501,7 +524,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         placeholder(tr("开始写… 输入「/」插入标题、表格等，[[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
         uploadField,
         dictationField,
-        ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v))] : []),
+        ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v), openSpeechFix)] : []),
         livePreview({
           nativeCopy,
           reveal: () => prefs.reveal,
@@ -793,24 +816,124 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   if (loadError) return <div className="empty">{loadError}</div>;
   // Capture external files across the whole editor, including preview widgets
   // and empty margins. Leave text drags to CodeMirror's native move handler.
-  return <div className="note-editor" ref={host}
-    onDragOverCapture={e=>{
-      if (!e.dataTransfer.types.includes("Files")) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = readOnly ? "none" : "copy";
-    }}
-    onDropCapture={e=>{
-      const files = Array.from(e.dataTransfer.files);
-      if (!files.length) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const view = viewRef.current;
-      if (!view || view.state.readOnly) return;
-      const pos = view.posAtCoords({x:e.clientX,y:e.clientY},false);
-      view.dispatch({selection:{anchor:pos}});
-      pasteFiles(files,view);
-    }}
-  />;
+  return <>
+    <div className="note-editor" ref={host}
+      onDragOverCapture={e=>{
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = readOnly ? "none" : "copy";
+      }}
+      onDropCapture={e=>{
+        const files = Array.from(e.dataTransfer.files);
+        if (!files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const view = viewRef.current;
+        if (!view || view.state.readOnly) return;
+        const pos = view.posAtCoords({x:e.clientX,y:e.clientY},false);
+        view.dispatch({selection:{anchor:pos}});
+        pasteFiles(files,view);
+      }}
+    />
+    {speechFix && createPortal(
+      <SpeechFixPopover
+        wrong={speechFix.wrong}
+        left={speechFix.left}
+        top={speechFix.top}
+        onClose={() => { setSpeechFix(null); viewRef.current?.focus(); }}
+        onSave={async (right) => {
+          await API.addSpeechFix(speechFix.wrong, right);
+          const view = viewRef.current;
+          if (view && view.dom.isConnected && !view.state.readOnly) {
+            const current = view.state.sliceDoc(speechFix.from, speechFix.to);
+            if (current.trim() === speechFix.wrong) {
+              const replacement = speechFix.lead + right + speechFix.trail;
+              view.dispatch({
+                changes: { from: speechFix.from, to: speechFix.to, insert: replacement },
+                selection: { anchor: speechFix.from + replacement.length },
+              });
+            }
+          }
+          setSpeechFix(null);
+          toast(tr("已加入语音纠错：{wrong} → {right}", { wrong: speechFix.wrong, right }));
+          viewRef.current?.focus();
+        }}
+      />,
+      document.body
+    )}
+  </>;
+}
+
+/// 选中错词后的一键语音纠错浮窗：保存至 /api/memory/speech-fixes 并原位替换当前选词
+function SpeechFixPopover({ wrong, left, top, onClose, onSave }: {
+  wrong: string; left: number; top: number;
+  onClose: () => void;
+  onSave: (right: string) => Promise<void>;
+}) {
+  const [right, setRight] = useState(wrong);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); onClose(); }
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [onClose]);
+
+  const clean = right.trim();
+  const canSave = !saving && !!clean && clean !== wrong && clean.length <= 40;
+  const submit = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    setErr(null);
+    try {
+      await onSave(clean);
+    } catch (e) {
+      setErr(errorText(e));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div ref={boxRef} className="speech-fix-pop" style={{ left, top }} role="dialog" aria-label={tr("语音纠错")}>
+      <div className="speech-fix-row">
+        <span className="speech-fix-wrong" title={wrong}>{wrong}</span>
+        <span className="speech-fix-arrow">→</span>
+        <input
+          ref={inputRef}
+          className="speech-fix-input"
+          value={right}
+          maxLength={40}
+          disabled={saving}
+          placeholder={tr("正确写法")}
+          onChange={(e) => setRight(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+        />
+        <button type="button" className="btn sm primary" disabled={!canSave} onClick={() => void submit()}>
+          {saving ? tr("保存中…") : tr("保存")}
+        </button>
+      </div>
+      {err && <div className="speech-fix-err">{err}</div>}
+    </div>
+  );
 }
 
 /// 服务器返回的内容和提交的不一样：把「提交的 → 服务器的」这处差异，映射到保存期间用户又做的修改之后

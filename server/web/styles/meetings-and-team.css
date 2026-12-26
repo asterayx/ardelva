@@ -34,7 +34,17 @@
 }
 
 /* 听写（notes/dictation.ts）：编辑栏上的按钮听写中变红；插入处是还没定稿的灰字 + 状态 */
-.format-bar .dictate-on { color: var(--danger); }
+.format-bar .dictate-on { color: var(--danger); box-shadow: 0 0 0 calc(var(--lvl, 0) * 4px) color-mix(in srgb, var(--danger) 24%, transparent); transition: box-shadow 80ms ease-out; }
+.circle.mic-on { box-shadow: 0 0 0 calc(var(--lvl, 0) * 5px) color-mix(in srgb, var(--danger) 24%, transparent); transition: box-shadow 80ms ease-out; }
+.voice-meter { display: inline-flex; align-items: center; gap: 2px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+.voice-meter i { display: block; width: 2px; border-radius: 1px; background: var(--danger); transition: height 80ms ease-out; }
+.voice-meter i:nth-child(1) { height: calc(4px + var(--lvl, 0) * 6px); }
+.voice-meter i:nth-child(2) { height: calc(5px + var(--lvl, 0) * 9px); }
+.voice-meter i:nth-child(3) { height: calc(4px + var(--lvl, 0) * 7px); }
+.voice-recover { display: inline-flex; align-items: center; gap: 8px; }
+.voice-recover .link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; font-weight: 500; }
+.voice-recover .link-btn:hover { text-decoration: underline; }
+.voice-recover .link-btn.muted { color: var(--ink-3); font-weight: 400; }
 .note-editor .cm-dictating-text { color: var(--ink-3); }
 /* 听写刚写进正文的字：一道从左往右扫过的高亮 */
 .note-editor .cm-dictate-new { background-image: linear-gradient(90deg, transparent 0%, transparent 35%, var(--accent-soft) 45%, color-mix(in srgb, var(--accent) 22%, transparent) 50%, var(--accent-soft) 55%, transparent 65%, transparent 100%); background-size: 300% 100%; background-repeat: no-repeat; background-position: 0 0; animation: cm-dictate-sweep 1.1s ease-out; }

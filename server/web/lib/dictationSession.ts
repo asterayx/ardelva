@@ -146,6 +146,47 @@ export interface DictationOutput {
   finish(): void;
 }
 
+export interface DictationDraftBackup {
+  text: string;
+  at: number;
+}
+
+const DRAFT_PREFIX = "ardelva.dictation.draft:";
+const DRAFT_TTL_MS = 2 * 3600_000;
+
+export function saveDictationDraft(key: string, text: string, now = Date.now()): void {
+  const clean = text.trim();
+  if (!key || !clean || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify({ text: clean, at: now }));
+  } catch { /* 存储配额满时静默忽略 */ }
+}
+
+export function loadDictationDraft(key: string, now = Date.now()): DictationDraftBackup | null {
+  if (!key || typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(DRAFT_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DictationDraftBackup>;
+    if (typeof parsed.text !== "string" || !parsed.text.trim() || typeof parsed.at !== "number") {
+      localStorage.removeItem(DRAFT_PREFIX + key);
+      return null;
+    }
+    if (now - parsed.at > DRAFT_TTL_MS || now + 60_000 < parsed.at) {
+      localStorage.removeItem(DRAFT_PREFIX + key);
+      return null;
+    }
+    return { text: parsed.text.trim(), at: parsed.at };
+  } catch {
+    return null;
+  }
+}
+
+export function clearDictationDraft(key: string): void {
+  if (!key || typeof localStorage === "undefined") return;
+  try { localStorage.removeItem(DRAFT_PREFIX + key); } catch { /* ignore */ }
+}
+
 export type DictationService = Pick<typeof API, "transcribe" | "tidyDictation">;
 export interface DictationOptions {
   /// 聊天短句也限制整理耗时。
@@ -164,6 +205,10 @@ export interface DictationOptions {
   refreshMs?: number;
   /// 点了停止（录音停了，还在识别最后一段、整理）：按钮马上变成灰色、不能点，等结束（onEnd）再恢复
   onStopped?: () => void;
+  /// 实时音量平滑电平（0...1），供麦克风按钮和状态条显示拾音反馈
+  onLevel?: (level: number) => void;
+  /// 长听写异常断网/关页时的本地暂存键（正常结束或主动取消时自动清除）
+  draftKey?: string;
   /// 定稿时不再整段识别，直接把灰字转成正文（会议字幕：正式转写由服务器做，这里再识别一遍是重复的）
   commitPreview?: boolean;
 }
@@ -231,9 +276,15 @@ export class DictationSession {
   private sentenceStarts: number[] = [];
   private lastEnd = 0;
   private endCommits = 0;
+  private lastCommitAt = 0;
   /// 回显的灰字是哪段声音的（写了正文以后作废）
   private liveGen = 0;
   private provisionalStart = false;
+  private level = 0;
+  private lastLevelAt = 0;
+  private lastDraftAt = 0;
+  private readonly draftKey?: string;
+  private onLevel?: (level: number) => void;
 
   constructor(private output: DictationOutput, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
     this.source = opts.source ?? micSource((reason) => { this.report(reason); this.stop(); });
@@ -244,6 +295,8 @@ export class DictationSession {
     this.tryStream = this.livePreview && !opts.service && (opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying()));
     this.refreshMs = opts.refreshMs ?? REFRESH_MS;
     this.onStopped = opts.onStopped;
+    this.onLevel = opts.onLevel;
+    this.draftKey = opts.draftKey;
     this.commitPreview = !!opts.commitPreview;
   }
 
@@ -295,6 +348,10 @@ export class DictationSession {
     this.source.stop();
     if (this.loop) clearInterval(this.loop);
     this.loop = null;
+    if (this.level !== 0) {
+      this.level = 0;
+      this.onLevel?.(0);
+    }
   }
 
   private finish() {
@@ -302,8 +359,25 @@ export class DictationSession {
     this.ended = true;
     this.transport.close();
     this.audio = [];
+    if (this.draftKey) clearDictationDraft(this.draftKey);
+    if (this.level !== 0) {
+      this.level = 0;
+      this.onLevel?.(0);
+    }
     this.output.finish();
     this.onEnd();
+  }
+
+  private persistDraft(force = false) {
+    if (!this.draftKey || this.ended || this.commitPreview) return;
+    const now = Date.now();
+    if (!force && now - this.lastDraftAt < 1000) return;
+    const body = this.output.body().trim();
+    const live = this.live.trim();
+    const combined = body && live ? `${body}${joiner(body, live)}${live}` : (body || live);
+    if (!combined) return;
+    this.lastDraftAt = now;
+    saveDictationDraft(this.draftKey, combined, now);
   }
 
   private status(): string {
@@ -327,11 +401,24 @@ export class DictationSession {
     this.live = text;
     this.lastPreview = Date.now();
     this.refresh();
+    this.persistDraft();
   }
 
   private onPcm(pcm: Int16Array) {
     if (this.stopped || !pcm.length) return;
-    if (rms(pcm) > VOICE_LEVEL) this.voicedSince = true;
+    const r = rms(pcm);
+    if (r > VOICE_LEVEL) this.voicedSince = true;
+    if (this.onLevel) {
+      const norm = Math.max(0, Math.min(1, (r - 0.0067) / 0.13));
+      const alpha = norm > this.level ? 0.55 : 0.25;
+      this.level = this.level + (norm - this.level) * alpha;
+      if (this.level < 0.01) this.level = 0;
+      const now = Date.now();
+      if (now - this.lastLevelAt >= 80) {
+        this.lastLevelAt = now;
+        this.onLevel(this.level);
+      }
+    }
     this.audio.push([this.samples, pcm]);
     this.samples += pcm.length;
     this.feedStream(pcm, this.samples);
@@ -355,6 +442,7 @@ export class DictationSession {
   /// 告诉实时接口一句说完了（句子按发出的 commit 数，和服务器发来的 partial 的序号对应）
   private commitStream() {
     this.commits++;
+    this.lastCommitAt = Date.now();
     this.transport.send(JSON.stringify({ type: "commit" }));
   }
 
@@ -525,6 +613,7 @@ export class DictationSession {
       this.revision.add(text);
     }
     this.afterWrite();
+    this.persistDraft(true);
   }
 
   /// 写了正文：回显的灰字作废，实时接口的灰字去掉写进去的部分
@@ -541,20 +630,38 @@ export class DictationSession {
     this.refresh();
   }
 
+  /// 实时流已经对自然停顿后的末句完成定稿，且停顿之后没有新语音时，停录可直接复用，省去 1–3 秒重复整段上传
+  private reusableStreamTail(tailFrom: number): string | null {
+    if (this.mode !== "stream" || !this.byPartial) return null;
+    if (this.vad.inSpeech) return null;
+    if (this.endCommits <= this.grayFrom || this.sentences.length < this.endCommits) return null;
+    if (this.lastEnd <= tailFrom) return null;
+    if (!this.commitPreview && this.lastPartialAt < this.lastCommitAt) return null;
+    if (peak(this.slice(this.lastEnd, this.samples)) >= SILENCE) return null;
+    const text = this.preview(this.sentences.slice(this.grayFrom, this.endCommits)).trim();
+    return text || null;
+  }
+
   /// 停止：把最后没写进正文的识别出来接上，再把这次听写的正文整理后替换；用户改过正文时只接上，不整理
   private async wrapUp() {
     const tidyUntil = this.message || this.samples >= LONG ? Date.now() + FINAL_TIDY_MS : undefined;
     // 正在定时写正文的那段不等：后面那段同时开始识别（识别服务慢时省一大截时间）
     const tailFrom = this.writing ? this.writingTo : this.written;
-    const early = !this.output.mark()?.edited && tailFrom < this.samples && this.samples - tailFrom <= MAX_CHUNK
+    const reused = !this.output.mark()?.edited ? this.reusableStreamTail(tailFrom) : null;
+    const early = !reused && !this.output.mark()?.edited && tailFrom < this.samples && this.samples - tailFrom <= MAX_CHUNK
       ? this.recognize(tailFrom, this.samples, true).then((text) => ({ text }), (error: unknown) => ({ error }))
       : null;
     await this.writing;
     if (!this.output.mark()) return;
     let ok: boolean;
-    const r = early && this.written === tailFrom ? await early : null;
+    const r = !reused && early && this.written === tailFrom ? await early : null;
     if (this.ended) return;
-    if (r && "text" in r) {
+    if (reused && this.written === tailFrom) {
+      this.written = this.samples;
+      this.grayFrom = Math.max(this.grayFrom, this.endCommits);
+      this.append(reused);
+      ok = true;
+    } else if (r && "text" in r) {
       this.written = this.samples;
       this.append(r.text);
       ok = true;

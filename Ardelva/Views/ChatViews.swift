@@ -558,12 +558,25 @@ struct ChatView: View {
                     draft.wrappedValue = before + (space ? " " : "") + text
                 }
             } label: {
-                Image(systemName: speech.isRecording ? "waveform" : "mic")
-                    .iconFont(.lg, weight: .regular)
-                    .foregroundStyle(speech.isRecording ? Color.accentColor : Theme.secondaryInk)
-                    .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
+                if speech.isRecording {
+                    HStack(spacing: 2.5) {
+                        ForEach([0.65, 1.0, 0.72], id: \.self) { weight in
+                            let h = 5 + CGFloat(speech.level) * 12 * weight
+                            Capsule()
+                                .fill(Color.accentColor)
+                                .frame(width: 2.5, height: max(5, min(17, h)))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.08), value: speech.level)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+                } else {
+                    Image(systemName: "mic")
+                        .iconFont(.lg, weight: .regular)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(speech.isRecording ? LocalizedStringKey("停止语音输入") : LocalizedStringKey("语音输入"))

@@ -30,14 +30,15 @@ function load(module: WebAssembly.Module) {
 
 export function opusFactory(module: WebAssembly.Module) {
   let shared: ReturnType<typeof load> | undefined;
-  return (): StreamDecoder => {
+  return (initialSkip = 104): StreamDecoder => {
+    if (!Number.isInteger(initialSkip) || initialSkip < 0 || initialSkip > SAMPLES) throw new Error("opus skip");
     const { lib, packet, pcm } = shared ??= load(module);
     let state = lib.malloc(lib.opus_decoder_get_size(1));
     if (!state) throw new Error("opus memory");
     let skip = 0;
     function reset() {
       if (!state || lib.opus_decoder_init(state, 16000, 1) !== 0) throw new Error("opus init");
-      skip = 104; // WebCodecs Opus 预读 6.5 ms
+      skip = initialSkip; // WebCodecs Opus 默认预读 6.5 ms (104)；原生 AudioToolbox 可按 primeInfo 协商
     }
     function close() {
       if (state) lib.free(state);
