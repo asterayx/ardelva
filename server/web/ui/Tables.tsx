@@ -41,19 +41,20 @@ export function rowContentEqual(a: RowOut, b: RowOut): boolean {
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
 // 每张表可以有几个视图（筛选、排序、隐藏的列、列宽），改了自动保存。点行首的展开按钮在弹框里看整行（手机上主要用它）。
 // 数据和计算都在服务器上（src/tables），这里只负责显示和编辑。
-import { memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, memo, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2, SlidersHorizontal,
   Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
   Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2,
+  Kanban, Calendar as CalIcon, LayoutGrid, Layers, Highlighter, ChevronDown, ChevronRight,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
 import { QuoteStatus } from "./QuoteStatus";
 import { usesQuote } from "../../src/tables/special";
 import { SheetTabs } from "./SheetTabs";
-import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type ColumnSummaryValue, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type SummaryFn, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
+import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type ColumnSummaryValue, type CondFormatRule, type DashboardChart, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type SummaryFn, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
 import { auth } from "../lib/api";
@@ -70,6 +71,9 @@ import {
   parseClipboardTsv, rangeStats, serializeRangeTsv, summaryFnsForColumn,
   type CellRange, type RangeStats,
 } from "./tableGridHelpers";
+import { BoardView, CalendarView, CardsView, CondFormatDialog, StatsView } from "./TableViews";
+import { evalCondFormats, groupTableRows, localTodayIso } from "./tableViewHelpers";
+import { formatNumber } from "../../src/tables/engine";
 
 import { tableSource } from "../lib/tables";
 
@@ -283,7 +287,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (v !== null) setViewId(v);
   }, [urlSearch]);
   const [colDialog, setColDialog] = useState<{ column?: Column; before?:string; after?: string } | null>(null);
-  const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields" | "format"; anchor: HTMLElement } | null>(null);
+  const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields" | "format" | "group"; anchor: HTMLElement } | null>(null);
+  const [condOpen, setCondOpen] = useState(false);
   const [move,setMove]=useState<string|null>(null);
   const [moving,setMoving]=useState(false);
   const [fxVersion,bumpFx]=useState(0);
@@ -330,7 +335,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     return ()=>{ active=false; };
   },[id,listVersion]);
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
-  const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
+  const viewKey = view ? JSON.stringify([view.filters, view.match ?? "all", view.sorts]) : "";
   const [summaries, setSummaries] = useState<Record<string, ColumnSummaryValue>>({});
   const [undoStack, setUndoStack] = useState<number[][]>([]);
   const [redoStack, setRedoStack] = useState<number[][]>([]);
@@ -450,7 +455,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         }
       });
     };
-    if (patch.paint || patch.summaries !== undefined || patch.frozen !== undefined || patch.wrap !== undefined) persist();
+    if (patch.paint || patch.summaries !== undefined || patch.frozen !== undefined || patch.wrap !== undefined ||
+        patch.layout !== undefined || patch.groupBy !== undefined || patch.condFormats !== undefined || patch.charts !== undefined) persist();
     else saveTimer.current=setTimeout(persist,500);
   };
   const setColumnSummary = (colId: string, fn: SummaryFn | null) => {
@@ -592,7 +598,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
   const creatingRow=useRef(false);
   const [deleting,setDeleting]=useState(false);
-  const addRow = async () => {
+  const addRow = async (extraValues?: Record<string, unknown>) => {
     if(creatingRow.current)return;
     if (!meta || !view) return;
     // 新行先带上「等于」筛选的值，免得刚加的行被筛掉
@@ -603,6 +609,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         if (!c || f.op !== "eq" || c.type === "formula" || f.value === undefined || f.value === "") continue;
         if (c.type === "date" && typeof f.value === "string" && /today/i.test(f.value)) continue;
         values[c.id] = c.type === "multi" || c.type === "relation" ? [f.value] : f.value;
+      }
+    }
+    if (extraValues) {
+      for (const [k, v] of Object.entries(extraValues)) {
+        if (v !== undefined) values[k] = v;
       }
     }
     creatingRow.current=true;
@@ -746,6 +757,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   if (!meta || !view) return <><TopBar menu={menu} title={t("表格")} /><div className="page"><div className="empty">{error ?? t("正在载入…")}</div></div></>;
 
   const filterCount = view.filters.length, sortCount = view.sorts.length, hiddenCount = view.hidden.length;
+  const layout = view.layout ?? "grid";
+  const condCount = view.condFormats?.length ?? 0;
+  const gridGroupCol = layout === "grid" && view.groupBy ? meta.columns.find((c) => c.id === view.groupBy) : undefined;
+  const groupLabel = gridGroupCol ? t("按 {name} 分组", { name: gridGroupCol.name }) : t("分组");
   const filterLabel=filterCount ? t("{n} 个筛选", { n: filterCount }) : t("筛选");
   const sortLabel=sortCount ? t("{n} 个排序", { n: sortCount }) : t("排序");
   const hiddenLabel=hiddenCount ? t("隐藏了 {n} 列", { n: hiddenCount }) : t("列");
@@ -757,6 +772,12 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const hasWrap = columns.some((c) => !!view.wrap?.[c.id]);
   const effectiveRowHeight = hasWrap ? Math.max(density.height, 56) : density.height;
   const frozenCount = view.frozen ?? 1;
+  const switchLayout = (next: "grid" | "board" | "calendar" | "cards" | "stats") => {
+    if (next === layout) return;
+    if (next !== "grid") { setMerging(false); paint.setActive(false); setPop(null); }
+    setView({ layout: next === "grid" ? undefined : next });
+  };
+  const groupableCols = meta.columns.filter((c) => c.type === "select" || c.type === "checkbox" || c.type === "text" || c.type === "date" || c.type === "relation");
 
   return (
     <>
@@ -809,10 +830,33 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             </div>
           ))}
           <button className="icon-btn xs" title={t("新建视图")} aria-label={t("新建视图")} onClick={() => void setViews([...meta.views, { id: "", name: t("视图 {n}", { n: meta.views.length + 1 }), filters: [], sorts: [], hidden: [] }], "")}><Plus size={14} /></button>
+          <span className="dt-space" />
+          <div className="dt-layout-switch segmented" role="group" aria-label={t("视图布局")}>
+            {([
+              { id: "grid" as const, icon: Table2, label: t("表格") },
+              { id: "board" as const, icon: Kanban, label: t("看板") },
+              { id: "calendar" as const, icon: CalIcon, label: t("日历") },
+              { id: "cards" as const, icon: LayoutGrid, label: t("卡片") },
+              { id: "stats" as const, icon: BarChart3, label: t("仪表盘") },
+            ]).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button key={item.id} type="button" data-layout={item.id} className={layout === item.id ? "on" : ""}
+                  aria-pressed={layout === item.id} title={item.label} onClick={() => switchLayout(item.id)}>
+                  <Icon size={13} /><span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="dt-toolbar">
           <button aria-label={filterLabel} title={filterLabel} className={`btn sm ${filterCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "filter", anchor: e.currentTarget })}><ListFilter size={14} /><span className="dt-tool-label">{filterLabel}</span></button>
           <button aria-label={sortLabel} title={sortLabel} className={`btn sm ${sortCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "sort", anchor: e.currentTarget })}><ArrowUpDown size={14} /><span className="dt-tool-label">{sortLabel}</span></button>
+          {layout === "grid" && (
+            <button aria-label={groupLabel} title={groupLabel} className={`btn sm ${gridGroupCol ? "dt-active" : "ghost"}`} onClick={(e) => setPop(pop?.kind === "group" ? null : { kind: "group", anchor: e.currentTarget })}>
+              <Layers size={14} /><span className="dt-tool-label">{groupLabel}</span>
+            </button>
+          )}
           <button aria-label={hiddenLabel} title={hiddenLabel} className={`btn sm ${hiddenCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "fields", anchor: e.currentTarget })}><EyeOff size={14} /><span className="dt-tool-label">{hiddenLabel}</span></button>
           <div className="dt-search">
             <Search size={14} />
@@ -827,14 +871,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {merging && <button className="icon-btn dt-active" aria-label={t("合并或拆分单元格")} title={t("合并或拆分单元格")} aria-pressed={true} onClick={()=>setMerging(false)}><Combine size={16}/></button>}
           {paint.active && <button className="icon-btn dt-paint" aria-label={t("颜色与对齐")} title={t("颜色与对齐")} aria-pressed={true} onClick={()=>paint.setActive(false)}><Palette size={16}/></button>}
           <button aria-label={t("格式")} title={t("格式")} aria-expanded={pop?.kind === "format"}
-            className={`btn sm ${merging || paint.active || density.mode !== "standard" || frozenCount !== 1 ? "dt-active" : "ghost"}`}
+            className={`btn sm ${merging || paint.active || density.mode !== "standard" || frozenCount !== 1 || condCount > 0 ? "dt-active" : "ghost"}`}
             onClick={(e) => setPop(pop?.kind === "format" ? null : { kind: "format", anchor: e.currentTarget })}>
             <SlidersHorizontal size={14} /><span className="dt-tool-label">{t("格式")}</span>
           </button>
           {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
           {selected.size > 0 && <button className="btn sm ghost" onClick={() => setBulkEditOpen(true)}><Pencil size={14} />{t("批量修改")}</button>}
           {selected.size > 0 && <button className="btn sm danger" disabled={deleting} aria-busy={deleting} onClick={()=>void deleteSelected()}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
-          <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
+          <button className="btn sm primary dt-add-row" onClick={() => void addRow()}><Plus size={14} />{t("新建行")}</button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
           {!tableHost.agent && tableHost.askAgent && <button className="icon-btn ai-btn" title={t("问助理")} aria-label={t("问助理")}
             onClick={() => {
@@ -859,7 +903,29 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         {paint.dialog}
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        {(loaded || !rowError) && <Grid density={density.mode} total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
+        {(loaded || !rowError) && layout === "board" && (
+          <BoardView table={meta} view={view} columns={columns} rows={rows} onSave={save}
+            onOpenRow={(rid) => setRowDialog(rid)} onAddRowWith={(vals) => addRow(vals)}
+            onChangeGroupBy={(colId) => setView({ groupBy: colId })} />
+        )}
+        {(loaded || !rowError) && layout === "calendar" && (
+          <CalendarView table={meta} view={view} columns={columns} rows={rows} onSave={save}
+            onOpenRow={(rid) => setRowDialog(rid)} onAddRowWith={(vals) => addRow(vals)}
+            onChangeGroupBy={(colId) => setView({ groupBy: colId })} />
+        )}
+        {(loaded || !rowError) && layout === "cards" && (
+          <CardsView table={meta} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+            onOpenRow={(rid) => setRowDialog(rid)} onAddRow={() => void addRow()} />
+        )}
+        {(loaded || !rowError) && layout === "stats" && (
+          <StatsView table={meta} view={view} columns={columns} rows={rows} total={total} summaries={summaries}
+            onAddChart={() => setChartOpen(true)}
+            onRemoveChart={(cid) => {
+              const next = (view.charts ?? []).filter((x) => x.id !== cid);
+              setView({ charts: next.length ? next : undefined });
+            }} />
+        )}
+        {(loaded || !rowError) && layout === "grid" && <Grid density={density.mode} total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
           ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={effectiveRowHeight} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           summaries={summaries} onSetSummary={setColumnSummary} ordered={ordered}
           onSave={save} onSaveBatch={saveBatch} onOpenRow={(rid) => setRowDialog(rid)} onHistory={(rid) => setHistory({ row: rid })}
@@ -872,7 +938,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             } catch (e) { toast(errorText(e), undefined, { error: true }); }
           }}
           onRangeInfo={setRangeInfo}
-          rowMenu={arrange.rowMenu} drop={arrange.drop} onAddRow={addRow}
+          rowMenu={arrange.rowMenu} drop={arrange.drop} onAddRow={() => void addRow()}
           inserted={inserted} doneInsert={()=>setInserted("")}
           merging={merging} finishMerge={merges=>{
             setMerging(false);
@@ -916,7 +982,23 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           </div>
         } />
       </TablePage>
-      {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
+      {chartOpen && (
+        <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)}
+          onAddToDashboard={(chart: DashboardChart) => {
+            const next = [...(view.charts ?? []), chart].slice(0, 12);
+            setView({ charts: next, layout: "stats" });
+            setChartOpen(false);
+            toast(t("已添加到仪表盘"));
+          }} />
+      )}
+      {condOpen && (
+        <CondFormatDialog table={meta} rules={view.condFormats ?? []} opsFor={opsFor} opLabel={(op) => OPS[op]()}
+          onSave={(next) => {
+            setView({ condFormats: next.length ? next : undefined });
+            setCondOpen(false);
+          }}
+          onClose={() => setCondOpen(false)} />
+      )}
       {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}
       {bulkEditOpen && selected.size > 0 && (
         <BulkEditDialog table={meta} count={selected.size} onClose={() => setBulkEditOpen(false)} onApply={async (colId, value) => {
@@ -930,6 +1012,22 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         onSubmit={(prompt, attachments, source) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), source, prompt, attachments }); }} />}
       {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={500}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); }} /></Popover>}
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
+      {pop?.kind === "group" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={260}>
+        <div className="dt-editor">
+          <div className="dt-picker-list">
+            <button type="button" className={`dt-picker-item${!view.groupBy ? " on" : ""}`} onClick={() => { setView({ groupBy: undefined }); setPop(null); }}>
+              <span>{t("不分组")}</span>
+              {!view.groupBy && <Check size={14} />}
+            </button>
+            {groupableCols.map((c) => (
+              <button key={c.id} type="button" className={`dt-picker-item${view.groupBy === c.id ? " on" : ""}`} onClick={() => { setView({ groupBy: c.id }); setPop(null); }}>
+                <span>{c.name}</span>
+                {view.groupBy === c.id && <Check size={14} />}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>
         <FieldsEditor moveTo={ids=>{setPop(null);arrange.moveTo(ids)}} table={meta} view={view} onChange={(p) => setView(p)} onReorder={async (ids) => { try { setMeta(await Tables.reorderColumns(id, ids)); } catch (e) { toast(errorText(e)); } }} />
       </Popover>}
@@ -951,6 +1049,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             </div>
           </div>
           <div className="dt-picker-list">
+            <button type="button" className="dt-picker-item" onClick={() => { setPop(null); setCondOpen(true); }}>
+              <Highlighter size={15} /><span>{condCount ? t("条件格式（{n}）", { n: condCount }) : t("条件格式")}</span>
+            </button>
             <button type="button" className="dt-picker-item" aria-pressed={paint.active} onClick={() => { setPop(null); paint.trigger(); }}>
               <Palette size={15} /><span>{t("颜色与对齐")}</span>
             </button>
@@ -1711,6 +1812,89 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     </tr>
   ) : undefined;
 
+  const today = useMemo(() => localTodayIso(), []);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  useEffect(() => { setCollapsedGroups(new Set()); }, [table.id, view.id, view.groupBy]);
+  const groupCol = view.groupBy ? table.columns.find((c) => c.id === view.groupBy) : undefined;
+  const grouped = useMemo(
+    () => groupCol
+      ? groupTableRows(rows, groupCol, {
+          emptyLabel: t("未分组"),
+          checkedLabel: t("已勾选"),
+          uncheckedLabel: t("未勾选"),
+        })
+      : null,
+    [groupCol, rows],
+  );
+  const rowIdxMap = useMemo(() => (grouped ? new Map(rows.map((r, i) => [r.id, i])) : null), [grouped, rows]);
+  const firstNumCol = useMemo(
+    () => columns.find((c) => (c.type === "number" || c.type === "formula") && c.id !== groupCol?.id),
+    [columns, groupCol?.id],
+  );
+
+  const renderGridRow = (r: RowOut, rowIdx: number, isFirstVisible: boolean) => {
+    const rowRange: RowRangeSlice | undefined = normRange && rowIdx >= normRange.top && rowIdx <= normRange.bottom
+      ? {
+          left: normRange.left,
+          right: normRange.right,
+          topEdge: rowIdx === normRange.top,
+          bottomEdge: rowIdx === normRange.bottom,
+          handleCol: !editing && !merging && !painting && rowIdx === normRange.bottom ? normRange.right : -1,
+        }
+      : undefined;
+    const rowFill: RowFillSlice | undefined = normFill && rowIdx >= normFill.top && rowIdx <= normFill.bottom
+      ? { left: normFill.left, right: normFill.right }
+      : undefined;
+    return <GridRow r={r} index={rowIdx} columns={columns} allColumns={table.columns} colWindow={colWindow} frozenLefts={frozen.lefts} wrap={view.wrap}
+      condFormats={view.condFormats} today={today}
+      events={events} paint={view.paint} spans={grouped ? undefined : spans.get(rowIdx)} firstVisible={isFirstVisible} end={!grouped && spans.has(rowIdx) ? end : 0}
+      corner={corner?.row===r.id?corner.col:undefined}
+      rowRange={rowRange} rowFill={rowFill}
+      editing={editing?.row===r.id?editing.col:undefined}
+      editingSeed={editing?.row===r.id?editing.seed:undefined}
+      checked={selected.has(r.id)}/>;
+  };
+
+  const groupedBody = grouped ? (
+    <>
+      {grouped.map((g) => {
+        const collapsed = collapsedGroups.has(g.key);
+        const subtotal = firstNumCol
+          ? g.rows.reduce((acc, r) => (typeof r.values[firstNumCol.id] === "number" ? acc + (r.values[firstNumCol.id] as number) : acc), 0)
+          : null;
+        return (
+          <Fragment key={`grp:${g.key}`}>
+            <tr className="dt-group-row" data-group-key={g.key}>
+              <td colSpan={count} className="dt-group-cell">
+                <button type="button" className="dt-group-toggle" aria-expanded={!collapsed}
+                  onClick={() => setCollapsedGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(g.key)) next.delete(g.key); else next.add(g.key);
+                    return next;
+                  })}>
+                  {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                  <span className={`dt-group-label${g.color ? ` chip c-${g.color}` : ""}`}>{g.label}</span>
+                  <span className="dt-group-count">{t("{n} 行", { n: g.rows.length })}</span>
+                  {firstNumCol && subtotal !== null && g.rows.length > 0 && (
+                    <span className="dt-group-sub">{firstNumCol.name}: {formatNumber(subtotal, firstNumCol.format)}</span>
+                  )}
+                </button>
+              </td>
+            </tr>
+            {!collapsed && g.rows.map((r) => {
+              const rowIdx = rowIdxMap?.get(r.id) ?? 0;
+              return (
+                <tr key={r.id} className={selected.has(r.id) ? "sel" : ""}>
+                  {renderGridRow(r, rowIdx, false)}
+                </tr>
+              );
+            })}
+          </Fragment>
+        );
+      })}
+    </>
+  ) : undefined;
+
   return (
     <>
     {merging&&<div className="dt-merge-help" role="status">
@@ -1722,38 +1906,18 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       {/* Keep a stable scroll extent while React swaps the spacer and the
           visible rows. WebKit otherwise clamps the offset to the shorter
           intermediate table and jumps back to the top. */}
-      <div style={{minHeight:rows.length*rowHeight+36+rowHeight+32}}>
-      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}} frozenLefts={frozen.lefts} tfoot={summaryFooter} formulaTitle={c=>titles.get(c.id)??""} rows={rows.slice(start,end)}
-        before={start>0?spacer(start):undefined}
+      <div style={{minHeight: grouped ? undefined : rows.length*rowHeight+36+rowHeight+32}}>
+      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}} frozenLefts={frozen.lefts} tfoot={summaryFooter} formulaTitle={c=>titles.get(c.id)??""} rows={grouped ? [] : rows.slice(start,end)}
+        body={groupedBody}
+        before={!grouped && start>0?spacer(start):undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
               <input type="checkbox" ref={el=>{if(el)el.indeterminate=!allSelected&&selected.size>0;}} aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
-        row={(r,ri)=>{
-          const rowIdx = start + ri;
-          const rowRange: RowRangeSlice | undefined = normRange && rowIdx >= normRange.top && rowIdx <= normRange.bottom
-            ? {
-                left: normRange.left,
-                right: normRange.right,
-                topEdge: rowIdx === normRange.top,
-                bottomEdge: rowIdx === normRange.bottom,
-                handleCol: !editing && !merging && !painting && rowIdx === normRange.bottom ? normRange.right : -1,
-              }
-            : undefined;
-          const rowFill: RowFillSlice | undefined = normFill && rowIdx >= normFill.top && rowIdx <= normFill.bottom
-            ? { left: normFill.left, right: normFill.right }
-            : undefined;
-          return <GridRow r={r} index={rowIdx} columns={columns} colWindow={colWindow} frozenLefts={frozen.lefts} wrap={view.wrap}
-            events={events} paint={view.paint} spans={spans.get(rowIdx)} firstVisible={ri===0} end={spans.has(rowIdx)?end:0}
-            corner={corner?.row===r.id?corner.col:undefined}
-            rowRange={rowRange} rowFill={rowFill}
-            editing={editing?.row===r.id?editing.col:undefined}
-            editingSeed={editing?.row===r.id?editing.seed:undefined}
-            checked={selected.has(r.id)}/>;
-        }}
+        row={(r,ri)=>renderGridRow(r, start + ri, ri === 0)}
         footer={<>
-          {end<rows.length && spacer(rows.length-end)}
+          {!grouped && end<rows.length && spacer(rows.length-end)}
           {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
           <tr className="dt-new">
             <td className="dt-idx"><button className="icon-btn xs" onClick={onAddRow} aria-label={t("新建行")}><Plus size={14} /></button></td>
@@ -1803,12 +1967,14 @@ const sliceEqual = (a?: RowRangeSlice, b?: RowRangeSlice) =>
 const fillEqual = (a?: RowFillSlice, b?: RowFillSlice) =>
   a === b || (!!a && !!b && a.left === b.left && a.right === b.right);
 
-const GridRow=memo(function GridRow({r,index,columns,colWindow,frozenLefts,wrap,editing,editingSeed,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
+const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozenLefts,wrap,condFormats,today,editing,editingSeed,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
   spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;frozenLefts:number[];wrap?:Record<string,boolean>;
+  condFormats?:CondFormatRule[];today:string;
   rowRange?:RowRangeSlice;rowFill?:RowFillSlice;
-  r:RowOut;index:number;columns:Column[];editing?:string;editingSeed?:string;checked:boolean;
+  r:RowOut;index:number;columns:Column[];allColumns:Column[];editing?:string;editingSeed?:string;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
+  const cond = useMemo(() => evalCondFormats(condFormats, allColumns, r, today), [condFormats, allColumns, r, today]);
   const renderCell = (c: Column, i: number) => {
     const span = spans?.get(i);
     if (span && (span.left !== i || (span.top !== index && !firstVisible))) return null;
@@ -1819,14 +1985,17 @@ const GridRow=memo(function GridRow({r,index,columns,colWindow,frozenLefts,wrap,
     const inSel = !!rowRange && i >= rowRange.left && i <= rowRange.right;
     const inFill = !!rowFill && i >= rowFill.left && i <= rowFill.right;
     const showHandle = !!rowRange && rowRange.handleCol === i;
+    const ps = paintStyle(paint, record.id, c.id);
+    const cfColor = !ps?.backgroundColor ? (cond.cellColors[c.id] ?? cond.rowColor) : undefined;
     const cellStyle: React.CSSProperties | undefined = isFrozen
-      ? { ...paintStyle(paint, record.id, c.id), left: frozenLefts[i] }
-      : paintStyle(paint, record.id, c.id);
+      ? { ...ps, left: frozenLefts[i] }
+      : ps;
     const cls = [
       "dt-cell",
       `t-${c.type}`,
       isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "",
       wrap?.[c.id] ? "dt-wrap-cell" : "",
+      cfColor ? `cf-${cfColor}` : "",
       isEditing ? "editing" : "",
       inSel ? "in-range" : "",
       inSel && rowRange.topEdge ? "range-t" : "",
@@ -1878,6 +2047,7 @@ const GridRow=memo(function GridRow({r,index,columns,colWindow,frozenLefts,wrap,
 },(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing && a.editingSeed===b.editingSeed &&
   a.spans===b.spans && a.firstVisible===b.firstVisible && a.end===b.end && a.corner===b.corner &&
   a.paint===b.paint && a.events===b.events && a.wrap===b.wrap &&
+  a.condFormats===b.condFormats && a.allColumns===b.allColumns && a.today===b.today &&
   sliceEqual(a.rowRange, b.rowRange) && fillEqual(a.rowFill, b.rowFill) &&
   a.frozenLefts.length===b.frozenLefts.length && a.frozenLefts.every((x,i)=>x===b.frozenLefts[i]) &&
   a.colWindow?.start===b.colWindow?.start && a.colWindow?.end===b.colWindow?.end &&

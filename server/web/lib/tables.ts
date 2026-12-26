@@ -5,12 +5,12 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, libraryFetch, APIError, saveBlob } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { Column, ColumnSummaryValue, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { Column, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { Column, ColumnSummaryValue, ColumnType, Choice, QueryResult, RowOut, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
-export { SUMMARY_FNS } from "../../src/tables/types";
+export type { Column, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, QueryResult, RowOut, SummaryFn, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export { COND_COLORS, SUMMARY_FNS, layouts } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容

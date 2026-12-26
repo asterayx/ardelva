@@ -1,10 +1,61 @@
 import {validMerges,type Merge} from "./merges";
 import {validPaint,type PaintMap} from "./paint";
-import type { Column } from "./types";
+import {FILTER_OPS, type Column, type FilterOp} from "./types";
 
 export const layouts = ["grid", "board", "cards", "calendar", "stats"] as const;
 export const SUMMARY_FNS = ["count", "sum", "avg", "min", "max", "count_distinct", "count_empty", "count_filled"] as const;
 export type SummaryFn = (typeof SUMMARY_FNS)[number];
+export const COND_COLORS = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"] as const;
+export type CondColor = (typeof COND_COLORS)[number];
+
+export interface CondFormatRule {
+  id: string;
+  column: string;
+  op: FilterOp;
+  value?: unknown;
+  color: CondColor;
+  scope?: "cell" | "row";
+}
+
+export const DASHBOARD_BUCKETS = ["day", "week", "month", "quarter", "year"] as const;
+export const DASHBOARD_CHART_TYPES = ["bar", "line", "share"] as const;
+export const DASHBOARD_METRIC_FNS = ["count", "sum", "avg", "min", "max"] as const;
+
+export interface DashboardChart {
+  id: string;
+  title?: string;
+  chartType: (typeof DASHBOARD_CHART_TYPES)[number];
+  groupBy: string;
+  bucket?: (typeof DASHBOARD_BUCKETS)[number];
+  fn: (typeof DASHBOARD_METRIC_FNS)[number];
+  metricCol?: string;
+  seriesCol?: string;
+}
+
+export function validCondFormats(rules: unknown): rules is CondFormatRule[] {
+  return Array.isArray(rules) && rules.length <= 20 && rules.every((r) =>
+    !!r && typeof r === "object" && !Array.isArray(r) &&
+    typeof (r as CondFormatRule).id === "string" && (r as CondFormatRule).id.length > 0 && (r as CondFormatRule).id.length <= 32 &&
+    typeof (r as CondFormatRule).column === "string" &&
+    FILTER_OPS.includes((r as CondFormatRule).op) &&
+    (COND_COLORS as readonly string[]).includes((r as CondFormatRule).color) &&
+    ((r as CondFormatRule).scope === undefined || (r as CondFormatRule).scope === "cell" || (r as CondFormatRule).scope === "row"),
+  );
+}
+
+export function validDashboardCharts(charts: unknown): charts is DashboardChart[] {
+  return Array.isArray(charts) && charts.length <= 12 && charts.every((c) =>
+    !!c && typeof c === "object" && !Array.isArray(c) &&
+    typeof (c as DashboardChart).id === "string" && (c as DashboardChart).id.length > 0 && (c as DashboardChart).id.length <= 32 &&
+    ((c as DashboardChart).title === undefined || (typeof (c as DashboardChart).title === "string" && (c as DashboardChart).title!.length <= 80)) &&
+    (DASHBOARD_CHART_TYPES as readonly string[]).includes((c as DashboardChart).chartType) &&
+    typeof (c as DashboardChart).groupBy === "string" &&
+    ((c as DashboardChart).bucket === undefined || (DASHBOARD_BUCKETS as readonly string[]).includes((c as DashboardChart).bucket!)) &&
+    (DASHBOARD_METRIC_FNS as readonly string[]).includes((c as DashboardChart).fn) &&
+    ((c as DashboardChart).metricCol === undefined || typeof (c as DashboardChart).metricCol === "string") &&
+    ((c as DashboardChart).seriesCol === undefined || typeof (c as DashboardChart).seriesCol === "string"),
+  );
+}
 
 export interface Presentation {
   layout?: (typeof layouts)[number];
@@ -15,10 +66,12 @@ export interface Presentation {
   summaries?: Record<string, SummaryFn>;
   frozen?: number;
   wrap?: Record<string, boolean>;
+  condFormats?: CondFormatRule[];
+  charts?: DashboardChart[];
 }
 export function presentation(value: unknown, fields: Column[]): Presentation {
   if (!value || typeof value !== "object") return {};
-  const { layout, groupBy, widths, paint, merges, summaries, frozen, wrap } = value as Presentation;
+  const { layout, groupBy, widths, paint, merges, summaries, frozen, wrap, condFormats, charts } = value as Presentation;
   const visible = new Set(fields.map((f) => f.id));
   const cleanSummaries = summaries && typeof summaries === "object" && !Array.isArray(summaries)
     ? Object.fromEntries(
@@ -30,6 +83,37 @@ export function presentation(value: unknown, fields: Column[]): Presentation {
         Object.entries(wrap).filter(([id, on]) => visible.has(id) && on === true),
       )
     : undefined;
+  const cleanCond = Array.isArray(condFormats)
+    ? condFormats
+        .filter((r) => r && typeof r === "object" && visible.has(r.column) && FILTER_OPS.includes(r.op) && (COND_COLORS as readonly string[]).includes(r.color))
+        .slice(0, 20)
+        .map((r, idx) => ({
+          id: typeof r.id === "string" && r.id.trim() ? r.id.slice(0, 32) : `cf${idx + 1}`,
+          column: r.column,
+          op: r.op,
+          ...(r.value !== undefined ? { value: r.value } : {}),
+          color: r.color,
+          ...(r.scope === "row" ? { scope: "row" as const } : {}),
+        }))
+    : undefined;
+  const cleanCharts = Array.isArray(charts)
+    ? charts
+        .filter((c) => c && typeof c === "object" && visible.has(c.groupBy) &&
+          (DASHBOARD_CHART_TYPES as readonly string[]).includes(c.chartType) &&
+          (DASHBOARD_METRIC_FNS as readonly string[]).includes(c.fn) &&
+          (c.fn === "count" || (!!c.metricCol && visible.has(c.metricCol))))
+        .slice(0, 12)
+        .map((c, idx) => ({
+          id: typeof c.id === "string" && c.id.trim() ? c.id.slice(0, 32) : `ch${idx + 1}`,
+          ...(typeof c.title === "string" && c.title.trim() ? { title: c.title.trim().slice(0, 80) } : {}),
+          chartType: c.chartType,
+          groupBy: c.groupBy,
+          ...(c.bucket && (DASHBOARD_BUCKETS as readonly string[]).includes(c.bucket) ? { bucket: c.bucket } : {}),
+          fn: c.fn,
+          ...(c.fn !== "count" && c.metricCol && visible.has(c.metricCol) ? { metricCol: c.metricCol } : {}),
+          ...(c.chartType !== "share" && c.seriesCol && visible.has(c.seriesCol) && c.seriesCol !== c.groupBy ? { seriesCol: c.seriesCol } : {}),
+        }))
+    : undefined;
   return {
     ...(merges?.length && validMerges(merges) ? {merges:merges.filter(m=>m.columns.every(id=>visible.has(id)))} : {}),
     ...(paint && validPaint(paint) ? {paint:Object.fromEntries(Object.entries(paint).filter(([k])=>
@@ -39,6 +123,8 @@ export function presentation(value: unknown, fields: Column[]): Presentation {
     ...(cleanSummaries && Object.keys(cleanSummaries).length ? { summaries: cleanSummaries } : {}),
     ...(typeof frozen === "number" && Number.isInteger(frozen) && frozen >= 0 && frozen <= 3 && frozen !== 1 ? { frozen } : {}),
     ...(cleanWrap && Object.keys(cleanWrap).length ? { wrap: cleanWrap } : {}),
+    ...(cleanCond?.length ? { condFormats: cleanCond } : {}),
+    ...(cleanCharts?.length ? { charts: cleanCharts } : {}),
     ...(widths && typeof widths === "object"
       ? {
           widths: Object.fromEntries(

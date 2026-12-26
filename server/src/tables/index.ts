@@ -1030,15 +1030,20 @@ export class TablesService extends TableReader {
     const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id).map(x=>adjustBlocks(invalidate(t,x),"cols",undefined,undefined,undefined,removed)), views: t.views.map((v) => {
       const nextSummaries = v.summaries ? Object.fromEntries(Object.entries(v.summaries).filter(([k]) => k !== c.id)) : undefined;
       const nextWrap = v.wrap ? Object.fromEntries(Object.entries(v.wrap).filter(([k]) => k !== c.id)) : undefined;
-      const { summaries: _s, wrap: _w, ...restView } = v;
+      const nextCond = v.condFormats?.filter((r) => r.column !== c.id);
+      const nextCharts = v.charts?.filter((ch) => ch.groupBy !== c.id && ch.metricCol !== c.id).map((ch) => (ch.seriesCol === c.id ? { ...ch, seriesCol: undefined } : ch));
+      const { summaries: _s, wrap: _w, groupBy: prevGroup, condFormats: _cf, charts: _ch, ...restView } = v;
       return {
         ...restView,
+        ...(prevGroup && prevGroup !== c.id ? { groupBy: prevGroup } : {}),
         filters: v.filters.filter((f) => f.column !== c.id),
         sorts: v.sorts.filter((s) => s.column !== c.id),
         hidden: v.hidden.filter((h) => h !== c.id),
         ...(v.merges ? { merges: v.merges.filter(m => !m.columns.includes(c.id)) } : {}),
         ...(nextSummaries && Object.keys(nextSummaries).length ? { summaries: nextSummaries } : {}),
         ...(nextWrap && Object.keys(nextWrap).length ? { wrap: nextWrap } : {}),
+        ...(nextCond?.length ? { condFormats: nextCond } : {}),
+        ...(nextCharts?.length ? { charts: nextCharts } : {}),
       };
     }) });
     if (affected.length) {

@@ -94,6 +94,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   colWindow,
   frozenLefts,
   bodyProps,
+  body,
 }: {
   view: TableView;
   columns: C[];
@@ -113,6 +114,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   colWindow?: ColWindow;
   frozenLefts?: number[];
   bodyProps?: React.HTMLAttributes<HTMLTableSectionElement>;
+  body?: ReactNode;
 }) {
   const width = (c: Column) => view.widths?.[c.id] ?? defaultWidth(c,c===columns[0]);
   const drag = useRef<() => void>(undefined);
@@ -247,7 +249,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
       </thead>
       <tbody {...bodyProps}>
         {before}
-        {rows.map((r, i) => (
+        {body ?? rows.map((r, i) => (
           <tr key={r.id} className={selected?.has(r.id) ? "sel" : ""}>
             {row(r, i)}
           </tr>

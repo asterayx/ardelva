@@ -138,7 +138,7 @@ export interface RowOut extends TableRow {
   errors?: Record<string, string>;
 }
 
-export { SUMMARY_FNS, type SummaryFn } from "./presentation";
+export { COND_COLORS, SUMMARY_FNS, layouts, type CondColor, type CondFormatRule, type DashboardChart, type SummaryFn } from "./presentation";
 
 export interface ColumnSummaryValue {
   fn: import("./presentation").SummaryFn;

@@ -2,6 +2,7 @@ import {validMerges} from "./merges";
 import {validPaint} from "./paint";
 import {validChoiceRange} from "./choiceRange";
 import {validOp} from "./special";
+import {validCondFormats, validDashboardCharts} from "./presentation";
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
@@ -72,6 +73,8 @@ export function valid(item: Change) {
         (v.frozen===undefined || (typeof v.frozen==="number" && Number.isInteger(v.frozen) && v.frozen>=0 && v.frozen<=3)) &&
         (v.wrap===undefined || (!!v.wrap && typeof v.wrap==="object" && !Array.isArray(v.wrap) &&
           Object.entries(v.wrap).every(([cid,on])=>/^c[a-z0-9]{6}$/.test(cid) && typeof on==="boolean"))) &&
+        (v.condFormats===undefined || validCondFormats(v.condFormats)) &&
+        (v.charts===undefined || validDashboardCharts(v.charts)) &&
         typeof v.id === "string" && typeof v.name === "string" && Array.isArray(v.filters) && Array.isArray(v.sorts) && Array.isArray(v.hidden));
   }
   return /^r[a-z0-9]{9}$/.test(item.id) && /^t[a-z0-9]{9}$/.test(item.table) && Number.isFinite(item.ord) &&
