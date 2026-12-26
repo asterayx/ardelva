@@ -24,6 +24,7 @@ enum CloudBridge {
 
     /// 转给服务器。contentType：上传文件时网页给的类型
     static func send(method: String, path: String, body: String?, base64: String?, contentType: String? = nil,
+                     headers: [String: String] = [:],
                      offline: String = String(localized: "这一页的数据在云端服务器上，连接云端后才能使用")) async -> Reply {
         guard let api else { return Reply(status: 503, body: error(offline)) }
         var data: Data?
@@ -51,11 +52,11 @@ enum CloudBridge {
         do {
             let out: Data
             do {
-                out = try await api.raw(method, path, body: data, contentType: type, timeout: 120, delegate: metrics)
+                out = try await api.raw(method, path, body: data, contentType: type, headers: headers, timeout: 120, delegate: metrics)
             } catch let e as URLError where e.code == .networkConnectionLost && path.hasPrefix("/speech/") {
                 // 复用的连接已经断了（日志里常见：HTTP/3 连接在空闲时断掉，上传写到 512 KB 就卡住）。
                 // 系统这时已经换一条连接，马上重试一次（识别请求重复发没有副作用）
-                out = try await api.raw(method, path, body: data, contentType: type, timeout: 120, delegate: metrics)
+                out = try await api.raw(method, path, body: data, contentType: type, headers: headers, timeout: 120, delegate: metrics)
             }
             if let text = String(data: out, encoding: .utf8) { return Reply(status: 200, body: text) }
             return Reply(status: 200, body: out.base64EncodedString(), base64: true)

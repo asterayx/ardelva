@@ -434,3 +434,61 @@ enum VoiceEndpointing {
         return isFinal ? 500 : 900
     }
 }
+
+// MARK: - 听写整理保真守卫（防止模型篡改数字、日期或擅自续写/吞句）
+
+enum SpeechRevisionGuard {
+    private static let selfCorrectionKeywords = ["不对", "我是说", "更正", "改成", "说错了", "i mean", "sorry"]
+
+    /// 提取文本中的数字与中文数词序列（如 3.5、2026-05-01、35%、二十二），供保真校验
+    static func quantityTokens(in text: String) -> [String] {
+        let lower = text.lowercased()
+        let pattern = #"[+-]?\d+(?:[.,:/-]\d+)*%?|[零〇一二两三四五六七八九十百千万亿]+"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = lower as NSString
+        let matches = regex.matches(in: lower, range: NSRange(location: 0, length: ns.length))
+        return matches.map { ns.substring(with: $0.range) }
+    }
+
+    /// 校验 /speech/tidy 整理稿是否忠实于原话；若发生数值篡改、明显吞句或擅自续写则退回原话
+    static func faithfulRevision(raw: String, revised: String) -> String {
+        let rawTrimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let revTrimmed = revised.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTrimmed.isEmpty, !revTrimmed.isEmpty else { return rawTrimmed }
+
+        let normRaw = VoiceEchoFilter.normalize(rawTrimmed)
+        let normRev = VoiceEchoFilter.normalize(revTrimmed)
+        guard !normRaw.isEmpty, !normRev.isEmpty else { return rawTrimmed }
+
+        // 防止擅自大幅扩写/续写或吞掉大段内容
+        if normRaw.count >= 12 {
+            let minKeep = max(6, Int(Double(normRaw.count) * 0.65))
+            let maxGrow = Int(Double(normRaw.count) * 1.35) + 6
+            if normRev.count < minKeep || normRev.count > maxGrow {
+                return rawTrimmed
+            }
+        }
+
+        // 若没有明确改口词，不允许篡改阿拉伯数字或日期/百分比数值
+        let lowerRaw = rawTrimmed.lowercased()
+        let hasSelfCorrection = selfCorrectionKeywords.contains { lowerRaw.contains($0) }
+        if !hasSelfCorrection {
+            let rawNums = quantityTokens(in: rawTrimmed)
+            let revNums = quantityTokens(in: revTrimmed)
+            // 允许仅将中文数词转阿拉伯数字（数量一致且原稿不含阿拉伯数字被改写），
+            // 但凡原稿出现阿拉伯数字（如 3.5、42、2026），整理稿中必须原样保留
+            let rawArabic = rawNums.filter { $0.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 } }
+            let revArabic = revNums.filter { $0.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 } }
+            if !rawArabic.isEmpty && rawArabic != revArabic {
+                return rawTrimmed
+            }
+            // 原稿只有中文数词时，如果整理稿把中文数词改成不同的中文数词（如 周二 -> 周三），拒绝
+            if rawArabic.isEmpty && revArabic.isEmpty && rawNums != revNums {
+                return rawTrimmed
+            }
+        }
+
+        return revTrimmed
+    }
+}
+

@@ -65,27 +65,43 @@ function transient(e: unknown): boolean {
   return !(e instanceof APIError) || e.status >= 500 || e.status === 408 || e.status === 429;
 }
 
-/// 浏览器的麦克风
-export function micSource(): PcmSource {
+/// 浏览器的麦克风（意外拔出或权限被收回时触发 onEnded，避免静默卡死）
+export function micSource(onEnded?: (reason: string) => void): PcmSource {
   let stream: MediaStream | null = null;
   let ctx: AudioContext | null = null;
   let capture: PcmCapture | null = null;
+  let stoppedByUs = false;
   const stop = () => {
+    stoppedByUs = true;
     capture?.stop();
     capture = null;
-    stream?.getTracks().forEach((x) => x.stop());
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.onended = null;
+        track.stop();
+      }
+    }
     stream = null;
     void ctx?.close().catch(() => undefined);
     ctx = null;
   };
   return {
     async start(onPcm) {
+      stoppedByUs = false;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch (e) {
         const name = (e as DOMException)?.name;
         throw new Error(name === "NotAllowedError" || name === "SecurityError" ? t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风")
           : name === "NotFoundError" ? t("没有找到麦克风") : t("无法打开麦克风"));
+      }
+      const tracks = stream.getAudioTracks?.() ?? stream.getTracks?.() ?? [];
+      for (const track of tracks) {
+        track.onended = () => {
+          if (stoppedByUs) return;
+          stop();
+          onEnded?.(t("麦克风断开了，录音已停止"));
+        };
       }
       try {
         ctx = createSpeechAudioContext();
@@ -220,7 +236,7 @@ export class DictationSession {
   private provisionalStart = false;
 
   constructor(private output: DictationOutput, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
-    this.source = opts.source ?? micSource();
+    this.source = opts.source ?? micSource((reason) => { this.report(reason); this.stop(); });
     this.message = !!opts.message;
     this.transport = new SpeechTransport(opts.openStream ?? openSpeechStream, e => this.onStream(e), () => this.fallback());
     this.service = opts.service ?? API;

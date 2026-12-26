@@ -50,7 +50,8 @@ final class SpeechInput {
             serviceID: config?.id,
             liveStream: livePreview,
             continuous: false,
-            hangoverMs: 500
+            hangoverMs: 500,
+            tidyOnFinish: true
         ))
         speech.onUpdate = { [weak self] committed, live in
             guard let self, self.generation == gen else { return }

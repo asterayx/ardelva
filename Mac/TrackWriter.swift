@@ -165,28 +165,66 @@ final class TrackWriter: @unchecked Sendable {
         onSegment(seg)
     }
 
-    /// 拷成单声道 Float 样本（只支持 Float32，Core Audio 和 AVAudioEngine 给的都是）
+    /// 拷成单声道 Float 样本（兼容 Float32 以及部分 USB / 虚拟声卡 / 蓝牙 HFP 的 Int16 / Int32 格式）
     private static func downmix(_ b: AVAudioPCMBuffer, firstChannelOnly: Bool) -> [Float]? {
-        guard let data = b.floatChannelData else { return nil }
         let n = Int(b.frameLength)
         let channels = Int(b.format.channelCount)
         guard n > 0, channels > 0 else { return nil }
         let use = firstChannelOnly ? 1 : min(channels, 2)
         var out = [Float](repeating: 0, count: n)
-        if b.format.isInterleaved {
-            let p = data[0]
-            for i in 0..<n {
-                var s: Float = 0
-                for c in 0..<use { s += p[i * channels + c] }
-                out[i] = s / Float(use)
+        if let data = b.floatChannelData {
+            if b.format.isInterleaved {
+                let p = data[0]
+                for i in 0..<n {
+                    var s: Float = 0
+                    for c in 0..<use { s += p[i * channels + c] }
+                    out[i] = s / Float(use)
+                }
+            } else {
+                for c in 0..<use {
+                    let p = data[c]
+                    for i in 0..<n { out[i] += p[i] }
+                }
+                if use > 1 { for i in 0..<n { out[i] /= Float(use) } }
             }
-        } else {
-            for c in 0..<use {
-                let p = data[c]
-                for i in 0..<n { out[i] += p[i] }
-            }
-            if use > 1 { for i in 0..<n { out[i] /= Float(use) } }
+            return out
         }
-        return out
+        if let data = b.int16ChannelData {
+            let scale: Float = 1.0 / 32768.0
+            if b.format.isInterleaved {
+                let p = data[0]
+                for i in 0..<n {
+                    var s: Float = 0
+                    for c in 0..<use { s += Float(p[i * channels + c]) * scale }
+                    out[i] = s / Float(use)
+                }
+            } else {
+                for c in 0..<use {
+                    let p = data[c]
+                    for i in 0..<n { out[i] += Float(p[i]) * scale }
+                }
+                if use > 1 { for i in 0..<n { out[i] /= Float(use) } }
+            }
+            return out
+        }
+        if let data = b.int32ChannelData {
+            let scale: Float = 1.0 / 2147483648.0
+            if b.format.isInterleaved {
+                let p = data[0]
+                for i in 0..<n {
+                    var s: Float = 0
+                    for c in 0..<use { s += Float(p[i * channels + c]) * scale }
+                    out[i] = s / Float(use)
+                }
+            } else {
+                for c in 0..<use {
+                    let p = data[c]
+                    for i in 0..<n { out[i] += Float(p[i]) * scale }
+                }
+                if use > 1 { for i in 0..<n { out[i] /= Float(use) } }
+            }
+            return out
+        }
+        return nil
     }
 }

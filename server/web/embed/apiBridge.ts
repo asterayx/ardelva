@@ -109,6 +109,7 @@ export function installFetchShim() {
     // 上传文件时的类型（服务器按它认图片格式等），App 转发时带上
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const contentType = headers.get("content-type") ?? undefined;
+    const speechContext = headers.get("x-speech-context") ?? undefined;
     const stream = /application\/x-ndjson/.test(headers.get("accept") ?? "") || undefined;
     let raw = init?.body;
     if(location.protocol==="ardelva-embed:"){
@@ -145,7 +146,7 @@ export function installFetchShim() {
         if (stream) post("apiCancel", { id });
       }, { once: true });
       waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
-      post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType, stream });
+      post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType, ...(speechContext ? { speechContext } : {}), stream });
     });
     if ("stream" in r) return new Response(r.stream, { status: r.status, headers: { "content-type": "application/x-ndjson" } });
     // 图片等二进制内容 App 用 base64 送回来

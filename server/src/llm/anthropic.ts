@@ -52,8 +52,8 @@ export class AnthropicClient implements LLMClient {
       if (o.toolChoice === "none") settings.tool_choice = { type: "none" };
     }
 
-    if (p.thinkingSummary) settings.thinking = { type: "adaptive", display: "summarized" };
-    const effort = effortOf(p, o);
+    const effort = o.effort === "none" ? null : effortOf(p, o);
+    if (p.thinkingSummary && o.effort !== "none") settings.thinking = { type: "adaptive", display: "summarized" };
     const formatKey = rootBase(p) + " " + p.model;
     const useSchemaFormat = !tools.length && o.responseFormat?.type === "json_schema" && !learnedAnthropicFormatUnsupported.has(formatKey);
     if (effort || useSchemaFormat) {
