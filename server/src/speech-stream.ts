@@ -30,6 +30,17 @@
 
 import { SpeechPartial } from "./speechPartial";
 import { applySpeechFixes, type SpeechFixRef } from "./meetings/transcript";
+import { cleanSpeechNoise } from "./speech-noise";
+
+/// 只有明确表明端点或协议不支持实时识别的错误才记入 10 分钟缓存；瞬时超时、断连、5xx/429 不误封后续会话。
+export function isPermanentUnavailable(reason: string): boolean {
+  const r = reason.trim();
+  if (!r) return false;
+  if (/^(timeout|closed|error|aborted?)$/i.test(r)) return false;
+  if (/\b(408|429|500|502|503|504|52\d)\b/.test(r)) return false;
+  if (/(timed?\s*out|econnreset|econnrefused|network|fetch failed|temporarily unavailable|overloaded|rate.?limit|socket hang up)/i.test(r)) return false;
+  return true;
+}
 
 export interface SocketLike {
   send(data: string): void;
@@ -340,8 +351,9 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     pendingBytes = 0;
   };
   const unavailable = (reason: string) => {
-    if (key) unavailableUntil.set(key, { until: now() + UNAVAILABLE_TTL, reason });
-    close({ type: "unavailable", reason });
+    const permanent = isPermanentUnavailable(reason);
+    if (key && permanent) unavailableUntil.set(key, { until: now() + UNAVAILABLE_TTL, reason });
+    close(permanent ? { type: "unavailable", reason } : { type: "unavailable", reason, transient: true });
   };
   const fail = (message: string) => close({ type: "error", message });
 
@@ -393,8 +405,12 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   };
   /// 逐字追加的识别服务来了新字（先去掉语言标记、分块处的毛病，再按纠错替换）
   const appendText = (out: string) => { if (out) showUtt(utt + out); };
-  /// preview / rolling 模式的全文：去掉语言标记，按纠错替换
-  const cleanFull = (text: string, final: boolean) => fixer.fix(stripTags(text, final));
+  /// preview / rolling 模式的全文：去掉语言标记，定稿时过滤静音幻觉/异常复读，按纠错替换
+  const cleanFull = (text: string, final: boolean) => {
+    const stripped = stripTags(text, final);
+    const filtered = final ? cleanSpeechNoise(stripped) : stripped;
+    return filtered ? fixer.fix(filtered) : "";
+  };
   /// 识别服务这一段结束（done）。text：这一段的最终文字（整句模式）；sentenceEnds：是浏览器说的一句说完（不是送满了换段）
   const closeUtterance = (text: unknown, sentenceEnds: boolean) => {
     if (fullText) {
@@ -610,6 +626,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       if (eleven) {
         switch (msg?.message_type) {
           case "session_started":
+            fullText = true;
             if (phase === "connecting") { phase = "settling"; open = true; ready(); }
             return;
           case "partial_transcript": msg.type = "transcription.partial"; break;

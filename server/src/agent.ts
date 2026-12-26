@@ -391,9 +391,9 @@ export class UserAgent extends DurableObject<Env> {
       notes: this.notes,
       settings: () => noteSettings(this.store.config().settings),
       timeZone: () => this.timeZone(),
-      transcribe: (audio, type, hints, signal) => {
+      transcribe: (audio, type, hints, signal, context) => {
         const deps = this.assistDeps();
-        return transcribe({ ...deps, speechFixes: () => [], speechHints: () => [...hints.filter(Boolean), ...deps.speechHints()] }, audio, type, null, signal);
+        return transcribe({ ...deps, speechFixes: () => [], speechHints: () => [...hints.filter(Boolean), ...deps.speechHints()] }, audio, type, null, signal, context);
       },
       speechFixes: () => this.memory.allSpeechFixes(),
       complete: (system, user, emit, signal, onReasoning) => complete(this.assistDeps(), { system, user, label: "会议纪要", effort: "medium", onReasoning }, emit, signal),
@@ -2053,7 +2053,10 @@ export class UserAgent extends DurableObject<Env> {
       try {
         if (path === "/tts") return await speak(this.assistDeps(), await req.json<Record<string, any>>().catch(() => ({})), req.signal);
         const type = (req.headers.get("content-type") ?? "").split(";")[0].trim();
-        const text = await transcribe(this.assistDeps(), new Uint8Array(await req.arrayBuffer()), type, url.searchParams.get("serviceId"), req.signal);
+        const rawCtx = req.headers.get("x-speech-context");
+        let speechCtx = url.searchParams.get("context");
+        if (!speechCtx && rawCtx) { try { speechCtx = decodeURIComponent(rawCtx); } catch { speechCtx = rawCtx; } }
+        const text = await transcribe(this.assistDeps(), new Uint8Array(await req.arrayBuffer()), type, url.searchParams.get("serviceId"), req.signal, speechCtx);
         return json({ text });
       } catch (e) {
         if (e instanceof AssistError) return fail(e.message, e.status);

@@ -12,6 +12,7 @@ import { bytesToBase64 } from "./secure";
 import { RetrievalHTTP } from "./memory/retrieval";
 import { MAX_NOTE_CHARS, aiEditPrompt, aiEditUserMessage, applyAIEdits, markedNote, parseAIEdits } from "./notes/aiedit";
 import { autoEffort, classifyEffort, resolveEffort } from "./llm/effort";
+import { cleanSpeechNoise } from "./speech-noise";
 
 export class AssistError extends Error {
   constructor(message: string, readonly status = 400, readonly code?: string) { super(message); }
@@ -285,10 +286,43 @@ function speechService(cfg: UserConfig, id?: string | null): ServiceConfig {
   return s;
 }
 
-/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字。
-/// 提示词的语言会影响识别结果的语言：按识别服务设置的语言写，没设时按账号语言。
-export function hintPrompt(hints: string[], language?: string | null): string | null {
-  if (!hints.length) return null;
+/// 记住明确拒绝 `prompt` 字段的 OpenAI 兼容语音服务（如自建 vLLM 部署的 Cohere Transcribe 2），
+/// 仅在去掉 prompt 重试成功后才写入缓存，避免无关 400 污染。
+const promptUnsupported = new Map<string, number>();
+const PROMPT_UNSUPPORTED_TTL = 6 * 3600_000;
+const PROMPT_UNSUPPORTED_MAX = 200;
+
+export function resetSpeechPromptCache() { promptUnsupported.clear(); }
+
+function shortKeyHash(secret: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < secret.length; i++) {
+    h ^= secret.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function isPromptUnsupportedError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e ?? "");
+  const statusProp = (e as { status?: number } | null)?.status;
+  const httpMatch = /^HTTP\s+(\d{3})\b/.exec(msg);
+  const status = typeof statusProp === "number" ? statusProp : (httpMatch ? Number(httpMatch[1]) : undefined);
+  if (status !== 400 && status !== 422) return false;
+  return /\bprompt\b|extra_forbidden|extra inputs are not permitted|unexpected.*field|unknown.*field/i.test(msg);
+}
+
+function rememberPromptUnsupported(key: string) {
+  if (promptUnsupported.size >= PROMPT_UNSUPPORTED_MAX) {
+    const oldest = promptUnsupported.keys().next().value;
+    if (oldest !== undefined) promptUnsupported.delete(oldest);
+  }
+  promptUnsupported.set(key, Date.now() + PROMPT_UNSUPPORTED_TTL);
+}
+
+/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字；
+/// 传入上一分段末尾（context）时附在后面，用于跨段续接人名、语种和标点风格。
+export function hintPrompt(hints: string[], language?: string | null, context?: string | null): string | null {
   const words: string[] = [];
   let length = 0;
   for (const h of hints) {
@@ -296,19 +330,30 @@ export function hintPrompt(hints: string[], language?: string | null): string | 
     words.push(h);
     length += [...h].length + 1;
   }
-  if (!words.length) return null;
-  if (language && !/^zh\b/i.test(language)) return "The following terms may come up in this conversation: " + words.join(", ") + ".";
-  return "以下对话中可能出现这些词：" + words.join("、") + "。";
+  const cleanCtx = (context ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(-120).trim();
+  const isNonZh = !!language && !/^zh\b/i.test(language);
+  const parts: string[] = [];
+  if (words.length) {
+    parts.push(isNonZh
+      ? "The following terms may come up in this conversation: " + words.join(", ") + "."
+      : "以下对话中可能出现这些词：" + words.join("、") + "。");
+  }
+  if (cleanCtx) {
+    parts.push(isNonZh ? `Previous transcript: ${cleanCtx}` : `上文：${cleanCtx}`);
+  }
+  return parts.length ? parts.join(" ") : null;
 }
 
-/// 识别：识别服务的结果按确认过的纠错替换
-export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
-  const text = await transcribeRaw(deps, audio, contentType, serviceId, signal);
+/// 识别：过滤静音幻觉/异常复读，并按确认过的纠错替换
+export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal, context?: string | null): Promise<string> {
+  const raw = await transcribeRaw(deps, audio, contentType, serviceId, signal, context);
+  const clean = cleanSpeechNoise(raw);
+  if (!clean) return "";
   const fixes = deps.speechFixes();
-  return fixes.length ? applySpeechFixes(text, fixes) : text;
+  return fixes.length ? applySpeechFixes(clean, fixes) : clean;
 }
 
-async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
+async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal, context?: string | null): Promise<string> {
   if (!audio.byteLength) throw new AssistError("录音是空的");
   if (audio.byteLength > 25 * 1024 * 1024) throw new AssistError("录音超过 25 MB", 413);
   const config = deps.config();
@@ -338,24 +383,39 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
     if (isEleven(cfg)) {
       const form = new FormData();
       form.set("model_id", cfg.model || "scribe_v3");
-      if (cfg.language) form.set("language_code",cfg.language);
-      form.set("file",new Blob([audio],{type:contentType || "audio/mp4"}),"audio."+extFor(contentType));
-      const result = await sendJSON(ELEVEN+"/speech-to-text",{
-        method:"POST",redirect:"error",headers:{"xi-api-key":key},body:form,signal:timeout,
+      if (cfg.language) form.set("language_code", cfg.language);
+      form.set("file", new Blob([audio], { type: contentType || "audio/mp4" }), "audio." + extFor(contentType));
+      headers.delete("authorization");
+      headers.set("xi-api-key", key);
+      const result = await sendJSON(ELEVEN + "/speech-to-text", {
+        method: "POST", redirect: "error", headers, body: form, signal: timeout,
       });
       return String(result.text ?? "");
     }
     const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "");
-    const form = new FormData();
-    form.set("model", cfg.model || "whisper-1");
-    form.set("response_format", "json");
-    if (cfg.language) form.set("language", cfg.language);
-    const prompt = hintPrompt(hints, cfg.language || deps.lang?.());
-    if (prompt) form.set("prompt", prompt);
-    form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
+    const model = cfg.model || "whisper-1";
+    const promptKey = `${cfg.id}|${base}|${model}`;
+    const skipPrompt = (promptUnsupported.get(promptKey) ?? 0) > Date.now();
+    const prompt = skipPrompt ? null : hintPrompt(hints, cfg.language || deps.lang?.(), context);
     if (key) headers.set("authorization", `Bearer ${key}`);
-    const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect:"error", headers, body: form, signal: timeout });
-    return String(obj.text ?? "");
+    const buildForm = (withPrompt: boolean) => {
+      const form = new FormData();
+      form.set("model", model);
+      form.set("response_format", "json");
+      if (cfg.language) form.set("language", cfg.language);
+      if (withPrompt && prompt) form.set("prompt", prompt);
+      form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
+      return form;
+    };
+    try {
+      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "error", headers, body: buildForm(!!prompt), signal: timeout });
+      return String(obj.text ?? "");
+    } catch (e) {
+      if (!prompt || !isPromptUnsupportedError(e)) throw e;
+      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "error", headers, body: buildForm(false), signal: timeout });
+      rememberPromptUnsupported(promptKey);
+      return String(obj.text ?? "");
+    }
   });
 }
 
@@ -366,21 +426,27 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
   if (cfg.kind !== "openaiTranscription") throw new AssistError("这个识别服务没有实时接口", 409);
   if (cfg.realtime === false) throw new StreamDisabled("这个识别服务关掉了实时识别");
   const key = await RetrievalHTTP.key(cfg, config, deps.secret);
+  const keyTag = key ? shortKeyHash(key) : "";
   const headers = new Headers();
   applyHeaderLines(headers, cfg.extraHeaders);
   if (isEleven(cfg)) {
-    const url = new URL(ELEVEN+"/speech-to-text/realtime");
-    url.searchParams.set("model_id","scribe_v3_live");
-    url.searchParams.set("audio_format","pcm_16000");
-    url.searchParams.set("commit_strategy","manual");
-    if (cfg.language) url.searchParams.set("language_code",cfg.language);
-    return {protocol:"eleven", key:"eleven-"+cfg.id, url:url.href, headers:new Headers({"xi-api-key":key}),
-      model:"scribe_v3_live",language:cfg.language || null,prompt:null,fixes:deps.speechFixes()};
+    const model = cfg.model && /(live|realtime)/i.test(cfg.model) ? cfg.model : "scribe_v3_live";
+    const url = new URL(ELEVEN + "/speech-to-text/realtime");
+    url.searchParams.set("model_id", model);
+    url.searchParams.set("audio_format", "pcm_16000");
+    url.searchParams.set("commit_strategy", "manual");
+    if (cfg.language) url.searchParams.set("language_code", cfg.language);
+    headers.delete("authorization");
+    headers.set("xi-api-key", key);
+    return {
+      protocol: "eleven", key: `eleven|${cfg.id}|${model}|${keyTag}`, url: url.href, headers,
+      model, language: cfg.language || null, prompt: null, fixes: deps.speechFixes(),
+    };
   }
   if (key) headers.set("authorization", `Bearer ${key}`);
   const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "").replace(/\/+$/, "");
   return {
-    key: `${base}|${cfg.model}|${key ? "k" : ""}`,
+    key: `${cfg.id}|${base}|${cfg.model}|${keyTag}`,
     url: `${base}/realtime`,
     headers,
     model: cfg.model || "whisper-1",

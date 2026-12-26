@@ -13,6 +13,7 @@ final class DictationMic {
 
     private var engine: AVAudioEngine?
     private var observers: [NSObjectProtocol] = []
+    private var onPcm: ((String) -> Void)?
     /// 被打断（来电等）或者出错停了：通知网页
     private var onEnd: ((String?) -> Void)?
     /// 每次 start / stop 加一：start 等权限、等录音会话时用户已经停了（或又开了一次），就不再接着开
@@ -34,52 +35,93 @@ final class DictationMic {
         try await AudioSessionQueue.activate()
         guard gen == generation else { AudioSessionQueue.deactivate(); throw CancellationError() }
 
-        // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
-        let box: EngineBox
+        self.onPcm = onPcm
+        self.onEnd = onEnd
+        let engine: AVAudioEngine
         do {
-            box = try await AudioSessionQueue.perform { () throws -> EngineBox in
-                let engine = AVAudioEngine()
-                let input = engine.inputNode
-                let format = input.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, format.channelCount > 0,
-                      let converter = PcmConverter(from: format) else { throw Failure(message: "") }
-                converter.tap(input, format: format) { data in
-                    let b64 = data.base64EncodedString()
-                    DispatchQueue.main.async { onPcm(b64) }
-                }
-                do {
-                    engine.prepare()
-                    try engine.start()
-                } catch {
-                    input.removeTap(onBus: 0)
-                    throw error
-                }
-                return EngineBox(engine: engine)
-            }
+            engine = try await buildEngine(gen: gen, onPcm: onPcm)
         } catch {
-            AudioSessionQueue.deactivate()
+            if gen == generation {
+                self.onPcm = nil
+                self.onEnd = nil
+                AudioSessionQueue.deactivate()
+            }
+            if error is CancellationError { throw error }
             throw Failure(message: String(localized: "无法打开麦克风"))
+        }
+        installObservers(for: engine, gen: gen)
+    }
+
+    private func buildEngine(gen: Int, onPcm: @escaping (String) -> Void) async throws -> AVAudioEngine {
+        // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
+        let box = try await AudioSessionQueue.perform { () throws -> EngineBox in
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0,
+                  let converter = PcmConverter(from: format) else { throw Failure(message: "") }
+            converter.tap(input, format: format) { data in
+                let b64 = data.base64EncodedString()
+                DispatchQueue.main.async { onPcm(b64) }
+            }
+            do {
+                engine.prepare()
+                try engine.start()
+            } catch {
+                input.removeTap(onBus: 0)
+                throw error
+            }
+            return EngineBox(engine: engine)
         }
         let engine = box.engine
         guard gen == generation else {
             AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
-            AudioSessionQueue.deactivate()
             throw CancellationError()
         }
         self.engine = engine
-        self.onEnd = onEnd
+        return engine
+    }
+
+    private func installObservers(for engine: AVAudioEngine, gen: Int) {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             guard type == .began else { return }
             Task { @MainActor in self?.end(String(localized: "听写被打断了")) }
         })
+        // 听写中途插拔耳机或切换蓝牙路由时，硬件输入格式会变：重建引擎和重采样器，避免静音或停摆
+        observers.append(NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.restartAfterRouteChange(gen: gen) }
+        })
+    }
+
+    private func restartAfterRouteChange(gen: Int) async {
+        guard gen == generation, let onPcm, let old = engine else { return }
+        self.engine = nil
+        AudioSessionQueue.later { old.inputNode.removeTap(onBus: 0); old.stop() }
+        do {
+            let rebuilt = try await buildEngine(gen: gen, onPcm: onPcm)
+            installObservers(for: rebuilt, gen: gen)
+        } catch is CancellationError {
+            return
+        } catch {
+            if gen == generation { end(String(localized: "听写被打断了")) }
+        }
     }
 
     func stop() {
         generation += 1
-        guard let engine else { return }
+        guard let engine else {
+            onPcm = nil
+            onEnd = nil
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+            return
+        }
         AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
         self.engine = nil
+        onPcm = nil
         onEnd = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
@@ -100,8 +142,31 @@ final class DictationMic {
 /// 只开、发、收、关；协议和切句、灰字都在网页里（server/web/embed/nativeSpeech.ts 的 nativeStream、lib/dictationSession.ts）
 @MainActor
 final class SpeechSocketRelay {
+    private final class Delegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+        weak var owner: SpeechSocketRelay?
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+            Task { @MainActor [weak owner] in owner?.handleOpen(webSocketTask) }
+        }
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+            Task { @MainActor [weak owner] in owner?.handleClose(webSocketTask) }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard let ws = task as? URLSessionWebSocketTask, error != nil else { return }
+            Task { @MainActor [weak owner] in owner?.handleClose(ws) }
+        }
+    }
+
     /// id → 连接（一般同时只有一个）
     private var tasks: [Int: URLSessionWebSocketTask] = [:]
+    private var session: URLSession?
+    private func activeSession() -> URLSession {
+        if let session { return session }
+        let delegate = Delegate()
+        delegate.owner = self
+        let created = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        session = created
+        return created
+    }
     #if DEBUG
     /// 开始连接的时间（日志里看实时识别多久答应、多久出第一批字）
     private var openedAt: [Int: Date] = [:]
@@ -121,15 +186,28 @@ final class SpeechSocketRelay {
             onEvent?(id, "close", nil)
             return
         }
-        let task = URLSession.shared.webSocketTask(with: req)
+        let task = activeSession().webSocketTask(with: req)
         tasks[id] = task
         #if DEBUG
         openedAt[id] = Date()
         #endif
         task.resume()
-        // 连上之前发的会排队，所以直接当作已连上；连不上时 receive 失败，网页收到 close 后改用整段识别
-        onEvent?(id, "open", nil)
         receive(id, task)
+    }
+
+    private func handleOpen(_ task: URLSessionWebSocketTask) {
+        guard let id = tasks.first(where: { $0.value === task })?.key else { return }
+        onEvent?(id, "open", nil)
+    }
+
+    private func handleClose(_ task: URLSessionWebSocketTask) {
+        guard let id = tasks.first(where: { $0.value === task })?.key else { return }
+        tasks[id] = nil
+        #if DEBUG
+        audioBytes[id] = nil
+        openedAt[id] = nil
+        #endif
+        onEvent?(id, "close", nil)
     }
 
     private func receive(_ id: Int, _ task: URLSessionWebSocketTask) {
@@ -155,8 +233,7 @@ final class SpeechSocketRelay {
                         print("[Ardelva 实时识别] \(self.since(id))连接断了：\(error.localizedDescription)")
                     }
                     #endif
-                    self.tasks[id] = nil
-                    self.onEvent?(id, "close", nil)
+                    self.handleClose(task)
                 }
             }
         }
@@ -178,12 +255,23 @@ final class SpeechSocketRelay {
             print("[Ardelva 实时识别] \(since(id))发出 \(text.prefix(120))（之前送了 \(String(format: "%.1f", sec)) 秒声音）")
         }
         #endif
-        task.send(message) { _ in }
+        task.send(message) { [weak self] error in
+            guard let error else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.tasks[id] === task else { return }
+                #if DEBUG
+                print("[Ardelva 实时识别] \(self.since(id))发送失败：\(error.localizedDescription)")
+                #endif
+                task.cancel(with: .abnormalClosure, reason: nil)
+                self.handleClose(task)
+            }
+        }
     }
 
     func close(_ id: Int) {
         #if DEBUG
         audioBytes[id] = nil
+        openedAt[id] = nil
         #endif
         tasks.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
     }
@@ -191,6 +279,8 @@ final class SpeechSocketRelay {
     func closeAll() {
         for t in tasks.values { t.cancel(with: .normalClosure, reason: nil) }
         tasks = [:]
+        session?.invalidateAndCancel()
+        session = nil
     }
 }
 

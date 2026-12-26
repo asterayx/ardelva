@@ -426,7 +426,12 @@ export const API = {
   /// 语音识别：服务器用当前的语音识别服务和热词
   /// 听写停止后整理整段文字（去口头语、改识别错误、标点、分段）
   tidyDictation: (text: string) => api<{ text: string }>("POST", "/speech/tidy", { text }),
-  transcribe: (audio: Blob) => api<{ text: string }>("POST", "/speech/transcribe", audio, { headers: { "content-type": audio.type || "audio/wav" } }),
+  transcribe: (audio: Blob, context?: string) => {
+    const clean = context?.trim().slice(-120).trim();
+    return api<{ text: string }>("POST", "/speech/transcribe", audio, {
+      headers: { "content-type": audio.type || "audio/wav", ...(clean ? { "x-speech-context": encodeURIComponent(clean) } : {}) },
+    });
+  },
   /// 翻译（流式）：document 为 true 时按段落分块并报告进度
   translate: (body: { text: string; target: string; document?: boolean }, h: StreamHandlers) => ndjson("/translate", body, h),
   /// 笔记 AI 编辑（流式）：from/to 是选区（UTF-16 偏移），返回新的全文

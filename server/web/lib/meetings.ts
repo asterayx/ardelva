@@ -6,7 +6,7 @@
 import { create } from "zustand";
 import { recordings, type RecordingKey, type Segment } from "./recordingStore";
 import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers } from "./api";
-import { PcmCapture, speechAudio } from "./speechstream";
+import { PcmCapture, createSpeechAudioContext, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
@@ -334,7 +334,7 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
     enqueue({ session, start: sessionStart, meetingId: m.id, track, seq, at, duration, chunks });
   };
   try {
-    ctx = new AudioContext();
+    ctx = createSpeechAudioContext();
     const c = ctx;
     const level = (v: number) => set({ level: v });
     const sysAudio = sys ? new MediaStream(sys.getAudioTracks()) : null;
