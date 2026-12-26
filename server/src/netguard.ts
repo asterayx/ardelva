@@ -206,7 +206,8 @@ async function queryDnsGuard(guardURL: string, host: string, signal?: AbortSigna
   const ctl = AbortSignal.timeout(5_000);
   const sig = signal ? AbortSignal.any([signal, ctl]) : ctl;
   const sep = guardURL.includes("?") ? "&" : "?";
-  const resp = await fetch(`${guardURL}${sep}host=${encodeURIComponent(host)}`, { redirect: "error", signal: sig });
+  // workerd 不接受 redirect: "error"（直接抛 TypeError）；"manual" 不跟随跳转，3xx 由下面的 !resp.ok 拒绝
+  const resp = await fetch(`${guardURL}${sep}host=${encodeURIComponent(host)}`, { redirect: "manual", signal: sig });
   if (!resp.ok) throw new NetGuardError(`DNS 安全检查失败（HTTP ${resp.status}）`);
   const data = await resp.json() as { ok?: boolean; addresses?: unknown };
   if (!data?.ok || !Array.isArray(data.addresses)) return [];
