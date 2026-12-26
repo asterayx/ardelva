@@ -779,8 +779,14 @@ export type PendingOpMeta = {
   opId: string;
   baseSeq: number;
   itemHashes: Record<string, string>;
-  /** 体积在预算内时保留本次上传条目快照，用于在丢回执后本机再次编辑（含改回原值或撤销）时重建真实三方合并基线 */
+  /** 体积在预算内时保留本次实际上传条目快照（合并远端后），供原地持久化重试时重建三方合并基线 */
   submittedItems?: Record<string, Change>;
+  /** 同步拉取前的本机持久化待传条目哈希，用于在回执丢失后从同步前快照恢复时识别真实新编辑 */
+  localHashes?: Record<string, string>;
+  /** 当实际上传条目因合并远端字段而不同于同步前本机快照且在预算内时，保留同步前本机快照 */
+  localItems?: Record<string, Change>;
+  /** 拉取后、上传前各待传条目的 base.<id> 哈希，用于区分重试时 SQLite 是同步前快照还是已落盘的拉取态 */
+  postPullBaseHashes?: Record<string, string>;
 };
 
 export type SyncTablesOptions = {
@@ -814,16 +820,6 @@ function changeHash(c: Change): string {
     h2 = Math.imul(h2 ^ ((ch * 31) ^ i), 0x85ebca6b) >>> 0;
   }
   return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0") + ":" + s.length;
-}
-
-async function deterministicOpId(baseSeq: number, items: Change[]): Promise<string> {
-  const payload = `ardelva-table-sync-v1:${baseSeq}:` + JSON.stringify(items.map((it) => [it.id, changeHash(it)]));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload)));
-  // Format first 16 bytes as RFC 4122 v5-like UUID
-  digest[6] = (digest[6] & 0x0f) | 0x50;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = Array.from(digest.slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 function readPendingOp(sql: SqlStorage): PendingOpMeta | null {
@@ -885,23 +881,19 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false, 
   const touched = new Set<string>();
   const conflicts: Change[] = [];
   const remember = (item: Change) => put(sql, "base."+item.id, JSON.stringify(item));
+  const preSyncPending = new Map<string, Change>();
   for (let cursor = local; cursor < version(sql);) {
     const page = tablePage(sql,cursor);
-    for (const item of page.items) pending.set(item.id, item);
+    for (const item of page.items) {
+      pending.set(item.id, item);
+      preSyncPending.set(item.id, item);
+    }
     cursor = page.seq;
   }
 
-  // 加载上次未收到回执的持久化操作凭据（无论增量同步还是全量审计均核对）；
-  // 若尚无持久化凭据，仅在无外部持久化层时按本地 storedRemote 确定性兜底重算
+  // 加载上次未收到回执的持久化操作凭据（无论增量同步还是全量审计均核对）
   const savedOp = isValidPendingOp(opts?.pendingOp) ? opts!.pendingOp : readPendingOp(sql);
-  let candidateOp: PendingOpMeta | null = savedOp;
-  if (!candidateOp && pending.size > 0) {
-    const sortedPending = [...pending.values()].sort((a, b) => Number("definition" in b) - Number("definition" in a));
-    const opId = await deterministicOpId(storedRemote, sortedPending);
-    const itemHashes: Record<string, string> = {};
-    for (const it of sortedPending) itemHashes[it.id] = changeHash(it);
-    candidateOp = { opId, baseSeq: storedRemote, itemHashes };
-  }
+  const candidateOp: PendingOpMeta | null = savedOp;
   let confirmedOp: CommittedOpReceipt | undefined;
   let sentCheckOp = false;
 
@@ -949,17 +941,47 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false, 
         }
       }
       let next: Change | null;
-      if (mine && confirmedOp && candidateOp && Object.hasOwn(candidateOp.itemHashes, remote.id)) {
-        if (candidateOp.itemHashes[remote.id] === changeHash(mine)) {
-          // 服务端持久化凭据已确认本操作 opId 落库，且该行自提交后无本机新编辑：
-          // 直接采纳服务端权威快照（含自动编号、set_field 自动化与 AI 回填），不判伪冲突不重传
-          next = remote;
+      if (mine && candidateOp && Object.hasOwn(candidateOp.itemHashes, remote.id)) {
+        const curBaseHash = base ? changeHash(JSON.parse(base)) : "";
+        const hasPostPullBase =
+          !!candidateOp.postPullBaseHashes && Object.hasOwn(candidateOp.postPullBaseHashes, remote.id);
+        const usePreSyncOrigin = hasPostPullBase && curBaseHash !== candidateOp.postPullBaseHashes![remote.id];
+        const originHash = usePreSyncOrigin
+          ? (candidateOp.localHashes?.[remote.id] ?? candidateOp.itemHashes[remote.id])
+          : candidateOp.itemHashes[remote.id];
+        const originItem = usePreSyncOrigin
+          ? (candidateOp.localItems?.[remote.id] ??
+            (candidateOp.localHashes?.[remote.id] === candidateOp.itemHashes[remote.id]
+              ? candidateOp.submittedItems?.[remote.id]
+              : undefined))
+          : candidateOp.submittedItems?.[remote.id];
+        const mineHash = changeHash(mine);
+
+        if (confirmedOp) {
+          if (mineHash === originHash) {
+            // 服务端持久化凭据已确认本操作 opId 落库，且该行自同步前快照以来无本机新编辑：
+            // 直接采纳服务端权威快照（保留远端独立字段、自动编号、set_field 自动化与 AI 回填），不判伪冲突不重传
+            next = remote;
+          } else {
+            // 本机在丢回执后又主动修改了该行（包括改回原值、撤销或编辑第三列）：
+            // 以同步前持久化本地状态（或原地落盘时的已提交版本）作为三方合并基线，仅将真实本机差异合并到权威状态；
+            // 若超出快照预算未保存基线，则保守保留可恢复冲突。
+            next = originItem ? mergeChange(originItem, mine, remote) : null;
+          }
+        } else if (savedOp) {
+          // 本机存在持久化待确认操作，但服务端无法证明提交状态（例如提交凭据已过期清理或上传未到达服务端）：
+          // 既不能仅凭本机凭据认定已提交，也不能在用户改回原值/撤销或另一设备改回旧基线后静默覆盖；证据不足时保留可恢复冲突。
+          if (sameChange(mine, remote)) {
+            next = remote;
+          } else if (mineHash !== originHash) {
+            next = null;
+          } else if (base && sameChange(JSON.parse(base), remote) && page.seq > savedOp.baseSeq) {
+            next = null;
+          } else {
+            next = mergeChange(base ? JSON.parse(base) : undefined, mine, remote);
+          }
         } else {
-          // 本机在丢回执后又主动修改了该行（包括改回原值或撤销）：
-          // 必须以已提交版本（submittedItems）作为三方合并基线，绝不能退回提交前的旧 base 误判为“未编辑”；
-          // 若超出快照预算未保存 submittedItems，则保守保留可恢复冲突。
-          const submitted = candidateOp.submittedItems?.[remote.id];
-          next = submitted ? mergeChange(submitted, mine, remote) : null;
+          next = mergeChange(base ? JSON.parse(base) : undefined, mine, remote);
         }
       } else {
         next = mine ? mergeChange(base ? JSON.parse(base) : undefined, mine, remote) : remote;
@@ -1139,26 +1161,52 @@ export async function syncTables(sql: SqlStorage, send: Transport, audit=false, 
   let uploadOpId = "";
   if (sorted.length > 0) {
     const itemHashes: Record<string, string> = {};
+    const localHashes: Record<string, string> = {};
+    const postPullBaseHashes: Record<string, string> = {};
     let snapshotBytes = 0;
     let snapshotOk = true;
     const submittedItems: Record<string, Change> = {};
+    const localItems: Record<string, Change> = {};
     for (const item of sorted) {
-      itemHashes[item.id] = changeHash(item);
+      const uHash = changeHash(item);
+      itemHashes[item.id] = uHash;
+      const preLocal = preSyncPending.get(item.id);
+      const lHash = preLocal ? changeHash(preLocal) : uHash;
+      localHashes[item.id] = lHash;
+      const postBase = key(sql, "base." + item.id);
+      postPullBaseHashes[item.id] = postBase ? changeHash(JSON.parse(postBase)) : "";
       if (snapshotOk) {
-        snapshotBytes += encoder.encode(JSON.stringify(item)).length + item.id.length + 4;
+        const strippedUpload = stripMtime(item) as Change;
+        snapshotBytes += encoder.encode(JSON.stringify(strippedUpload)).length + item.id.length + 4;
         if (snapshotBytes <= MAX_SUBMITTED_SNAPSHOT_BYTES) {
-          submittedItems[item.id] = stripMtime(item) as Change;
+          submittedItems[item.id] = strippedUpload;
         } else {
           snapshotOk = false;
         }
+        if (snapshotOk && preLocal && lHash !== uHash) {
+          const strippedLocal = stripMtime(preLocal) as Change;
+          snapshotBytes += encoder.encode(JSON.stringify(strippedLocal)).length + item.id.length + 4;
+          if (snapshotBytes <= MAX_SUBMITTED_SNAPSHOT_BYTES) {
+            localItems[item.id] = strippedLocal;
+          } else {
+            snapshotOk = false;
+          }
+        }
       }
     }
-    uploadOpId = await deterministicOpId(since, sorted);
+    uploadOpId = crypto.randomUUID();
     const pendingMeta: PendingOpMeta = {
       opId: uploadOpId,
       baseSeq: since,
       itemHashes,
-      ...(snapshotOk ? { submittedItems } : {}),
+      localHashes,
+      postPullBaseHashes,
+      ...(snapshotOk
+        ? {
+            submittedItems,
+            ...(Object.keys(localItems).length ? { localItems } : {}),
+          }
+        : {}),
     };
     put(sql, "sync.pending_op", JSON.stringify(pendingMeta));
     if (opts?.persistPendingOp) {

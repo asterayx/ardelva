@@ -113,32 +113,57 @@ try {
   // 等 addTask 广播的 notes_changed 与防抖自动刷新落定，避免旧刷新在故障注入期间误清重试条
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(350);
-  let toggleRequests = 0;
-  await page.route("**/api/notes/tasks/toggle", route => {
-    toggleRequests++;
-    return route.fulfill({ status: 503, json: { error: "模拟写入失败" } });
-  }, { times: 1 });
-  await page.route("**/api/notes/tasks?*", route => route.fulfill({ status: 503, json: { error: "模拟刷新失败" } }));
-  await todo.locator("input.cm-task").click();
-  await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor();
-  assert.equal(await todo.locator("input.cm-task").isChecked(), false);
-  assert.equal(toggleRequests, 1);
-  await page.unroute("**/api/notes/tasks?*");
-  // 手动点击重试并与自动刷新交错：错误条消失且不触发任何重复写入
-  const retryDone = page.waitForResponse(r => r.url().includes("/api/notes/tasks?") && r.ok());
-  await button("重试", page.locator(".todo-panel")).click();
-  await retryDone;
-  await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor({ state: "hidden" });
-  assert.equal(toggleRequests, 1);
-  let successToggles = 0;
-  const onReq = r => { if (r.url().endsWith("/api/notes/tasks/toggle") && r.method() === "POST") successToggles++; };
-  page.on("request", onReq);
-  const toggled = page.waitForResponse(r => r.url().endsWith("/api/notes/tasks/toggle"));
-  await todo.locator("input.cm-task").click();
-  assert.ok((await toggled).ok());
-  page.off("request", onReq);
-  assert.equal(successToggles, 1);
-  await page.locator(".todo-row:not(.done)").filter({ hasText: "核对独立网页" }).waitFor({ state: "hidden" });
+  // R6-P2-01：从首次点击前到恢复后持续监听全部 toggle POST，避免局部路由计数遗漏重试/刷新期间的重复写入
+  let allTogglePosts = 0;
+  const onToggleReq = r => {
+    if (r.url().endsWith("/api/notes/tasks/toggle") && r.method() === "POST") allTogglePosts++;
+  };
+  page.on("request", onToggleReq);
+  let releaseRefreshGate;
+  let refreshGateHit;
+  let refreshPhase = "fail";
+  const refreshInterleaved = new Promise(resolve => { refreshGateHit = resolve; });
+  await page.route("**/api/notes/tasks/toggle", route => route.fulfill({ status: 503, json: { error: "模拟写入失败" } }), { times: 1 });
+  await page.route("**/api/notes/tasks?*", async route => {
+    if (refreshPhase === "fail") {
+      return route.fulfill({ status: 503, json: { error: "模拟刷新失败" } });
+    }
+    if (refreshPhase === "hold") {
+      refreshPhase = "pass";
+      refreshGateHit();
+      await new Promise(resolve => { releaseRefreshGate = resolve; });
+    }
+    return route.continue();
+  });
+  try {
+    await todo.locator("input.cm-task").click();
+    await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor();
+    assert.equal(await todo.locator("input.cm-task").isChecked(), false);
+    assert.equal(allTogglePosts, 1);
+
+    // 控制刷新与手动“重试”交错：先让首轮重试刷新挂起，在途再次触发刷新后放行，断言整个过程无新增 toggle POST
+    refreshPhase = "hold";
+    const retryBtn = button("重试", page.locator(".todo-panel"));
+    await retryBtn.click();
+    await refreshInterleaved;
+    // 首轮刷新尚在途时再次点击重试，验证 inflight/again 合并刷新不会触发任何重复写入
+    await retryBtn.click();
+    const retryDone = page.waitForResponse(r => r.url().includes("/api/notes/tasks?") && r.ok());
+    releaseRefreshGate();
+    await retryDone;
+    await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor({ state: "hidden" });
+    await page.waitForTimeout(350);
+    assert.equal(allTogglePosts, 1, "刷新与手动重试交错期间不得产生任何新增 toggle POST");
+
+    const toggled = page.waitForResponse(r => r.url().endsWith("/api/notes/tasks/toggle"));
+    await todo.locator("input.cm-task").click();
+    assert.ok((await toggled).ok());
+    assert.equal(allTogglePosts, 2, "最终勾选应精确产生 1 次新的 toggle POST");
+    await page.locator(".todo-row:not(.done)").filter({ hasText: "核对独立网页" }).waitFor({ state: "hidden" });
+  } finally {
+    page.off("request", onToggleReq);
+    await page.unroute("**/api/notes/tasks?*");
+  }
   await page.locator('.plan-tabs a[href="/plan/calendar"]').tap();
   await page.waitForURL("**/plan/calendar");
   await page.locator(".todo-add-input").first().waitFor();

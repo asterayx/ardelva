@@ -2036,5 +2036,410 @@ test("PR514 R5-P0-02: post-drop local revert to original value, undo, edit to th
   await runPostDropCase("no_snapshot_conflict");
 });
 
+test("PR514 R6-P0-01: dropped receipt retry preserves independent remote additions, deletions, multi-select, relation, and new local 3rd-col edits on Web and Native bridge", async () => {
+  const cloneSvc = (src: ReturnType<typeof makeSvc>) => {
+    const dst = makeSvc();
+    for (const tbl of ["tbl_tables", "tbl_rows", "tbl_meta", "tbl_removed"]) {
+      dst.sql.exec(`DELETE FROM ${tbl}`);
+      for (const r of src.sql.exec<Record<string, unknown>>(`SELECT * FROM ${tbl}`).toArray()) {
+        const cols = Object.keys(r);
+        dst.sql.exec(
+          `INSERT INTO ${tbl}(${cols.join(",")}) VALUES(${cols.map(() => "?").join(",")})`,
+          ...cols.map((c) => r[c]),
+        );
+      }
+    }
+    dst.svc.replicaCommitted();
+    return dst;
+  };
+
+  async function runWebCase(mode: "no_local_edit" | "edit_third_col" | "remote_delete_and_edit_third") {
+    const server = makeSvc();
+    const targetTbl = server.svc.createTable({ name: "关联目标", columns: [{ name: "名", type: "text" }] });
+    const [rel1, rel2] = server.svc.insertRows(targetTbl.id, [
+      { [targetTbl.columns[0].id]: "R1" },
+      { [targetTbl.columns[0].id]: "R2" },
+    ]);
+    const t = server.svc.createTable({
+      name: "独立列保留表",
+      columns: [
+        { name: "A", type: "text" },
+        { name: "B", type: "text" },
+        { name: "C", type: "text" },
+        { name: "D", type: "text" },
+        { name: "标签", type: "multi", choices: [{ name: "t1" }, { name: "t2" }] },
+        { name: "关联", type: "relation", target: { table: targetTbl.id } },
+      ],
+    });
+    const [cA, cB, cC, cD, cTags, cRel] = t.columns;
+    const [row] = server.svc.insertRows(t.id, [
+      {
+        [cA.id]: "first",
+        ...(mode === "remote_delete_and_edit_third" ? { [cD.id]: "old-D" } : {}),
+        [cTags.id]: ["t1"],
+        [cRel.id]: [rel1.id],
+      },
+    ]);
+
+    let persisted = makeSvc();
+    let persistedPendingOp: PendingOpMeta | null = null;
+    let dropFinalOnce = true;
+    let offline = false;
+
+    const send = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+      if (offline) throw new Error("offline");
+      if (!input.items) return tablePage(server.sql, input.since, input.opId);
+      const rewritten: any[] = [];
+      const alreadyCommitted = { value: false };
+      const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+        rewritten,
+        opId: input.opId,
+        alreadyCommitted,
+      });
+      if (seq !== input.since && !alreadyCommitted.value) server.svc.replicaCommitted();
+      const isFinal = !input.batch || input.batch.index === input.batch.total - 1;
+      if (isFinal && dropFinalOnce) {
+        dropFinalOnce = false;
+        offline = true;
+        throw new Error("lost final receipt");
+      }
+      return { seq, more: false, items: rewritten };
+    };
+
+    // 1. 初始同步
+    await syncTables(persisted.sql, send);
+    persisted.svc.replicaCommitted();
+
+    // 2. 设备一离线改 A=second；设备二先提交 B=from B、标签、关联（以及删除 D）
+    persisted.svc.updateRow(t.id, row.id, { [cA.id]: "second" });
+    server.svc.updateRow(t.id, row.id, {
+      [cB.id]: "from B",
+      ...(mode === "remote_delete_and_edit_third" ? { [cD.id]: null } : {}),
+      [cTags.id]: ["t1", "t2"],
+      [cRel.id]: [rel1.id, rel2.id],
+    });
+
+    // 3. 设备一在临时副本上拉取合并并上传：服务端已同时落库 A=second & B=from B，但最终回执丢失
+    const temp = cloneSvc(persisted);
+    await assert.rejects(
+      () =>
+        syncTables(temp.sql, send, false, {
+          pendingOp: persistedPendingOp,
+          persistPendingOp: (op) => {
+            persistedPendingOp = op;
+            return true;
+          },
+        }),
+      /lost final receipt/,
+    );
+    assert.equal(server.svc.rowsOf(t.id)[0].values[cA.id], "second");
+    assert.equal(server.svc.rowsOf(t.id)[0].values[cB.id], "from B");
+
+    // 4. 按模式在旧持久化副本上决定是否新增本地第三列编辑
+    if (mode === "edit_third_col" || mode === "remote_delete_and_edit_third") {
+      persisted.svc.updateRow(t.id, row.id, { [cC.id]: "from C" });
+    }
+
+    // 5. 网络恢复后重试：不得清空 B，也不得复活已删 D，所有独立修改与多选/关系列全部保留
+    offline = false;
+    const retryDb = cloneSvc(persisted);
+    const res = await syncTables(retryDb.sql, send, false, {
+      pendingOp: persistedPendingOp,
+      persistPendingOp: (op) => {
+        persistedPendingOp = op;
+        return true;
+      },
+    });
+    retryDb.svc.replicaCommitted();
+
+    assert.equal(res.conflicts.length, 0, `${mode}: must have 0 conflicts`);
+    for (const [label, svc] of [
+      ["server", server.svc],
+      ["client", retryDb.svc],
+    ] as const) {
+      const v = svc.rowsOf(t.id).find((r) => r.id === row.id)!.values;
+      assert.equal(v[cA.id], "second", `${mode} (${label}): A preserved`);
+      assert.equal(v[cB.id], "from B", `${mode} (${label}): remote B must NOT be cleared`);
+      assert.deepEqual(v[cTags.id], ["t1", "t2"], `${mode} (${label}): multi_select preserved`);
+      assert.deepEqual(v[cRel.id], [rel1.id, rel2.id], `${mode} (${label}): relation preserved`);
+      if (mode === "edit_third_col" || mode === "remote_delete_and_edit_third") {
+        assert.equal(v[cC.id], "from C", `${mode} (${label}): local 3rd col C preserved`);
+      }
+      if (mode === "remote_delete_and_edit_third") {
+        assert.equal(v[cD.id] ?? null, null, `${mode} (${label}): remote deletion of D must NOT be resurrected`);
+      }
+    }
+  }
+
+  await runWebCase("no_local_edit");
+  await runWebCase("edit_third_col");
+  await runWebCase("remote_delete_and_edit_third");
+
+  // 原生 apiBridge Store 路径实测（含无新编辑与新增第三列编辑两种情况）
+  const { configureSqlEngine, syncNativeTables, prepare, sqlAdapter, commitLocal } = await import("../web/lib/deviceCore");
+  const initSqlJs = (await import("sql.js")).default;
+  const SQL = await initSqlJs();
+  configureSqlEngine(Promise.resolve(SQL));
+
+  for (const editThird of [false, true]) {
+    const server = makeSvc();
+    const t = server.svc.createTable({
+      name: "原生独立列保留表",
+      columns: [
+        { name: "A", type: "text" },
+        { name: "B", type: "text" },
+        { name: "C", type: "text" },
+      ],
+    });
+    const [cA, cB, cC] = t.columns;
+    const [row] = server.svc.insertRows(t.id, [{ [cA.id]: "first" }]);
+
+    let state: { sqlite?: Uint8Array; catalog?: string } = {};
+    const store = {
+      read: async (k: string) => (k === "sqlite" ? state.sqlite : undefined),
+      write: async (changes: Map<string, unknown>, catalog?: string) => {
+        const db = changes.get("sqlite") as Uint8Array | undefined;
+        if (!db || !catalog) throw new Error("表格更新失败");
+        state = { sqlite: new Uint8Array(db), catalog };
+      },
+    };
+    let dropFinalOnce = false;
+    let offline = false;
+    const send = async (input: any) => {
+      if (offline) throw new Error("offline");
+      if (!input.items) return tablePage(server.sql, input.since, input.opId);
+      const rewritten: any[] = [];
+      const alreadyCommitted = { value: false };
+      const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+        rewritten,
+        opId: input.opId,
+        alreadyCommitted,
+      });
+      if (seq !== input.since && !alreadyCommitted.value) server.svc.replicaCommitted();
+      const isFinal = !input.batch || input.batch.index === input.batch.total - 1;
+      if (isFinal && dropFinalOnce) {
+        dropFinalOnce = false;
+        offline = true;
+        throw new Error("lost native receipt");
+      }
+      return { seq, more: false, items: rewritten };
+    };
+    const localEdit = async (fn: (svc: TablesService) => void) => {
+      const d = new SQL.Database(state.sqlite);
+      try {
+        await prepare(d);
+        const svc = new TablesService({ sql: sqlAdapter(d), changed: () => {}, timeZone: () => "Asia/Shanghai", lang: () => "zh", notes: () => [] });
+        svc.init();
+        fn(svc);
+        await commitLocal(store, d, new Map([["sqlite", d.export()]]), true);
+      } finally {
+        d.close();
+      }
+    };
+
+    await syncNativeTables(store, send);
+    await localEdit((svc) => svc.updateRow(t.id, row.id, { [cA.id]: "second" }));
+    server.svc.updateRow(t.id, row.id, { [cB.id]: "from B" });
+
+    dropFinalOnce = true;
+    await assert.rejects(() => syncNativeTables(store, send), /lost native receipt/);
+    if (editThird) {
+      await localEdit((svc) => svc.updateRow(t.id, row.id, { [cC.id]: "native C" }));
+    }
+
+    offline = false;
+    const res = await syncNativeTables(store, send);
+    assert.equal(res.conflicts.length, 0);
+    assert.equal(server.svc.rowsOf(t.id)[0].values[cA.id], "second");
+    assert.equal(server.svc.rowsOf(t.id)[0].values[cB.id], "from B");
+    if (editThird) assert.equal(server.svc.rowsOf(t.id)[0].values[cC.id], "native C");
+
+    const checkDb = new SQL.Database(state.sqlite);
+    try {
+      const localSvc = new TablesService({ sql: sqlAdapter(checkDb), changed: () => {}, timeZone: () => "Asia/Shanghai", lang: () => "zh", notes: () => [] });
+      localSvc.init();
+      const lv = localSvc.rowsOf(t.id)[0].values;
+      assert.equal(lv[cA.id], "second");
+      assert.equal(lv[cB.id], "from B");
+      if (editThird) assert.equal(lv[cC.id], "native C");
+    } finally {
+      checkDb.close();
+    }
+  }
+});
+
+test("PR514 R6-P0-02: expired/pruned commit receipt at Day 6/8/30 never silently drops local revert or undo (covers cleanup, other device edit, full audit, and unreached server)", async () => {
+  const cloneSvc = (src: ReturnType<typeof makeSvc>) => {
+    const dst = makeSvc();
+    for (const tbl of ["tbl_tables", "tbl_rows", "tbl_meta", "tbl_removed"]) {
+      dst.sql.exec(`DELETE FROM ${tbl}`);
+      for (const r of src.sql.exec<Record<string, unknown>>(`SELECT * FROM ${tbl}`).toArray()) {
+        const cols = Object.keys(r);
+        dst.sql.exec(
+          `INSERT INTO ${tbl}(${cols.join(",")}) VALUES(${cols.map(() => "?").join(",")})`,
+          ...cols.map((c) => r[c]),
+        );
+      }
+    }
+    dst.svc.replicaCommitted();
+    return dst;
+  };
+
+  type ExpiryCase = {
+    name: string;
+    daysLater: number;
+    action: "revert" | "undo" | "none";
+    audit?: boolean;
+    otherDeviceEdit?: "unrelated_table" | "same_row_other_value" | "same_row_second_unreached" | "same_row_reverted_first";
+    expectConflict: boolean;
+    expectAuthoritative: string;
+    expectConflictVal?: string;
+  };
+
+  const cases: ExpiryCase[] = [
+    { name: "day6_control_revert", daysLater: 6, action: "revert", otherDeviceEdit: "unrelated_table", expectConflict: false, expectAuthoritative: "first" },
+    { name: "day6_control_undo", daysLater: 6, action: "undo", otherDeviceEdit: "unrelated_table", expectConflict: false, expectAuthoritative: "first" },
+    { name: "day8_pruned_revert", daysLater: 8, action: "revert", otherDeviceEdit: "unrelated_table", expectConflict: true, expectAuthoritative: "second", expectConflictVal: "first" },
+    { name: "day8_pruned_undo", daysLater: 8, action: "undo", otherDeviceEdit: "unrelated_table", expectConflict: true, expectAuthoritative: "second", expectConflictVal: "first" },
+    { name: "day8_pruned_audit", daysLater: 8, action: "revert", audit: true, otherDeviceEdit: "unrelated_table", expectConflict: true, expectAuthoritative: "second", expectConflictVal: "first" },
+    { name: "day8_pruned_other_edit", daysLater: 8, action: "revert", otherDeviceEdit: "same_row_other_value", expectConflict: true, expectAuthoritative: "other-device", expectConflictVal: "first" },
+    { name: "day8_pruned_remote_reverted_to_first", daysLater: 8, action: "none", otherDeviceEdit: "same_row_reverted_first", expectConflict: true, expectAuthoritative: "first", expectConflictVal: "second" },
+    { name: "day30_pruned_revert", daysLater: 30, action: "revert", otherDeviceEdit: "unrelated_table", expectConflict: true, expectAuthoritative: "second", expectConflictVal: "first" },
+    { name: "day30_pruned_audit", daysLater: 30, action: "revert", audit: true, otherDeviceEdit: "unrelated_table", expectConflict: true, expectAuthoritative: "second", expectConflictVal: "first" },
+    { name: "unreached_server_other_wrote_second", daysLater: 1, action: "revert", otherDeviceEdit: "same_row_second_unreached", expectConflict: true, expectAuthoritative: "second", expectConflictVal: "first" },
+  ];
+
+  const realNow = Date.now;
+  let fakeNow = Date.UTC(2026, 0, 1, 0, 0, 0);
+  Date.now = () => fakeNow;
+  try {
+    for (const c of cases) {
+      fakeNow = Date.UTC(2026, 0, 1, 0, 0, 0);
+      const server = makeSvc();
+      const t = server.svc.createTable({ name: `凭据过期_${c.name}`, columns: [{ name: "值", type: "text" }] });
+      const [cVal] = t.columns;
+      const [row] = server.svc.insertRows(t.id, [{ [cVal.id]: "first" }]);
+      const otherTbl = server.svc.createTable({ name: "无关表", columns: [{ name: "名", type: "text" }] });
+
+      let persisted = makeSvc();
+      const dev2 = makeSvc();
+      let persistedPendingOp: PendingOpMeta | null = null;
+      let failBeforeServer = c.otherDeviceEdit === "same_row_second_unreached";
+      let dropFinalOnce = !failBeforeServer;
+      let offline = false;
+
+      const send = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+        if (offline) throw new Error("offline");
+        if (!input.items) return tablePage(server.sql, input.since, input.opId);
+        if (failBeforeServer) {
+          failBeforeServer = false;
+          offline = true;
+          throw new Error("failed before reaching server");
+        }
+        const rewritten: any[] = [];
+        const alreadyCommitted = { value: false };
+        const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+          rewritten,
+          opId: input.opId,
+          alreadyCommitted,
+        });
+        if (seq !== input.since && !alreadyCommitted.value) server.svc.replicaCommitted();
+        const isFinal = !input.batch || input.batch.index === input.batch.total - 1;
+        if (isFinal && dropFinalOnce) {
+          dropFinalOnce = false;
+          offline = true;
+          throw new Error("lost final receipt");
+        }
+        return { seq, more: false, items: rewritten };
+      };
+
+      const sendDev2 = async (input: { since: number; items?: any[]; batch?: any; opId?: string }) => {
+        if (!input.items) return tablePage(server.sql, input.since, input.opId);
+        const rewritten: any[] = [];
+        const seq = applyReplicaUpload(server.sql, input.since, input.items, input.batch, undefined, [], {
+          rewritten,
+          opId: input.opId,
+        });
+        if (seq !== input.since) server.svc.replicaCommitted();
+        return { seq, more: false, items: rewritten };
+      };
+
+      await syncTables(persisted.sql, send);
+      persisted.svc.replicaCommitted();
+      await syncTables(dev2.sql, sendDev2);
+      dev2.svc.replicaCommitted();
+
+      // 设备一改 first -> second，上传后丢回执（或未到达服务端）
+      persisted.svc.updateRow(t.id, row.id, { [cVal.id]: "second" });
+      const temp = cloneSvc(persisted);
+      await assert.rejects(
+        () =>
+          syncTables(temp.sql, send, false, {
+            pendingOp: persistedPendingOp,
+            persistPendingOp: (op) => {
+              persistedPendingOp = op;
+              return true;
+            },
+          }),
+        /lost final receipt|failed before reaching server/,
+      );
+      assert.ok(persistedPendingOp);
+
+      // 设备一离线改回 first（或通过撤销恢复 first，或保持无本地新编辑）
+      if (c.action === "undo") {
+        const logId = persisted.sql.exec<{ n: number }>("SELECT MAX(n) n FROM tbl_row_log WHERE row_id = ?", row.id).one().n;
+        persisted.svc.restoreLog(t.id, logId);
+        assert.equal(persisted.svc.rowsOf(t.id)[0].values[cVal.id], "first");
+      } else if (c.action === "revert") {
+        persisted.svc.updateRow(t.id, row.id, { [cVal.id]: "first" });
+        assert.equal(persisted.svc.rowsOf(t.id)[0].values[cVal.id], "first");
+      }
+
+      // 推进时间并由设备二提交变更（第 8 / 30 天会触发服务端 tbl_replica_commits 清理）
+      fakeNow += c.daysLater * 86_400_000;
+      await syncTables(dev2.sql, sendDev2);
+      dev2.svc.replicaCommitted();
+      if (c.otherDeviceEdit === "unrelated_table") {
+        dev2.svc.insertRows(otherTbl.id, [{ [otherTbl.columns[0].id]: `d2-${c.daysLater}` }]);
+      } else if (c.otherDeviceEdit === "same_row_other_value") {
+        dev2.svc.updateRow(t.id, row.id, { [cVal.id]: "other-device" });
+      } else if (c.otherDeviceEdit === "same_row_second_unreached") {
+        dev2.svc.updateRow(t.id, row.id, { [cVal.id]: "second" });
+      } else if (c.otherDeviceEdit === "same_row_reverted_first") {
+        dev2.svc.updateRow(t.id, row.id, { [cVal.id]: "first" });
+      }
+      await syncTables(dev2.sql, sendDev2);
+      dev2.svc.replicaCommitted();
+
+      // 设备一重新上线重试（增量或全量审计）
+      offline = false;
+      const retryDb = cloneSvc(persisted);
+      const res = await syncTables(retryDb.sql, send, !!c.audit, {
+        pendingOp: persistedPendingOp,
+        persistPendingOp: (op) => {
+          persistedPendingOp = op;
+          return true;
+        },
+      });
+      retryDb.svc.replicaCommitted();
+
+      assert.equal(server.svc.rowsOf(t.id)[0].values[cVal.id], c.expectAuthoritative, `${c.name}: server authoritative value`);
+      assert.equal(retryDb.svc.rowsOf(t.id)[0].values[cVal.id], c.expectAuthoritative, `${c.name}: client authoritative value`);
+      if (c.expectConflict) {
+        const expectedConflictVal = c.expectConflictVal ?? "first";
+        assert.equal(res.conflicts.length, 1, `${c.name}: must preserve 1 recoverable conflict instead of silently overwriting`);
+        assert.equal((res.conflicts[0] as any).values[cVal.id], expectedConflictVal, `${c.name}: conflict payload must keep '${expectedConflictVal}'`);
+        const savedConflicts = retryDb.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k LIKE 'conflict.%'").toArray();
+        assert.equal(savedConflicts.length, 1, `${c.name}: conflict must be persisted in tbl_meta`);
+        assert.equal(JSON.parse(savedConflicts[0].v).values[cVal.id], expectedConflictVal);
+      } else {
+        assert.equal(res.conflicts.length, 0, `${c.name}: control case must converge cleanly with 0 conflicts`);
+      }
+    }
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 
 
