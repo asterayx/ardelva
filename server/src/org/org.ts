@@ -3,6 +3,7 @@ import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
 import { relevantPassages } from "../rag/compare";
+import { backfillTextSearch } from "../rag/textSearch";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
@@ -280,7 +281,10 @@ export class Org extends DurableObject<Env> {
         // maintenance work on its own cadence, including the daily sweep.
         if(!this.pending() && Number(this.kv("maintenance.at"))>Date.now())return;
       }
-      this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
+      this.ctx.storage.transactionSync(() => {
+        this.spaces.deadlines();
+        backfillTextSearch(this.sql, "space_items", 256);
+      });
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
       // 很旧的文档历史版本：默认永久保留。删历史是找不回来的，要管理员明确设了 ORG_VERSION_KEEP_DAYS（天数）才清理

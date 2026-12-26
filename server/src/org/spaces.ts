@@ -22,6 +22,7 @@ import { AuthorizedTable,TeamEngine } from "./teamEngine";
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
 import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item } from "./spaceTypes";
+import { backfillTextSearch, buildTextQuery, initTextSearch, syncSpaceItemTextSearch, textSearchTable } from "../rag/textSearch";
 
 type SpaceRow = { id: string; name: string; owner: string; archived: number; version: number };
 type ItemRow = {
@@ -103,11 +104,14 @@ export class Spaces {
         SELECT user_id,group_id FROM group_members UNION
         SELECT m.user_id,t.parent FROM memberships m JOIN team_tree t ON t.child=m.group_id JOIN groups g ON g.id=t.parent
       ) SELECT * FROM memberships;`);
-    db.exec("CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item))");
+    db.exec(`CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item));
+      CREATE INDEX IF NOT EXISTS space_items_tables ON space_items(space,modified) WHERE deleted=0 AND kind='table';
+      CREATE INDEX IF NOT EXISTS space_items_tagged ON space_items(space,modified) WHERE deleted=0 AND json_array_length(extra,'$.tags')>0;`);
     initAccess(db);
     SpaceTables.init(db);
     initActivity(db);
     initDiscussion(db);
+    initTextSearch(db, "space_items");
     if (this.enterprise) {
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS space_home ON space_items(space) WHERE json_extract(extra,'$.home')=1");
     }
@@ -116,6 +120,7 @@ export class Spaces {
     const id=crypto.randomUUID(),now=Date.now();
     this.db.exec("INSERT INTO space_items VALUES(?,?,'README.md','note',1,?,?,0,?)",space,id,owner,now,JSON.stringify({home:true}));
     this.db.exec("INSERT INTO space_versions VALUES(?,1,'',?,?)",id,owner,now);
+    syncSpaceItemTextSearch(this.db, id);
   }
   private checkName(title:string,kind:ItemKind,space:string) {
     if(this.enterprise && /^(成员|部门)名录/.test(title)){
@@ -355,12 +360,85 @@ export class Spaces {
       .map((m) => ({ ...m, canEdit: !!m.canEdit }));
   }
   private search(space: string, actor: string, admin: boolean, q: string, limit = 50,manager=false) {
-    const result: Item[] = [];
-    const blocked=new Set(this.hidden(actor,manager,space));
+    const blocked = new Set(this.hidden(actor, manager, space));
     const tag = q.replace(/^(#|tag:)/, "");
-    // 不把命中条件和 LIMIT 下推到 SQL：按 modified 走 space_items_list 索引，游标边读边算，
-    // 凑够 limit 条就停。下推后在 workerd 里反而更慢（1 万篇规模下罕见词检索约 3 倍，test/perf-scale.mjs 的「企业检索 并发 10」），
-    // 而且 LIMIT 先于 blocked 生效，最新的一批文档对读者隐藏时结果会变少甚至为空（test/space-search-tables.test.ts）
+    const ftsQuery = buildTextQuery([q]);
+    const ftsReady = ftsQuery ? backfillTextSearch(this.db, "space_items", 256) : false;
+    if (ftsQuery && ftsReady) {
+      // 四路独立流（FTS5 标题/正文、带标签项部分索引、表格部分索引、可见评论）各自按 modified DESC 凑满 limit 条即停，
+      // 合并去重后按 modified DESC 取前 limit 条：结果与全表顺序扫描完全等价，同时避免罕见词全扫 space_versions 正文，
+      // 且 blocked 过滤在计数前执行，隐藏文档不会挤占可见结果名额。
+      const found = new Map<string, ItemRow>();
+      const add = (i: ItemRow) => { if (!found.has(i.id)) found.set(i.id, i); };
+      const fts = textSearchTable("space_items");
+      let textHits = 0;
+      for (const { body, ...i } of this.db.exec<ItemRow & { body: string }>(
+        `SELECT i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra,v.text AS body
+         FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+         WHERE i.space=? AND i.deleted=0
+           AND i.rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+         ORDER BY i.modified DESC`,
+        space,
+        ftsQuery.all,
+      )) {
+        if (blocked.has(i.id)) continue;
+        if (i.title.toLowerCase().includes(q) || body.toLowerCase().includes(q)) {
+          add(i);
+          if (++textHits >= limit) break;
+        }
+      }
+      if (tag) {
+        let tagHits = 0;
+        for (const i of this.db.exec<ItemRow>(
+          `SELECT ${itemCols} FROM space_items
+           WHERE space=? AND deleted=0 AND json_array_length(extra,'$.tags')>0
+           ORDER BY modified DESC`,
+          space,
+        )) {
+          if (blocked.has(i.id)) continue;
+          const tags = meta(i).tags ?? [];
+          if (tags.some((t) => t.toLowerCase() === tag || t.toLowerCase().startsWith(tag + "/"))) {
+            add(i);
+            if (++tagHits >= limit) break;
+          }
+        }
+      }
+      let tableHits = 0;
+      for (const i of this.db.exec<ItemRow>(
+        `SELECT ${itemCols} FROM space_items
+         WHERE space=? AND deleted=0 AND kind='table'
+         ORDER BY modified DESC`,
+        space,
+      )) {
+        if (blocked.has(i.id)) continue;
+        if (new SpaceTables(this.db, i.id, actor, admin).matches(q)) {
+          add(i);
+          if (++tableHits >= limit) break;
+        }
+      }
+      let commentHits = 0;
+      const commentSeen = new Set<string>();
+      for (const { ctext, ...i } of this.db.exec<ItemRow & { ctext: string }>(
+        `SELECT i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra,c.text AS ctext
+         FROM space_visible_comments_v2 c JOIN space_items i ON i.id=c.item
+         WHERE i.space=? AND i.deleted=0
+         ORDER BY i.modified DESC`,
+        space,
+      )) {
+        if (blocked.has(i.id) || commentSeen.has(i.id)) continue;
+        if (ctext.toLowerCase().includes(q)) {
+          commentSeen.add(i.id);
+          add(i);
+          if (++commentHits >= limit) break;
+        }
+      }
+      return [...found.values()]
+        .sort((a, b) => b.modified - a.modified)
+        .slice(0, limit)
+        .map(meta);
+    }
+    const result: Item[] = [];
+    // 回退路径（无 FTS5、正在回填或单字符查询）：按 modified 走 space_items_list 索引，游标边读边算，凑够 limit 条就停
     const items = this.db.exec<ItemRow & { matched: number }>(
       `SELECT i.*,
       (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
@@ -847,6 +925,7 @@ export class Spaces {
         JSON.stringify(extra),
       );
       db.exec("INSERT INTO space_versions VALUES (?,1,?,?,?)", key, text, actor, now);
+      syncSpaceItemTextSearch(db, key);
       if(originalAccess?.version)setAccess(db,key,{...originalAccess,version:0});
       if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
@@ -1305,6 +1384,7 @@ export class Spaces {
         deleted,
         id,
       );
+      syncSpaceItemTextSearch(db, id);
       if (op !== "save")
         record(
           db,

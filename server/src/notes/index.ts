@@ -6,6 +6,7 @@ import { splitFrontmatterBlock } from "./properties";
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
+import { backfillTextSearch, buildTextQuery, initTextSearch, syncNoteTextSearch, textSearchTable } from "../rag/textSearch";
 import type { PrintSources } from "./print";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
 //
@@ -195,6 +196,17 @@ export class NotesService {
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_reading (file TEXT, hash TEXT, id TEXT, page INTEGER, quote TEXT, comment TEXT, created INTEGER, PRIMARY KEY(file,hash,id))");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_briefs (id TEXT, hash TEXT NOT NULL, lang TEXT, data TEXT NOT NULL, PRIMARY KEY(id,lang))");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
+    // 持久化派生索引（页面属性/摘要、待办、附件链接）：严格绑定 (rev, hash)，冷启动无需全库读正文，失效时按原文重建
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS note_derived (
+        note_id TEXT PRIMARY KEY,
+        rev INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        page_json TEXT NOT NULL,
+        tasks_json TEXT NOT NULL,
+        file_links TEXT NOT NULL DEFAULT '[]'
+      )`);
+    initTextSearch(this.d.sql, "notes");
     if (this.d.extract && !this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k='fulltext_v1'").toArray().length) {
       // Use the ordinary revision queue, including its stale-source checks.
       this.d.sql.exec("UPDATE notes SET indexed_rev=0 WHERE kind='file' AND deleted=0");
@@ -231,21 +243,77 @@ export class NotesService {
     const ids = this.liveMeta().filter((n) => n.kind === "md" && safeJSON<string[]>(n.links, []).some((k) => keys.has(k))).map((n) => n.id);
     return this.withContent(ids).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   }
-  /// 每篇 Markdown 笔记按正文算出来的东西（待办、属性、摘要）：按版本缓存，只重读改过的笔记。
-  /// 笔记多了以后，打开待办页、页面查询不用每次把全库正文读进内存
-  private derive<T>(cache: Map<string, { key: string; value: T }>, compute: (content: string) => T): { row: Row; value: T }[] {
+  private computeDerived(content: string): {
+    page: { type: string; props: Record<string, PropValue>; excerpt: string };
+    tasks: NoteTask[];
+    fileLinks: string[];
+  } {
+    const props: Record<string, PropValue> = {};
+    for (const p of noteProps(content) ?? []) props[p.key] = p.value;
+    const fileLinks = content.includes("[[")
+      ? [...new Set([...content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter(Boolean))]
+      : [];
+    return {
+      page: { type: noteType(content), props, excerpt: excerptOf(content) },
+      tasks: content.includes("[") ? listedTasks(content) : [],
+      fileLinks,
+    };
+  }
+  private persistDerived(id: string, rev: number, hash: string, value: ReturnType<NotesService["computeDerived"]>) {
+    this.d.sql.exec(
+      "INSERT OR REPLACE INTO note_derived (note_id, rev, hash, page_json, tasks_json, file_links) VALUES (?, ?, ?, ?, ?, ?)",
+      id, rev, hash, JSON.stringify(value.page), JSON.stringify(value.tasks), JSON.stringify(value.fileLinks),
+    );
+    this.derivedCache.set(id, { key: `${rev}:${hash}`, value });
+  }
+  /// 每篇 Markdown 笔记按正文算出来的东西（待办、属性、摘要、附件链接）：
+  /// 先查内存缓存，冷启动再批量读 note_derived（核对 rev:hash），只对缺项或过期项读正文重建。
+  private allDerived(): { row: Row; value: ReturnType<NotesService["computeDerived"]> }[] {
     const meta = this.liveMeta().filter((r) => r.kind === "md");
     const key = (r: Row) => `${r.rev}:${r.hash}`;
-    const stale = meta.filter((r) => cache.get(r.id)?.key !== key(r)).map((r) => r.id);
-    for (const r of this.withContent(stale)) cache.set(r.id, { key: key(r), value: compute(r.content ?? "") });
-    if (cache.size > meta.length) {
-      const ids = new Set(meta.map((r) => r.id));
-      for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+    const stale = meta.filter((r) => this.derivedCache.get(r.id)?.key !== key(r));
+    if (stale.length) {
+      const byId = new Map(stale.map((r) => [r.id, r]));
+      const resolved = new Set<string>();
+      type DerivedRow = { note_id: string; rev: number; hash: string; page_json: string; tasks_json: string; file_links: string };
+      const ingest = (d: DerivedRow) => {
+        const r = byId.get(d.note_id);
+        if (!r || d.rev !== r.rev || d.hash !== r.hash) return;
+        try {
+          const value = {
+            page: JSON.parse(d.page_json) as { type: string; props: Record<string, PropValue>; excerpt: string },
+            tasks: JSON.parse(d.tasks_json) as NoteTask[],
+            fileLinks: JSON.parse(d.file_links) as string[],
+          };
+          this.derivedCache.set(r.id, { key: key(r), value });
+          resolved.add(r.id);
+        } catch { /* 损坏的派生行按原文重建 */ }
+      };
+      if (stale.length > 80) {
+        for (const d of this.d.sql.exec<DerivedRow>("SELECT note_id, rev, hash, page_json, tasks_json, file_links FROM note_derived")) {
+          ingest(d);
+        }
+      } else {
+        const part = stale.map((r) => r.id);
+        for (const d of this.d.sql.exec<DerivedRow>(
+          `SELECT note_id, rev, hash, page_json, tasks_json, file_links FROM note_derived WHERE note_id IN (${part.map(() => "?").join(",")})`,
+          ...part,
+        )) {
+          ingest(d);
+        }
+      }
+      const missing = stale.filter((r) => !resolved.has(r.id)).map((r) => r.id);
+      for (const r of this.withContent(missing)) {
+        this.persistDerived(r.id, r.rev, r.hash, this.computeDerived(r.content ?? ""));
+      }
     }
-    return meta.flatMap((row) => { const c = cache.get(row.id); return c ? [{ row, value: c.value }] : []; });
+    if (this.derivedCache.size > meta.length) {
+      const ids = new Set(meta.map((r) => r.id));
+      for (const id of this.derivedCache.keys()) if (!ids.has(id)) this.derivedCache.delete(id);
+    }
+    return meta.flatMap((row) => { const c = this.derivedCache.get(row.id); return c ? [{ row, value: c.value }] : []; });
   }
-  private taskCache = new Map<string, { key: string; value: NoteTask[] }>();
-  private pageCache = new Map<string, { key: string; value: { type: string; props: Record<string, PropValue>; excerpt: string } }>();
+  private derivedCache = new Map<string, { key: string; value: ReturnType<NotesService["computeDerived"]> }>();
 
   mdPaths(): string[] {
     return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
@@ -975,9 +1043,9 @@ export class NotesService {
   allTasks(): NoteTaskItem[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
     const out: NoteTaskItem[] = [];
-    for (const { row: r, value } of this.derive(this.taskCache, (content) => (content.includes("[") ? listedTasks(content) : []))) {
+    for (const { row: r, value } of this.allDerived()) {
       if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) continue;
-      for (const t of value) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
+      for (const t of value.tasks) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
     }
     return out;
   }
@@ -987,18 +1055,14 @@ export class NotesService {
     const tz = this.d.timeZone();
     const day = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; };
     const out: PageEntry[] = [];
-    const entries = this.derive(this.pageCache, (content) => {
-      const props: Record<string, PropValue> = {};
-      for (const p of noteProps(content) ?? []) props[p.key] = p.value;
-      return { type: noteType(content), props, excerpt: excerptOf(content) };
-    });
-    for (const { row: r, value } of entries) {
-      const props = { ...value.props };
+    for (const { row: r, value } of this.allDerived()) {
+      const page = value.page;
+      const props = { ...page.props };
       const pd = [props.date, props["日期"], props.start].map((v) => (typeof v === "string" ? v : "")).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v));
       out.push({
-        id: r.id, path: r.path, title: r.title, type: value.type || this.defaultType(r.path), props,
+        id: r.id, path: r.path, title: r.title, type: page.type || this.defaultType(r.path), props,
         tags: safeJSON<string[]>(r.tags, []), links: safeJSON<string[]>(r.links, []),
-        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: value.excerpt,
+        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: page.excerpt,
       });
     }
     return out;
@@ -1179,6 +1243,8 @@ export class NotesService {
       id, path, pathKey(path), rev, seq, content, enc.encode(content).byteLength, hash, mtime, created ?? now, device,
       noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links), JSON.stringify(derivedFields(content)),
     );
+    this.persistDerived(id, rev, hash, this.computeDerived(content));
+    syncNoteTextSearch(this.d.sql, id);
     this.saveRev(id, rev, content, hash, mtime, device, by);
     this.scheduleIndex();
     try { this.d.saved?.(id, path, content); } catch { /* 不影响保存 */ }
@@ -1355,6 +1421,7 @@ export class NotesService {
          content = NULL, blob_key = excluded.blob_key, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0, device = excluded.device, title = excluded.title`,
         id, path, pathKey(path), rev, this.nextSeq(), key, data.byteLength, hash, now, now, device, baseName(path),
       );
+      syncNoteTextSearch(this.d.sql, id);
     } catch (e) {
       await this.d.bucket.delete(key).catch(() => undefined);
       throw e;
@@ -1524,6 +1591,8 @@ export class NotesService {
     );
     this.d.sql.exec("UPDATE notes SET deleted = 1, path_key = NULL, content = NULL, blob_key = NULL, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?",
       this.nextSeq(), Date.now(), r.id);
+    this.d.sql.exec("DELETE FROM note_derived WHERE note_id = ?", r.id);
+    this.derivedCache.delete(r.id);
     if (r.kind !== "dir") this.d.unindex(r.id);
     return this.meta(this.byId(r.id)!);
   }
@@ -1621,6 +1690,7 @@ export class NotesService {
           `UPDATE notes SET deleted = 0, path = ?, path_key = ?, blob_key = ?, size = ?, hash = ?, rev = rev + 1, seq = ?, mtime = ?, device = ?, title = ?, indexed_rev = 0 WHERE id = ?`,
           path, pathKey(path), t.kind === "file" ? t.blob_key : null, t.size, t.hash, this.nextSeq(), now, device, baseName(path), t.id,
         );
+        if (t.kind === "file") syncNoteTextSearch(this.d.sql, t.id);
         out.push(this.meta(this.byId(t.id)!));
       }
       this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
@@ -1717,9 +1787,17 @@ export class NotesService {
     for (const [x, np] of items) {
       this.d.sql.exec("UPDATE notes SET path = ?, path_key = ?, rev = rev + 1, seq = ?, title = CASE WHEN kind = 'md' THEN title ELSE ? END WHERE id = ?",
         np, pathKey(np), this.nextSeq(), baseName(np), x.id);
-      if (x.kind === "md") this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
-      if (x.kind === "md") this.saveRev(x.id, x.rev+1, x.content ?? "", x.hash, Date.now(), device);
-      if (x.kind !== "dir") this.d.saved?.(x.id, np, x.content ?? "");
+      if (x.kind === "md") {
+        this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
+        this.d.sql.exec("UPDATE note_derived SET rev = ? WHERE note_id = ? AND hash = ?", x.rev + 1, x.id, x.hash);
+        const cached = this.derivedCache.get(x.id);
+        if (cached && cached.key === `${x.rev}:${x.hash}`) cached.key = `${x.rev + 1}:${x.hash}`;
+        this.saveRev(x.id, x.rev + 1, x.content ?? "", x.hash, Date.now(), device);
+      }
+      if (x.kind !== "dir") {
+        syncNoteTextSearch(this.d.sql, x.id);
+        this.d.saved?.(x.id, np, x.content ?? "");
+      }
       moved.push(this.meta(this.byId(x.id)!));
     }
     this.scheduleIndex();
@@ -1762,23 +1840,21 @@ export class NotesService {
   backlinks(rawPath: string): { note: NoteMeta; lines: string[] }[] {
     const path = this.requirePath(rawPath);
     const self = this.byPath(path);
-    // 附件：哪些笔记用 [[附件]] / ![[附件]] 引用了它
+    // 附件：通过 note_derived.file_links 筛出真正引用了该附件的笔记，只对命中项读正文提取行片段
     if (self && !self.deleted && self.kind === "file") {
       const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
+      const resolveFile = createLinkResolver(files);
+      const matched = new Map<string, string[]>();
+      for (const { row, value } of this.allDerived()) {
+        if (!value.fileLinks.length) continue;
+        const targets = value.fileLinks.filter((t) => resolveFile(t, row.path) === self.path);
+        if (targets.length) matched.set(row.id, targets);
+      }
+      if (!matched.size) return [];
       const res: { note: NoteMeta; lines: string[] }[] = [];
-      // 先在数据库里按文件名筛一遍，少读正文。SQLite 的 lower() 只管英文字母，也不做 Unicode 归一：
-      // 文件名里有带大小写的非英文字母（É/é）或者能拆成组合字符的（NFC/NFD 写法不同），数据库里筛会漏掉 resolveLink 认的链接，
-      // 这种文件名只按「有没有 [[」筛
-      const stem = baseName(self.path).replace(/\.[^.]+$/, "");
-      const rest = stem.replace(/[\x00-\x7f]/g, "");
-      const exact = rest === rest.toLowerCase() && rest === rest.toUpperCase() && rest.normalize("NFD") === rest && rest.normalize("NFC") === rest;
-      const candidates = exact
-        ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 AND instr(lower(content), lower(?)) > 0 ORDER BY path", stem)
-        : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 ORDER BY path");
-      for (const n of candidates) {
+      for (const n of this.withContent([...matched.keys()]).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
         if (!n.content) continue;
-        const targets = [...n.content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter((t) => resolveLink(t, files, n.path) === self.path);
-        if (!targets.length) continue;
+        const targets = matched.get(n.id)!;
         const lines = n.content.split("\n").filter((l) => targets.some((t) => l.includes(t))).map((l) => l.trim()).slice(0, 5);
         res.push({ note: this.meta(n), lines });
       }
@@ -1801,25 +1877,61 @@ export class NotesService {
   search(q: string, limit = 20): { note: NoteMeta; snippet: string }[] {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
     if (!words.length) return [];
-    const scored: { r: Row; score: number; snippet: string }[] = [];
-    // 让数据库先筛出包含每个词的笔记，只把命中的正文读进内存。SQLite 的 lower() 只转换英文字母，
-    // 带其他有大小写文字（é、я 等）的词仍按原来的办法逐篇比较
-    const ascii = words.every((w) => ![...w].some((ch) => ch > "\x7f" && ch.toUpperCase() !== ch.toLowerCase()));
-    const hayExpr = "lower(path || char(10) || title || char(10) || coalesce(content, ''))";
     const cap = Math.max(limit * 10, 200);
-    const candidates = ascii
-      ? this.rows(`SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY mtime DESC LIMIT ?`, ...words, cap)
-      : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' ORDER BY mtime DESC LIMIT ?", Math.max(cap, 1000));
-    for (const r of candidates) {
-      if (r.kind === "dir") continue;
+    const scored: { r: Row; score: number; snippet: string }[] = [];
+    const seen = new Set<string>();
+    const accept = (r: Row) => {
+      if (r.kind === "dir" || seen.has(r.id)) return;
       const hay = `${r.path}\n${r.title}\n${r.content ?? ""}`.toLowerCase();
-      if (!words.every((w) => hay.includes(w))) continue;
+      if (!words.every((w) => hay.includes(w))) return;
+      seen.add(r.id);
       const head = `${r.path}\n${r.title}`.toLowerCase();
       const score = words.reduce((s, w) => s + (head.includes(w) ? 10 : 0) + Math.min(5, hay.split(w).length - 1), 0);
       const body = r.content ?? "";
       const at = body.toLowerCase().indexOf(words[0]);
       const snippet = at < 0 ? body.slice(0, 120) : (at > 40 ? "…" : "") + body.slice(Math.max(0, at - 40), at + 100).replace(/\s+/g, " ") + "…";
       scored.push({ r, score, snippet });
+    };
+
+    // 优先走内容无关 FTS5 倒排（先取命中标题/路径的高分候选，再补齐正文候选），避免全库扫描正文溢出页
+    const ftsQuery = buildTextQuery(words);
+    const ftsReady = ftsQuery ? backfillTextSearch(this.d.sql, "notes", 256) : false;
+    if (ftsQuery && ftsReady) {
+      const fts = textSearchTable("notes");
+      for (const r of this.d.sql.exec<Row>(
+        `SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir'
+         AND rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+         ORDER BY mtime DESC`,
+        ftsQuery.headBoost,
+      )) {
+        accept(r);
+        if (scored.length >= cap) break;
+      }
+      if (scored.length < cap) {
+        for (const r of this.d.sql.exec<Row>(
+          `SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir'
+           AND rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+           ORDER BY mtime DESC`,
+          ftsQuery.all,
+        )) {
+          accept(r);
+          if (scored.length >= cap) break;
+        }
+      }
+    } else {
+      // 无 FTS5（如浏览器 sql.js）、正在增量回填或单字符查询时，按游标顺序逐篇核验，凑满 cap 条即停，不静默截断老笔记
+      const ascii = words.every((w) => ![...w].some((ch) => ch > "\x7f" && ch.toUpperCase() !== ch.toLowerCase()));
+      const hayExpr = "lower(path || char(10) || title || char(10) || coalesce(content, ''))";
+      const cursor = ascii
+        ? this.d.sql.exec<Row>(
+            `SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY mtime DESC`,
+            ...words,
+          )
+        : this.d.sql.exec<Row>("SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' ORDER BY mtime DESC");
+      for (const r of cursor) {
+        accept(r);
+        if (scored.length >= cap) break;
+      }
     }
     scored.sort((a, b) => b.score - a.score || b.r.mtime - a.r.mtime);
     return scored.slice(0, limit).map((x) => ({ note: this.meta(x.r), snippet: x.snippet }));
@@ -1992,6 +2104,7 @@ export class NotesService {
     if (this.indexing) return;
     this.indexing = true;
     try {
+      backfillTextSearch(this.d.sql, "notes", 256);
       for (;;) {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
         if (!due.length) break;
