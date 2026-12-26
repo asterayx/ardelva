@@ -284,6 +284,7 @@ export class Org extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.spaces.deadlines();
         backfillTextSearch(this.sql, "space_items", 256);
+        if (this.id) this.spaces.thinVersions(Date.now());
       });
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());

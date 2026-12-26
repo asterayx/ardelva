@@ -226,18 +226,55 @@ export class Spaces {
   // Daily org alarm, plus immediate evaluation when a due date is entered.
   // Send one table-level notice per owner per batch, never copy the row into the inbox.
   /// 清理很旧的历史版本：每次保存都存一份全文，从不删除的话活跃组织的库会一直涨。
-  /// 只删同时满足三条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
-  /// 早于 keepDays 天。当前版本、最近 100 版、近期的版本都留着。返回删掉的条数
+  /// 只删同时满足四条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
+  /// 早于 keepDays 天、且没有被审阅/审批/变更记录（space_activity）引用。返回删掉的条数
   pruneVersions(now: number, keepDays: number): number {
     if (!(keepDays > 0)) return 0;
     const before = now - keepDays * 86400_000;
-    const n = this.db.exec<{ n: number }>(
-      `SELECT COUNT(*) n FROM space_versions WHERE rev > 1 AND modified < ?
-       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before).one().n;
-    if (n) this.db.exec(
-      `DELETE FROM space_versions WHERE rev > 1 AND modified < ?
-       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before);
+    const cond = `rev > 1 AND modified < ?
+       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100
+       AND NOT EXISTS (SELECT 1 FROM space_activity a WHERE a.item = space_versions.item AND a.rev = space_versions.rev)`;
+    const n = this.db.exec<{ n: number }>(`SELECT COUNT(*) n FROM space_versions WHERE ${cond}`, before).one().n;
+    if (n) this.db.exec(`DELETE FROM space_versions WHERE ${cond}`, before);
     return n;
+  }
+
+  /// 单篇安全抽稀：只删 10 分钟前同一作者连续保存的中间草稿；保留第 1 版、当前版、跨作者边界及所有带审阅/审批/活动记录的版本
+  thinItemVersions(item: string, now = Date.now(), grace = VERSION_GRACE, window = VERSION_WINDOW): number {
+    const rows = this.db
+      .exec<{ rev: number; author: string; modified: number }>(
+        "SELECT rev,author,modified FROM space_versions WHERE item=? ORDER BY rev ASC",
+        item,
+      )
+      .toArray();
+    if (rows.length < 3) return 0;
+    const protectedRevs = new Set(
+      this.db
+        .exec<{ rev: number }>("SELECT DISTINCT rev FROM space_activity WHERE item=? AND rev > 0", item)
+        .toArray()
+        .map((r) => r.rev),
+    );
+    const cur = this.db.exec<{ rev: number }>("SELECT rev FROM space_items WHERE id=?", item).toArray()[0];
+    if (cur) protectedRevs.add(cur.rev);
+    const drop = thinSpaceVersions(rows, protectedRevs, now, grace, window);
+    for (let i = 0; i < drop.length; i += 50) {
+      const part = drop.slice(i, i + 50);
+      this.db.exec(`DELETE FROM space_versions WHERE item=? AND rev IN (${part.map(() => "?").join(",")})`, item, ...part);
+    }
+    return drop.length;
+  }
+
+  /// 全组织每日安全抽稀：只扫描存在 10 分钟前多版保存的文档，跳过未频繁编辑的文档
+  thinVersions(now = Date.now(), grace = VERSION_GRACE, window = VERSION_WINDOW): number {
+    const items = this.db
+      .exec<{ item: string }>(
+        "SELECT item FROM space_versions WHERE rev > 1 AND modified <= ? GROUP BY item HAVING COUNT(*) >= 2",
+        now - grace,
+      )
+      .toArray();
+    let total = 0;
+    for (const { item } of items) total += this.thinItemVersions(item, now, grace, window);
+    return total;
   }
 
   deadlines(item?: string) {
@@ -1385,6 +1422,7 @@ export class Spaces {
         id,
       );
       syncSpaceItemTextSearch(db, id);
+      if (op === "save" && item.rev + 1 >= 3) this.thinItemVersions(id, now);
       if (op !== "save")
         record(
           db,
@@ -1425,4 +1463,36 @@ export class Spaces {
     this.notify(s.id, assignee, actor, id, "task");
     return { assignee, due, done: b.done === true };
   }
+}
+
+const VERSION_GRACE = 10 * 60_000;
+const VERSION_WINDOW = 10 * 60_000;
+
+/// 同作者连续保存的安全抽稀：rows 须按 rev 升序。
+/// 永远保留：第 1 版（rev <= 1）、当前版（最后一条）、grace 内版本、
+/// 跨作者编辑边界（与前后任一版作者不同）、被 space_activity 引用的审阅/审批/变更版本，
+/// 以及同一作者连续编辑中每隔 window 的里程碑。
+export function thinSpaceVersions(
+  rows: readonly { rev: number; author: string; modified: number }[],
+  protectedRevs: ReadonlySet<number>,
+  now: number,
+  grace = VERSION_GRACE,
+  window = VERSION_WINDOW,
+): number[] {
+  const drop: number[] = [];
+  let keptAt = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], prev = rows[i - 1], next = rows[i + 1];
+    const isProtected = r.rev <= 1 || !prev || !next || protectedRevs.has(r.rev);
+    const sameAuthorMiddle = !isProtected
+      && !!r.author && prev.author === r.author && next.author === r.author
+      && now - r.modified >= grace
+      && next.modified - r.modified < window;
+    if (sameAuthorMiddle && r.modified - keptAt < window) {
+      drop.push(r.rev);
+      continue;
+    }
+    keptAt = r.modified;
+  }
+  return drop;
 }
