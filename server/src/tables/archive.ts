@@ -1,8 +1,9 @@
 import {readZip} from "../attach/zip";
 import {ZipWriter,crc32} from "../export/zip";
-import {applyTablePage,checkDefinitions,valid,type Change,version} from "./replica";
+import {applyTablePage,backfillConvertedAutoNumbers,checkDefinitions,checkReplicaConstraints,valid,type Change,version} from "./replica";
 import {TableError} from "./engine";
-import {LIMITS,type TableMeta,type Column,type TableView} from "./types";
+import {LIMITS,SUMMARY_FNS,type TableMeta,type Column,type TableView} from "./types";
+import {validCondFormats,validDashboardCharts,validFilterGroups} from "./presentation";
 import type {TablesService} from "./index";
 
 type Entry=Change & {mtime:number};
@@ -42,7 +43,13 @@ function invalidColumn(c:Column){
 function invalidView(v:TableView){
   return !v.id||v.id.length>20||v.hidden.some(id=>typeof id!=="string")||
     v.filters.some(f=>!f||typeof f.column!=="string")||v.sorts.some(s=>!s||typeof s.column!=="string")||
-    !!v.widths&&Object.values(v.widths).some(n=>!Number.isFinite(n)||n<=0);
+    !!v.widths&&Object.values(v.widths).some(n=>!Number.isFinite(n)||n<=0)||
+    !!v.summaries&&(typeof v.summaries!=="object"||Array.isArray(v.summaries)||Object.values(v.summaries).some(fn=>!(SUMMARY_FNS as readonly string[]).includes(fn)))||
+    v.frozen!==undefined&&(!Number.isInteger(v.frozen)||v.frozen<0||v.frozen>3)||
+    !!v.wrap&&(typeof v.wrap!=="object"||Array.isArray(v.wrap)||Object.values(v.wrap).some(on=>typeof on!=="boolean"))||
+    v.condFormats!==undefined&&!validCondFormats(v.condFormats)||
+    v.charts!==undefined&&!validDashboardCharts(v.charts)||
+    v.filterGroups!==undefined&&!validFilterGroups(v.filterGroups);
 }
 export async function unpack(data:Uint8Array,native:boolean) {
   try {
@@ -100,7 +107,7 @@ function fork(book:Archive,newId:(prefix:string)=>string){
       for(const v of d.views){
         for(const m of v.merges??[])m.rows=m.rows.map(ref);
         if(v.paint)v.paint=Object.fromEntries(Object.entries(v.paint).map(([key,p])=>[key.split("/").map(ref).join("/"),p]));
-        for(const f of v.filters)if(d.columns.some(c=>c.id===f.column&&c.type==="relation")){
+        for(const f of [...v.filters,...(v.filterGroups??[]).flatMap(g=>g.filters)])if(d.columns.some(c=>c.id===f.column&&c.type==="relation")){
           if(typeof f.value==="string")f.value=ref(f.value);
           else if(Array.isArray(f.value))f.value=f.value.map(ref);
         }
@@ -149,7 +156,20 @@ export function applyArchive(svc:TablesService,sql:SqlStorage,book:Archive,mode:
   }
   let seq=version(sql);
   const schemas=new Set<string>();
-  for(let i=0;i<changes.length;i+=250)seq=applyTablePage(sql,seq,changes.slice(i,i+250),true,schemas);
+  const touchedTables=new Set<string>();
+  const touchedRowsByTable=new Map<string,Set<string>>();
+  const convertedAutoCols=new Map<string,Set<string>>();
+  const pageOpts={
+    preserveMtime:true,
+    preserveArchiveAutoNumber:mode!=="merge",
+    touchedTables,
+    touchedRowsByTable,
+    convertedAutoCols,
+  };
+  for(let i=0;i<changes.length;i+=250)seq=applyTablePage(sql,seq,changes.slice(i,i+250),true,schemas,undefined,pageOpts);
+  seq=backfillConvertedAutoNumbers(sql,convertedAutoCols,seq,touchedRowsByTable);
+  sql.exec("INSERT OR REPLACE INTO tbl_meta(k,v) VALUES ('seq',?)",String(seq));
   checkDefinitions(sql,schemas);
+  checkReplicaConstraints(sql,touchedTables,touchedRowsByTable);
   return {id:defs[0].id,changed:changes.length,kept};
 }

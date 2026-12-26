@@ -49,8 +49,8 @@ export default {
     const big = tooLarge(req, env);
     if (big) return big;
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
-    // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接）：按来源限速
-    if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read")) {
+    // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接、公开收集表单）：按来源限速
+    if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read" || url.pathname === "/api/form/read" || url.pathname === "/api/form/submit")) {
       const limited = limitPublic(req, env, url.pathname);
       if (limited) return limited;
     }
@@ -69,6 +69,29 @@ export default {
       if (!bytes) return new Response(null, { status: 413 });
       const body = await new Response(bytes).json<Proof & { key?: string }>().catch(() => null);
       return openShare(env, body?.key, undefined, body ?? {});
+    }
+    if ((url.pathname === "/api/form/read" || url.pathname === "/api/form/submit") && req.method === "POST") {
+      const bytes = await limitedBody(req, 256 * 1024);
+      if (!bytes) return new Response(null, { status: 413 });
+      const body = await new Response(bytes).json<{ key?: unknown; values?: Record<string, unknown>; requestId?: unknown }>().catch(() => null);
+      const key = typeof body?.key === "string" ? body.key : "";
+      if (!/^[0-9a-f]{64}\.[A-Za-z0-9_-]{43}$/.test(key)) {
+        return Response.json({ error: "表单不存在或已关闭" }, { status: 404 });
+      }
+      const [address, token] = key.split(".");
+      let doId: DurableObjectId;
+      try { doId = env.USER.idFromString(address); } catch { return Response.json({ error: "表单不存在或已关闭" }, { status: 404 }); }
+      const digest = await sha256(token);
+      const internalPath = url.pathname === "/api/form/read" ? "/internal/form-read" : "/internal/form-submit";
+      const requestId = typeof body?.requestId === "string" ? body.requestId.trim().slice(0, 128) : undefined;
+      return env.USER.get(doId).fetch(`https://do${internalPath}`, {
+        method: "POST",
+        body: JSON.stringify({
+          digest,
+          ...(body?.values ? { values: body.values } : {}),
+          ...(requestId ? { requestId } : {}),
+        }),
+      });
     }
     if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();
 

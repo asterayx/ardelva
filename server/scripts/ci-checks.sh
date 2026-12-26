@@ -113,6 +113,13 @@ case "${1:-}" in
     node test/light-apps-e2e.mjs
     node test/app-cases-e2e.mjs
     node test/table-activity-e2e.mjs
+    node test/tables-p1-e2e.mjs
+    node test/tables-p2-e2e.mjs
+    node test/tables-p3-e2e.mjs
+    node test/tables-p4-e2e.mjs
+    node test/tables-p5-e2e.mjs
+    node test/tables-p6-e2e.mjs
+    node test/team-sheet-constraints-web.mjs
     ;;
   *)
     echo "Unknown test group: ${1:-missing}" >&2
