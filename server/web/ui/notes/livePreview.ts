@@ -6,16 +6,16 @@
 import { isExternalLink, openExternal } from "../../lib/links";
 import { SPAN_RE, safeStyle } from "../../lib/inlineStyle";
 import { syntaxTree } from "@codemirror/language";
-import { StateEffect, type EditorState, type Range } from "@codemirror/state";
+import { type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
-import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, renderMath, toggleCallout, calloutToggled } from "./blocks";
+import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, refreshPreview, renderMath, toggleCallout, calloutToggled } from "./blocks";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { FIELD_SIGN, parseTaskLine, toggleTask, type DateField } from "../../../src/notes/todo";
 import { localToday, pickDate, relDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
 import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
 import { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec } from "./editorEnhancements";
-export { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec };
+export { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec, refreshPreview };
 
 export interface LiveOptions {
   library?:{table:import("./ViewSource").EmbedSource;list():NoteMeta[];read(id:string):Promise<{note:NoteMeta;content:string|null}>};
@@ -26,6 +26,8 @@ export interface LiveOptions {
   exists(target: string): boolean;
   /// 图片：返回可以放进 <img> 的地址（附件需要带登录信息下载，所以是异步的）
   imageURL(target: string): Promise<string | null> | null;
+  /// 图片资源身份键（包含文件 ID/hash/rev），用于同步或同名替换后失效旧预览
+  imageKey?: (target: string) => string;
   /// 正在编辑的笔记（嵌入时按它解析相对链接）
   host?: () => NoteMeta | null;
   /// 光标附近露出多少原文：line = 光标所在的整行（默认），element = 只露出光标碰到的那个标记（加粗、链接、标题的 # …）
@@ -35,9 +37,6 @@ export interface LiveOptions {
 }
 
 export type RevealMode = "line" | "element";
-
-/// 设置变了（比如露出原文的方式），重新排版
-export const refreshPreview = StateEffect.define<null>();
 
 const hidden = Decoration.replace({});
 const markSrc = Decoration.mark({ class: "cm-mark-src" });
@@ -252,6 +251,7 @@ class LinkWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
+  private cleanupDrag: (() => void) | null = null;
   constructor(
     readonly target: string,
     readonly alt: string,
@@ -259,10 +259,18 @@ class ImageWidget extends WidgetType {
     readonly width: number | null,
     readonly height: number | null,
     readonly raw: string,
+    readonly readOnly: boolean,
+    readonly assetKey: string,
     readonly onImageClick?: (url: string, alt: string) => void,
   ) { super(); }
   eq(o: ImageWidget) {
-    return o.target === this.target && o.alt === this.alt && o.width === this.width && o.height === this.height && o.raw === this.raw;
+    return o.target === this.target &&
+      o.alt === this.alt &&
+      o.width === this.width &&
+      o.height === this.height &&
+      o.raw === this.raw &&
+      o.readOnly === this.readOnly &&
+      o.assetKey === this.assetKey;
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("span");
@@ -290,31 +298,41 @@ class ImageWidget extends WidgetType {
     });
     frame.appendChild(img);
 
-    // 悬停右侧拖拽调宽（只读时隐藏）
-    if (!view.state.readOnly) {
+    // 悬停右侧拖拽调宽（支持鼠标与触屏 Pointer Events，只读时隐藏）
+    if (!this.readOnly && !view.state.readOnly) {
       const handle = document.createElement("span");
       handle.className = "cm-image-resize";
       handle.title = tr("拖动调整图片宽度");
-      handle.addEventListener("mousedown", (e) => {
+      handle.addEventListener("pointerdown", (e) => {
+        if (view.state.readOnly) return;
         e.preventDefault();
         e.stopPropagation();
+        this.cleanupDrag?.();
+        const pointerId = e.pointerId;
         const startX = e.clientX;
         const startW = img.getBoundingClientRect().width || this.width || 320;
         const maxW = Math.max(240, view.contentDOM.clientWidth - 16);
         let curW = startW;
         wrap.classList.add("resizing");
-        const onMove = (mv: MouseEvent) => {
+        try { handle.setPointerCapture(pointerId); } catch { /* ignore */ }
+
+        const onMove = (mv: PointerEvent) => {
+          if (mv.pointerId !== pointerId) return;
           curW = Math.max(80, Math.min(maxW, Math.round(startW + (mv.clientX - startX))));
           img.style.width = `${curW}px`;
           img.style.height = "";
           img.style.maxHeight = "none";
           view.requestMeasure();
         };
-        const onUp = () => {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
+        const stop = (commitResize: boolean) => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onCancel);
+          window.removeEventListener("blur", onCancel);
+          try { if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId); } catch { /* ignore */ }
           wrap.classList.remove("resizing");
-          if (Math.abs(curW - startW) < 4) return;
+          this.cleanupDrag = null;
+          if (!commitResize || view.state.readOnly || Math.abs(curW - startW) < 4) return;
           try {
             const from = view.posAtDOM(wrap);
             if (view.state.doc.sliceString(from, from + this.raw.length) === this.raw) {
@@ -325,14 +343,24 @@ class ImageWidget extends WidgetType {
             }
           } catch { /* 节点已不在文档中 */ }
         };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        const onUp = (ev: PointerEvent) => { if (ev.pointerId === pointerId) stop(true); };
+        const onCancel = () => stop(false);
+        this.cleanupDrag = onCancel;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+        window.addEventListener("blur", onCancel);
       });
       frame.appendChild(handle);
     }
 
     wrap.appendChild(frame);
+    let disposed = false;
+    const prevCleanup = () => { disposed = true; };
+    const origDestroy = this.cleanupDrag;
+    this.cleanupDrag = () => { prevCleanup(); origDestroy?.(); };
     void this.src.then((u) => {
+      if (disposed || !wrap.isConnected) return;
       if (u) {
         loadedUrl = u;
         img.src = u;
@@ -344,6 +372,10 @@ class ImageWidget extends WidgetType {
       }
     }).catch(() => undefined);
     return wrap;
+  }
+  destroy() {
+    this.cleanupDrag?.();
+    this.cleanupDrag = null;
   }
   ignoreEvent() { return true; }
 }
@@ -624,9 +656,12 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             const label = doc.sliceString(marks[0].to, marks[1].from);
             if (name === "Image") {
               if (shows(n.from, n.to)) return;
-              const src = /^https?:/i.test(href) ? (o.library?null:Promise.resolve(href)) : o.imageURL(decodeSafe(href));
+              const isExt = /^https?:/i.test(href);
+              const decoded = isExt ? href : decodeSafe(href);
+              const src = isExt ? (o.library ? null : Promise.resolve(href)) : o.imageURL(decoded);
+              const key = isExt ? `ext:${href}` : (o.imageKey?.(decoded) ?? `local:${decoded}:${src ? "1" : "0"}`);
               const spec = parseImageSpec(label);
-              decos.push(Decoration.replace({ widget: new ImageWidget(href, spec.alt, src, spec.width, spec.height, doc.sliceString(n.from, n.to), o.onImageClick) }).range(n.from, n.to));
+              decos.push(Decoration.replace({ widget: new ImageWidget(href, spec.alt, src, spec.width, spec.height, doc.sliceString(n.from, n.to), state.readOnly, key, o.onImageClick) }).range(n.from, n.to));
               return false;
             }
             decos.push(Decoration.mark({ class: "cm-link", attributes: { "data-href": href } }).range(marks[0].to, marks[1].from));
@@ -660,7 +695,9 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (m[1] && IMG_EXT.test(target)) {
         if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }
         const spec = parseImageSpec(alias ?? "");
-        decos.push(Decoration.replace({ widget: new ImageWidget(target, spec.alt, o.imageURL(target), spec.width, spec.height, m[0], o.onImageClick) }).range(a, b));
+        const src = o.imageURL(target);
+        const key = o.imageKey?.(target) ?? `wiki:${target}:${src ? "1" : "0"}`;
+        decos.push(Decoration.replace({ widget: new ImageWidget(target, spec.alt, src, spec.width, spec.height, m[0], state.readOnly, key, o.onImageClick) }).range(a, b));
         continue;
       }
       if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }

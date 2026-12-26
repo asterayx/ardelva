@@ -52,8 +52,24 @@ function splitInlineList(s: string): string[] {
   return out.map(unquote).map((x) => x.trim()).filter((x) => x !== "");
 }
 
+function hasUnquotedInlineComment(v: string): boolean {
+  let q: string | null = null;
+  for (let i = 0; i < v.length; i++) {
+    const ch = v[i];
+    if (q) {
+      if (ch === "\\" && q === '"') { i++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (ch === "#" && (i === 0 || v[i - 1] === " " || v[i - 1] === "\t")) return true;
+  }
+  return false;
+}
+
 function scalar(key: string, v: string): { type: PropType; value: PropValue } | null {
   if (v === "" || v === "~" || v === "null") return { type: LIST_KEYS.has(key.toLowerCase()) ? "list" : "text", value: LIST_KEYS.has(key.toLowerCase()) ? [] : null };
+  if (hasUnquotedInlineComment(v)) return null; // 行尾注释保留为 raw，避免把注释当成标签或值
   if (v.startsWith("[")) {
     if (!v.endsWith("]")) return null;
     return { type: "list", value: splitInlineList(v.slice(1, -1)) };
@@ -67,7 +83,6 @@ function scalar(key: string, v: string): { type: PropType; value: PropValue } | 
     return { type: "list", value: quoted ? [u] : u.split(key.toLowerCase() === "tags" ? /[,\s]+/ : /,/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean) };
   }
   if (quoted) return { type: "text", value: u };
-  if (/^\s*#/.test(v) || / #/.test(v)) return null; // 行尾注释
   if (v === "true" || v === "false") return { type: "checkbox", value: v === "true" };
   if (NUMBER.test(v)) return { type: "number", value: Number(v) };
   if (DATE.test(v)) return { type: "date", value: v };
@@ -90,13 +105,17 @@ export function parseProperties(fm: string): Prop[] | null {
     // 下面跟着「  - 项」的块状列表
     if (v === "" && i + 1 < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[i + 1])) {
       const items: string[] = [];
+      const firstIndent = (/^([ \t]*)-/.exec(lines[i + 1])?.[1] ?? "");
       let j = i + 1;
       while (j < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[j])) {
+        const ind = (/^([ \t]*)-/.exec(lines[j])?.[1] ?? "");
+        if (ind !== firstIndent) return null; // 不同缩进的嵌套列表不扁平化
         const item = lines[j].replace(/^[ \t]*-[ \t]*/, "").trim();
-        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item)) return null;
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item)) return null;
         if (item) items.push(unquote(item).replace(key.toLowerCase() === "tags" ? /^#/ : /^$/, ""));
         j++;
       }
+      if (j < lines.length && /^[ \t]+\S/.test(lines[j])) return null;
       out.push({ key, type: "list", value: items, raw: lines.slice(i, j).join("\n") });
       i = j - 1;
       continue;
@@ -146,13 +165,23 @@ export function serializeProperties(props: Prop[]): string {
   return props.map(serializeProp).join("\n");
 }
 
+function detectEol(md: string): string {
+  const nl = md.indexOf("\n");
+  return nl > 0 && md[nl - 1] === "\r" ? "\r\n" : "\n";
+}
+
+function withEol(text: string, eol: string): string {
+  return eol === "\n" ? text.replace(/\r\n/g, "\n") : text.replace(/\r?\n/g, eol);
+}
+
 /// 用 props 替换笔记的 frontmatter；props 为空时去掉 frontmatter
 export function setFrontmatter(md: string, props: Prop[]): string {
+  const eol = detectEol(md);
   const cur = splitFrontmatterBlock(md);
   const body = cur ? md.slice(cur.end) : md;
-  if (!props.length) return body.replace(/^\n/, "");
-  const fm = `---\n${serializeProperties(props)}\n---\n`;
-  return fm + (cur ? body : body ? "\n" + body : "");
+  if (!props.length) return body.replace(/^\r?\n/, "");
+  const fm = withEol(`---\n${serializeProperties(props)}\n---\n`, eol);
+  return fm + (cur ? body : body ? eol + body : "");
 }
 
 /// 把值换成另一种类型（界面上改类型时用），尽量保留内容
@@ -168,7 +197,7 @@ export function convertValue(v: PropValue, to: PropType): PropValue {
   }
 }
 
-/// 容错 Frontmatter 条目：标准字段进入可视化面板，注释 / 多行标量（| >） / 嵌套对象按原位置无损保留
+/// 容错 Frontmatter 条目：标准字段进入可视化面板，注释 / 多行标量（| >） / 嵌套对象 / 重复键按原位置无损保留
 export type FrontmatterEntry =
   | { kind: "prop"; prop: Prop }
   | { kind: "raw"; raw: string; key?: string; comment?: boolean };
@@ -176,7 +205,9 @@ export type FrontmatterEntry =
 export function parseFrontmatterEntries(fm: string): FrontmatterEntry[] {
   const lines = fm.split(/\r?\n/);
   const out: FrontmatterEntry[] = [];
-  const seenKeys = new Set<string>();
+  const keyCounts = new Map<string, number>();
+  const bump = (k: string) => { if (k) keyCounts.set(k, (keyCounts.get(k) ?? 0) + 1); };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) {
@@ -194,25 +225,27 @@ export function parseFrontmatterEntries(fm: string): FrontmatterEntry[] {
     }
     const key = unquote(m[1]).trim();
     const v = (m[2] ?? "").trim();
-    const isDuplicate = !key || seenKeys.has(key);
 
     // 块状列表或嵌套/多行块：先确定该 key 的完整行范围
     const isMultilineHeader = v === "" || /^[|>][+-]?\d*$/.test(v);
     let end = i + 1;
     if (v === "" && end < lines.length && /^[ \t]*-([ \t]|$)/.test(lines[end])) {
-      // 块状列表
+      // 块状列表：仅当所有项同缩进、无嵌套映射/数组且无行尾注释时提升为可编辑字段
       const items: string[] = [];
+      const firstIndent = (/^([ \t]*)-/.exec(lines[end])?.[1] ?? "");
       let complex = false;
-      while (end < lines.length && (/^[ \t]*-([ \t]|$)/.test(lines[end]) || /^[ \t]{2,}\S/.test(lines[end]))) {
+      while (end < lines.length && (/^[ \t]*-([ \t]|$)/.test(lines[end]) || /^[ \t]+\S/.test(lines[end]))) {
         if (!/^[ \t]*-([ \t]|$)/.test(lines[end])) { complex = true; end++; continue; }
+        const ind = (/^([ \t]*)-/.exec(lines[end])?.[1] ?? "");
+        if (ind !== firstIndent) { complex = true; end++; continue; }
         const item = lines[end].replace(/^[ \t]*-[ \t]*/, "").trim();
-        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item)) complex = true;
+        if (item.startsWith("[") || item.startsWith("{") || /^[^"'][^:]*:\s/.test(item) || hasUnquotedInlineComment(item)) complex = true;
         else if (item) items.push(unquote(item).replace(key.toLowerCase() === "tags" ? /^#/ : /^$/, ""));
         end++;
       }
       const raw = lines.slice(i, end).join("\n");
-      if (!complex && !isDuplicate) {
-        seenKeys.add(key);
+      bump(key);
+      if (!complex && key) {
         out.push({ kind: "prop", prop: { key, type: "list", value: items, raw } });
       } else {
         out.push({ kind: "raw", key: key || undefined, raw });
@@ -225,21 +258,27 @@ export function parseFrontmatterEntries(fm: string): FrontmatterEntry[] {
       while (end < lines.length && (/^[ \t]+\S/.test(lines[end]) || (isMultilineHeader && lines[end].trim() === "" && end + 1 < lines.length && /^[ \t]+\S/.test(lines[end + 1])))) {
         end++;
       }
+      bump(key);
       out.push({ kind: "raw", key: key || undefined, raw: lines.slice(i, end).join("\n") });
-      if (key) seenKeys.add(key);
       i = end - 1;
       continue;
     }
-    const s = isDuplicate ? null : scalar(key, v);
+    bump(key);
+    const s = key ? scalar(key, v) : null;
     if (!s) {
       out.push({ kind: "raw", key: key || undefined, raw: line });
-      if (key) seenKeys.add(key);
       continue;
     }
-    seenKeys.add(key);
     out.push({ kind: "prop", prop: { key, ...s, raw: line } });
   }
-  return out;
+
+  // 重复键的全部出现均降级保留为 raw，避免只把后项留 raw 而误改前项
+  return out.map((entry) => {
+    if (entry.kind === "prop" && (keyCounts.get(entry.prop.key) ?? 0) > 1) {
+      return { kind: "raw", key: entry.prop.key, raw: entry.prop.raw ?? serializeProp(entry.prop) };
+    }
+    return entry;
+  });
 }
 
 export function serializeFrontmatterEntries(entries: FrontmatterEntry[]): string {
@@ -247,10 +286,11 @@ export function serializeFrontmatterEntries(entries: FrontmatterEntry[]): string
 }
 
 export function setFrontmatterEntries(md: string, entries: FrontmatterEntry[]): string {
+  const eol = detectEol(md);
   const cur = splitFrontmatterBlock(md);
   const body = cur ? md.slice(cur.end) : md;
   const meaningful = entries.some((e) => e.kind === "prop" || e.raw.trim() !== "");
-  if (!meaningful) return body.replace(/^\n/, "");
-  const fm = `---\n${serializeFrontmatterEntries(entries)}\n---\n`;
-  return fm + (cur ? body : body ? "\n" + body : "");
+  if (!meaningful) return body.replace(/^\r?\n/, "");
+  const fm = withEol(`---\n${serializeFrontmatterEntries(entries)}\n---\n`, eol);
+  return fm + (cur ? body : body ? eol + body : "");
 }

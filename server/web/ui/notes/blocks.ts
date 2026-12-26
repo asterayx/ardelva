@@ -4,8 +4,11 @@
 import { isExternalLink, openExternal } from "../../lib/links";
 import { saveBlobUrl } from "../../lib/api";
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, MapMode, type Range, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+
+/// 设置或附件变了，重新排版实时预览与块级组件
+export const refreshPreview = StateEffect.define<null>();
 import katex from "katex";
 import { createRoot, type Root } from "react-dom/client";
 import { createElement } from "react";
@@ -134,7 +137,9 @@ class HtmlEmbedWidget extends WidgetType {
   root: Root | null = null;
   private resize: ResizeObserver | null = null;
   constructor(readonly note: NoteMeta) { super(); }
-  eq(o: HtmlEmbedWidget) { return o.note.id === this.note.id && o.note.rev === this.note.rev; }
+  eq(o: HtmlEmbedWidget) {
+    return o.note.id === this.note.id && o.note.rev === this.note.rev && o.note.hash === this.note.hash && o.note.path === this.note.path;
+  }
   toDOM(view: EditorView) {
     const d = document.createElement("div");
     d.className = "cm-html-block";
@@ -381,8 +386,8 @@ const ALIGN_TITLE: Record<"left" | "center" | "right", string> = { left: "这一
 /// 表格：所见即所得。点单元格直接改（Tab / Shift+Tab 左右换格，Enter 到下一行，最后一格再按会加一行，Esc 离开），
 /// 上方工具条插入 / 删除行列、改这一列的对齐，「原文」进入 Markdown 编辑。改完（离开表格或改结构时）整张表写回原文，可以撤销。
 class TableWidget extends WidgetType {
-  constructor(readonly source: string, readonly o: LiveOptions) { super(); }
-  eq(other: TableWidget) { return other.source === this.source; }
+  constructor(readonly source: string, readonly o: LiveOptions, readonly readOnly: boolean) { super(); }
+  eq(other: TableWidget) { return other.source === this.source && other.readOnly === this.readOnly; }
   toDOM(view: EditorView) {
     const source = this.source, o = this.o;
     let model = parseTable(source);
@@ -392,6 +397,7 @@ class TableWidget extends WidgetType {
     wrap.className = "cm-table-w";
     const bar = document.createElement("div");
     bar.className = "cm-table-bar";
+    if (this.readOnly) bar.hidden = true;
     const scroll = document.createElement("div");
     scroll.className = "cm-table-scroll";
     const table = document.createElement("table");
@@ -416,6 +422,7 @@ class TableWidget extends WidgetType {
         row.forEach((_, c) => {
           const td = document.createElement(r === 0 ? "th" : "td");
           td.addEventListener("mousedown", (e) => {
+            if (view.state.readOnly) return;
             e.stopPropagation();
             if (cur && cur.r === r && cur.c === c) return;
             e.preventDefault();
@@ -441,6 +448,7 @@ class TableWidget extends WidgetType {
     };
     // 整张表写回原文；focus：重新渲染后接着编辑的格
     const commit = (focus?: { r: number; c: number; select?: boolean }) => {
+      if (view.state.readOnly) return;
       const md = tableMarkdown(model);
       if (md === source) { if (focus) edit(focus.r, focus.c, focus.select); return; }
       let from: number;
@@ -459,7 +467,7 @@ class TableWidget extends WidgetType {
       const doc = view.state.doc;
       const end = from + (doc.sliceString(from, from + md.length) === md ? md.length : source.length);
       if (before) view.dispatch({ selection: { anchor: Math.max(0, from - 1) }, scrollIntoView: true });
-      else {
+      else if (!view.state.readOnly) {
         // 表格后面要隔一个空行，光标放在空行下面那一行：接着写的字不会被当成表格的一行
         let k = 0;
         while (k < 3 && doc.sliceString(end + k, end + k + 1) === "\n") k++;
@@ -469,23 +477,65 @@ class TableWidget extends WidgetType {
       view.focus();
     };
 
+    const htmlCellText = (cell: Element): string => {
+      const cloneEl = cell.cloneNode(true) as Element;
+      cloneEl.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+      cloneEl.querySelectorAll("p, div, li").forEach((el, idx) => {
+        if (idx > 0) el.before("\n");
+      });
+      return (cloneEl.textContent ?? "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    };
+
     const parseHtmlTableGrid = (html: string): string[][] | null => {
       if (!html.includes("<tr") && !html.includes("<TR")) return null;
       try {
         const doc = new DOMParser().parseFromString(html, "text/html");
-        const trs = Array.from(doc.querySelectorAll("tr"));
-        if (!trs.length) return null;
-        const grid = trs.map((tr) =>
-          Array.from(tr.children).map((cell) => (cell.textContent ?? "").replace(/\r?\n/g, " ").trim()),
-        );
-        if (grid.length === 1 && grid[0].length <= 1) return null;
-        return grid;
+        const tableEl = doc.querySelector("table");
+        const trs = Array.from((tableEl ?? doc).querySelectorAll("tr"));
+        if (!trs.length || trs.length > 500) return null;
+        const grid: string[][] = [];
+        const occupied: boolean[][] = [];
+        const ensureRow = (ri: number) => {
+          while (grid.length <= ri) grid.push([]);
+          while (occupied.length <= ri) occupied.push([]);
+        };
+        for (let rIdx = 0; rIdx < trs.length; rIdx++) {
+          ensureRow(rIdx);
+          const cells = Array.from(trs[rIdx].children).filter((el) => el.tagName === "TD" || el.tagName === "TH");
+          let cIdx = 0;
+          for (const cell of cells) {
+            while (occupied[rIdx][cIdx]) cIdx++;
+            const colspan = Math.max(1, Math.min(100, parseInt(cell.getAttribute("colspan") || "1", 10) || 1));
+            const rowspan = Math.max(1, Math.min(500, parseInt(cell.getAttribute("rowspan") || "1", 10) || 1));
+            const text = htmlCellText(cell);
+            for (let dr = 0; dr < rowspan; dr++) {
+              const tr = rIdx + dr;
+              if (tr >= 500) break;
+              ensureRow(tr);
+              for (let dc = 0; dc < colspan; dc++) {
+                const tc = cIdx + dc;
+                if (tc >= 100) break;
+                occupied[tr][tc] = true;
+                grid[tr][tc] = dr === 0 && dc === 0 ? text : "";
+              }
+            }
+            cIdx += colspan;
+          }
+        }
+        const maxCols = Math.max(...grid.map((row) => row.length), 0);
+        if (!grid.length || (grid.length === 1 && maxCols <= 1)) return null;
+        return grid.map((row) => Array.from({ length: maxCols }, (_, i) => row[i] ?? ""));
       } catch {
         return null;
       }
     };
 
     const edit = (r: number, c: number, select = false) => {
+      if (view.state.readOnly) return;
       finish();
       const td = cellEl(r, c);
       if (!td) return;
@@ -503,6 +553,7 @@ class TableWidget extends WidgetType {
       const fit = () => { ta.style.height = "auto"; ta.style.height = `${ta.scrollHeight}px`; };
       ta.addEventListener("input", () => { fit(); });
       ta.addEventListener("paste", (e) => {
+        if (view.state.readOnly) return;
         const html = e.clipboardData?.getData("text/html") ?? "";
         const plain = e.clipboardData?.getData("text/plain") ?? "";
         const grid = parseHtmlTableGrid(html) ?? parseTsvGrid(plain);
@@ -553,6 +604,7 @@ class TableWidget extends WidgetType {
     };
     const at = () => cur ?? last;
     const structural = (f: (p: { r: number; c: number }) => { r: number; c: number }) => {
+      if (view.state.readOnly) return;
       const p = at();
       finish();
       const focus = f(p);
@@ -571,7 +623,7 @@ class TableWidget extends WidgetType {
     const sep2 = document.createElement("span");
     sep2.className = "sep";
     bar.append(sep2);
-    btn(tl("原文"), tl("编辑表格的 Markdown 原文"), () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
+    btn(tl("原文"), tl("编辑表格的 Markdown 原文"), () => { if (view.state.readOnly) return; finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
     if(!o.library && !view.state.readOnly) btn(tl("转成表格…"), tl("升级成正式的表格：列有类型，可以筛选、统计、画图，助理也能查询和记录"), () => convert(), "convert");
     // 转成表格：表名默认用表格上面最近的标题，没有就用笔记名；成功后这里换成 ```view 嵌入（可以撤销）
     const convert = () => {
@@ -729,14 +781,15 @@ class PagesQueryWidget extends WidgetType {
 class PropertiesWidget extends WidgetType {
   private root: Root | null = null;
   private resize: ResizeObserver | null = null;
-  constructor(readonly fm: string, readonly props: Prop[], readonly entries: FrontmatterEntry[], readonly tags?: string[]) { super(); }
-  eq(other: PropertiesWidget) { return other.fm === this.fm; }
+  constructor(readonly fm: string, readonly props: Prop[], readonly entries: FrontmatterEntry[], readonly readOnly: boolean, readonly noteId?: string, readonly tags?: string[]) { super(); }
+  eq(other: PropertiesWidget) { return other.fm === this.fm && other.readOnly === this.readOnly && other.noteId === this.noteId; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-props-w";
     this.root = createRoot(dom);
     // 失去焦点时提交可能发生在编辑器更新途中（比如面板正被移除），放到下一轮再改；属性已经被别处改过就不覆盖
     const apply = (entries: FrontmatterEntry[]) => {
+      if (view.state.readOnly) return;
       const doc = view.state.doc.toString();
       const cur = splitFrontmatterBlock(doc);
       if ((cur?.fm ?? null) !== this.fm) return;
@@ -746,15 +799,17 @@ class PropertiesWidget extends WidgetType {
       view.dispatch({ changes: { from: 0, to: end, insert: head } });
     };
     const commitEntries = (entries: FrontmatterEntry[]) => {
+      if (view.state.readOnly) return;
       try { apply(entries); } catch { setTimeout(() => apply(entries), 0); }
     };
     this.root.render(createElement(PropertiesPanel, {
       props: this.props,
       entries: this.entries,
       tags: this.tags,
+      noteId: this.noteId,
       onChange: (props) => commitEntries(props.map((prop) => ({ kind: "prop", prop }))),
       onChangeEntries: commitEntries,
-      onRaw: () => { view.dispatch({ selection: { anchor: 4 } }); view.focus(); },
+      onRaw: () => { if (view.state.readOnly) return; view.dispatch({ selection: { anchor: 4 } }); view.focus(); },
     }));
     this.resize = observeResize(dom, view);
     return dom;
@@ -771,7 +826,9 @@ export const toggleCallout = StateEffect.define<number>();
 export const calloutToggled = StateField.define<number[]>({
   create: () => [],
   update(v, tr) {
-    let out = tr.docChanged ? v.map((p) => tr.changes.mapPos(p)) : v;
+    let out = tr.docChanged
+      ? [...new Set(v.map((p) => tr.changes.mapPos(p, 1, MapMode.TrackDel)).filter((p): p is number => p !== null))]
+      : v;
     for (const e of tr.effects) if (e.is(toggleCallout)) out = out.includes(e.value) ? out.filter((x) => x !== e.value) : [...out, e.value];
     return out;
   },
@@ -929,11 +986,11 @@ export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: (
   return { blocks, pageProps };
 }
 
-function computeBlockMask(blocks: ParsedBlock[], state: EditorState, toggled: number[], hostId: string): string {
+function computeBlockMask(blocks: ParsedBlock[], state: EditorState, toggled: number[], hostNote: NoteMeta | null, o: LiveOptions): string {
   const ro = state.readOnly;
   const sel = state.selection.ranges;
   const touched = (from: number, to: number) => !ro && sel.some((r) => r.from <= to && r.to >= from);
-  let mask = `${ro ? "R" : "E"}:${hostId}:`;
+  let mask = `${ro ? "R" : "E"}:${hostNote?.id ?? ""}:${hostNote?.path ?? ""}:`;
   for (const b of blocks) {
     if (b.kind === "jot") continue;
     if (b.kind === "frontmatter") {
@@ -943,6 +1000,9 @@ function computeBlockMask(blocks: ParsedBlock[], state: EditorState, toggled: nu
       const isToggled = toggled.includes(b.from);
       const folded = b.flag === "-" ? !isToggled : isToggled;
       mask += folded && !touched(b.from, b.to) ? "F" : "O";
+    } else if (b.kind === "embed") {
+      const emFile = !o.library && isHtmlFile(b.target) ? fileByName(b.target, hostNote?.path) : undefined;
+      mask += touched(b.from, b.to) ? "1" : `0[${emFile ? `${emFile.id}:${emFile.rev}:${emFile.hash}` : "-"}]`;
     } else {
       mask += touched(b.from, b.to) ? "1" : "0";
     }
@@ -961,14 +1021,14 @@ function buildDecorations(scanned: ScannedDoc, state: EditorState, o: LiveOption
   for (const b of scanned.blocks) {
     switch (b.kind) {
       case "table":
-        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new TableWidget(b.source, o), block: true }).range(b.from, b.to));
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new TableWidget(b.source, o, ro), block: true }).range(b.from, b.to));
         break;
       case "frontmatter": {
         const inside = sel.some((r) => r.from > 0 && r.from < b.to);
         if (ro) decos.push(Decoration.replace({ block: true }).range(b.from, b.to));
         else if (!inside) {
           decos.push(Decoration.replace({
-            widget: new PropertiesWidget(b.fm, b.props, b.entries, o.library ? [...new Set(o.library.list().flatMap((n) => n.tags))] : undefined),
+            widget: new PropertiesWidget(b.fm, b.props, b.entries, ro, hostNote?.id, o.library ? [...new Set(o.library.list().flatMap((n) => n.tags))] : undefined),
             block: true,
           }).range(b.from, b.to));
         }
@@ -1040,7 +1100,7 @@ export function blockPreview(o: LiveOptions, host: () => NoteMeta | null) {
   const createState = (state: EditorState): BlockFieldState => {
     const scanned = scanStructuralBlocks(state, o, host);
     const toggled = state.field(calloutToggled, false) ?? [];
-    const mask = computeBlockMask(scanned.blocks, state, toggled, host()?.id ?? "");
+    const mask = computeBlockMask(scanned.blocks, state, toggled, host(), o);
     return { scanned, mask, decos: buildDecorations(scanned, state, o, host) };
   };
   return [
@@ -1052,10 +1112,11 @@ export function blockPreview(o: LiveOptions, host: () => NoteMeta | null) {
         if (tr.docChanged || treeChanged) return createState(tr.state);
         const roChanged = tr.startState.readOnly !== tr.state.readOnly;
         const calloutChanged = tr.effects.some((e) => e.is(toggleCallout));
-        if (!tr.selection && !roChanged && !calloutChanged) return value;
+        const refreshed = tr.effects.some((e) => e.is(refreshPreview));
+        if (!tr.selection && !roChanged && !calloutChanged && !refreshed) return value;
         const toggled = tr.state.field(calloutToggled, false) ?? [];
-        const mask = computeBlockMask(value.scanned.blocks, tr.state, toggled, host()?.id ?? "");
-        if (mask === value.mask && !calloutChanged) return value;
+        const mask = computeBlockMask(value.scanned.blocks, tr.state, toggled, host(), o);
+        if (mask === value.mask && !calloutChanged && !refreshed) return value;
         return { scanned: value.scanned, mask, decos: buildDecorations(value.scanned, tr.state, o, host) };
       },
       provide: (f) => EditorView.decorations.from(f, (v) => v.decos),

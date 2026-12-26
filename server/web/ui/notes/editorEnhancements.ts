@@ -144,7 +144,55 @@ function lineIndentWidth(text: string): number {
   return w;
 }
 
-/// 纯函数计算某一行（1-based）可折叠的文档字符范围（供 foldService 与单测共用）
+interface FoldIndex {
+  /** 1-based line -> 1 if inside fenced code block */
+  inFence: Uint8Array;
+  /** ordered headings outside code fences */
+  headings: { line: number; level: number }[];
+}
+
+const foldIndexCache = new WeakMap<EditorState["doc"], FoldIndex>();
+
+function parseFenceOpen(text: string): { ch: string; len: number } | null {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+  if (!m) return null;
+  if (m[1][0] === "`" && m[2].includes("`")) return null;
+  return { ch: m[1][0], len: m[1].length };
+}
+
+function isFenceClose(text: string, open: { ch: string; len: number }): boolean {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(text);
+  return !!m && m[1][0] === open.ch && m[1].length >= open.len;
+}
+
+function getFoldIndex(doc: EditorState["doc"]): FoldIndex {
+  const cached = foldIndexCache.get(doc);
+  if (cached) return cached;
+  const inFence = new Uint8Array(doc.lines + 1);
+  const headings: { line: number; level: number }[] = [];
+  let fence: { ch: string; len: number } | null = null;
+  for (let i = 1; i <= doc.lines; i++) {
+    const lt = doc.line(i).text;
+    if (!fence) {
+      const open = parseFenceOpen(lt);
+      if (open) {
+        fence = open;
+        inFence[i] = 1;
+        continue;
+      }
+      const hm = /^(#{1,6})[ \t]+\S/.exec(lt);
+      if (hm) headings.push({ line: i, level: hm[1].length });
+    } else {
+      inFence[i] = 1;
+      if (isFenceClose(lt, fence)) fence = null;
+    }
+  }
+  const idx: FoldIndex = { inFence, headings };
+  foldIndexCache.set(doc, idx);
+  return idx;
+}
+
+/// 纯函数计算某一行（1-based）可折叠的文档字符范围（按 Text WeakMap 缓存围栏与标题索引，支持严格围栏长度匹配）
 export function markdownFoldRange(doc: EditorState["doc"], lineNumber: number): { from: number; to: number } | null {
   if (lineNumber < 1 || lineNumber > doc.lines) return null;
   const startLine = doc.line(lineNumber);
@@ -153,32 +201,29 @@ export function markdownFoldRange(doc: EditorState["doc"], lineNumber: number): 
   // 1) ATX 标题（# ~ ######）：折叠到下一个同级或更高级标题之前
   const heading = /^(#{1,6})[ \t]+\S/.exec(text);
   if (heading) {
-    // 跳过代码块里的 `# 注释`
-    let inFence: string | null = null;
-    for (let i = 1; i < lineNumber; i++) {
-      const fm = /^\s*(`{3,}|~{3,})/.exec(doc.line(i).text);
-      if (fm) {
-        if (!inFence) inFence = fm[1][0];
-        else if (fm[1][0] === inFence) inFence = null;
-      }
-    }
-    if (inFence) return null;
+    const idx = getFoldIndex(doc);
+    if (idx.inFence[lineNumber]) return null;
 
     const level = heading[1].length;
-    let endLine = lineNumber;
-    let fence: string | null = null;
-    for (let i = lineNumber + 1; i <= doc.lines; i++) {
-      const lt = doc.line(i).text;
-      const fm = /^\s*(`{3,}|~{3,})/.exec(lt);
-      if (fm) {
-        if (!fence) fence = fm[1][0];
-        else if (fm[1][0] === fence) fence = null;
+    // 二分找到当前标题在 headings 数组中的位置，O(log H) + 短遍历，避免 5000 标题重复全扫
+    let lo = 0;
+    let hi = idx.headings.length - 1;
+    let pos = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const cur = idx.headings[mid].line;
+      if (cur === lineNumber) { pos = mid; break; }
+      if (cur < lineNumber) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    let endLine = doc.lines;
+    if (pos >= 0) {
+      for (let k = pos + 1; k < idx.headings.length; k++) {
+        if (idx.headings[k].level <= level) {
+          endLine = idx.headings[k].line - 1;
+          break;
+        }
       }
-      if (!fence) {
-        const nextH = /^(#{1,6})[ \t]+\S/.exec(lt);
-        if (nextH && nextH[1].length <= level) break;
-      }
-      endLine = i;
     }
     // 去掉章节末尾多余空行，保留视觉间隔
     while (endLine > lineNumber && doc.line(endLine).text.trim() === "") endLine--;
@@ -189,17 +234,14 @@ export function markdownFoldRange(doc: EditorState["doc"], lineNumber: number): 
   // 2) 嵌套列表项：折叠其更深缩进的子树
   const list = parseListLine(text);
   if (list) {
+    const idx = getFoldIndex(doc);
+    if (idx.inFence[lineNumber]) return null;
     const baseIndent = lineIndentWidth(text);
-    let endLine = lineNumber;
     let lastContentLine = lineNumber;
     for (let i = lineNumber + 1; i <= doc.lines; i++) {
       const lt = doc.line(i).text;
-      if (lt.trim() === "") {
-        endLine = i;
-        continue;
-      }
+      if (lt.trim() === "") continue;
       if (lineIndentWidth(lt) > baseIndent) {
-        endLine = i;
         lastContentLine = i;
       } else {
         break;
@@ -238,18 +280,35 @@ export function markdownFoldingExtension(): Extension {
 
 // MARK: 3. 本地化文内查找与替换面板
 
-function countMatches(state: EditorState, query: SearchQuery): { total: number; current: number; capped: boolean } {
+function isUnsafeSearchRegex(pattern: string): boolean {
+  if (pattern.length > 200) return true;
+  // 检测典型嵌套量词回溯模式，例如 (a+)+ / (.*a){2,}
+  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]/.test(pattern)) return true;
+  if (/\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)\s*[+*{]/.test(pattern)) return true;
+  return false;
+}
+
+function countMatches(state: EditorState, query: SearchQuery): { total: number; current: number; capped: boolean; unsafe?: boolean } {
   if (!query.valid || !query.search) return { total: 0, current: 0, capped: false };
+  if (query.regexp && isUnsafeSearchRegex(query.search)) {
+    return { total: 0, current: 0, capped: true, unsafe: true };
+  }
   const cursor = query.getCursor(state.doc);
   const sel = state.selection.main;
   let total = 0;
   let current = 0;
   const CAP = 1000;
+  const BUDGET_MS = 12;
+  const started = typeof performance !== "undefined" ? performance.now() : Date.now();
   for (let step = cursor.next(); !step.done; step = cursor.next()) {
     total++;
     if (step.value.from === sel.from && step.value.to === sel.to) current = total;
     else if (!current && step.value.from >= sel.from) current = total;
     if (total >= CAP) return { total: CAP, current, capped: true };
+    if ((total & 31) === 0) {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now - started > BUDGET_MS) return { total: total + 1, current, capped: true };
+    }
   }
   return { total, current, capped: false };
 }
@@ -268,6 +327,7 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   toggleRep.className = "cm-search-icon-btn";
   toggleRep.textContent = "▸";
   toggleRep.title = tr("展开替换");
+  toggleRep.setAttribute("aria-expanded", "false");
 
   const searchInput = document.createElement("input");
   searchInput.type = "text";
@@ -359,12 +419,17 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   row2.append(replaceInput, repOneBtn, repAllBtn);
   dom.append(row1, row2);
 
-  toggleRep.addEventListener("click", () => {
-    if (view.state.readOnly) return;
-    showReplace = !showReplace;
+  const setReplaceVisible = (visible: boolean) => {
+    showReplace = visible && !view.state.readOnly;
     row2.hidden = !showReplace;
     toggleRep.textContent = showReplace ? "▾" : "▸";
     toggleRep.title = showReplace ? tr("收起替换") : tr("展开替换");
+    toggleRep.setAttribute("aria-expanded", showReplace ? "true" : "false");
+  };
+
+  toggleRep.addEventListener("click", () => {
+    if (view.state.readOnly) return;
+    setReplaceVisible(!showReplace);
     if (showReplace) replaceInput.focus();
   });
 
@@ -384,7 +449,7 @@ export function createNoteSearchPanel(view: EditorView): Panel {
     syncToggles();
     const ro = view.state.readOnly;
     toggleRep.hidden = ro;
-    if (ro && showReplace) { showReplace = false; row2.hidden = true; }
+    if (ro) setReplaceVisible(false);
     if (!q.search) {
       countEl.textContent = "";
       countEl.classList.remove("empty");
@@ -392,8 +457,11 @@ export function createNoteSearchPanel(view: EditorView): Panel {
       countEl.textContent = tr("语法无效");
       countEl.classList.add("empty");
     } else {
-      const { total, current, capped } = countMatches(view.state, q);
-      if (total === 0) {
+      const { total, current, capped, unsafe } = countMatches(view.state, q);
+      if (unsafe) {
+        countEl.textContent = tr("正则过复杂");
+        countEl.classList.add("empty");
+      } else if (total === 0) {
         countEl.textContent = tr("无匹配");
         countEl.classList.add("empty");
       } else {
@@ -424,6 +492,7 @@ export function createNoteSearchPanel(view: EditorView): Panel {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
+      if (view.state.readOnly) return;
       commitQuery();
       if (e.altKey || e.metaKey || e.ctrlKey) replaceAll(view);
       else replaceNext(view);
@@ -474,6 +543,22 @@ export function countDocumentStats(raw: string, stripFrontmatter = true): Docume
 
 // MARK: 5. 结构化块 / 列表子树上移与下移（Alt+↑ / Alt+↓）
 
+function findFenceBlockAt(lines: string[], targetLine: number): [number, number] | null {
+  let open: { start: number; ch: string; len: number } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (!open) {
+      const f = parseFenceOpen(lines[i]);
+      if (f) open = { start: i, ch: f.ch, len: f.len };
+    } else if (isFenceClose(lines[i], open)) {
+      if (targetLine >= open.start && targetLine <= i) return [open.start, i];
+      open = null;
+    }
+    if (!open && i > targetLine) break;
+  }
+  if (open && targetLine >= open.start) return [open.start, lines.length - 1];
+  return null;
+}
+
 function findStructuredBlockRange(lines: string[], fromLine: number, toLine: number): [number, number] {
   if (fromLine !== toLine) {
     // 若末行是列表项，一并带上其子节点
@@ -486,29 +571,9 @@ function findStructuredBlockRange(lines: string[], fromLine: number, toLine: num
   }
   const line = lines[fromLine];
 
-  // 1) 代码围栏内：整块移动
-  let fenceStart = -1;
-  let fenceChar = "";
-  for (let i = 0; i <= fromLine; i++) {
-    const m = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
-    if (m) {
-      if (fenceStart < 0) { fenceStart = i; fenceChar = m[1][0]; }
-      else if (m[1][0] === fenceChar) {
-        if (i === fromLine) return [fenceStart, i];
-        fenceStart = -1;
-        fenceChar = "";
-      }
-    }
-  }
-  if (fenceStart >= 0) {
-    let end = fromLine;
-    for (let i = fromLine + 1; i < lines.length; i++) {
-      end = i;
-      const m = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
-      if (m && m[1][0] === fenceChar) break;
-    }
-    return [fenceStart, end];
-  }
+  // 1) 代码围栏内：严格按围栏字符与长度整块移动
+  const fenceRange = findFenceBlockAt(lines, fromLine);
+  if (fenceRange) return fenceRange;
 
   // 2) 列表项（带嵌套子项）
   if (parseListLine(line)) {
@@ -539,6 +604,41 @@ function findStructuredBlockRange(lines: string[], fromLine: number, toLine: num
   return [fromLine, toLine];
 }
 
+function renumberOrderedPreservingStart(lines: string[], regionStart: number, regionEnd: number, targetIndent: number, startNumber: number): void {
+  let num = startNumber;
+  for (let i = regionStart; i <= regionEnd && i < lines.length; i++) {
+    const p = parseListLine(lines[i]);
+    if (!p) {
+      if (lines[i].trim() !== "" && lineIndentWidth(lines[i]) <= targetIndent) break;
+      continue;
+    }
+    const ind = lineIndentWidth(lines[i]);
+    if (ind < targetIndent) break;
+    if (ind > targetIndent) continue;
+    if (p.kind !== "ordered") break;
+    lines[i] = lines[i].replace(/^([ \t]*)\d{1,9}([.)])/, `$1${num++}$2`);
+  }
+}
+
+function orderedRunStart(lines: string[], anchorLine: number, indent: number): { runStart: number; startNum: number } | null {
+  const first = parseListLine(lines[anchorLine]);
+  if (!first || first.kind !== "ordered") return null;
+  let runStart = anchorLine;
+  let startNum = first.num ?? 1;
+  for (let i = anchorLine - 1; i >= 0; i--) {
+    const raw = lines[i];
+    if (raw.trim() === "") break;
+    const ind = lineIndentWidth(raw);
+    if (ind < indent) break;
+    if (ind > indent) continue;
+    const p = parseListLine(raw);
+    if (!p || p.kind !== "ordered") break;
+    runStart = i;
+    startNum = p.num ?? 1;
+  }
+  return { runStart, startNum };
+}
+
 export function computeBlockMove(
   lines: string[],
   selFromLine: number,
@@ -548,18 +648,30 @@ export function computeBlockMove(
   if (!lines.length) return null;
   const [start, end] = findStructuredBlockRange(lines, selFromLine, selToLine);
   const block = lines.slice(start, end + 1);
-  const activeIsList = !!parseListLine(lines[start]);
+  const activeList = parseListLine(lines[start]);
+  const activeIsList = !!activeList;
   const activeIndent = activeIsList ? lineIndentWidth(lines[start]) : -1;
+  const orderedMeta = activeList?.kind === "ordered" ? orderedRunStart(lines, start, activeIndent) : null;
 
   if (dir === -1) {
     if (start === 0) return null;
-    // 找上方相邻块（同级列表兄弟或上方单块）
     let targetStart = start - 1;
     if (activeIsList) {
-      // 若上一行是更深缩进（属于上方某条兄弟列表项的子项），回溯到那条兄弟项
-      if (lines[targetStart].trim() !== "" && lineIndentWidth(lines[targetStart]) > activeIndent) {
-        while (targetStart > 0 && lines[targetStart - 1].trim() !== "" && lineIndentWidth(lines[targetStart]) > activeIndent) {
-          targetStart--;
+      const prevRaw = lines[targetStart];
+      if (prevRaw.trim() !== "") {
+        const prevInd = lineIndentWidth(prevRaw);
+        // 禁止子列表首项向上越过父项（隐式跨层）
+        if (activeIndent > 0 && prevInd < activeIndent) return null;
+        if (prevInd > activeIndent) {
+          // 回溯到上方同级兄弟项的开头
+          while (targetStart > 0 && lines[targetStart].trim() !== "" && lineIndentWidth(lines[targetStart]) > activeIndent) {
+            targetStart--;
+          }
+          if (lineIndentWidth(lines[targetStart]) !== activeIndent) return null;
+        } else {
+          // 同级非列表块（围栏代码/引用/表格等）：计算其完整块范围，避免插入到围栏内部
+          const [prevStart] = findStructuredBlockRange(lines, targetStart, targetStart);
+          targetStart = prevStart;
         }
       }
     } else {
@@ -568,23 +680,39 @@ export function computeBlockMove(
     }
     const prevBlock = lines.slice(targetStart, start);
     const next = [...lines.slice(0, targetStart), ...block, ...prevBlock, ...lines.slice(end + 1)];
-    if (activeIsList) renumber(next, Math.max(0, targetStart - 1), Math.min(next.length - 1, end + 1), () => null);
+    if (orderedMeta && parseListLine(next[targetStart])?.kind === "ordered") {
+      const runStart = Math.min(orderedMeta.runStart, targetStart);
+      renumberOrderedPreservingStart(next, runStart, Math.min(next.length - 1, end + 1), activeIndent, orderedMeta.startNum);
+    } else if (activeIsList && activeList?.kind !== "ordered") {
+      renumber(next, Math.max(0, targetStart - 1), Math.min(next.length - 1, end + 1), () => null);
+    }
     return { lines: next, fromLine: targetStart, toLine: targetStart + block.length - 1 };
   }
 
   if (end >= lines.length - 1) return null;
   let targetEnd = end + 1;
-  if (activeIsList && parseListLine(lines[targetEnd]) && lineIndentWidth(lines[targetEnd]) === activeIndent) {
-    const [, sibEnd] = findStructuredBlockRange(lines, targetEnd, targetEnd);
-    targetEnd = sibEnd;
-  } else if (!activeIsList) {
+  if (activeIsList) {
+    const nextRaw = lines[targetEnd];
+    if (nextRaw.trim() !== "") {
+      const nextInd = lineIndentWidth(nextRaw);
+      // 禁止子列表末项向下越出父项作用域
+      if (activeIndent > 0 && nextInd < activeIndent) return null;
+      // 无论下方是同级列表项还是围栏代码/引用/表格，均计算其完整块范围，禁止把列表项塞进围栏里
+      const [, nextBlockEnd] = findStructuredBlockRange(lines, targetEnd, targetEnd);
+      targetEnd = nextBlockEnd;
+    }
+  } else {
     const [, nextEnd] = findStructuredBlockRange(lines, targetEnd, targetEnd);
     targetEnd = nextEnd;
   }
   const nextBlock = lines.slice(end + 1, targetEnd + 1);
   const next = [...lines.slice(0, start), ...nextBlock, ...block, ...lines.slice(targetEnd + 1)];
   const newStart = start + nextBlock.length;
-  if (activeIsList) renumber(next, Math.max(0, start - 1), Math.min(next.length - 1, targetEnd + 1), () => null);
+  if (orderedMeta && parseListLine(next[start])?.kind === "ordered") {
+    renumberOrderedPreservingStart(next, orderedMeta.runStart, Math.min(next.length - 1, targetEnd + 1), activeIndent, orderedMeta.startNum);
+  } else if (activeIsList && activeList?.kind !== "ordered") {
+    renumber(next, Math.max(0, start - 1), Math.min(next.length - 1, targetEnd + 1), () => null);
+  }
   return { lines: next, fromLine: newStart, toLine: newStart + block.length - 1 };
 }
 

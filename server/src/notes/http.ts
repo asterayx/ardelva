@@ -169,6 +169,7 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
             "content-type": "application/zip",
             "cache-control": "no-store",
             "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}`,
+            ...(out.missing?.length ? { "x-export-missing": encodeURIComponent(out.missing.join(",")) } : {}),
           },
         });
       }

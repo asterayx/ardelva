@@ -28,7 +28,7 @@ import {
   RefreshCw, Smile, Columns2, Archive,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
-import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, cachedRaw, cachedText, findUnlinkedMentionsInMarkdown, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta, type UnlinkedMentionMatch } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, openAppTab, saveBlob, saveBlobUrl } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
@@ -39,7 +39,7 @@ import { useLibraryTab, useLibrarySelection, newPersonalTable, showPersonal } fr
 import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
-import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { NoteEditor, waitPendingSave, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { copyDocument } from "./notes/documentCopy";
 import { bodyRange } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
@@ -144,6 +144,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const inspiration = note?.kind === "md" && isInspiration(note.path);
   useEffect(() => { if (inspiration) setReading(false); }, [id, inspiration]);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
+  const splitEditor = useRef<EditorHandle | null>(null);
   const [splitNoteId, setSplitNoteId] = useState<string | null>(null);
   const [splitSaveState, setSplitSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
   const [wideSplit, setWideSplit] = useState(() => matchMedia("(min-width: 1081px)").matches);
@@ -155,12 +156,21 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, []);
   const splitNote = wideSplit && splitNoteId && splitNoteId !== note?.id ? notesMap[splitNoteId] : undefined;
   useEffect(() => {
+    if (!splitNote) splitEditor.current = null;
+  }, [splitNote]);
+  useEffect(() => {
     if (splitNoteId && (!notesMap[splitNoteId] || notesMap[splitNoteId].deleted || splitNoteId === note?.id)) {
       if (splitNoteId !== note?.id) setSplitNoteId(null);
     }
   }, [splitNoteId, notesMap, note?.id]);
+  const closeSplit = () => {
+    const h = splitEditor.current;
+    if (h) void h.saveNow();
+    splitEditor.current = null;
+    setSplitNoteId(null);
+  };
   const toggleSplit = () => {
-    if (splitNote) { setSplitNoteId(null); return; }
+    if (splitNote) { closeSplit(); return; }
     const other = notes
       .filter((x) => x.kind === "md" && !x.deleted && x.id !== note?.id)
       .sort((a, b) => b.mtime - a.mtime)[0];
@@ -301,7 +311,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       if (k === "o") { e.preventDefault(); setPalette("switch"); }
       else if (k === "p") { e.preventDefault(); setPalette("command"); }
       else if (k === "l") { e.preventDefault(); toggleAgent(); }
-      else if (k === "j" && !document.querySelector(".cm-editor")?.contains(document.activeElement)) { e.preventDefault(); openAgentRef.current(); }
+      else if (k === "j" && !Array.from(document.querySelectorAll(".cm-editor")).some((el) => el.contains(document.activeElement))) { e.preventDefault(); openAgentRef.current(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -378,14 +388,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     editor.current?.replaceAll(r.text, r.cursor);
   });
 
-  /// 点了 [[链接]]：存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
-  const openLink = (full: string) => {
-    if(full.startsWith("org:")){void openNoteLink(full);return;}
+  /// 点了 [[链接]]：按来源笔记路径解析相对/同名链接，存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
+  const openLinkFrom = (origin: NoteMeta | null | undefined, full: string, originEditor: EditorHandle | null = editor.current) => {
+    if (full.startsWith("org:")) { void openNoteLink(full); return; }
     const hash = full.indexOf("#");
     const target = (hash >= 0 ? full.slice(0, hash) : full).trim();
     const sub = hash >= 0 ? full.slice(hash + 1).trim() : "";
-    if (!target) { if (sub && !editor.current?.jumpToSub(sub)) setError(t("这篇里没有「{name}」", { name: sub })); return; }
-    const hit = resolveLink(target, mdPaths(), note?.path);
+    if (!target) { if (sub && !originEditor?.jumpToSub(sub)) setError(t("这篇里没有「{name}」", { name: sub })); return; }
+    const hit = resolveLink(target, mdPaths(), origin?.path);
     if (hit) {
       const n = notes.find((x) => x.path === hit);
       if (!n) return;
@@ -403,10 +413,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (file) { void busyTip(t("正在下载「{name}」…", { name: baseName(file.path) }), openAttachment(file)).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
-    setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });
+    setNewPage({ name: baseName(p), dir: origin ? parentDir(origin.path) : "", linkDir: parentDir(p) || null, parent: origin?.kind === "md" ? origin : null });
   };
+  const openLink = (full: string) => openLinkFrom(note, full, editor.current);
 
-  const upload = async (file: File): Promise<string | null> => {
+  const uploadFor = async (targetNote: NoteMeta | null | undefined, file: File): Promise<string | null> => {
     const clean = safeFileName(file.name.replace(/\.[^.]+$/, ""), t("图片"));
     const ext = (file.name.match(/\.[^.]+$/)?.[0] ?? (file.type.startsWith("image/") ? `.${file.type.split("/")[1].replace("jpeg", "jpg")}` : "")).toLowerCase();
     let name = `${clean}${ext}`;
@@ -416,12 +427,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       setError(t("「{name}」有 {size}，超过单个附件的上限（{limit} MB），没有上传", { name: file.name || name, size: formatSize(file.size), limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }));
       return null;
     }
-    if (!note) return null;
+    if (!targetNote) return null;
     // 失败时抛出：由 uploadFiles 带上文件名提示（这时可能已经离开了知识库，这个组件的 setError 看不到）
     const folder = localName("attachments",lang,existsIn(notes.filter(n=>!n.deleted).map(n=>n.path)));
-    await NotesAPI.upload(`${folder}/${note.id}/${name}`, file);
+    await NotesAPI.upload(`${folder}/${targetNote.id}/${name}`, file);
     return name;
   };
+  const upload = (file: File) => uploadFor(note, file);
 
   /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
   const defaultTemplateOf = (n: NoteMeta | null) => n?.kind === "md" ? [...DEFAULT_TEMPLATES, ...DEFAULT_TEMPLATES_EN].find((t) => `${nset.templateFolder}/${t.name}.md`.toLowerCase() === n.path.toLowerCase()) ?? null : null;
@@ -437,7 +449,25 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   const openAgentRef = useRef(openAgent);
   openAgentRef.current = openAgent;
-  /// 助理的内容写到记下的位置（没记就写到光标处）：默认在文内以逐块（Hunk）差异展示供接受/忽略，direct=true 时直接写入
+  const handleAiDiffResolved = (kind: "accepted" | "dismissed" | "invalidated", v: EditorView | null) => {
+    if (kind === "accepted" && v && editor.current?.view === v) {
+      if (anchor) {
+        const nextAnchor = captureAnchor(v);
+        if (nextAnchor.text || v.state.selection.main.empty) {
+          setAnchor(nextAnchor);
+          setSelection(nextAnchor.text);
+        } else {
+          setAnchor(null);
+          setSelection("");
+        }
+      }
+      toast(t("已应用 AI 修改"), () => { if (editor.current?.view === v) undo(v); });
+    } else if (kind === "invalidated") {
+      setAnchor(null);
+      setSelection("");
+    }
+  };
+  /// 助理的内容写到记下的位置（没记就写到光标处）：全篇改写与手动插入以文内逐块（Hunk）差异展示供接受/忽略；显式「写到这里」选区替换或 direct=true 直接写入（可撤销）
   const applyText = (raw: string, auto = false, before?: string, direct = false) => {
     const v = editor.current?.view;
     if (!v || v.state.readOnly) { setError(t("未收到完整的修改结果，笔记未改动")); return; }
@@ -453,8 +483,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     }
     const after = before !== undefined ? text : placeText(doc, at.from, at.to, text);
     if (after === doc) { if (auto) toast(t("回答与原文相同，笔记未改动")); return; }
-    // 非直接落盘场景：优先展示文内逐块（Hunk）差异，用户可逐块接受或一键全部接受
-    if (!direct && editor.current?.showAiDiff) {
+    // 全篇改写（before !== undefined）与手动插入（!auto）优先展示文内逐块（Hunk）差异；
+    // 显式「写到这里」（auto && before === undefined）保持「直接写入，可以撤销」契约
+    const useInlineDiff = !direct && (before !== undefined || !auto);
+    if (useInlineDiff && editor.current?.showAiDiff) {
       const n = editor.current.showAiDiff(doc, after);
       if (n > 0) {
         toast(t("AI 已生成 {n} 处文内修改建议，可逐块接受或忽略", { n }));
@@ -497,15 +529,18 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       toast(t("已复制全文"));
     } catch (e) { toast(errorText(e)); }
   };
-  const openProperties = () => {
+  const openPropertiesFor = (targetNote: NoteMeta | null | undefined, targetHandle: EditorHandle | null) => {
+    if (!targetNote) return;
     setReading(false);
-    setTimeout(()=>{
-    const view=editor.current?.view;if(!view)return;
-    if(!view.state.doc.toString().startsWith("---"))view.dispatch({changes:{from:0,insert:"---\n---\n"+(view.state.doc.length?"\n":"")}});
-    view.scrollDOM.scrollTop=0;
-    setTimeout(()=>window.dispatchEvent(new Event(PROPS_OPEN_EVENT)),0);
-    },0);
+    setTimeout(() => {
+      const view = targetHandle?.view;
+      if (!view || view.state.readOnly) return;
+      if (!view.state.doc.toString().startsWith("---")) view.dispatch({ changes: { from: 0, insert: "---\n---\n" + (view.state.doc.length ? "\n" : "") } });
+      view.scrollDOM.scrollTop = 0;
+      setTimeout(() => window.dispatchEvent(new CustomEvent(PROPS_OPEN_EVENT, { detail: { noteId: targetNote.id } })), 0);
+    }, 0);
   };
+  const openProperties = () => openPropertiesFor(note, editor.current);
   const commands = (): Command[] => {
     const list: Command[] = [
       { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
@@ -533,11 +568,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           ...(isMeetingPage && !meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: t("插入模板"), icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: t("添加属性"), icon: <Hash size={15} />, run: () => {
-            const v = editor.current?.view;
-            if (!v) return;
-            if (!v.state.doc.toString().startsWith("---")) v.dispatch({ changes: { from: 0, insert: "---\n---\n" + (v.state.doc.length ? "\n" : "") } });
-            v.scrollDOM.scrollTop = 0;
-            setTimeout(() => window.dispatchEvent(new Event(PROPS_OPEN_EVENT)), 0);
+            const inSplit = splitNote && splitEditor.current?.view?.dom.contains(document.activeElement);
+            openPropertiesFor(inSplit ? splitNote : note, inSplit ? splitEditor.current : editor.current);
           } },
           { id: "copyall", label: t("复制全文"), icon: <Copy size={15} />, run: () => void copyAll() },
           { id: "copylink", label: t("复制这篇的 [[链接]]"), icon: <Copy size={15} />, run: () => void navigator.clipboard?.writeText(`[[${baseName(note.path)}]]`) },
@@ -714,7 +746,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                         className="notes-split-select"
                         aria-label={t("选择对照笔记")}
                         value={splitNote.id}
-                        onChange={(e) => setSplitNoteId(e.target.value)}
+                        onChange={(e) => {
+                          void splitEditor.current?.saveNow();
+                          setSplitNoteId(e.target.value);
+                        }}
                       >
                         {notes
                           .filter((x) => x.kind === "md" && !x.deleted && x.id !== note.id)
@@ -725,10 +760,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                           ))}
                       </select>
                       <SaveBadge state={splitSaveState} local={auth.localLibrary || auth.syncedLibrary} />
-                      <button type="button" className="icon-btn sm" title={t("在主视图打开")} aria-label={t("在主视图打开")} onClick={() => { const next = splitNote; setSplitNoteId(note.id); open(next); }}>
+                      <button type="button" className="icon-btn sm" title={t("在主视图打开")} aria-label={t("在主视图打开")} onClick={() => { void splitEditor.current?.saveNow(); const next = splitNote; setSplitNoteId(note.id); open(next); }}>
                         <ArrowUpRight size={14} />
                       </button>
-                      <button type="button" className="icon-btn sm" title={t("关闭分屏对照")} aria-label={t("关闭分屏对照")} onClick={() => setSplitNoteId(null)}>
+                      <button type="button" className="icon-btn sm" title={t("关闭分屏对照")} aria-label={t("关闭分屏对照")} onClick={closeSplit}>
                         <X size={14} />
                       </button>
                     </div>
@@ -738,9 +773,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                           key={splitNote.id}
                           note={splitNote}
                           readOnly={reading}
-                          onOpen={openLink}
-                          onUpload={upload}
+                          onOpen={(target) => openLinkFrom(splitNote, target, splitEditor.current)}
+                          onUpload={(file) => uploadFor(splitNote, file)}
                           onState={(s, msg) => setSplitSaveState({ s, msg })}
+                          handle={(h) => { splitEditor.current = h; }}
                         />
                       </div>
                     </div>
@@ -749,6 +785,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                 note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
                     onTag={(t) => { setQuery(""); showPersonal("tags"); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
+                    onAiDiffResolved={handleAiDiffResolved}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
                     onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => {
@@ -762,7 +799,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                   <div className="note-foot">
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
-                    <Backlinks note={note} onOpen={open} />
+                    <Backlinks
+                      note={note}
+                      onOpen={open}
+                      getOpenEditor={(noteId) => (note?.id === noteId ? editor.current : splitNote?.id === noteId ? splitEditor.current : null)}
+                    />
                     <TableActivityPanel noteId={note.id} day={journalDay} />
                     {note.kind === "md" && <NoteTableLinks noteId={note.id} />}
                   </div>
@@ -855,8 +896,11 @@ function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, o
         label: t("导出 Markdown 打包 (.zip)"), icon: Archive, run: async () => {
           try {
             if (!await save()) return toast(t("请先保存笔记"));
-            const blob = await busyTip(t("正在打包 Markdown 与附件…"), NotesAPI.exportZip(note.id));
+            const { blob, missing } = await busyTip(t("正在打包 Markdown 与附件…"), NotesAPI.exportZip(note.id));
             saveBlob(blob, `${baseName(note.path).replace(/\.md$/i, "") || "note"}.zip`);
+            if (missing.length) {
+              toast(t("导出完成，以下附件缺失未打包：{names}", { names: missing.map((p) => baseName(p)).join("、") }));
+            }
           } catch (e) { floatTip(t("导出失败：{error}", { error: errorText(e) }), undefined, true); }
         },
       },
@@ -913,9 +957,45 @@ function ChildPages({ note, list, onOpen, onNew }: { note: NoteMeta; list: PageE
   );
 }
 
-function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen: (n: NoteMeta) => void; startOpen?: boolean }) {
+const mentionWriteQueues = new Map<string, Promise<void>>();
+function enqueueMentionWrite(noteId: string, work: () => Promise<void>): Promise<void> {
+  const prev = mentionWriteQueues.get(noteId);
+  const next = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(work);
+  mentionWriteQueues.set(noteId, next);
+  void next.finally(() => { if (mentionWriteQueues.get(noteId) === next) mentionWriteQueues.delete(noteId); });
+  return next;
+}
+
+type MentionItem = { note: NoteMeta; sourceRev: number; targetId: string; matches: UnlinkedMentionMatch[] };
+
+function resolveValidatedMention(docText: string, hit: UnlinkedMentionMatch, revMatched: boolean): { from: number; to: number; matched: string } | null {
+  if (revMatched && hit.from >= 0 && hit.to <= docText.length && docText.slice(hit.from, hit.to) === hit.matched) {
+    // 复核该区间在当前全文中仍是合法的裸提及（未被放进代码/双链/URL）
+    const check = findUnlinkedMentionsInMarkdown(docText, [hit.term], 20);
+    const exact = check.find((m) => m.from === hit.from && m.to === hit.to);
+    if (exact) return { from: exact.from, to: exact.to, matched: exact.matched };
+  }
+  const rescanned = findUnlinkedMentionsInMarkdown(docText, [hit.term], 10);
+  if (rescanned.length === 1) {
+    return { from: rescanned[0].from, to: rescanned[0].to, matched: rescanned[0].matched };
+  }
+  const sameLine = rescanned.filter((m) => m.line === hit.line && m.text === hit.text);
+  if (sameLine.length === 1) {
+    return { from: sameLine[0].from, to: sameLine[0].to, matched: sameLine[0].matched };
+  }
+  return null;
+}
+
+function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
+  note: NoteMeta;
+  onOpen: (n: NoteMeta) => void;
+  startOpen?: boolean;
+  getOpenEditor?: (noteId: string) => EditorHandle | null;
+}) {
   const [list, setList] = useState<{ note: NoteMeta; lines: string[]; matches?: { line: number; text: string }[] }[] | null>(null);
-  const [mentions, setMentions] = useState<{ note: NoteMeta; matches: { line: number; text: string; term: string }[] }[] | null>(null);
+  const [mentions, setMentions] = useState<MentionItem[] | null>(null);
+  const [mentionsTruncated, setMentionsTruncated] = useState(false);
+  const [mentionsError, setMentionsError] = useState<string | null>(null);
   const [showMentions, setShowMentions] = useState(false);
   const [linkingKey, setLinkingKey] = useState<string | null>(null);
   const seq = useNotes((s) => s.seq);
@@ -923,12 +1003,22 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
     const t = setTimeout(() => NotesAPI.backlinks(note.path).then(setList).catch(() => setList([])), 400);
     return () => clearTimeout(t);
   }, [note.path, seq]);
-  useEffect(() => { setMentions(null); setShowMentions(false); }, [note.path]);
+  useEffect(() => { setMentions(null); setMentionsTruncated(false); setMentionsError(null); setShowMentions(false); }, [note.path]);
+  const loadMentions = async (): Promise<{ items: MentionItem[]; truncated: boolean }> => {
+    const res = await NotesAPI.unlinkedMentions(note.path);
+    // 兼容旧版返回数组格式
+    if (Array.isArray(res)) return { items: res as unknown as MentionItem[], truncated: false };
+    return { items: res.items ?? [], truncated: !!res.truncated };
+  };
   useEffect(() => {
     if (!showMentions || note.kind !== "md") return;
     let live = true;
-    NotesAPI.unlinkedMentions(note.path).then((r) => { if (live) setMentions(r); }).catch(() => { if (live) setMentions([]); });
+    setMentionsError(null);
+    loadMentions()
+      .then((r) => { if (live) { setMentions(r.items); setMentionsTruncated(r.truncated); } })
+      .catch((e) => { if (live) { setMentionsError(errorText(e)); setMentions([]); } });
     return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showMentions, note.path, note.kind, seq]);
   // 默认收起成一个小按钮，点了才展开；换一篇笔记重新收起
   const [open, setOpen] = useState(startOpen);
@@ -942,32 +1032,87 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
     onOpen(target);
   };
 
-  const linkMention = async (src: NoteMeta, lineIdx: number, term: string) => {
-    const key = `${src.id}:${lineIdx}`;
+  const refreshPanels = async () => {
+    const [bl, um] = await Promise.all([
+      NotesAPI.backlinks(note.path).catch(() => list ?? []),
+      loadMentions().catch(() => ({ items: mentions ?? [], truncated: mentionsTruncated })),
+    ]);
+    setList(bl);
+    setMentions(um.items);
+    setMentionsTruncated(um.truncated);
+  };
+
+  const linkMention = async (item: MentionItem, hit: UnlinkedMentionMatch) => {
+    const src = item.note;
+    const key = `${src.id}:${hit.from}:${hit.to}`;
     if (linkingKey) return;
     setLinkingKey(key);
     try {
-      const { note: latest, content } = await NotesAPI.read(src.id);
-      const lines = (content ?? "").split("\n");
-      if (lineIdx < 0 || lineIdx >= lines.length) return;
-      const rawLine = lines[lineIdx];
-      const lower = rawLine.toLowerCase();
-      const at = lower.indexOf(term.toLowerCase());
-      if (at < 0) return;
-      const targetName = baseName(note.path);
-      const matched = rawLine.slice(at, at + term.length);
-      const wiki = matched.toLowerCase() === targetName.toLowerCase() ? `[[${targetName}]]` : `[[${targetName}|${matched}]]`;
-      lines[lineIdx] = rawLine.slice(0, at) + wiki + rawLine.slice(at + term.length);
-      await NotesAPI.save({ id: latest.id, path: latest.path, baseRev: latest.rev, content: lines.join("\n") });
-      toast(t("已转为双链：{link}", { link: wiki }));
-      const [bl, um] = await Promise.all([
-        NotesAPI.backlinks(note.path).catch(() => list ?? []),
-        NotesAPI.unlinkedMentions(note.path).catch(() => []),
-      ]);
-      setList(bl);
-      setMentions(um);
+      await enqueueMentionWrite(src.id, async () => {
+        const targetName = baseName(note.path);
+        const makeWiki = (matched: string) =>
+          matched.toLowerCase() === targetName.toLowerCase() ? `[[${targetName}]]` : `[[${targetName}|${matched}]]`;
+
+        // 1. 来源笔记当前正打开在本标签页（主栏或分屏）：直接走编辑器事务 + 统一保存队列，避免与自动保存互相覆盖
+        const openHandle = getOpenEditor?.(src.id);
+        if (openHandle?.view && openHandle.applyMentionLink) {
+          if (openHandle.view.state.readOnly) {
+            toast(t("来源笔记当前为只读模式，无法转为链接"));
+            return;
+          }
+          const curText = openHandle.view.state.doc.toString();
+          const valid = resolveValidatedMention(curText, hit, true);
+          if (!valid) {
+            toast(t("来源笔记内容已变化，请重新扫描后再转链接"));
+            await refreshPanels();
+            return;
+          }
+          const wiki = makeWiki(valid.matched);
+          const outcome = await openHandle.applyMentionLink(valid.from, valid.to, valid.matched, wiki);
+          if (outcome === "applied") {
+            toast(t("已转为双链：{link}", { link: wiki }));
+          } else if (outcome === "readonly") {
+            toast(t("来源笔记当前为只读模式，无法转为链接"));
+          } else if (outcome === "stale") {
+            toast(t("来源笔记内容已变化，请重新扫描后再转链接"));
+          } else {
+            toast(t("保存未确认完成，请检查来源笔记保存状态"));
+          }
+          await refreshPanels();
+          return;
+        }
+
+        // 2. 来源笔记未打开：先等待在途卸载保存落库，再以独立操作身份 + 严格版本校验提交，绝不借 TAB_CLIENT 覆盖并发编辑
+        await waitPendingSave(src.id);
+        const { note: latest, content } = await NotesAPI.read(src.id);
+        const text = content ?? "";
+        const valid = resolveValidatedMention(text, hit, latest.rev === item.sourceRev);
+        if (!valid) {
+          toast(t("来源笔记内容已变化，请重新扫描后再转链接"));
+          await refreshPanels();
+          return;
+        }
+        const wiki = makeWiki(valid.matched);
+        const nextContent = text.slice(0, valid.from) + wiki + text.slice(valid.to);
+        const res = await NotesAPI.save({
+          id: latest.id,
+          path: latest.path,
+          baseRev: latest.rev,
+          content: nextContent,
+          client: `mention:${crypto.randomUUID()}`,
+          strictRev: true,
+        });
+        if (res.conflict) {
+          toast(t("来源笔记刚刚被修改，未转为双链，请重新扫描"));
+          await refreshPanels();
+          return;
+        }
+        toast(t("已转为双链：{link}", { link: wiki }));
+        await refreshPanels();
+      });
     } catch (e) {
       toast(errorText(e));
+      await refreshPanels();
     } finally {
       setLinkingKey(null);
     }
@@ -984,7 +1129,7 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
           {list.length === 0 ? (
             <p className="muted">{note.kind === "file" ? t("还没有笔记引用这个附件。在笔记里写 [[{name}]] 或 ![[{name}]] 就会出现在这里。", { name: note.path.split("/").pop()! }) : t("还没有其他笔记链接到这里。在别的笔记里写 [[{name}]] 就会出现在这里。", { name: baseName(note.path) })}</p>
           ) : list.map((b) => {
-            const matches = b.matches?.length ? b.matches : b.lines.map((text, i) => ({ line: i, text }));
+            const matches: { line?: number; text: string }[] = b.matches?.length ? b.matches : b.lines.map((text) => ({ text }));
             return (
               <div key={b.note.id} className="backlink backlink-card">
                 <button type="button" className="backlink-title" onClick={() => jumpToMatch(b.note, matches[0]?.line)}>
@@ -993,8 +1138,8 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
                 </button>
                 <div className="backlink-lines">
                   {matches.map((m, i) => (
-                    <button key={`${m.line}-${i}`} type="button" className="backlink-ctx" onClick={() => jumpToMatch(b.note, m.line)} title={t("跳转到第 {n} 行", { n: m.line + 1 })}>
-                      <span className="backlink-ln">L{m.line + 1}</span>
+                    <button key={`${m.line ?? "x"}-${i}`} type="button" className="backlink-ctx" onClick={() => jumpToMatch(b.note, m.line)} title={m.line !== undefined ? t("跳转到第 {n} 行", { n: m.line + 1 }) : undefined}>
+                      {m.line !== undefined && <span className="backlink-ln">L{m.line + 1}</span>}
                       <span className="backlink-txt">{m.text}</span>
                     </button>
                   ))}
@@ -1005,37 +1150,41 @@ function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen
           {note.kind === "md" && (
             <div className="unlinked-mentions">
               <button type="button" className="backlinks-toggle" onClick={() => setShowMentions((v) => !v)} aria-expanded={showMentions}>
-                <Search size={13} />{t("未链接提及")}{mentions ? <span>{mentions.length}</span> : null}{showMentions ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <Search size={13} />{t("未链接提及")}{mentions ? <span>{mentions.length}{mentionsTruncated ? "+" : ""}</span> : null}{showMentions ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
               {showMentions && (
-                mentions === null ? <p className="muted">{t("正在扫描…")}</p>
-                  : mentions.length === 0 ? <p className="muted">{t("没有发现未链接的提及。")}</p>
-                    : mentions.map((m) => (
-                      <div key={m.note.id} className="backlink backlink-card">
-                        <button type="button" className="backlink-title" onClick={() => jumpToMatch(m.note, m.matches[0]?.line)}>
-                          <b>{m.note.title || baseName(m.note.path)}</b>
-                          <small>{m.note.path}</small>
-                        </button>
-                        <div className="backlink-lines">
-                          {m.matches.map((hit, i) => (
-                            <div key={`${hit.line}-${i}`} className="backlink-mention-row">
-                              <button type="button" className="backlink-ctx" onClick={() => jumpToMatch(m.note, hit.line)}>
-                                <span className="backlink-ln">L{hit.line + 1}</span>
-                                <span className="backlink-txt">{hit.text}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                disabled={linkingKey === `${m.note.id}:${hit.line}`}
-                                onClick={() => void linkMention(m.note, hit.line, hit.term)}
-                              >
-                                {t("转为链接")}
-                              </button>
+                mentionsError ? <p className="muted">{t("扫描失败：{error}", { error: mentionsError })}</p>
+                  : mentions === null ? <p className="muted">{t("正在扫描…")}</p>
+                    : mentions.length === 0 ? <p className="muted">{t("没有发现未链接的提及。")}</p>
+                      : <>
+                        {mentions.map((m) => (
+                          <div key={m.note.id} className="backlink backlink-card">
+                            <button type="button" className="backlink-title" onClick={() => jumpToMatch(m.note, m.matches[0]?.line)}>
+                              <b>{m.note.title || baseName(m.note.path)}</b>
+                              <small>{m.note.path}</small>
+                            </button>
+                            <div className="backlink-lines">
+                              {m.matches.map((hit, i) => (
+                                <div key={`${hit.from}-${hit.to}-${i}`} className="backlink-mention-row">
+                                  <button type="button" className="backlink-ctx" onClick={() => jumpToMatch(m.note, hit.line)}>
+                                    <span className="backlink-ln">L{hit.line + 1}</span>
+                                    <span className="backlink-txt">{hit.text}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm"
+                                    disabled={linkingKey === `${m.note.id}:${hit.from}:${hit.to}`}
+                                    onClick={() => void linkMention(m, hit)}
+                                  >
+                                    {t("转为链接")}
+                                  </button>
+                                </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))
+                          </div>
+                        ))}
+                        {mentionsTruncated && <p className="muted">{t("仅展示最近部分笔记的扫描结果。")}</p>}
+                      </>
               )}
             </div>
           )}

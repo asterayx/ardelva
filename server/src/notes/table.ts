@@ -38,11 +38,12 @@ export function parseTable(src: string): MdTable {
   const lines = src.split("\n").filter((l) => l.trim());
   const header = splitRow(lines[0] ?? "");
   const aligns = splitRow(lines[1] ?? "").map(alignOf);
-  const cols = Math.max(header.length, aligns.length, 1);
+  const bodyRows = lines.slice(2).map(splitRow);
+  const cols = Math.max(header.length, aligns.length, ...bodyRows.map((r) => r.length), 1);
   const fit = (r: string[]) => Array.from({ length: cols }, (_, i) => r[i] ?? "");
   return {
     aligns: Array.from({ length: cols }, (_, i) => aligns[i] ?? null),
-    rows: [fit(header), ...lines.slice(2).map((l) => fit(splitRow(l)))],
+    rows: [fit(header), ...bodyRows.map(fit)],
   };
 }
 
@@ -110,11 +111,15 @@ export function cellToEditorText(cell: string): string {
   return cell.replace(/<br\s*\/?>/gi, "\n");
 }
 
+function formatMultilineCell(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "<br>");
+}
+
 /// 多行单元格写回（保留 Shift+Enter 换行为 <br>，避免破坏 GFM 表格行结构）
 export function setCellMultiline(t: MdTable, r: number, c: number, text: string): MdTable {
   const n = clone(t);
   if (n.rows[r] && c >= 0 && c < n.aligns.length) {
-    n.rows[r][c] = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "<br>");
+    n.rows[r][c] = formatMultilineCell(text);
   }
   return n;
 }
@@ -133,35 +138,106 @@ export function moveCol(t: MdTable, from: number, to: number): MdTable {
   return n;
 }
 
-/// 解析来自 Excel / 飞书 / 表格工具的 TSV 多格粘贴（至少 2 格或包含制表符）
+export const MAX_PASTE_ROWS = 500;
+export const MAX_PASTE_COLS = 100;
+export const MAX_PASTE_CELLS = 20_000;
+export const MAX_PASTE_CHARS = 512_000;
+
+/// 解析来自 Excel / 飞书 / 表格工具的 RFC-4180 TSV 多格粘贴（支持引号内换行与转义引号；普通多行无制表符文本不按矩阵拆行，留在当前格）
 export function parseTsvGrid(plain: string): string[][] | null {
   const normalized = plain.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n$/, "");
-  if (!normalized || (!normalized.includes("\t") && !normalized.includes("\n"))) return null;
-  const lines = normalized.split("\n");
-  const hasTab = lines.some((l) => l.includes("\t"));
-  if (!hasTab && lines.length < 2) return null;
-  const grid = lines.map((l) => l.split("\t").map((cell) => cell.trim()));
+  if (!normalized || !normalized.includes("\t")) return null;
+  if (normalized.length > MAX_PASTE_CHARS) return null;
+
+  const grid: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  let fieldStart = true;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (fieldStart && ch === '"') {
+      inQuotes = true;
+      fieldStart = false;
+      continue;
+    }
+    if (ch === "\t") {
+      row.push(cell.trim());
+      cell = "";
+      fieldStart = true;
+      continue;
+    }
+    if (ch === "\n") {
+      row.push(cell.trim());
+      grid.push(row);
+      row = [];
+      cell = "";
+      fieldStart = true;
+      if (grid.length > MAX_PASTE_ROWS) return null;
+      continue;
+    }
+    cell += ch;
+    fieldStart = false;
+  }
+  row.push(cell.trim());
+  grid.push(row);
+
   if (grid.length === 1 && grid[0].length <= 1) return null;
   return grid;
 }
 
-/// 将二维单元格矩阵从 (startRow, startCol) 起贴入表格，超出时自动扩展行列
+/// 将二维单元格矩阵从 (startRow, startCol) 起贴入表格，超出时自动扩展行列（一次性克隆并原位填充，限制最大粘贴规模）
 export function pasteTabularGrid(t: MdTable, startRow: number, startCol: number, grid: string[][]): MdTable {
   if (!grid.length) return t;
-  let n = clone(t);
   const maxGridCols = Math.max(...grid.map((r) => r.length), 1);
+  if (grid.length > MAX_PASTE_ROWS || maxGridCols > MAX_PASTE_COLS) return t;
+  let totalCells = 0;
+  let totalChars = 0;
+  for (const r of grid) {
+    totalCells += r.length;
+    if (totalCells > MAX_PASTE_CELLS) return t;
+    for (const c of r) {
+      totalChars += (c ?? "").length;
+      if (totalChars > MAX_PASTE_CHARS) return t;
+    }
+  }
+
+  const n = clone(t);
   const needCols = startCol + maxGridCols;
-  while (n.aligns.length < needCols) {
-    n.aligns.push(null);
-    n.rows.forEach((r) => r.push(""));
+  if (n.aligns.length < needCols) {
+    const add = needCols - n.aligns.length;
+    for (let k = 0; k < add; k++) n.aligns.push(null);
+    for (const r of n.rows) {
+      for (let k = 0; k < add; k++) r.push("");
+    }
   }
   const needRows = startRow + grid.length;
   while (n.rows.length < needRows) {
-    n.rows.push(n.aligns.map(() => ""));
+    n.rows.push(new Array<string>(n.aligns.length).fill(""));
   }
   for (let dr = 0; dr < grid.length; dr++) {
-    for (let dc = 0; dc < grid[dr].length; dc++) {
-      n = setCellMultiline(n, startRow + dr, startCol + dc, grid[dr][dc] ?? "");
+    const targetRow = n.rows[startRow + dr];
+    if (!targetRow) continue;
+    const srcRow = grid[dr];
+    for (let dc = 0; dc < srcRow.length; dc++) {
+      const col = startCol + dc;
+      if (col >= 0 && col < n.aligns.length) {
+        targetRow[col] = formatMultilineCell(srcRow[dc] ?? "");
+      }
     }
   }
   return n;

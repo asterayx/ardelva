@@ -79,30 +79,245 @@ export interface WikiLink {
   embed: boolean;
 }
 
+export interface WikiLinkPos extends WikiLink {
+  from: number;
+  to: number;
+  line: number;
+  raw: string;
+}
+
+export interface UnlinkedMentionMatch {
+  line: number;
+  from: number;
+  to: number;
+  text: string;
+  term: string;
+  matched: string;
+}
+
+function replaceWithSpacesPreserveNewlines(s: string): string {
+  return s.replace(/[^\n]/g, " ");
+}
+
+/// 保留原文长度与换行符，将代码块（严格匹配围栏字符与长度）、行内代码、HTML 注释与可选 frontmatter 替换为空格
+export function maskMarkdownCode(md: string, opts?: { includeFrontmatter?: boolean }): string {
+  const segments: string[] = [];
+  let pos = 0;
+
+  // 1. 可选跳过开头 YAML frontmatter
+  if (opts?.includeFrontmatter && md.startsWith("---")) {
+    const fm = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(md);
+    if (fm) {
+      segments.push(replaceWithSpacesPreserveNewlines(fm[0]));
+      pos = fm[0].length;
+    }
+  }
+
+  // 2. 逐行屏蔽围栏代码块（记录围栏字符与长度，严格遵守 CommonMark 闭合规则）
+  let inFence: { ch: string; len: number } | null = null;
+  let rest = pos;
+  while (rest < md.length) {
+    const nl = md.indexOf("\n", rest);
+    const lineEnd = nl < 0 ? md.length : nl + 1;
+    const rawLine = md.slice(rest, lineEnd);
+    const lineNoNl = rawLine.endsWith("\n") ? rawLine.slice(0, -1) : rawLine;
+    const lineBody = lineNoNl.endsWith("\r") ? lineNoNl.slice(0, -1) : lineNoNl;
+
+    if (!inFence) {
+      const open = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(lineBody);
+      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+        inFence = { ch: open[1][0], len: open[1].length };
+        segments.push(replaceWithSpacesPreserveNewlines(rawLine));
+      } else {
+        segments.push(rawLine);
+      }
+    } else {
+      segments.push(replaceWithSpacesPreserveNewlines(rawLine));
+      const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(lineBody);
+      if (close && close[1][0] === inFence.ch && close[1].length >= inFence.len) {
+        inFence = null;
+      }
+    }
+    rest = lineEnd;
+  }
+
+  let out = segments.join("");
+
+  // 3. 屏蔽 HTML 注释
+  out = out.replace(/<!--[\s\S]*?-->/g, (m) => replaceWithSpacesPreserveNewlines(m));
+
+  // 4. 屏蔽 CommonMark 行内代码（按精确反引号长度配对，不跨空行）
+  let i = 0;
+  let masked = "";
+  let lastCopy = 0;
+  while (i < out.length) {
+    if (out[i] === "`") {
+      let len = 1;
+      while (i + len < out.length && out[i + len] === "`") len++;
+      let j = i + len;
+      let closed = -1;
+      while (j < out.length) {
+        if (out[j] === "\n" && out[j + 1] === "\n") break;
+        if (out[j] === "\r" && out[j + 1] === "\n" && out[j + 2] === "\r" && out[j + 3] === "\n") break;
+        if (out[j] === "`") {
+          let clen = 1;
+          while (j + clen < out.length && out[j + clen] === "`") clen++;
+          if (clen === len) {
+            closed = j + clen;
+            break;
+          }
+          j += clen;
+          continue;
+        }
+        j++;
+      }
+      if (closed > 0) {
+        masked += out.slice(lastCopy, i) + replaceWithSpacesPreserveNewlines(out.slice(i, closed));
+        lastCopy = closed;
+        i = closed;
+        continue;
+      }
+      i += len;
+      continue;
+    }
+    i++;
+  }
+  if (lastCopy > 0) out = masked + out.slice(lastCopy);
+  return out;
+}
+
+function lineIndexTable(md: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < md.length; i++) {
+    if (md.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function offsetToLine(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (starts[mid] <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Math.max(0, hi);
+}
+
 /// 去掉代码块和行内代码，避免把代码里的 [[ ]] / #tag 当真
 function stripCode(md: string): string {
-  return md.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
+  return maskMarkdownCode(md);
+}
+
+/// 解析 [[目标#标题|别名]]、![[嵌入]]、以及指向 .md 的普通链接 [文字](相对路径.md)，保留原文偏移与行号
+export function parseLinksWithPos(md: string): WikiLinkPos[] {
+  const body = maskMarkdownCode(md, { includeFrontmatter: true });
+  const starts = lineIndexTable(md);
+  const out: WikiLinkPos[] = [];
+  for (const m of body.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
+    const from = m.index ?? 0;
+    const to = from + m[0].length;
+    const [rawTarget, alias] = m[2].split("|", 2);
+    const hash = rawTarget.indexOf("#");
+    const target = hash >= 0 ? rawTarget.slice(0, hash) : rawTarget;
+    const heading = hash >= 0 ? rawTarget.slice(hash + 1) : undefined;
+    if (!target.trim() && !heading) continue;
+    out.push({
+      target: target.trim(),
+      heading: heading?.trim() || undefined,
+      alias: alias?.trim() || undefined,
+      embed: m[1] === "!",
+      from,
+      to,
+      line: offsetToLine(starts, from),
+      raw: md.slice(from, to),
+    });
+  }
+  for (const m of body.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(m[2])) continue; // 外部网址
+    const from = m.index ?? 0;
+    const to = from + m[0].length;
+    let t: string;
+    try { t = decodeURIComponent(m[2]); } catch { t = m[2]; }
+    out.push({
+      target: t.replace(/^\.\//, ""),
+      heading: m[3]?.slice(1) || undefined,
+      embed: m[1] === "!",
+      from,
+      to,
+      line: offsetToLine(starts, from),
+      raw: md.slice(from, to),
+    });
+  }
+  out.sort((a, b) => a.from - b.from);
+  return out;
 }
 
 /// 解析 [[目标#标题|别名]]、![[嵌入]]、以及指向 .md 的普通链接 [文字](相对路径.md)
 export function parseLinks(md: string): WikiLink[] {
-  const body = stripCode(md);
-  const out: WikiLink[] = [];
-  for (const m of body.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
-    const [raw, alias] = m[2].split("|", 2);
-    const hash = raw.indexOf("#");
-    const target = hash >= 0 ? raw.slice(0, hash) : raw;
-    const heading = hash >= 0 ? raw.slice(hash + 1) : undefined;
-    if (!target.trim() && !heading) continue;
-    out.push({ target: target.trim(), heading: heading?.trim() || undefined, alias: alias?.trim() || undefined, embed: m[1] === "!" });
+  return parseLinksWithPos(md).map(({ target, heading, alias, embed }) => ({ target, heading, alias, embed }));
+}
+
+/// 在 Markdown 正文中扫描未链接提及，保留精确原文区间（排除 frontmatter、代码块、行内代码、注释、已有双链、Markdown 链接与 URL）
+export function findUnlinkedMentionsInMarkdown(md: string, terms: string[], limit = 3): UnlinkedMentionMatch[] {
+  const uniqueTerms = [...new Set(terms.map((s) => s.trim()).filter((s) => s.length >= 2 || /[\u3400-\u9fff]/.test(s)))]
+    .sort((a, b) => b.length - a.length);
+  if (!uniqueTerms.length || !md) return [];
+
+  let masked = maskMarkdownCode(md, { includeFrontmatter: true });
+  // 同时屏蔽已有 [[...]]、普通 Markdown 链接与裸 URL，保持字符偏移完全一致
+  masked = masked
+    .replace(/!?\[\[[^\[\]\n]+?\]\]/g, (m) => replaceWithSpacesPreserveNewlines(m))
+    .replace(/!?\[[^\]\n]*\]\([^)\n]*\)/g, (m) => replaceWithSpacesPreserveNewlines(m))
+    .replace(/https?:\/\/[^\s<>()]+/g, (m) => replaceWithSpacesPreserveNewlines(m));
+
+  const matches: UnlinkedMentionMatch[] = [];
+  let lineIdx = 0;
+  let pos = 0;
+  while (pos < md.length && matches.length < limit) {
+    const nl = md.indexOf("\n", pos);
+    const lineEnd = nl < 0 ? md.length : nl;
+    const rawLine = md.slice(pos, lineEnd).replace(/\r$/, "");
+    const maskedLine = masked.slice(pos, pos + rawLine.length);
+    const maskedLower = maskedLine.toLowerCase();
+
+    let foundOnLine: UnlinkedMentionMatch | null = null;
+    for (const term of uniqueTerms) {
+      const termLower = term.toLowerCase();
+      const checkStartBoundary = /^[A-Za-z0-9]/.test(term);
+      const checkEndBoundary = /[A-Za-z0-9]$/.test(term);
+      let searchFrom = 0;
+      while (searchFrom <= maskedLower.length - termLower.length) {
+        const at = maskedLower.indexOf(termLower, searchFrom);
+        if (at < 0) break;
+        const end = at + term.length;
+        const before = at > 0 ? rawLine[at - 1] : "";
+        const after = end < rawLine.length ? rawLine[end] : "";
+        const badStart = checkStartBoundary && /[A-Za-z0-9_]/.test(before);
+        const badEnd = checkEndBoundary && /[A-Za-z0-9_]/.test(after);
+        if (!badStart && !badEnd) {
+          foundOnLine = {
+            line: lineIdx,
+            from: pos + at,
+            to: pos + end,
+            text: rawLine.trim(),
+            term,
+            matched: rawLine.slice(at, end),
+          };
+          break;
+        }
+        searchFrom = at + 1;
+      }
+      if (foundOnLine) break;
+    }
+
+    if (foundOnLine) matches.push(foundOnLine);
+    if (nl < 0) break;
+    pos = nl + 1;
+    lineIdx++;
   }
-  for (const m of body.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(m[2])) continue; // 外部网址
-    let t: string;
-    try { t = decodeURIComponent(m[2]); } catch { t = m[2]; }
-    out.push({ target: t.replace(/^\.\//, ""), heading: m[3]?.slice(1) || undefined, embed: m[1] === "!" });
-  }
-  return out;
+  return matches;
 }
 
 /// 链接目标的匹配键：取最后一段、去掉 .md、小写。按文件名解析，和 Obsidian 的「最短路径」一致

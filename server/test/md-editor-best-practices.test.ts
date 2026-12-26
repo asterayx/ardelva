@@ -270,3 +270,273 @@ test("P2: 文内 AI 逐块（Hunk）差异计算、单块接受与过期防误�
   const drifted = before.replace("旧内容 A", "用户手改 A");
   assert.equal(applySingleAiHunk(drifted, hunks[0]), null);
 });
+
+// MARK: PR #513 Review 回归测试（P0 × 3 + P1 + P2）
+
+import { NotesService } from "../src/notes/index";
+import { findUnlinkedMentionsInMarkdown } from "../src/notes/paths";
+import { Spaces } from "../src/org/spaces";
+import { fakeSql } from "./memory-helpers";
+
+function makeNotesFixture() {
+  const blobs = new Map<string, { data: Uint8Array; type: string; arrayBufferCalls: number }>();
+  const bucket = {
+    put: async (k: string, v: ArrayBuffer | Uint8Array, o?: { httpMetadata?: { contentType?: string } }) => {
+      const data = v instanceof Uint8Array ? v.slice() : new Uint8Array(v.slice(0));
+      blobs.set(k, { data, type: o?.httpMetadata?.contentType ?? "application/octet-stream", arrayBufferCalls: 0 });
+    },
+    get: async (k: string) => {
+      const entry = blobs.get(k);
+      if (!entry) return null;
+      return {
+        size: entry.data.byteLength,
+        httpMetadata: { contentType: entry.type },
+        arrayBuffer: async () => {
+          entry.arrayBufferCalls++;
+          return entry.data.slice().buffer;
+        },
+        text: async () => new TextDecoder().decode(entry.data),
+      };
+    },
+    delete: async (k: string | string[]) => {
+      for (const x of Array.isArray(k) ? k : [k]) blobs.delete(x);
+    },
+  } as unknown as R2Bucket;
+
+  const s = new NotesService({
+    sql: fakeSql(),
+    bucket,
+    blobPrefix: () => "u/U/notes/",
+    changed: () => undefined,
+    index: async () => undefined,
+    unindex: () => undefined,
+    timeZone: () => "Asia/Shanghai",
+    conversation: () => null,
+  });
+  s.init();
+  return { s, blobs };
+}
+
+test("Review P0-01: strictRev 阻止并发保存互相覆盖（即使同一 client）", async () => {
+  const { s } = makeNotesFixture();
+  const created = await s.saveMd({ path: "B.md", baseRev: 0, content: "Alpha", client: "tab-1" }, "web");
+  assert.equal(created.note.rev, 1);
+
+  // 自动保存先落库到 rev=2
+  const edit1 = await s.saveMd({ id: created.note.id, path: "B.md", baseRev: 1, content: "Alpha EDIT", client: "tab-1" }, "web");
+  assert.equal(edit1.note.rev, 2);
+
+  // 转链接基于旧 rev=1 + strictRev:true 必须 409 拒绝，不可借 ownBase 覆盖
+  await assert.rejects(
+    () => s.saveMd({ id: created.note.id, path: "B.md", baseRev: 1, content: "[[Alpha]]", client: "tab-1", strictRev: true }, "web"),
+    (e: any) => e?.status === 409,
+  );
+  assert.equal(s.read({ id: created.note.id }).content, "Alpha EDIT");
+
+  // 反向顺序：转链接以独立 client + strictRev 先写，自动保存再写时不得静默丢失（触发三方合并或冲突副本）
+  const created2 = await s.saveMd({ path: "B2.md", baseRev: 0, content: "Alpha", client: "tab-1" }, "web");
+  await s.saveMd({ id: created2.note.id, path: "B2.md", baseRev: 1, content: "[[Alpha]]", client: "mention:op-1", strictRev: true }, "web");
+  const edit2 = await s.saveMd({ id: created2.note.id, path: "B2.md", baseRev: 1, content: "Alpha EDIT", client: "tab-1" }, "web");
+  assert.ok(edit2.conflict, "同处并发修改应产出冲突副本而非静默覆盖");
+  assert.equal(s.read({ id: created2.note.id }).content, "[[Alpha]]");
+});
+
+test("Review P0-02 & P1-10: 未链接提及保留精确原文偏移，跳过双链/代码/URL，支持重复词与单字中文", async () => {
+  // 1) [[Alpha]] Alpha 与 `Alpha` Alpha 精确指向后面的裸提及
+  const md1 = "[[Alpha]] Alpha";
+  const m1 = findUnlinkedMentionsInMarkdown(md1, ["Alpha"], 5);
+  assert.equal(m1.length, 1);
+  assert.equal(m1[0].from, 10);
+  assert.equal(m1[0].to, 15);
+  assert.equal(md1.slice(m1[0].from, m1[0].to), "Alpha");
+  assert.equal(md1.slice(0, m1[0].from) + "[[Alpha]]" + md1.slice(m1[0].to), "[[Alpha]] [[Alpha]]");
+
+  const md2 = "`Alpha` Alpha";
+  const m2 = findUnlinkedMentionsInMarkdown(md2, ["Alpha"], 5);
+  assert.equal(m2.length, 1);
+  assert.equal(md2.slice(0, m2[0].from) + "[[Alpha]]" + md2.slice(m2[0].to), "`Alpha` [[Alpha]]");
+
+  // 2) Alphabet Alpha 不被前缀词误跳过
+  const md3 = "Alphabet Alpha";
+  const m3 = findUnlinkedMentionsInMarkdown(md3, ["Alpha"], 5);
+  assert.equal(m3.length, 1);
+  assert.equal(m3[0].from, 9);
+  assert.equal(md3.slice(m3[0].from, m3[0].to), "Alpha");
+
+  // 3) 4 波浪号围栏里的 ~~~ 和 HTML 注释里的提及均被忽略；单字中文标题可匹配
+  const { s } = makeNotesFixture();
+  await s.saveMd({ path: "道.md", baseRev: 0, content: "# 道" }, "web");
+  await s.saveMd({
+    path: "随笔.md",
+    baseRev: 0,
+    content: "~~~~\n~~~\n道\n~~~~\n<!-- 道 -->\n正文提到道。\n",
+  }, "web");
+  const um = s.unlinkedMentions("道.md");
+  assert.equal(um.items.length, 1);
+  assert.equal(um.items[0].matches[0].line, 5);
+  assert.equal(um.items[0].matches[0].matched, "道");
+});
+
+test("Review P0-03 & P1-11 & P1-12: ZIP 导出排除代码示例附件、读取前拦截 25MB 超限、同名附件精确区分、buildZip 拒绝 ..", async () => {
+  assert.throws(() => buildZip([{ name: "../escape.txt", data: new Uint8Array([1]) }]), /Unsafe ZIP/);
+
+  const { s, blobs } = makeNotesFixture();
+  await s.saveBlob("private.pdf", new Uint8Array([1, 2, 3]), "application/pdf", "web");
+  await s.saveBlob("a.png", new Uint8Array([10, 11]), "image/png", "web");
+  await s.saveBlob("dir/a.png", new Uint8Array([20, 21, 22]), "image/png", "web");
+
+  // P0-03: 仅出现在代码围栏里的 [[private.pdf]] 不得被打包或改写
+  const codeOnly = await s.saveMd({
+    path: "示例.md",
+    baseRev: 0,
+    content: "```md\n[[private.pdf]]\n```\n<!-- ![[private.pdf]] -->\n`![[private.pdf]]`\n",
+  }, "web");
+  const z1 = await s.exportZip({ id: codeOnly.note.id });
+  const r1 = readZip(z1.data);
+  assert.deepEqual(r1.names(), ["示例.md"]);
+  assert.ok((await r1.text("示例.md"))?.includes("[[private.pdf]]"));
+
+  // P1-12: 同名附件 a.png 与 dir/a.png 各自指向 assets/a.png 与 assets/a-2.png
+  const sameBase = await s.saveMd({
+    path: "双图.md",
+    baseRev: 0,
+    content: "![[a.png]] ![[dir/a.png]]",
+  }, "web");
+  const z2 = await s.exportZip({ id: sameBase.note.id });
+  const r2 = readZip(z2.data);
+  assert.deepEqual(r2.names().sort(), ["assets/a-2.png", "assets/a.png", "双图.md"]);
+  const md2 = await r2.text("双图.md");
+  assert.equal(md2, "![](assets/a.png) ![](assets/a-2.png)");
+
+  // P1-11: 超限附件在调用 arrayBuffer() 前被 413 拒绝
+  const huge = await s.saveBlob("huge.bin", new Uint8Array([9]), "application/octet-stream", "web");
+  // 直接在 SQLite 与模拟对象中将大小设为 25,000,001 字节
+  (s as any).d.sql.exec("UPDATE notes SET size = 25000001 WHERE id = ?", huge.id);
+  const blobEntry = [...blobs.values()].find((v) => v.type === "application/octet-stream")!;
+  const bigNote = await s.saveMd({ path: "大附件.md", baseRev: 0, content: "[[huge.bin]]" }, "web");
+  await assert.rejects(
+    () => s.exportZip({ id: bigNote.note.id }),
+    (e: any) => e?.status === 413,
+  );
+  assert.equal(blobEntry.arrayBufferCalls, 0, "超限附件不得先调用 arrayBuffer() 读入内存");
+});
+
+test("Review P1-04: Frontmatter 保留行尾注释、嵌套缩进列表、全部重复键与 CRLF", () => {
+  // 1) tags: alpha # keep 不得把 keep 变成标签
+  const e1 = parseFrontmatterEntries("tags: alpha # keep\ntitle: 测试");
+  assert.equal(e1[0].kind, "raw");
+  assert.equal(e1[1].kind, "prop");
+
+  // 2) 不同缩进列表不扁平化
+  const e2 = parseFrontmatterEntries("items:\n  - a\n    - nested");
+  assert.equal(e2.length, 1);
+  assert.equal(e2[0].kind, "raw");
+
+  // 3) 重复键的全部出现均保留 raw
+  const e3 = parseFrontmatterEntries("title: first\ntitle: second\ndone: true");
+  assert.equal(e3[0].kind, "raw");
+  assert.equal(e3[1].kind, "raw");
+  assert.equal(e3[2].kind, "prop");
+
+  // 4) CRLF 保留
+  const crlf = "---\r\ntitle: A\r\n---\r\n\r\nBody\r\n";
+  const entries = parseFrontmatterEntries("title: A");
+  const out = setFrontmatterEntries(crlf, entries);
+  assert.ok(out.startsWith("---\r\ntitle: A\r\n---\r\n"));
+});
+
+test("Review P1-05 & P1-06: 引号 TSV、普通多行文本不覆盖、100x100 粘贴线性性能", () => {
+  // 引号内换行保持在同一格
+  const quoted = parseTsvGrid('"a\nb"\tc');
+  assert.deepEqual(quoted, [["a\nb", "c"]]);
+  const pasted = pasteTabularGrid(parseTable(newTable(2, 1)), 1, 0, quoted!);
+  assert.equal(pasted.rows[1][0], "a<br>b");
+  assert.equal(pasted.rows[1][1], "c");
+
+  // 无制表符的普通多行文本返回 null（不跨行覆盖下一格）
+  assert.equal(parseTsvGrid("第一行\n第二行"), null);
+
+  // 100×100 粘贴在一次克隆中完成
+  const bigGrid = Array.from({ length: 100 }, (_, r) => Array.from({ length: 100 }, (__, c) => `${r}-${c}`));
+  const t0 = performance.now();
+  const res = pasteTabularGrid(parseTable(newTable(2, 1)), 1, 0, bigGrid);
+  const dt = performance.now() - t0;
+  assert.equal(res.rows.length, 101);
+  assert.equal(res.aligns.length, 100);
+  assert.equal(res.rows[100][99], "99-99");
+  assert.ok(dt < 100, `100x100 paste should be fast, got ${dt.toFixed(1)}ms`);
+});
+
+test("Review P1-08 & P2-02: Alt+方向键保留起始编号/不越过父项/不插入围栏；折叠识别 4 波浪号围栏", () => {
+  // 保留 5. 起始编号
+  const ord = computeBlockMove(["5. A", "6. B"], 0, 0, 1);
+  assert.deepEqual(ord?.lines, ["5. B", "6. A"]);
+
+  // 首个子项不能上移越过父项
+  assert.equal(computeBlockMove(["- Parent", "  - Child1", "  - Child2"], 1, 1, -1), null);
+
+  // 列表项下移越过完整 ~~~ 围栏块，不会塞进围栏里
+  const fenceMove = computeBlockMove(["- A", "~~~", "x", "~~~"], 0, 0, 1);
+  assert.deepEqual(fenceMove?.lines, ["~~~", "x", "~~~", "- A"]);
+
+  // 4 波浪号围栏内出现 ~~~ 后，# fake 仍处于围栏中不可折叠
+  const doc = Text.of(["# Real", "~~~~", "~~~", "# fake", "body", "~~~~", "end"]);
+  assert.equal(markdownFoldRange(doc, 4), null);
+  assert.deepEqual(markdownFoldRange(doc, 1), { from: doc.line(1).to, to: doc.line(7).to });
+});
+
+test("Review P1-14: Spaces 第 201 个活跃文档不丢心跳，旧代次 leave 不删除新心跳", () => {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('u1','甲','active'),('u2','乙','active')");
+  const spaces = new Spaces(db, () => {}, true);
+  db.exec("INSERT INTO spaces VALUES('space','研发','u1',0,1)");
+  db.exec("INSERT INTO space_grants VALUES('space','u:u2','editor')");
+  const call = (actor: string, op: string, id: string, body: Record<string, unknown> = {}) =>
+    spaces.run(actor, "POST", ["spaces", "space", op, id], body, false) as any;
+
+  const docIds: string[] = [];
+  for (let i = 0; i < 201; i++) {
+    const docId = call("u1", "create", "", { kind: "note", title: `D${i}`, text: "x" }).id as string;
+    docIds.push(docId);
+    call("u1", "presence", docId, { client: "c1", editing: true, epoch: 1 });
+  }
+  const doc201 = docIds[200];
+  const seen = call("u2", "presence", doc201, { client: "c2", editing: false, epoch: 1 });
+  assert.equal(seen.others.length, 1);
+  assert.equal(seen.others[0].actor, "u1");
+
+  // u1 发送新心跳 epoch=2，随后乱序到达旧 leave epoch=1：不得删除 u1
+  call("u1", "presence", doc201, { client: "c1", editing: true, epoch: 2 });
+  call("u1", "presence", doc201, { client: "c1", leave: true, epoch: 1 });
+  const afterStaleLeave = call("u2", "presence", doc201, { client: "c2", editing: false, epoch: 2 });
+  assert.equal(afterStaleLeave.others.length, 1);
+  assert.equal(afterStaleLeave.others[0].actor, "u1");
+});
+
+test("Review P2-01 & P2-03 & P2-04: 空文档 Hunk、反链精确行号、DOCX 嵌套样式与不规则表格", async () => {
+  // P2-01: 空文档 "" -> "\nX"
+  const emptyHunks = computeDiffHunks("", "\nX");
+  assert.equal(emptyHunks.length, 1);
+  assert.equal(applySingleAiHunk("", emptyHunks[0]), "\nX");
+
+  // P2-03: 前 5 行普通 Alpha，第 6 行 [[Alpha]]，只返回第 6 行（0-based = 5）
+  const { s } = makeNotesFixture();
+  await s.saveMd({ path: "Alpha.md", baseRev: 0, content: "# Alpha" }, "web");
+  await s.saveMd({ path: "Src.md", baseRev: 0, content: "Alpha\nAlpha\nAlpha\nAlpha\nAlpha\n见 [[Alpha]]" }, "web");
+  const bl = s.backlinks("Alpha.md");
+  assert.equal(bl.length, 1);
+  assert.deepEqual(bl[0].matches.map((m) => m.line), [5]);
+
+  // P2-04: DOCX 嵌套 **bold *inner*** 无残留星号；不规则表格保留第 3 格 D
+  const docx = markdownToDocx("**bold *inner***\n\n| A | B |\n|---|---|\n| 1 | 2 | D |", "");
+  const xml = await readZip(docx).text("word/document.xml");
+  assert.ok(xml);
+  assert.ok(!xml.includes("*"), `nested formatting should not leave stray asterisks: ${xml}`);
+  assert.ok(xml.includes(">bold </w:t>"));
+  assert.ok(xml.includes(">inner</w:t>"));
+  assert.ok(xml.includes("<w:b/><w:i/>"));
+  assert.ok(xml.includes(">D</w:t>"), "irregular 3rd cell D must be preserved");
+});

@@ -33,8 +33,9 @@ const summary = (props: Prop[]) =>
     return [String(v)];
   }).join(" · ");
 
-export function PropertiesPanel({ props, entries, onChange, onChangeEntries, onRaw, tags }: {
+export function PropertiesPanel({ props, entries, onChange, onChangeEntries, onRaw, tags, noteId }: {
   tags?: string[];
+  noteId?: string;
   props: Prop[];
   entries?: FrontmatterEntry[];
   onChange: (props: Prop[]) => void;
@@ -49,12 +50,17 @@ export function PropertiesPanel({ props, entries, onChange, onChangeEntries, onR
   const [open, setOpenState] = useState(() => totalCount === 0 || readOpen());
   const setOpen = (v: boolean) => { setOpenState(v); try { localStorage.setItem(OPEN_KEY, v ? "1" : "0"); } catch { /* 无痕模式 */ } };
   const [adding, setAdding] = useState(totalCount === 0);
-  // ⌘P →「添加属性」：展开并开始添加
+  // ⌘P →「添加属性」：按 noteId 精确展开，避免分屏互相串扰
   useEffect(() => {
-    const h = () => { setOpen(true); setAdding(true); };
+    const h = (ev: Event) => {
+      const targetId = (ev as CustomEvent<{ noteId?: string }>).detail?.noteId;
+      if (targetId && noteId && targetId !== noteId) return;
+      setOpen(true);
+      setAdding(true);
+    };
     window.addEventListener(OPEN_EVENT, h);
     return () => window.removeEventListener(OPEN_EVENT, h);
-  });
+  }, [noteId]);
   const notes = useNotes((s) => tags ? undefined : s.notes);
   const allTags = useMemo(() => [...new Set(Object.values(notes??{}).flatMap((n) => n.tags ?? []))].sort(), [notes]);
   const commitEntries = (nextEntries: FrontmatterEntry[]) => {

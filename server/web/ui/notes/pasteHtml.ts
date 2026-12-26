@@ -4,22 +4,18 @@
 
 const BLOCK = new Set(["P", "DIV", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "ASIDE", "FIGURE", "FIGCAPTION", "DETAILS", "SUMMARY"]);
 const STRUCTURE = "ul,ol,li,h1,h2,h3,h4,h5,h6,strong,b,em,i,mark,del,s,code,pre,blockquote,table,a[href],hr,img[src]";
-const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+// 仅去除零宽空格/词连接符/BOM，保留 ZWJ (\u200D) 与 ZWNJ (\u200C) 避免拆散复合 Emoji（如 👩‍💻）
+const ZERO_WIDTH = /[\u200B\u2060\uFEFF]/g;
 
 /// 剪贴板里的 HTML 转成 Markdown；没有值得保留的结构时返回 null（按纯文字粘贴）
 export function htmlToMarkdown(html: string): string | null {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const body = doc.body;
   if (!body || !body.querySelector(STRUCTURE)) return null;
-  // 去掉脚本/样式及常见平台（GitHub / 飞书 / 微信 / Highlight.js）的代码行号列和无用控件
+  // 仅移除确认的脚本、样式与平台行号列，不误删含 user-select:none 的真实代码内容
   body.querySelectorAll(
     "script,style,meta,link,button,svg,noscript,template,.hljs-ln-numbers,td.blob-num,td.gutter,.line-numbers-rows,[data-line-number-gutter]",
   ).forEach((n) => n.remove());
-  // 去掉飞书/Notion 等通过 user-select: none 混入的纯行号节点
-  body.querySelectorAll("pre [style], code [style]").forEach((el) => {
-    const style = el.getAttribute("style") ?? "";
-    if (/user-select\s*:\s*none/i.test(style) && /^\s*\d+\s*$/.test(el.textContent ?? "")) el.remove();
-  });
   const md = blocks(body, "").replace(ZERO_WIDTH, "").replace(/\n{3,}/g, "\n\n").trim();
   return md || null;
 }
@@ -81,19 +77,39 @@ function list(el: Element, indent: string): string {
   return lines.join("\n");
 }
 
+function escapeMdUrl(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\s/g, "%20");
+}
+
 function code(pre: Element, indent: string): string {
   const c = pre.querySelector("code");
+  const container = c ?? pre;
   const lang = /(?:language|lang)-([\w+#-]+)/i.exec(c?.className || pre.className || "")?.[1] ?? "";
-  // 兼容 GitHub/飞书表格型代码块（每行一个 td.blob-code 或 .hljs-ln-code）
-  const codeCells = pre.querySelectorAll("td.blob-code, td.hljs-ln-code, .code-line");
+  // 兼容 GitHub/Highlight.js 表格型代码块；仅当子行容器完整覆盖正文时才按行提取，避免丢失兄弟文本
+  const tableCells = pre.querySelectorAll("td.blob-code, td.hljs-ln-code");
   let raw = "";
-  if (codeCells.length > 0) {
-    raw = Array.from(codeCells).map((cell) => cell.textContent?.replace(/\r?\n$/, "") ?? "").join("\n");
+  if (tableCells.length > 0 && pre.querySelector("table")) {
+    raw = Array.from(tableCells).map((cell) => cell.textContent?.replace(/\r?\n$/, "") ?? "").join("\n");
   } else {
-    raw = (c ?? pre).textContent ?? "";
+    const codeLines = container.querySelectorAll(":scope > .code-line");
+    const hasExtraSiblings = codeLines.length > 0 && Array.from(container.childNodes).some((node) => {
+      if (node.nodeType === Node.TEXT_NODE) return /\S/.test(node.textContent ?? "");
+      if (node instanceof Element) return !node.classList.contains("code-line") && /\S/.test(node.textContent ?? "");
+      return false;
+    });
+    if (codeLines.length > 0 && !hasExtraSiblings) {
+      raw = Array.from(codeLines).map((cell) => cell.textContent?.replace(/\r?\n$/, "") ?? "").join("\n");
+    } else {
+      raw = container.textContent ?? "";
+    }
   }
   const text = raw.replace(ZERO_WIDTH, "").replace(/\r\n/g, "\n").replace(/\n$/, "");
-  const fence = text.includes("```") ? "~~~" : "```";
+  let fence = "```";
+  if (text.includes("```")) {
+    let maxTilde = 2;
+    for (const m of text.matchAll(/~{3,}/g)) maxTilde = Math.max(maxTilde, m[0].length);
+    fence = "~".repeat(maxTilde + 1);
+  }
   return [indent + fence + lang, ...text.split("\n").map((l) => indent + l), indent + fence].join("\n");
 }
 
@@ -122,15 +138,15 @@ function inlineNode(n: Node): string {
     case "MARK": return wrap(inlines(n), "==");
     case "CODE": { const t = (n.textContent ?? "").replace(ZERO_WIDTH, ""); return t.includes("`") ? "`` " + t + " ``" : "`" + t + "`"; }
     case "A": {
-      const href = n.getAttribute("href") ?? "";
+      const href = (n.getAttribute("href") ?? "").trim();
       const text = inlines(n).trim();
-      return /^(https?:|mailto:)/i.test(href) && text ? (text === href ? href : `[${text}](${href})`) : text;
+      return /^(https?:|mailto:)/i.test(href) && text ? (text === href ? href : `[${text}](${escapeMdUrl(href)})`) : text;
     }
     case "BR": return "\n";
     case "IMG": {
       const alt = (n.getAttribute("alt") ?? "").replace(/[\[\]]/g, "").trim();
       const src = (n.getAttribute("src") ?? "").trim();
-      if (/^https?:\/\//i.test(src)) return `![${alt}](${src})`;
+      if (/^https?:\/\//i.test(src)) return `![${alt}](${escapeMdUrl(src)})`;
       return alt;
     }
     default: return BLOCK.has(n.tagName) || /^(UL|OL|PRE|TABLE|BLOCKQUOTE|H[1-6])$/.test(n.tagName) ? "\n" + blocks(n, "") + "\n" : inlines(n);

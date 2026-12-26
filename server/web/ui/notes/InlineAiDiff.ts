@@ -73,69 +73,44 @@ export function applySingleAiHunk(docText: string, hunk: AiDiffHunk): string | n
   return next.join("\n");
 }
 
-/// 在编辑器中接受单个 Hunk（可 ⌘Z 撤销），并同步平移剩余 Hunk 行号
-export function acceptAiHunkInView(view: EditorView, hunk: AiDiffHunk): boolean {
-  if (view.state.readOnly) return false;
-  const doc = view.state.doc;
-  if (hunk.startLine < 0 || hunk.endLine > doc.lines) return false;
-  for (let i = 0; i < hunk.oldLines.length; i++) {
-    if (doc.line(hunk.startLine + 1 + i).text !== hunk.oldLines[i]) return false;
-  }
+function minimalChange(before: string, after: string): { from: number; to: number; insert: string } | null {
+  if (before === after) return null;
+  let a = 0;
+  while (a < before.length && a < after.length && before[a] === after[a]) a++;
+  let b = 0;
+  while (b < before.length - a && b < after.length - a && before[before.length - 1 - b] === after[after.length - 1 - b]) b++;
+  return { from: a, to: before.length - b, insert: after.slice(a, after.length - b) };
+}
 
-  let from: number;
-  let to: number;
-  let insert: string;
+export interface InlineAiDiffCallbacks {
+  onAccepted?: (view: EditorView, remaining: number) => void;
+  onDismissed?: (reason: "rejected" | "invalidated" | "cleared") => void;
+  onFailed?: (reason: "readonly" | "stale") => void;
+}
 
-  if (hunk.oldLines.length === 0) {
-    // 纯插入：在 startLine 之前插入新行
-    if (hunk.startLine >= doc.lines) {
-      from = doc.length;
-      to = doc.length;
-      insert = (doc.length > 0 ? "\n" : "") + hunk.newLines.join("\n");
-    } else {
-      from = doc.line(hunk.startLine + 1).from;
-      to = from;
-      insert = hunk.newLines.join("\n") + "\n";
-    }
-  } else if (hunk.newLines.length === 0) {
-    // 纯删除：删掉 [startLine, endLine) 整行（连同相邻换行符）
-    const first = doc.line(hunk.startLine + 1);
-    const last = doc.line(hunk.endLine);
-    if (hunk.endLine < doc.lines) {
-      from = first.from;
-      to = last.to + 1;
-      insert = "";
-    } else if (hunk.startLine > 0) {
-      from = first.from - 1;
-      to = last.to;
-      insert = "";
-    } else {
-      from = first.from;
-      to = last.to;
-      insert = "";
-    }
-  } else {
-    // 替换 [startLine, endLine)
-    const first = doc.line(hunk.startLine + 1);
-    const last = doc.line(hunk.endLine);
-    from = first.from;
-    to = last.to;
-    insert = hunk.newLines.join("\n");
-  }
+/// 在编辑器中接受单个 Hunk（可 ⌘Z 撤销），与批量接受共用 applySingleAiHunk 算法保证空文档边界一致
+export function acceptAiHunkInView(view: EditorView, hunk: AiDiffHunk, cb?: InlineAiDiffCallbacks): boolean {
+  if (view.state.readOnly) { cb?.onFailed?.("readonly"); return false; }
+  const docText = view.state.doc.toString();
+  const nextDoc = applySingleAiHunk(docText, hunk);
+  if (nextDoc === null) { cb?.onFailed?.("stale"); return false; }
 
+  const change = minimalChange(docText, nextDoc);
   const lineDelta = hunk.newLines.length - hunk.oldLines.length;
+  const beforeCount = view.state.field(inlineAiDiffField, false)?.hunks.length ?? 0;
   view.dispatch({
-    changes: { from, to, insert },
+    ...(change ? { changes: change } : {}),
     effects: resolveInlineAiHunk.of({ id: hunk.id, accepted: true, lineDelta }),
     userEvent: "input.ai",
     scrollIntoView: true,
   });
+  cb?.onAccepted?.(view, Math.max(0, beforeCount - 1));
   return true;
 }
 
 /// 一次接受全部剩余 Hunk（按行号倒序合并为单次可撤销事务）
-export function acceptAllAiHunksInView(view: EditorView): boolean {
-  if (view.state.readOnly) return false;
+export function acceptAllAiHunksInView(view: EditorView, cb?: InlineAiDiffCallbacks): boolean {
+  if (view.state.readOnly) { cb?.onFailed?.("readonly"); return false; }
   const st = view.state.field(inlineAiDiffField, false);
   if (!st || !st.hunks.length) return false;
   const docText = view.state.doc.toString();
@@ -143,31 +118,31 @@ export function acceptAllAiHunksInView(view: EditorView): boolean {
   const sorted = [...st.hunks].sort((a, b) => b.startLine - a.startLine);
   for (const h of sorted) {
     const next = applySingleAiHunk(cur, h);
-    if (next === null) return false;
+    if (next === null) { cb?.onFailed?.("stale"); return false; }
     cur = next;
   }
-  if (cur === docText) {
+  const change = minimalChange(docText, cur);
+  if (!change) {
     view.dispatch({ effects: setInlineAiDiff.of(null) });
+    cb?.onAccepted?.(view, 0);
     return true;
   }
-  let a = 0;
-  while (a < docText.length && a < cur.length && docText[a] === cur[a]) a++;
-  let b = 0;
-  while (b < docText.length - a && b < cur.length - a && docText[docText.length - 1 - b] === cur[cur.length - 1 - b]) b++;
   view.dispatch({
-    changes: { from: a, to: docText.length - b, insert: cur.slice(a, cur.length - b) },
+    changes: change,
     effects: setInlineAiDiff.of(null),
     userEvent: "input.ai",
     scrollIntoView: true,
   });
+  cb?.onAccepted?.(view, 0);
   return true;
 }
 
 class AiHunkWidget extends WidgetType {
-  constructor(readonly hunk: AiDiffHunk) { super(); }
+  constructor(readonly hunk: AiDiffHunk, readonly readOnly: boolean, readonly cb?: InlineAiDiffCallbacks) { super(); }
   eq(other: AiHunkWidget) {
     return other.hunk.id === this.hunk.id &&
       other.hunk.startLine === this.hunk.startLine &&
+      other.readOnly === this.readOnly &&
       other.hunk.newLines.join("\n") === this.hunk.newLines.join("\n");
   }
   toDOM(view: EditorView) {
@@ -204,11 +179,12 @@ class AiHunkWidget extends WidgetType {
     acceptBtn.type = "button";
     acceptBtn.className = "btn sm primary";
     acceptBtn.textContent = t("接受");
+    if (this.readOnly) acceptBtn.disabled = true;
     acceptBtn.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
     acceptBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      acceptAiHunkInView(view, this.hunk);
+      acceptAiHunkInView(view, this.hunk, this.cb);
     });
 
     const rejectBtn = document.createElement("button");
@@ -219,7 +195,9 @@ class AiHunkWidget extends WidgetType {
     rejectBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const remaining = Math.max(0, (view.state.field(inlineAiDiffField, false)?.hunks.length ?? 1) - 1);
       view.dispatch({ effects: resolveInlineAiHunk.of({ id: this.hunk.id, accepted: false, lineDelta: 0 }) });
+      if (remaining === 0) this.cb?.onDismissed?.("rejected");
     });
 
     bar.append(badge, acceptBtn, rejectBtn);
@@ -233,9 +211,10 @@ export interface InlineAiDiffState {
   label?: string;
   hunks: AiDiffHunk[];
   decos: DecorationSet;
+  cb?: InlineAiDiffCallbacks;
 }
 
-function buildHunkDecorations(state: EditorState, hunks: AiDiffHunk[]): DecorationSet {
+function buildHunkDecorations(state: EditorState, hunks: AiDiffHunk[], cb?: InlineAiDiffCallbacks): DecorationSet {
   if (!hunks.length) return Decoration.none;
   const doc = state.doc;
   const out: Range<Decoration>[] = [];
@@ -246,21 +225,28 @@ function buildHunkDecorations(state: EditorState, hunks: AiDiffHunk[]): Decorati
     const anchorLine = Math.min(Math.max(1, h.endLine > h.startLine ? h.endLine : h.startLine + 1), doc.lines);
     const pos = h.endLine > h.startLine ? doc.line(anchorLine).to : (h.startLine >= doc.lines ? doc.length : doc.line(anchorLine).from);
     const side = h.endLine > h.startLine ? 1 : -1;
-    out.push(Decoration.widget({ widget: new AiHunkWidget(h), block: true, side }).range(pos));
+    out.push(Decoration.widget({ widget: new AiHunkWidget(h, state.readOnly, cb), block: true, side }).range(pos));
   }
   return Decoration.set(out, true);
 }
 
+const aiDiffCallbacks = StateField.define<InlineAiDiffCallbacks | undefined>({
+  create: () => undefined,
+  update: (v) => v,
+});
+
 export const inlineAiDiffField = StateField.define<InlineAiDiffState>({
   create: () => ({ hunks: [], decos: Decoration.none }),
   update(value, tr) {
+    const cb = tr.state.field(aiDiffCallbacks, false);
     for (const e of tr.effects) {
       if (e.is(setInlineAiDiff)) {
-        if (!e.value || !e.value.hunks.length) return { hunks: [], decos: Decoration.none };
+        if (!e.value || !e.value.hunks.length) return { hunks: [], decos: Decoration.none, cb };
         return {
           label: e.value.label,
           hunks: e.value.hunks,
-          decos: buildHunkDecorations(tr.state, e.value.hunks),
+          decos: buildHunkDecorations(tr.state, e.value.hunks, cb),
+          cb,
         };
       }
       if (e.is(resolveInlineAiHunk)) {
@@ -277,19 +263,23 @@ export const inlineAiDiffField = StateField.define<InlineAiDiffState>({
         return {
           label: nextHunks.length ? value.label : undefined,
           hunks: nextHunks,
-          decos: buildHunkDecorations(tr.state, nextHunks),
+          decos: buildHunkDecorations(tr.state, nextHunks, cb),
+          cb,
         };
       }
     }
+    if (tr.startState.readOnly !== tr.state.readOnly && value.hunks.length > 0) {
+      return { ...value, decos: buildHunkDecorations(tr.state, value.hunks, cb), cb };
+    }
     // 用户在审阅期间手动修改文档且非本扩展触发的 AI 接受：清空过期 Hunk，避免错位
     if (tr.docChanged && value.hunks.length > 0) {
-      return { hunks: [], decos: Decoration.none };
+      return { hunks: [], decos: Decoration.none, cb };
     }
     return value;
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
 });
 
-export function inlineAiDiffExtension(): Extension {
-  return [inlineAiDiffField];
+export function inlineAiDiffExtension(cb?: InlineAiDiffCallbacks): Extension {
+  return [aiDiffCallbacks.init(() => cb), inlineAiDiffField];
 }

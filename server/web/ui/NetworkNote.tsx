@@ -143,14 +143,16 @@ export function NetworkNote({
   const appendFiles = useRef(false);
   const images = useRef(new Map<string, Promise<string | null>>());
   const [presence, setPresence] = useState<{ actor: string; name: string; editing: boolean; at: number }[]>([]);
+  const presenceEpoch = useRef(0);
   useEffect(() => {
     if (!standalone || s.demoReader) { setPresence([]); return; }
     let alive = true;
     const ping = (leave = false) => {
+      const epoch = ++presenceEpoch.current;
       void api<{ others?: { actor: string; name: string; editing: boolean; at: number }[] }>(
         "POST",
         base + "/presence/" + item.id,
-        { client: TAB_CLIENT, editing: !!editing && !restoring, leave },
+        { client: TAB_CLIENT, editing: !!editing && !restoring, leave, epoch },
       ).then((r) => {
         if (alive && !leave && Array.isArray(r?.others)) setPresence(r.others);
       }).catch(() => undefined);
@@ -446,8 +448,9 @@ export function NetworkNote({
       />
       {presence.length > 0 && (() => {
         const coEditors = presence.filter((p) => p.editing);
-        const names = (coEditors.length ? coEditors : presence).map((p) => p.name).slice(0, 3).join("、");
-        const more = (coEditors.length ? coEditors : presence).length > 3 ? ` ${t("等 {n} 人", { n: (coEditors.length ? coEditors : presence).length })}` : "";
+        const shown = coEditors.length ? coEditors : presence;
+        const names = shown.map((p) => p.name).slice(0, 3).join("、");
+        const more = shown.length > 3 ? ` ${t("另有 {n} 人", { n: shown.length - 3 })}` : "";
         return (
           <div className={`presence-bar${coEditors.length ? " editing" : ""}`} role="status" aria-live="polite">
             <span className="presence-dot" aria-hidden="true" />

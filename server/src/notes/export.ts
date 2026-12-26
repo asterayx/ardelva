@@ -4,7 +4,7 @@
 // 3. buildMarkdownZip：将 Markdown 笔记及其引用的附件打包成可移植 .zip（附件放入 assets/ 并改写为标准相对链接）
 import { splitFrontmatterBlock } from "./properties";
 import { parseTable } from "./table";
-import { baseName } from "./paths";
+import { baseName, parseLinksWithPos } from "./paths";
 
 export interface ZipEntryInput {
   name: string;
@@ -31,79 +31,91 @@ function crc32(data: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+function normalizeZipEntryName(raw: string): string {
+  const cleaned = raw.replace(/^\/+/, "");
+  if (!cleaned || cleaned.includes("\\") || /[\x00-\x1f]/.test(cleaned)) {
+    throw new Error(`Invalid ZIP entry name: ${raw}`);
+  }
+  const parts = cleaned.split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) {
+    throw new Error(`Unsafe ZIP entry path: ${raw}`);
+  }
+  return cleaned;
+}
+
 export function buildZip(entries: ZipEntryInput[]): Uint8Array {
-  const locals: Uint8Array[] = [];
-  const centrals: Uint8Array[] = [];
+  const meta: { nameBytes: Uint8Array; data: Uint8Array; crc: number; offset: number }[] = [];
   let offset = 0;
+  let centralSize = 0;
 
   for (const entry of entries) {
-    const nameBytes = enc.encode(entry.name.replace(/^\/+/, ""));
+    const safeName = normalizeZipEntryName(entry.name);
+    const nameBytes = enc.encode(safeName);
     const data = entry.data;
     const crc = crc32(data);
-    const size = data.byteLength;
-
-    // Local File Header (30 bytes + name + data)
-    const local = new Uint8Array(30 + nameBytes.length + size);
-    const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);          // version needed: 2.0
-    lv.setUint16(6, 0x0800, true);      // UTF-8 filename flag
-    lv.setUint16(8, 0, true);           // method: Store (0)
-    lv.setUint16(10, 0, true);          // mod time
-    lv.setUint16(12, 0x5421, true);     // mod date
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, size, true);
-    lv.setUint32(22, size, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    local.set(nameBytes, 30);
-    local.set(data, 30 + nameBytes.length);
-    locals.push(local);
-
-    // Central Directory Header (46 bytes + name)
-    const central = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(central.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);          // version made by
-    cv.setUint16(6, 20, true);          // version needed
-    cv.setUint16(8, 0x0800, true);      // UTF-8 flag
-    cv.setUint16(10, 0, true);          // method: Store
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0x5421, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, size, true);
-    cv.setUint32(24, size, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
-    cv.setUint32(42, offset, true);
-    central.set(nameBytes, 46);
-    centrals.push(central);
-
-    offset += local.byteLength;
+    meta.push({ nameBytes, data, crc, offset });
+    offset += 30 + nameBytes.length + data.byteLength;
+    centralSize += 46 + nameBytes.length;
   }
 
-  const centralSize = centrals.reduce((s, c) => s + c.byteLength, 0);
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  const total = offset + centralSize + eocd.byteLength;
+  const total = offset + centralSize + 22;
   const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
   let pos = 0;
-  for (const l of locals) { out.set(l, pos); pos += l.byteLength; }
-  for (const c of centrals) { out.set(c, pos); pos += c.byteLength; }
-  out.set(eocd, pos);
+
+  // Local File Headers + Data（单次分配目标缓冲区，避免为每个附件再复制一份 local buffer）
+  for (const m of meta) {
+    const size = m.data.byteLength;
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);          // version needed: 2.0
+    view.setUint16(pos + 6, 0x0800, true);      // UTF-8 filename flag
+    view.setUint16(pos + 8, 0, true);           // method: Store (0)
+    view.setUint16(pos + 10, 0, true);          // mod time
+    view.setUint16(pos + 12, 0x5421, true);     // mod date
+    view.setUint32(pos + 14, m.crc, true);
+    view.setUint32(pos + 18, size, true);
+    view.setUint32(pos + 22, size, true);
+    view.setUint16(pos + 26, m.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    out.set(m.nameBytes, pos + 30);
+    out.set(m.data, pos + 30 + m.nameBytes.length);
+    pos += 30 + m.nameBytes.length + size;
+  }
+
+  // Central Directory Headers
+  for (const m of meta) {
+    const size = m.data.byteLength;
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);          // version made by
+    view.setUint16(pos + 6, 20, true);          // version needed
+    view.setUint16(pos + 8, 0x0800, true);      // UTF-8 flag
+    view.setUint16(pos + 10, 0, true);          // method: Store
+    view.setUint16(pos + 12, 0, true);
+    view.setUint16(pos + 14, 0x5421, true);
+    view.setUint32(pos + 16, m.crc, true);
+    view.setUint32(pos + 20, size, true);
+    view.setUint32(pos + 24, size, true);
+    view.setUint16(pos + 28, m.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, m.offset, true);
+    out.set(m.nameBytes, pos + 46);
+    pos += 46 + m.nameBytes.length;
+  }
+
+  // End of Central Directory
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, meta.length, true);
+  view.setUint16(pos + 10, meta.length, true);
+  view.setUint32(pos + 12, centralSize, true);
+  view.setUint32(pos + 16, offset, true);
+  view.setUint16(pos + 20, 0, true);
+
   return out;
 }
 
@@ -142,30 +154,190 @@ function makeRun(text: string, style: RunStyle = {}): string {
   return `<w:r>${rprXml}${lines.map((l, i) => `${i > 0 ? "<w:br/>" : ""}<w:t xml:space="preserve">${xmlEsc(l)}</w:t>`).join("")}</w:r>`;
 }
 
-function inlineRuns(text: string, base: RunStyle = {}): string {
-  const re = /(`[^`]+`)|(\*\*|__)(.+?)\2|(~~)(.+?)~~|(==)(.+?)==|(?<![*\w])([*_])([^*_]+?)\8(?![*\w])|(!?)\[\[([^\[\]]+?)\]\]|\[([^\]]+)\]\(([^)\s]+)\)|<br\s*\/?>/g;
-  let out = "";
-  let last = 0;
-  for (const m of text.matchAll(re)) {
-    const idx = m.index ?? 0;
-    if (idx > last) out += makeRun(text.slice(last, idx), base);
-    last = idx + m[0].length;
-    if (m[1]) out += makeRun(m[1].slice(1, -1), { ...base, code: true });
-    else if (m[2]) out += inlineRuns(m[3], { ...base, bold: true });
-    else if (m[4]) out += inlineRuns(m[5], { ...base, strike: true });
-    else if (m[6]) out += inlineRuns(m[7], { ...base, highlight: true });
-    else if (m[8]) out += inlineRuns(m[9], { ...base, italic: true });
-    else if (m[11] !== undefined) {
-      const [raw, alias] = m[11].split("|", 2);
-      const label = (alias && !/^\d+(?:x\d+)?$/i.test(alias.trim()) ? alias : raw).replace(/#\^?/g, " › ").trim();
-      out += makeRun(label, { ...base, color: "2563EB" });
-    } else if (m[12] !== undefined) {
-      out += makeRun(m[12], { ...base, color: "2563EB" });
-    } else {
-      out += "<w:r><w:br/></w:r>";
+function findClosingInlineCode(text: string, from: number, tickLen: number): number {
+  let i = from;
+  while (i < text.length) {
+    if (text[i] === "`") {
+      let n = 1;
+      while (i + n < text.length && text[i + n] === "`") n++;
+      if (n === tickLen) return i;
+      i += n;
+      continue;
     }
+    i++;
   }
-  if (last < text.length) out += makeRun(text.slice(last), base);
+  return -1;
+}
+
+function findClosingDelim(text: string, from: number, ch: string, len: number): number {
+  let i = from;
+  while (i < text.length) {
+    if (text[i] === "\\") { i += 2; continue; }
+    if (text[i] === "`") {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
+      const end = findClosingInlineCode(text, i + ticks, ticks);
+      if (end >= 0) { i = end + ticks; continue; }
+      i += ticks;
+      continue;
+    }
+    if (text[i] === ch) {
+      let run = 1;
+      while (i + run < text.length && text[i + run] === ch) run++;
+      const before = i > 0 ? text[i - 1] : "";
+      const after = i + run < text.length ? text[i + run] : "";
+      const nonSpaceBefore = before !== "" && !/\s/.test(before);
+      const wordOk = ch !== "_" || !/[A-Za-z0-9]/.test(after);
+      if (nonSpaceBefore && wordOk && run >= len) {
+        // 对于 **bold *inner***，末尾 *** 的后两个 * 闭合外层 **，第一个 * 留给内层 *inner*
+        if (len === 2 && run >= 3) return i + run - 2;
+        if (len === 1 && run === 1) return i;
+        if (len === 2 && run === 2) return i;
+        if (len === 3 && run >= 3) return i + run - 3;
+      }
+      i += run;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function inlineRuns(text: string, base: RunStyle = {}, depth = 0): string {
+  if (!text) return makeRun("", base);
+  if (depth > 8) return makeRun(text, base);
+
+  let out = "";
+  let buf = "";
+  const flush = () => {
+    if (buf) { out += makeRun(buf, base); buf = ""; }
+  };
+
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+
+    // 反斜杠转义
+    if (ch === "\\" && i + 1 < text.length && /[\\`*_{}[\]()#+\-.!~=|<>]/.test(text[i + 1])) {
+      buf += text[i + 1];
+      i += 2;
+      continue;
+    }
+
+    // <br> / <br/>
+    if (ch === "<") {
+      const br = /^<br\s*\/?>/i.exec(text.slice(i));
+      if (br) {
+        flush();
+        out += "<w:r><w:br/></w:r>";
+        i += br[0].length;
+        continue;
+      }
+    }
+
+    // 行内代码
+    if (ch === "`") {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks++;
+      const close = findClosingInlineCode(text, i + ticks, ticks);
+      if (close > i + ticks) {
+        flush();
+        out += makeRun(text.slice(i + ticks, close), { ...base, code: true });
+        i = close + ticks;
+        continue;
+      }
+    }
+
+    // 删除线 ~~text~~
+    if (ch === "~" && text[i + 1] === "~" && text[i + 2] && !/\s/.test(text[i + 2])) {
+      const close = findClosingDelim(text, i + 2, "~", 2);
+      if (close > i + 2) {
+        flush();
+        out += inlineRuns(text.slice(i + 2, close), { ...base, strike: true }, depth + 1);
+        i = close + 2;
+        continue;
+      }
+    }
+
+    // 高亮 ==text==
+    if (ch === "=" && text[i + 1] === "=" && text[i + 2] && !/\s/.test(text[i + 2])) {
+      const close = findClosingDelim(text, i + 2, "=", 2);
+      if (close > i + 2) {
+        flush();
+        out += inlineRuns(text.slice(i + 2, close), { ...base, highlight: true }, depth + 1);
+        i = close + 2;
+        continue;
+      }
+    }
+
+    // 粗斜体 / 粗体 / 斜体 (* 或 _)
+    if (ch === "*" || ch === "_") {
+      const prev = i > 0 ? text[i - 1] : "";
+      if (ch === "_" && /[A-Za-z0-9]/.test(prev)) {
+        buf += ch;
+        i++;
+        continue;
+      }
+      let run = 1;
+      while (i + run < text.length && text[i + run] === ch) run++;
+      if (run >= 3 && text[i + 3] && !/\s/.test(text[i + 3])) {
+        const close3 = findClosingDelim(text, i + 3, ch, 3);
+        if (close3 > i + 3) {
+          flush();
+          out += inlineRuns(text.slice(i + 3, close3), { ...base, bold: true, italic: true }, depth + 1);
+          i = close3 + 3;
+          continue;
+        }
+      }
+      if (run >= 2 && text[i + 2] && !/\s/.test(text[i + 2])) {
+        const close2 = findClosingDelim(text, i + 2, ch, 2);
+        if (close2 > i + 2) {
+          flush();
+          out += inlineRuns(text.slice(i + 2, close2), { ...base, bold: true }, depth + 1);
+          i = close2 + 2;
+          continue;
+        }
+      }
+      if (run === 1 && text[i + 1] && !/\s/.test(text[i + 1])) {
+        const close1 = findClosingDelim(text, i + 1, ch, 1);
+        if (close1 > i + 1) {
+          flush();
+          out += inlineRuns(text.slice(i + 1, close1), { ...base, italic: true }, depth + 1);
+          i = close1 + 1;
+          continue;
+        }
+      }
+    }
+
+    // 双链 [[...]] / ![[...]]
+    if ((ch === "!" && text[i + 1] === "[" && text[i + 2] === "[") || (ch === "[" && text[i + 1] === "[")) {
+      const m = /^(!?)\[\[([^\[\]\n]+?)\]\]/.exec(text.slice(i));
+      if (m) {
+        flush();
+        const [raw, alias] = m[2].split("|", 2);
+        const label = (alias && !/^\d+(?:x\d+)?$/i.test(alias.trim()) ? alias : raw).replace(/#\^?/g, " › ").trim();
+        out += makeRun(label, { ...base, color: "2563EB" });
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    // 普通 Markdown 链接 [label](url)
+    if (ch === "[") {
+      const m = /^\[([^\]]+)\]\(([^)\s]+)\)/.exec(text.slice(i));
+      if (m) {
+        flush();
+        out += inlineRuns(m[1], { ...base, color: "2563EB" }, depth + 1);
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    buf += ch;
+    i++;
+  }
+
+  flush();
   return out || makeRun("", base);
 }
 
@@ -217,12 +389,16 @@ export function markdownToDocx(md: string, title = ""): Uint8Array {
     const line = lines[i];
     if (!line.trim()) continue;
 
-    // 围栏代码块
-    const fence = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (fence) {
+    // 围栏代码块（严格匹配围栏字符与长度）
+    const fence = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      const fenceCh = fence[1][0];
+      const fenceLen = fence[1].length;
       const codeLines: string[] = [];
       i++;
-      while (i < lines.length && !lines[i].trimStart().startsWith(fence[1])) {
+      while (i < lines.length) {
+        const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+        if (close && close[1][0] === fenceCh && close[1].length >= fenceLen) break;
         codeLines.push(lines[i]);
         i++;
       }
@@ -347,24 +523,55 @@ export interface ExportAttachment {
   data: Uint8Array;
 }
 
-export function buildMarkdownZip(md: string, notePath: string, attachments: ExportAttachment[]): Uint8Array {
-  const byTarget = new Map<string, string>();
-  for (const att of attachments) {
-    for (const t of att.originalTargets) byTarget.set(t.toLowerCase(), att.assetName);
+export interface ExportLinkRewrite {
+  from: number;
+  to: number;
+  assetName: string;
+  embed: boolean;
+  alias?: string;
+}
+
+export function formatExportedAssetLink(assetName: string, embed: boolean, alias?: string): string {
+  const encoded = `assets/${encodeURIComponent(assetName)}`;
+  const cleanAlias = alias?.trim() ?? "";
+  const label = cleanAlias && !/^\d+(?:x\d+)?$/i.test(cleanAlias) ? cleanAlias : assetName;
+  return embed ? `![${cleanAlias}](${encoded})` : `[${label}](${encoded})`;
+}
+
+export function buildMarkdownZip(
+  md: string,
+  notePath: string,
+  attachments: ExportAttachment[],
+  rewrites?: ExportLinkRewrite[],
+): Uint8Array {
+  let rewritten = md;
+  if (rewrites && rewrites.length) {
+    // 按精确原文区间倒序改写：绝不误改代码块、注释、属性区，也不会发生同名附件互相覆盖
+    const sorted = [...rewrites].sort((a, b) => b.from - a.from);
+    for (const r of sorted) {
+      rewritten = rewritten.slice(0, r.from) + formatExportedAssetLink(r.assetName, r.embed, r.alias) + rewritten.slice(r.to);
+    }
+  } else if (attachments.length) {
+    // 直接调用 buildMarkdownZip 时同样仅改写有效 Markdown 引用区间，并优先精确目标匹配
+    const exactMap = new Map<string, string>();
+    const baseCounts = new Map<string, number>();
+    const baseMap = new Map<string, string>();
+    for (const att of attachments) {
+      for (const t of att.originalTargets) exactMap.set(t.toLowerCase(), att.assetName);
+      const b = baseName(att.originalTargets[0] ?? att.assetName).toLowerCase();
+      baseCounts.set(b, (baseCounts.get(b) ?? 0) + 1);
+      baseMap.set(b, att.assetName);
+    }
+    const links = parseLinksWithPos(md).filter((l) => l.raw.startsWith("[[") || l.raw.startsWith("![["));
+    for (let i = links.length - 1; i >= 0; i--) {
+      const l = links[i];
+      const key = l.target.toLowerCase();
+      const bKey = baseName(l.target).toLowerCase();
+      const asset = exactMap.get(key) ?? (baseCounts.get(bKey) === 1 ? baseMap.get(bKey) : undefined);
+      if (!asset) continue;
+      rewritten = rewritten.slice(0, l.from) + formatExportedAssetLink(asset, l.embed, l.alias) + rewritten.slice(l.to);
+    }
   }
-  const rewritten = attachments.length
-    ? md.replace(/(!?)\[\[([^\[\]\n]+?)\]\]/g, (all, bang: string, inner: string) => {
-        const pipe = inner.indexOf("|");
-        const raw = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
-        const alias = pipe >= 0 ? inner.slice(pipe + 1).trim() : "";
-        const target = raw.split("#")[0].trim();
-        const asset = byTarget.get(target.toLowerCase()) ?? byTarget.get(baseName(target).toLowerCase());
-        if (!asset) return all;
-        const encoded = `assets/${encodeURIComponent(asset)}`;
-        const label = alias && !/^\d+(?:x\d+)?$/i.test(alias) ? alias : asset;
-        return bang ? `![${alias}](${encoded})` : `[${label}](${encoded})`;
-      })
-    : md;
 
   const mdName = `${baseName(notePath).replace(/\.md$/i, "") || "note"}.md`;
   const entries: ZipEntryInput[] = [{ name: mdName, data: enc.encode(rewritten) }];
