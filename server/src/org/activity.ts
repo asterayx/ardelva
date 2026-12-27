@@ -7,6 +7,7 @@ export function initActivity(db: SqlStorage) {
  id TEXT PRIMARY KEY,item TEXT,author TEXT,created INTEGER,action TEXT,body TEXT,
  rev INTEGER,target TEXT,field TEXT,snapshot TEXT,reply TEXT,mention TEXT,resolved INTEGER,restrictedTo TEXT);
  CREATE INDEX IF NOT EXISTS activity_target ON space_activity(item,target,created);
+ CREATE INDEX IF NOT EXISTS activity_rev ON space_activity(item,rev);
  CREATE INDEX IF NOT EXISTS edits_target ON space_edits(item,rowId,seq);`);
 }
 export function record(

@@ -6,6 +6,7 @@ import { splitFrontmatterBlock } from "./properties";
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
+import { backfillTextSearchStatus, buildTextQuery, hasPendingTextSearch, initTextSearch, syncNoteTextSearch, textSearchTable, type BackfillStatus } from "../rag/textSearch";
 import type { PrintSources } from "./print";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
 //
@@ -82,6 +83,8 @@ export interface NotesDeps {
   viewVersion?: () => string;
   importTables?: ImportDeps["tables"];
   sql: SqlStorage;
+  /// 同步原子事务（Cloudflare DO 传 ctx.storage.transactionSync；缺失时退回 SQLite SAVEPOINT）
+  transactionSync?: <T>(fn: () => T) => T;
   bucket: R2Bucket;
   /// R2 里本用户笔记附件的前缀，例如 u/<uid>/notes/
   blobPrefix: () => string;
@@ -140,10 +143,34 @@ const REV_GRACE = 10 * 60_000;
 type Writer = { client: string | null; sent?: string; operation?: string };
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const enc = new TextEncoder();
+const dec = new TextDecoder();
+/// 脱离大字符串 SlicedString 父引用，确保短摘要不拖住大正文留在 V8 堆里
+function detachString(s: string): string {
+  return s ? dec.decode(enc.encode(s)) : "";
+}
+/// 派生行体积预算（远低于 Cloudflare DO SQLite 单行/单字符串 8 MiB 上限）
+const MAX_DERIVED_BYTES = 2 * 1024 * 1024;
+/// 进程内 tasks 派生缓存内存预算，防止超大或高密度待办笔记长期撑爆 Worker 堆内存
+const MAX_DERIVED_MEM_BYTES = 8 * 1024 * 1024;
+const DERIVED_OVERFLOW_SENTINEL = '{"overflow":true}';
+const DERIVED_REBUILD_BATCH = 25;
+const FAST_TASKS_OVERFLOW_COUNT = 8_500;
+type DerivedMetaEntry = {
+  page: { type: string; props: Record<string, PropValue>; excerpt: string } | null;
+  pageOverflow: boolean;
+  fileLinks: string[] | null;
+  linksOverflow: boolean;
+  tasksOverflow: boolean;
+};
+function isDerivedSizeError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /too big|toobig|size limit|row.*limit|exceeds/i.test(msg);
+}
 
 export class NotesService {
   private indexTimer: ReturnType<typeof setTimeout> | null = null;
   private indexing = false;
+  private ftsBackoffMs = 30_000;
 
   /// 后台导出 PDF；没有沙盒时为 null
   readonly pdfExports: PdfExports | null;
@@ -196,6 +223,20 @@ export class NotesService {
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_reading (file TEXT, hash TEXT, id TEXT, page INTEGER, quote TEXT, comment TEXT, created INTEGER, PRIMARY KEY(file,hash,id))");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_briefs (id TEXT, hash TEXT NOT NULL, lang TEXT, data TEXT NOT NULL, PRIMARY KEY(id,lang))");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
+    // 持久化派生索引（页面属性/摘要、待办、附件链接）：严格绑定 (rev, hash)，冷启动无需全库读正文，失效时按原文重建
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS note_derived (
+        note_id TEXT PRIMARY KEY,
+        rev INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        page_json TEXT NOT NULL,
+        tasks_json TEXT NOT NULL,
+        file_links TEXT NOT NULL DEFAULT '[]'
+      )`);
+    // note_derived_v = 2：file_links 改用正式 WikiLink AST 解析器（parseLinksWithPos），原子清理旧格式派生行
+    this.ensureDerivedVersion();
+    initTextSearch(this.d.sql, "notes");
+    if (hasPendingTextSearch(this.d.sql, "notes")) this.scheduleIndex();
     if (this.d.extract && !this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k='fulltext_v1'").toArray().length) {
       // Use the ordinary revision queue, including its stale-source checks.
       this.d.sql.exec("UPDATE notes SET indexed_rev=0 WHERE kind='file' AND deleted=0");
@@ -232,21 +273,410 @@ export class NotesService {
     const ids = this.liveMeta().filter((n) => n.kind === "md" && safeJSON<string[]>(n.links, []).some((k) => keys.has(k))).map((n) => n.id);
     return this.withContent(ids).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   }
-  /// 每篇 Markdown 笔记按正文算出来的东西（待办、属性、摘要）：按版本缓存，只重读改过的笔记。
-  /// 笔记多了以后，打开待办页、页面查询不用每次把全库正文读进内存
-  private derive<T>(cache: Map<string, { key: string; value: T }>, compute: (content: string) => T): { row: Row; value: T }[] {
-    const meta = this.liveMeta().filter((r) => r.kind === "md");
-    const key = (r: Row) => `${r.rev}:${r.hash}`;
-    const stale = meta.filter((r) => cache.get(r.id)?.key !== key(r)).map((r) => r.id);
-    for (const r of this.withContent(stale)) cache.set(r.id, { key: key(r), value: compute(r.content ?? "") });
-    if (cache.size > meta.length) {
-      const ids = new Set(meta.map((r) => r.id));
-      for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+  private spSeq = 0;
+  /// 同步原子事务：Cloudflare DO 走 ctx.storage.transactionSync；Node/sql.js 走嵌套安全的 SQLite SAVEPOINT
+  private atomic<T>(fn: () => T): T {
+    if (this.d.transactionSync) return this.d.transactionSync(fn);
+    const sp = `sp_notes_${++this.spSeq}`;
+    this.d.sql.exec(`SAVEPOINT ${sp}`);
+    try {
+      const result = fn();
+      this.d.sql.exec(`RELEASE SAVEPOINT ${sp}`);
+      return result;
+    } catch (e) {
+      try { this.d.sql.exec(`ROLLBACK TO SAVEPOINT ${sp}`); } catch { /* ignore */ }
+      try { this.d.sql.exec(`RELEASE SAVEPOINT ${sp}`); } catch { /* ignore */ }
+      throw e;
     }
-    return meta.flatMap((row) => { const c = cache.get(row.id); return c ? [{ row, value: c.value }] : []; });
   }
-  private taskCache = new Map<string, { key: string; value: NoteTask[] }>();
-  private pageCache = new Map<string, { key: string; value: { type: string; props: Record<string, PropValue>; excerpt: string } }>();
+
+  private derivedStats = { overflow: 0, sqliteErrors: 0, parseErrors: 0 };
+  private derivedMigrated = false;
+  derivedDiagnostics() { return { ...this.derivedStats }; }
+
+  /// 原子完成 note_derived v1→v2 迁移：清空旧格式派生行与推进 notes_meta 标记处于同一 atomic() 事务；
+  /// 任一步失败均完整回滚并保留重试资格，迁移完成前绕开旧 note_derived。
+  private ensureDerivedVersion(): boolean {
+    if (this.derivedMigrated) return true;
+    try {
+      const cur = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'note_derived_v'").toArray()[0]?.v;
+      if (cur === "2") {
+        this.derivedMigrated = true;
+        return true;
+      }
+      this.atomic(() => {
+        this.d.sql.exec("DELETE FROM note_derived");
+        this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('note_derived_v', '2')");
+      });
+      this.derivedMetaCache.clear();
+      this.derivedTasksCache.clear();
+      this.derivedTasksMemBytes = 0;
+      this.derivedMigrated = true;
+      return true;
+    } catch {
+      this.derivedStats.sqliteErrors++;
+      return false;
+    }
+  }
+
+  private computeDerivedMeta(content: string): {
+    page: { type: string; props: Record<string, PropValue>; excerpt: string };
+    fileLinks: string[];
+  } {
+    const props: Record<string, PropValue> = {};
+    for (const p of noteProps(content) ?? []) props[p.key] = p.value;
+    const fileLinks = content.includes("[[")
+      ? [
+          ...new Set(
+            parseLinksWithPos(content)
+              .filter((l) => l.raw.startsWith("[[") || l.raw.startsWith("![["))
+              .map((l) => l.target.trim())
+              .filter(Boolean),
+          ),
+        ]
+      : [];
+    return {
+      page: { type: noteType(content), props, excerpt: excerptOf(content) },
+      fileLinks,
+    };
+  }
+  private computeDerived(content: string): {
+    page: { type: string; props: Record<string, PropValue>; excerpt: string };
+    tasks: NoteTask[];
+    fileLinks: string[];
+  } {
+    const { page, fileLinks } = this.computeDerivedMeta(content);
+    return {
+      page,
+      tasks: content.includes("[") ? listedTasks(content) : [],
+      fileLinks,
+    };
+  }
+  private cacheTasks(id: string, key: string, tasks: NoteTask[], bytes: number) {
+    const prev = this.derivedTasksCache.get(id);
+    if (prev) {
+      this.derivedTasksMemBytes -= prev.bytes;
+      this.derivedTasksCache.delete(id);
+    }
+    if (bytes > MAX_DERIVED_MEM_BYTES) return;
+    while (this.derivedTasksMemBytes + bytes > MAX_DERIVED_MEM_BYTES && this.derivedTasksCache.size > 0) {
+      const oldest = this.derivedTasksCache.keys().next().value;
+      if (oldest === undefined) break;
+      const ev = this.derivedTasksCache.get(oldest);
+      if (ev) this.derivedTasksMemBytes -= ev.bytes;
+      this.derivedTasksCache.delete(oldest);
+    }
+    this.derivedTasksCache.set(id, { key, tasks, bytes });
+    this.derivedTasksMemBytes += bytes;
+  }
+  private evictDerivedCache(id: string) {
+    this.derivedMetaCache.delete(id);
+    const prev = this.derivedTasksCache.get(id);
+    if (prev) {
+      this.derivedTasksMemBytes -= prev.bytes;
+      this.derivedTasksCache.delete(id);
+    }
+  }
+  private deleteDerived(id: string) {
+    this.evictDerivedCache(id);
+    try {
+      this.d.sql.exec("DELETE FROM note_derived WHERE note_id = ?", id);
+    } catch {
+      this.derivedStats.sqliteErrors++;
+    }
+  }
+  private bumpDerivedRev(id: string, oldRev: number, newRev: number, hash: string) {
+    if (!this.ensureDerivedVersion()) {
+      this.evictDerivedCache(id);
+      return;
+    }
+    const oldKey = `${oldRev}:${hash}`;
+    const newKey = `${newRev}:${hash}`;
+    try {
+      this.d.sql.exec("UPDATE note_derived SET rev = ? WHERE note_id = ? AND hash = ?", newRev, id, hash);
+      const cm = this.derivedMetaCache.get(id);
+      if (cm && cm.key === oldKey) cm.key = newKey;
+      const ct = this.derivedTasksCache.get(id);
+      if (ct && ct.key === oldKey) ct.key = newKey;
+    } catch {
+      // 派生版本更新失败不中断权威移动：清内存缓存，下次读取按 rev/hash 判定失效并自动重建
+      this.evictDerivedCache(id);
+      this.derivedStats.sqliteErrors++;
+    }
+  }
+  private persistDerivedFromContent(id: string, rev: number, hash: string, content: string): {
+    meta: DerivedMetaEntry;
+    tasks: NoteTask[];
+  } | null {
+    let value: ReturnType<NotesService["computeDerived"]>;
+    try {
+      value = this.computeDerived(content);
+    } catch {
+      this.derivedStats.parseErrors++;
+      return null;
+    }
+    const key = `${rev}:${hash}`;
+    let pageJson = JSON.stringify(value.page);
+    let pageBytes = enc.encode(pageJson).byteLength;
+    let pageOverflow = pageBytes > MAX_DERIVED_BYTES;
+    if (pageOverflow) {
+      pageJson = DERIVED_OVERFLOW_SENTINEL;
+      pageBytes = pageJson.length;
+    }
+    let fileLinksJson = JSON.stringify(value.fileLinks);
+    let linksBytes = enc.encode(fileLinksJson).byteLength;
+    let linksOverflow = pageBytes + linksBytes > MAX_DERIVED_BYTES;
+    if (linksOverflow) {
+      fileLinksJson = DERIVED_OVERFLOW_SENTINEL;
+      linksBytes = fileLinksJson.length;
+    }
+    // NoteTask 单条 JSON 至少 ~240 B；超过 8,500 条必超 2 MiB，先短路避免为 40k 待办分配 10 MB 字符串
+    let tasksOverflow = value.tasks.length > FAST_TASKS_OVERFLOW_COUNT;
+    let tasksJson = DERIVED_OVERFLOW_SENTINEL;
+    let tasksBytes = tasksJson.length;
+    if (!tasksOverflow) {
+      tasksJson = JSON.stringify(value.tasks);
+      tasksBytes = enc.encode(tasksJson).byteLength;
+      if (pageBytes + linksBytes + tasksBytes > MAX_DERIVED_BYTES) {
+        tasksOverflow = true;
+        tasksJson = DERIVED_OVERFLOW_SENTINEL;
+        tasksBytes = tasksJson.length;
+      }
+    }
+    if (pageOverflow || linksOverflow || tasksOverflow) this.derivedStats.overflow++;
+
+    const metaEntry: DerivedMetaEntry = {
+      page: pageOverflow ? null : value.page,
+      pageOverflow,
+      fileLinks: linksOverflow ? null : value.fileLinks,
+      linksOverflow,
+      tasksOverflow,
+    };
+    this.derivedMetaCache.set(id, { key, meta: metaEntry });
+    if (!tasksOverflow) {
+      this.cacheTasks(id, key, value.tasks, tasksBytes);
+    } else {
+      const prev = this.derivedTasksCache.get(id);
+      if (prev) {
+        this.derivedTasksMemBytes -= prev.bytes;
+        this.derivedTasksCache.delete(id);
+      }
+    }
+
+    if (!this.ensureDerivedVersion()) return { meta: metaEntry, tasks: value.tasks };
+    try {
+      this.d.sql.exec(
+        "INSERT OR REPLACE INTO note_derived (note_id, rev, hash, page_json, tasks_json, file_links) VALUES (?, ?, ?, ?, ?, ?)",
+        id, rev, hash, pageJson, tasksJson, fileLinksJson,
+      );
+    } catch (e) {
+      if (isDerivedSizeError(e)) {
+        // 遇到更严格的数据库单行限制：降级写入绑定 (rev, hash) 的超限哨兵，避免后续冷启动反复执行注定失败的写入
+        this.derivedStats.overflow++;
+        metaEntry.tasksOverflow = true;
+        const prev = this.derivedTasksCache.get(id);
+        if (prev) {
+          this.derivedTasksMemBytes -= prev.bytes;
+          this.derivedTasksCache.delete(id);
+        }
+        try {
+          this.d.sql.exec(
+            "INSERT OR REPLACE INTO note_derived (note_id, rev, hash, page_json, tasks_json, file_links) VALUES (?, ?, ?, ?, ?, ?)",
+            id, rev, hash, pageJson, DERIVED_OVERFLOW_SENTINEL, fileLinksJson,
+          );
+        } catch {
+          metaEntry.pageOverflow = true;
+          metaEntry.page = null;
+          metaEntry.linksOverflow = true;
+          metaEntry.fileLinks = null;
+          try {
+            this.d.sql.exec(
+              "INSERT OR REPLACE INTO note_derived (note_id, rev, hash, page_json, tasks_json, file_links) VALUES (?, ?, ?, ?, ?, ?)",
+              id, rev, hash, DERIVED_OVERFLOW_SENTINEL, DERIVED_OVERFLOW_SENTINEL, DERIVED_OVERFLOW_SENTINEL,
+            );
+          } catch {
+            this.derivedStats.sqliteErrors++;
+          }
+        }
+      } else {
+        // 临时 SQLite 异常：不写超限哨兵，下次读取自动自愈
+        this.derivedStats.sqliteErrors++;
+      }
+    }
+    return { meta: metaEntry, tasks: value.tasks };
+  }
+  private readNoteContent(id: string): string {
+    return this.d.sql.exec<{ content: string | null }>("SELECT content FROM notes WHERE deleted = 0 AND id = ?", id).toArray()[0]?.content ?? "";
+  }
+  private pruneDerivedCache(liveIds: Set<string>) {
+    if (this.derivedMetaCache.size > liveIds.size) {
+      for (const id of this.derivedMetaCache.keys()) if (!liveIds.has(id)) this.derivedMetaCache.delete(id);
+    }
+    if (this.derivedTasksCache.size > liveIds.size) {
+      for (const id of this.derivedTasksCache.keys()) {
+        if (!liveIds.has(id)) {
+          const prev = this.derivedTasksCache.get(id);
+          if (prev) this.derivedTasksMemBytes -= prev.bytes;
+          this.derivedTasksCache.delete(id);
+        }
+      }
+    }
+  }
+  private rebuildMissingDerived(missingIds: string[]) {
+    for (let i = 0; i < missingIds.length; i += DERIVED_REBUILD_BATCH) {
+      const part = missingIds.slice(i, i + DERIVED_REBUILD_BATCH);
+      const rows = this.d.sql.exec<{ id: string; rev: number; hash: string; content: string | null }>(
+        `SELECT id, rev, hash, content FROM notes WHERE deleted = 0 AND id IN (${part.map(() => "?").join(",")})`,
+        ...part,
+      ).toArray();
+      for (const r of rows) {
+        this.persistDerivedFromContent(r.id, r.rev, r.hash, r.content ?? "");
+      }
+    }
+  }
+  /// 仅读取/重建 page 与 fileLinks（供 pageIndex 与附件 backlinks 使用），冷启动绝不反序列化 tasks_json
+  private allDerivedMeta(): { row: Row; page: { type: string; props: Record<string, PropValue>; excerpt: string }; fileLinks: string[] }[] {
+    const meta = this.liveMeta().filter((r) => r.kind === "md");
+    if (!this.ensureDerivedVersion()) {
+      // 旧格式派生行尚未完成原子清理：绕开旧 note_derived，直接按权威正文计算，确保不漏检
+      return meta.map((row) => {
+        const computed = this.computeDerivedMeta(this.readNoteContent(row.id));
+        return { row, page: computed.page, fileLinks: computed.fileLinks };
+      });
+    }
+    const key = (r: Row) => `${r.rev}:${r.hash}`;
+    const stale = meta.filter((r) => this.derivedMetaCache.get(r.id)?.key !== key(r));
+    if (stale.length) {
+      const byId = new Map(stale.map((r) => [r.id, r]));
+      const resolved = new Set<string>();
+      type MetaRow = { note_id: string; rev: number; hash: string; page_json: string; file_links: string; tasks_overflow: number };
+      const ingest = (d: MetaRow) => {
+        const r = byId.get(d.note_id);
+        if (!r || d.rev !== r.rev || d.hash !== r.hash) return;
+        try {
+          const pageOverflow = d.page_json === DERIVED_OVERFLOW_SENTINEL;
+          const linksOverflow = d.file_links === DERIVED_OVERFLOW_SENTINEL;
+          const page = pageOverflow
+            ? null
+            : JSON.parse(d.page_json) as { type: string; props: Record<string, PropValue>; excerpt: string };
+          const fileLinks = linksOverflow ? null : JSON.parse(d.file_links) as string[];
+          if (!pageOverflow && (!page || typeof page !== "object" || typeof page.type !== "string")) return;
+          if (!linksOverflow && !Array.isArray(fileLinks)) return;
+          this.derivedMetaCache.set(r.id, {
+            key: key(r),
+            meta: { page, pageOverflow, fileLinks, linksOverflow, tasksOverflow: Boolean(d.tasks_overflow) },
+          });
+          resolved.add(r.id);
+        } catch { /* 损坏的派生行按原文重建 */ }
+      };
+      const cols = `note_id, rev, hash, page_json, file_links, CASE WHEN tasks_json = '${DERIVED_OVERFLOW_SENTINEL}' THEN 1 ELSE 0 END AS tasks_overflow`;
+      try {
+        if (stale.length > 80) {
+          for (const d of this.d.sql.exec<MetaRow>(`SELECT ${cols} FROM note_derived`)) ingest(d);
+        } else {
+          const part = stale.map((r) => r.id);
+          for (const d of this.d.sql.exec<MetaRow>(
+            `SELECT ${cols} FROM note_derived WHERE note_id IN (${part.map(() => "?").join(",")})`,
+            ...part,
+          )) ingest(d);
+        }
+      } catch {
+        this.derivedStats.sqliteErrors++;
+      }
+      const missing = stale.filter((r) => !resolved.has(r.id)).map((r) => r.id);
+      if (missing.length) this.rebuildMissingDerived(missing);
+    }
+    this.pruneDerivedCache(new Set(meta.map((r) => r.id)));
+    const out: { row: Row; page: { type: string; props: Record<string, PropValue>; excerpt: string }; fileLinks: string[] }[] = [];
+    for (const row of meta) {
+      const c = this.derivedMetaCache.get(row.id)?.meta;
+      if (c && !c.pageOverflow && !c.linksOverflow && c.page && c.fileLinks) {
+        out.push({ row, page: c.page, fileLinks: c.fileLinks });
+      } else {
+        const computed = this.computeDerivedMeta(this.readNoteContent(row.id));
+        out.push({ row, page: computed.page, fileLinks: computed.fileLinks });
+      }
+    }
+    return out;
+  }
+  /// 读取全部笔记待办：命中 note_derived 的常规项直接复用；超限项（{"overflow":true}）按需流式读取原文并完整返回，绝不重复写入失败的派生行
+  private forEachNoteTasks(fn: (row: Row, tasks: NoteTask[]) => void) {
+    const meta = this.liveMeta().filter((r) => r.kind === "md");
+    if (!this.ensureDerivedVersion()) {
+      for (const row of meta) {
+        const content = this.readNoteContent(row.id);
+        fn(row, content.includes("[") ? listedTasks(content) : []);
+      }
+      return;
+    }
+    const key = (r: Row) => `${r.rev}:${r.hash}`;
+    const needHydrate = meta.filter((r) => {
+      const cm = this.derivedMetaCache.get(r.id);
+      if (!cm || cm.key !== key(r)) return true;
+      if (cm.meta.tasksOverflow) return false;
+      return this.derivedTasksCache.get(r.id)?.key !== key(r);
+    });
+    if (needHydrate.length) {
+      const byId = new Map(needHydrate.map((r) => [r.id, r]));
+      const resolved = new Set<string>();
+      type DerivedRow = { note_id: string; rev: number; hash: string; page_json: string; tasks_json: string; file_links: string };
+      const ingest = (d: DerivedRow) => {
+        const r = byId.get(d.note_id);
+        if (!r || d.rev !== r.rev || d.hash !== r.hash) return;
+        try {
+          const pageOverflow = d.page_json === DERIVED_OVERFLOW_SENTINEL;
+          const linksOverflow = d.file_links === DERIVED_OVERFLOW_SENTINEL;
+          const tasksOverflow = d.tasks_json === DERIVED_OVERFLOW_SENTINEL;
+          const page = pageOverflow
+            ? null
+            : JSON.parse(d.page_json) as { type: string; props: Record<string, PropValue>; excerpt: string };
+          const fileLinks = linksOverflow ? null : JSON.parse(d.file_links) as string[];
+          if (!pageOverflow && (!page || typeof page !== "object" || typeof page.type !== "string")) return;
+          if (!linksOverflow && !Array.isArray(fileLinks)) return;
+          if (!tasksOverflow) {
+            const tasks = JSON.parse(d.tasks_json) as NoteTask[];
+            if (!Array.isArray(tasks)) return;
+            this.cacheTasks(r.id, key(r), tasks, enc.encode(d.tasks_json).byteLength);
+          }
+          this.derivedMetaCache.set(r.id, {
+            key: key(r),
+            meta: { page, pageOverflow, fileLinks, linksOverflow, tasksOverflow },
+          });
+          resolved.add(r.id);
+        } catch { /* 损坏的派生行按原文重建 */ }
+      };
+      try {
+        if (needHydrate.length > 80) {
+          for (const d of this.d.sql.exec<DerivedRow>("SELECT note_id, rev, hash, page_json, tasks_json, file_links FROM note_derived")) ingest(d);
+        } else {
+          const part = needHydrate.map((r) => r.id);
+          for (const d of this.d.sql.exec<DerivedRow>(
+            `SELECT note_id, rev, hash, page_json, tasks_json, file_links FROM note_derived WHERE note_id IN (${part.map(() => "?").join(",")})`,
+            ...part,
+          )) ingest(d);
+        }
+      } catch {
+        this.derivedStats.sqliteErrors++;
+      }
+      const missing = needHydrate.filter((r) => !resolved.has(r.id)).map((r) => r.id);
+      if (missing.length) this.rebuildMissingDerived(missing);
+    }
+    this.pruneDerivedCache(new Set(meta.map((r) => r.id)));
+    for (const row of meta) {
+      const k = key(row);
+      const cachedTasks = this.derivedTasksCache.get(row.id);
+      if (cachedTasks && cachedTasks.key === k) {
+        fn(row, cachedTasks.tasks);
+        continue;
+      }
+      // 超限项或因内存预算被淘汰的项：直接按需读原文计算并返回完整待办，不重新触发超限写入
+      const content = this.readNoteContent(row.id);
+      fn(row, content.includes("[") ? listedTasks(content) : []);
+    }
+  }
+  private derivedMetaCache = new Map<string, { key: string; meta: DerivedMetaEntry }>();
+  private derivedTasksCache = new Map<string, { key: string; tasks: NoteTask[]; bytes: number }>();
+  private derivedTasksMemBytes = 0;
 
   mdPaths(): string[] {
     return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
@@ -976,10 +1406,10 @@ export class NotesService {
   allTasks(): NoteTaskItem[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
     const out: NoteTaskItem[] = [];
-    for (const { row: r, value } of this.derive(this.taskCache, (content) => (content.includes("[") ? listedTasks(content) : []))) {
-      if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) continue;
-      for (const t of value) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
-    }
+    this.forEachNoteTasks((r, tasks) => {
+      if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) return;
+      for (const t of tasks) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
+    });
     return out;
   }
 
@@ -988,18 +1418,13 @@ export class NotesService {
     const tz = this.d.timeZone();
     const day = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; };
     const out: PageEntry[] = [];
-    const entries = this.derive(this.pageCache, (content) => {
-      const props: Record<string, PropValue> = {};
-      for (const p of noteProps(content) ?? []) props[p.key] = p.value;
-      return { type: noteType(content), props, excerpt: excerptOf(content) };
-    });
-    for (const { row: r, value } of entries) {
-      const props = { ...value.props };
+    for (const { row: r, page } of this.allDerivedMeta()) {
+      const props = { ...page.props };
       const pd = [props.date, props["日期"], props.start].map((v) => (typeof v === "string" ? v : "")).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v));
       out.push({
-        id: r.id, path: r.path, title: r.title, type: value.type || this.defaultType(r.path), props,
+        id: r.id, path: r.path, title: r.title, type: page.type || this.defaultType(r.path), props,
         tags: safeJSON<string[]>(r.tags, []), links: safeJSON<string[]>(r.links, []),
-        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: value.excerpt,
+        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: page.excerpt,
       });
     }
     return out;
@@ -1168,22 +1593,27 @@ export class NotesService {
   }
 
   private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number, by?: Writer): Row {
-    const seq = this.nextSeq();
     const now = Date.now();
     const links = [...new Set(parseLinks(content).map((l) => linkKey(l.target)).filter(Boolean))];
-    this.d.sql.exec(
-      `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, derived)
-       VALUES (?, ?, ?, 'md', ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?)
-       ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'md', rev = excluded.rev, seq = excluded.seq,
-         content = excluded.content, blob_key = NULL, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0,
-         device = excluded.device, title = excluded.title, tags = excluded.tags, links = excluded.links, derived = excluded.derived`,
-      id, path, pathKey(path), rev, seq, content, enc.encode(content).byteLength, hash, mtime, created ?? now, device,
-      noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links), JSON.stringify(derivedFields(content)),
-    );
-    this.saveRev(id, rev, content, hash, mtime, device, by);
+    const row = this.atomic(() => {
+      const seq = this.nextSeq();
+      this.d.sql.exec(
+        `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, derived)
+         VALUES (?, ?, ?, 'md', ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'md', rev = excluded.rev, seq = excluded.seq,
+           content = excluded.content, blob_key = NULL, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0,
+           device = excluded.device, title = excluded.title, tags = excluded.tags, links = excluded.links, derived = excluded.derived`,
+        id, path, pathKey(path), rev, seq, content, enc.encode(content).byteLength, hash, mtime, created ?? now, device,
+        noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links), JSON.stringify(derivedFields(content)),
+      );
+      this.saveRev(id, rev, content, hash, mtime, device, by);
+      return this.byId(id)!;
+    });
+    this.persistDerivedFromContent(id, rev, hash, content);
+    syncNoteTextSearch(this.d.sql, id);
     this.scheduleIndex();
     try { this.d.saved?.(id, path, content); } catch { /* 不影响保存 */ }
-    return this.byId(id)!;
+    return row;
   }
 
   /// 保存 Markdown。id 为空按路径找；baseRev = 客户端改之前的版本（新建为 0）
@@ -1360,6 +1790,8 @@ export class NotesService {
       await this.d.bucket.delete(key).catch(() => undefined);
       throw e;
     }
+    // 派生检索索引必须在权威提交和对象清理边界之外同步，失败时保留待回填记录，绝不删除已提交附件对象
+    syncNoteTextSearch(this.d.sql, id);
     this.d.saved?.(id, path, "");
     const saved = this.meta(this.byId(id)!);
     if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);
@@ -1519,14 +1951,19 @@ export class NotesService {
   /// 标记删除：内容和附件文件移进回收站（同步给各端的仍是一条删除）
   /// root = 用户删的那一项（文件夹时是文件夹的路径）
   private tombstone(r: Row, batch: string, root: string, device: string | null): NoteMeta {
-    this.d.sql.exec(
-      "INSERT OR REPLACE INTO note_trash (id, batch, root, path, kind, content, blob_key, size, hash, deleted_at, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      r.id, batch, root, r.path, r.kind, r.content, r.blob_key, r.size, r.hash, Date.now(), device,
-    );
-    this.d.sql.exec("UPDATE notes SET deleted = 1, path_key = NULL, content = NULL, blob_key = NULL, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?",
-      this.nextSeq(), Date.now(), r.id);
+    const deletedMeta = this.atomic(() => {
+      const now = Date.now();
+      this.d.sql.exec(
+        "INSERT OR REPLACE INTO note_trash (id, batch, root, path, kind, content, blob_key, size, hash, deleted_at, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        r.id, batch, root, r.path, r.kind, r.content, r.blob_key, r.size, r.hash, now, device,
+      );
+      this.d.sql.exec("UPDATE notes SET deleted = 1, path_key = NULL, content = NULL, blob_key = NULL, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?",
+        this.nextSeq(), now, r.id);
+      return this.meta(this.byId(r.id)!);
+    });
+    this.deleteDerived(r.id);
     if (r.kind !== "dir") this.d.unindex(r.id);
-    return this.meta(this.byId(r.id)!);
+    return deletedMeta;
   }
 
   // MARK: 回收站
@@ -1622,6 +2059,7 @@ export class NotesService {
           `UPDATE notes SET deleted = 0, path = ?, path_key = ?, blob_key = ?, size = ?, hash = ?, rev = rev + 1, seq = ?, mtime = ?, device = ?, title = ?, indexed_rev = 0 WHERE id = ?`,
           path, pathKey(path), t.kind === "file" ? t.blob_key : null, t.size, t.hash, this.nextSeq(), now, device, baseName(path), t.id,
         );
+        if (t.kind === "file") syncNoteTextSearch(this.d.sql, t.id);
         out.push(this.meta(this.byId(t.id)!));
       }
       this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
@@ -1682,6 +2120,7 @@ export class NotesService {
       this.d.sql.exec("DELETE FROM note_extracts WHERE id = ?", t.id);
       this.d.sql.exec("DELETE FROM note_revs WHERE note_id = ?", t.id);
       this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
+      this.deleteDerived(t.id);
     }
     for (let i = 0; i < blobs.length; i += 1000) await this.d.bucket.delete(blobs.slice(i, i + 1000)).catch(() => undefined);
   }
@@ -1712,16 +2151,30 @@ export class NotesService {
     const before = this.liveMeta().filter((n) => n.kind !== "dir");
     const oldPaths = before.map((n) => n.path);
     const oldSource = new Map(before.map((n) => [n.id, n.path]));
-    // 先腾出旧的 path_key，避免交换位置时撞唯一约束
-    for (const [x] of items) this.d.sql.exec("UPDATE notes SET path_key = NULL WHERE id = ?", x.id);
-    const moved: NoteMeta[] = [];
+    const now = Date.now();
+    // 权威移动（先腾出旧 path_key → 更新路径/版本/标题 → 写 note_revs）放入同步原子事务，
+    // 绝不因中途异常或派生索引故障留下半移动目录或悬空 path_key = NULL。
+    const moved = this.atomic(() => {
+      for (const [x] of items) this.d.sql.exec("UPDATE notes SET path_key = NULL WHERE id = ?", x.id);
+      const out: NoteMeta[] = [];
+      for (const [x, np] of items) {
+        this.d.sql.exec("UPDATE notes SET path = ?, path_key = ?, rev = rev + 1, seq = ?, title = CASE WHEN kind = 'md' THEN title ELSE ? END WHERE id = ?",
+          np, pathKey(np), this.nextSeq(), baseName(np), x.id);
+        if (x.kind === "md") {
+          this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
+          this.saveRev(x.id, x.rev + 1, x.content ?? "", x.hash, now, device);
+        }
+        out.push(this.meta(this.byId(x.id)!));
+      }
+      return out;
+    });
+    // 派生维护在权威事务提交后逐条故障隔离执行，不中断权威移动与后续链接更新
     for (const [x, np] of items) {
-      this.d.sql.exec("UPDATE notes SET path = ?, path_key = ?, rev = rev + 1, seq = ?, title = CASE WHEN kind = 'md' THEN title ELSE ? END WHERE id = ?",
-        np, pathKey(np), this.nextSeq(), baseName(np), x.id);
-      if (x.kind === "md") this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
-      if (x.kind === "md") this.saveRev(x.id, x.rev+1, x.content ?? "", x.hash, Date.now(), device);
-      if (x.kind !== "dir") this.d.saved?.(x.id, np, x.content ?? "");
-      moved.push(this.meta(this.byId(x.id)!));
+      if (x.kind === "md") this.bumpDerivedRev(x.id, x.rev, x.rev + 1, x.hash);
+      if (x.kind !== "dir") {
+        syncNoteTextSearch(this.d.sql, x.id);
+        try { this.d.saved?.(x.id, np, x.content ?? ""); } catch { /* 不影响移动 */ }
+      }
     }
     this.scheduleIndex();
     // 更新链接（预建 linkKey 索引并单遍改写，避免目录移动 O(K*P*L*N) 退化）
@@ -1763,23 +2216,21 @@ export class NotesService {
   backlinks(rawPath: string): { note: NoteMeta; lines: string[]; matches: { line: number; text: string }[] }[] {
     const path = this.requirePath(rawPath);
     const self = this.byPath(path);
-    // 附件：哪些笔记用 [[附件]] / ![[附件]] 引用了它
+    // 附件：通过 note_derived.file_links 筛出真正引用了该附件的笔记，只对命中项读正文提取行片段
     if (self && !self.deleted && self.kind === "file") {
       const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
+      const resolveFile = createLinkResolver(files);
+      const matchedIds: string[] = [];
+      for (const { row, fileLinks } of this.allDerivedMeta()) {
+        if (!fileLinks.length) continue;
+        if (fileLinks.some((t) => resolveFile(t, row.path) === self.path)) matchedIds.push(row.id);
+      }
+      if (!matchedIds.length) return [];
       const res: { note: NoteMeta; lines: string[]; matches: { line: number; text: string }[] }[] = [];
-      // 先在数据库里按文件名筛一遍，少读正文。SQLite 的 lower() 只管英文字母，也不做 Unicode 归一：
-      // 文件名里有带大小写的非英文字母（É/é）或者能拆成组合字符的（NFC/NFD 写法不同），数据库里筛会漏掉 resolveLink 认的链接，
-      // 这种文件名只按「有没有 [[」筛
-      const stem = baseName(self.path).replace(/\.[^.]+$/, "");
-      const rest = stem.replace(/[\x00-\x7f]/g, "");
-      const exact = rest === rest.toLowerCase() && rest === rest.toUpperCase() && rest.normalize("NFD") === rest && rest.normalize("NFC") === rest;
-      const candidates = exact
-        ? this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 AND instr(lower(content), lower(?)) > 0 ORDER BY path", stem)
-        : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND instr(content, '[[') > 0 ORDER BY path");
-      for (const n of candidates) {
+      for (const n of this.withContent(matchedIds).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
         if (!n.content) continue;
         const hits = parseLinksWithPos(n.content).filter(
-          (l) => (l.raw.startsWith("[[") || l.raw.startsWith("![[")) && resolveLink(l.target, files, n.path) === self.path,
+          (l) => (l.raw.startsWith("[[") || l.raw.startsWith("![[")) && resolveFile(l.target, n.path) === self.path,
         );
         if (!hits.length) continue;
         const matches: { line: number; text: string }[] = [];
@@ -2034,29 +2485,278 @@ export class NotesService {
   /// 简单的全文搜索（路径、标题、正文包含关键词），按命中位置排序，返回片段
   search(q: string, limit = 20): { note: NoteMeta; snippet: string }[] {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
-    if (!words.length) return [];
-    const scored: { r: Row; score: number; snippet: string }[] = [];
-    // 让数据库先筛出包含每个词的笔记，只把命中的正文读进内存。SQLite 的 lower() 只转换英文字母，
-    // 带其他有大小写文字（é、я 等）的词仍按原来的办法逐篇比较
-    const ascii = words.every((w) => ![...w].some((ch) => ch > "\x7f" && ch.toUpperCase() !== ch.toLowerCase()));
-    const hayExpr = "lower(path || char(10) || title || char(10) || coalesce(content, ''))";
+    if (!words.length || limit <= 0) return [];
     const cap = Math.max(limit * 10, 200);
-    const candidates = ascii
-      ? this.rows(`SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' AND ${words.map(() => `instr(${hayExpr}, ?) > 0`).join(" AND ")} ORDER BY mtime DESC LIMIT ?`, ...words, cap)
-      : this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind != 'dir' ORDER BY mtime DESC LIMIT ?", Math.max(cap, 1000));
-    for (const r of candidates) {
-      if (r.kind === "dir") continue;
-      const hay = `${r.path}\n${r.title}\n${r.content ?? ""}`.toLowerCase();
-      if (!words.every((w) => hay.includes(w))) continue;
+    // 按 UTF-16 双字节保守估算：普通笔记批量拉取，超长标题或超大正文严格逐篇拉取并即时释放
+    const HEAD_CHUNK_BYTES = 1 * 1024 * 1024;
+    const HEAD_CHUNK_ROWS = 64;
+    const BODY_CHUNK_BYTES = 2 * 1024 * 1024;
+    const BODY_CHUNK_ROWS = 32;
+    const estBytes = (chars: unknown, fallback: number) =>
+      typeof chars === "number" && Number.isFinite(chars) && chars >= 0 ? Math.max(256, Math.ceil(chars) * 2) : fallback;
+
+    type Hit = { id: string; rid: number; mtime: number; score: number; snippet: string };
+    type ScalarCand = { _rid: number; id: string; mtime: number; chars: number | null; head_chars: number | null };
+    const scored: Hit[] = [];
+    const seen = new Set<string>();
+
+    const accept = (r: Row, rid: number, requireHeadMatch: boolean) => {
+      if (r.kind === "dir" || seen.has(r.id)) return;
       const head = `${r.path}\n${r.title}`.toLowerCase();
-      const score = words.reduce((s, w) => s + (head.includes(w) ? 10 : 0) + Math.min(5, hay.split(w).length - 1), 0);
+      if (requireHeadMatch && !words.some((w) => head.includes(w))) return;
       const body = r.content ?? "";
+      const hay = `${head}\n${body.toLowerCase()}`;
+      if (!words.every((w) => hay.includes(w))) return;
+      seen.add(r.id);
+      const score = words.reduce((s, w) => s + (head.includes(w) ? 10 : 0) + Math.min(5, hay.split(w).length - 1), 0);
       const at = body.toLowerCase().indexOf(words[0]);
-      const snippet = at < 0 ? body.slice(0, 120) : (at > 40 ? "…" : "") + body.slice(Math.max(0, at - 40), at + 100).replace(/\s+/g, " ") + "…";
-      scored.push({ r, score, snippet });
+      const rawSnippet = at < 0
+        ? body.slice(0, 120)
+        : (at > 40 ? "…" : "") + body.slice(Math.max(0, at - 40), at + 100).replace(/\s+/g, " ") + "…";
+      // 评分阶段只保留 ID、排序键和脱离父引用的独立短摘要（不保留完整正文或超长标题）
+      scored.push({ id: r.id, rid, mtime: r.mtime, score, snippet: detachString(rawSnippet) });
+    };
+
+    // 按字节预算（<= 2 MiB 且 <= 32 篇/批）流式读取候选正文并即时评分释放，保持候选顺序严格不变
+    const evalOrderedIds = (cands: { id: string; chars: number | null }[], requireHeadMatch: boolean) => {
+      let i = 0;
+      while (i < cands.length && scored.length < cap) {
+        const chunkIds: string[] = [];
+        let bytes = 0;
+        while (i < cands.length && chunkIds.length < BODY_CHUNK_ROWS) {
+          const c = cands[i];
+          if (seen.has(c.id)) { i++; continue; }
+          const sz = estBytes(c.chars, BODY_CHUNK_BYTES);
+          if (chunkIds.length > 0 && bytes + sz > BODY_CHUNK_BYTES) break;
+          chunkIds.push(c.id);
+          bytes += sz;
+          i++;
+        }
+        if (!chunkIds.length) continue;
+        const ph = chunkIds.map(() => "?").join(",");
+        const byId = new Map<string, Row & { _rid: number }>();
+        for (const r of this.d.sql.exec<Row & { _rid: number }>(
+          `SELECT rowid AS _rid, * FROM notes WHERE deleted = 0 AND id IN (${ph})`,
+          ...chunkIds,
+        )) {
+          byId.set(r.id, r);
+        }
+        for (const id of chunkIds) {
+          const row = byId.get(id);
+          if (!row) continue;
+          const { _rid, ...rest } = row;
+          accept(rest, _rid, requireHeadMatch);
+          if (scored.length >= cap) break;
+        }
+      }
+    };
+
+    // 按字节预算（<= 1 MiB 且 <= 64 篇/批）分批核验路径与标题，避免超长标题在元数据阶段一次性撑爆内存
+    const filterAndEvalHeads = (cands: { id: string; chars: number | null; head_chars: number | null }[]) => {
+      let i = 0;
+      while (i < cands.length && scored.length < cap) {
+        const chunk: { id: string; chars: number | null }[] = [];
+        let bytes = 0;
+        while (i < cands.length && chunk.length < HEAD_CHUNK_ROWS) {
+          const c = cands[i];
+          if (seen.has(c.id)) { i++; continue; }
+          const hsz = estBytes(c.head_chars, HEAD_CHUNK_BYTES);
+          if (chunk.length > 0 && bytes + hsz > HEAD_CHUNK_BYTES) break;
+          chunk.push({ id: c.id, chars: c.chars });
+          bytes += hsz;
+          i++;
+        }
+        if (!chunk.length) continue;
+        const ph = chunk.map(() => "?").join(",");
+        const heads = new Map<string, { path: string; title: string }>();
+        for (const h of this.d.sql.exec<{ id: string; path: string; title: string }>(
+          `SELECT id, path, title FROM notes WHERE deleted = 0 AND id IN (${ph})`,
+          ...chunk.map((x) => x.id),
+        )) {
+          heads.set(h.id, h);
+        }
+        const matched: { id: string; chars: number | null }[] = [];
+        for (const c of chunk) {
+          const h = heads.get(c.id);
+          if (!h) continue;
+          const head = `${h.path}\n${h.title}`.toLowerCase();
+          if (words.some((w) => head.includes(w))) matched.push(c);
+        }
+        heads.clear();
+        if (matched.length) evalOrderedIds(matched, true);
+      }
+    };
+
+    // 两条路径（FTS 就绪 vs 回退/回填中/故障/sql.js）严格共享相同的两阶段候选选取与提前停止规则：
+    // Phase 1：按 (mtime DESC, rowid DESC) 先选路径/标题命中至少一词的高分候选；
+    // Phase 2：未满 cap 时再按 (mtime DESC, rowid DESC) 补齐其余正文候选；
+    // 任意阶段的元数据、标题与正文读取均受字节预算约束，绝不跨页持有完整正文或超长标题。
+    const ftsQuery = buildTextQuery(words);
+    const ftsStatus: BackfillStatus = ftsQuery ? backfillTextSearchStatus(this.d.sql, "notes", 256) : "ready";
+    if (ftsQuery) {
+      if (ftsStatus === "more") {
+        this.ftsBackoffMs = 30_000;
+        this.scheduleIndex(1_000);
+      } else if (ftsStatus === "error") {
+        this.scheduleIndex(this.ftsBackoffMs);
+      }
     }
-    scored.sort((a, b) => b.score - a.score || b.r.mtime - a.r.mtime);
-    return scored.slice(0, limit).map((x) => ({ note: this.meta(x.r), snippet: x.snippet }));
+    const ftsReady = ftsQuery ? ftsStatus === "ready" : false;
+    if (ftsQuery && ftsReady) {
+      const fts = textSearchTable("notes");
+      if (ftsQuery.allWordsIndexable) {
+        const headCands: { id: string; chars: number | null }[] = [];
+        for (const c of this.d.sql.exec<{ id: string; chars: number | null }>(
+          `SELECT id, length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
+           FROM notes WHERE deleted = 0 AND kind != 'dir'
+           AND rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+           ORDER BY mtime DESC, rowid DESC`,
+          ftsQuery.headBoost,
+        )) {
+          headCands.push(c);
+        }
+        evalOrderedIds(headCands, true);
+      } else {
+        const allHeadMeta: { id: string; chars: number | null; head_chars: number | null }[] = [];
+        for (const c of this.d.sql.exec<{ id: string; chars: number | null; head_chars: number | null }>(
+          `SELECT id,
+                  length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars,
+                  length(coalesce(path,'')) + length(coalesce(title,'')) AS head_chars
+           FROM notes WHERE deleted = 0 AND kind != 'dir'
+           AND rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+           ORDER BY mtime DESC, rowid DESC`,
+          ftsQuery.all,
+        )) {
+          allHeadMeta.push(c);
+        }
+        filterAndEvalHeads(allHeadMeta);
+      }
+      if (scored.length < cap) {
+        const bodyCands: { id: string; chars: number | null }[] = [];
+        for (const c of this.d.sql.exec<{ id: string; chars: number | null }>(
+          `SELECT id, length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
+           FROM notes WHERE deleted = 0 AND kind != 'dir'
+           AND rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+           ORDER BY mtime DESC, rowid DESC`,
+          ftsQuery.all,
+        )) {
+          if (!seen.has(c.id)) bodyCands.push(c);
+        }
+        evalOrderedIds(bodyCands, false);
+      }
+    } else {
+      // 无 FTS5（如浏览器 sql.js）、正在增量回填、持续索引故障或单 ASCII 字符查询：
+      // Phase 1：仅扫标量长度分页（不传 title/content），按 <= 1 MiB 字节预算分批核验路径与标题，凑满 cap 即停；
+      const META_PAGE = 512;
+      let mCursorMtime: number | null = null;
+      let mCursorRowid: number | null = null;
+      while (scored.length < cap) {
+        const page: ScalarCand[] = (mCursorMtime === null
+          ? this.d.sql.exec<ScalarCand>(
+              `SELECT rowid AS _rid, id, mtime,
+                      length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars,
+                      length(coalesce(path,'')) + length(coalesce(title,'')) AS head_chars
+               FROM notes WHERE deleted = 0 AND kind != 'dir' ORDER BY mtime DESC, rowid DESC LIMIT ?`,
+              META_PAGE,
+            )
+          : this.d.sql.exec<ScalarCand>(
+              `SELECT rowid AS _rid, id, mtime,
+                      length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars,
+                      length(coalesce(path,'')) + length(coalesce(title,'')) AS head_chars
+               FROM notes WHERE deleted = 0 AND kind != 'dir'
+               AND (mtime < ? OR (mtime = ? AND rowid < ?))
+               ORDER BY mtime DESC, rowid DESC LIMIT ?`,
+              mCursorMtime,
+              mCursorMtime,
+              mCursorRowid,
+              META_PAGE,
+            )
+        ).toArray();
+        if (!page.length) break;
+        const last = page[page.length - 1];
+        mCursorMtime = last.mtime;
+        mCursorRowid = last._rid;
+        filterAndEvalHeads(page);
+        if (page.length < META_PAGE) break;
+      }
+      // Phase 2：未满 cap 时按 (mtime DESC, rowid DESC) 键集分页读标量长度，按 <= 2 MiB 字节预算分批拉取正文评分
+      let bCursorMtime: number | null = null;
+      let bCursorRowid: number | null = null;
+      while (scored.length < cap) {
+        const page: { _rid: number; id: string; mtime: number; chars: number | null }[] = (bCursorMtime === null
+          ? this.d.sql.exec<{ _rid: number; id: string; mtime: number; chars: number | null }>(
+              `SELECT rowid AS _rid, id, mtime,
+                      length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
+               FROM notes WHERE deleted = 0 AND kind != 'dir' ORDER BY mtime DESC, rowid DESC LIMIT ?`,
+              META_PAGE,
+            )
+          : this.d.sql.exec<{ _rid: number; id: string; mtime: number; chars: number | null }>(
+              `SELECT rowid AS _rid, id, mtime,
+                      length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
+               FROM notes WHERE deleted = 0 AND kind != 'dir'
+               AND (mtime < ? OR (mtime = ? AND rowid < ?))
+               ORDER BY mtime DESC, rowid DESC LIMIT ?`,
+              bCursorMtime,
+              bCursorMtime,
+              bCursorRowid,
+              META_PAGE,
+            )
+        ).toArray();
+        if (!page.length) break;
+        const last = page[page.length - 1];
+        bCursorMtime = last.mtime;
+        bCursorRowid = last._rid;
+        evalOrderedIds(page, false);
+        if (page.length < META_PAGE) break;
+      }
+    }
+    scored.sort((a, b) => b.score - a.score || b.mtime - a.mtime || b.rid - a.rid);
+    const winners = scored.slice(0, limit);
+    if (!winners.length) return [];
+    // 仅对最终选出的 Top-K 补查不含 content 的返回元数据；旧库 derived 为 NULL 的获胜笔记按字节预算补读正文以保留 aliases/icon
+    const metaById = new Map<string, NoteMeta>();
+    const missingDerived: { id: string; chars: number | null }[] = [];
+    for (let i = 0; i < winners.length; i += 50) {
+      const part = winners.slice(i, i + 50).map((w) => w.id);
+      const ph = part.map(() => "?").join(",");
+      for (const r of this.d.sql.exec<Row & { _cchars: number | null }>(
+        `SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived,
+                length(coalesce(content,'')) AS _cchars
+         FROM notes WHERE deleted = 0 AND id IN (${ph})`,
+        ...part,
+      )) {
+        if (r.kind === "md" && r.derived == null) {
+          missingDerived.push({ id: r.id, chars: r._cchars });
+        } else {
+          metaById.set(r.id, this.meta(r));
+        }
+      }
+    }
+    if (missingDerived.length) {
+      let i = 0;
+      while (i < missingDerived.length) {
+        const chunkIds: string[] = [];
+        let bytes = 0;
+        while (i < missingDerived.length && chunkIds.length < BODY_CHUNK_ROWS) {
+          const item = missingDerived[i];
+          const sz = estBytes(item.chars, BODY_CHUNK_BYTES);
+          if (chunkIds.length > 0 && bytes + sz > BODY_CHUNK_BYTES) break;
+          chunkIds.push(item.id);
+          bytes += sz;
+          i++;
+        }
+        const ph = chunkIds.map(() => "?").join(",");
+        for (const r of this.rows(`SELECT * FROM notes WHERE deleted = 0 AND id IN (${ph})`, ...chunkIds)) {
+          metaById.set(r.id, this.meta(r));
+        }
+      }
+    }
+    const out: { note: NoteMeta; snippet: string }[] = [];
+    for (const w of winners) {
+      const note = metaById.get(w.id);
+      if (note) out.push({ note, snippet: w.snippet });
+    }
+    return out;
   }
 
   tags(): { tag: string; count: number }[] {
@@ -2224,8 +2924,12 @@ export class NotesService {
 
   async flushIndex(): Promise<void> {
     if (this.indexing) return;
+    if (this.indexTimer) { clearTimeout(this.indexTimer); this.indexTimer = null; }
     this.indexing = true;
+    let ftsStatus: BackfillStatus = "ready";
+    let failed = false;
     try {
+      ftsStatus = backfillTextSearchStatus(this.d.sql, "notes", 256);
       for (;;) {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
         if (!due.length) break;
@@ -2261,9 +2965,24 @@ export class NotesService {
         }
       }
     } catch {
-      this.scheduleIndex(); // 稍后重试
+      failed = true;
     } finally {
       this.indexing = false;
+    }
+    if (failed) {
+      this.scheduleIndex(30_000); // 稍后重试
+    } else if (ftsStatus === "more") {
+      // 仍有待回填积压：按单批预算继续调度下一批，直到队列排空
+      this.ftsBackoffMs = 30_000;
+      this.scheduleIndex(1_000);
+    } else if (ftsStatus === "error") {
+      // 瞬时 FTS 故障：指数退避重试，故障恢复后自动续跑
+      const wait = this.ftsBackoffMs;
+      this.ftsBackoffMs = Math.min(this.ftsBackoffMs * 2, 5 * 60_000);
+      this.scheduleIndex(wait);
+    } else {
+      // "ready" 或 "unsupported"（无 FTS5 运行时）：停止调度，避免空转
+      this.ftsBackoffMs = 30_000;
     }
   }
 
