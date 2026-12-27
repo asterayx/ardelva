@@ -21,7 +21,7 @@ Ardelva 支持同一部署内的个人账号和团队空间。[双语官网](htt
 - **客户开发与 Newsletter（发前四重安全保护）**：内置面向真实外发的四层防误发与合规保护——默认沙盒总闸（`MAIL_OUTBOUND_MODE=sandbox` 阻断未授权外发）、发信渠道验活与试发校样、Apollo 多条件 ICP 搜索与批量补全、表格统一草稿抽屉、Newsletter 直接绑定知识库 `.md` 笔记、未替换占位符自动拦截、逐人预览冻结名单、纯文本冷邮与同线程续发、追踪表自动归因真人回复/休假自动回复/退订停发/550 硬退信，以及 24 小时 3% 硬退信或 1 起投诉自动熔断。详见[邮件活动指南](docs/mail-campaigns.md)。
 - **企业知识索引、安全与多端离线**：管理中心新增知识索引监控（后台自动分片向量化、覆盖率统计、失败重试与全量重建）；Web 与 Android 补齐离线冷启动与本地 SQLite 引擎；Android 补齐多项原生桥接，Windows 支持持久化定时提醒；安全层新增域分离密钥派生与密钥轮换。
 
-> 2026-12-27 已在 `demo.ardelva.com`（`92073c0`）接入 `https://tg.ardelva.ai/v1` 四个真实模型（`inkling-2-small`、`Qwen3-Embedding-8B`、`Qwen3-Reranker-4B`、`Qwen3-ASR-1.7B`）并在 Linux 虚拟机上实测内网单机私有化安装与审计，七大典型场景全链路通过（邮件活动严格保持 `sandbox` 沙盒模式、零真实发信），服务端与网页自动化单测通过 `1,822 / 1,825`（0 失败，3 跳过）。完整全库安全与性能评审见[demo 全库评审（2026-12-26）](docs/reviews/demo-full-review-2026-12-26.md)；部署步骤见[统一部署与升级清单](docs/unified-deployment.md)与[企业演示站说明](server/demo/README.md)。
+> 2026-12-27 已在 `demo.ardelva.com`（`92073c0`）接入 `https://tg.ardelva.ai/v1` 四个真实模型（`Mistral 5 Flash`〔网关 ID：`inkling-2-small`〕、`Qwen3-Embedding-8B`、`Qwen3-Reranker-4B`、`Qwen3-ASR-1.7B`）并在 Linux 虚拟机上实测内网单机私有化安装与审计，七大典型场景全链路通过（邮件活动严格保持 `sandbox` 沙盒模式、零真实发信），服务端与网页自动化单测通过 `1,822 / 1,825`（0 失败，3 跳过）。完整全库安全与性能评审见[demo 全库评审（2026-12-26）](docs/reviews/demo-full-review-2026-12-26.md)；部署步骤见[统一部署与升级清单](docs/unified-deployment.md)与[企业演示站说明](server/demo/README.md)。
 
 ### 先用一分钟体验
 
@@ -268,7 +268,7 @@ Apple 主 App 将编辑器和部分页面打包在应用内。笔记规则、离
 
 - **登录**　支持固定令牌和 OIDC。OIDC 回调地址为 `<PUBLIC_URL>/auth/callback`。`ALLOWED_EMAIL_DOMAINS` 只限制 OIDC 登录，另行配置的固定令牌仍然有效。
 - **密钥**　部署前生成并妥善备份 `MASTER_KEY`。服务器使用 HKDF 域分离与 AES-GCM SecretBox 加密保存 API Key 并支持密钥轮换，丢失或直接更换可能导致已有密钥无法解密。恢复时同时需要数据目录和对应配置。
-- **外部服务与四模型自托管**　私有化部署默认不预置模型。新安装时传入 `--personal-defaults` 可选用与云端相同的 `https://tg.ardelva.ai/v1`（`inkling-2-small`、`Qwen3-Embedding-8B`、`Qwen3-Reranker-4B`、`Qwen3-ASR-1.7B`）。用 `DEFAULT_LLM_BASE_URL` / `DEFAULT_LLM_MODEL` 设置默认模型，用 `ORG_INTERNAL_AI_URLS` 限定组织允许的 AI 端点，用 `DEFAULT_SEARCH_MCP=off` 关闭预置搜索。
+- **外部服务与四模型自托管**　私有化部署默认不预置模型。新安装时传入 `--personal-defaults` 可选用与云端相同的 `https://tg.ardelva.ai/v1`（`Mistral 5 Flash`〔网关 ID：`inkling-2-small`〕、`Qwen3-Embedding-8B`、`Qwen3-Reranker-4B`、`Qwen3-ASR-1.7B`）。用 `DEFAULT_LLM_BASE_URL` / `DEFAULT_LLM_MODEL` 设置默认模型，用 `ORG_INTERNAL_AI_URLS` 限定组织允许的 AI 端点，用 `DEFAULT_SEARCH_MCP=off` 关闭预置搜索。
 - **邮件活动总闸**　环境变量 `MAIL_OUTBOUND_MODE` 默认为 `sandbox`（仅放行发件人本人与 `MAIL_ALLOWLIST_DOMAINS` 内白名单，拦截一切外部投递），支持设为 `off` 全局禁发，仅在完成内部试发与回调验签后才显式设为 `live`。详见[邮件活动指南](docs/mail-campaigns.md)。
 - **沙盒与设备**　Python、扫描件 OCR 和服务端笔记 PDF 导出依赖沙盒。本地开发默认关闭容器。未启用时，网页版笔记可改用浏览器打印。设备日历、剪贴板等操作需要支持该能力的设备在线并获得权限。
 
@@ -276,8 +276,8 @@ Apple 主 App 将编辑器和部分页面打包在应用内。笔记规则、离
 
 - **并发压测（4 核 16 GiB Linux，关闭沙盒，本地模拟模型，200 WebSocket 在线）**：两轮各完成 350 个对话，50 并发首字 P95 为 **464～530 毫秒**，100 并发为 **718～753 毫秒**，200 并发为 **2.12～2.22 秒**（workerd RSS 约 600 MB）。另有 1 万篇笔记网页约 1.1 秒可用、50 万行团队表格 30 分钟持续压测通过。参见[压测方法与完整对照](server/selfhost/README.md#2026-12-12-回归压测)和[压测脚本](server/test/loadtest-org.mjs)。
 - **四模型七场景实测（2026-12-27，`demo@92073c0` + `demo.ardelva.com` + `https://tg.ardelva.ai/v1`）**：
-  - 官方连通性校验 `npm run test:models` 通过：`inkling-2-small`（0.94s）、`Qwen3-Embedding-8B`（1.07s，4096 维）、`Qwen3-Reranker-4B`（0.28s）、`Qwen3-ASR-1.7B`（4.20s）；`npm run test:memory-voice-live` 通过（9 轮记忆抽取/覆盖/虚构过滤 + 三模式语音热词纠错）。
-  - 七大典型场景端到端实测全部通过：周会转写热词纠错与待办回写、个人混合 RAG（0 降级）+ 18 步工具链脑力激荡生成 5,120 字备忘录、企业 281/281 索引流式三路融合 RAG、多维表格 AI 公式建议与试算、Gate 0 `sandbox` 零真信个性化开发信与 Newsletter `.md` 绑定、定时晨报与一句话排会、管理中心治理与 797 行审计日志 CSV 导出。
+  - 官方连通性校验 `npm run test:models` 通过：`Mistral 5 Flash`（网关 ID：`inkling-2-small`，0.94s）、`Qwen3-Embedding-8B`（1.07s，4096 维）、`Qwen3-Reranker-4B`（0.28s）、`Qwen3-ASR-1.7B`（4.20s）；`npm run test:memory-voice-live` 通过（9 轮记忆抽取/覆盖/虚构过滤 + 三模式语音热词纠错）。
+  - 七大典型场景端到端实测全部通过：周会转写热词纠错与待办回写、个人混合 RAG（0 降级）+ 18 步工具链脑力激荡生成 5,120 字备忘录、企业 281/281 索引流式三路融合 RAG、默认 `sandbox` 零真信个性化开发信与 Newsletter `.md` 绑定、多维表格 AI 公式建议与试算、定时晨报与一句话排会，以及 Linux 虚拟机内网单机部署与审计日志 CSV 导出。
   - 服务端与网页全量单元测试 `npm run typecheck && npm test` 通过 **1,822 / 1,825**（0 失败，3 跳过）。
 
 这些结果只反映对应测试环境与模型负载，不代表线上 SLA 承诺。
