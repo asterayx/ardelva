@@ -199,7 +199,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     const frozenLeft = getFrozenLeft(i);
     const isFrozen = frozenLeft !== undefined;
     const isEdge = isFrozen && getFrozenLeft(i + 1) === undefined;
-    const thClass = isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "";
+    const thClass = [i === 0 ? "dt-first" : "", isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}` : ""].filter(Boolean).join(" ");
     const thStyle = isFrozen ? { left: frozenLeft } : undefined;
     return (
       <th

@@ -1869,7 +1869,10 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
     if(merging){
       const key={row:r.id,col:c.id};
       try{
-        const result=changeMerge(corner,key,view.merges??[],displayRows,columns,new Set(frozen.leftByIndex.keys()));
+        const mergeFrozen = frozen.leftByIndex.size > 1 || !frozen.isContiguous
+          ? new Set(frozen.leftByIndex.keys())
+          : frozen.contiguousPrefix;
+        const result=changeMerge(corner,key,view.merges??[],displayRows,columns,mergeFrozen);
         if(result)finishMerge(result);else setCorner(key);
       }catch(err){toast(errorText(err));setCorner(undefined)}
       return;
@@ -2350,7 +2353,8 @@ const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozen
     const cls = [
       "dt-cell",
       `t-${c.type}`,
-      isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "",
+      i === 0 ? "dt-first" : "",
+      isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}` : "",
       rowPinCls,
       wrap?.[c.id] ? "dt-wrap-cell" : "",
       cfColor ? `cf-${cfColor}` : "",
