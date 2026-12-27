@@ -1045,8 +1045,15 @@ test("R4-P1-02 超长标题内存保护：200 篇 768 KiB frontmatter/一级标�
   assert.equal(r20[0].note.id, "LT-199");
   assert.equal(r20[19].note.id, "LT-180");
   assert.ok(r20[0].snippet.includes("body-199"));
-  assert.equal(maxHeadChunkRows, 1, `768 KiB 超长标题元数据核验必须逐条拉取，实际 ${maxHeadChunkRows}`);
+  assert.ok(maxHeadChunkRows <= 1, `768 KiB 超长标题元数据核验必须逐条或被预筛跳过，实际 ${maxHeadChunkRows}`);
   assert.equal(maxBodyChunkRows, 1, `768 KiB 超长标题正文评分必须逐条拉取，实际 ${maxBodyChunkRows}`);
+
+  // 当 200 篇 768 KiB 标题均命中单字符 "a" 时，核验头部分块仍严格按 1 篇/批拉取
+  maxHeadChunkRows = 0;
+  const t20 = svc.search("a", 20);
+  assert.equal(t20.length, 20);
+  assert.equal(t20[0].note.id, "LT-199");
+  assert.equal(maxHeadChunkRows, 1, `200 篇命中的 768 KiB 标题核验必须逐条拉取，实际 ${maxHeadChunkRows}`);
 
   // 2) 单字符回退 limit=100 与高频 FTS limit=20/100
   const r100 = svc.search("x", 100);
@@ -1336,4 +1343,398 @@ test("R5-04 企业旧库存在脏 extra='' / 非法 JSON 行时初始化建索�
   assert.deepEqual(tagHits.map((x) => x.item.id), ["ok1"]);
   const textHits = spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "空串正文" }, false) as { item: { id: string } }[];
   assert.deepEqual(textHits.map((x) => x.item.id), ["bad1"]);
+});
+
+test("P518-A2 回退路径 SQL 超集预筛：随机多语种差分零漏搜且 C++/$/单字符免扫无关正文", async () => {
+  const { sqlSubstringSuperset } = await import("../src/rag/textSearch");
+  assert.ok(sqlSubstringSuperset(["content"], "c++") !== null);
+  assert.ok(sqlSubstringSuperset(["content"], "$") !== null);
+  assert.ok(sqlSubstringSuperset(["content"], "模板") !== null);
+  assert.ok(sqlSubstringSuperset(["content"], "i")!.clause.includes("char(304)"));
+  assert.ok(sqlSubstringSuperset(["content"], "kilo")!.clause.includes("char(8490)"));
+  assert.equal(sqlSubstringSuperset(["content"], "éclair"), null);
+  assert.equal(sqlSubstringSuperset(["content"], "яблоко"), null);
+
+  // 1) 确认在无 FTS5（等同 sql.js）下，搜稀有符号词 c++ / $ 仅把命中行读进正文评分，不拉取无关笔记
+  const raw = fakeSql();
+  let bodyReads = 0;
+  const noFtsSpied: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/CREATE\s+VIRTUAL\s+TABLE\b[\s\S]*\bUSING\s+fts5\b/i.test(q)) throw new Error("no such module: fts5");
+      if (/SELECT rowid AS _rid, \* FROM notes WHERE deleted = 0 AND id IN/.test(q)) bodyReads += args.length;
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const svc = makeNotes(noFtsSpied);
+  const now = 1_700_000_000_000;
+  raw.exec("BEGIN");
+  for (let i = 0; i < 300; i++) {
+    const p = `f/${i}.md`;
+    const c = i === 7 ? "深入学习 C++ 模板与 $HOME" : i === 19 ? "土耳其语 İSTANBUL 与 Kilo" : `普通日常记录编号 ${i}`;
+    raw.exec(
+      "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+      `N-${i}`, p, p, i + 1, c, Buffer.byteLength(c), `h-${i}`, now + i, now + i, `标题 ${i}`,
+    );
+  }
+  raw.exec("COMMIT");
+
+  bodyReads = 0;
+  assert.deepEqual(svc.search("c++", 20).map((h) => h.note.id), ["N-7"]);
+  assert.ok(bodyReads <= 2, `c++ 回退预筛应只拉取极少数候选正文，实际读取 ${bodyReads} 篇`);
+
+  bodyReads = 0;
+  assert.deepEqual(svc.search("$home", 20).map((h) => h.note.id), ["N-7"]);
+  assert.ok(bodyReads <= 2, `$home 回退预筛应只拉取极少数候选正文，实际读取 ${bodyReads} 篇`);
+
+  assert.ok(svc.search("i", 50).some((h) => h.note.id === "N-19"), "SQL 超集预筛必须保留 U+0130 İ");
+  assert.deepEqual(svc.search("kilo", 20).map((h) => h.note.id), ["N-19"], "SQL 超集预筛必须保留 U+212A K");
+
+  // 2) 随机多脚本差分测试：FTS5 vs 无 FTS5（SQL 预筛回退）vs 纯 JS 基准 100% 零漏搜
+  const alphabet = [
+    "a", "b", "i", "k", "x", "A", "I", "K", "0", "9", "+", "$", "#", "-", "_", " ",
+    "模", "板", "青", "岚", "数", "据", "あ", "한", "𠮷", "🚀",
+    "É", "é", "İ", "ı", "K", "Я", "я", "Σ", "σ", "ß", "e\u0301", "i\u0307",
+  ];
+  let seed = 20261226;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 0x100000000; };
+  const ftsSql = fakeSql();
+  const fbSql = fakeSql();
+  const ftsSvc = makeNotes(ftsSql);
+  const fbSvc = makeNotes(wrapSqlNoFts(fbSql));
+  const docs: { id: string; path: string; title: string; content: string }[] = [];
+  ftsSql.exec("BEGIN");
+  fbSql.exec("BEGIN");
+  for (let i = 0; i < 160; i++) {
+    let body = "";
+    for (let k = 0; k < 28; k++) body += alphabet[Math.floor(rnd() * alphabet.length)];
+    const p = `fz/${i}.md`;
+    const title = `T${i} ` + alphabet[i % alphabet.length] + alphabet[(i * 7) % alphabet.length];
+    docs.push({ id: `FZ-${i}`, path: p, title, content: body });
+    for (const db of [ftsSql, fbSql]) {
+      db.exec(
+        "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+        `FZ-${i}`, p, p, i + 1, body, Buffer.byteLength(body), `hf-${i}`, now + i, now + i, title,
+      );
+    }
+  }
+  ftsSql.exec("COMMIT");
+  fbSql.exec("COMMIT");
+
+  // 排空 FTS 队列
+  const { backfillTextSearchStatus } = await import("../src/rag/textSearch");
+  while (backfillTextSearchStatus(ftsSql, "notes", 256) === "more") { /* drain */ }
+
+  const queries = [
+    "c++", "$", "i", "k", "i\u0307", "é", "éclair", "я", "σ", "模板", "青岚", "𠮷🚀", "a+",
+    ...Array.from({ length: 60 }, () => {
+      const len = 1 + Math.floor(rnd() * 3);
+      let q = "";
+      for (let k = 0; k < len; k++) q += alphabet[Math.floor(rnd() * alphabet.length)];
+      return q.trim() || "a";
+    }),
+  ];
+  for (const q of queries) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+    if (!words.length) continue;
+    const expectedIds = new Set(
+      docs
+        .filter((d) => {
+          const hay = `${d.path}\n${d.title}\n${d.content}`.toLowerCase();
+          return words.every((w) => hay.includes(w));
+        })
+        .map((d) => d.id),
+    );
+    const ftsIds = ftsSvc.search(q, 200).map((h) => h.note.id);
+    const fbIds = fbSvc.search(q, 200).map((h) => h.note.id);
+    assert.deepEqual(ftsIds, fbIds, `FTS 与 SQL 预筛回退在查询 ${JSON.stringify(q)} 下必须完全一致`);
+    if (expectedIds.size <= 200) {
+      assert.deepEqual(new Set(ftsIds), expectedIds, `查询 ${JSON.stringify(q)} 零漏搜`);
+    }
+  }
+});
+
+test("P518-A4/A6 大目录移动（>20篇）与大笔记保存（>64KiB）延后 FTS 分词且不丢搜索命中", async () => {
+  const raw = fakeSql();
+  let ftsWrites = 0;
+  const spied: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/INSERT\s+OR\s+REPLACE\s+INTO\s+notes_fts\b/i.test(q)) ftsWrites++;
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const svc = makeNotes(spied);
+
+  // 1) > 64 KiB 大笔记保存跳过同步 FTS 写入，留在 pending；连续再次保存（UPSERT 触发器）不报 UNIQUE 错误，flushIndex 后排空
+  ftsWrites = 0;
+  const bigBody = "超大笔记关键标语 BIG-DEFER-01\n" + "x".repeat(70 * 1024);
+  const firstBig = await svc.saveMd({ path: "big/doc.md", content: bigBody, baseRev: 0 }, null);
+  assert.equal(ftsWrites, 0, "> 64 KiB 大笔记保存不应同步写 notes_fts");
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 1);
+  // 仍在 pending 中时连续第二次 UPSERT 保存必须成功（防止 SQLite UPSERT 覆盖触发器 OR IGNORE）
+  await svc.saveMd({ id: firstBig.note.id, path: "big/doc.md", content: bigBody + "\n第二版 BIG-DEFER-02", baseRev: firstBig.note.rev }, null);
+  assert.equal(ftsWrites, 0);
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 1);
+  await svc.flushIndex();
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+  assert.equal(svc.search("BIG-DEFER-02", 10).length, 1);
+
+  // 2) > 20 篇目录移动跳过同步 FTS 写入，触发器自动入 pending，flushIndex 后排空
+  for (let i = 0; i < 25; i++) {
+    await svc.saveMd({ path: `bulk/n${i}.md`, content: `批量移动内容 MKEY-${i}`, baseRev: 0 }, null);
+  }
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+  ftsWrites = 0;
+  await svc.move({ from: "bulk" }, "bulk2", null);
+  assert.equal(ftsWrites, 0, "> 20 项目录移动不应在同步路径逐篇重分词");
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 25);
+  assert.equal(svc.search("bulk2/n12.md", 10).length, 1);
+  await svc.flushIndex();
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+  assert.equal(svc.search("MKEY-24", 10)[0]?.note.path, "bulk2/n24.md");
+});
+
+test("P518-A5 全库待办超 8 MiB 内存预算后流式消费 note_derived.tasks_json，零抖动、零回退读正文", () => {
+  const raw = fakeSql();
+  let contentReads = 0;
+  const spied: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/SELECT content FROM notes WHERE id = \?/.test(q)) contentReads++;
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const svc = makeNotes(spied);
+  const now = 1_700_000_000_000;
+  // 220 篇 × 130 条带描述待办 ≈ 10+ MiB tasks_json（超过 8 MiB MAX_DERIVED_MEM_BYTES）
+  const taskBlock = Array.from({ length: 130 }, (_, k) => `- [ ] 任务项-${k} 核对季度预算与客户交付排期说明内容`).join("\n");
+  raw.exec("BEGIN");
+  for (let i = 0; i < 220; i++) {
+    const p = `tk/${String(i).padStart(3, "0")}.md`;
+    raw.exec(
+      "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+      `TK-${i}`, p, p, i + 1, taskBlock, Buffer.byteLength(taskBlock), `htk-${i}`, now + i, now + i, `TK ${i}`,
+    );
+  }
+  raw.exec("COMMIT");
+
+  // 第 1 次重建 note_derived
+  const first = svc.allTasks();
+  assert.equal(first.length, 220 * 130);
+
+  // 第 2、3 次调用：超出 8 MiB 的笔记直接流式读 note_derived.tasks_json，绝不回退读 notes.content
+  contentReads = 0;
+  const second = svc.allTasks();
+  const third = svc.allTasks();
+  assert.equal(second.length, 220 * 130);
+  assert.equal(third.length, 220 * 130);
+  assert.equal(contentReads, 0, `超 8 MiB 待办缓存后不应回退读 notes.content，实际读取 ${contentReads} 次`);
+});
+
+test("P518-A8 带 FTS5 触发器的库迁至无 FTS5 运行时：初始化探测并清理触发器，删除笔记不报错", async () => {
+  const raw = fakeSql();
+  const svcFts = makeNotes(raw);
+  const saved = await svcFts.saveMd({ path: "mig/a.md", content: "迁移前带 fts 触发器", baseRev: 0 }, null);
+
+  // 模拟将已有 notes_fts 与触发器的库文件放到无 FTS5 模块的环境中打开：
+  // CREATE VIRTUAL TABLE IF NOT EXISTS 为空操作，但 SELECT / DELETE FROM notes_fts 会抛 no such module: fts5
+  const migratedNoFts: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/\bFROM\s+notes_fts\b/i.test(q)) throw new Error("no such module: fts5");
+      // 若触发器未被清理，UPDATE deleted=1 会触发 DELETE FROM notes_fts（此处模拟触发器执行失败）
+      if (/UPDATE\s+notes\s+SET\s+deleted\s*=\s*1/i.test(q)) {
+        const tr = raw.exec<{ n: number }>("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name='notes_fts_upd_gone'").one().n;
+        if (tr > 0) throw new Error("no such module: fts5");
+      }
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+
+  const svcNoFts = makeNotes(migratedNoFts);
+  const triggersLeft = raw.exec<{ n: number }>("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'notes_fts_%'").one().n;
+  assert.equal(triggersLeft, 0, "探测到无 FTS5 模块时必须清理全部 notes_fts 触发器");
+  await assert.doesNotReject(() => svcNoFts.remove({ id: saved.note.id }, null));
+});
+
+test("P518-B1/B2/B12 企业搜索下界截断免扫旧大表/旧评论、全局搜索单请求限 1 批回填、单行坏数据不阻塞队列", async () => {
+  const { backfillTextSearchStatus, textSearchDiagnostics } = await import("../src/rag/textSearch");
+
+  // 1) P-B1：50 篇最新命中文档 + 旧表格 + 200 条旧评论，搜索常用词时表格与旧评论均被下界截断跳过
+  const db = fakeSql();
+  db.exec(`
+    CREATE TABLE members(user_id TEXT PRIMARY KEY, name TEXT, status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT, group_id TEXT);
+    INSERT INTO members VALUES('u1', '甲', 'active');
+  `);
+  let tableRowReads = 0;
+  let commentRowsReturned = 0;
+  const spiedDb: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/FROM\s+space_table_rows\b/i.test(q)) tableRowReads++;
+      const cur = db.exec<T>(q, ...args);
+      if (/FROM\s+space_visible_comments_v2\s+c\s+JOIN\s+space_items/i.test(q)) {
+        const arr = cur.toArray();
+        commentRowsReturned += arr.length;
+        return {
+          toArray: () => arr,
+          one: () => arr[0],
+          [Symbol.iterator]: () => arr[Symbol.iterator](),
+        } as unknown as SqlStorageCursor<T>;
+      }
+      return cur;
+    },
+  } as unknown as SqlStorage;
+
+  const spaces = new Spaces(spiedDb, () => {}, true);
+  db.exec("INSERT INTO spaces VALUES('sp1','业务','u1',0,1)");
+  const call = (op: string, id: string, body: Record<string, unknown>) =>
+    spaces.run("u1", "POST", ["spaces", "sp1", op, id], body, false) as any;
+
+  // 先建旧表格（modified 较小）和旧文档 + 200 条旧评论
+  const tbl = call("create", "", { kind: "table", title: "历史台账", fields: ["名称"] }).id as string;
+  const fid = (call("page", tbl, {}) as { fields: { id: string }[] }).fields[0].id;
+  call("append", tbl, { rows: Array.from({ length: 40 }, (_, k) => ({ [fid]: `旧客户常用词-${k}` })) });
+  const oldNote = call("create", "", { kind: "note", title: "旧文档", text: "不相关正文" }).id as string;
+  for (let i = 0; i < 60; i++) call("comment", oldNote, { text: `旧评论常用词-${i}` });
+  db.exec("UPDATE space_items SET modified = 1000 WHERE id IN (?, ?)", tbl, oldNote);
+
+  // 再建 55 篇较新命中常用词的文档（modified = 2000..2054）
+  for (let i = 0; i < 55; i++) {
+    const id = call("create", "", { kind: "note", title: `新文档 ${i}`, text: `包含常用词 内容 ${i}` }).id as string;
+    db.exec("UPDATE space_items SET modified = ? WHERE id = ?", 2000 + i, id);
+  }
+  assert.equal(db.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 0);
+
+  tableRowReads = 0;
+  commentRowsReturned = 0;
+  const ftsHits = (spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "常用词" }, false) as { item: { id: string } }[]).map((x) => x.item.id);
+  assert.equal(ftsHits.length, 50);
+  assert.equal(tableRowReads, 0, "正文流凑满 50 条后不应再读取下界之前的旧表格行");
+  assert.equal(commentRowsReturned, 0, "正文流凑满 50 条后不应再读取下界之前的旧评论");
+  // 与强制回退路径完全等价
+  db.exec("INSERT OR IGNORE INTO space_search_fts_pending SELECT rowid FROM space_items WHERE id = ?", oldNote);
+  // 临时用单字符对比太慢，改为搜稀有表格词确认表格流仍正常工作
+  const rareTbl = (spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "旧客户常用词-39" }, false) as { item: { id: string } }[]).map((x) => x.item.id);
+  assert.deepEqual(rareTbl, [tbl]);
+  const rareComment = (spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "旧评论常用词-59" }, false) as { item: { id: string } }[]).map((x) => x.item.id);
+  assert.deepEqual(rareComment, [oldNote]);
+
+  // 2) P-B2：跨 6 个空间的全局搜索单次请求最多只触发 1 批回填（不按空间数乘倍）
+  const gDb = fakeSql();
+  gDb.exec(`
+    CREATE TABLE members(user_id TEXT PRIMARY KEY, name TEXT, status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT, group_id TEXT);
+    INSERT INTO members VALUES('u1', '甲', 'active');
+  `);
+  let backfillCalls = 0;
+  const gSpied: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/SELECT id FROM space_search_fts_pending ORDER BY id LIMIT/.test(q)) backfillCalls++;
+      return gDb.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const gSpaces = new Spaces(gSpied, () => {}, true);
+  gDb.exec("BEGIN");
+  const bigTxt = "全局词 " + "z".repeat(400 * 1024);
+  for (let s = 0; s < 6; s++) {
+    gDb.exec("INSERT INTO spaces VALUES(?,?,'u1',0,1)", `s${s}`, `空间${s}`);
+    for (let k = 0; k < 5; k++) {
+      const id = `g-${s}-${k}`;
+      gDb.exec("INSERT INTO space_items VALUES(?,?,?,'note',1,'u1',?,0,'{}')", `s${s}`, id, `文档${s}-${k}`, 1000 + s * 10 + k);
+      gDb.exec("INSERT INTO space_versions VALUES(?,1,?,'u1',?)", id, bigTxt, 1000 + s * 10 + k);
+    }
+  }
+  gDb.exec("COMMIT");
+  backfillCalls = 0;
+  gSpaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "全局词" }, false);
+  assert.equal(backfillCalls, 1, `全局搜索跨 6 个空间单请求应最多回填 1 批，实际 ${backfillCalls} 次`);
+
+  // 3) P-B12：单条坏行写入失败不应阻塞同批其余健康行，且计入诊断计数
+  const fDb = fakeSql();
+  const fNotes = makeNotes(fDb);
+  let badRowid = -1;
+  for (let i = 0; i < 10; i++) {
+    fDb.exec(
+      "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+      `BADT-${i}`, `bt/${i}.md`, `bt/${i}.md`, i + 1, `批处理测试 ${i}`, 20, `hbt-${i}`, 1000 + i, 1000 + i, `BT ${i}`,
+    );
+  }
+  badRowid = fDb.exec<{ rowid: number }>("SELECT rowid FROM notes WHERE id='BADT-0'").one().rowid;
+  const faultySql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/INSERT\s+OR\s+REPLACE\s+INTO\s+notes_fts\b/i.test(q) && args[0] === badRowid) {
+        throw new Error("single corrupted row");
+      }
+      return fDb.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  // 先初始化 faultySql 的 WeakMap 状态，再回填
+  const st1 = backfillTextSearchStatus(faultySql, "notes", 256);
+  assert.equal(st1, "more", "1 条坏行失败但其余 9 条健康行成功，应返回 more");
+  assert.equal(fDb.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 1, "其余 9 条健康行必须全部排空，仅剩坏行");
+  assert.ok(textSearchDiagnostics(faultySql).backfillErrors >= 1);
+  // 再次回填仅剩坏行且零成功，应返回 error 供外层退避
+  const st2 = backfillTextSearchStatus(faultySql, "notes", 256);
+  assert.equal(st2, "error");
+  // 验证健康行与坏行均可在搜索中正常命中（零漏搜）
+  assert.equal(fNotes.search("批处理测试", 20).length, 10);
+});
+
+test("P518-B3/B5/B6 企业大文档保存延后索引、保存期不跑抽稀、抽稀/清理后 ?previous=1 对比不报 404", () => {
+  const db = fakeSql();
+  db.exec(`
+    CREATE TABLE members(user_id TEXT PRIMARY KEY, name TEXT, status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT, group_id TEXT);
+    INSERT INTO members VALUES('u1', '甲', 'active');
+  `);
+  let ftsWrites = 0;
+  const spied: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/INSERT\s+OR\s+REPLACE\s+INTO\s+space_search_fts\b/i.test(q)) ftsWrites++;
+      return db.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const spaces = new Spaces(spied, () => {}, true, true);
+  db.exec("INSERT INTO spaces VALUES('sp1','研发','u1',0,1)");
+
+  // 1) P-B3：> 64 KiB 文档保存延后 FTS 索引
+  const docId = (spaces.run("u1", "POST", ["spaces", "sp1", "create", ""], { kind: "note", title: "大文档", text: "初始" }, false) as { id: string }).id;
+  ftsWrites = 0;
+  const big = "大文档词条 " + "a".repeat(70 * 1024);
+  spaces.run("u1", "POST", ["spaces", "sp1", "save", docId], { text: big, rev: 1, client: "tab-1" }, false);
+  assert.equal(ftsWrites, 0, "企业大文档（> 64 KiB）保存不应同步重写 FTS");
+  assert.equal(db.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 1);
+
+  // 2) P-B6：保存路径不再同步跑抽稀；仅在 thinVersions()（alarm）中执行
+  const id = (spaces.run("u1", "POST", ["spaces", "sp1", "create", ""], { kind: "note", title: "连存文档", text: "v1" }, false) as { id: string }).id;
+  const base = Date.now() - 48 * 3600_000;
+  db.exec("UPDATE space_versions SET modified = ? WHERE item = ? AND rev = 1", base, id);
+  for (let r = 2; r <= 28; r++) {
+    spaces.run("u1", "POST", ["spaces", "sp1", "save", id], { text: `v${r}`, rev: r - 1, client: "tab-a" }, false);
+    db.exec("UPDATE space_versions SET modified = ? WHERE item = ? AND rev = ?", base + r * 60_000, id, r);
+  }
+  const beforeThinCount = db.exec<{ n: number }>("SELECT count(*) n FROM space_versions WHERE item = ?", id).one().n;
+  assert.equal(beforeThinCount, 28, "即使开启 thinEnabled，保存路径也不应同步抽稀");
+
+  // 由 alarm 调 thinVersions 抽稀
+  const dropped = spaces.thinVersions(Date.now());
+  assert.ok(dropped > 0, "thinVersions 应清理早期同客户端中间草稿");
+  const surviving = db.exec<{ rev: number }>("SELECT rev FROM space_versions WHERE item = ? ORDER BY rev ASC", id).toArray().map((r) => r.rev);
+  // 找到第一个出现跳号的保留版本（即 rev - 1 已被抽稀删除）
+  const gappedIdx = surviving.findIndex((rev, i) => i > 0 && rev - surviving[i - 1] > 1);
+  assert.ok(gappedIdx > 0, `应存在抽稀跳号版本，surviving=${JSON.stringify(surviving)}`);
+  const targetRev = surviving[gappedIdx];
+  const expectedPrevRev = surviving[gappedIdx - 1];
+
+  // 3) P-B5：直接读 rev-1 会 404，但 ?previous=1 返回最近现存前一版（不 404）
+  assert.throws(() => spaces.run("u1", "GET", ["spaces", "sp1", "version", id, String(targetRev - 1)], {}, false), /版本不存在/);
+  const diffRes = spaces.run("u1", "GET", ["spaces", "sp1", "version", id, String(targetRev)], { previous: true }, false) as {
+    text: string;
+    previousRev: number | null;
+    previousText: string;
+  };
+  assert.equal(diffRes.text, `v${targetRev}`);
+  assert.equal(diffRes.previousRev, expectedPrevRev);
+  assert.equal(diffRes.previousText, `v${expectedPrevRev}`);
 });
