@@ -5,12 +5,14 @@ import assert from "node:assert/strict";
 import { fakeSql } from "./memory-helpers";
 import { TablesService } from "../src/tables";
 import { valid as replicaValid, tablePage } from "../src/tables/replica";
-import { pack, snapshot, unpack } from "../src/tables/archive";
+import { applyArchive, pack, snapshot, unpack } from "../src/tables/archive";
 import type { Column, RowOut } from "../src/tables/types";
 import {
   buildFillPlan,
   buildPastePlan,
+  computeFrozenColumns,
   computeFrozenOffsets,
+  computeFrozenRows,
   inRange,
   isSingleCell,
   normalizeRange,
@@ -19,6 +21,7 @@ import {
   serializeRangeTsv,
   summaryFnsForColumn,
 } from "../web/ui/tableGridHelpers";
+import { changeMerge } from "../web/ui/TableMerges";
 
 function makeService() {
   const sql = fakeSql();
@@ -285,4 +288,154 @@ test("TablesService Phase 1: PATCH /rows batch update + restore-batch undo/redo 
   // First entry must NOT have been partially reverted
   assert.equal(svc.row(t.id, r1.id)?.values[cTitle.id], "A-新");
   assert.equal(svc.row(t.id, r2.id)?.values[cScore.id], 20);
+});
+
+test("tableGridHelpers: non-contiguous pinned columns, mobile narrow default, and pinned rows", () => {
+  const cols: Column[] = [
+    { id: "c1", name: "SKU", type: "text" },
+    { id: "c2", name: "Price", type: "number" },
+    { id: "c3", name: "Cost", type: "number" },
+    { id: "c4", name: "Margin", type: "number" },
+    { id: "c5", name: "Notes", type: "text" },
+  ];
+  const widths = { c1: 150, c2: 100, c3: 110, c4: 120, c5: 140 };
+  const defW = () => 120;
+
+  // Desktop default locks Col 0
+  const deskDef = computeFrozenColumns(cols, widths, defW, { narrow: false });
+  assert.deepEqual(deskDef.ids, ["c1"]);
+  assert.equal(deskDef.leftByIndex.get(0), 44);
+  assert.equal(deskDef.explicit, false);
+  assert.equal(deskDef.isContiguous, true);
+  assert.equal(deskDef.contiguousPrefix, 1);
+
+  // Mobile narrow default locks 0 columns (prevents header/body mismatch)
+  const mobDef = computeFrozenColumns(cols, widths, defW, { narrow: true });
+  assert.deepEqual(mobDef.ids, []);
+  assert.equal(mobDef.leftByIndex.size, 0);
+  assert.equal(mobDef.totalWidth, 44);
+  assert.equal(mobDef.explicit, false);
+
+  // Explicit non-contiguous columns dock in visual left-to-right order on BOTH mobile & desktop
+  const nonContig = computeFrozenColumns(cols, widths, defW, { frozenCols: ["c4", "c1"], narrow: true });
+  assert.deepEqual(nonContig.ids, ["c1", "c4"]);
+  assert.equal(nonContig.leftByIndex.get(0), 44);
+  assert.equal(nonContig.leftByIndex.get(3), 194);
+  assert.equal(nonContig.leftByIndex.has(1), false);
+  assert.equal(nonContig.totalWidth, 314);
+  assert.equal(nonContig.explicit, true);
+  assert.equal(nonContig.isContiguous, false);
+  assert.equal(nonContig.contiguousPrefix, 1);
+
+  // Explicit non-contiguous columns without Col 0
+  const skipFirst = computeFrozenColumns(cols, widths, defW, { frozenCols: ["c2", "c5"], narrow: false });
+  assert.deepEqual(skipFirst.ids, ["c2", "c5"]);
+  assert.equal(skipFirst.leftByIndex.get(1), 44);
+  assert.equal(skipFirst.leftByIndex.get(4), 144);
+  assert.equal(skipFirst.contiguousPrefix, 0);
+  assert.equal(skipFirst.isContiguous, false);
+
+  // Explicit frozen: 0 unpins even on desktop
+  const explicitZero = computeFrozenColumns(cols, widths, defW, { frozen: 0, narrow: false });
+  assert.deepEqual(explicitZero.ids, []);
+  assert.equal(explicitZero.explicit, true);
+
+  // Non-contiguous pinned rows dock in display top-to-bottom order
+  const rows = [
+    { id: "r000000001" },
+    { id: "r000000002" },
+    { id: "r000000003" },
+    { id: "r000000004" },
+    { id: "r000000005" },
+  ];
+  const fRows = computeFrozenRows(rows, ["r000000004", "r000000002", "r_missing0"], { headerHeight: 36, rowHeight: 32 });
+  assert.deepEqual(fRows.ids, ["r000000002", "r000000004"]);
+  assert.deepEqual(fRows.indices, [1, 3]);
+  assert.equal(fRows.topByIndex.get(1), 36);
+  assert.equal(fRows.topByIndex.get(3), 68);
+  assert.equal(fRows.lastIndex, 3);
+  assert.equal(fRows.totalHeight, 100);
+
+  // Merge check blocks crossing any non-contiguous pinned column boundary
+  const mergeCols: Column[] = [
+    { id: "c000001", name: "SKU", type: "text" },
+    { id: "c000002", name: "Price", type: "number" },
+    { id: "c000003", name: "Cost", type: "number" },
+    { id: "c000004", name: "Margin", type: "number" },
+    { id: "c000005", name: "Notes", type: "text" },
+  ];
+  const fullRows: RowOut[] = rows.slice(0, 2).map((r, i) => ({
+    id: r.id, rev: 1, seq: i + 1, created: 1, mtime: 1, values: {}, links: {},
+  }));
+  const pinnedSet = new Set([0, 3]);
+  assert.throws(
+    () => changeMerge({ row: fullRows[0].id, col: "c000001" }, { row: fullRows[0].id, col: "c000002" }, [], fullRows, mergeCols, pinnedSet),
+    /冻结列|frozen column/,
+  );
+  assert.throws(
+    () => changeMerge({ row: fullRows[0].id, col: "c000003" }, { row: fullRows[0].id, col: "c000004" }, [], fullRows, mergeCols, pinnedSet),
+    /冻结列|frozen column/,
+  );
+  const okMerge = changeMerge({ row: fullRows[0].id, col: "c000002" }, { row: fullRows[0].id, col: "c000003" }, [], fullRows, mergeCols, pinnedSet);
+  assert.equal(okMerge?.length, 1);
+});
+
+test("TablesService: non-contiguous frozenCols and frozenRows persist, validate in replica, and remap on archive copy", async () => {
+  const { svc, sql } = makeService();
+  const t = svc.createTable({
+    name: "锁定测试表",
+    columns: [
+      { name: "SKU", type: "text" },
+      { name: "分类", type: "text" },
+      { name: "成本", type: "number" },
+      { name: "毛利", type: "number" },
+    ],
+  });
+  const [cSku, , , cMargin] = t.columns;
+  const inserted = svc.insertRows(t.id, [
+    { SKU: "A-1", 分类: "硬件", 成本: 10, 毛利: 30 },
+    { SKU: "A-2", 分类: "硬件", 成本: 20, 毛利: 50 },
+    { SKU: "A-3", 分类: "软件", 成本: 5, 毛利: 45 },
+  ]);
+  const [r1, , r3] = inserted;
+
+  const updated = svc.updateTable(t.id, {
+    views: [{
+      ...t.views[0],
+      frozen: 1,
+      frozenCols: [cSku.id, cMargin.id, cSku.id, "c_nonexistent"],
+      frozenRows: [r1.id, r3.id, r1.id, "bad-row-id"],
+    }],
+  });
+  assert.deepEqual(updated.views[0].frozenCols, [cSku.id, cMargin.id]);
+  assert.equal(updated.views[0].frozen, undefined);
+  assert.deepEqual(updated.views[0].frozenRows, [r1.id, r3.id]);
+
+  // Replica validation accepts valid frozenCols/frozenRows and rejects malformed ones
+  const page = tablePage(sql, 0);
+  const defItem = page.items.find((x) => "definition" in x);
+  assert.ok(defItem && replicaValid(defItem));
+
+  const badDef = structuredClone(defItem);
+  if ("definition" in badDef) badDef.definition.views[0].frozenRows = ["not_a_row_id"];
+  assert.equal(replicaValid(badDef), false);
+
+  // Archive pack/unpack + copy remaps frozenRows to newly generated row IDs
+  const archiveBytes = pack(snapshot(sql, [updated]));
+  const unpacked = await unpack(archiveBytes, true);
+  assert.ok(unpacked);
+  let seqId = 0;
+  const copied = applyArchive(svc, sql, unpacked.book, "copy", (p) => `${p}${String(++seqId).padStart(9, "0")}`);
+  svc.replicaCommitted();
+  const copyMeta = svc.get(copied.id);
+  assert.ok(copyMeta);
+  const copyRows = svc.query(copied.id, {}).rows;
+  assert.equal(copyRows.length, 3);
+  assert.deepEqual(copyMeta.views[0].frozenCols, [cSku.id, cMargin.id]);
+  assert.deepEqual(copyMeta.views[0].frozenRows, [copyRows[0].id, copyRows[2].id]);
+  assert.notEqual(copyMeta.views[0].frozenRows?.[0], r1.id);
+
+  // Deleting a pinned column cleans it from frozenCols
+  const afterDel = svc.deleteColumn(t.id, cMargin.id);
+  assert.deepEqual(afterDel.views[0].frozenCols, [cSku.id]);
 });

@@ -166,7 +166,7 @@
   overscroll-behavior-x:contain;scroll-padding:40px 0 4px 46px;
   scrollbar-color:var(--hairline-strong) transparent;scrollbar-width:thin;
 }
-.dt-wrap {scroll-padding-top:36px;scroll-padding-left:var(--pinned,212px)}
+.dt-wrap {scroll-padding-top:var(--pinned-top,36px);scroll-padding-left:var(--pinned,44px)}
 .dt-wrap .dt,.team-table>.dt {font-size:var(--fs-xs);line-height:var(--lh-tight);text-align:start; font-variant-numeric:tabular-nums}
 .dt-wrap .dt :is(th,td),.team-table .dt :is(th,td) {
   min-width:0;max-width:none; padding:0;border:0;
@@ -247,17 +247,11 @@
   .dt-toolbar .btn.danger {order:1}
   .dt-screen .dt-views {padding-block:3px}
   .dt-screen .dt-view {padding-inline:8px}
-  .dt-wrap {scroll-padding-left:46px}
-  .dt-wrap .dt tbody .dt-first {position:static;box-shadow:none}
-  .dt-wrap .dt thead .dt-first {left:auto;box-shadow:inset 0 -1px var(--hairline-strong)}
   .network-grid .team-filter .select {max-width:110px}
   .network-grid .team-filter .input {flex-basis:88px;min-width:74px}
 }
 @media (max-width:820px),(pointer:coarse) {
   .dt-screen .dt-search input,.network-grid .team-filter .input,.dt .dt-input {font-size:var(--fs-xl)}
-  .dt-wrap .dt thead .dt-first {position:sticky;top:0;left:auto}
-  .dt-wrap {scroll-padding-left:46px}
-  .dt-wrap .dt tbody .dt-first {position:static;box-shadow:none}
   .dt-screen .dt-select-mode {display:inline-flex;order:1;margin-left:auto;flex:none;color:var(--action)}
   .dt-wrap .dt tbody .dt-idx .dt-num {display:none}
   .dt-wrap .dt tbody .dt-idx .dt-expand {display:inline-flex;position:static;transform:none; justify-content:center;align-items:center;width:100%;height:calc(var(--dt-height) - 2px)}
@@ -535,7 +529,7 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .dt-wrap[data-merging=true] .dt .dt-cell {cursor:crosshair}
 .dt-wrap[data-merging=true] .dt .dt-cell:hover,.dt-wrap .dt .dt-cell[data-corner] {box-shadow:inset 0 0 0 2px var(--action)}
 .dt-merge-help {display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--action);font-size:var(--fs-sm);padding:4px 0}
-.dt-wrap .dt tbody td.dt-first[colspan]:not([colspan="1"]) {position:static}
+.dt-wrap .dt tbody td.dt-frozen[colspan]:not([colspan="1"]):not(.dt-row-pinned-cell) {position:static}
 @container sheet (max-width:740px) {
   .dt-wrap .dt tbody tr:is(:hover,.sel) .dt-idx button.dt-num {width:100%;margin:0}
   .dt-wrap[data-selecting=true] .dt tbody tr:is(:hover,.sel) .dt-idx button.dt-num,
