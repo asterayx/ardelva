@@ -238,6 +238,9 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
     if (!/no such module|unrecognized option|no such tokenizer/i.test(String(error))) throw error;
     // 清理引用 FTS5 虚表的触发器，避免无 FTS5 环境下更新/删除权威记录失败
     dropTextSearchTriggers(db, target);
+    // 触发器清掉后，这段时间的新建、修改不再进 pending。清掉状态行，
+    // 库回到有 FTS5 的环境时按首次启用处理：重建触发器并把全部现存行重新排队。
+    try { db.exec(`DELETE FROM ${state}`); } catch { /* 状态表还没建过 */ }
     flags.set(target, false);
     return false;
   }
