@@ -98,6 +98,43 @@ try {
     await shareMermaid.waitFor();
     assert.equal(await anon.locator(".link-mermaid svg").count(), 0);
     assert.ok(await shareMermaid.evaluate((img) => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0 && img.src.startsWith("data:image/svg+xml;base64,")));
+    // 滚动或调整字号不应触发 SharedMermaid 卸载重挂或高度塌陷抖动
+    await anon.evaluate(() => {
+      const img = document.querySelector(".link-mermaid img");
+      window.__mmdImg = img;
+      window.__mmdMutations = 0;
+      const doc = document.querySelector(".link-document");
+      if (doc) {
+        window.__mmdObserver = new MutationObserver((records) => {
+          for (const r of records) {
+            for (const n of r.removedNodes) {
+              if (n instanceof Element && (n.matches(".link-mermaid, .link-mermaid *") || n.querySelector(".link-mermaid"))) {
+                window.__mmdMutations += 1;
+              }
+            }
+          }
+        });
+        window.__mmdObserver.observe(doc, { childList: true, subtree: true });
+      }
+      const reader = document.querySelector(".link-reader");
+      if (reader) {
+        reader.scrollTop = 120;
+        reader.dispatchEvent(new Event("scroll"));
+        reader.scrollTop = 0;
+        reader.dispatchEvent(new Event("scroll"));
+      }
+    });
+    await anon.getByRole("button", { name: "放大字号" }).click();
+    await anon.getByRole("button", { name: "缩小字号" }).click();
+    const stable = await anon.evaluate(() => {
+      window.__mmdObserver?.disconnect();
+      return {
+        sameNode: document.querySelector(".link-mermaid img") === window.__mmdImg,
+        mutations: window.__mmdMutations,
+      };
+    });
+    assert.equal(stable.sameNode, true);
+    assert.equal(stable.mutations, 0);
     assert.doesNotMatch(await anon.locator("body").innerText(), /保密|访问令牌/);
     await fits(anon, ".link-reader");
     await click("更新快照");
