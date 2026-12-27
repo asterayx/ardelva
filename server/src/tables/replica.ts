@@ -2,7 +2,7 @@ import {validMerges} from "./merges";
 import {validPaint} from "./paint";
 import {validChoiceRange} from "./choiceRange";
 import {validOp} from "./special";
-import {validCondFormats, validDashboardCharts, validFilterGroups} from "./presentation";
+import {validCondFormats, validDashboardCharts, validFilterGroups, validFrozenCols, validFrozenRows} from "./presentation";
 import type { Changes, TableJournal } from "./activity";
 // Personal replicas exchange typed table definitions and stored cells, never SQLite files,
 // computed values, user-provided SQL or enterprise records. Each database owns its sequence.
@@ -115,6 +115,8 @@ export function valid(item: Change) {
         (v.summaries===undefined || (!!v.summaries && typeof v.summaries==="object" && !Array.isArray(v.summaries) &&
           Object.entries(v.summaries).every(([cid,fn])=>/^c[a-z0-9]{6}$/.test(cid) && (SUMMARY_FNS as readonly string[]).includes(fn)))) &&
         (v.frozen===undefined || (typeof v.frozen==="number" && Number.isInteger(v.frozen) && v.frozen>=0 && v.frozen<=3)) &&
+        (v.frozenCols===undefined || validFrozenCols(v.frozenCols)) &&
+        (v.frozenRows===undefined || validFrozenRows(v.frozenRows)) &&
         (v.wrap===undefined || (!!v.wrap && typeof v.wrap==="object" && !Array.isArray(v.wrap) &&
           Object.entries(v.wrap).every(([cid,on])=>/^c[a-z0-9]{6}$/.test(cid) && typeof on==="boolean"))) &&
         (v.condFormats===undefined || validCondFormats(v.condFormats)) &&

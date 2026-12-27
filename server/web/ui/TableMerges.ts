@@ -19,15 +19,25 @@ export function spanIndex(merges:Merge[]|undefined,rows:RowOut[],columns:Column[
   return index;
 }
 
-export function changeMerge(first:CellKey|undefined,last:CellKey,regions:Merge[],rows:RowOut[],columns:Column[],frozenCount=0){
+export function changeMerge(first:CellKey|undefined,last:CellKey,regions:Merge[],rows:RowOut[],columns:Column[],frozenCols:number|ReadonlySet<number>=0){
   const current=regions.find(m=>m.rows.includes(last.row)&&m.columns.includes(last.col));
   if(!first)return current?regions.filter(m=>m!==current):undefined;
   const y=[first.row,last.row].map(id=>rows.findIndex(r=>r.id===id));
   const x=[first.col,last.col].map(id=>columns.findIndex(c=>c.id===id));
   if(Math.min(...x,...y)<0)throw Error(t("选区已变化，请重新选择"));
   const left = Math.min(...x), right = Math.max(...x);
-  if (frozenCount > 1 && left < frozenCount && right >= frozenCount) {
-    throw Error(t("不能跨冻结列边界合并单元格"));
+  if (typeof frozenCols === "number") {
+    if (frozenCols > 1 && left < frozenCols && right >= frozenCols) {
+      throw Error(t("不能跨冻结列边界合并单元格"));
+    }
+  } else if (left < right && frozenCols.size > 0) {
+    let hasPinned = false, hasUnpinned = false;
+    for (let j = left; j <= right; j++) {
+      if (frozenCols.has(j)) hasPinned = true; else hasUnpinned = true;
+    }
+    if (hasPinned && hasUnpinned) {
+      throw Error(t("不能跨冻结列边界合并单元格"));
+    }
   }
   const region={rows:rows.slice(Math.min(...y),Math.max(...y)+1).map(r=>r.id),
     columns:columns.slice(left,right+1).map(c=>c.id)};

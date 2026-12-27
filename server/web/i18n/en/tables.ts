@@ -552,4 +552,13 @@ export const tables: Record<string, string> = {
   "AI 已填充 {n} 个单元格（{fail} 个失败或已变更跳过）": "AI filled {n} cells ({fail} failed or skipped due to edits)",
   "AI 填充失败（{n} 个错误）": "AI fill failed ({n} errors)",
   "所选单元格在 AI 生成期间已修改，已保留最新内容": "Selected cells changed during AI fill; newer values were kept",
+  "锁定列": "Pinned columns",
+  "锁定这一列": "Pin column",
+  "取消锁定这一列": "Unpin column",
+  "锁定这一行": "Pin row",
+  "取消锁定这一行": "Unpin row",
+  "最多锁定 {n} 列": "Pin up to {n} columns",
+  "最多锁定 {n} 行": "Pin up to {n} rows",
+  "取消全部锁定行（{n}）": "Unpin all rows ({n})",
+  "也可点表头或行号单独锁定任意列、行": "Tap any column header or row number to pin specific columns or rows",
 };

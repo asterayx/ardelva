@@ -355,6 +355,106 @@ export function buildFillPlan(
   };
 }
 
+export const MAX_FROZEN_COLS = 5;
+export const MAX_FROZEN_ROWS = 8;
+
+export interface FrozenColumnsState {
+  ids: string[];
+  leftByIndex: Map<number, number>;
+  lastIndex: number;
+  totalWidth: number;
+  explicit: boolean;
+  contiguousPrefix: number;
+  isContiguous: boolean;
+}
+
+export interface FrozenRowsState {
+  ids: string[];
+  indices: number[];
+  topByIndex: Map<number, number>;
+  topById: Map<string, number>;
+  lastIndex: number;
+  totalHeight: number;
+}
+
+export function computeFrozenColumns(
+  columns: Column[],
+  widths: Record<string, number> | undefined,
+  defaultWidthFn: (col: Column, first: boolean) => number,
+  opts: { frozen?: number; frozenCols?: string[]; narrow?: boolean; indexWidth?: number } = {},
+): FrozenColumnsState {
+  const indexWidth = opts.indexWidth ?? 44;
+  let explicit = false;
+  let chosen: Set<string>;
+  if (Array.isArray(opts.frozenCols)) {
+    explicit = true;
+    chosen = new Set(opts.frozenCols.slice(0, MAX_FROZEN_COLS));
+  } else if (typeof opts.frozen === "number") {
+    explicit = true;
+    const n = Math.max(0, Math.min(3, Math.min(columns.length, Math.trunc(opts.frozen))));
+    chosen = new Set(columns.slice(0, n).map((c) => c.id));
+  } else if (opts.narrow) {
+    chosen = new Set();
+  } else {
+    chosen = new Set(columns.length ? [columns[0].id] : []);
+  }
+
+  const ids: string[] = [];
+  const leftByIndex = new Map<number, number>();
+  let x = indexWidth;
+  let lastIndex = -1;
+  for (let i = 0; i < columns.length; i++) {
+    const c = columns[i];
+    if (!chosen.has(c.id)) continue;
+    if (ids.length >= MAX_FROZEN_COLS) break;
+    ids.push(c.id);
+    leftByIndex.set(i, x);
+    lastIndex = i;
+    x += widths?.[c.id] ?? defaultWidthFn(c, i === 0);
+  }
+  let contiguousPrefix = 0;
+  while (contiguousPrefix < columns.length && leftByIndex.has(contiguousPrefix)) contiguousPrefix++;
+  const isContiguous = contiguousPrefix === leftByIndex.size;
+  return { ids, leftByIndex, lastIndex, totalWidth: x, explicit, contiguousPrefix, isContiguous };
+}
+
+export function computeFrozenRows(
+  rows: readonly { id: string }[],
+  frozenRows: string[] | undefined,
+  opts: { headerHeight?: number; rowHeight: number; rowHeights?: ReadonlyMap<string, number> },
+): FrozenRowsState {
+  const headerHeight = opts.headerHeight ?? 34;
+  if (!frozenRows?.length || !rows.length) {
+    return {
+      ids: [],
+      indices: [],
+      topByIndex: new Map(),
+      topById: new Map(),
+      lastIndex: -1,
+      totalHeight: headerHeight,
+    };
+  }
+  const wanted = new Set(frozenRows.slice(0, MAX_FROZEN_ROWS));
+  const ids: string[] = [];
+  const indices: number[] = [];
+  const topByIndex = new Map<number, number>();
+  const topById = new Map<string, number>();
+  let y = headerHeight;
+  let lastIndex = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const id = rows[i].id;
+    if (!wanted.has(id)) continue;
+    if (ids.length >= MAX_FROZEN_ROWS) break;
+    ids.push(id);
+    indices.push(i);
+    topByIndex.set(i, y);
+    topById.set(id, y);
+    lastIndex = i;
+    y += opts.rowHeights?.get(id) ?? opts.rowHeight;
+  }
+  return { ids, indices, topByIndex, topById, lastIndex, totalHeight: y };
+}
+
 export function computeFrozenOffsets(
   columns: Column[],
   widths: Record<string, number> | undefined,

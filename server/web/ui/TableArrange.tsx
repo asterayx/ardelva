@@ -1,5 +1,5 @@
 import {useState,type PointerEvent as ReactPointer} from "react";
-import {ArrowUp,ArrowDown,ArrowLeft,ArrowRight,Move,Maximize2,Plus,Trash2} from "lucide-react";
+import {ArrowUp,ArrowDown,ArrowLeft,ArrowRight,Move,Maximize2,Pin,PinOff,Plus,Trash2} from "lucide-react";
 import {Tables,type TableMeta,type Column,type RowOut} from "../lib/tables";
 import {Modal,errorText,toast,useContextMenu,type MenuItem} from "./common";
 import {t} from "../lib/i18n";
@@ -7,9 +7,10 @@ import {t} from "../lib/i18n";
 type Axis="row"|"column";
 type Destination={title:string;max:number;run:(n:number)=>void};
 export type Drop=(axis:Axis,from:number,to:number,after:boolean)=>void;
-export function useArrange({id,table,columns,rows,total,selected,ordered,open,remove,inserted,refresh,setMeta}:{
+export function useArrange({id,table,columns,rows,total,selected,ordered,open,remove,inserted,refresh,setMeta,pinnedRows,onTogglePinRow}:{
   id:string;table:TableMeta|null;columns:Column[];rows:RowOut[];total:number;selected:Set<string>;ordered:boolean;
   open:(id:string)=>void;remove:(ids:Set<string>)=>void;inserted:(id:string)=>void;refresh:()=>void;setMeta:(m:TableMeta)=>void;
+  pinnedRows?:ReadonlySet<string>;onTogglePinRow?:(rowId:string)=>void;
 }){
   const menu=useContextMenu();
   const [target,setTarget]=useState<Destination>();
@@ -35,8 +36,10 @@ export function useArrange({id,table,columns,rows,total,selected,ordered,open,re
     const row=rows[i],ids=rowIds(i);
     const first=rows.findIndex(r=>r.id===ids[0]),last=rows.findIndex(r=>r.id===ids.at(-1));
     const size=ids.length;
+    const isPinned=!!pinnedRows?.has(row.id);
     menu.open(el,[
       {label:t("展开这一行"),icon:Maximize2,run:()=>open(row.id)},
+      ...(onTogglePinRow?[{label:isPinned?t("取消锁定这一行"):t("锁定这一行"),icon:isPinned?PinOff:Pin,run:()=>onTogglePinRow(row.id)}]:[]),
       ...(!ordered?[{heading:t("请先清除排序、筛选和搜索")}]:[]),
       {label:size===1?t("在上方插入行"):t("在上方插入 {n} 行",{n:size}),disabled:!ordered||size>1000,icon:Plus,run:()=>insert(ids[0],false,size)},
       {label:size===1?t("在下方插入行"):t("在下方插入 {n} 行",{n:size}),disabled:!ordered||size>1000,icon:Plus,run:()=>insert(ids[size-1],true,size)},
