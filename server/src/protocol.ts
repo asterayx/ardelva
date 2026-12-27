@@ -264,10 +264,10 @@ export interface MessageContext {
   note?: { id: string; path: string } | null;
   /// 用户选中的文字
   selection?: string | null;
-  /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
-  output?: "answer" | "note" | "new_note" | null;
-  /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note 时，回答本身就是要放在那里的内容，
-  /// 由客户端显示改动、用户确认后写进笔记（不用 note_edit）。before / after 是光标前后的原文（各几百字）
+  /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记；cell = 按锚点写回表格草稿单元
+  output?: "answer" | "note" | "new_note" | "cell" | null;
+  /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note/cell 时，回答本身就是要放在那里的内容，
+  /// 由客户端显示改动、用户确认后写进笔记或表格草稿（不用 note_edit/table_update）。before / after 是光标前后的原文（各几百字）
   anchor?: { selected: boolean; before: string; after: string } | null;
   /// 一起交给助理的笔记附件（笔记库里附件的 id）：服务器解析后作为这条消息的附件发给模型
   files?: string[] | null;
@@ -276,8 +276,8 @@ export interface MessageContext {
   /// 手帐里随心聊的一条交给助理（写成博客、转成页面、并入）时，用户挑的素材：首页那几句话（用户消息的 id）。
   /// 服务端附上每一问和助理对它的回答；给了（哪怕是空的）就只用这些，不再按选中的文字去找整次对话
   chats?: string[] | null;
-  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
-  table?: { id: string; name: string; seq?: number; view?: string | null; rows?: string[] | null } | null;
+  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行、以及可选的当前正在精修的草稿单元格
+  table?: { id: string; name: string; seq?: number; view?: string | null; rows?: string[] | null; cell?: { rowId: string; column: string } | null } | null;
 }
 
 export interface Conversation {

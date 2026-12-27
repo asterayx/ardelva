@@ -1,11 +1,12 @@
-import { htmlBody } from "../src/mail/delivery";
+import { htmlBody, markdownToSafeHtml } from "../src/mail/delivery";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHmac } from "node:crypto";
-import { Campaigns } from "../src/mail/campaigns";
+import { Campaigns, normalizeThreadId, parseAllowlist, parseOutboundMode } from "../src/mail/campaigns";
 import type { MailAccount, MailDeps } from "../src/mail";
 import { parseMail } from "../src/mail/mime";
 import { SecretBox } from "../src/secure";
+import { TablesService } from "../src/tables";
 import { fakeSql } from "./memory-helpers";
 
 const base = "https://mail.example.org/api/outbound/test";
@@ -561,3 +562,643 @@ test("网址后紧接汉字、引号或全角符号时，链接与正文分开",
   const encoded = "https://example.com/%E4%B8%AD%E6%96%87";
   assert.equal(htmlBody(encoded + "详情"), '<a href="' + encoded + '">' + encoded + "</a>详情");
 });
+
+test("Gate 0：默认 sandbox 仅允许发件人本人和白名单，off 彻底阻断审批与队列", async () => {
+  assert.equal(parseOutboundMode(undefined), "sandbox");
+  assert.equal(parseOutboundMode("live"), "live");
+  assert.equal(parseOutboundMode("off"), "off");
+  assert.deepEqual(parseAllowlist(" @internal.test, qa@partner.org "), ["@internal.test", "qa@partner.org"]);
+
+  const { c, call, approve, deps, requests } = fixture();
+  let mode: "off" | "sandbox" | "live" = "sandbox";
+  deps.outboundMode = () => mode;
+  deps.allowlist = () => ["@internal.test", "qa@partner.org"];
+  await call("configure", { ...sender, limit: 10 });
+
+  const sandboxPreview = await call("preview", {
+    ...draft,
+    letters: [
+      { ...letter, email: ses.from },
+      { ...letter, email: "alice@internal.test" },
+      { ...letter, email: "qa@partner.org" },
+      { ...letter, email: "external@customer.com" },
+    ],
+  });
+  assert.equal(sandboxPreview.letters.length, 3);
+  assert.equal(sandboxPreview.excluded.length, 1);
+  assert.equal(sandboxPreview.excluded[0].email, "external@customer.com");
+  assert.match(sandboxPreview.excluded[0].reason, /沙盒模式/);
+  assert.equal(sandboxPreview.gates.mode, "sandbox");
+
+  // 审批时 live，随后切回 sandbox，process() 仍会拦截外部地址
+  mode = "live";
+  const livePreview = await call("preview", draft);
+  assert.equal(livePreview.letters.length, 1);
+  await approve(livePreview.id);
+  mode = "sandbox";
+  await c.tick(5);
+  assert.equal(requests.length, 0);
+  assert.equal(c.details(livePreview.id)[0].state, "skipped");
+  assert.match(c.details(livePreview.id)[0].reason ?? "", /沙盒模式/);
+
+  // off 模式拒绝审批并跳过 tick
+  mode = "live";
+  const p2 = await call("preview", draft);
+  mode = "off";
+  await call("approve", { id: p2.id, confirm: true }, 400);
+  mode = "live";
+  const p3 = await call("preview", draft);
+  await approve(p3.id);
+  mode = "off";
+  await c.tick(5);
+  assert.equal(requests.length, 0);
+  assert.equal(c.details(p3.id)[0].state, "queued");
+});
+
+test("Gate 1：渠道验活门禁（unverified -> proof_only -> live_ready）与非凭据编辑不失效", async () => {
+  const { c, call, approve, deps } = fixture();
+  deps.requireChannelGate = true;
+  await call("configure", { ...sender, limit: 10 });
+
+  const setup0 = await (await c.handle(new Request(base), base)).json() as any;
+  assert.equal(setup0.senders[0].status, "unverified");
+
+  const blocked = await call("preview", draft);
+  assert.equal(blocked.gates.channelReady, false);
+  await call("approve", { id: blocked.id, confirm: true }, 400);
+
+  const tested = await call("test_sender", { id: "own" });
+  assert.equal(tested.ok, true);
+  const setup1 = await (await c.handle(new Request(base), base)).json() as any;
+  assert.equal(setup1.senders[0].status, "proof_only");
+
+  // 试发给自己放行，发送后升级为 live_ready
+  const proof = await call("preview", { ...draft, proof: true });
+  await approve(proof.id);
+  await c.tick(5);
+  const setup2 = await (await c.handle(new Request(base), base)).json() as any;
+  assert.equal(setup2.senders[0].status, "live_ready");
+
+  const live = await call("preview", draft);
+  assert.equal(live.gates.channelReady, true);
+  await approve(live.id);
+
+  // 非凭据编辑（签名/上限/发送间隔）保留 revision、状态与进行中活动，不暂停
+  const edited = await call("configure", { ...sender, limit: 20, signature: "Best", intervalSec: 30 });
+  assert.equal(edited.status, "live_ready");
+  assert.equal(c.activities().find((a) => a.id === live.id)?.state, "active");
+});
+
+test("Gate 2：占位符拦截、推测邮箱告警、SSOT 服务端回读与表版本校验、Newsletter Markdown 笔记与 >100 校样门禁", async () => {
+  const { c, call, approve, deps, requests } = fixture();
+  deps.requireChannelGate = true;
+  let seq = 10;
+  deps.readTableRows = (tableId, rowIds, expectedSeq) => {
+    assert.equal(tableId, "customers");
+    if (expectedSeq !== undefined && expectedSeq !== seq) return null;
+    return {
+      seq,
+      rows: rowIds.map((id) => ({
+        id,
+        values: {
+          邮箱: id === "r1" ? address : "extrap@example.org",
+          邮件主题: id === "r1" ? "关于合作" : "Hello {{first_name}}",
+          邮件正文: id === "r1" ? "正式内容，无占位符" : "正文含【待补充】",
+          邮箱状态: id === "r1" ? "verified" : "extrapolated",
+          姓名: "Alice Chen",
+          公司: "Acme",
+        },
+      })),
+    };
+  };
+  deps.readNote = (noteId, expectedRev) => {
+    if (noteId !== "note-1") return null;
+    if (expectedRev !== undefined && expectedRev !== 3) return null;
+    return {
+      id: "note-1",
+      path: "Newsletter/四月产品月报.md",
+      rev: 3,
+      content: "---\nsubject: 四月产品月报\ntopic: product\n---\n\n# 核心更新\n\n- 支持 **Markdown** 与 [官网](https://example.org)\n- 防御 <script>alert(1)</script>\n",
+    };
+  };
+
+  await call("configure", { ...sender, limit: 200 });
+  // 完成一次试发达到 live_ready
+  const p0 = await call("preview", { ...draft, proof: true });
+  await approve(p0.id);
+  await c.tick(5);
+
+  // 表版本不一致时拒绝
+  await call("preview", {
+    sender: "own",
+    title: "SSOT",
+    purpose: "outreach",
+    table: "customers",
+    tableSeq: 9,
+    rowIds: ["r1"],
+    emailCol: "邮箱",
+    subjectCol: "邮件主题",
+    bodyCol: "邮件正文",
+    statusCol: "邮箱状态",
+    nameCol: "姓名",
+    companyCol: "公司",
+  }, 400);
+
+  // SSOT 回读 + 占位符拦截
+  const ssotPreview = await call("preview", {
+    sender: "own",
+    title: "SSOT",
+    purpose: "outreach",
+    table: "customers",
+    tableSeq: 10,
+    rowIds: ["r1", "r2"],
+    emailCol: "邮箱",
+    subjectCol: "邮件主题",
+    bodyCol: "邮件正文",
+    statusCol: "邮箱状态",
+    nameCol: "姓名",
+    companyCol: "公司",
+  });
+  assert.equal(ssotPreview.letters.length, 1);
+  assert.equal(ssotPreview.letters[0].firstName, "Alice");
+  assert.equal(ssotPreview.letters[0].lastName, "Chen");
+  assert.equal(ssotPreview.letters[0].company, "Acme");
+  assert.equal(ssotPreview.excluded.length, 1);
+  assert.match(ssotPreview.excluded[0].reason, /占位符/);
+
+  // 推测邮箱发出软警告但不拦截
+  const extrapPreview = await call("preview", {
+    ...draft,
+    letters: [{ ...letter, emailStatus: "extrapolated" }],
+  });
+  assert.equal(extrapPreview.letters.length, 1);
+  assert.ok(extrapPreview.warnings.some((w: string) => w.includes("extrapolated")));
+
+  // Newsletter 绑定知识库 Markdown 笔记 + 版本校验 + 安全 HTML
+  const mdHtml = markdownToSafeHtml("# 标题\n\n- **加粗** 与 `code` 与 [链接](https://example.org) 与 <script>x</script>\n");
+  assert.match(mdHtml, /<h2>标题<\/h2>/);
+  assert.match(mdHtml, /<strong>加粗<\/strong>/);
+  assert.ok(mdHtml.includes('href="https://example.org/"'));
+  assert.ok(!mdHtml.includes("<script>"));
+
+  await call("permission", { emails: [address], topic: "product", allow: true, evidence: "opt-in" });
+  await call("preview", {
+    sender: "own",
+    title: "月报",
+    purpose: "newsletter",
+    topic: "product",
+    table: "customers",
+    noteId: "note-1",
+    noteRev: 2,
+    letters: [{ email: address, subject: "", body: "" }],
+  }, 400);
+
+  const notePreview = await call("preview", {
+    sender: "own",
+    title: "月报",
+    purpose: "newsletter",
+    topic: "product",
+    table: "customers",
+    noteId: "note-1",
+    noteRev: 3,
+    rowIds: ["r1"],
+    emailCol: "邮箱",
+  });
+  assert.equal(notePreview.letters.length, 1);
+  assert.equal(notePreview.letters[0].subject, "四月产品月报");
+  assert.ok(!notePreview.letters[0].body.includes("topic: product"));
+  assert.ok(notePreview.letters[0].body.includes("# 核心更新"));
+  await approve(notePreview.id);
+  const reqCountBefore = requests.length;
+  await c.tick(5);
+  assert.equal(requests.length, reqCountBefore + 1);
+  const sentRaw = Buffer.from((await requests[requests.length - 1].json()).raw, "base64url").toString();
+  const htmlPartMatch = /Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/.exec(sentRaw);
+  assert.ok(htmlPartMatch);
+  const decodedHtml = Buffer.from(htmlPartMatch![1].replace(/\r\n/g, ""), "base64").toString("utf8");
+  assert.match(decodedHtml, /<h2>核心更新<\/h2>/);
+  assert.ok(!decodedHtml.includes("<script>alert(1)</script>"));
+
+  // >100 人的 Newsletter 在无 24h 试发时触发 proofRequired（切换全新 ses 渠道测试）
+  await call("configure", { ...ses, limit: 200 });
+  const emails105 = Array.from({ length: 105 }, (_, i) => `reader${i}@example.org`);
+  await call("permission", { emails: emails105, topic: "product", allow: true, evidence: "import" });
+  const bigPreview = await call("preview", {
+    sender: "ses",
+    title: "大批量月报",
+    purpose: "newsletter",
+    topic: "product",
+    table: "customers",
+    letters: emails105.map((email) => ({ email, subject: "月报", body: "内容" })),
+  });
+  assert.equal(bigPreview.gates.proofRequired, true);
+  await call("approve", { id: bigPreview.id, confirm: true }, 400);
+});
+
+test("Gate 3 & Gate 4：Step 2 已回复自动停发与同线程续发、纯文本冷邮件、发送间隔、Gmail threadId 别名回复、OOO、退订回复、DSN 退信与熔断恢复", async () => {
+  const { c, call, approve, deps, requests, now, advance } = fixture();
+  assert.equal(normalizeThreadId("18f0a"), String(BigInt("0x18f0a")));
+  assert.equal(normalizeThreadId(String(BigInt("0x18f0a"))), String(BigInt("0x18f0a")));
+
+  let seq = 0;
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    requests.push(new Request(input, init));
+    seq++;
+    return Response.json({ id: `gmail-${seq}`, threadId: `18f0${seq}` });
+  };
+
+  await call("configure", { ...sender, limit: 50, intervalSec: 45 });
+  const a1 = "alice@acme.test", a2 = "bob@acme.test", a3 = "carol@acme.test";
+  const step1 = await call("preview", {
+    ...draft,
+    plainTextOnly: true,
+    step: 1,
+    letters: [
+      { email: a1, subject: "合作沟通", body: "Hi Alice", row: "r1" },
+      { email: a2, subject: "合作沟通", body: "Hi Bob", row: "r2" },
+      { email: a3, subject: "合作沟通", body: "Hi Carol", row: "r3" },
+    ],
+  });
+  await approve(step1.id);
+  // 首次 tick 受 intervalSec=45 控制，第 1 封发出，第 2 封延后 45 秒
+  await c.tick(10);
+  assert.equal(requests.length, 1);
+  const raw1 = Buffer.from((await requests[0].json()).raw, "base64url").toString();
+  assert.match(raw1, /Content-Type: text\/plain/);
+  assert.doesNotMatch(raw1, /multipart\/alternative/);
+  assert.doesNotMatch(raw1, /List-Unsubscribe-Post:/);
+
+  advance(45000);
+  await c.tick(10);
+  assert.equal(requests.length, 2);
+  advance(45000);
+  await c.tick(10);
+  assert.equal(requests.length, 3);
+
+  // Alice 的同事用不同邮箱在同一 Gmail threadId 回复（Message-ID 被改写）
+  c.reply(parseMail("From: colleague@acme.test\r\nSubject: Re: 合作沟通\r\n\r\nSounds great, let's schedule a call!"), "18f01");
+  const d1 = c.details(step1.id);
+  const rAlice = d1.find((x) => x.email === a1)!;
+  assert.equal(rAlice.replied, now());
+  assert.equal(rAlice.reply_intent, "正向·待约");
+  assert.match(rAlice.reply_snippet ?? "", /schedule a call/);
+
+  // Bob 自动休假回复（OOO）：记 auto_replied，不标 replied
+  c.reply({ ...parseMail("From: " + a2 + "\r\nSubject: Re: 合作沟通\r\n\r\nOut of office"), auto: true }, "18f02");
+  const rBob = c.details(step1.id).find((x) => x.email === a2)!;
+  assert.equal(rBob.replied, null);
+  assert.equal(rBob.auto_replied, now());
+
+  // Carol 回复退订：自动写入全局停发名单
+  c.reply(parseMail("From: " + a3 + "\r\nSubject: Re: 合作沟通\r\n\r\nPlease unsubscribe me from your list"), "18f03");
+  const rCarol = c.details(step1.id).find((x) => x.email === a3)!;
+  assert.equal(rCarol.reply_intent, "拒绝/退订");
+  assert.equal(rCarol.blocked, "unsubscribe");
+
+  // Step 2：Alice（已回复）与 Carol（已退订）自动排除，Bob 继承 In-Reply-To 与 threadId
+  const step2 = await call("preview", {
+    ...draft,
+    step: 2,
+    parentCampaign: step1.id,
+    letters: [
+      { email: a1, subject: "Re: 合作沟通", body: "跟进 Alice", row: "r1" },
+      { email: a2, subject: "Re: 合作沟通", body: "跟进 Bob", row: "r2" },
+      { email: a3, subject: "Re: 合作沟通", body: "跟进 Carol", row: "r3" },
+    ],
+  });
+  assert.equal(step2.letters.length, 1);
+  assert.equal(step2.letters[0].email, a2);
+  assert.ok(step2.letters[0].inReplyTo);
+  assert.equal(step2.letters[0].threadId, normalizeThreadId("18f02"));
+  assert.equal(step2.excluded.length, 2);
+
+  await approve(step2.id);
+  advance(45000);
+  await c.tick(10);
+  const sentStep2 = await requests[3].json();
+  assert.equal(sentStep2.threadId, normalizeThreadId("18f02"));
+  const rawStep2 = Buffer.from(sentStep2.raw, "base64url").toString();
+  assert.match(rawStep2, /In-Reply-To:/);
+  assert.match(rawStep2, /References:/);
+
+  // DSN 硬退信回传（mailer-daemon 550）自动标记 bounce 并全局拉黑
+  const bobToken = String(deps.sql.exec("SELECT token FROM mail_deliveries WHERE email=? ORDER BY rowid DESC LIMIT 1", a2).toArray()[0].token);
+  c.reply(
+    parseMail(
+      `From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\r\nSubject: Delivery Status Notification (Failure)\r\n\r\n550 5.1.1 The email account that you tried to reach does not exist.\r\nFinal-Recipient: rfc822; ${a2}\r\nOriginal-Message-ID: <${bobToken}@example.org>\r\n`,
+    ),
+  );
+  assert.equal(c.details(step2.id)[0].blocked, "bounce");
+  assert.equal((await call("preview", { ...draft, letters: [{ ...letter, email: a2 }] })).letters.length, 0);
+
+  // Tracking API 与助理 mail_campaign_recipients 工具
+  const trackingRes = await c.handle(new Request(base + "?view=tracking&table=customers"), base);
+  const trackingRows = (await trackingRes.json()) as any[];
+  assert.ok(trackingRows.length >= 4);
+  const recipientsTool = c.tools().find((t) => t.name === "mail_campaign_recipients")!;
+  assert.ok(recipientsTool);
+  const toolCtx = { signal: new AbortController().signal } as any;
+  const repliedOnly = JSON.parse((await recipientsTool.run({ filter: "replied", table: "customers" }, toolCtx)).text);
+  assert.ok(repliedOnly.recipients.some((r: any) => r.email === a1));
+  const blockedOnly = JSON.parse((await recipientsTool.run({ filter: "blocked", table: "customers" }, toolCtx)).text);
+  assert.ok(blockedOnly.recipients.some((r: any) => r.email === a2 && r.blocked === "bounce"));
+
+  // 投诉触发熔断暂停，reset_breaker 后可恢复
+  await call("configure", { ...ses, limit: 10 });
+  await call("permission", { emails: [address, "next@example.org"], topic: "news", allow: true, evidence: "opt-in" });
+  const ses1 = await call("preview", {
+    sender: "ses",
+    title: "SES 1",
+    purpose: "newsletter",
+    topic: "news",
+    table: "customers",
+    letters: [
+      { email: address, subject: "新闻", body: "正文" },
+      { email: "next@example.org", subject: "新闻", body: "正文" },
+    ],
+  });
+  await approve(ses1.id);
+  await c.tick(1);
+  const sesToken = String(deps.sql.exec("SELECT token FROM mail_deliveries WHERE campaign_id=? AND email=?", ses1.id, address).toArray()[0].token);
+  const cb = await c.callback(
+    new Request(base, {
+      method: "POST",
+      headers: { "x-ardelva-event-key": ses.webhook },
+      body: JSON.stringify({ detail: { eventType: "Complaint", mail: { tags: { ardelva: [sesToken] } } } }),
+    }),
+    "events",
+    "ses",
+  );
+  assert.equal(cb.status, 204);
+  assert.equal(c.activities().find((a) => a.id === ses1.id)?.state, "paused");
+  await call("resume", { id: ses1.id }, 400);
+  await call("reset_breaker", { id: "ses" });
+  await call("resume", { id: ses1.id });
+  assert.equal(c.activities().find((a) => a.id === ses1.id)?.state, "active");
+});
+
+test("独立商业 SMTP（587 STARTTLS + AUTH PLAIN）与多 Smartlead 活动、LeadSkipped 与 open_count/click_count", async () => {
+  const { c, call, approve, deps, requests, now } = fixture();
+  let startTlsCalls = 0;
+  let sentWire = "";
+  const makeSocket = (responses: string) => ({
+    readable: new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode(responses));
+        ctrl.close();
+      },
+    }),
+    writable: new WritableStream({
+      write(chunk) {
+        sentWire += new TextDecoder().decode(chunk);
+      },
+    }),
+    close() {},
+  });
+  deps.connect = (_host, _port, tls) => {
+    assert.equal(tls, "starttls");
+    return {
+      ...makeSocket("220 smtp.mailgun.org\r\n250-smtp.mailgun.org\r\n250-STARTTLS\r\n250 AUTH PLAIN LOGIN\r\n220 Ready\r\n"),
+      startTls() {
+        startTlsCalls++;
+        return makeSocket(
+          "250-smtp.mailgun.org\r\n250 AUTH PLAIN LOGIN\r\n235 Auth ok\r\n250 ok\r\n250 ok\r\n354 data\r\n250 queued\r\n221 bye\r\n",
+        );
+      },
+    };
+  };
+
+  const created = await call("configure", {
+    id: "smtp:mailgun-us",
+    name: "Mailgun US",
+    host: "smtp.mailgun.org",
+    port: 587,
+    security: "starttls",
+    authMode: "plain",
+    username: "postmaster@mg.example.org",
+    from: "sales@mg.example.org",
+    password: "mg-secret-password",
+    outreach: true,
+    newsletter: false,
+    limit: 50,
+  });
+  assert.equal(created.id, "smtp:mailgun-us");
+
+  const testRes = await call("test_sender", { id: "smtp:mailgun-us" });
+  assert.equal(testRes.ok, true);
+  assert.equal(startTlsCalls, 1);
+  assert.match(sentWire, /STARTTLS/);
+  assert.match(sentWire, /AUTH PLAIN /);
+
+  const p = await call("preview", { ...draft, sender: "smtp:mailgun-us" });
+  await approve(p.id);
+  await c.tick(5);
+  assert.equal(startTlsCalls, 2);
+  assert.equal(c.details(p.id)[0].state, "accepted");
+
+  // 多 Smartlead 活动 + sl_lead_email + open_count/click_count + LeadSkipped
+  const sl2 = await call("configure", {
+    ...smart,
+    id: "smartlead:eu-ops",
+    name: "Smartlead EU",
+    campaign: "999",
+    limit: 10,
+    webhook: "whsec_" + btoa("eu-test!".repeat(4)),
+  });
+  assert.equal(sl2.id, "smartlead:eu-ops");
+
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    requests.push(req);
+    if (req.url.includes("/campaigns/999/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 999,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: "whsec_" + btoa("eu-test!".repeat(4)),
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/999")) {
+      return Response.json({ id: 999, status: "PAUSED" });
+    }
+    // 第一次导入正常，第二次模拟 duplicate_count 跳过
+    const body = await req.clone().json() as any;
+    if (body.lead_list?.[0]?.email === "dup@example.org") {
+      return Response.json({ ok: true, upload_count: 0, duplicate_count: 1 });
+    }
+    return Response.json({ ok: true, upload_count: 1 });
+  };
+
+  const slInspect = await call("test_sender", { id: "smartlead:eu-ops" });
+  assert.equal(slInspect.ok, true);
+
+  const slPreview = await call("preview", {
+    ...draft,
+    sender: "smartlead:eu-ops",
+    letters: [
+      { email: address, subject: "EU", body: "Hi", firstName: "Jane", lastName: "Doe", company: "Nordic", linkedin: "https://linkedin.com/in/jane" },
+      { email: "dup@example.org", subject: "EU", body: "Hi" },
+    ],
+  });
+  await approve(slPreview.id);
+  await c.tick(5);
+  const slDetails = c.details(slPreview.id);
+  assert.equal(slDetails.find((x) => x.email === address)?.state, "imported");
+  assert.equal(slDetails.find((x) => x.email === "dup@example.org")?.state, "skipped");
+
+  // 验证 Smartlead Webhook 使用 sl_lead_email 累加 open_count 和 click_count
+  const secretBytes = Buffer.from("eu-test!".repeat(4));
+  const postSlEvent = async (eventId: string, payload: object) => {
+    const body = JSON.stringify(payload);
+    const ts = String(Math.floor(now() / 1000));
+    const sig = "v1," + createHmac("sha256", secretBytes).update(`${eventId}.${ts}.${body}`).digest("base64");
+    return c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+        body,
+      }),
+      "events",
+      "smartlead",
+    );
+  };
+  assert.equal((await postSlEvent("ev-1", { event_type: "EMAIL_OPEN", campaign_id: "999", sl_lead_email: address })).status, 204);
+  assert.equal((await postSlEvent("ev-2", { event_type: "EMAIL_OPEN", campaign_id: "999", sl_lead_email: address })).status, 204);
+  assert.equal((await postSlEvent("ev-3", { event_type: "EMAIL_LINK_CLICK", campaign_id: "999", sl_lead_email: address })).status, 204);
+  const updated = c.details(slPreview.id).find((x) => x.email === address)!;
+  assert.equal(updated.open_count, 2);
+  assert.equal(updated.click_count, 1);
+});
+
+test("Apollo 多条件搜索、批量补全（含审批卡与禁止私人邮箱/电话）及连通性测试", async () => {
+  const { c, call, deps } = fixture();
+  const apolloRequests: { url: string; body: any }[] = [];
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    const body = req.method === "POST" ? await req.json() : null;
+    apolloRequests.push({ url: req.url, body });
+    if (req.url.includes("mixed_people/api_search")) {
+      return Response.json({
+        pagination: { total_entries: 42, page: 1, per_page: 2 },
+        people: [
+          {
+            id: "p1",
+            first_name: "Elena",
+            last_name: "Rostova",
+            title: "VP Supply Chain",
+            city: "Chicago",
+            country: "US",
+            email_status: "verified",
+            organization: { name: "CargoFlow", primary_domain: "cargoflow.io", website_url: "https://cargoflow.io", estimated_num_employees: 450, industry: "Logistics" },
+          },
+        ],
+      });
+    }
+    if (req.url.includes("people/bulk_match")) {
+      return Response.json({
+        matches: [
+          {
+            id: "p1",
+            name: "Elena Rostova",
+            title: "VP Supply Chain",
+            email: "elena@cargoflow.io",
+            email_status: "verified",
+            organization: { name: "CargoFlow", primary_domain: "cargoflow.io", website_url: "https://cargoflow.io", estimated_num_employees: 450, industry: "Logistics" },
+          },
+          null,
+        ],
+      });
+    }
+    return Response.json({ ok: true });
+  };
+
+  await call("apollo", { password: "apollo-test-key" });
+  const ping = await call("test_apollo", {});
+  assert.equal(ping.ok, true);
+
+  const tools = c.tools();
+  const searchTool = tools.find((t) => t.name === "apollo_people_search")!;
+  const batchTool = tools.find((t) => t.name === "apollo_enrich_people")!;
+  assert.ok(searchTool && batchTool);
+  const toolCtx = { signal: new AbortController().signal } as any;
+
+  const searchOut = JSON.parse(
+    (
+      await searchTool.run(
+        {
+          titles: ["VP Supply Chain", "Head of Logistics"],
+          locations: ["United States"],
+          employee_ranges: ["201,500"],
+          email_status: ["verified"],
+          limit: 2,
+        },
+        toolCtx,
+      )
+    ).text,
+  );
+  assert.equal(searchOut.total, 42);
+  assert.equal(searchOut.people[0].website, "https://cargoflow.io");
+  assert.equal(searchOut.people[0].employees, 450);
+  assert.equal(searchOut.people[0].email, undefined);
+
+  const approval = batchTool.prepareApproval!({
+    people: [
+      { id: "p1" },
+      { first_name: "Mark", last_name: "Lee", domain: "acme.com" },
+    ],
+  });
+  assert.match(approval.detail, /2 位联系人/);
+  const batchOut = JSON.parse(
+    (
+      await batchTool.run(
+        {
+          people: [
+            { id: "p1" },
+            { first_name: "Mark", last_name: "Lee", domain: "acme.com" },
+          ],
+        },
+        toolCtx,
+      )
+    ).text,
+  );
+  assert.equal(batchOut.length, 2);
+  assert.equal(batchOut[0].email, "elena@cargoflow.io");
+  assert.equal(batchOut[1], null);
+  const bulkReq = apolloRequests.find((r) => r.url.includes("people/bulk_match"))!;
+  assert.equal(bulkReq.body.reveal_personal_emails, false);
+  assert.equal(bulkReq.body.reveal_phone_number, false);
+});
+
+test("统一 TextAnchor 协议：TablesService.contextFor 支持 output='cell' 表格单元格选区改写提示", () => {
+  const svc = new TablesService({
+    sql: fakeSql(),
+    changed() {},
+    timeZone: () => "Asia/Shanghai",
+    note: () => null,
+    findNote: () => null,
+    searchNotes: () => [],
+  });
+  svc.init();
+  const table = svc.createTable({
+    name: "客户名单",
+    columns: [
+      { name: "姓名", type: "text" },
+      { name: "邮件正文", type: "text" },
+    ],
+  });
+  const inserted = svc.insertRows(table.id, [{ 姓名: "Alice", 邮件正文: "Hi Alice, we help automate warehousing." }]);
+  const rowId = inserted[0].id;
+  const bodyCol = table.columns.find((c) => c.name === "邮件正文")!;
+  const prompt = svc.contextFor({
+    output: "cell",
+    anchor: { before: "Hi Alice, ", selected: "we help automate warehousing.", after: "" },
+    table: { id: table.id, name: table.name, rows: [rowId], cell: { rowId, column: bodyCol.id } },
+  });
+  assert.match(prompt, /邮件正文/);
+  assert.match(prompt, /⟨这里⟩/);
+  assert.match(prompt, /不要调用 table_update/);
+});
+

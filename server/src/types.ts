@@ -89,4 +89,8 @@ export interface Env {
   OIDC_TRUST_EMAIL?: string;
   SPEECH_REALTIME_MAX_SEC?: string;
   SPEECH_REALTIME_MODE?: string;
+  /// 邮件活动外发总闸（Gate 0）：off 禁止外发 / sandbox 仅允许白名单与发件人本人地址（默认） / live 允许真实外发
+  MAIL_OUTBOUND_MODE?: string;
+  /// sandbox 模式下允许投递的内部测试邮箱或域名（逗号分隔，例如 @example.com,qa@partner.test）
+  MAIL_ALLOWLIST_DOMAINS?: string;
 }

@@ -8,8 +8,9 @@ export interface ImapSocket {
   readable: ReadableStream<Uint8Array>;
   writable: WritableStream<Uint8Array>;
   close(): unknown;
+  startTls?(): ImapSocket;
 }
-export type Connector = (host: string, port: number, tls: boolean) => ImapSocket | Promise<ImapSocket>;
+export type Connector = (host: string, port: number, tls: boolean | "starttls") => ImapSocket | Promise<ImapSocket>;
 
 export class ImapError extends Error {
   /// 用户名密码不对（不用重试）

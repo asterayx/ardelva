@@ -115,6 +115,17 @@ export function MailSection() {
             </div>
 
             {senders && <>
+              {senders.mode && senders.mode !== "live" && (
+                <div className="campaign-gates">
+                  <div className="campaign-gate-row campaign-gate-warn">
+                    <strong>
+                      {senders.mode === "off"
+                        ? t("Gate 0 全局外发已关闭（MAIL_OUTBOUND_MODE=off）")
+                        : t("Gate 0 当前为沙盒模式（MAIL_OUTBOUND_MODE=sandbox）：仅发件人本人和白名单地址可投递")}
+                    </strong>
+                  </div>
+                </div>
+              )}
               <button className="btn sm" onClick={()=>showActivities(true)}>
                 {t("全部邮件活动")} · {t("进行中或已暂停 {n} 场",{n:senders.campaigns.filter(c=>c.state==="active"||c.state==="paused").length})}
               </button>
@@ -124,9 +135,16 @@ export function MailSection() {
               <h4>{t("专业发送服务")}</h4>
               <div className="cal-add">
                 <SenderButton service="ses" setup={senders} reload={load}/>
+                {senders.senders.filter((x) => x.channel === "smartlead").map((x) => (
+                  <SenderButton key={x.id} service="smartlead" sender={x} setup={senders} reload={load}/>
+                ))}
                 <SenderButton service="smartlead" setup={senders} reload={load}/>
+                {senders.senders.filter((x) => x.channel === "smtp" && x.standalone).map((x) => (
+                  <SenderButton key={x.id} service="smtp" sender={x} setup={senders} reload={load}/>
+                ))}
+                <SenderButton service="smtp" setup={senders} reload={load}/>
               </div>
-              <p className="cal-hint">{t("在客户表格勾选收件人后打开「邮件活动」。SES 用于已订阅的新闻邮件，Smartlead 用于客户开发。")}</p>
+              <p className="cal-hint">{t("在客户表格勾选收件人后打开「邮件活动」。SES 仅用于已订阅的新闻邮件，Smartlead 与独立商业 SMTP 可用于客户开发。")}</p>
             </>}
             {s.accounts.length > 0 && <>
               <h4>{t("检查")}</h4>

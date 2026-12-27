@@ -24,10 +24,17 @@ import { completeStructured } from "../llm/structured";
 const NOTE_ROLLOVER = 800_000;
 const byteLength = (s: string) => new TextEncoder().encode(s).byteLength;
 
+import type { OutboundMode } from "./campaignTypes";
+
 export interface MailDeps {
   sql: SqlStorage;
   outboundBox?: Pick<SecretBox,"seal"|"open">;
   sourceAvailable?(id: string): boolean;
+  outboundMode?(): OutboundMode;
+  allowlist?(): string[];
+  requireChannelGate?: boolean;
+  readTableRows?(tableId: string, rowIds: string[], tableSeq?: number): { rows: { id: string; values: Record<string, unknown> }[]; seq: number } | null;
+  readNote?(noteId: string, noteRev?: number): { id: string; rev: number; path: string; content: string } | null;
   atomic?(f:()=>void): void;
   dispatch?: typeof fetch;
   notes: NotesService;
@@ -566,7 +573,7 @@ export class MailService {
 
     for (const f of msgs) {
       const m = parseMail(f.raw);
-      this.campaigns.reply(m);
+      this.campaigns.reply(m, f.thrid);
       const itemId = `${a.id}:${f.gid ?? f.uid}`;
       const at = this.now();
       if (m.messageId && this.rows("SELECT 1 FROM mail_items WHERE message_id = ? AND verdict != 'failed' AND verdict != 'limit'", m.messageId).length) {

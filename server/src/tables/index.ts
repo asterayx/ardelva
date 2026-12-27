@@ -2877,6 +2877,15 @@ export class TablesService extends TableReader {
       else if (q.total > 30) out.push(en ? `The current view has ${q.total} rows; use table_query to look at them.` : `当前视图有 ${q.total} 行，需要时用 table_query 查。`);
       else out.push(en ? "The table has no rows yet." : "这张表还没有数据。");
     }
+    if (ctx.output === "cell" && ctx.anchor && ref.cell) {
+      const sel = ctx.anchor.selected;
+      const colName = t.columns.find((c) => c.id === ref.cell!.column)?.name ?? ref.cell.column;
+      out.push(
+        en
+          ? `The user is editing cell "${colName}" of row ${ref.cell.rowId} in the inline draft editor. The text around the cursor (⟨here⟩ marks the ${sel ? "selection" : "cursor"}):\n<around>\n${String(ctx.anchor.before ?? "").slice(-800)}⟨here⟩${String(ctx.anchor.after ?? "").slice(0, 800)}\n</around>\nYour answer this time is exactly the plain text to put there: ${sel ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the text to insert"}; no preamble, explanation, markdown code fence or summary, and do not call table_update. The editor inserts your answer verbatim.`
+          : `用户正在草稿编辑器中修改行 ${ref.cell.rowId} 的「${colName}」列。光标前后的原文（⟨这里⟩ 是${sel ? "选中的文字" : "光标"}的位置）：\n<around>\n${String(ctx.anchor.before ?? "").slice(-800)}⟨这里⟩${String(ctx.anchor.after ?? "").slice(0, 800)}\n</around>\n这次的回答就是要放在那里的正文内容本身：${sel ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容"}；不要加开场白、解释、总结或代码块包裹，也不要调用 table_update。编辑器会将回答原样写入并支持撤销。`,
+      );
+    }
     return out.join("\n\n");
   }
 

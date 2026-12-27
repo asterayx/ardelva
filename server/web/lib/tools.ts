@@ -24,8 +24,8 @@ const titles: Record<string, string> = {
   calendar_add_event: "添加日程", calendar_update_event: "编辑日程", calendar_delete_event: "删除日程",
   note_search: "搜索笔记", note_list: "查看文件夹", note_pages: "查看页面", note_jot: "记到随手记",
   note_daily_append: "写入今日手帐", note_tasks: "查看待办", note_task_update: "更新待办",
-  mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据",
-  apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", skill_load: "加载技能",
+  mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据", mail_campaign_recipients: "查看收件人追踪明细",
+  apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", apollo_enrich_people: "批量补全客户资料", skill_load: "加载技能",
   explore: "深入探索资料", ask_user_question: "向你确认",
 };
 

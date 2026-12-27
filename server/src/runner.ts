@@ -834,7 +834,7 @@ export class Runner {
         ...placeholder,
         text: result.text,
         isError: !!result.notice,
-        noteEditFor: run.executionMode !== "plan" && run.executionMode !== "confirm" && trig?.context && ((trig.context.output === "note" && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
+        noteEditFor: run.executionMode !== "plan" && run.executionMode !== "confirm" && trig?.context && (((trig.context.output === "note" || trig.context.output === "cell") && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
           !result.toolCalls.length && ["stop", "end_turn", "stop_sequence"].includes(result.stopReason ?? "") &&
           result.text.trim() && !this.store.queued(convId).length ? trig.id : undefined,
         reasoning: result.reasoning || null,
