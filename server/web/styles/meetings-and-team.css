@@ -51,7 +51,6 @@
 @keyframes cm-dictate-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
 .note-editor .cm-dictating-status { display: inline-block; margin-left: 4px; padding: 0 8px; border-radius: var(--r-sm); background: var(--danger-soft); color: var(--ink-2); font-size: .82em; animation: cm-uploading 1.2s ease-in-out infinite alternate; }
 
-.recent-docs .notes-home-actions { align-items: flex-end; margin: 14px 0 6px; }
 .recent-doc { width: 100%; padding: 12px 10px; display: flex; gap: 12px; align-items: center; background: none; border: 0; border-bottom: 1px solid var(--hairline); text-align: left; cursor: pointer; }
 .recent-doc:hover { background: var(--panel); }
 .recent-doc > span { flex: 1; min-width: 0; }

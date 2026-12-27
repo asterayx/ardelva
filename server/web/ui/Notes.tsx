@@ -683,7 +683,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           <LibraryCreateActions primary create={() => setNewPage({ name: "", dir: "" })} />
         </div>
       ) : (
-        <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />
+        <RecentDocuments notes={notes} open={open} />
       )}
     </div></div>
   );
@@ -746,7 +746,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             {mobileHome ? <RowMenu icon={Plus} label={t("新建")} items={[
               { label: t("新建页面"), icon: FilePlus, run: () => setNewPage({ name: "", dir: "" }) },
               { label: t("新建表格"), icon: Table2, run: () => newPersonalTable(navigate) },
-            ]} /> : !id && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
+            ]} /> : !id && <>
+              <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>
+              <button className="icon-btn" title={t("新建表格")} aria-label={t("新建表格")} onClick={() => newPersonalTable(navigate)}><Table2 size={16} /></button>
+            </>}
             {!id && <RowMenu label={t("更多")} items={[
               ...(!org && canMakeApp() ? [{label:t("我的应用"),icon:LayoutTemplate,run:()=>openApps()}] : []),
               ...(mobileHome ? [
