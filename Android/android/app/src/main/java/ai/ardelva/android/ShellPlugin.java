@@ -185,9 +185,71 @@ public class ShellPlugin extends Plugin {
                     else RecordingService.stop(getContext());
                     call.resolve();
                 }
+                case "shell_call_alert" -> {
+                    String path = args.optString("path", "/team");
+                    DeviceTools.notifyCall(
+                        getContext(),
+                        args.optString("title", "Ardelva"),
+                        args.optString("body", "收到团队通话邀请"),
+                        path.isEmpty() ? "/team" : path
+                    );
+                    call.resolve();
+                }
+                case "shell_huddle" -> {
+                    boolean active = args.optBoolean("active", false);
+                    if (active) {
+                        HuddleCallService.start(getContext(), args.optString("title", ""), args.optString("path", "/team"));
+                    } else {
+                        HuddleCallService.stop(getContext());
+                    }
+                    call.resolve();
+                }
+                case "shell_audio_route" -> {
+                    String applied = HuddleCallService.setAudioRoute(getContext(), args.optString("route", "speaker"));
+                    JSObject r = new JSObject();
+                    r.put("value", applied);
+                    call.resolve(r);
+                }
+                case "shell_keepalive" -> {
+                    boolean active = args.optBoolean("active", false);
+                    if (active) ImKeepAliveService.start(getContext(), args.optString("title", ""));
+                    else ImKeepAliveService.stop(getContext());
+                    call.resolve();
+                }
+                case "shell_push_info" -> {
+                    JSObject info = resolvePushInfo(getContext());
+                    JSObject r = new JSObject();
+                    r.put("value", info);
+                    call.resolve(r);
+                }
                 default -> call.reject("壳没有命令 " + cmd);
             }
         });
+    }
+
+    private static final String KEY_FCM_TOKEN = "fcmToken";
+    private static final String KEY_SELFHOST_INSTALL_ID = "selfhostInstallId";
+
+    /** Play 构建写入 FCM 令牌后自动返回 fcm 通道；非 GMS / 国产机返回持久化 selfhost 安装 ID */
+    static JSObject resolvePushInfo(Context context) {
+        SharedPreferences p = MainActivity.prefs(context);
+        String fcm = p.getString(KEY_FCM_TOKEN, null);
+        JSObject info = new JSObject();
+        if (fcm != null && !fcm.trim().isEmpty()) {
+            info.put("channel", "fcm");
+            info.put("token", fcm.trim());
+            info.put("environment", "production");
+            return info;
+        }
+        String installId = p.getString(KEY_SELFHOST_INSTALL_ID, null);
+        if (installId == null || installId.trim().isEmpty()) {
+            installId = "selfhost_" + java.util.UUID.randomUUID().toString().replace("-", "");
+            p.edit().putString(KEY_SELFHOST_INSTALL_ID, installId).apply();
+        }
+        info.put("channel", "selfhost");
+        info.put("token", installId);
+        info.put("environment", "production");
+        return info;
     }
 
     // MARK: 登录

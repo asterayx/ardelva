@@ -46,7 +46,17 @@ import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
 import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
-import { SecretBox, sendPush, pushConfigured } from "./secure";
+import { SecretBox } from "./secure";
+import {
+  anyPushConfigured,
+  dispatchPushBatch,
+  normalizePushChannel,
+  normalizePushPlatform,
+  validateDeviceToken,
+  type MultiPushConfig,
+  type PushDevice,
+  type PushKind,
+} from "./push";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { runStats, summarySince } from "./runStats";
@@ -97,6 +107,8 @@ import { Membership } from "./org/membership";
 import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
+import { imRoomStub, orgHubStub } from "./im/stubs";
+import type { AssistantInboxItem, FreeBusySlot } from "./im/types";
 
 const createOpusDecoder = opusFactory(opusModule);
 
@@ -189,6 +201,24 @@ export class UserAgent extends DurableObject<Env> {
     this.freshAccount = !this.userId;
     this.sessions = new Sessions(ctx.storage.sql, () => this.userId, sessionIdleDays(env));
     this.sessions.init();
+    ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_inbox (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        from_user_id TEXT NOT NULL,
+        from_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        due TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        note_id TEXT,
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS assistant_inbox_status_created ON assistant_inbox(status, created_at DESC);
+    `);
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
       experimentalQwenIndex: env.MRAG_QWEN_INDEX === "on",
@@ -441,9 +471,7 @@ export class UserAgent extends DurableObject<Env> {
       },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
       lang: () => this.lang,
-      pushReachable: () => pushConfigured({
-        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
-      }) && this.store.devices().length > 0,
+      pushReachable: () => anyPushConfigured(this.pushConfig()) && this.store.devices().some((d) => d.channel !== "selfhost"),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
       sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
@@ -1098,44 +1126,90 @@ export class UserAgent extends DurableObject<Env> {
     return pickDevice(cands, tool, origin, (id) => this.ctx.getWebSockets(`s:${id}`).length > 0);
   }
 
+  private pushConfig(): MultiPushConfig {
+    return {
+      apns: {
+        key: this.env.APNS_KEY,
+        keyId: this.env.APNS_KEY_ID,
+        teamId: this.env.APNS_TEAM_ID,
+        topic: this.env.APNS_TOPIC,
+        voipTopic: this.env.APNS_VOIP_TOPIC,
+      },
+      fcm: {
+        projectId: this.env.FCM_PROJECT_ID,
+        clientEmail: this.env.FCM_CLIENT_EMAIL,
+        privateKey: this.env.FCM_PRIVATE_KEY,
+      },
+    };
+  }
+
+  private async dispatchToDevices(
+    targets: PushDevice[],
+    kind: PushKind,
+    title: string,
+    body: string,
+    extra: Record<string, unknown>,
+    ttlSec?: number,
+  ) {
+    const cfg = this.pushConfig();
+    if (!targets.length || !anyPushConfigured(cfg)) return;
+    const invalid = await dispatchPushBatch(cfg, targets, { kind, title, body, extra, ttlSec });
+    for (const token of invalid) this.store.removeDevice(token);
+  }
+
   private async push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key) return;
     const all = this.store.devices();
     // 指定了设备：只推给它；它没有登记推送时推给所有设备
     const targets = deviceId && all.some((d) => d.sessionId === deviceId) ? all.filter((d) => d.sessionId === deviceId) : all;
-    for (const d of targets) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { convId, kind });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    await this.dispatchToDevices(targets, kind, title, body, { convId, kind });
   }
 
   /// 推送一条和笔记有关的通知（紧急邮件）：所有登记了推送的设备，点开打开那篇笔记
   private async pushNote(title: string, body: string, notePath: string) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key) return;
-    for (const d of this.store.devices()) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    await this.dispatchToDevices(this.store.devices(), "note", title, body, { kind: "note", notePath });
   }
 
   /// 导出 PDF 完成或失败：发起导出的设备不在线（App 在后台、网页关了）时推送给它，点开打开那篇笔记
   private async pushPdf(job: PdfExport, sid: string | null) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key || !sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
+    if (!sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
     const title = this.trError(job.status === "done" ? "PDF 已生成" : "PDF 没有生成");
     const body = job.status === "done" ? job.title : `${job.title}：${this.trError(job.error ?? "")}`;
-    for (const d of this.store.devices().filter((x) => x.sessionId === sid)) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    const targets = this.store.devices().filter((x) => x.sessionId === sid);
+    await this.dispatchToDevices(targets, "note", title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
+  }
+
+  /// 团队 IM / Huddle 离线推送：按设备通道路由到 APNs Alert / APNs PushKit VoIP / FCM HTTP v1
+  private async pushIm(
+    orgId: string,
+    channelId: string,
+    title: string,
+    body: string,
+    opts?: {
+      kind?: "im" | "call_invite" | "call_handled";
+      meetingId?: string;
+      callKind?: string;
+      callerName?: string;
+      reason?: string;
+      expiresAt?: number;
+    },
+  ) {
+    const kind = opts?.kind ?? "im";
+    const path = `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channelId)}`;
+    const extra: Record<string, unknown> = {
+      kind,
+      orgId,
+      channelId,
+      convId: `im:${channelId}`,
+      path,
+      ...(opts?.meetingId ? { meetingId: opts.meetingId } : {}),
+      ...(opts?.callKind ? { callKind: opts.callKind } : {}),
+      ...(opts?.callerName ? { callerName: opts.callerName } : {}),
+      ...(opts?.reason ? { reason: opts.reason } : {}),
+    };
+    const ttlSec = kind === "call_invite"
+      ? (opts?.expiresAt ? Math.max(10, Math.min(60, Math.ceil((opts.expiresAt - Date.now()) / 1000))) : 45)
+      : kind === "call_handled" ? 15 : undefined;
+    await this.dispatchToDevices(this.store.devices(), kind, title, body, extra, ttlSec);
   }
 
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
@@ -1707,6 +1781,113 @@ export class UserAgent extends DurableObject<Env> {
         if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
         return json({ ok: true });
       }
+      case "/internal/verify-session": {
+        const sid = String(b.sessionId ?? "");
+        const secret = String(b.secret ?? "");
+        const uid = String(b.userId ?? "");
+        if (sid === "legacy") {
+          if (uid && !this.userId) {
+            this.userId = uid;
+            this.store.setKV("userId", uid);
+            this.confirmAccount();
+          }
+          if (!this.userId) return fail("登录已失效，请重新登录", 401);
+          return json({ ok: true, caller: this.caller(), demoVisitor: this.demoVisitor });
+        }
+        if (!this.userId || (isTestSession(sid) && !this.demoVisitor)) return fail("登录已失效，请重新登录", 401);
+        if (!(await this.sessions.verify(sid, secret))) return fail("登录已失效，请重新登录", 401);
+        return json({ ok: true, caller: this.caller(), demoVisitor: this.demoVisitor });
+      }
+      case "/internal/im-push": {
+        if (!this.accountConfirmed()) return json({ ok: true });
+        const orgId = String(b.orgId ?? "");
+        const channelId = String(b.channelId ?? "");
+        const rawKind = String(b.kind ?? "im");
+        const kind: "im" | "call_invite" | "call_handled" =
+          rawKind === "call_invite" || rawKind === "call_handled" ? rawKind : "im";
+        const title = String(b.title ?? (kind === "call_handled" ? "" : "Ardelva")).slice(0, 80);
+        const body = String(b.body ?? "").slice(0, 140);
+        if (orgId && channelId) {
+          this.ctx.waitUntil(this.pushIm(orgId, channelId, title, body, {
+            kind,
+            meetingId: b.meetingId ? String(b.meetingId) : undefined,
+            callKind: b.callKind ? String(b.callKind) : undefined,
+            callerName: b.callerName ? String(b.callerName) : undefined,
+            reason: b.reason ? String(b.reason) : undefined,
+            expiresAt: typeof b.expiresAt === "number" ? b.expiresAt : undefined,
+          }));
+        }
+        return json({ ok: true });
+      }
+      case "/internal/assistant-freebusy": {
+        // D10：严格只返回 { start, end, busy: true } 忙闲时段，绝不泄露事件标题、地点、描述或参与者
+        const tz = this.timeZone();
+        if (!this.accountConfirmed()) return json({ slots: [] as FreeBusySlot[], timeZone: tz });
+        const now = Date.now();
+        const rawFrom = Number(b.from);
+        const rawTo = Number(b.to);
+        const from = Number.isFinite(rawFrom) ? Math.floor(rawFrom) : now;
+        const maxWindow = 14 * 86400_000;
+        const to = Number.isFinite(rawTo) && rawTo > from ? Math.min(Math.floor(rawTo), from + maxWindow) : from + 7 * 86400_000;
+        const events = this.calendar.events(from, to);
+        const intervals: [number, number][] = [];
+        for (const ev of events) {
+          if (ev.status === "CANCELLED" || ev.transparent) continue;
+          const s = Math.max(from, Number(ev.start));
+          const e = Math.min(to, Number(ev.end));
+          if (Number.isFinite(s) && Number.isFinite(e) && e > s) intervals.push([s, e]);
+        }
+        intervals.sort((a, b) => a[0] - b[0]);
+        const merged: FreeBusySlot[] = [];
+        for (const [s, e] of intervals) {
+          const last = merged[merged.length - 1];
+          if (last && s <= last.end) last.end = Math.max(last.end, e);
+          else merged.push({ start: s, end: e, busy: true });
+        }
+        return json({ slots: merged, timeZone: tz });
+      }
+      case "/internal/assistant-inbox": {
+        // D10：同事通过助理请求记录待办/转达留言时，仅写入本人的待确认收件箱，绝不自动写入个人笔记或待办
+        if (!this.accountConfirmed()) return fail("用户未激活", 404);
+        const orgId = String(b.orgId ?? "").trim();
+        const channelId = String(b.channelId ?? "").trim();
+        const fromUserId = String(b.fromUserId ?? "").trim();
+        const fromName = String(b.fromName ?? "").trim().slice(0, 80) || fromUserId;
+        const kind = b.kind === "message" ? "message" : "todo";
+        const title = String(b.title ?? "").trim().slice(0, 160);
+        const detail = String(b.detail ?? "").trim().slice(0, 1000);
+        const rawDue = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due.trim()) ? b.due.trim() : null;
+        if (!orgId || !channelId || !fromUserId || !title) return fail("缺少必要字段", 400);
+        const pendingCount = this.ctx.storage.sql
+          .exec<{ n: number }>("SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'")
+          .one().n;
+        if (pendingCount >= 100) return fail("对方待确认收件箱已满，请直接联系对方", 429);
+        const id = "ib_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const now = Date.now();
+        this.ctx.storage.sql.exec(
+          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)`,
+          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, now,
+        );
+        const item: AssistantInboxItem = {
+          id,
+          orgId,
+          channelId,
+          fromUserId,
+          fromName,
+          kind,
+          title,
+          detail,
+          due: rawDue,
+          status: "pending",
+          noteId: null,
+          createdAt: now,
+          resolvedAt: null,
+        };
+        this.emit({ type: "assistant_inbox_changed", item }, false);
+        this.ctx.waitUntil(this.pushIm(orgId, channelId, `${fromName} 发来一条助理转达`, title));
+        return json({ item }, 201);
+      }
     }
     return fail("not found", 404);
   }
@@ -1721,6 +1902,25 @@ export class UserAgent extends DurableObject<Env> {
     }
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
       try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
+    }
+    if (this.env.ORG_HUB) {
+      const cachedIds = (this.store.overlay()?.orgs ?? []).map((o) => o.id);
+      this.ctx.waitUntil((async () => {
+        const ids = new Set<string>(cachedIds);
+        if (this.env.DIRECTORY && this.userId) {
+          const r = await call<{ orgs?: OrgSummary[] }>(
+            directoryStub(this.env),
+            "/internal/me",
+            { user: this.caller() }
+          ).catch(() => null);
+          for (const o of r?.orgs ?? []) ids.add(o.id);
+        }
+        await Promise.allSettled(
+          [...ids].map((orgId) =>
+            call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: id })
+          )
+        );
+      })());
     }
     this.refreshDeviceTools();
   }
@@ -1784,9 +1984,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
-      const pushReady = pushConfigured({
-        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
-      });
+      const pushReady = anyPushConfigured(this.pushConfig());
       return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 
@@ -1809,6 +2007,108 @@ export class UserAgent extends DurableObject<Env> {
         if (!this.sessions.get(id)) return fail("设备不存在", 404);
         this.revokeSession(id);
         return json({ ok: true });
+      }
+    }
+
+    if (seg[0] === "assistant-inbox") {
+      type InboxRow = {
+        id: string;
+        org_id: string;
+        channel_id: string;
+        from_user_id: string;
+        from_name: string;
+        kind: "todo" | "message";
+        title: string;
+        detail: string;
+        due: string | null;
+        status: "pending" | "approved" | "rejected";
+        note_id: string | null;
+        created_at: number;
+        resolved_at: number | null;
+      };
+      const toItem = (r: InboxRow): AssistantInboxItem => ({
+        id: r.id,
+        orgId: r.org_id,
+        channelId: r.channel_id,
+        fromUserId: r.from_user_id,
+        fromName: r.from_name,
+        kind: r.kind === "message" ? "message" : "todo",
+        title: r.title,
+        detail: r.detail,
+        due: r.due,
+        status: r.status,
+        noteId: r.note_id,
+        createdAt: r.created_at,
+        resolvedAt: r.resolved_at,
+      });
+      if (seg.length === 1 && m === "GET") {
+        const orgId = url.searchParams.get("orgId")?.trim() || "";
+        const status = url.searchParams.get("status")?.trim() || "all";
+        const where: string[] = [];
+        const args: unknown[] = [];
+        if (orgId) {
+          where.push("org_id = ?");
+          args.push(orgId);
+        }
+        if (status === "pending" || status === "approved" || status === "rejected") {
+          where.push("status = ?");
+          args.push(status);
+        }
+        const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+        const rows = this.ctx.storage.sql
+          .exec<InboxRow>(`SELECT * FROM assistant_inbox ${clause} ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100`, ...args)
+          .toArray();
+        const pendingCount = this.ctx.storage.sql
+          .exec<{ n: number }>(
+            orgId
+              ? "SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending' AND org_id = ?"
+              : "SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'",
+            ...(orgId ? [orgId] : []),
+          )
+          .one().n;
+        return json({ items: rows.map(toItem), pendingCount });
+      }
+      if (seg.length === 3 && seg[2] === "decide" && m === "POST") {
+        const row = this.ctx.storage.sql
+          .exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", seg[1])
+          .toArray()[0];
+        if (!row) return fail("收件箱条目不存在", 404);
+        if (row.status !== "pending") return fail("该条目已处理", 409);
+        const b = await req.json<{ action?: string; notifyChannel?: boolean }>().catch(() => ({} as { action?: string; notifyChannel?: boolean }));
+        const action = b.action === "approve" ? "approve" : b.action === "reject" ? "reject" : null;
+        if (!action) return fail("操作无效", 400);
+        let noteId: string | null = null;
+        if (action === "approve" && row.kind === "todo" && !this.localLibrary) {
+          const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
+          const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
+          const saved = await this.notes.addTask(taskText, validDue, null);
+          noteId = saved.note.id;
+        }
+        const now = Date.now();
+        const nextStatus = action === "approve" ? "approved" : "rejected";
+        this.ctx.storage.sql.exec(
+          "UPDATE assistant_inbox SET status = ?, note_id = ?, resolved_at = ? WHERE id = ?",
+          nextStatus, noteId, now, row.id,
+        );
+        const updated = toItem(
+          this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
+        );
+        this.emit({ type: "assistant_inbox_changed", item: updated }, false);
+        if (b.notifyChannel !== false && this.env.IM_ROOM && row.org_id && row.channel_id) {
+          const ownerName = this.caller().name || this.caller().email || this.userId;
+          this.ctx.waitUntil(
+            call(imRoomStub(this.env, row.org_id, row.channel_id), "/internal/inbox-receipt", {
+              orgId: row.org_id,
+              channelId: row.channel_id,
+              ownerUserId: this.userId,
+              ownerName,
+              action,
+              title: row.title,
+              kind: row.kind,
+            }).catch((e) => console.error("im inbox-receipt", e)),
+          );
+        }
+        return json({ item: updated });
       }
     }
 
@@ -2211,9 +2511,22 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/devices" && m === "POST") {
-      const b = await req.json<{ token?: string; environment?: string }>();
-      if (!b.token || !/^[0-9a-fA-F]{32,200}$/.test(b.token)) return fail("token 无效");
-      this.store.saveDevice(b.token.toLowerCase(), b.environment === "production" ? "production" : "sandbox", sid === "legacy" ? null : sid);
+      const b = await req.json<{ token?: string; environment?: string; channel?: string; platform?: string }>();
+      const channel = normalizePushChannel(b.channel);
+      if (!channel) return fail("channel 无效");
+      const token = validateDeviceToken(b.token, channel);
+      if (!token) return fail("token 无效");
+      const platform = normalizePushPlatform(b.platform, channel);
+      const envName = b.environment === "production" ? "production" : "sandbox";
+      this.store.saveDevice(token, envName, sid === "legacy" ? null : sid, channel, platform);
+      return json({ ok: true, channel, platform });
+    }
+    if (path === "/devices" && m === "DELETE") {
+      const b = await req.json<{ token?: string }>().catch(() => ({} as { token?: string }));
+      const raw = typeof b.token === "string" ? b.token.trim() : "";
+      if (!raw) return fail("token 无效");
+      this.store.removeDevice(raw);
+      this.store.removeDevice(raw.toLowerCase());
       return json({ ok: true });
     }
 

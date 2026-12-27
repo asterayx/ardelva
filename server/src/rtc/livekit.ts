@@ -1,0 +1,229 @@
+// LiveKit 服务端适配（纯 Web Crypto HS256 JWT + Twirp HTTP API + Webhook 验签），零原生依赖，云端与私有化 workerd 通用
+import { safeFetch } from "../netguard";
+import {
+  canPublishSourcesFor,
+  type ResolvedRtcConfig,
+  type RtcAdapter,
+  type RtcTokenParams,
+  type RtcTokenResult,
+  type RtcWebhookEvent,
+} from "./adapter";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function b64urlEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(str: string): Uint8Array {
+  const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64Encode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+async function importHmacKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+export async function signHs256Jwt(payload: Record<string, unknown>, secret: string): Promise<string> {
+  const header = b64urlEncode(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const body = b64urlEncode(encoder.encode(JSON.stringify(payload)));
+  const data = `${header}.${body}`;
+  const key = await importHmacKey(secret);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(data)));
+  return `${data}.${b64urlEncode(sig)}`;
+}
+
+export async function verifyHs256Jwt(token: string, secret: string): Promise<Record<string, unknown> | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  let header: { alg?: string };
+  let payload: Record<string, unknown>;
+  try {
+    header = JSON.parse(decoder.decode(b64urlDecode(parts[0])));
+    payload = JSON.parse(decoder.decode(b64urlDecode(parts[1])));
+  } catch {
+    return null;
+  }
+  if (header.alg !== "HS256") return null;
+  const key = await importHmacKey(secret);
+  const expected = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${parts[0]}.${parts[1]}`)));
+  const actual = b64urlDecode(parts[2]);
+  if (!constantTimeEqual(expected, actual)) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp === "number" && payload.exp < nowSec - 10) return null;
+  if (typeof payload.nbf === "number" && payload.nbf > nowSec + 30) return null;
+  return payload;
+}
+
+export class LiveKitAdapter implements RtcAdapter {
+  readonly providerKind = "livekit" as const;
+  readonly clientUrl: string;
+  private readonly httpUrl: string;
+  private readonly apiKey: string;
+  private readonly apiSecret: string;
+
+  constructor(config: ResolvedRtcConfig) {
+    this.clientUrl = config.url;
+    this.httpUrl = config.httpUrl;
+    this.apiKey = config.apiKey;
+    this.apiSecret = config.apiSecret;
+  }
+
+  async issueToken(params: RtcTokenParams): Promise<RtcTokenResult> {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ttl = Math.max(60, Math.min(3600, params.ttlSec ?? 600));
+    const sources = canPublishSourcesFor(params.platform);
+    const payload: Record<string, unknown> = {
+      iss: this.apiKey,
+      sub: params.identity,
+      name: params.name,
+      nbf: nowSec - 5,
+      exp: nowSec + ttl,
+      jti: `${params.identity}-${nowSec}-${crypto.randomUUID().slice(0, 8)}`,
+      video: {
+        roomJoin: true,
+        room: params.roomName,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: true,
+        canPublishSources: sources,
+      },
+    };
+    if (params.metadata) payload.metadata = params.metadata;
+    const token = await signHs256Jwt(payload, this.apiSecret);
+    return {
+      provider: "livekit",
+      url: this.clientUrl,
+      token,
+      roomName: params.roomName,
+      identity: params.identity,
+      canScreenShare: params.platform === "desktop",
+    };
+  }
+
+  private async adminToken(videoGrant: Record<string, unknown>): Promise<string> {
+    const nowSec = Math.floor(Date.now() / 1000);
+    return signHs256Jwt(
+      {
+        iss: this.apiKey,
+        nbf: nowSec - 5,
+        exp: nowSec + 120,
+        video: videoGrant,
+      },
+      this.apiSecret,
+    );
+  }
+
+  private async twirp<T = unknown>(method: string, body: Record<string, unknown>, videoGrant: Record<string, unknown>): Promise<T> {
+    const jwt = await this.adminToken(videoGrant);
+    const res = await safeFetch(`${this.httpUrl}/twirp/livekit.RoomService/${method}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${jwt}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      throw new Error(`LiveKit ${method} HTTP ${res.status}${txt ? `: ${txt.slice(0, 200)}` : ""}`);
+    }
+    const text = await res.text();
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  async removeParticipant(roomName: string, identity: string): Promise<void> {
+    try {
+      await this.twirp("RemoveParticipant", { room: roomName, identity }, { roomAdmin: true, room: roomName });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // 房间或参与者已离开时视作成功
+      if (msg.includes("404") || msg.includes("not_found") || msg.includes("not found")) return;
+      throw e;
+    }
+  }
+
+  async deleteRoom(roomName: string): Promise<void> {
+    try {
+      await this.twirp("DeleteRoom", { room: roomName }, { roomCreate: true, roomAdmin: true, room: roomName });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("404") || msg.includes("not_found") || msg.includes("not found")) return;
+      throw e;
+    }
+  }
+
+  async testConnection(): Promise<{ ok: boolean; rooms?: number; error?: string }> {
+    try {
+      const res = await this.twirp<{ rooms?: unknown[] }>("ListRooms", {}, { roomList: true });
+      return { ok: true, rooms: Array.isArray(res.rooms) ? res.rooms.length : 0 };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async verifyWebhook(rawBody: string, authHeader: string | null): Promise<RtcWebhookEvent | null> {
+    if (!authHeader) return null;
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (!token) return null;
+    const claims = await verifyHs256Jwt(token, this.apiSecret);
+    if (!claims || claims.iss !== this.apiKey) return null;
+    const claimedSha = typeof claims.sha256 === "string" ? claims.sha256.trim() : "";
+    if (!claimedSha) return null;
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(rawBody)));
+    const expectedB64 = b64Encode(digest);
+    const expectedB64Url = b64urlEncode(digest);
+    if (claimedSha !== expectedB64 && claimedSha !== expectedB64Url) return null;
+    let parsed: {
+      event?: string;
+      room?: { name?: string; metadata?: string };
+      participant?: { identity?: string };
+      createdAt?: number | string;
+    };
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return null;
+    }
+    const event = String(parsed.event ?? "");
+    const roomName = String(parsed.room?.name ?? "");
+    if (!event || !roomName) return null;
+    return {
+      event,
+      roomName,
+      roomMetadata: typeof parsed.room?.metadata === "string" ? parsed.room.metadata : undefined,
+      participantIdentity: typeof parsed.participant?.identity === "string" ? parsed.participant.identity : undefined,
+      createdAt: parsed.createdAt !== undefined ? Number(parsed.createdAt) : undefined,
+    };
+  }
+}
+
+export function createRtcAdapter(config: ResolvedRtcConfig): RtcAdapter {
+  return new LiveKitAdapter(config);
+}

@@ -106,9 +106,10 @@ try {
   await create.getByRole("button",{name:"取消"}).click();
   await page.setViewportSize({width:390,height:844});
   const pages = [
-    ["/notes","知识库"], ["/tables","知识库"], ["/templates","知识库"], ["/skills","知识库"], ["/spaces","知识库"],
-    ["/chats","助理"], ["/chat","助理"], ["/translate","知识库"], ["/memory"], ["/tasks"], ["/stats"],
-    ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id],
+    ["/notes","资料"], ["/tables","资料"], ["/templates","资料"], ["/skills","资料"], ["/spaces","资料"],
+    ["/chats","助理"], ["/chat","助理"], ["/translate","资料"], ["/memory"], ["/tasks"], ["/stats"],
+    ["/team","团队"],
+    ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id,"团队"],
   ];
   let inspirationUrl;
   for (const [path,active] of pages) {
@@ -120,11 +121,11 @@ try {
     }
     await page.locator(".main .topbar:visible, .main .convs-head:visible").first().waitFor();
     await page.evaluate(() => document.fonts.ready);
-    assert.deepEqual(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),["知识库","助理","计划","今日手帐"],path);
+    assert.deepEqual(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),["资料","助理","团队","计划"],path);
     assert.equal(await tabs.locator("button .mtabs-icon svg:visible").count(),4,path);
     assert.equal(await tabs.evaluate(nav => {
       const copy = nav.cloneNode(true);
-      copy.querySelectorAll("svg").forEach(icon => icon.remove()); // 日期属于手帐图标
+      copy.querySelectorAll("svg").forEach(icon => icon.remove());
       return copy.textContent.trim();
     }), "", path);
     assert.deepEqual(await tabs.locator("button.on").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),active?[active]:[],path);
@@ -135,14 +136,16 @@ try {
     }
     console.log("Checked",path);
   }
-  await tabs.getByLabel("知识库").click();
+  await tabs.getByLabel("资料").click();
   // 旧翻译链接打开的灵感是最后一次访问的知识库页面。
   assert.ok(inspirationUrl);
   await page.waitForURL(inspirationUrl);
-  await tabs.getByLabel("今日手帐").click();
+  await tabs.getByLabel("资料").click();
+  await page.waitForURL(dev.base + "/notes");
+  await page.locator(".main .topbar").getByLabel("今日手帐").click();
   await page.waitForURL(url => url.href !== inspirationUrl && /^\/notes\/[^/]+$/.test(url.pathname));
   await page.locator(".path-title").waitFor();
-  assert.equal(await tabs.locator(".on").getAttribute("aria-label"),"今日手帐");
+  assert.equal(await tabs.locator(".on").getAttribute("aria-label"),"资料");
   await page.locator(".path-title").click();
   await page.locator(".file-path").getByRole("button").last().click();
   await page.locator(".sidebar.open").waitFor();

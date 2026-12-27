@@ -576,6 +576,7 @@
 "回收站需要登录云端" = "Trash requires signing in to the cloud";
 "回答" = "Answer";
 "回答与原文相同，笔记未改动" = "The reply matches the original text. The note is unchanged.";
+"团队" = "Team";
 "团队空间" = "Team spaces";
 "图标" = "Icons";
 "图标…" = "Icon…";
@@ -693,6 +694,7 @@
 "将清除已保存的密钥" = "The saved key will be cleared";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
+"尚未连接云端服务器" = "Not connected to cloud server";
 "展开" = "Expand";
 "属性" = "Properties";
 "属性（点一下添加）" = "Properties (tap to add)";
@@ -1329,6 +1331,7 @@
 "浅色背景用的印在 PDF 的白纸上；深色背景用的（通常是白色或反白版）给「品牌」技能做深色封面。支持 PNG、JPEG、WebP、SVG，不超过 2 MB。" = "The light-background logo is printed on the white PDF page; the dark-background one (usually white or reversed) is for dark covers made by the Brand skill. PNG, JPEG, WebP or SVG, up to 2 MB.";
 "测试" = "Test";
 "测试连接并列出工具" = "Test connection and list tools";
+"消息" = "Messages";
 "润色文字" = "Polish writing";
 "深入探索资料" = "Explore sources";
 "深度思考" = "Deep";
@@ -1411,6 +1414,7 @@
 "登录 Ardelva 云端版，或者你们公司私有化部署的服务器。对话、笔记、记忆和设置都保存在服务器上，在 iPhone、iPad、Mac 和网页上同步。" = "Sign in to Ardelva Cloud or your company's self-hosted server. Chats, notes, memory and settings are stored on the server and sync across iPhone, iPad, Mac and the web.";
 "登录 Mac 时自动打开" = "Open at login";
 "登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。" = "When signed in to the cloud, deleted notes, attachments and folders go to the server's Trash first and can be restored during the retention period (+ menu at the top right of the notes list → Trash).";
+"登录后即可使用团队消息与音视频通话" = "Sign in to use team messaging and calls";
 "登录后，在 Mac 上开会时录下的声音会转写进会议笔记。" = "After you sign in, audio recorded during meetings on this Mac is transcribed into your meeting notes.";
 "登录回调缺少兑换码" = "Sign-in callback is missing the authorization code";
 "登录失败：%@" = "Sign-in failed: %@";

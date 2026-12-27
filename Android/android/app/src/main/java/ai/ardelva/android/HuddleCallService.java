@@ -1,0 +1,190 @@
+package ai.ardelva.android;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.IBinder;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import java.util.List;
+
+/**
+ * 团队 Huddle 音视频通话前台服务（FOREGROUND_SERVICE_MICROPHONE）：
+ * 1. 切后台 / 锁屏时保活 WebView 内的 WebRTC 麦克风采集与实时音频链路；
+ * 2. 提供原生 AudioManager 音频路由切换（扬声器 / 听筒 / 蓝牙），兼容 Android 12+ CommunicationDevice API；
+ * 3. 常驻通话通知栏，点击直达当前通话所在的团队会话页面。
+ */
+public class HuddleCallService extends Service {
+
+    private static final String CHANNEL_HUDDLE = "huddle";
+    private static final int NOTIFICATION_ID = 4202;
+    private static final String EXTRA_TITLE = "title";
+    private static final String EXTRA_PATH = "path";
+
+    public static void start(Context context, String title, String path) {
+        Context app = context.getApplicationContext();
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        Intent intent = new Intent(app, HuddleCallService.class);
+        if (title != null && !title.trim().isEmpty()) intent.putExtra(EXTRA_TITLE, title.trim());
+        String safePath = Shell.sitePath(path, "/team");
+        intent.putExtra(EXTRA_PATH, safePath);
+        ContextCompat.startForegroundService(app, intent);
+    }
+
+    public static void stop(Context context) {
+        Context app = context.getApplicationContext();
+        resetAudio(app);
+        app.stopService(new Intent(app, HuddleCallService.class));
+    }
+
+    /** 切换通话音频输出（speaker / earpiece / bluetooth），返回实际生效的路由名 */
+    public static String setAudioRoute(Context context, String rawRoute) {
+        String route = Shell.normalizeAudioRoute(rawRoute);
+        AudioManager am = (AudioManager) context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return route;
+        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+            AudioDeviceInfo target = findDevice(devices, route);
+            if (target == null && "bluetooth".equals(route)) {
+                route = "speaker";
+                target = findDevice(devices, route);
+            }
+            if (target != null && am.setCommunicationDevice(target)) {
+                return route;
+            }
+            am.clearCommunicationDevice();
+            return "earpiece";
+        }
+
+        // Android 8–11 兼容路径
+        if ("bluetooth".equals(route)) {
+            if (am.isBluetoothScoAvailableOffCall()) {
+                am.setSpeakerphoneOn(false);
+                am.startBluetoothSco();
+                am.setBluetoothScoOn(true);
+                return "bluetooth";
+            }
+            route = "speaker";
+        }
+        am.stopBluetoothSco();
+        am.setBluetoothScoOn(false);
+        am.setSpeakerphoneOn("speaker".equals(route));
+        return route;
+    }
+
+    private static AudioDeviceInfo findDevice(List<AudioDeviceInfo> devices, String route) {
+        if (devices == null) return null;
+        for (AudioDeviceInfo d : devices) {
+            int type = d.getType();
+            if ("bluetooth".equals(route)) {
+                if (
+                    type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    type == AudioDeviceInfo.TYPE_HEARING_AID
+                ) {
+                    return d;
+                }
+            } else if ("speaker".equals(route)) {
+                if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return d;
+            } else {
+                if (type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE || type == AudioDeviceInfo.TYPE_WIRED_HEADSET || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                    return d;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void resetAudio(Context context) {
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                am.clearCommunicationDevice();
+            } else {
+                am.stopBluetoothSco();
+                am.setBluetoothScoOn(false);
+                am.setSpeakerphoneOn(false);
+            }
+            am.setMode(AudioManager.MODE_NORMAL);
+        } catch (Exception ignored) {
+            // 释放音频焦点失败不影响退出通话
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        String title = intent == null ? null : intent.getStringExtra(EXTRA_TITLE);
+        String path = intent == null ? "/team" : Shell.sitePath(intent.getStringExtra(EXTRA_PATH), "/team");
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            try {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            } catch (Exception ignored) {}
+        }
+        Notification notification = buildNotification(title, path);
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (SecurityException e) {
+            resetAudio(this);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        resetAudio(this);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private Notification buildNotification(String title, String path) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null && nm.getNotificationChannel(CHANNEL_HUDDLE) == null) {
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_HUDDLE, "团队通话", NotificationManager.IMPORTANCE_LOW));
+        }
+        Intent open = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_PATH, path);
+        PendingIntent pi = PendingIntent.getActivity(this, NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        String body = (title == null || title.isEmpty()) ? "正在团队通话中，点此返回会话" : "通话中：" + title;
+        return new NotificationCompat.Builder(this, CHANNEL_HUDDLE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Ardelva 团队通话")
+            .setContentText(body)
+            .setOngoing(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setContentIntent(pi)
+            .build();
+    }
+}

@@ -270,10 +270,19 @@ public final class DeviceTools {
 
     /** 系统通知；path 不为空时点通知打开服务器网页上的这个页面 */
     public static void notify(Context c, String title, String body, String path) {
-        post(c, CHANNEL_RUNS, ids.incrementAndGet(), title, body, path);
+        String ch = (path != null && path.startsWith("/team/")) ? CHANNEL_IM : CHANNEL_RUNS;
+        post(c, ch, ids.incrementAndGet(), title, body, path, false);
     }
 
-    private static void post(Context c, String channel, int id, String title, String body, String path) {
+    /** 团队 Huddle 来电高优先级通知，点击直达对应会话接听 */
+    public static void notifyCall(Context c, String title, String body, String path) {
+        post(c, CHANNEL_CALLS, ids.incrementAndGet(), title, body, path, true);
+    }
+
+    private static final String CHANNEL_IM = "im";
+    private static final String CHANNEL_CALLS = "calls";
+
+    private static void post(Context c, String channel, int id, String title, String body, String path, boolean isCall) {
         ensureChannels(c);
         Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (path != null) open.putExtra(MainActivity.EXTRA_OPEN_PATH, path);
@@ -285,6 +294,11 @@ public final class DeviceTools {
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setContentIntent(pi);
+        if (isCall) {
+            n.setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setTimeoutAfter(45_000L);
+        }
         try {
             NotificationManagerCompat.from(c).notify(id, n.build());
         } catch (SecurityException e) {
@@ -303,6 +317,12 @@ public final class DeviceTools {
         if (nm.getNotificationChannel(CHANNEL_DOWNLOADS) == null) {
             nm.createNotificationChannel(new NotificationChannel(CHANNEL_DOWNLOADS, "文件下载", NotificationManager.IMPORTANCE_DEFAULT));
         }
+        if (nm.getNotificationChannel(CHANNEL_IM) == null) {
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_IM, "团队消息", NotificationManager.IMPORTANCE_HIGH));
+        }
+        if (nm.getNotificationChannel(CHANNEL_CALLS) == null) {
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_CALLS, "团队通话来电", NotificationManager.IMPORTANCE_HIGH));
+        }
     }
 
     /** 定时通知到点 */
@@ -311,7 +331,7 @@ public final class DeviceTools {
         @Override
         public void onReceive(Context c, Intent i) {
             try {
-                post(c, CHANNEL_REMINDERS, i.getIntExtra("id", ids.incrementAndGet()), i.getStringExtra("title"), i.getStringExtra("body"), null);
+                post(c, CHANNEL_REMINDERS, i.getIntExtra("id", ids.incrementAndGet()), i.getStringExtra("title"), i.getStringExtra("body"), null, false);
             } catch (Exception ignored) {
                 // 没有通知权限时什么也做不了
             }

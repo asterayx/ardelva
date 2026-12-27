@@ -1,0 +1,168 @@
+// 组织级 OrgHub WebSocket 实时同步：自动重连、焦点击活上报（用于桌面活跃抑制手机推送）、断线增量追平、壳推送注册与离屏提醒
+import { api, auth } from "./api";
+import { useImStore, type ImWsEvent } from "./im";
+import { useHuddleStore } from "./huddle";
+import { shellKeepAlive, shellNotifyIfAway, shellPushInfo } from "./shell";
+
+class OrgSync {
+  private ws?: WebSocket;
+  private orgId: string | null = null;
+  private stopped = true;
+  private retry = 0;
+  private retryTimer?: number;
+  private pingTimer?: number;
+  private lastHeard = 0;
+  private registeredPushToken: string | null = null;
+
+  private async syncShellPush() {
+    const info = await shellPushInfo();
+    if (!info) return;
+    if (info.channel === "selfhost") {
+      shellKeepAlive(true);
+    }
+    const key = `${info.channel}:${info.token}`;
+    if (this.registeredPushToken === key) return;
+    try {
+      await api("POST", "/devices", {
+        token: info.token,
+        channel: info.channel,
+        platform: "android",
+        environment: info.environment ?? "production",
+      });
+      this.registeredPushToken = key;
+    } catch {
+      // 下次重连时重试登记
+    }
+  }
+
+  private onVisibility = () => {
+    this.sendFocus();
+    if (!document.hidden && this.orgId && !this.stopped) {
+      if (!this.ws || this.ws.readyState > WebSocket.OPEN) this.open();
+      else {
+        void useImStore.getState().loadChannels(this.orgId).catch(() => undefined);
+        const active = useImStore.getState().activeChannelId;
+        if (active) void useImStore.getState().syncMissed(this.orgId, active).catch(() => undefined);
+      }
+    }
+  };
+
+  private onFocus = () => this.sendFocus();
+  private onBlur = () => this.sendFocus();
+
+  connect(orgId: string | null) {
+    if (!orgId) { this.stop(); return; }
+    if (this.orgId === orgId && !this.stopped) return;
+    this.stop();
+    this.orgId = orgId;
+    this.stopped = false;
+    useImStore.getState().setOrg(orgId);
+    void useImStore.getState().loadChannels(orgId).catch(() => undefined);
+    void this.syncShellPush();
+    document.addEventListener("visibilitychange", this.onVisibility);
+    window.addEventListener("focus", this.onFocus);
+    window.addEventListener("blur", this.onBlur);
+    this.open();
+  }
+
+  stop() {
+    this.stopped = true;
+    this.orgId = null;
+    this.retry = 0;
+    clearTimeout(this.retryTimer);
+    clearInterval(this.pingTimer);
+    document.removeEventListener("visibilitychange", this.onVisibility);
+    window.removeEventListener("focus", this.onFocus);
+    window.removeEventListener("blur", this.onBlur);
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      try { ws.close(); } catch {}
+    }
+    shellKeepAlive(false);
+    useImStore.getState().setConnection("offline");
+  }
+
+  private sendFocus() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const active = document.visibilityState === "visible" && document.hasFocus();
+    try { this.ws.send(JSON.stringify({ type: "focus", active })); } catch {}
+  }
+
+  private open() {
+    if (this.stopped || !this.orgId) return;
+    const orgId = this.orgId;
+    useImStore.getState().setConnection("connecting");
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const qs = new URLSearchParams();
+    if (auth.userId) qs.set("expectedUser", auth.userId);
+    const winShell = (window as unknown as { ardelvaShell?: { platform?: string } }).ardelvaShell;
+    qs.set("platform", winShell?.platform || "web");
+    const ws = new WebSocket(`${proto}://${location.host}/api/o/${encodeURIComponent(orgId)}/ws?${qs}`);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      if (this.ws !== ws || this.stopped) { ws.close(); return; }
+      this.retry = 0;
+      this.lastHeard = Date.now();
+      useImStore.getState().setConnection("online");
+      try {
+        ws.send(JSON.stringify({ type: "hello" }));
+        this.sendFocus();
+      } catch {}
+      clearInterval(this.pingTimer);
+      this.pingTimer = window.setInterval(() => {
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+        if (Date.now() - this.lastHeard > 65_000) {
+          try { ws.close(); } catch {}
+          return;
+        }
+        try { ws.send(JSON.stringify({ type: "ping" })); } catch {}
+      }, 25_000);
+      // 重连后按 SSOT 补齐频道列表与当前打开会话的漏收消息
+      void useImStore.getState().loadChannels(orgId).catch(() => undefined);
+      const active = useImStore.getState().activeChannelId;
+      if (active) void useImStore.getState().syncMissed(orgId, active).catch(() => undefined);
+    };
+
+    ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      this.lastHeard = Date.now();
+      if (typeof e.data !== "string") return;
+      try {
+        const ev = JSON.parse(e.data) as ImWsEvent;
+        if (ev.type === "pong") return;
+        useImStore.getState().applyEvent(orgId, ev);
+        useHuddleStore.getState().applyWsEvent(orgId, ev);
+        if (ev.type === "message_new") {
+          const msg = ev.message;
+          const myActor = auth.userId ? `u:${auth.userId}` : "";
+          const ch = useImStore.getState().channels.find((c) => c.id === ev.channelId);
+          if (msg.senderId !== myActor && !ch?.muted) {
+            const title = ch && ch.kind !== "dm" ? `${ch.name} · ${msg.senderName}` : msg.senderName;
+            const body = msg.content ? msg.content.slice(0, 100) : (msg.attachments.length ? `[文件] ${msg.attachments[0].name}` : "新消息");
+            shellNotifyIfAway(title, body, `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(ev.channelId)}`);
+          }
+        }
+      } catch {}
+    };
+
+    ws.onclose = (e) => {
+      if (this.ws !== ws) return;
+      this.ws = undefined;
+      clearInterval(this.pingTimer);
+      useImStore.getState().setConnection("offline");
+      // 4001 会话退出 / 4003 被移出组织：不再重连
+      if (this.stopped || e.code === 4001 || e.code === 4003) return;
+      const delay = Math.min(30_000, 1000 * Math.pow(2, Math.min(this.retry++, 5)));
+      this.retryTimer = window.setTimeout(() => this.open(), delay);
+    };
+
+    ws.onerror = () => {
+      // onclose 会统一处理重连
+    };
+  }
+}
+
+export const orgSync = new OrgSync();

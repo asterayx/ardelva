@@ -3,10 +3,22 @@ import { api, auth, type ConfigState } from "./api";
 import type {
   AuditEntry, OrgGroup, OrgInfo, OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
 } from "../../src/org/model";
+import type { AssistantInboxItem, MemberAssistantInfo, OrgBotInfo } from "../../src/im/types";
 
-export type { AuditEntry, OrgGroup, OrgInfo, OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport };
+export type {
+  AssistantInboxItem, AuditEntry, MemberAssistantInfo, OrgBotInfo, OrgGroup, OrgInfo,
+  OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
+};
 
 export interface MyOrgs { single?: boolean; orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; spacesEnabled?: boolean }
+
+export interface OrgAssistantsState {
+  bots: OrgBotInfo[];
+  memberAssistants: MemberAssistantInfo[];
+  myAssistant: MemberAssistantInfo;
+  spaces: { id: string; name: string }[];
+  models: { id: string; name: string; model: string }[];
+}
 
 const o = (id: string, path = "") => `/o/${encodeURIComponent(id)}${path}`;
 
@@ -46,9 +58,53 @@ export const Orgs = {
   revokeLink: (id: string, linkId: string) => api("DELETE", o(id, `/invite-links/${linkId}`)),
   config: (id: string, signal?: AbortSignal) => api<ConfigState>("GET", o(id, "/config"), undefined, { signal }),
   configOps: (id: string, baseRev: number, ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", o(id, "/config/ops"), { baseRev, ops, secrets }),
+  testRtc: (id: string, serviceId?: string) => api<{ ok: boolean; rooms?: number; source?: string; url?: string; error?: string }>("POST", o(id, "/config/rtc-test"), { serviceId }),
   setPolicies: (id: string, p: Partial<OrgPolicies>) => api<OrgInfo>("PUT", o(id, "/policies"), p),
   audit: (id: string, before?: number, signal?: AbortSignal) => api<AuditEntry[]>("GET", o(id, `/audit?limit=50${before ? `&before=${before}` : ""}`), undefined, { signal }),
   usage: (id: string, days: number, signal?: AbortSignal) => api<UsageReport>("GET", o(id, `/usage?days=${days}`), undefined, { signal }),
+
+  assistants: (id: string, signal?: AbortSignal) => api<OrgAssistantsState>("GET", o(id, "/assistants"), undefined, { signal }),
+  updateMyAssistant: (id: string, body: {
+    enabled?: boolean;
+    displayName?: string;
+    bio?: string;
+    allowFreeBusy?: boolean;
+    allowInboxCapture?: boolean;
+  }) => api<{ myAssistant: MemberAssistantInfo }>("PUT", o(id, "/assistants/me"), body),
+  createBot: (id: string, body: {
+    name: string;
+    description?: string;
+    systemPrompt?: string;
+    modelId?: string | null;
+    spaceIds?: string[];
+    enabled?: boolean;
+  }) => api<{ bot: OrgBotInfo }>("POST", o(id, "/assistants/bots"), body),
+  updateBot: (id: string, botId: string, body: Partial<{
+    name: string;
+    description: string;
+    systemPrompt: string;
+    modelId: string | null;
+    spaceIds: string[];
+    enabled: boolean;
+  }>) => api<{ bot: OrgBotInfo }>("PATCH", o(id, `/assistants/bots/${encodeURIComponent(botId)}`), body),
+  deleteBot: (id: string, botId: string) => api<{ ok: boolean }>("DELETE", o(id, `/assistants/bots/${encodeURIComponent(botId)}`)),
+};
+
+export const AssistantInboxAPI = {
+  list: (orgId?: string, status?: string, signal?: AbortSignal) => {
+    const q = new URLSearchParams();
+    if (orgId) q.set("orgId", orgId);
+    if (status) q.set("status", status);
+    const qs = q.toString();
+    return api<{ items: AssistantInboxItem[]; pendingCount: number }>(
+      "GET",
+      `/assistant-inbox${qs ? `?${qs}` : ""}`,
+      undefined,
+      { signal },
+    );
+  },
+  decide: (id: string, action: "approve" | "reject", notifyChannel = true) =>
+    api<{ item: AssistantInboxItem }>("POST", `/assistant-inbox/${encodeURIComponent(id)}/decide`, { action, notifyChannel }),
 };
 
 /// 邀请链接的完整地址（打开后登录、确认加入）

@@ -7,7 +7,11 @@ import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
 import { isDemoVisitor } from "./org/demoRead";
 import { DEMO_ORG_ID } from "./org/demoRoster";
-import { call, orgStub } from "./org/stubs";
+import { ORG_ID } from "./org/model";
+import { call, callerHeaders, orgStub, type Caller } from "./org/stubs";
+import { imEnabled, imRoomStub, orgHubStub } from "./im/stubs";
+import type { ResolvedRtcConfig } from "./rtc/adapter";
+import { createRtcAdapter } from "./rtc/livekit";
 import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
@@ -18,6 +22,8 @@ export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
 export { Directory } from "./org/directory";
 export { Org } from "./org/org";
+export { OrgHub } from "./im/hub";
+export { ImRoom } from "./im/room";
 export { RetrievalShard } from "./rag/retrievalShard";
 
 /// 入口：
@@ -119,6 +125,49 @@ export default {
       return stub.fetch("https://do/internal/dav/" + dav[2], { method: req.method, headers, body });
     }
 
+    // LiveKit Webhook 回调（签名 + SHA-256 摘要校验，不走用户 Cookie）
+    const rtcWebhook = /^\/api\/rtc\/webhook\/([^/]+)$/.exec(url.pathname);
+    if (rtcWebhook && req.method === "POST") {
+      if (!imEnabled(env)) return Response.json({ error: "团队通信未启用" }, { status: 404 });
+      const orgId = decodeURIComponent(rtcWebhook[1]);
+      if (!ORG_ID.test(orgId)) return Response.json({ error: "组织不存在" }, { status: 404 });
+      const bytes = await limitedBody(req, 256 * 1024);
+      if (!bytes) return new Response(null, { status: 413 });
+      const rawBody = new TextDecoder().decode(bytes);
+      const { config } = await call<{ config: ResolvedRtcConfig | null }>(orgStub(env, orgId), "/internal/rtc-config", {})
+        .catch(() => ({ config: null }));
+      if (!config) return Response.json({ error: "未配置音视频服务" }, { status: 404 });
+      const event = await createRtcAdapter(config).verifyWebhook(rawBody, req.headers.get("authorization"));
+      if (!event) return Response.json({ error: "Webhook 验签失败" }, { status: 401 });
+      const colon = event.roomName.indexOf(":");
+      const eventOrg = colon > 0 ? event.roomName.slice(0, colon) : "";
+      const meetingId = colon > 0 ? event.roomName.slice(colon + 1) : "";
+      if (eventOrg !== orgId || !meetingId) return Response.json({ error: "房间归属不匹配" }, { status: 403 });
+      let channelId = "";
+      if (event.roomMetadata) {
+        try {
+          const parsed = JSON.parse(event.roomMetadata) as { channelId?: unknown };
+          if (typeof parsed.channelId === "string") channelId = parsed.channelId;
+        } catch { /* 忽略非 JSON 元数据 */ }
+      }
+      if (!channelId) {
+        const resolved = await call<{ channelId: string | null }>(
+          orgHubStub(env, orgId),
+          "/internal/resolve-meeting-channel",
+          { meetingId },
+        ).catch(() => ({ channelId: null }));
+        channelId = resolved.channelId ?? "";
+      }
+      if (channelId) {
+        await call(imRoomStub(env, orgId, channelId), "/internal/rtc-webhook", {
+          event: event.event,
+          meetingId,
+          participantIdentity: event.participantIdentity ?? null,
+        }).catch(() => undefined);
+      }
+      return Response.json({ ok: true });
+    }
+
     const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";
     if (exchange && (!req.headers.get("authorization")?.startsWith("Bearer ") ||
         (req.headers.has("origin") && req.headers.get("origin") !== url.origin) ||
@@ -141,6 +190,40 @@ export default {
     headers.set("x-session-id", auth.sessionId);
     headers.set("x-session-secret", auth.secret);
     url.searchParams.delete("token");
+    // 团队 IM：/api/o/<orgId>/ws（统一长连）和 /api/o/<orgId>/im/*（会话目录/消息/附件/管理）
+    // 先向 UserAgent 校验会话未被撤销并取回可信 Caller 资料，再直连 OrgHub 或 ImRoom（WS 不经 UserAgent 代理）。
+    const imWs = /^\/api\/o\/([^/]+)\/ws$/.exec(url.pathname);
+    const imApi = /^\/api\/o\/([^/]+)\/im(?:\/(.*))?$/.exec(url.pathname);
+    if (imWs || imApi) {
+      if (!imEnabled(env)) return Response.json({ error: "团队通信未启用" }, { status: 404 });
+      const orgId = decodeURIComponent((imWs ?? imApi)![1]);
+      if (!ORG_ID.test(orgId)) return Response.json({ error: "组织不存在" }, { status: 404 });
+      const verified = await call<{ ok: boolean; caller: Caller; demoVisitor?: boolean }>(
+        userStub(env, auth.userId),
+        "/internal/verify-session",
+        { userId: auth.userId, sessionId: auth.sessionId, secret: auth.secret }
+      ).catch(() => null);
+      if (!verified?.ok || !verified.caller?.userId) {
+        return Response.json({ error: "登录已失效，请重新登录" }, { status: 401 });
+      }
+      if (verified.demoVisitor) {
+        if (imWs || req.method !== "GET") return Response.json({ error: "演示组织仅供查看" }, { status: 403 });
+        if ((imApi?.[2] ?? "") === "rtc-status") return Response.json({ configured: false, provider: null, source: null });
+        return Response.json({ channels: [], onlineUserIds: [], totalUnread: 0, ringing: [] });
+      }
+      const fwd = new Headers(headers);
+      for (const [k, v] of Object.entries(callerHeaders(verified.caller))) fwd.set(k, v);
+      if (imWs) {
+        return orgHubStub(env, orgId).fetch(new Request(url.toString(), { method: req.method, headers: fwd }));
+      }
+      const imRest = (imApi![2] ?? "").split("/").filter(Boolean).map(decodeURIComponent);
+      // /api/o/:orgId/im/channels/:chId/... -> 路由到指定 ImRoom；其余（/channels 列表与创建、/admin/...）-> OrgHub
+      if (imRest[0] === "channels" && imRest.length >= 2) {
+        const chId = imRest[1];
+        return imRoomStub(env, orgId, chId).fetch(new Request(url.toString(), { method: req.method, headers: fwd, body: req.body, redirect: "manual" }));
+      }
+      return orgHubStub(env, orgId).fetch(new Request(url.toString(), { method: req.method, headers: fwd, body: req.body, redirect: "manual" }));
+    }
     // During a rolling deployment an active user object can still serve the old
     // build. Enforce the storage boundary before forwarding any private body.
     const local = env.PERSONAL_STORAGE === "local";

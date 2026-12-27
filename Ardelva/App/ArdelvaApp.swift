@@ -66,6 +66,7 @@ struct ArdelvaApp: App {
         NoteSuggestionStore.shared.attach(cloud: c, notes: n)
         _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c, notes: n)
+        CallManager.shared.attach(cloud: c)
         _store = State(initialValue: s)
         _memory = State(initialValue: m)
         _runner = State(initialValue: r)
@@ -111,6 +112,7 @@ struct ArdelvaApp: App {
                 .task(id: cloud.isSignedIn) {
                     // 没登录（退出了、登录失效了、还没登录过）：系统搜索和桌面小组件里不留笔记和待办
                     guard cloud.isSignedIn else { SpotlightIndex.clear(); WidgetFeed.clear(); Inbox.owner = ""; return }
+                    CallManager.shared.start()
                     Inbox.owner = notes.accountKey
                     SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                     await memory.load()
@@ -139,6 +141,7 @@ struct ArdelvaApp: App {
                     if url.host == "inbox" { importSharedNotes(); runner.importInbox() }
                     // 桌面小组件的几个入口
                     if url.host == "plan" { store.selectedTab = .plan }
+                    if url.host == "team" { CloudPush.shared.openTeam("/team") }
                     if url.host == "new-chat" { store.selectedTab = .chats; store.openConversationID = UUID() }
                     if url.host == "daily", let r = try? notes.openDaily(NoteTemplates.settings(store.settings)) {
                         if let c = r.cursor { notes.pendingCursor[r.path] = c }
@@ -378,8 +381,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        // 云端推送带 convId：打开那个对话；带 notePath（紧急邮件）：打开那篇笔记
+        // 云端推送带 kind=im/call_invite 打开团队会话；带 notePath（紧急邮件）打开那篇笔记；带 convId 打开助理对话
         let info = response.notification.request.content.userInfo
+        if let kind = info["kind"] as? String, kind == "im" || kind == "call_invite" {
+            let path: String = {
+                if let p = info["path"] as? String, p.hasPrefix("/") { return p }
+                if let orgId = info["orgId"] as? String, let channelId = info["channelId"] as? String {
+                    return "/team/\(CloudAPI.segment(orgId))/c/\(CloudAPI.segment(channelId))"
+                }
+                return "/team"
+            }()
+            await MainActor.run { CloudPush.shared.openTeam(path) }
+            return
+        }
         if let path = info["notePath"] as? String {
             await MainActor.run { CloudPush.shared.openNote(path) }
             return

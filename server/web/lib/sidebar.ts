@@ -4,9 +4,9 @@ import { accountKey } from "./account";
 import { create } from "zustand";
 
 export type Section = "conv" | "notes";
-/// 侧栏顶上的三块（同 Claude 桌面版左上角的几个图标）：下面的列表跟着换
-export type Mode = "notes" | "chats" | "plan";
-export const MODES: Mode[] = ["notes", "chats", "plan"];
+/// 侧栏顶上的四块（资料 / 助理 / 团队 / 计划）：下面的列表跟着换
+export type Mode = "notes" | "chats" | "team" | "plan";
+export const MODES: Mode[] = ["notes", "chats", "team", "plan"];
 const MODE = "ardelva.sidebar.mode";
 const LAST_HREF = "ardelva.sidebar.lastHref";
 const RECENT = "ardelva.sidebar.recent";
@@ -22,6 +22,7 @@ export const clampWidth = (w: number) => Math.round(Math.min(MAX_WIDTH, Math.max
 export function modeOf(path: string): Mode | null {
   if (/^\/(notes|tables|templates|skills|spaces)(\/|$)/.test(path)) return "notes";
   if (path === "/" || path === "/chat" || path === "/chats" || path.startsWith("/c/")) return "chats";
+  if (/^\/(team|org|join)(\/|$)/.test(path)) return "team";
   if (/^\/(plan|calendar)(\/|$)/.test(path)) return "plan";
   return null;
 }

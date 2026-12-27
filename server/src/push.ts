@@ -1,0 +1,390 @@
+// 多通道移动端推送（零外部依赖，基于 Web Crypto API，Cloudflare Workers 与私有化 workerd 通用）：
+// 1. iOS APNs Alert（apns）：常规消息、待办、紧急邮件、无 VoIP 令牌时的来电降级提醒
+// 2. iOS PushKit VoIP（apns_voip）：仅用于来电响铃（call_invite）与多端停铃（call_handled），严禁发送普通文本通知
+// 3. Google Play Android FCM HTTP v1（fcm）：使用服务账号 RS256 JWT 换取 OAuth2 令牌，区分高优数据来电与普通通知
+// 4. 非 GMS / 国产 Android 自建保活（selfhost）：走 OrgHub 持久 WebSocket + 前台保活服务，不经第三方推送网关
+
+import { base64ToBytes, bytesToBase64 } from "./secure";
+
+const enc = new TextEncoder();
+const b64url = (u: Uint8Array) =>
+  bytesToBase64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+export type PushChannel = "apns" | "apns_voip" | "fcm" | "selfhost";
+export type PushPlatform = "ios" | "android" | "windows" | "web";
+export type PushKind = "done" | "client_call" | "note" | "im" | "call_invite" | "call_handled";
+
+export interface PushDevice {
+  token: string;
+  environment: string;
+  sessionId?: string | null;
+  channel?: PushChannel;
+  platform?: PushPlatform;
+}
+
+export interface MultiPushConfig {
+  apns?: {
+    key?: string;
+    keyId?: string;
+    teamId?: string;
+    topic?: string;
+    voipTopic?: string;
+  };
+  fcm?: {
+    projectId?: string;
+    clientEmail?: string;
+    privateKey?: string;
+  };
+}
+
+export interface PushMessage {
+  kind: PushKind;
+  title: string;
+  body: string;
+  extra: Record<string, unknown>;
+  /** 用于 call_invite / call_handled 的消息存活秒数（默认来电 45 秒，停铃 15 秒） */
+  ttlSec?: number;
+}
+
+export function apnsConfigured(cfg?: MultiPushConfig["apns"]): cfg is {
+  key: string;
+  keyId: string;
+  teamId: string;
+  topic: string;
+  voipTopic?: string;
+} {
+  return !!(cfg?.key && cfg?.keyId && cfg?.teamId && cfg?.topic);
+}
+
+export function fcmConfigured(cfg?: MultiPushConfig["fcm"]): cfg is {
+  projectId: string;
+  clientEmail: string;
+  privateKey: string;
+} {
+  return !!(cfg?.projectId && cfg?.clientEmail && cfg?.privateKey);
+}
+
+export function anyPushConfigured(cfg: MultiPushConfig): boolean {
+  return apnsConfigured(cfg.apns) || fcmConfigured(cfg.fcm);
+}
+
+export function normalizePushChannel(raw: unknown): PushChannel | null {
+  if (raw === undefined || raw === null || raw === "") return "apns";
+  if (raw === "apns" || raw === "apns_voip" || raw === "fcm" || raw === "selfhost") return raw;
+  return null;
+}
+
+export function normalizePushPlatform(raw: unknown, channel: PushChannel): PushPlatform {
+  if (raw === "ios" || raw === "android" || raw === "windows" || raw === "web") return raw;
+  return channel === "fcm" || channel === "selfhost" ? "android" : "ios";
+}
+
+export function validateDeviceToken(token: unknown, channel: PushChannel): string | null {
+  if (typeof token !== "string") return null;
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+  if (channel === "apns" || channel === "apns_voip") {
+    return /^[0-9a-fA-F]{32,200}$/.test(trimmed) ? trimmed.toLowerCase() : null;
+  }
+  if (channel === "fcm") {
+    return /^[A-Za-z0-9:._-]{32,4096}$/.test(trimmed) ? trimmed : null;
+  }
+  // selfhost 设备安装标识
+  return /^[A-Za-z0-9:._-]{16,256}$/.test(trimmed) ? trimmed : null;
+}
+
+// MARK: PEM 归一化与令牌缓存
+
+function stripPem(pem: string): Uint8Array {
+  const normalized = pem.replace(/\\n/g, "\n");
+  const body = normalized.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  return base64ToBytes(body);
+}
+
+let apnsJwtCache: { cacheKey: string; jwt: string; at: number } | undefined;
+let fcmAccessCache: { cacheKey: string; token: string; expAt: number } | undefined;
+
+export function resetPushTokenCachesForTest() {
+  apnsJwtCache = undefined;
+  fcmAccessCache = undefined;
+}
+
+export async function createApnsJwt(keyP8: string, keyId: string, teamId: string): Promise<string> {
+  const cacheKey = `${teamId}:${keyId}:${keyP8.length}`;
+  if (apnsJwtCache && apnsJwtCache.cacheKey === cacheKey && Date.now() - apnsJwtCache.at < 50 * 60_000) {
+    return apnsJwtCache.jwt;
+  }
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    stripPem(keyP8),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const header = b64url(enc.encode(JSON.stringify({ alg: "ES256", kid: keyId })));
+  const claims = b64url(enc.encode(JSON.stringify({ iss: teamId, iat: Math.floor(Date.now() / 1000) })));
+  const sig = new Uint8Array(
+    await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc.encode(`${header}.${claims}`)),
+  );
+  const jwt = `${header}.${claims}.${b64url(sig)}`;
+  apnsJwtCache = { cacheKey, jwt, at: Date.now() };
+  return jwt;
+}
+
+export async function createFcmServiceAccountJwt(clientEmail: string, privateKeyPem: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    stripPem(privateKeyPem),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64url(enc.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const claims = b64url(
+    enc.encode(
+      JSON.stringify({
+        iss: clientEmail,
+        sub: clientEmail,
+        scope: "https://www.googleapis.com/auth/firebase.messaging",
+        aud: "https://oauth2.googleapis.com/token",
+        iat: now,
+        exp: now + 3600,
+      }),
+    ),
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, key, enc.encode(`${header}.${claims}`)),
+  );
+  return `${header}.${claims}.${b64url(sig)}`;
+}
+
+async function getFcmAccessToken(
+  cfg: { projectId: string; clientEmail: string; privateKey: string },
+  fetchFn: typeof fetch,
+): Promise<string> {
+  const cacheKey = `${cfg.projectId}:${cfg.clientEmail}:${cfg.privateKey.length}`;
+  if (fcmAccessCache && fcmAccessCache.cacheKey === cacheKey && Date.now() < fcmAccessCache.expAt) {
+    return fcmAccessCache.token;
+  }
+  const assertion = await createFcmServiceAccountJwt(cfg.clientEmail, cfg.privateKey);
+  const resp = await fetchFn("https://oauth2.googleapis.com/token", {
+    signal: AbortSignal.timeout(15_000),
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }).toString(),
+  });
+  if (!resp.ok) {
+    throw new Error(`FCM OAuth2 failed: HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+  if (!data.access_token) throw new Error("FCM OAuth2 missing access_token");
+  const ttlMs = Math.max(60_000, ((data.expires_in ?? 3600) - 300) * 1000);
+  fcmAccessCache = { cacheKey, token: data.access_token, expAt: Date.now() + ttlMs };
+  return data.access_token;
+}
+
+// MARK: APNs Alert & VoIP
+
+async function sendApnsAlert(
+  cfg: NonNullable<MultiPushConfig["apns"]>,
+  device: PushDevice,
+  msg: PushMessage,
+  fetchFn: typeof fetch,
+): Promise<boolean> {
+  if (!apnsConfigured(cfg)) return true;
+  const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
+  const jwt = await createApnsJwt(cfg.key, cfg.keyId, cfg.teamId);
+  const headers: Record<string, string> = {
+    authorization: `bearer ${jwt}`,
+    "apns-topic": cfg.topic,
+    "apns-push-type": "alert",
+    "apns-priority": "10",
+    "content-type": "application/json",
+  };
+  if (msg.ttlSec && msg.ttlSec > 0) {
+    headers["apns-expiration"] = String(Math.floor(Date.now() / 1000) + msg.ttlSec);
+  }
+  const resp = await fetchFn(`https://${host}/3/device/${device.token}`, {
+    signal: AbortSignal.timeout(15_000),
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      aps: {
+        alert: { title: msg.title, body: msg.body },
+        sound: "default",
+        "thread-id": String(msg.extra.convId ?? ""),
+      },
+      ...msg.extra,
+    }),
+  });
+  if (resp.status === 410 || resp.status === 400) {
+    const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
+    if (resp.status === 410 || reason === "BadDeviceToken") return false;
+  }
+  return true;
+}
+
+async function sendApnsVoip(
+  cfg: NonNullable<MultiPushConfig["apns"]>,
+  device: PushDevice,
+  msg: PushMessage,
+  fetchFn: typeof fetch,
+): Promise<boolean> {
+  if (!apnsConfigured(cfg)) return true;
+  // Apple PushKit 政策：VoIP 推送通道严禁发送非通话消息
+  if (msg.kind !== "call_invite" && msg.kind !== "call_handled") return true;
+  const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
+  const jwt = await createApnsJwt(cfg.key, cfg.keyId, cfg.teamId);
+  const voipTopic = cfg.voipTopic?.trim() || `${cfg.topic}.voip`;
+  const ttl = msg.ttlSec ?? (msg.kind === "call_invite" ? 45 : 15);
+  const resp = await fetchFn(`https://${host}/3/device/${device.token}`, {
+    signal: AbortSignal.timeout(15_000),
+    method: "POST",
+    headers: {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": voipTopic,
+      "apns-push-type": "voip",
+      "apns-priority": "10",
+      "apns-expiration": String(Math.floor(Date.now() / 1000) + ttl),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      kind: msg.kind,
+      title: msg.title,
+      body: msg.body,
+      ...msg.extra,
+    }),
+  });
+  if (resp.status === 410 || resp.status === 400) {
+    const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
+    if (resp.status === 410 || reason === "BadDeviceToken") return false;
+  }
+  return true;
+}
+
+// MARK: FCM HTTP v1
+
+function stringifyData(obj: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null) continue;
+    out[k] = typeof v === "string" ? v : String(v);
+  }
+  return out;
+}
+
+async function sendFcmPush(
+  cfg: NonNullable<MultiPushConfig["fcm"]>,
+  device: PushDevice,
+  msg: PushMessage,
+  fetchFn: typeof fetch,
+): Promise<boolean> {
+  if (!fcmConfigured(cfg)) return true;
+  const accessToken = await getFcmAccessToken(cfg, fetchFn);
+  const isCallSignal = msg.kind === "call_invite" || msg.kind === "call_handled";
+  const data = stringifyData({
+    kind: msg.kind,
+    title: msg.title,
+    body: msg.body,
+    ...msg.extra,
+  });
+
+  const android: Record<string, unknown> = {
+    priority: "HIGH",
+  };
+  if (isCallSignal) {
+    const ttl = msg.ttlSec ?? (msg.kind === "call_invite" ? 45 : 15);
+    android.ttl = `${ttl}s`;
+  } else {
+    android.notification = {
+      channel_id: msg.kind === "im" ? "im" : "runs",
+    };
+  }
+
+  const fcmMessage: Record<string, unknown> = {
+    token: device.token,
+    data,
+    android,
+  };
+  // 来电与停铃使用 data-only 高优消息唤醒客户端，普通消息附带系统通知栏字段
+  if (!isCallSignal) {
+    fcmMessage.notification = { title: msg.title, body: msg.body };
+  }
+
+  const resp = await fetchFn(
+    `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/messages:send`,
+    {
+      signal: AbortSignal.timeout(15_000),
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ message: fcmMessage }),
+    },
+  );
+  if (resp.status === 404 || resp.status === 400) {
+    const errBody = (await resp.json().catch(() => ({}))) as {
+      error?: { status?: string; details?: Array<{ errorCode?: string }> };
+    };
+    const status = errBody.error?.status;
+    const fcmCode = errBody.error?.details?.find((d) => d.errorCode)?.errorCode;
+    if (resp.status === 404 || status === "NOT_FOUND" || fcmCode === "UNREGISTERED") return false;
+  }
+  return true;
+}
+
+// MARK: 统一多通道路由
+
+/// 向目标设备集合路由推送，返回已失效需要删除的设备 token 列表。
+export async function dispatchPushBatch(
+  cfg: MultiPushConfig,
+  devices: PushDevice[],
+  msg: PushMessage,
+  fetchFn: typeof fetch = fetch,
+): Promise<string[]> {
+  if (!devices.length || !anyPushConfigured(cfg)) return [];
+  const invalidTokens: string[] = [];
+
+  // 统计哪些会话（或全局）已登记 APNs VoIP 令牌，避免同一台 iOS 设备同时弹出普通通知与 CallKit 来电界面
+  const voipSessions = new Set<string>();
+  let hasAnyVoip = false;
+  for (const d of devices) {
+    if ((d.channel ?? "apns") === "apns_voip") {
+      hasAnyVoip = true;
+      if (d.sessionId) voipSessions.add(d.sessionId);
+    }
+  }
+
+  for (const d of devices) {
+    const channel: PushChannel = d.channel ?? "apns";
+    try {
+      let ok = true;
+      if (channel === "selfhost") {
+        // 非 GMS / 国产 Android 自建保活：依赖 OrgHub WS 与客户端前景保活服务，不走 APNs/FCM
+        continue;
+      } else if (channel === "apns_voip") {
+        if (msg.kind !== "call_invite" && msg.kind !== "call_handled") continue;
+        ok = await sendApnsVoip(cfg.apns ?? {}, d, msg, fetchFn);
+      } else if (channel === "fcm") {
+        ok = await sendFcmPush(cfg.fcm ?? {}, d, msg, fetchFn);
+      } else {
+        // 标准 APNs Alert
+        if (msg.kind === "call_handled") continue;
+        if (msg.kind === "call_invite") {
+          const coveredByVoip = d.sessionId ? voipSessions.has(d.sessionId) : hasAnyVoip;
+          if (coveredByVoip) continue;
+        }
+        ok = await sendApnsAlert(cfg.apns ?? {}, d, msg, fetchFn);
+      }
+      if (!ok) invalidTokens.push(d.token);
+    } catch (e) {
+      console.error(`push failed (${channel}/${msg.kind})`, e);
+    }
+  }
+  return invalidTokens;
+}

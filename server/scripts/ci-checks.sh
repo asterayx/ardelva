@@ -43,6 +43,7 @@ case "${1:-}" in
   api)
     bash test/backup.sh
     npm run test:e2e
+    npm run test:im
     node --import tsx test/fact-clock.mjs
     node --import tsx test/rag-index-workerd.mjs
     node --import tsx test/kb-fts-workerd.mjs

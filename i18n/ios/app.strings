@@ -107,3 +107,7 @@
 "新对话、今日手帐、记一条灵感。" = "New chat, today's journal, jot an idea.";
 "整理会议纪要" = "Write up meeting notes";
 "回复报价" = "Reply to the quote";
+
+// 团队一级模块
+"团队" = "Team";
+"消息" = "Messages";

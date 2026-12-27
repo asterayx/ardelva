@@ -13,7 +13,14 @@ import { documentName, type Entry, type SpaceData } from "./spaceTypes";
 import { demoContacts, applyDemoNames, type DemoContacts } from "./demoRoster";
 import { enableDemoSearch, parallelSearchReady } from "./demoSearch";
 import { demoReadAllowed, demoAIPreparation, isDemoVisitor } from "./demoRead";
-import { initRoster, deletionBlock, removeGroup } from "./roster";
+import { initRoster, deletionBlock, removeGroup, rosterVersion } from "./roster";
+import { orgHubStub } from "../im/stubs";
+import {
+  actorAssistantOwnerId, actorBotId, orgBotActor, userAssistantActor,
+  type MemberAssistantInfo, type OrgBotInfo,
+} from "../im/types";
+import { normalizeLiveKitUrls, resolveDeploymentRtcConfig, type ResolvedRtcConfig } from "../rtc/adapter";
+import { createRtcAdapter } from "../rtc/livekit";
 import { activeService as retrievalService } from "../memory/retrieval";
 import { KnowledgeIndex, indexGeneration, signatureFor } from "./knowledgeIndex";
 import { ShardCoordinator } from "./shardCoordinator";
@@ -42,7 +49,7 @@ import { SpaceError, type Form } from "./spaceTables";
 import { DirectoryQueue, flushNotifications } from "./sync";
 import { recordUsage } from "./usage";
 import { DurableObject } from "cloudflare:workers";
-import type { Env, UserConfig } from "../types";
+import type { Env, Provider, UserConfig } from "../types";
 import { emptyConfig } from "../types";
 import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from "../configsync";
 import { SecretBox } from "../secure";
@@ -64,6 +71,28 @@ const SECRET_KEY = /^(provider|service|tool|mcp)\.[A-Za-z0-9-]+$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type MemberRow = { user_id: string; email: string | null; name: string | null; role: OrgRole; joined: number; status: string };
+type OrgBotRow = {
+  id: string;
+  name: string;
+  avatar: string | null;
+  description: string;
+  system_prompt: string;
+  model_id: string | null;
+  space_ids: string;
+  enabled: number;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+};
+type MemberAssistantRow = {
+  user_id: string;
+  enabled: number;
+  display_name: string;
+  bio: string;
+  allow_freebusy: number;
+  allow_inbox_capture: number;
+  updated_at: number;
+};
 
 class HttpError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -100,6 +129,28 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS team_metrics(day TEXT,model TEXT,attempts INTEGER DEFAULT 0,completed INTEGER DEFAULT 0,failed INTEGER DEFAULT 0,elapsed INTEGER DEFAULT 0,PRIMARY KEY(day,model));
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
+      CREATE TABLE IF NOT EXISTS org_bots (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        avatar TEXT,
+        description TEXT NOT NULL DEFAULT '',
+        system_prompt TEXT NOT NULL DEFAULT '',
+        model_id TEXT,
+        space_ids TEXT NOT NULL DEFAULT '[]',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS member_assistants (
+        user_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        display_name TEXT NOT NULL DEFAULT '',
+        bio TEXT NOT NULL DEFAULT '',
+        allow_freebusy INTEGER NOT NULL DEFAULT 0,
+        allow_inbox_capture INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", this.thinEnabled);
@@ -385,10 +436,17 @@ export class Org extends DurableObject<Env> {
       if ((normEmail(caller.email) || null) !== me.email || (caller.name && caller.name !== me.name)) {
         this.sql.exec("UPDATE members SET email = ?, name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
       }
+      const beforeRoster = rosterVersion(this.sql);
       const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
       // File storage has its own commit protocol. The organization
       // queue is for directory and membership changes and has its own alarm.
       if (req.method !== "GET" && res.ok && !m[2]?.startsWith("/spaces/")) await this.syncCommitted();
+      if (req.method !== "GET" && res.ok && this.env.ORG_HUB && this.id && rosterVersion(this.sql) !== beforeRoster) {
+        this.ctx.waitUntil(
+          call(orgHubStub(this.env, this.id), "/internal/roster-sync", { orgId: this.id })
+            .catch(e => console.error("org hub roster-sync", e))
+        );
+      }
       return res;
     } catch (e) {
       if (e instanceof TableError) return fail(e.message, 400);
@@ -696,8 +754,506 @@ export class Org extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => recordUsage(this.sql, uid, b));
         return json({ ok: true });
       }
+      case "/internal/im-access": {
+        const uid = String(b.userId ?? "");
+        const me = uid ? this.member(uid) : null;
+        const rows = this.sql.exec<{ user_id: string; name: string | null; email: string | null; status: string }>(
+          "SELECT user_id, name, email, status FROM members"
+        ).toArray();
+        const members: Record<string, { name: string; email: string | null; status: string }> = {};
+        for (const r of rows) {
+          members[r.user_id] = { name: r.name || r.email || r.user_id, email: r.email, status: r.status };
+        }
+        const bots: Record<string, { id: string; name: string; enabled: boolean }> = {};
+        for (const bot of this.listOrgBots(true)) {
+          bots[bot.id] = { id: bot.id, name: bot.name, enabled: bot.enabled };
+        }
+        const memberAssistants: Record<string, { userId: string; ownerName: string; displayName: string; enabled: boolean; allowFreeBusy: boolean; allowInboxCapture: boolean }> = {};
+        for (const ma of this.listMemberAssistants(true)) {
+          memberAssistants[ma.userId] = {
+            userId: ma.userId,
+            ownerName: ma.ownerName,
+            displayName: ma.displayName,
+            enabled: ma.enabled,
+            allowFreeBusy: ma.allowFreeBusy,
+            allowInboxCapture: ma.allowInboxCapture,
+          };
+        }
+        return json({
+          active: !!me,
+          role: me?.role ?? null,
+          rosterVersion: rosterVersion(this.sql),
+          members,
+          bots,
+          memberAssistants,
+        });
+      }
+      case "/internal/im-bot-context": {
+        const botActorId = String(b.botActorId ?? "");
+        const humanUserIds: string[] = Array.isArray(b.humanUserIds) ? b.humanUserIds.map(String).filter(Boolean) : [];
+        const botId = actorBotId(botActorId);
+        const ownerUserId = actorAssistantOwnerId(botActorId);
+        if (!botId && !ownerUserId) return fail("无效的助手标识", 400);
+
+        let botMeta: {
+          actorId: string;
+          actorType: "org_bot" | "user_assistant";
+          name: string;
+          description: string;
+          systemPrompt: string;
+          ownerUserId?: string;
+          ownerName?: string;
+          allowFreeBusy: boolean;
+          allowInboxCapture: boolean;
+          spaceWhitelist: string[] | null;
+          modelId?: string | null;
+        } | null = null;
+
+        if (botId) {
+          const row = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).toArray()[0];
+          if (!row || !row.enabled) return fail("组织助手未启用或不存在", 404);
+          botMeta = {
+            actorId: botActorId,
+            actorType: "org_bot",
+            name: row.name,
+            description: row.description,
+            systemPrompt: row.system_prompt,
+            allowFreeBusy: false,
+            allowInboxCapture: false,
+            spaceWhitelist: this.parseSpaceIds(row.space_ids),
+            modelId: row.model_id,
+          };
+        } else if (ownerUserId) {
+          const owner = this.member(ownerUserId);
+          if (!owner) return fail("助理所属成员已不在组织中", 403);
+          const row = this.sql.exec<MemberAssistantRow>(
+            "SELECT * FROM member_assistants WHERE user_id = ?",
+            ownerUserId,
+          ).toArray()[0];
+          if (!row || !row.enabled) return fail("成员未开启对外助理", 403);
+          const ownerName = owner.name || owner.email || owner.user_id;
+          botMeta = {
+            actorId: botActorId,
+            actorType: "user_assistant",
+            name: row.display_name.trim() || `${ownerName}的助理`,
+            description: row.bio,
+            systemPrompt: row.bio,
+            ownerUserId,
+            ownerName,
+            allowFreeBusy: !!row.allow_freebusy,
+            allowInboxCapture: !!row.allow_inbox_capture,
+            spaceWhitelist: null,
+            modelId: null,
+          };
+        }
+        if (!botMeta) return fail("助手不存在", 404);
+
+        const resolvedProvider = await this.resolveBotProvider(botMeta.modelId);
+        if (!resolvedProvider) return fail("组织尚未配置可用的模型服务", 400);
+
+        const scope = this.computeImRagScope(humanUserIds, botMeta.ownerUserId ?? null, botMeta.spaceWhitelist);
+        return json({
+          orgName: this.name,
+          bot: {
+            actorId: botMeta.actorId,
+            actorType: botMeta.actorType,
+            name: botMeta.name,
+            description: botMeta.description,
+            systemPrompt: botMeta.systemPrompt,
+            ownerUserId: botMeta.ownerUserId ?? null,
+            ownerName: botMeta.ownerName ?? null,
+            allowFreeBusy: botMeta.allowFreeBusy,
+            allowInboxCapture: botMeta.allowInboxCapture,
+          },
+          provider: resolvedProvider.provider,
+          apiKey: resolvedProvider.apiKey,
+          allowedSpaceCount: scope.rooms.length,
+        });
+      }
+      case "/internal/im-bot-rag": {
+        if (!spacesEnabled(this.env)) return json({ sources: [], allowedSpaceCount: 0, partial: false });
+        const botActorId = String(b.botActorId ?? "");
+        const humanUserIds: string[] = Array.isArray(b.humanUserIds) ? b.humanUserIds.map(String).filter(Boolean) : [];
+        const query = typeof b.query === "string" ? b.query.trim() : "";
+        const triggerUserId = String(b.triggerUserId ?? "");
+        if (!query || query.length > 500) return fail("检索词需要 1 至 500 个字", 400);
+
+        const botId = actorBotId(botActorId);
+        const ownerUserId = actorAssistantOwnerId(botActorId);
+        let whitelist: string[] | null = null;
+        if (botId) {
+          const row = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).toArray()[0];
+          if (!row || !row.enabled) return fail("组织助手未启用", 403);
+          whitelist = this.parseSpaceIds(row.space_ids);
+        } else if (ownerUserId) {
+          const owner = this.member(ownerUserId);
+          const row = this.sql.exec<MemberAssistantRow>("SELECT * FROM member_assistants WHERE user_id = ?", ownerUserId).toArray()[0];
+          if (!owner || !row || !row.enabled) return fail("成员助理未启用", 403);
+        } else {
+          return fail("无效的助手标识", 400);
+        }
+
+        const result = await this.searchImIntersectionRag({
+          humanUserIds,
+          ownerUserId,
+          whitelist,
+          query,
+        });
+        if (triggerUserId) {
+          this.audit(triggerUserId, "im.bot.rag", botActorId, result.sources.map((s) => s.id).join(",").slice(0, 200));
+        }
+        return json(result);
+      }
+      case "/internal/im-bot-usage": {
+        const uid = String(b.userId ?? "");
+        const logId = String(b.logId ?? "");
+        const botActorId = String(b.botActorId ?? "");
+        const channelId = String(b.channelId ?? "");
+        if (uid && logId) {
+          this.ctx.storage.transactionSync(() => {
+            recordUsage(this.sql, uid, {
+              logId,
+              orgId: this.id,
+              day: new Date().toISOString().slice(0, 10),
+              inputTokens: Number(b.inputTokens ?? 0) || 0,
+              outputTokens: Number(b.outputTokens ?? 0) || 0,
+            });
+            this.audit(
+              uid,
+              "im.bot.run",
+              botActorId || channelId || null,
+              `${channelId} · ${String(b.status ?? "done")}`.slice(0, 200),
+            );
+          });
+        }
+        return json({ ok: true });
+      }
+      case "/internal/im-depts": {
+        const activeSet = new Set(this.activeMembers().map(m => m.user_id));
+        const mem = new Map<string, string[]>();
+        for (const r of this.sql.exec<{ group_id: string; user_id: string }>("SELECT group_id, user_id FROM group_members").toArray()) {
+          if (!activeSet.has(r.user_id)) continue;
+          mem.set(r.group_id, [...(mem.get(r.group_id) ?? []), r.user_id]);
+        }
+        const departments = this.sql.exec<{ id: string; name: string }>(
+          "SELECT id, name FROM groups ORDER BY name"
+        ).toArray().map(g => ({ id: g.id, name: g.name, members: mem.get(g.id) ?? [] }));
+        return json({ departments });
+      }
+      case "/internal/im-audit": {
+        const actor = String(b.actor ?? "");
+        const action = String(b.action ?? "");
+        if (!actor || !action.startsWith("im.")) return fail("审计事件无效");
+        this.audit(actor, action, b.target ? String(b.target) : null, b.detail ? String(b.detail).slice(0, 200) : undefined);
+        return json({ ok: true });
+      }
+      case "/internal/rtc-config": {
+        const serviceId = typeof b.serviceId === "string" && b.serviceId.trim() ? b.serviceId.trim() : undefined;
+        const config = await this.resolveRtcConfig(serviceId);
+        return json({ config });
+      }
     }
     return fail("接口不存在", 404);
+  }
+
+  private parseSpaceIds(raw: string): string[] {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? [...new Set(parsed.filter((x): x is string => typeof x === "string" && !!x.trim()))] : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private toOrgBotInfo(r: OrgBotRow): OrgBotInfo {
+    return {
+      id: r.id,
+      actorId: orgBotActor(r.id),
+      name: r.name,
+      avatar: r.avatar,
+      description: r.description,
+      systemPrompt: r.system_prompt,
+      modelId: r.model_id,
+      spaceIds: this.parseSpaceIds(r.space_ids),
+      enabled: !!r.enabled,
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  private listOrgBots(includeDisabled = false): OrgBotInfo[] {
+    const rows = this.sql.exec<OrgBotRow>(
+      includeDisabled
+        ? "SELECT * FROM org_bots ORDER BY created_at ASC"
+        : "SELECT * FROM org_bots WHERE enabled = 1 ORDER BY created_at ASC",
+    ).toArray();
+    return rows.map((r) => this.toOrgBotInfo(r));
+  }
+
+  private listMemberAssistants(includeDisabled = false): MemberAssistantInfo[] {
+    const rows = this.sql.exec<MemberAssistantRow & { member_name: string | null; member_email: string | null }>(
+      `SELECT ma.*, m.name AS member_name, m.email AS member_email
+       FROM member_assistants ma
+       JOIN members m ON m.user_id = ma.user_id AND m.status = 'active'
+       ${includeDisabled ? "" : "WHERE ma.enabled = 1"}
+       ORDER BY COALESCE(NULLIF(ma.display_name, ''), NULLIF(m.name, ''), m.user_id) ASC`,
+    ).toArray();
+    return rows.map((r) => {
+      const ownerName = r.member_name || r.member_email || r.user_id;
+      return {
+        userId: r.user_id,
+        actorId: userAssistantActor(r.user_id),
+        ownerName,
+        enabled: !!r.enabled,
+        displayName: r.display_name.trim() || `${ownerName}的助理`,
+        bio: r.bio,
+        allowFreeBusy: !!r.allow_freebusy,
+        allowInboxCapture: !!r.allow_inbox_capture,
+        updatedAt: r.updated_at,
+      };
+    });
+  }
+
+  private myMemberAssistant(me: MemberRow): MemberAssistantInfo {
+    const ownerName = me.name || me.email || me.user_id;
+    const row = this.sql.exec<MemberAssistantRow>(
+      "SELECT * FROM member_assistants WHERE user_id = ?",
+      me.user_id,
+    ).toArray()[0];
+    if (!row) {
+      return {
+        userId: me.user_id,
+        actorId: userAssistantActor(me.user_id),
+        ownerName,
+        enabled: false,
+        displayName: `${ownerName}的助理`,
+        bio: "",
+        allowFreeBusy: false,
+        allowInboxCapture: false,
+        updatedAt: 0,
+      };
+    }
+    return {
+      userId: me.user_id,
+      actorId: userAssistantActor(me.user_id),
+      ownerName,
+      enabled: !!row.enabled,
+      displayName: row.display_name.trim() || `${ownerName}的助理`,
+      bio: row.bio,
+      allowFreeBusy: !!row.allow_freebusy,
+      allowInboxCapture: !!row.allow_inbox_capture,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private async resolveBotProvider(preferredModelId?: string | null): Promise<{ provider: Provider; apiKey: string } | null> {
+    const cfg = this.config();
+    const usable = cfg.providers.filter((p) => !!p.model?.trim());
+    if (!usable.length) return null;
+    let chosen: Provider | undefined;
+    if (preferredModelId?.trim()) {
+      const pref = preferredModelId.trim();
+      chosen = usable.find((p) => p.id === pref || p.model === pref);
+    }
+    if (!chosen && cfg.selectedProviderID) {
+      chosen = usable.find((p) => p.id === cfg.selectedProviderID);
+    }
+    if (!chosen) chosen = usable[0];
+    const apiKey = await this.readSecret("provider." + chosen.id);
+    return { provider: chosen, apiKey };
+  }
+
+  /** D10：计算群内全体人类成员可读空间的严格交集 + 隐藏文档的并集；org_bot 额外与管理员空间白名单取交集 */
+  private computeImRagScope(
+    humanUserIds: string[],
+    ownerUserId: string | null,
+    spaceWhitelist: string[] | null,
+  ): { rooms: string[]; denied: string[] } {
+    const participants = [...new Set([...humanUserIds, ...(ownerUserId ? [ownerUserId] : [])])];
+    if (!participants.length) return { rooms: [], denied: [] };
+    if (spaceWhitelist !== null && spaceWhitelist.length === 0) return { rooms: [], denied: [] };
+
+    let allowed: Set<string> | undefined;
+    const denied = new Set<string>();
+    for (const uid of participants) {
+      const member = this.member(uid);
+      if (!member) return { rooms: [], denied: [] };
+      const admin = isAdmin(member.role);
+      const readable = new Set(this.spaces.readableRooms(uid, admin).map((s) => s.id));
+      if (!allowed) {
+        allowed = readable;
+      } else {
+        const next = new Set<string>();
+        for (const id of allowed) if (readable.has(id)) next.add(id);
+        allowed = next;
+      }
+      for (const h of this.spaces.hidden(uid, admin)) denied.add(h);
+    }
+    let rooms = allowed ? [...allowed] : [];
+    if (spaceWhitelist !== null) {
+      const wl = new Set(spaceWhitelist);
+      rooms = rooms.filter((id) => wl.has(id));
+    }
+    return { rooms, denied: [...denied] };
+  }
+
+  private async searchImIntersectionRag(params: {
+    humanUserIds: string[];
+    ownerUserId: string | null;
+    whitelist: string[] | null;
+    query: string;
+  }): Promise<{
+    sources: { id: string; space: string; spaceName: string; title: string; excerpt: string }[];
+    allowedSpaceCount: number;
+    partial: boolean;
+  }> {
+    const scope = () => this.computeImRagScope(params.humanUserIds, params.ownerUserId, params.whitelist);
+    const first = scope();
+    if (!first.rooms.length) return { sources: [], allowedSpaceCount: 0, partial: false };
+
+    const validate = (docs: Passage[]) => {
+      const now = scope();
+      const deniedSet = new Set(now.denied);
+      const refs = docs.map((d) => [d.id, d.space, d.rev]);
+      if (
+        docs.some((d) => deniedSet.has(d.id) || !now.rooms.includes(d.space)) ||
+        (refs.length > 0 &&
+          this.sql
+            .exec(
+              `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
+                SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
+                AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
+                AND deleted=0 AND (kind!='memory' OR ${activeFact})
+              ) LIMIT 1`,
+              JSON.stringify(refs),
+            )
+            .toArray().length > 0)
+      ) {
+        throw new SpaceError("知识或权限已更改，请重新检索", 409);
+      }
+    };
+
+    if (this.index) {
+      const { docs, partial, complete } = this.ctx.storage.transactionSync(() =>
+        candidates(this.sql, first.rooms, params.query, first.denied),
+      );
+      const config = this.asUserConfig(this.config());
+      const result = await rankPassages(
+        this.sql,
+        docs,
+        params.query,
+        config,
+        (k) => this.readSecret(k),
+        validate,
+        first.rooms,
+        first.denied,
+        complete,
+        AbortSignal.timeout(12_000),
+        Number(this.env.ORG_VECTOR_LIMIT),
+      );
+      validate(result.sources);
+      return {
+        sources: result.sources.slice(0, 6).map((s) => ({
+          id: s.id,
+          space: s.space,
+          spaceName: s.room,
+          title: s.title,
+          excerpt: s.text.slice(0, 600),
+        })),
+        allowedSpaceCount: first.rooms.length,
+        partial: partial || result.partial,
+      };
+    }
+
+    // 多组织模式未建 team_passages 时直接按交集权限做安全的实时文本检索
+    const rows = this.sql
+      .exec<{ id: string; space: string; room: string; rev: number; title: string; text: string }>(
+        `SELECT i.id, i.space, s.name AS room, i.rev, i.title, COALESCE(v.text, '') AS text
+         FROM space_items i
+         JOIN spaces s ON s.id = i.space
+         LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+         WHERE s.archived = 0
+           AND i.deleted = 0
+           AND i.kind IN ('note', 'meeting', 'memory')
+           AND (i.kind != 'memory' OR ${activeFact})
+           AND i.space IN (SELECT value FROM json_each(?))
+           AND i.id NOT IN (SELECT value FROM json_each(?))
+         ORDER BY i.modified DESC
+         LIMIT 60`,
+        JSON.stringify(first.rooms),
+        JSON.stringify(first.denied),
+      )
+      .toArray();
+    const tokens = params.query
+      .toLowerCase()
+      .split(/[\s,，。！？、；：()（）]+/)
+      .filter((t) => t.length >= 2)
+      .slice(0, 12);
+    const scored = rows
+      .map((r) => {
+        const hay = `${r.title}\n${r.text}`.toLowerCase();
+        let score = 0;
+        if (hay.includes(params.query.toLowerCase())) score += 5;
+        for (const t of tokens) {
+          if (hay.includes(t)) score += 2;
+        }
+        return { row: r, score };
+      })
+      .filter((x) => x.score > 0 || tokens.length === 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6);
+    const passages: Passage[] = scored.map(({ row }) => ({
+      space: row.space,
+      room: row.room,
+      id: row.id,
+      rev: row.rev,
+      title: row.title,
+      part: 0,
+      text: row.text,
+    }));
+    validate(passages);
+    return {
+      sources: passages.map((s) => ({
+        id: s.id,
+        space: s.space,
+        spaceName: s.room,
+        title: s.title,
+        excerpt: s.text.slice(0, 600),
+      })),
+      allowedSpaceCount: first.rooms.length,
+      partial: false,
+    };
+  }
+
+  private async resolveRtcConfig(serviceId?: string): Promise<ResolvedRtcConfig | null> {
+    const cfg = this.config();
+    const rtcServices = cfg.services.filter((s) => s.kind === "livekit");
+    let chosen = serviceId
+      ? rtcServices.find((s) => s.id.toUpperCase() === serviceId.toUpperCase())
+      : (() => {
+          const activeId = cfg.activeServiceIDs?.rtc?.toUpperCase();
+          return (activeId ? rtcServices.find((s) => s.id.toUpperCase() === activeId) : null) ?? rtcServices[0];
+        })();
+    if (chosen) {
+      const urls = normalizeLiveKitUrls(chosen.baseURL ?? "");
+      const apiKey = (chosen.apiKey ?? "").trim();
+      const apiSecret = (await this.readSecret("service." + chosen.id))?.trim() ?? "";
+      if (urls && apiKey && apiSecret) {
+        return {
+          provider: "livekit",
+          url: urls.wsUrl,
+          httpUrl: urls.httpUrl,
+          apiKey,
+          apiSecret,
+          source: "org",
+          serviceId: chosen.id,
+        };
+      }
+      if (serviceId) return null;
+    }
+    if (serviceId) return null;
+    return resolveDeploymentRtcConfig(this.env);
   }
 
   private deleteInvite(id: string, email: string) {
@@ -1039,10 +1595,15 @@ export class Org extends DurableObject<Env> {
           this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);
+          this.sql.exec("UPDATE member_assistants SET enabled = 0, updated_at = ? WHERE user_id = ?", Date.now(), uid);
           this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
           this.queue.add({ kind: "member", userId: uid, role: null });
           this.notify([uid]);
         });
+        if (this.env.ORG_HUB && this.id) {
+          await call(orgHubStub(this.env, this.id), "/internal/member-revoked", { orgId: this.id, userId: uid })
+            .catch(e => console.error("org hub member-revoked", e));
+        }
         return json({ ok: true });
       }
       if (seg.length === 3 && seg[2] === "restore" && m === "POST") {
@@ -1050,6 +1611,187 @@ export class Org extends DurableObject<Env> {
         if (!target || target.status !== "removed") return fail("成员不存在", 404);
         this.ctx.storage.transactionSync(() => this.addMember({ userId: uid, email: target.email, emailVerified: false, name: target.name }, "member", "restore", actor));
         return json({ ok: true });
+      }
+    }
+
+    // 组织公共助手 & 成员个人对外助理（D9/D10）
+    if (seg[0] === "assistants") {
+      if (seg.length === 1 && m === "GET") {
+        const spaces = admin && spacesEnabled(this.env)
+          ? this.spaces.readableRooms(actor, true).map((s) => ({ id: s.id, name: s.name }))
+          : [];
+        const models = admin
+          ? this.config().providers.filter((p) => !!p.model?.trim()).map((p) => ({ id: p.id, name: p.name, model: p.model }))
+          : [];
+        return json({
+          bots: this.listOrgBots(admin),
+          memberAssistants: this.listMemberAssistants(false),
+          myAssistant: this.myMemberAssistant(me),
+          spaces,
+          models,
+        });
+      }
+      if (seg.length === 2 && seg[1] === "me" && m === "PUT") {
+        if (viewer) return fail("演示组织仅供查看", 403);
+        const b = body<{
+          enabled?: boolean;
+          displayName?: string;
+          bio?: string;
+          allowFreeBusy?: boolean;
+          allowInboxCapture?: boolean;
+        }>();
+        const prev = this.myMemberAssistant(me);
+        const enabled = typeof b.enabled === "boolean" ? b.enabled : prev.enabled;
+        const displayName = typeof b.displayName === "string" ? b.displayName.trim().slice(0, 60) : prev.displayName;
+        const bio = typeof b.bio === "string" ? b.bio.trim().slice(0, 500) : prev.bio;
+        const allowFreeBusy = typeof b.allowFreeBusy === "boolean" ? b.allowFreeBusy : prev.allowFreeBusy;
+        const allowInboxCapture = typeof b.allowInboxCapture === "boolean" ? b.allowInboxCapture : prev.allowInboxCapture;
+        const now = Date.now();
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec(
+            `INSERT INTO member_assistants (user_id, enabled, display_name, bio, allow_freebusy, allow_inbox_capture, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               enabled = excluded.enabled,
+               display_name = excluded.display_name,
+               bio = excluded.bio,
+               allow_freebusy = excluded.allow_freebusy,
+               allow_inbox_capture = excluded.allow_inbox_capture,
+               updated_at = excluded.updated_at`,
+            actor,
+            enabled ? 1 : 0,
+            displayName,
+            bio,
+            allowFreeBusy ? 1 : 0,
+            allowInboxCapture ? 1 : 0,
+            now,
+          );
+          this.audit(
+            actor,
+            "assistant.self.update",
+            userAssistantActor(actor),
+            `enabled=${enabled ? 1 : 0} freebusy=${allowFreeBusy ? 1 : 0} inbox=${allowInboxCapture ? 1 : 0}`,
+          );
+        });
+        if (prev.enabled && !enabled && this.env.ORG_HUB && this.id) {
+          await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
+            orgId: this.id,
+            botActorId: userAssistantActor(actor),
+            removeFromRooms: false,
+          }).catch((e) => console.error("org hub bot-revoked", e));
+        }
+        return json({ myAssistant: this.myMemberAssistant(me) });
+      }
+      if (seg[1] === "bots") {
+        needAdmin();
+        if (viewer) return fail("演示组织仅供查看", 403);
+        const sanitizeSpaces = (raw: unknown): string[] => {
+          if (!Array.isArray(raw)) return [];
+          const valid = new Set(this.spaces.readableRooms(actor, true).map((s) => s.id));
+          return [...new Set(raw.filter((x): x is string => typeof x === "string" && valid.has(x)))];
+        };
+        if (seg.length === 2 && m === "POST") {
+          const b = body<{
+            name?: string;
+            description?: string;
+            systemPrompt?: string;
+            modelId?: string | null;
+            spaceIds?: string[];
+            enabled?: boolean;
+          }>();
+          const name = String(b.name ?? "").trim().slice(0, 60);
+          if (!name) return fail("请填写助手名称", 400);
+          const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM org_bots").one().n;
+          if (count >= 50) return fail("组织公共助手数量已达上限（50 个）", 409);
+          const id = randomId("b-", 12);
+          const now = Date.now();
+          const description = String(b.description ?? "").trim().slice(0, 240);
+          const systemPrompt = String(b.systemPrompt ?? "").trim().slice(0, 4000);
+          const modelId = typeof b.modelId === "string" && b.modelId.trim() ? b.modelId.trim().slice(0, 120) : null;
+          const spaceIds = sanitizeSpaces(b.spaceIds);
+          const enabled = b.enabled !== false;
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec(
+              `INSERT INTO org_bots (id, name, avatar, description, system_prompt, model_id, space_ids, enabled, created_by, created_at, updated_at)
+               VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              id,
+              name,
+              description,
+              systemPrompt,
+              modelId,
+              JSON.stringify(spaceIds),
+              enabled ? 1 : 0,
+              actor,
+              now,
+              now,
+            );
+            this.audit(actor, "bot.create", orgBotActor(id), `${name} · spaces=${spaceIds.length}`);
+          });
+          const created = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", id).one();
+          return json({ bot: this.toOrgBotInfo(created) }, 201);
+        }
+        const botId = seg[2] ?? "";
+        const existing = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).toArray()[0];
+        if (!existing) return fail("组织助手不存在", 404);
+        if (seg.length === 3 && m === "PATCH") {
+          const b = body<{
+            name?: string;
+            description?: string;
+            systemPrompt?: string;
+            modelId?: string | null;
+            spaceIds?: string[];
+            enabled?: boolean;
+          }>();
+          const name = typeof b.name === "string" ? b.name.trim().slice(0, 60) : existing.name;
+          if (!name) return fail("请填写助手名称", 400);
+          const description = typeof b.description === "string" ? b.description.trim().slice(0, 240) : existing.description;
+          const systemPrompt = typeof b.systemPrompt === "string" ? b.systemPrompt.trim().slice(0, 4000) : existing.system_prompt;
+          const modelId = b.modelId === undefined
+            ? existing.model_id
+            : (typeof b.modelId === "string" && b.modelId.trim() ? b.modelId.trim().slice(0, 120) : null);
+          const spaceIds = b.spaceIds === undefined ? this.parseSpaceIds(existing.space_ids) : sanitizeSpaces(b.spaceIds);
+          const enabled = typeof b.enabled === "boolean" ? b.enabled : !!existing.enabled;
+          const now = Date.now();
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec(
+              `UPDATE org_bots
+               SET name = ?, description = ?, system_prompt = ?, model_id = ?, space_ids = ?, enabled = ?, updated_at = ?
+               WHERE id = ?`,
+              name,
+              description,
+              systemPrompt,
+              modelId,
+              JSON.stringify(spaceIds),
+              enabled ? 1 : 0,
+              now,
+              botId,
+            );
+            this.audit(actor, "bot.update", orgBotActor(botId), `${name} · enabled=${enabled ? 1 : 0} spaces=${spaceIds.length}`);
+          });
+          if (existing.enabled && !enabled && this.env.ORG_HUB && this.id) {
+            await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
+              orgId: this.id,
+              botActorId: orgBotActor(botId),
+              removeFromRooms: false,
+            }).catch((e) => console.error("org hub bot-revoked", e));
+          }
+          const updated = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).one();
+          return json({ bot: this.toOrgBotInfo(updated) });
+        }
+        if (seg.length === 3 && m === "DELETE") {
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec("DELETE FROM org_bots WHERE id = ?", botId);
+            this.audit(actor, "bot.delete", orgBotActor(botId), existing.name);
+          });
+          if (this.env.ORG_HUB && this.id) {
+            await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
+              orgId: this.id,
+              botActorId: orgBotActor(botId),
+              removeFromRooms: true,
+            }).catch((e) => console.error("org hub bot-revoked", e));
+          }
+          return json({ ok: true });
+        }
       }
     }
 
@@ -1218,6 +1960,15 @@ export class Org extends DurableObject<Env> {
         };
         const response = check() ?? await modelCatalog(p, key);
         return check() ?? response;
+      }
+      if (seg.length === 2 && seg[1] === "rtc-test" && m === "POST") {
+        needAdmin();
+        const b = body<{ serviceId?: string }>();
+        const cfg = await this.resolveRtcConfig(typeof b.serviceId === "string" ? b.serviceId : undefined);
+        if (!cfg) return fail("音视频服务尚未配置完整（需填写 LiveKit URL、API Key 和 API Secret）", 400);
+        const result = await createRtcAdapter(cfg).testConnection();
+        if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限", 403);
+        return json({ ...result, source: cfg.source, url: cfg.url });
       }
       if (seg.length === 2 && seg[1] === "ops" && m === "POST") {
         needAdmin();

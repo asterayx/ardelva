@@ -56,6 +56,15 @@
 			{
 				"name": "ORG",
 				"class_name": "Org"
+			},
+			// 团队 IM（每组织一个 Hub + 每会话一个 Room）
+			{
+				"name": "ORG_HUB",
+				"class_name": "OrgHub"
+			},
+			{
+				"name": "IM_ROOM",
+				"class_name": "ImRoom"
 			}
 		]
 	},
@@ -77,6 +86,13 @@
 			"new_sqlite_classes": [
 				"Directory",
 				"Org"
+			]
+		},
+		{
+			"tag": "v4",
+			"new_sqlite_classes": [
+				"OrgHub",
+				"ImRoom"
 			]
 		}
 	],

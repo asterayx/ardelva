@@ -1,0 +1,948 @@
+// 团队 IM Phase 1 端到端测试：
+// 覆盖 1:1 私聊/去重/幂等发送/多端实时广播、D8 组织管理员不可读私密群/1:1、
+// 群聊入群历史截断(showHistory=false)、编辑/2 分钟撤回/表情/单会话检索/R2 附件、
+// 部门群自动成员同步、成员移出组织 WS 4003 即刻断开、会话登出即刻拒绝 WS/API。
+// 用法：node test/im-e2e.mjs
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { createHash, createHmac, generateKeyPairSync, sign, randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+import WebSocket from "ws";
+import { testWorkspace } from "./workspace.mjs";
+
+const IDP_PORT = 18981;
+const LK_PORT = 18982;
+const LLM_PORT = 18983;
+const WORKER_PORT = 18827;
+const BASE = `http://127.0.0.1:${WORKER_PORT}`;
+const WS_BASE = `ws://127.0.0.1:${WORKER_PORT}`;
+const ISSUER = `http://127.0.0.1:${IDP_PORT}/oidc`;
+const CLIENT_ID = "ardelva-im-test";
+const CLIENT_SECRET = "s3cret-im-test";
+const LK_DEFAULT_KEY = "lk-default-key";
+const LK_DEFAULT_SECRET = "lk-default-secret-123456";
+const LK_ORG_KEY = "lk-org-key";
+const LK_ORG_SECRET = "lk-org-secret-987654321";
+const log = (...a) => console.log("[im-e2e]", ...a);
+const b64url = (b) => Buffer.from(b).toString("base64url");
+const decodeJwtPayload = (tok) => JSON.parse(Buffer.from(tok.split(".")[1], "base64url").toString("utf8"));
+const signHs256 = (payload, secret) => {
+  const h = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const p = b64url(JSON.stringify(payload));
+  const sig = createHmac("sha256", secret).update(`${h}.${p}`).digest("base64url");
+  return `${h}.${p}.${sig}`;
+};
+
+// MARK: 模拟 OIDC IdP
+
+const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384" });
+const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "ES384", use: "sig" };
+let currentUser = null;
+const codes = new Map();
+const idToken = (claims) => {
+  const h = b64url(JSON.stringify({ alg: "ES384", kid: "k1", typ: "JWT" }));
+  const p = b64url(JSON.stringify(claims));
+  const sig = sign("sha384", Buffer.from(`${h}.${p}`), { key: privateKey, dsaEncoding: "ieee-p1363" });
+  return `${h}.${p}.${b64url(sig)}`;
+};
+
+const idp = http.createServer((req, res) => {
+  const url = new URL(req.url, ISSUER);
+  res.setHeader("content-type", "application/json");
+  if (url.pathname === "/oidc/.well-known/openid-configuration") {
+    return res.end(JSON.stringify({
+      issuer: ISSUER,
+      authorization_endpoint: `${ISSUER}/auth`,
+      token_endpoint: `${ISSUER}/token`,
+      jwks_uri: `${ISSUER}/jwks`,
+    }));
+  }
+  if (url.pathname === "/oidc/jwks") return res.end(JSON.stringify({ keys: [jwk] }));
+  if (url.pathname === "/oidc/auth") {
+    const q = url.searchParams;
+    const code = b64url(randomBytes(16));
+    codes.set(code, { user: currentUser, nonce: q.get("nonce") });
+    res.writeHead(302, { location: `${q.get("redirect_uri")}?code=${code}&state=${encodeURIComponent(q.get("state"))}` });
+    return res.end();
+  }
+  if (url.pathname === "/oidc/token") {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const c = codes.get(new URLSearchParams(body).get("code"));
+      const now = Math.floor(Date.now() / 1000);
+      const u = c.user;
+      res.end(JSON.stringify({
+        access_token: "x",
+        token_type: "Bearer",
+        id_token: idToken({
+          iss: ISSUER, aud: CLIENT_ID, sub: u.sub,
+          email: u.email, email_verified: true, name: u.name,
+          nonce: c.nonce, iat: now, exp: now + 3600,
+        }),
+      }));
+    });
+    return;
+  }
+  res.statusCode = 404;
+  res.end("{}");
+});
+
+class User {
+  constructor(label) { this.label = label; this.jar = {}; this.userId = ""; }
+  cookie() { return Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join("; "); }
+  take(res) {
+    for (const c of res.headers.getSetCookie?.() ?? []) {
+      const [kv, ...attrs] = c.split(";");
+      const [k, v] = kv.split("=");
+      if (attrs.some((a) => /max-age=0/i.test(a.trim()))) delete this.jar[k.trim()];
+      else this.jar[k.trim()] = v;
+    }
+  }
+  async login(profile) {
+    currentUser = profile;
+    let url = BASE + "/auth/login?return=/";
+    for (let i = 0; i < 6; i++) {
+      const r = await fetch(url, { redirect: "manual", headers: { cookie: this.cookie() } });
+      if (url.startsWith(BASE)) this.take(r);
+      if (r.status !== 302) return r;
+      url = new URL(r.headers.get("location"), url).toString();
+      if (url.startsWith(BASE) && !url.includes("/auth/")) break;
+    }
+    const me = await this.ok("GET", "/me");
+    this.userId = me.userId;
+    return me;
+  }
+  async raw(method, path, body, extraHeaders = {}) {
+    const headers = { cookie: this.cookie(), "x-ardelva": "1", ...extraHeaders };
+    let payload = body;
+    if (body !== undefined && !(body instanceof Uint8Array) && !(body instanceof FormData)) {
+      headers["content-type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+    return fetch(BASE + "/api" + path, { method, headers, body: payload });
+  }
+  async ok(method, path, body, extraHeaders) {
+    const r = await this.raw(method, path, body, extraHeaders);
+    const text = await r.text();
+    if (!r.ok) throw new Error(`${this.label} ${method} ${path} -> ${r.status} ${text}`);
+    try { return JSON.parse(text); } catch { return text; }
+  }
+  async no(method, path, body) {
+    const r = await this.raw(method, path, body);
+    const j = await r.json().catch(() => ({}));
+    assert.ok(!r.ok, `${this.label} ${method} ${path} should fail, got ${r.status}`);
+    return { status: r.status, error: j.error, body: j };
+  }
+  connectOrgWs(orgId) {
+    const events = [];
+    let closeCode = null;
+    const ws = new WebSocket(`${WS_BASE}/api/o/${encodeURIComponent(orgId)}/ws`, {
+      headers: { cookie: this.cookie(), origin: BASE },
+    });
+    ws.on("message", (d) => {
+      try { events.push(JSON.parse(d.toString())); } catch {}
+    });
+    ws.on("close", (code) => { closeCode = code; });
+    const ready = new Promise((resolve, reject) => {
+      ws.once("open", () => {
+        ws.send(JSON.stringify({ type: "hello" }));
+        resolve();
+      });
+      ws.once("error", reject);
+    });
+    return { ws, events, ready, get closeCode() { return closeCode; } };
+  }
+}
+
+const waitFor = async (what, pred, ms = 10000) => {
+  const t = Date.now();
+  for (;;) {
+    const v = await pred();
+    if (v) return v;
+    if (Date.now() - t > ms) throw new Error(`timeout: ${what}`);
+    await new Promise((r) => setTimeout(r, 80));
+  }
+};
+
+// MARK: 模拟 LiveKit Twirp 服务（校验管理 JWT，记录 ListRooms / RemoveParticipant / DeleteRoom 调用）
+const lkCalls = [];
+const lkServer = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const auth = req.headers.authorization ?? "";
+    const tok = auth.replace(/^Bearer\s+/i, "");
+    let claims = null;
+    try { claims = decodeJwtPayload(tok); } catch {}
+    const parsed = body ? JSON.parse(body) : {};
+    lkCalls.push({ path: req.url, iss: claims?.iss ?? null, body: parsed });
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/twirp/livekit.RoomService/ListRooms") {
+      return res.end(JSON.stringify({ rooms: [] }));
+    }
+    return res.end(JSON.stringify({}));
+  });
+});
+
+// MARK: 模拟 OpenAI 兼容 LLM 服务（支持工具调用 + 流式 SSE，用于验证 Phase 3 助手安全边界）
+const llmCalls = [];
+let relayBotA = "";
+let relayBotB = "";
+const llmServer = http.createServer((req, res) => {
+  let raw = "";
+  req.on("data", (d) => (raw += d));
+  req.on("end", () => {
+    const body = raw ? JSON.parse(raw) : {};
+    llmCalls.push(body);
+    const msgs = Array.isArray(body.messages) ? body.messages : [];
+    const sysMsg = msgs.find((m) => m.role === "system")?.content ?? "";
+    const last = msgs[msgs.length - 1];
+    const sendReply = (content, toolCalls = null) => {
+      if (body.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+        if (toolCalls) {
+          for (let i = 0; i < toolCalls.length; i++) {
+            const tc = toolCalls[i];
+            res.write(`data: ${JSON.stringify({
+              id: "chatcmpl-mock",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: i, id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } }] }, finish_reason: null }],
+            })}\n\n`);
+          }
+          res.write(`data: ${JSON.stringify({
+            id: "chatcmpl-mock",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          })}\n\n`);
+        } else {
+          res.write(`data: ${JSON.stringify({
+            id: "chatcmpl-mock",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+          })}\n\n`);
+          res.write(`data: ${JSON.stringify({
+            id: "chatcmpl-mock",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 12, completion_tokens: 8 },
+          })}\n\n`);
+        }
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "chatcmpl-mock",
+        object: "chat.completion",
+        choices: [{
+          index: 0,
+          message: toolCalls
+            ? { role: "assistant", content: null, tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })) }
+            : { role: "assistant", content },
+          finish_reason: toolCalls ? "tool_calls" : "stop",
+        }],
+        usage: { prompt_tokens: 12, completion_tokens: 8 },
+      }));
+    };
+
+    if (last?.role === "tool") {
+      const toolName = last.name || "";
+      const toolText = String(last.content ?? "");
+      let parsed = {};
+      try { parsed = JSON.parse(toolText); } catch {}
+      if (toolName === "search_company_knowledge" || Array.isArray(parsed.sources)) {
+        const sources = parsed.sources ?? [];
+        return sendReply(`RAG_RESULT: count=${sources.length} titles=${sources.map((s) => s.title).join(",")}`);
+      }
+      if (toolName === "check_owner_freebusy" || Array.isArray(parsed.slots)) {
+        const slots = parsed.slots ?? [];
+        return sendReply(`FREEBUSY_RESULT: slots=${slots.length} raw=${toolText}`);
+      }
+      if (toolName === "submit_owner_inbox_item" || parsed.queued !== undefined) {
+        return sendReply(`INBOX_RESULT: queued=${!!parsed.queued} status=${parsed.status ?? ""} id=${parsed.inboxId ?? ""}`);
+      }
+      return sendReply(`TOOL_DONE: ${toolText.slice(0, 120)}`);
+    }
+
+    const userText = String(last?.content ?? "");
+    const blockMatch = /<untrusted_im_messages>\n([\s\S]*?)\n<\/untrusted_im_messages>/.exec(userText);
+    const historyLines = blockMatch ? blockMatch[1].split("\n").filter(Boolean) : [userText];
+    const latestLine = historyLines[historyLines.length - 1] ?? userText;
+    const ragMatch = /ASK_RAG:([^\n<]+)/.exec(latestLine);
+    if (ragMatch) {
+      return sendReply(null, [{
+        id: "call_rag_1",
+        name: "search_company_knowledge",
+        arguments: JSON.stringify({ query: ragMatch[1].trim() }),
+      }]);
+    }
+    if (latestLine.includes("ASK_FREEBUSY")) {
+      return sendReply(null, [{
+        id: "call_fb_1",
+        name: "check_owner_freebusy",
+        arguments: JSON.stringify({}),
+      }]);
+    }
+    if (latestLine.includes("ASK_TODO:")) {
+      return sendReply(null, [{
+        id: "call_todo_1",
+        name: "submit_owner_inbox_item",
+        arguments: JSON.stringify({
+          kind: "todo",
+          title: "准备Q4评审材料",
+          detail: "请确认周四方案",
+          due: "2026-12-31",
+        }),
+      }]);
+    }
+    if (latestLine.includes("RELAY_PING") || latestLine.includes("RELAY_FROM_")) {
+      if (relayBotA && sysMsg.includes(`标识：${relayBotA}`)) {
+        return sendReply(`RELAY_FROM_A @[${relayBotB}]`);
+      }
+      if (relayBotB && sysMsg.includes(`标识：${relayBotB}`)) {
+        return sendReply(`RELAY_FROM_B @[${relayBotA}]`);
+      }
+    }
+    return sendReply("ECHO_OK");
+  });
+});
+
+async function startServer() {
+  const cwd = testWorkspace([
+    "MASTER_KEY=im-e2e-master-key",
+    "DEFAULT_SEARCH_MCP=off",
+    "ALLOW_PRIVATE_HOSTS=127.0.0.1",
+    "ORG_CREATE=anyone",
+    "DEFAULT_RTC_PROVIDER=livekit",
+    `DEFAULT_RTC_URL=ws://127.0.0.1:${LK_PORT}`,
+    `DEFAULT_RTC_API_KEY=${LK_DEFAULT_KEY}`,
+    `DEFAULT_RTC_API_SECRET=${LK_DEFAULT_SECRET}`,
+    "IM_RING_TIMEOUT_MS=1200",
+    `OIDC_ISSUER=${ISSUER}`,
+    `OIDC_CLIENT_ID=${CLIENT_ID}`,
+    `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
+  ].join("\n") + "\n");
+  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], {
+    cwd, stdio: ["ignore", "pipe", "pipe"], detached: true,
+  });
+  const st = { dev, out: "" };
+  dev.stdout.on("data", (d) => (st.out += d));
+  dev.stderr.on("data", (d) => (st.out += d));
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(BASE + "/api/health")).ok) break; } catch {}
+    if (i > 60) throw new Error("worker failed to boot\n" + st.out.slice(-2000));
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return st;
+}
+
+const stop = async (st) => {
+  try { process.kill(-st.dev.pid, "SIGTERM"); } catch {}
+  await new Promise((r) => setTimeout(r, 500));
+};
+
+await new Promise((resolve) => idp.listen(IDP_PORT, "127.0.0.1", resolve));
+await new Promise((resolve) => lkServer.listen(LK_PORT, "127.0.0.1", resolve));
+await new Promise((resolve) => llmServer.listen(LLM_PORT, "127.0.0.1", resolve));
+let srv;
+try {
+  srv = await startServer();
+  log("server booted");
+
+  const alice = new User("Alice");
+  const bob = new User("Bob");
+  const carol = new User("Carol");
+  await alice.login({ sub: "im-alice", email: "alice@example.test", name: "Alice" });
+  await bob.login({ sub: "im-bob", email: "bob@example.test", name: "Bob" });
+  await carol.login({ sub: "im-carol", email: "carol@example.test", name: "Carol" });
+
+  // 建立组织并拉入 Bob、Carol
+  const { org } = await alice.ok("POST", "/orgs", { name: "IM 测试公司" });
+  const orgId = org.id;
+  const link = await alice.ok("POST", `/o/${orgId}/invite-links`, { role: "member", days: 7, maxUses: 10 });
+  await bob.ok("POST", "/orgs/join", { code: link.code });
+  await carol.ok("POST", "/orgs/join", { code: link.code });
+  log("org & 3 members ready:", orgId);
+
+  // 1. 多端 WS 连接 + 1:1 私聊去重 + 幂等重发 + 多端实时广播 + 已读清零
+  const wsAlice1 = alice.connectOrgWs(orgId);
+  const wsAlice2 = alice.connectOrgWs(orgId);
+  const wsBob = bob.connectOrgWs(orgId);
+  const wsCarol = carol.connectOrgWs(orgId);
+  await Promise.all([wsAlice1.ready, wsAlice2.ready, wsBob.ready, wsCarol.ready]);
+  await waitFor("alice hello_ack", () => wsAlice1.events.find(e => e.type === "hello_ack"));
+  const ack = wsAlice1.events.find(e => e.type === "hello_ack");
+  assert.ok(ack.onlineUserIds.includes(alice.userId) && ack.onlineUserIds.includes(bob.userId));
+
+  const dm1 = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: bob.userId });
+  const dm2 = await bob.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: alice.userId });
+  assert.equal(dm1.channel.id, dm2.channel.id, "DM 双向创建必须去重为同一会话");
+  const dmId = dm1.channel.id;
+
+  const sent1 = await alice.ok("POST", `/o/${orgId}/im/channels/${dmId}/messages`, {
+    content: "你好 Bob，多端同步测试",
+    clientMsgId: "idem-001",
+  });
+  const sentDup = await alice.ok("POST", `/o/${orgId}/im/channels/${dmId}/messages`, {
+    content: "你好 Bob，多端同步测试",
+    clientMsgId: "idem-001",
+  });
+  assert.equal(sentDup.message.id, sent1.message.id, "clientMsgId 重试必须幂等");
+  assert.equal(sentDup.deduplicated, true);
+
+  await waitFor("alice dev2 live", () => wsAlice2.events.find(e => e.type === "message_new" && e.message.id === sent1.message.id));
+  await waitFor("bob live", () => wsBob.events.find(e => e.type === "message_new" && e.message.id === sent1.message.id));
+
+  await bob.ok("POST", `/o/${orgId}/im/channels/${dmId}/read`, { seq: sent1.message.seq });
+  const bobList = await bob.ok("GET", `/o/${orgId}/im/channels`);
+  assert.equal(bobList.channels.find(c => c.id === dmId).unreadCount, 0);
+  log("1. DM + multi-device WS + idempotency + read passed");
+
+  // 2. D8 隐私铁律：组织所有者 Alice 不可读 Bob 与 Carol 的 1:1 与私密群，但可查看群元信息并归档
+  const bcDm = await bob.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: carol.userId });
+  await bob.ok("POST", `/o/${orgId}/im/channels/${bcDm.channel.id}/messages`, {
+    content: "bob-carol-dm-secret", clientMsgId: "bc-dm-1",
+  });
+  const privGroup = await bob.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group", name: "BobCarol私密群", memberIds: [carol.userId],
+  });
+  await bob.ok("POST", `/o/${orgId}/im/channels/${privGroup.channel.id}/messages`, {
+    content: "priv-group-top-secret", clientMsgId: "pg-1",
+  });
+
+  assert.equal((await alice.no("GET", `/o/${orgId}/im/channels/${bcDm.channel.id}/state`)).status, 403);
+  assert.equal((await alice.no("GET", `/o/${orgId}/im/channels/${bcDm.channel.id}/messages`)).status, 403);
+  assert.equal((await alice.no("GET", `/o/${orgId}/im/channels/${privGroup.channel.id}/messages`)).status, 403);
+  assert.equal((await alice.no("GET", `/o/${orgId}/im/channels/${privGroup.channel.id}/search?q=secret`)).status, 403);
+
+  const adminChs = await alice.ok("GET", `/o/${orgId}/im/admin/channels`);
+  const metaOnly = adminChs.channels.find(c => c.id === privGroup.channel.id);
+  assert.ok(metaOnly, "管理员应能看到群组元信息");
+  assert.equal(metaOnly.name, "BobCarol私密群");
+  assert.equal("lastPreview" in metaOnly, false, "管理员治理列表绝不能包含聊天预览");
+  assert.equal(adminChs.channels.some(c => c.id === bcDm.channel.id), false, "管理员治理列表绝不能包含 1:1 私聊");
+
+  await alice.ok("POST", `/o/${orgId}/im/admin/channels/${privGroup.channel.id}/archive`, {});
+  assert.equal((await bob.no("POST", `/o/${orgId}/im/channels/${privGroup.channel.id}/messages`, { content: "after archive" })).status, 403);
+  log("2. D8 privacy iron rule & admin governance passed");
+
+  // 3. 群聊、showHistory=false 历史截断、编辑、撤回、表情、单会话搜索、R2 附件鉴权
+  const grp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group", name: "产品评审群", memberIds: [bob.userId],
+  });
+  const grpId = grp.channel.id;
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, { content: "早期的保密讨论 alphaKeyword" });
+  // 拉 Carol 入群但取消勾选历史可见
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/members`, { userIds: [carol.userId], showHistory: false });
+  const carolBefore = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
+  assert.equal(carolBefore.messages.some(m => m.content.includes("alphaKeyword")), false, "showHistory=false 不得看到入群前历史");
+  const carolSearchBefore = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/search?q=alphaKeyword`);
+  assert.equal(carolSearchBefore.messages.length, 0, "单会话搜索同样严守 visible_from_seq");
+
+  const afterMsg = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
+    content: "入群后消息 betaKeyword", mentions: [`u:${carol.userId}`],
+  });
+  const carolAfter = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
+  assert.ok(carolAfter.messages.some(m => m.id === afterMsg.message.id));
+
+  // 编辑 + 表情 + 附件上传下载 + 撤回
+  const edited = await alice.ok("PATCH", `/o/${orgId}/im/channels/${grpId}/messages/${afterMsg.message.id}`, {
+    content: "编辑后的消息 gammaKeyword",
+  });
+  assert.ok(edited.message.editedAt > 0);
+  const searchEdited = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/search?q=gammaKeyword`);
+  assert.equal(searchEdited.messages.length, 1);
+
+  const reactOn = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages/${afterMsg.message.id}/reactions`, { emoji: "👍" });
+  assert.equal(reactOn.reactions[0].actors.length, 1);
+
+  const up = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/files`, new TextEncoder().encode("hello-r2-file"), {
+    "content-type": "text/plain",
+    "x-file-name": encodeURIComponent("spec.txt"),
+  });
+  const dl = await alice.raw("GET", `/o/${orgId}/im/channels/${grpId}/files/${up.file.id}`);
+  assert.equal(dl.status, 200);
+  assert.equal(await dl.text(), "hello-r2-file");
+
+  const toRecall = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, { content: "撤回关键词 deltaSecret" });
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages/${toRecall.message.id}/recall`, {});
+  const afterRecall = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
+  const recalledRow = afterRecall.messages.find(m => m.id === toRecall.message.id);
+  assert.ok(recalledRow.recalledAt > 0 && recalledRow.content === "");
+  const searchRecalled = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/search?q=deltaSecret`);
+  assert.equal(searchRecalled.messages.length, 0, "已撤回消息不能被搜索命中");
+  log("3. Group history cutoff, edit, reactions, R2 files & recall passed");
+
+  // 4. 部门群动态同步（增减部门成员自动同步进出部门群）
+  const dept = await alice.ok("POST", `/o/${orgId}/groups`, { name: "研发部" });
+  await alice.ok("PUT", `/o/${orgId}/groups/${dept.id}/members`, { userIds: [alice.userId, bob.userId] });
+  const deptCh = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dept", deptId: dept.id });
+  await alice.ok("POST", `/o/${orgId}/im/channels/${deptCh.channel.id}/messages`, { content: "部门群早期消息" });
+
+  // 把 Carol 加入研发部，同时把 Bob 移出研发部
+  await alice.ok("PUT", `/o/${orgId}/groups/${dept.id}/members`, { userIds: [alice.userId, carol.userId] });
+  await waitFor("carol synced into dept channel", async () => {
+    const r = await carol.raw("GET", `/o/${orgId}/im/channels/${deptCh.channel.id}/messages`);
+    if (!r.ok) return false;
+    const j = await r.json();
+    return j.messages.some(m => m.content === "部门群早期消息");
+  });
+  await waitFor("bob removed from dept channel", async () => {
+    const r = await bob.raw("GET", `/o/${orgId}/im/channels/${deptCh.channel.id}/messages`);
+    return r.status === 403;
+  });
+  log("4. Dept-bound channel dynamic sync passed");
+
+  // 5. Phase 2：两层 RTC 配置（部署默认 -> 组织加密覆盖）与连通性测试
+  const rtcDefault = await alice.ok("GET", `/o/${orgId}/im/rtc-status`);
+  assert.equal(rtcDefault.configured, true);
+  assert.equal(rtcDefault.source, "default");
+
+  const orgCfg = await alice.ok("GET", `/o/${orgId}/config`);
+  const rtcServiceId = "LKORG01";
+  await alice.ok("POST", `/o/${orgId}/config/ops`, {
+    baseRev: orgCfg.rev,
+    ops: [
+      {
+        op: "put",
+        coll: "services",
+        item: {
+          id: rtcServiceId,
+          name: "公司自建 LiveKit",
+          kind: "livekit",
+          baseURL: `ws://127.0.0.1:${LK_PORT}`,
+          apiKey: LK_ORG_KEY,
+          model: "",
+          language: "",
+          extraHeaders: "",
+        },
+      },
+      { op: "active", category: "rtc", serviceID: rtcServiceId },
+    ],
+    secrets: { [`service.${rtcServiceId}`]: LK_ORG_SECRET },
+  });
+  const rtcTest = await alice.ok("POST", `/o/${orgId}/config/rtc-test`, { serviceId: rtcServiceId });
+  assert.equal(rtcTest.ok, true);
+  assert.equal(rtcTest.source, "org");
+  assert.ok(lkCalls.some((c) => c.path.endsWith("/ListRooms") && c.iss === LK_ORG_KEY), "组织测试连接应使用组织加密密钥");
+  const rtcOrg = await alice.ok("GET", `/o/${orgId}/im/rtc-status`);
+  assert.equal(rtcOrg.source, "org");
+  log("5. Two-tier LiveKit RTC config & encrypted org override passed");
+
+  // 6. Phase 2：1:1 呼叫多端响铃、接听同步停铃、桌面/移动 Token 推流权限区分、挂断删房
+  const wsBob2 = bob.connectOrgWs(orgId);
+  await wsBob2.ready;
+  const dmCall = await alice.ok("POST", `/o/${orgId}/im/channels/${dmId}/meetings`, {
+    kind: "direct_video",
+    platform: "desktop",
+  });
+  assert.equal(dmCall.meeting.status, "ringing");
+  assert.equal(dmCall.rtc.canScreenShare, true);
+  const aliceLkClaims = decodeJwtPayload(dmCall.rtc.token);
+  assert.equal(aliceLkClaims.iss, LK_ORG_KEY);
+  assert.deepEqual(aliceLkClaims.video.canPublishSources, ["camera", "microphone", "screen_share"]);
+
+  await waitFor("bob device 1 got call_invite", () =>
+    wsBob.events.some((e) => e.type === "call_invite" && e.call.meetingId === dmCall.meeting.id)
+  );
+  await waitFor("bob device 2 got call_invite", () =>
+    wsBob2.events.some((e) => e.type === "call_invite" && e.call.meetingId === dmCall.meeting.id)
+  );
+
+  // Bob 在手机端接听 -> 移动端 Token 不能推屏幕共享，且 Bob 的两台设备同时收到 call_handled 停铃
+  const bobJoin = await bob.ok("POST", `/o/${orgId}/im/channels/${dmId}/meetings/${dmCall.meeting.id}/join`, {
+    platform: "mobile",
+  });
+  assert.equal(bobJoin.meeting.status, "active");
+  assert.equal(bobJoin.rtc.canScreenShare, false);
+  const bobLkClaims = decodeJwtPayload(bobJoin.rtc.token);
+  assert.deepEqual(bobLkClaims.video.canPublishSources, ["camera", "microphone"]);
+  await waitFor("bob device 2 stopped ringing", () =>
+    wsBob2.events.some((e) => e.type === "call_handled" && e.meetingId === dmCall.meeting.id && e.reason === "accepted")
+  );
+  await bob.ok("POST", `/o/${orgId}/im/channels/${dmId}/meetings/${dmCall.meeting.id}/leave`, {});
+  await waitFor("dm meeting ended + DeleteRoom called", () =>
+    lkCalls.some((c) => c.path.endsWith("/DeleteRoom") && c.body.room === `${orgId}:${dmCall.meeting.id}`)
+  );
+  wsBob2.ws.close();
+  log("6. 1:1 multi-device ringing, stop-ringing & platform token grants passed");
+
+  // 7. Phase 2：1:1 响铃超时自动转为未接（DO alarm）
+  const missedCall = await alice.ok("POST", `/o/${orgId}/im/channels/${dmId}/meetings`, {
+    kind: "direct_audio",
+    platform: "desktop",
+  });
+  await waitFor("missed call alarm fires", () =>
+    wsBob.events.some((e) => e.type === "call_handled" && e.meetingId === missedCall.meeting.id && e.reason === "missed")
+  );
+  await waitFor("meeting_ended missed broadcast", () =>
+    wsAlice1.events.some((e) => e.type === "meeting_ended" && e.meetingId === missedCall.meeting.id && e.status === "missed")
+  );
+  log("7. 1:1 ringing timeout alarm (missed) passed");
+
+  // 8. Phase 2：群 Huddle、移动端禁发屏、单人屏幕共享冲突抢占、纪要卡片、Webhook 验签
+  const grpCall = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings`, {
+    kind: "group_meeting",
+    platform: "desktop",
+  });
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, { platform: "desktop" });
+  await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, { platform: "mobile" });
+
+  const bobListWithCall = await bob.ok("GET", `/o/${orgId}/im/channels`);
+  const grpSummary = bobListWithCall.channels.find((c) => c.id === grpId);
+  assert.equal(grpSummary?.activeMeetingId, grpCall.meeting.id);
+  assert.equal(grpSummary?.activeMeetingCount, 3);
+
+  // 移动端尝试发起屏幕共享 -> 403
+  assert.equal(
+    (await carol.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "mobile" })).status,
+    403,
+    "移动端严禁发起屏幕共享",
+  );
+  // Alice 桌面共享 -> Bob 未强制抢占报 409 -> Bob 强制接管后 Alice 收到 screen_share_revoked
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "desktop" });
+  const conflict = await bob.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "desktop", force: false });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.conflict, true);
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "desktop", force: true });
+  await waitFor("alice got screen_share_revoked", () =>
+    wsAlice1.events.some((e) => e.type === "screen_share_revoked" && e.meetingId === grpCall.meeting.id)
+  );
+  // 发布通话纪要卡片
+  const sumRes = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/summary`, {
+    title: "产品讨论群 · 通话纪要",
+    noteRef: "/notes/NOTE123",
+    excerpt: "已确认 Phase 2 交付范围。",
+  });
+  assert.equal(sumRes.message.kind, "call_card");
+
+  // LiveKit Webhook 验签：伪造签名 401，正确签名同步参与者离开
+  const whBody = JSON.stringify({
+    event: "participant_left",
+    room: { name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
+    participant: { identity: `u:${bob.userId}` },
+  });
+  const badWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer invalid.jwt.sig" },
+    body: whBody,
+  });
+  assert.equal(badWh.status, 401);
+  const sha = createHash("sha256").update(whBody).digest("base64");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const goodJwt = signHs256({ iss: LK_ORG_KEY, nbf: nowSec - 5, exp: nowSec + 60, sha256: sha }, LK_ORG_SECRET);
+  const goodWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${goodJwt}` },
+    body: whBody,
+  });
+  assert.equal(goodWh.status, 200);
+  await waitFor("webhook removed bob from active meeting", async () => {
+    const a = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+    return a.meeting?.participants.find((p) => p.userId === bob.userId)?.state === "left";
+  });
+  log("8. Group Huddle, screen-share conflict/takeover, summary card & LiveKit webhook passed");
+
+  // 8b. Phase 3：组织公共助手空间白名单 + 群内全体成员可读空间严格交集 RAG（D10）
+  const orgCfg2 = await alice.ok("GET", `/o/${orgId}/config`);
+  const llmProvId = "LLMORG01";
+  await alice.ok("POST", `/o/${orgId}/config/ops`, {
+    baseRev: orgCfg2.rev,
+    ops: [
+      {
+        op: "put",
+        coll: "providers",
+        item: {
+          id: llmProvId,
+          name: "MockOrgLLM",
+          format: "openai",
+          baseURL: `http://127.0.0.1:${LLM_PORT}/v1`,
+          model: "mock-gpt",
+          stream: true,
+          temperature: 0,
+          maxTokens: 512,
+          effort: "auto",
+          anthropicVersion: "",
+          authStyle: "bearer",
+          extraHeaders: "",
+        },
+      },
+      { op: "select", providerID: llmProvId },
+    ],
+    secrets: { [`provider.${llmProvId}`]: "mock-org-llm-key" },
+  });
+
+  const publicSpace = await alice.ok("POST", `/o/${orgId}/spaces`, { name: "全员制度空间" });
+  await alice.ok("POST", `/o/${orgId}/spaces/${publicSpace.id}/access`, { version: 1, subject: "*", role: "reader" });
+  await alice.ok("POST", `/o/${orgId}/spaces/${publicSpace.id}/create`, {
+    kind: "note",
+    title: "公开制度手册",
+    text: "全员年假制度为 15 天。",
+  });
+  const secretSpace = await alice.ok("POST", `/o/${orgId}/spaces`, { name: "高管绝密空间" });
+  await alice.ok("POST", `/o/${orgId}/spaces/${secretSpace.id}/create`, {
+    kind: "note",
+    title: "高管机密方案",
+    text: "核心机密代号 ProjectZ 禁止外泄。",
+  });
+
+  const { bot: botPublic } = await alice.ok("POST", `/o/${orgId}/assistants/bots`, {
+    name: "知识答疑助手",
+    description: "回答企业制度问题",
+    systemPrompt: "简洁回答。",
+    spaceIds: [publicSpace.id, secretSpace.id],
+    enabled: true,
+  });
+  const { bot: botNoSpace } = await alice.ok("POST", `/o/${orgId}/assistants/bots`, {
+    name: "无空间白名单助手",
+    description: "不绑定任何企业空间",
+    systemPrompt: "简洁回答。",
+    spaceIds: [],
+    enabled: true,
+  });
+
+  // 1:1 DM：Alice 问绑定了 secretSpace 的 botPublic -> Alice 本人可读，能查到
+  const aliceBotDm = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerActorId: botPublic.actorId });
+  assert.equal(aliceBotDm.channel.peerActorType, "org_bot");
+  // 不允许与助手发起音视频通话
+  assert.equal((await alice.no("POST", `/o/${orgId}/im/channels/${aliceBotDm.channel.id}/meetings`, { kind: "direct_audio", platform: "desktop" })).status, 400);
+  await alice.ok("POST", `/o/${orgId}/im/channels/${aliceBotDm.channel.id}/messages`, {
+    content: "ASK_RAG: ProjectZ",
+  });
+  await waitFor("botPublic replied to Alice DM with secretSpace doc", async () => {
+    const res = await alice.ok("GET", `/o/${orgId}/im/channels/${aliceBotDm.channel.id}/messages`);
+    return res.messages.some((m) => m.senderId === botPublic.actorId && m.content.includes("高管机密方案"));
+  });
+
+  // 群内交集 RAG：把 botPublic 拉入含 Alice + Bob + Carol 的 grpId，Bob/Carol 无权读 secretSpace -> 必须返回 0 条！
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/members`, { userIds: [], actorIds: [botPublic.actorId] });
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
+    content: `@[${botPublic.actorId}] ASK_RAG: ProjectZ`,
+    mentions: [botPublic.actorId],
+  });
+  await waitFor("botPublic intersection RAG blocks secretSpace in group", async () => {
+    const res = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
+    const reply = res.messages.find((m) => m.senderId === botPublic.actorId && m.content.includes("RAG_RESULT:"));
+    if (!reply) return false;
+    assert.equal(reply.content.includes("高管机密方案"), false, "群内低权限成员在场时绝不能检索到高权限专属空间文档！");
+    assert.ok(reply.content.includes("count=0"), `expected count=0, got ${reply.content}`);
+    return true;
+  });
+  // 同一群里问 publicSpace 的年假制度 -> 全体成员可读，可以查到
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
+    content: `@[${botPublic.actorId}] ASK_RAG: 年假制度`,
+    mentions: [botPublic.actorId],
+  });
+  await waitFor("botPublic intersection RAG returns publicSpace in group", async () => {
+    const res = await bob.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
+    return res.messages.some((m) => m.senderId === botPublic.actorId && m.content.includes("公开制度手册"));
+  });
+  // 未绑定空间白名单的 org_bot：即使 Alice 自己问公开空间也必须是 count=0
+  const noSpaceDm = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerActorId: botNoSpace.actorId });
+  await alice.ok("POST", `/o/${orgId}/im/channels/${noSpaceDm.channel.id}/messages`, { content: "ASK_RAG: 年假制度" });
+  await waitFor("botNoSpace strictly enforces empty whitelist", async () => {
+    const res = await alice.ok("GET", `/o/${orgId}/im/channels/${noSpaceDm.channel.id}/messages`);
+    const reply = res.messages.find((m) => m.senderId === botNoSpace.actorId);
+    if (!reply) return false;
+    assert.ok(reply.content.includes("count=0"), `expected empty whitelist count=0, got ${reply.content}`);
+    return true;
+  });
+  log("8b. Org bot whitelist & group intersection RAG (D10) passed");
+
+  // 8c. Phase 3：成员个人对外助理（D9 禁自聊、D10 零隐私泄露忙闲块、待确认收件箱审批写入待办与回执）
+  await alice.ok("PUT", `/o/${orgId}/assistants/me`, {
+    enabled: true,
+    displayName: "Alice对外助理",
+    bio: "协助协调排期与代收待办",
+    allowFreeBusy: true,
+    allowInboxCapture: true,
+  });
+  // D9：禁止和自己的对外助理建私聊
+  assert.equal(
+    (await alice.no("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerActorId: `ua:${alice.userId}` })).status,
+    400,
+    "D9：不能与自己的对外助理建私聊",
+  );
+  // Alice 在个人日历里建一条带机密标题的日程
+  const evStart = Date.now() + 3600_000;
+  await alice.ok("POST", "/calendar/events", {
+    title: "绝密体检预约-绝对不能泄露",
+    start: evStart,
+    end: evStart + 3600_000,
+    allDay: false,
+  });
+
+  const bobUaDm = await bob.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerActorId: `ua:${alice.userId}` });
+  assert.equal(bobUaDm.channel.peerActorType, "user_assistant");
+  // 查询忙闲块：必须返回 slots>=1，且绝不能包含事件标题
+  await bob.ok("POST", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`, { content: "ASK_FREEBUSY" });
+  await waitFor("ua:alice returned freebusy slots without event title", async () => {
+    const res = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
+    const reply = res.messages.find((m) => m.senderId === `ua:${alice.userId}` && m.content.includes("FREEBUSY_RESULT:"));
+    if (!reply) return false;
+    assert.ok(reply.content.includes("slots=1"), `expected slots=1, got ${reply.content}`);
+    assert.equal(reply.content.includes("绝密体检预约"), false, "忙闲接口绝不能泄露日程标题！");
+    return true;
+  });
+
+  // 同事请求代记待办 -> 只能进 Alice 的待确认收件箱（pending），绝不自动写个人笔记
+  await bob.ok("POST", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`, { content: "ASK_TODO: 帮Alice记下准备Q4评审材料" });
+  await waitFor("ua:alice queued pending inbox item", async () => {
+    const res = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
+    return res.messages.some((m) => m.senderId === `ua:${alice.userId}` && m.content.includes("INBOX_RESULT: queued=true status=pending"));
+  });
+  const inboxBefore = await alice.ok("GET", `/assistant-inbox?orgId=${encodeURIComponent(orgId)}&status=pending`);
+  assert.equal(inboxBefore.pendingCount, 1);
+  const inboxItem = inboxBefore.items[0];
+  assert.equal(inboxItem.title, "准备Q4评审材料");
+  assert.equal(inboxItem.status, "pending");
+  // Alice 个人笔记里尚未写入该待办
+  const tasksBefore = await alice.ok("GET", "/notes/tasks");
+  assert.equal(JSON.stringify(tasksBefore).includes("准备Q4评审材料"), false, "未经本人确认绝不可自动写入个人待办！");
+
+  // Alice 审批通过 -> 写入个人待办并在会话发出 ai_card 回执
+  const approved = await alice.ok("POST", `/assistant-inbox/${encodeURIComponent(inboxItem.id)}/decide`, {
+    action: "approve",
+    notifyChannel: true,
+  });
+  assert.equal(approved.item.status, "approved");
+  assert.ok(approved.item.noteId, "确认后应写入个人日记并返回 noteId");
+  const tasksAfter = await alice.ok("GET", "/notes/tasks");
+  assert.ok(JSON.stringify(tasksAfter).includes("准备Q4评审材料"), "确认后个人待办列表应出现该任务");
+  await waitFor("approval receipt ai_card delivered to DM", async () => {
+    const res = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
+    return res.messages.some((m) => m.kind === "ai_card" && m.content.includes("准备Q4评审材料"));
+  });
+  log("8c. Personal assistant zero-leak free-busy & approval inbox (D9/D10) passed");
+
+  // 8d. Phase 3：防环路 D11（默认 allowBotRelay=false 禁止互触；开启后严格停在 bot_hop <= 2）
+  relayBotA = botPublic.actorId;
+  relayBotB = botNoSpace.actorId;
+  const relayGrp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group",
+    name: "多助手防环路测试群",
+    memberIds: [],
+    actorIds: [relayBotA, relayBotB],
+  });
+  const relayId = relayGrp.channel.id;
+  await alice.ok("POST", `/o/${orgId}/im/channels/${relayId}/messages`, {
+    content: `@[${relayBotA}] RELAY_PING`,
+    mentions: [relayBotA],
+  });
+  await waitFor("botA replied with default allowBotRelay=false", async () => {
+    const res = await alice.ok("GET", `/o/${orgId}/im/channels/${relayId}/messages`);
+    return res.messages.some((m) => m.senderId === relayBotA && m.content.includes("RELAY_FROM_A"));
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  const noRelayMsgs = await alice.ok("GET", `/o/${orgId}/im/channels/${relayId}/messages`);
+  assert.equal(
+    noRelayMsgs.messages.some((m) => m.senderId === relayBotB),
+    false,
+    "默认关闭接力时，botA @botB 绝不能触发 botB",
+  );
+
+  // 开启有限接力（最多 2 跳）：Alice -> botA(hop 0) -> botB(hop 1) -> botA(hop 2) -> 严格停止！
+  await alice.ok("PATCH", `/o/${orgId}/im/channels/${relayId}/settings`, { allowBotRelay: true });
+  const beforeRelaySeq = noRelayMsgs.messages[noRelayMsgs.messages.length - 1].seq;
+  await alice.ok("POST", `/o/${orgId}/im/channels/${relayId}/messages`, {
+    content: `@[${relayBotA}] RELAY_PING`,
+    mentions: [relayBotA],
+  });
+  await waitFor("bot relay chain reaches hop 2 and stops", async () => {
+    const res = await alice.ok("GET", `/o/${orgId}/im/channels/${relayId}/messages?sinceSeq=${beforeRelaySeq}`);
+    const botReplies = res.messages.filter((m) => m.senderType !== "user");
+    return botReplies.length >= 3 && botReplies.some((m) => m.botHop === 2);
+  });
+  await new Promise((r) => setTimeout(r, 600));
+  const relayAfter = await alice.ok("GET", `/o/${orgId}/im/channels/${relayId}/messages?sinceSeq=${beforeRelaySeq}`);
+  const chainReplies = relayAfter.messages.filter((m) => m.senderType !== "user");
+  assert.equal(chainReplies.length, 3, `接力链应严格停在 3 条回复（hop 0,1,2），实际 ${chainReplies.length}`);
+  assert.deepEqual(chainReplies.map((m) => m.botHop), [0, 1, 2]);
+  log("8d. Anti-loop bot relay default-off & max bot_hop <= 2 (D11) passed");
+
+  // 为 Scenario 9 准备：Carol 开启个人对外助理并加入 grpId，随后移出 Carol 校验 ua:carol 一并注销和移出
+  await carol.ok("PUT", `/o/${orgId}/assistants/me`, { enabled: true, displayName: "Carol助理" });
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/members`, { userIds: [], actorIds: [`ua:${carol.userId}`] });
+
+  // 9. 成员移出组织 -> WS 立刻以 4003 关闭、API 拒绝、LiveKit 踢出、且 ua:carol 立即禁用并移出群聊
+  await alice.ok("DELETE", `/o/${orgId}/members/${encodeURIComponent(carol.userId)}`);
+  await waitFor("carol ws closed 4003", () => wsCarol.closeCode === 4003);
+  assert.equal((await carol.no("GET", `/o/${orgId}/im/channels`)).status, 403);
+  await waitFor("carol kicked from LiveKit room", () =>
+    lkCalls.some((c) => c.path.endsWith("/RemoveParticipant") && c.body.room === `${orgId}:${grpCall.meeting.id}` && c.body.identity === `u:${carol.userId}`)
+  );
+  await waitFor("ua:carol removed from group on member revocation", async () => {
+    const mRes = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/members`);
+    return !mRes.members.some((m) => m.actorId === `ua:${carol.userId}`);
+  });
+  const astAfterRevoke = await alice.ok("GET", `/o/${orgId}/assistants`);
+  assert.equal(astAfterRevoke.memberAssistants.some((a) => a.userId === carol.userId), false, "离职成员的对外助理必须自动禁用");
+  // Alice 结束群 Huddle
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/end`, {});
+  log("9. Org member removal disconnects WS (4003), kicks LiveKit & revokes ua:<userId> passed");
+
+  // 10. 会话退出 -> 活跃 WS 立刻以 4001 关闭 & 旧 Cookie 立刻被 /ws 与 /im/* 拒绝（401）
+  const savedBobCookie = bob.cookie();
+  await fetch(BASE + "/auth/logout", { method: "POST", headers: { cookie: savedBobCookie, "x-ardelva": "1" } });
+  await waitFor("bob ws closed 4001 on logout", () => wsBob.closeCode === 4001);
+  const staleApi = await fetch(`${BASE}/api/o/${orgId}/im/channels`, { headers: { cookie: savedBobCookie, "x-ardelva": "1" } });
+  assert.equal(staleApi.status, 401, "退出后的旧会话必须被 IM API 拒绝");
+  const staleWsRejected = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("timeout"), 5000);
+    const done = (v) => { clearTimeout(timer); resolve(v); };
+    const ws = new WebSocket(`${WS_BASE}/api/o/${orgId}/ws`, { headers: { cookie: savedBobCookie, origin: BASE } });
+    ws.once("unexpected-response", (_, res) => done(res.statusCode));
+    ws.once("open", () => { ws.close(); done(200); });
+    ws.once("error", () => done("rejected"));
+    ws.once("close", (code) => done(code === 1000 ? 200 : `closed:${code}`));
+  });
+  assert.notEqual(staleWsRejected, 200, "退出后的旧会话绝不能成功连上 OrgHub WS");
+  assert.notEqual(staleWsRejected, "timeout", "WS 拒绝校验不应超时");
+  log("10. Revoked session kicks active WS (4001) & blocks new WS/IM APIs passed:", staleWsRejected);
+
+  // 11. Phase 4：多通道推送设备登记（APNs / APNs VoIP / FCM / Selfhost）与删除、非法参数校验
+  const apnsRes = await alice.ok("POST", "/devices", {
+    token: "A1B2C3D4".repeat(8),
+    environment: "sandbox",
+    channel: "apns",
+    platform: "ios",
+  });
+  assert.equal(apnsRes.channel, "apns");
+  assert.equal(apnsRes.platform, "ios");
+  const voipRes = await alice.ok("POST", "/devices", {
+    token: "F0E1D2C3".repeat(8),
+    environment: "production",
+    channel: "apns_voip",
+    platform: "ios",
+  });
+  assert.equal(voipRes.channel, "apns_voip");
+  const fcmRes = await alice.ok("POST", "/devices", {
+    token: "fcmToken_12345:APA91bExampleAndroidToken0123456789",
+    channel: "fcm",
+  });
+  assert.equal(fcmRes.channel, "fcm");
+  assert.equal(fcmRes.platform, "android");
+  const selfhostRes = await alice.ok("POST", "/devices", {
+    token: "selfhost_install_id_0123456789abcdef",
+    channel: "selfhost",
+  });
+  assert.equal(selfhostRes.channel, "selfhost");
+  assert.equal(selfhostRes.platform, "android");
+  assert.equal((await alice.no("POST", "/devices", { token: "bad", channel: "apns" })).status, 400);
+  assert.equal((await alice.no("POST", "/devices", { token: "A1B2C3D4".repeat(8), channel: "unknown" })).status, 400);
+  const delRes = await alice.ok("DELETE", "/devices", { token: "F0E1D2C3".repeat(8) });
+  assert.equal(delRes.ok, true);
+  log("11. Phase 4 multi-channel device registration (APNs / PushKit VoIP / FCM / selfhost) & cleanup passed");
+
+  wsAlice1.ws.close();
+  wsAlice2.ws.close();
+  wsBob.ws.close();
+  log("ALL IM PHASE 1, PHASE 2 HUDDLE, PHASE 3 BOT & PHASE 4 PUSH E2E TESTS PASSED!");
+} finally {
+  if (srv) await stop(srv);
+  idp.close();
+  lkServer.close();
+  llmServer.close();
+}

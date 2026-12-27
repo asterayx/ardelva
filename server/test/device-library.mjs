@@ -71,8 +71,8 @@ try{
  assert.deepEqual((await tree.locator(".tree-row .name").allTextContents()).slice(0,2),["部门名录","成员名录"]);
  await tree.getByText("成员名录",{exact:true}).click();
  await page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();
- assert.equal(await page.locator(".mtabs [aria-label=团队]").count(),0);
- await page.locator(".mtabs [aria-label=知识库]").click();
+ assert.equal(await page.locator(".mtabs [aria-label=团队]").count(),1);
+ await page.locator(".mtabs [aria-label=资料]").click();
  await tree.getByText("成员名录",{exact:true}).waitFor();
  assert.equal(await picker.inputValue(),org.id);
  await page.reload();

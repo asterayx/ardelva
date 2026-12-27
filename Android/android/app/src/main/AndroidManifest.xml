@@ -44,6 +44,18 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- 团队 Huddle 通话前台服务：切后台或锁屏时保持 WebRTC 语音与音频路由 -->
+        <service
+            android:name=".HuddleCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- 非 GMS 自建长连保活服务：后台保持团队 IM WebSocket 在线 -->
+        <service
+            android:name=".ImKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -72,11 +84,14 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 设备工具的定时提醒尽量准时；没被允许时退回到不精确的闹钟 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <!-- 网页里的语音输入、拍照附件（WebView 申请时才弹系统授权） -->
+    <!-- 网页里的语音输入、拍照附件、团队音视频通话（WebView 申请时才弹系统授权） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- 会议录音切后台/锁屏保活 -->
+    <!-- 通话蓝牙耳机路由（Android 12+） -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 会议录音、团队通话、非 GMS 自建长连保活 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 </manifest>

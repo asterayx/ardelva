@@ -1428,18 +1428,39 @@ final class CloudSession {
     // MARK: 推送 / 热词 / 文件
 
     func registerDevice() async {
-        guard let api = self.api, let token = CloudPush.shared.deviceToken else { return }
+        guard let api = self.api else { return }
         #if DEBUG
         let env = "sandbox"
         #else
         let env = "production"
         #endif
-        do {
-            let body: [String: String] = ["token": token, "environment": env]
-            try await api.perform("POST", "/devices", body: body)
-        } catch {
-            lastError = String(localized: "注册推送失败：\(error.localizedDescription)")
+        if let token = CloudPush.shared.deviceToken {
+            do {
+                let body: [String: String] = ["token": token, "environment": env, "channel": "apns", "platform": "ios"]
+                try await api.perform("POST", "/devices", body: body)
+            } catch {
+                lastError = String(localized: "注册推送失败：\(error.localizedDescription)")
+            }
         }
+        if let voip = CallManager.shared.voipToken {
+            await registerVoipDevice(token: voip)
+        }
+    }
+
+    func registerVoipDevice(token: String) async {
+        guard let api = self.api, !token.isEmpty else { return }
+        #if DEBUG
+        let env = "sandbox"
+        #else
+        let env = "production"
+        #endif
+        let body: [String: String] = ["token": token, "environment": env, "channel": "apns_voip", "platform": "ios"]
+        try? await api.perform("POST", "/devices", body: body)
+    }
+
+    func unregisterDevice(token: String) async {
+        guard let api = self.api, !token.isEmpty else { return }
+        try? await api.perform("DELETE", "/devices", body: ["token": token])
     }
 
     private var hintsRequest = 0

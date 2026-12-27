@@ -1,0 +1,280 @@
+// Huddle / WebRTC 通话状态与 API 封装（不静态引入 livekit-client，按需在 HuddleOverlay 中懒加载）
+import { create } from "zustand";
+import { api } from "./api";
+import { shellCallAlert, shellHuddle } from "./shell";
+import type {
+  ImClientPlatform,
+  ImIncomingCall,
+  ImMeetingJoinResponse,
+  ImMeetingKind,
+  ImMeetingRtcJoin,
+  ImMeetingSummary,
+  ImMessage,
+  ImWsEvent,
+} from "../../src/im/types";
+
+const base = (orgId: string, path: string) => `/o/${encodeURIComponent(orgId)}/im${path}`;
+const channelPath = (orgId: string, chId: string) => `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(chId)}`;
+
+export function detectRtcPlatform(): ImClientPlatform {
+  if (typeof window === "undefined") return "desktop";
+  if (window.ardelvaShell?.platform === "android") return "mobile";
+  if (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) return "mobile";
+  if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 820px)").matches && window.matchMedia("(pointer: coarse)").matches) {
+    return "mobile";
+  }
+  return "desktop";
+}
+
+/** 仅桌面端支持发起纯画面屏幕/窗口共享（D4/D13） */
+export function canStartScreenShare(): boolean {
+  if (detectRtcPlatform() !== "desktop") return false;
+  return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
+}
+
+export const HuddleAPI = {
+  rtcStatus: (orgId: string) =>
+    api<{ configured: boolean; provider: string | null; source: string | null }>("GET", base(orgId, "/rtc-status")),
+  getActive: (orgId: string, chId: string) =>
+    api<{ meeting: ImMeetingSummary | null }>("GET", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/active`)),
+  start: (orgId: string, chId: string, kind: ImMeetingKind) =>
+    api<ImMeetingJoinResponse>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings`), {
+      kind,
+      platform: detectRtcPlatform(),
+    }),
+  join: (orgId: string, chId: string, meetingId: string) =>
+    api<ImMeetingJoinResponse>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/join`), {
+      platform: detectRtcPlatform(),
+    }),
+  decline: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/decline`), {}),
+  leave: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean; ended?: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/leave`), {}),
+  end: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/end`), {}),
+  kick: (orgId: string, chId: string, meetingId: string, actorId: string) =>
+    api<{ ok: boolean; meeting?: ImMeetingSummary | null }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/kick`), { actorId }),
+  heartbeat: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/heartbeat`), {}),
+  claimScreenShare: (orgId: string, chId: string, meetingId: string, force = false) =>
+    api<{ ok?: boolean; meeting?: ImMeetingSummary; conflict?: boolean; currentSharerId?: string; currentSharerName?: string }>(
+      "POST",
+      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/claim`),
+      { platform: detectRtcPlatform(), force },
+    ),
+  releaseScreenShare: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean }>(
+      "POST",
+      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/release`),
+      {},
+    ),
+  publishSummary: (orgId: string, chId: string, meetingId: string, body: { title: string; noteRef?: string | null; excerpt?: string }) =>
+    api<{ ok: boolean; message: ImMessage }>(
+      "POST",
+      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/summary`),
+      body,
+    ),
+};
+
+export interface ActiveHuddle {
+  orgId: string;
+  channelId: string;
+  channelName: string;
+  meeting: ImMeetingSummary;
+  rtc: ImMeetingRtcJoin;
+  minimized: boolean;
+  initialVideo: boolean;
+}
+
+interface HuddleState {
+  incomingCall: ImIncomingCall | null;
+  activeCall: ActiveHuddle | null;
+  meetingsByChannel: Record<string, ImMeetingSummary | null>;
+  screenShareRevoked: { meetingId: string; by: string; at: number } | null;
+
+  setChannelMeeting(chId: string, meeting: ImMeetingSummary | null): void;
+  setIncomingCalls(calls: ImIncomingCall[]): void;
+  startCall(orgId: string, chId: string, channelName: string, kind: ImMeetingKind): Promise<void>;
+  joinCall(orgId: string, chId: string, channelName: string, meetingId: string, initialVideo?: boolean): Promise<void>;
+  acceptIncoming(withVideo?: boolean): Promise<void>;
+  declineIncoming(): Promise<void>;
+  leaveCall(): Promise<void>;
+  endCall(): Promise<void>;
+  setMinimized(minimized: boolean): void;
+  clearActiveCall(): void;
+  applyWsEvent(orgId: string, ev: ImWsEvent): void;
+  reset(): void;
+}
+
+export const useHuddleStore = create<HuddleState>((set, get) => ({
+  incomingCall: null,
+  activeCall: null,
+  meetingsByChannel: {},
+  screenShareRevoked: null,
+
+  setChannelMeeting(chId, meeting) {
+    set((s) => ({
+      meetingsByChannel: { ...s.meetingsByChannel, [chId]: meeting },
+      activeCall: s.activeCall && s.activeCall.channelId === chId && meeting && s.activeCall.meeting.id === meeting.id
+        ? { ...s.activeCall, meeting }
+        : s.activeCall,
+    }));
+  },
+
+  setIncomingCalls(calls) {
+    const now = Date.now();
+    const valid = calls.find((c) => c.expiresAt > now) ?? null;
+    const cur = get().activeCall;
+    if (valid && cur && cur.meeting.id === valid.meetingId) return;
+    set({ incomingCall: valid });
+  },
+
+  async startCall(orgId, chId, channelName, kind) {
+    const prev = get().activeCall;
+    if (prev && prev.channelId === chId) {
+      set({ activeCall: { ...prev, minimized: false } });
+      return;
+    }
+    if (prev) await get().leaveCall();
+    const res = await HuddleAPI.start(orgId, chId, kind);
+    shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
+    set((s) => ({
+      incomingCall: s.incomingCall?.meetingId === res.meeting.id ? null : s.incomingCall,
+      activeCall: {
+        orgId,
+        channelId: chId,
+        channelName,
+        meeting: res.meeting,
+        rtc: res.rtc,
+        minimized: false,
+        initialVideo: kind === "direct_video",
+      },
+      meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
+    }));
+  },
+
+  async joinCall(orgId, chId, channelName, meetingId, initialVideo = false) {
+    const prev = get().activeCall;
+    if (prev && prev.meeting.id === meetingId) {
+      set({ activeCall: { ...prev, minimized: false } });
+      return;
+    }
+    if (prev) await get().leaveCall();
+    const res = await HuddleAPI.join(orgId, chId, meetingId);
+    shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
+    set((s) => ({
+      incomingCall: s.incomingCall?.meetingId === meetingId ? null : s.incomingCall,
+      activeCall: {
+        orgId,
+        channelId: chId,
+        channelName,
+        meeting: res.meeting,
+        rtc: res.rtc,
+        minimized: false,
+        initialVideo,
+      },
+      meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
+    }));
+  },
+
+  async acceptIncoming(withVideo) {
+    const call = get().incomingCall;
+    if (!call) return;
+    set({ incomingCall: null });
+    await get().joinCall(
+      call.orgId,
+      call.channelId,
+      call.channelName,
+      call.meetingId,
+      withVideo ?? call.kind === "direct_video",
+    );
+  },
+
+  async declineIncoming() {
+    const call = get().incomingCall;
+    if (!call) return;
+    set({ incomingCall: null });
+    await HuddleAPI.decline(call.orgId, call.channelId, call.meetingId).catch(() => undefined);
+  },
+
+  async leaveCall() {
+    const cur = get().activeCall;
+    if (!cur) return;
+    shellHuddle(false);
+    set({ activeCall: null, screenShareRevoked: null });
+    await HuddleAPI.leave(cur.orgId, cur.channelId, cur.meeting.id).catch(() => undefined);
+  },
+
+  async endCall() {
+    const cur = get().activeCall;
+    if (!cur) return;
+    shellHuddle(false);
+    set({ activeCall: null, screenShareRevoked: null });
+    await HuddleAPI.end(cur.orgId, cur.channelId, cur.meeting.id).catch(() => undefined);
+  },
+
+  setMinimized(minimized) {
+    set((s) => (s.activeCall ? { activeCall: { ...s.activeCall, minimized } } : s));
+  },
+
+  clearActiveCall() {
+    shellHuddle(false);
+    set({ activeCall: null, screenShareRevoked: null });
+  },
+
+  applyWsEvent(_orgId, ev) {
+    if (ev.type === "hello_ack" && ev.ringing) {
+      get().setIncomingCalls(ev.ringing);
+      return;
+    }
+    if (ev.type === "call_invite") {
+      const cur = get().activeCall;
+      if (cur && cur.meeting.id === ev.call.meetingId) return;
+      set({ incomingCall: ev.call });
+      shellCallAlert(
+        ev.call.callerName,
+        ev.call.kind === "direct_video" ? "邀请你进行视频通话" : "邀请你进行语音通话",
+        channelPath(ev.call.orgId, ev.call.channelId),
+      );
+      return;
+    }
+    if (ev.type === "call_handled") {
+      set((s) => ({
+        incomingCall: s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall,
+      }));
+      return;
+    }
+    if (ev.type === "meeting_updated") {
+      get().setChannelMeeting(ev.channelId, ev.meeting);
+      return;
+    }
+    if (ev.type === "meeting_ended") {
+      if (get().activeCall?.meeting.id === ev.meetingId) shellHuddle(false);
+      set((s) => ({
+        incomingCall: s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall,
+        activeCall: s.activeCall?.meeting.id === ev.meetingId ? null : s.activeCall,
+        meetingsByChannel: { ...s.meetingsByChannel, [ev.channelId]: null },
+      }));
+      return;
+    }
+    if (ev.type === "screen_share_revoked") {
+      set({
+        screenShareRevoked: {
+          meetingId: ev.meetingId,
+          by: ev.takenByName,
+          at: Date.now(),
+        },
+      });
+      return;
+    }
+    if (ev.type === "revoked") {
+      shellHuddle(false);
+      set({ incomingCall: null, activeCall: null, screenShareRevoked: null });
+    }
+  },
+
+  reset() {
+    shellHuddle(false);
+    set({ incomingCall: null, activeCall: null, meetingsByChannel: {}, screenShareRevoked: null });
+  },
+}));

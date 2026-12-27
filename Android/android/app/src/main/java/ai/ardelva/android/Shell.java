@@ -191,4 +191,26 @@ public final class Shell {
         if (u.isEmpty()) return t;
         return t + "\n" + u;
     }
+
+    /** 规范化 Android 通话音频输出路由（speaker / earpiece / bluetooth） */
+    public static String normalizeAudioRoute(String raw) {
+        if (raw == null) return "speaker";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (s) {
+            case "earpiece", "bluetooth", "speaker" -> s;
+            default -> "speaker";
+        };
+    }
+
+    /** 过滤 WebView 媒体权限请求：移动端严格只允许音频/视频采集，禁止屏幕采集（D13） */
+    public static String[] filterHuddleResources(String[] resources) {
+        if (resources == null || resources.length == 0) return new String[0];
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(2);
+        for (String r : resources) {
+            if ("android.webkit.resource.AUDIO_CAPTURE".equals(r) || "android.webkit.resource.VIDEO_CAPTURE".equals(r)) {
+                out.add(r);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
 }

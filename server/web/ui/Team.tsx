@@ -1,0 +1,1760 @@
+// 团队一级模块：消息（1:1 / 群聊 / 部门群）、通讯录（复用 MemberTree / RosterEditor）与组织管理
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Link, useLocation } from "wouter";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly";
+import {
+  Archive, BellOff, Bot, Building2, Check, ChevronLeft, Edit3, FolderOpen, Hash, Inbox,
+  MessageSquare, Paperclip, Phone, Pin, Plus, Reply, RotateCcw, Search, Send, Settings,
+  Shield, Smile, Square, Trash2, UserPlus, Users, Video, X,
+} from "lucide-react";
+import { auth } from "../lib/api";
+import { t } from "../lib/i18n";
+import { useStore } from "../lib/store";
+import { isAdmin } from "../../src/org/model";
+import { IM_MAX_FILE_BYTES, IM_RECALL_WINDOW_MS, isBotActor, userActor } from "../../src/im/types";
+import {
+  AssistantInboxAPI, Orgs,
+  type AssistantInboxItem, type MemberAssistantInfo, type MyOrgs,
+  type OrgAssistantsState, type OrgBotInfo, type OrgGroup, type OrgMember,
+} from "../lib/orgs";
+import { ImAPI, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMessage } from "../lib/im";
+import { useHuddleStore } from "../lib/huddle";
+import { orgSync } from "../lib/orgSync";
+import { Modal, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
+import { MemberTree } from "./MemberTree";
+import { EnterpriseSetup } from "./Enterprise";
+import { OrgPage } from "./Org";
+import "./team.css";
+
+const QUICK_EMOJIS = ["👍", "❤️", "🎉", "😂", "👀"];
+const INLINE_IMG_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function isBotChannel(ch: ImChannelSummary): boolean {
+  return ch.kind === "dm" && !!ch.peerActorId && isBotActor(ch.peerActorId);
+}
+
+function useActiveOrgId(mine: MyOrgs | null | undefined, routeOrgId?: string): string | null {
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem("ardelva.team.org") : null;
+  if (routeOrgId && mine?.orgs.some(o => o.id === routeOrgId)) return routeOrgId;
+  if (saved && mine?.orgs.some(o => o.id === saved)) return saved;
+  return mine?.orgs[0]?.id ?? null;
+}
+
+function rememberOrg(id: string) {
+  try { localStorage.setItem("ardelva.team.org", id); } catch {}
+}
+
+// MARK: 桌面左侧栏「团队」子导航
+
+export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null | undefined; demoReader?: boolean }) {
+  const [location, navigate] = useLocation();
+  const routeOrg = /^\/team\/([^/]+)/.exec(location)?.[1];
+  const orgId = useActiveOrgId(mine, routeOrg ? decodeURIComponent(routeOrg) : undefined);
+  const channels = useImStore(s => s.channels);
+  const onlineSet = useMemo(() => new Set(useImStore.getState().onlineUserIds), [useImStore(s => s.onlineUserIds)]);
+  const [query, setQuery] = useState("");
+  const [createMode, setCreateMode] = useState<null | "dm" | "group">(null);
+
+  const activeCh = /^\/team\/[^/]+\/c\/([^/]+)/.exec(location)?.[1];
+  const onContacts = /\/contacts(?:\/|$)/.test(location);
+  const onAdmin = /\/admin(?:\/|$)/.test(location) || location.startsWith("/org/");
+  const curOrg = mine?.orgs.find(o => o.id === orgId);
+
+  useEffect(() => {
+    if (!demoReader && orgId) orgSync.connect(orgId);
+  }, [orgId, demoReader]);
+
+  if (!mine) return <div className="side-empty">{t("正在加载…")}</div>;
+  if (!mine.orgs.length) {
+    return (
+      <div className="team-side">
+        <Link href="/team" className="nav-item active"><Users size={16} />{t("加入或创建团队")}</Link>
+      </div>
+    );
+  }
+
+  const needle = query.trim().toLowerCase();
+  const filtered = needle
+    ? channels.filter(c => (c.name + " " + c.lastPreview).toLowerCase().includes(needle))
+    : channels;
+
+  return (
+    <div className="team-side">
+      <div className="team-side-head">
+        {mine.orgs.length > 1 ? (
+          <select
+            className="select team-org-select"
+            aria-label={t("选择组织")}
+            value={orgId ?? ""}
+            onChange={e => {
+              rememberOrg(e.target.value);
+              navigate(`/team/${encodeURIComponent(e.target.value)}`);
+            }}
+          >
+            {mine.orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+        ) : (
+          <strong className="team-ch-name" style={{ paddingLeft: 4 }}>{curOrg?.name}</strong>
+        )}
+        {!demoReader && orgId && (
+          <button className="icon-btn sm" title={t("发起群聊或私聊")} aria-label={t("发起群聊或私聊")} onClick={() => setCreateMode("group")}>
+            <Plus size={16} />
+          </button>
+        )}
+      </div>
+
+      {orgId && (
+        <div className={`segmented team-side-tabs ${curOrg && isAdmin(curOrg.role) ? "" : "two"}`} role="tablist">
+          <button className={!onContacts && !onAdmin ? "on" : ""} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}`)}>{t("消息")}</button>
+          <button className={onContacts ? "on" : ""} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/contacts`)}>{t("通讯录")}</button>
+          {curOrg && isAdmin(curOrg.role) && (
+            <button className={onAdmin ? "on" : ""} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/admin`)}>{t("管理")}</button>
+          )}
+        </div>
+      )}
+
+      <label className="side-filter">
+        <Search size={14} />
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t("搜索会话")} aria-label={t("搜索会话")} />
+        {query && <button className="icon-btn xs" onClick={() => setQuery("")} aria-label={t("清除")}><X size={13} /></button>}
+      </label>
+
+      <div className="team-ch-list">
+        {filtered.map(ch => {
+          const botDm = isBotChannel(ch);
+          return (
+            <Link
+              key={ch.id}
+              href={`/team/${encodeURIComponent(orgId!)}/c/${encodeURIComponent(ch.id)}`}
+              className={`team-ch-row ${activeCh === ch.id ? "active" : ""}`}
+            >
+              <span className={`team-ch-avatar ${botDm ? "ai" : ""}`}>
+                {botDm ? <Bot size={15} /> : ch.kind === "dm" ? Array.from(ch.name || "?")[0] : ch.kind === "dept" ? <Building2 size={15} /> : <Hash size={15} />}
+                {ch.kind === "dm" && ch.peerUserId && onlineSet.has(ch.peerUserId) && <i className="team-online-dot" title={t("在线")} />}
+              </span>
+              <span className="team-ch-body">
+                <span className="team-ch-top">
+                  {ch.pinned && <Pin size={11} />}
+                  <span className="team-ch-name">{ch.name}</span>
+                  {botDm && <span className="team-ai-tag">AI</span>}
+                  {ch.activeMeetingId && (ch.activeMeetingCount ?? 0) > 0 && (
+                    <span className="team-ch-live" title={t("通话进行中")}><Phone size={11} /></span>
+                  )}
+                  {ch.lastMsgAt > 0 && <span className="team-ch-time">{formatTime(ch.lastMsgAt)}</span>}
+                </span>
+                <span className="team-ch-sub">
+                  <span className="team-ch-preview">{ch.lastPreview || (botDm ? t("AI 助手") : ch.kind === "dm" ? t("私聊") : t("{n} 人", { n: ch.memberCount }))}</span>
+                  {ch.muted && <BellOff size={11} />}
+                  {ch.mentionCount > 0 ? (
+                    <span className="team-badge mention">@{ch.mentionCount}</span>
+                  ) : ch.unreadCount > 0 ? (
+                    <span className={`team-badge ${ch.muted ? "muted" : ""}`}>{ch.unreadCount > 99 ? "99+" : ch.unreadCount}</span>
+                  ) : null}
+                </span>
+              </span>
+            </Link>
+          );
+        })}
+        {!filtered.length && (
+          <div className="side-empty">
+            {demoReader ? t("演示组织仅支持浏览通讯录") : t("暂无会话，可从通讯录发起私聊或新建群聊")}
+          </div>
+        )}
+      </div>
+
+      {createMode && orgId && (
+        <NewChannelModal
+          orgId={orgId}
+          initialTab={createMode}
+          onClose={() => setCreateMode(null)}
+          onCreated={ch => {
+            setCreateMode(null);
+            useImStore.getState().upsertChannel(ch);
+            navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(ch.id)}`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// MARK: 主页面路由入口
+
+export function TeamPage({
+  menu,
+  demoReader = false,
+  orgId: routeOrgId,
+  section = "messages",
+  channelId,
+}: {
+  menu: ReactNode;
+  demoReader?: boolean;
+  orgId?: string;
+  section?: "messages" | "contacts" | "admin";
+  channelId?: string;
+}) {
+  const [, navigate] = useLocation();
+  const configVersion = useStore(s => s.configVersion);
+  const [mine, setMine] = useState<MyOrgs | null>(null);
+  const [error, setError] = useState("");
+  const [setupOpen, setSetupOpen] = useState(false);
+
+  const reloadMine = () => {
+    Orgs.mine().then(d => { setMine(d); setError(""); }).catch(e => setError(errorText(e)));
+  };
+  useEffect(() => { reloadMine(); }, [configVersion]);
+
+  const orgId = useActiveOrgId(mine, routeOrgId);
+  const curOrg = mine?.orgs.find(o => o.id === orgId);
+
+  useEffect(() => {
+    if (orgId) {
+      rememberOrg(orgId);
+      if (!demoReader) orgSync.connect(orgId);
+    }
+  }, [orgId, demoReader]);
+
+  if (error) {
+    return (
+      <div className="team-page">
+        <TopBar menu={menu} title={t("团队")} />
+        <div className="empty"><p role="alert">{error}</p><button className="btn sm" onClick={reloadMine}>{t("重试")}</button></div>
+      </div>
+    );
+  }
+  if (!mine) {
+    return (
+      <div className="team-page">
+        <TopBar menu={menu} title={t("团队")} />
+        <div className="empty">{t("正在加载…")}</div>
+      </div>
+    );
+  }
+
+  // D3：无组织用户引导页（创建组织 / 接受邀请）
+  if (!mine.orgs.length || !orgId || !curOrg) {
+    return (
+      <div className="team-page">
+        <TopBar menu={menu} title={t("团队")} />
+        <div className="team-scroll">
+          <div className="team-section-card">
+            <h2>{t("开始团队协作")}</h2>
+            <p className="hint">{t("加入或创建一个组织，即可在「团队」中与同事进行 1:1 私聊、群组沟通、查看组织通讯录并管理团队权限。")}</p>
+            {mine.invites.length > 0 && (
+              <div style={{ margin: "14px 0" }}>
+                <h3>{t("待处理的邀请")}</h3>
+                {mine.invites.map(inv => (
+                  <div key={inv.inviteId} className="team-admin-row">
+                    <div><strong>{inv.orgName}</strong> <small className="hint">{inv.role}</small></div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button className="btn sm primary" onClick={() => Orgs.accept(inv.orgId, inv.inviteId).then(() => { reloadMine(); toast(t("已加入组织")); }).catch(e => toast(errorText(e)))}>{t("接受")}</button>
+                      <button className="btn sm ghost" onClick={() => Orgs.decline(inv.orgId, inv.inviteId).then(reloadMine).catch(e => toast(errorText(e)))}>{t("拒绝")}</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {mine.canCreate && !demoReader && (
+              <button className="btn primary" onClick={() => setSetupOpen(true)}>{t("建立企业组织")}</button>
+            )}
+          </div>
+        </div>
+        {setupOpen && <EnterpriseSetup close={() => setSetupOpen(false)} done={id => { setSetupOpen(false); reloadMine(); navigate(`/team/${encodeURIComponent(id)}`); }} />}
+      </div>
+    );
+  }
+
+  if (section === "contacts") {
+    return <TeamContactsView menu={menu} orgId={orgId} orgName={curOrg.name} canManage={isAdmin(curOrg.role) && !demoReader} demoReader={demoReader} />;
+  }
+  if (section === "admin") {
+    return <TeamAdminView menu={menu} orgId={orgId} canManage={isAdmin(curOrg.role) && !demoReader} />;
+  }
+  if (channelId) {
+    return <TeamChatView menu={menu} orgId={orgId} channelId={channelId} demoReader={demoReader} />;
+  }
+  return <TeamHomeView menu={menu} orgId={orgId} orgName={curOrg.name} isOrgAdmin={isAdmin(curOrg.role)} demoReader={demoReader} />;
+}
+
+// MARK: 团队首页（桌面空态 / 移动端完整消息列表入口）
+
+function TeamHomeView({ menu, orgId, orgName, isOrgAdmin, demoReader }: {
+  menu: ReactNode; orgId: string; orgName: string; isOrgAdmin: boolean; demoReader: boolean;
+}) {
+  const [, navigate] = useLocation();
+  const channels = useImStore(s => s.channels);
+  const onlineSet = useMemo(() => new Set(useImStore.getState().onlineUserIds), [useImStore(s => s.onlineUserIds)]);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  return (
+    <div className="team-page">
+      <TopBar menu={menu} title={orgName}>
+        <button className="btn sm ghost" onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/contacts`)}><Users size={15} />{t("通讯录")}</button>
+        {isOrgAdmin && !demoReader && (
+          <button className="btn sm ghost" onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/admin`)}><Settings size={15} />{t("管理")}</button>
+        )}
+        {!demoReader && (
+          <button className="btn sm primary" onClick={() => setCreateOpen(true)}><Plus size={15} />{t("发起会话")}</button>
+        )}
+      </TopBar>
+      <div className="team-scroll">
+        {demoReader && (
+          <div className="team-section-card">
+            <h3>{t("演示组织 · 只读预览")}</h3>
+            <p className="hint">{t("当前为演示只读访客，可浏览演示组织通讯录与企业资料库，无法发送真实消息或创建群组。")}</p>
+            <button className="btn sm" onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/contacts`)}>{t("查看演示通讯录")}</button>
+          </div>
+        )}
+        <div className="team-section-card">
+          <div className="team-section-head">
+            <h3>{t("全部消息")}</h3>
+            <small className="hint">{t("{n} 个会话 · {m} 人在线", { n: channels.length, m: onlineSet.size })}</small>
+          </div>
+          {channels.length ? (
+            <div className="team-ch-list">
+              {channels.map(ch => (
+                <Link key={ch.id} href={`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(ch.id)}`} className="team-ch-row">
+                  <span className="team-ch-avatar">
+                    {ch.kind === "dm" ? Array.from(ch.name || "?")[0] : ch.kind === "dept" ? <Building2 size={15} /> : <Hash size={15} />}
+                    {ch.kind === "dm" && ch.peerUserId && onlineSet.has(ch.peerUserId) && <i className="team-online-dot" />}
+                  </span>
+                  <span className="team-ch-body">
+                    <span className="team-ch-top">
+                      <span className="team-ch-name">{ch.name}</span>
+                      {ch.lastMsgAt > 0 && <span className="team-ch-time">{formatTime(ch.lastMsgAt)}</span>}
+                    </span>
+                    <span className="team-ch-sub">
+                      <span className="team-ch-preview">{ch.lastPreview || t("暂无消息")}</span>
+                      {ch.unreadCount > 0 && <span className="team-badge">{ch.unreadCount}</span>}
+                    </span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <p className="hint">{t("从左侧或点击「发起会话」与同事开始 1:1 私聊或群组沟通。")}</p>
+          )}
+        </div>
+      </div>
+      {createOpen && (
+        <NewChannelModal
+          orgId={orgId}
+          initialTab="group"
+          onClose={() => setCreateOpen(false)}
+          onCreated={ch => {
+            setCreateOpen(false);
+            useImStore.getState().upsertChannel(ch);
+            navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(ch.id)}`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// MARK: 通讯录视图（组织公共助手 / 我的对外助理与收件箱 / 同事助理 / 部门群 / 组织成员）
+
+function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
+  menu: ReactNode; orgId: string; orgName: string; canManage: boolean; demoReader: boolean;
+}) {
+  const [, navigate] = useLocation();
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const [groups, setGroups] = useState<OrgGroup[]>([]);
+  const [assistants, setAssistants] = useState<OrgAssistantsState | null>(null);
+  const [inboxItems, setInboxItems] = useState<AssistantInboxItem[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [myForm, setMyForm] = useState({
+    enabled: false,
+    displayName: "",
+    bio: "",
+    allowFreeBusy: false,
+    allowInboxCapture: false,
+  });
+  const [savingSelf, setSavingSelf] = useState(false);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const onlineSet = useMemo(() => new Set(useImStore.getState().onlineUserIds), [useImStore(s => s.onlineUserIds)]);
+
+  const load = () => {
+    setLoading(true);
+    const reqs: Promise<unknown>[] = [Orgs.members(orgId), Orgs.groups(orgId)];
+    if (!demoReader) {
+      reqs.push(Orgs.assistants(orgId), AssistantInboxAPI.list(orgId));
+    }
+    Promise.all(reqs)
+      .then(([m, g, a, ib]) => {
+        setMembers(m as OrgMember[]);
+        setGroups(g as OrgGroup[]);
+        if (a) {
+          const ast = a as OrgAssistantsState;
+          setAssistants(ast);
+          setMyForm({
+            enabled: ast.myAssistant.enabled,
+            displayName: ast.myAssistant.displayName,
+            bio: ast.myAssistant.bio,
+            allowFreeBusy: ast.myAssistant.allowFreeBusy,
+            allowInboxCapture: ast.myAssistant.allowInboxCapture,
+          });
+        }
+        if (ib) {
+          const inbox = ib as { items: AssistantInboxItem[]; pendingCount: number };
+          setInboxItems(inbox.items);
+          setPendingCount(inbox.pendingCount);
+        }
+        setError("");
+      })
+      .catch(e => setError(errorText(e)))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => { load(); }, [orgId, demoReader]);
+
+  const startDm = async (uid: string) => {
+    try {
+      const { channel } = await ImAPI.createDm(orgId, uid);
+      useImStore.getState().upsertChannel(channel);
+      navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channel.id)}`);
+    } catch (e) { toast(errorText(e)); }
+  };
+
+  const startActorDm = async (actorId: string) => {
+    try {
+      const { channel } = await ImAPI.createActorDm(orgId, actorId);
+      useImStore.getState().upsertChannel(channel);
+      navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channel.id)}`);
+    } catch (e) { toast(errorText(e)); }
+  };
+
+  const openDept = async (deptId: string) => {
+    try {
+      const { channel } = await ImAPI.openDept(orgId, deptId);
+      useImStore.getState().upsertChannel(channel);
+      navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channel.id)}`);
+    } catch (e) { toast(errorText(e)); }
+  };
+
+  const saveMyAssistant = async () => {
+    setSavingSelf(true);
+    try {
+      const { myAssistant } = await Orgs.updateMyAssistant(orgId, myForm);
+      setAssistants(prev => prev ? { ...prev, myAssistant } : prev);
+      toast(t("已保存对外助理设置"));
+    } catch (e) { toast(errorText(e)); }
+    finally { setSavingSelf(false); }
+  };
+
+  const decideInbox = async (id: string, action: "approve" | "reject") => {
+    setDecidingId(id);
+    try {
+      await AssistantInboxAPI.decide(id, action, true);
+      toast(action === "approve" ? t("已确认并同步") : t("已婉拒"));
+      const refreshed = await AssistantInboxAPI.list(orgId);
+      setInboxItems(refreshed.items);
+      setPendingCount(refreshed.pendingCount);
+    } catch (e) { toast(errorText(e)); }
+    finally { setDecidingId(null); }
+  };
+
+  const enabledOrgBots = (assistants?.bots ?? []).filter(b => b.enabled);
+  const colleagueAssistants = (assistants?.memberAssistants ?? []).filter(a => a.enabled && a.userId !== auth.userId);
+
+  return (
+    <div className="team-page">
+      <TopBar menu={menu} title={`${orgName} · ${t("通讯录")}`}>
+        <button className="btn sm ghost" onClick={() => navigate(`/spaces?org=${encodeURIComponent(orgId)}`)}>
+          <FolderOpen size={15} />{t("企业资料库")}
+        </button>
+      </TopBar>
+      <div className="team-scroll">
+        {error && <p role="alert" className="error-text">{error}</p>}
+
+        {!demoReader && enabledOrgBots.length > 0 && (
+          <div className="team-section-card">
+            <div className="team-section-head">
+              <h3><Bot size={16} style={{ verticalAlign: -2, marginRight: 6 }} />{t("组织公共助手")}</h3>
+              <small className="hint">{t("按会话成员可读空间交集安全检索企业资料")}</small>
+            </div>
+            <div className="team-bot-grid">
+              {enabledOrgBots.map(bot => (
+                <div key={bot.id} className="team-bot-card">
+                  <div>
+                    <div className="team-bot-card-head">
+                      <span className="team-ch-avatar ai"><Bot size={15} /></span>
+                      <span className="team-bot-card-title">{bot.name}</span>
+                      <span className="team-ai-tag">AI</span>
+                    </div>
+                    {bot.description && <p className="team-bot-card-desc" style={{ marginTop: 6 }}>{bot.description}</p>}
+                  </div>
+                  <div className="team-bot-card-foot">
+                    <small className="hint">{t("绑定 {n} 个空间", { n: bot.spaceIds.length })}</small>
+                    <button className="btn xs primary" onClick={() => void startActorDm(bot.actorId)}>
+                      <MessageSquare size={13} />{t("发消息")}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!demoReader && assistants && (
+          <div className="team-section-card">
+            <div className="team-section-head">
+              <h3><Inbox size={16} style={{ verticalAlign: -2, marginRight: 6 }} />{t("我的对外助理与待确认收件箱")}</h3>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {pendingCount > 0 && <span className="team-badge">{t("待确认 {n}", { n: pendingCount })}</span>}
+                <button className="btn xs ghost" onClick={() => navigate("/")}>{t("前往私人助理")}</button>
+              </div>
+            </div>
+            <p className="hint" style={{ marginTop: 0 }}>
+              {t("默认关闭。开启后同事可在组织内向你的对外助理提问；它绝不读取你的个人笔记、个人记忆、邮件或日程标题。")}
+            </p>
+            <div className="team-assistant-form">
+              <div className="team-assistant-toggles">
+                <label className="team-modal-check">
+                  <input
+                    type="checkbox"
+                    checked={myForm.enabled}
+                    onChange={e => setMyForm(f => ({ ...f, enabled: e.target.checked }))}
+                  />
+                  <span><strong>{t("开启我的对外助理")}</strong></span>
+                </label>
+                <label className="team-modal-check">
+                  <input
+                    type="checkbox"
+                    checked={myForm.allowFreeBusy}
+                    disabled={!myForm.enabled}
+                    onChange={e => setMyForm(f => ({ ...f, allowFreeBusy: e.target.checked }))}
+                  />
+                  <span>{t("允许查询我的日历忙闲（仅返回忙碌时段，不暴露日程标题）")}</span>
+                </label>
+                <label className="team-modal-check">
+                  <input
+                    type="checkbox"
+                    checked={myForm.allowInboxCapture}
+                    disabled={!myForm.enabled}
+                    onChange={e => setMyForm(f => ({ ...f, allowInboxCapture: e.target.checked }))}
+                  />
+                  <span>{t("允许代收待办与转达留言（进入下方待确认收件箱，需我确认后写入）")}</span>
+                </label>
+              </div>
+              {myForm.enabled && (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 8 }}>
+                  <label className="field">
+                    <span>{t("助理显示名称")}</span>
+                    <input
+                      className="input"
+                      maxLength={60}
+                      value={myForm.displayName}
+                      onChange={e => setMyForm(f => ({ ...f, displayName: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{t("对外说明")}</span>
+                    <input
+                      className="input"
+                      maxLength={240}
+                      value={myForm.bio}
+                      placeholder={t("例如：负责产品需求对接与排期协调")}
+                      onChange={e => setMyForm(f => ({ ...f, bio: e.target.value }))}
+                    />
+                  </label>
+                </div>
+              )}
+              <div>
+                <button className="btn sm primary" disabled={savingSelf} onClick={() => void saveMyAssistant()}>
+                  {savingSelf ? t("保存中…") : t("保存助理设置")}
+                </button>
+              </div>
+            </div>
+
+            {inboxItems.length > 0 && (
+              <div className="team-inbox-list">
+                <strong>{t("待确认收件箱")}</strong>
+                {inboxItems.slice(0, 20).map(item => (
+                  <div key={item.id} className="team-inbox-item">
+                    <div className="team-inbox-body">
+                      <div>
+                        <span className="chip">{item.kind === "todo" ? t("待办请求") : t("转达留言")}</span>{" "}
+                        <strong>{item.title}</strong>
+                        {item.due && <small className="hint"> · {item.due}</small>}
+                      </div>
+                      {item.detail && <div className="team-bot-card-desc">{item.detail}</div>}
+                      <small className="hint">{t("来自 {name}", { name: item.fromName })} · {formatTime(item.createdAt)}</small>
+                    </div>
+                    <div className="team-inbox-actions">
+                      {item.status === "pending" ? (
+                        <>
+                          <button
+                            className="btn xs primary"
+                            disabled={decidingId === item.id}
+                            onClick={() => void decideInbox(item.id, "approve")}
+                          >
+                            {t("确认加入")}
+                          </button>
+                          <button
+                            className="btn xs ghost"
+                            disabled={decidingId === item.id}
+                            onClick={() => void decideInbox(item.id, "reject")}
+                          >
+                            {t("婉拒")}
+                          </button>
+                        </>
+                      ) : (
+                        <span className="chip">{item.status === "approved" ? t("已确认") : t("已婉拒")}</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!demoReader && colleagueAssistants.length > 0 && (
+          <div className="team-section-card">
+            <div className="team-section-head">
+              <h3><Bot size={16} style={{ verticalAlign: -2, marginRight: 6 }} />{t("同事的对外助理")}</h3>
+              <small className="hint">{t("可向已开启对外助理的同事助理询问协作事项")}</small>
+            </div>
+            <div className="team-bot-grid">
+              {colleagueAssistants.map(ma => (
+                <div key={ma.actorId} className="team-bot-card">
+                  <div>
+                    <div className="team-bot-card-head">
+                      <span className="team-ch-avatar ai"><Bot size={15} /></span>
+                      <span className="team-bot-card-title">{ma.displayName}</span>
+                      <span className="team-ai-tag">AI</span>
+                    </div>
+                    <p className="team-bot-card-desc" style={{ marginTop: 6 }}>
+                      {ma.bio || t("{name} 的对外协作助理", { name: ma.ownerName })}
+                    </p>
+                  </div>
+                  <div className="team-bot-card-foot">
+                    <small className="hint">{ma.ownerName}</small>
+                    <button className="btn xs" onClick={() => void startActorDm(ma.actorId)}>
+                      <MessageSquare size={13} />{t("发消息")}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {groups.length > 0 && (
+          <div className="team-section-card">
+            <div className="team-section-head">
+              <h3>{t("部门群")}</h3>
+              <small className="hint">{t("成员随组织架构自动同步")}</small>
+            </div>
+            <div className="team-dept-chips">
+              {groups.map(g => (
+                <div key={g.id} className="team-dept-chip">
+                  <Building2 size={14} />
+                  <span>{g.name} ({g.members.length})</span>
+                  {!demoReader && (
+                    <button className="btn xs" onClick={() => void openDept(g.id)}>{t("进入部门群")}</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="team-section-card">
+          <div className="team-section-head">
+            <h3>{t("组织成员")} ({members.length})</h3>
+            <small className="hint">{t("{n} 人在线", { n: onlineSet.size })}</small>
+          </div>
+          {loading ? <p className="hint">{t("正在加载…")}</p> : (
+            <MemberTree
+              members={members}
+              groups={groups}
+              me={auth.userId ?? undefined}
+              access={canManage ? { endpoint: `/o/${encodeURIComponent(orgId)}/spaces/directory`, saved: load } : undefined}
+              controls={m => (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {onlineSet.has(m.userId) && <span className="chip">{t("在线")}</span>}
+                  {!demoReader && m.userId !== auth.userId && (
+                    <button className="btn xs" onClick={() => void startDm(m.userId)}>
+                      <MessageSquare size={13} />{t("发消息")}
+                    </button>
+                  )}
+                </span>
+              )}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// MARK: 组织管理、群组治理与组织公共助手管理（D8 / D9）
+
+function TeamAdminView({ menu, orgId, canManage }: { menu: ReactNode; orgId: string; canManage: boolean }) {
+  const [adminChannels, setAdminChannels] = useState<ImAdminChannelSummary[]>([]);
+  const [assistants, setAssistants] = useState<OrgAssistantsState | null>(null);
+  const [editingBot, setEditingBot] = useState<OrgBotInfo | "new" | null>(null);
+  const [err, setErr] = useState("");
+  const { ask, node } = useConfirm();
+
+  const loadAdminData = () => {
+    if (!canManage) return;
+    Promise.all([ImAPI.adminChannels(orgId), Orgs.assistants(orgId)])
+      .then(([ch, ast]) => {
+        setAdminChannels(ch.channels);
+        setAssistants(ast);
+        setErr("");
+      })
+      .catch(e => setErr(errorText(e)));
+  };
+  useEffect(() => { loadAdminData(); }, [orgId, canManage]);
+
+  const archive = async (ch: ImAdminChannelSummary) => {
+    if (!(await ask(t("归档群组"), { danger: true, body: t("归档「{name}」后成员将无法继续发送消息，历史记录保留给原成员。", { name: ch.name }) }))) return;
+    try {
+      await ImAPI.adminArchive(orgId, ch.id);
+      toast(t("已归档"));
+      loadAdminData();
+    } catch (e) { toast(errorText(e)); }
+  };
+
+  const removeBot = async (bot: OrgBotInfo) => {
+    if (!(await ask(t("删除公共助手"), { danger: true, body: t("删除「{name}」后将从所有群聊移出并停止响应。", { name: bot.name }) }))) return;
+    try {
+      await Orgs.deleteBot(orgId, bot.id);
+      toast(t("已删除"));
+      loadAdminData();
+    } catch (e) { toast(errorText(e)); }
+  };
+
+  return (
+    <div className="team-page">
+      {node}
+      <div className="team-scroll" style={{ padding: 0 }}>
+        {canManage && (
+          <div style={{ padding: "16px 22px 0" }}>
+            <div className="team-section-card">
+              <div className="team-section-head">
+                <h3><Shield size={16} style={{ verticalAlign: -2, marginRight: 6 }} />{t("群组治理")}</h3>
+                <small className="hint">{t("管理员仅可查看群组元信息与归档，不可阅读非本人所在的聊天正文或 1:1 私聊。")}</small>
+              </div>
+              {err && <p role="alert" className="error-text">{err}</p>}
+              {adminChannels.length ? adminChannels.map(ch => (
+                <div key={ch.id} className="team-admin-row">
+                  <div>
+                    <strong>{ch.name}</strong>{" "}
+                    <span className="chip">{ch.kind === "dept" ? t("部门群") : t("群聊")}</span>{" "}
+                    <small className="hint">{t("{n} 人", { n: ch.memberCount })}</small>
+                    {ch.archivedAt && <span className="chip">{t("已归档")}</span>}
+                  </div>
+                  {!ch.archivedAt && (
+                    <button className="btn xs ghost" onClick={() => void archive(ch)}>
+                      <Archive size={13} />{t("归档")}
+                    </button>
+                  )}
+                </div>
+              )) : <p className="hint">{t("暂无组织群组")}</p>}
+            </div>
+
+            <div className="team-section-card">
+              <div className="team-section-head">
+                <h3><Bot size={16} style={{ verticalAlign: -2, marginRight: 6 }} />{t("组织公共助手管理")}</h3>
+                <button className="btn xs primary" onClick={() => setEditingBot("new")}>
+                  <Plus size={13} />{t("新建公共助手")}
+                </button>
+              </div>
+              <p className="hint" style={{ marginTop: 0 }}>
+                {t("公共助手仅可检索管理员绑定的企业空间白名单，且每次回答自动与当前会话全体成员的可读空间取交集。")}
+              </p>
+              {assistants?.bots.length ? assistants.bots.map(bot => (
+                <div key={bot.id} className="team-admin-row">
+                  <div>
+                    <strong>{bot.name}</strong>{" "}
+                    <span className="team-ai-tag">AI</span>{" "}
+                    {!bot.enabled && <span className="chip">{t("已停用")}</span>}{" "}
+                    <small className="hint">{t("绑定 {n} 个空间", { n: bot.spaceIds.length })}</small>
+                    {bot.description && <div className="team-bot-card-desc">{bot.description}</div>}
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button className="btn xs ghost" onClick={() => setEditingBot(bot)}>{t("编辑")}</button>
+                    <button className="btn xs ghost" onClick={() => void removeBot(bot)}>{t("删除")}</button>
+                  </div>
+                </div>
+              )) : <p className="hint">{t("尚未创建组织公共助手")}</p>}
+            </div>
+          </div>
+        )}
+        <OrgPage id={orgId} menu={menu} />
+      </div>
+      {editingBot && assistants && (
+        <OrgBotEditorModal
+          orgId={orgId}
+          bot={editingBot === "new" ? null : editingBot}
+          spaces={assistants.spaces}
+          models={assistants.models}
+          onClose={() => setEditingBot(null)}
+          onSaved={() => { setEditingBot(null); loadAdminData(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function OrgBotEditorModal({ orgId, bot, spaces, models, onClose, onSaved }: {
+  orgId: string;
+  bot: OrgBotInfo | null;
+  spaces: { id: string; name: string }[];
+  models: { id: string; name: string; model: string }[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(bot?.name ?? "");
+  const [description, setDescription] = useState(bot?.description ?? "");
+  const [systemPrompt, setSystemPrompt] = useState(bot?.systemPrompt ?? "");
+  const [modelId, setModelId] = useState(bot?.modelId ?? "");
+  const [spaceIds, setSpaceIds] = useState<Set<string>>(new Set(bot?.spaceIds ?? []));
+  const [enabled, setEnabled] = useState(bot ? bot.enabled : true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const save = async () => {
+    if (!name.trim() || busy) return;
+    setBusy(true); setErr("");
+    try {
+      const payload = {
+        name: name.trim(),
+        description: description.trim(),
+        systemPrompt: systemPrompt.trim(),
+        modelId: modelId || null,
+        spaceIds: [...spaceIds],
+        enabled,
+      };
+      if (bot) await Orgs.updateBot(orgId, bot.id, payload);
+      else await Orgs.createBot(orgId, payload);
+      toast(t("已保存"));
+      onSaved();
+    } catch (e) { setErr(errorText(e)); setBusy(false); }
+  };
+
+  return (
+    <Modal
+      title={bot ? t("编辑公共助手") : t("新建公共助手")}
+      onClose={() => { if (!busy) onClose(); }}
+      actions={
+        <>
+          <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy || !name.trim()} onClick={() => void save()}>{t("保存")}</button>
+        </>
+      }
+    >
+      <div className="team-assistant-form">
+        <label className="field">
+          <span>{t("助手名称")}</span>
+          <input className="input" maxLength={60} value={name} onChange={e => setName(e.target.value)} placeholder={t("例如：制度答疑助手")} autoFocus />
+        </label>
+        <label className="field">
+          <span>{t("简介")}</span>
+          <input className="input" maxLength={240} value={description} onChange={e => setDescription(e.target.value)} placeholder={t("向成员说明该助手的职责范围")} />
+        </label>
+        <label className="field">
+          <span>{t("系统提示词")}</span>
+          <textarea className="input" rows={3} maxLength={4000} value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)} placeholder={t("设定回答风格、边界与引用要求")} />
+        </label>
+        {models.length > 0 && (
+          <label className="field">
+            <span>{t("使用模型")}</span>
+            <select className="select" value={modelId} onChange={e => setModelId(e.target.value)}>
+              <option value="">{t("跟随组织默认模型")}</option>
+              {models.map(m => <option key={m.id} value={m.id}>{m.name} ({m.model})</option>)}
+            </select>
+          </label>
+        )}
+        <div className="field">
+          <span>{t("授权企业空间白名单")}</span>
+          {spaces.length ? (
+            <div className="team-space-checks">
+              {spaces.map(sp => (
+                <label key={sp.id} className="team-modal-check">
+                  <input
+                    type="checkbox"
+                    checked={spaceIds.has(sp.id)}
+                    onChange={e => {
+                      const next = new Set(spaceIds);
+                      if (e.target.checked) next.add(sp.id); else next.delete(sp.id);
+                      setSpaceIds(next);
+                    }}
+                  />
+                  <span>{sp.name}</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <small className="hint">{t("当前组织暂无企业空间")}</small>
+          )}
+          <small className="hint">{t("未勾选任何空间时，助手不会检索企业知识库。")}</small>
+        </div>
+        <label className="team-modal-check">
+          <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
+          <span>{t("启用该助手")}</span>
+        </label>
+        {err && <p role="alert" className="error-text">{err}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+// MARK: 会话聊天面板
+
+function TeamChatView({ menu, orgId, channelId, demoReader }: {
+  menu: ReactNode; orgId: string; channelId: string; demoReader: boolean;
+}) {
+  const [, navigate] = useLocation();
+  const channel = useImStore(s => s.channels.find(c => c.id === channelId));
+  const messages = useImStore(s => s.messages[channelId] ?? []);
+  const members = useImStore(s => s.members[channelId] ?? []);
+  const hasMore = useImStore(s => s.hasMore[channelId] ?? false);
+  const onlineSet = useMemo(() => new Set(useImStore.getState().onlineUserIds), [useImStore(s => s.onlineUserIds)]);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [replyTo, setReplyTo] = useState<ImMessage | null>(null);
+  const [editing, setEditing] = useState<ImMessage | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<ImAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchHits, setSearchHits] = useState<ImMessage[] | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [pickedMentions, setPickedMentions] = useState<string[]>([]);
+
+  const feedRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const meActor = auth.userId ? userActor(auth.userId) : "";
+
+  useEffect(() => {
+    setLoading(true);
+    setError("");
+    setReplyTo(null);
+    setEditing(null);
+    setSearchOpen(false);
+    setSearchHits(null);
+    useImStore.getState().openChannel(orgId, channelId)
+      .then(res => {
+        if (res.channel.lastSeq > res.channel.readSeq) {
+          void ImAPI.markRead(orgId, channelId, res.channel.lastSeq).catch(() => undefined);
+        }
+      })
+      .catch(e => setError(errorText(e)))
+      .finally(() => setLoading(false));
+    return () => {
+      if (useImStore.getState().activeChannelId === channelId) {
+        useImStore.getState().setActiveChannel(null);
+      }
+    };
+  }, [orgId, channelId]);
+
+  const lastSeq = messages[messages.length - 1]?.seq ?? 0;
+  useEffect(() => {
+    if (!lastSeq || !channel) return;
+    if (lastSeq > channel.readSeq) {
+      void ImAPI.markRead(orgId, channelId, lastSeq).catch(() => undefined);
+    }
+    const el = feedRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [lastSeq, orgId, channelId]);
+
+  const onDraftChange = (val: string) => {
+    setDraft(val);
+    const m = /(?:^|\s)@([^\s@]{0,20})$/.exec(val);
+    setMentionQuery(m ? m[1] : null);
+  };
+
+  const insertMention = (actorId: string, label: string) => {
+    setDraft(d => d.replace(/(^|\s)@[^\s@]{0,20}$/, `$1@${label} `));
+    setPickedMentions(prev => [...new Set([...prev, actorId])]);
+    setMentionQuery(null);
+  };
+
+  const handleSend = async () => {
+    const content = draft.trim();
+    if (sending || demoReader) return;
+    if (editing) {
+      if (!content) return;
+      setSending(true);
+      try {
+        await ImAPI.edit(orgId, channelId, editing.id, content);
+        setEditing(null);
+        setDraft("");
+      } catch (e) { toast(errorText(e)); }
+      finally { setSending(false); }
+      return;
+    }
+    if (!content && !pendingFiles.length) return;
+    setSending(true);
+    const clientMsgId = crypto.randomUUID();
+    try {
+      const { message } = await ImAPI.send(orgId, channelId, {
+        content,
+        clientMsgId,
+        replyToId: replyTo?.id ?? null,
+        mentions: pickedMentions,
+        attachmentIds: pendingFiles.map(f => f.id),
+      });
+      useImStore.getState().applyEvent(orgId, { type: "message_new", channelId, message });
+      setDraft("");
+      setReplyTo(null);
+      setPendingFiles([]);
+      setPickedMentions([]);
+      requestAnimationFrame(() => {
+        if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      });
+    } catch (e) { toast(errorText(e)); }
+    finally { setSending(false); }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSend();
+    }
+  };
+
+  const onPickFiles = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setUploading(true);
+    try {
+      for (const f of Array.from(files)) {
+        if (f.size > IM_MAX_FILE_BYTES) {
+          toast(t("文件「{name}」超过 20 MB 上限", { name: f.name }));
+          continue;
+        }
+        const uploaded = await ImAPI.uploadFile(orgId, channelId, f);
+        setPendingFiles(prev => [...prev, uploaded]);
+      }
+    } catch (e) { toast(errorText(e)); }
+    finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const runSearch = async () => {
+    const q = searchQ.trim();
+    if (!q) { setSearchHits(null); return; }
+    try {
+      const res = await ImAPI.search(orgId, channelId, q);
+      setSearchHits(res.messages);
+    } catch (e) { toast(errorText(e)); }
+  };
+
+  const botStream = useImStore(s => s.botStreams[channelId] ?? null);
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    const list = [
+      ...(channel?.kind !== "dm" ? [{ actorId: "@all", name: t("所有人"), isBot: false }] : []),
+      ...members.filter(m => m.actorId !== meActor).map(m => ({ actorId: m.actorId, name: m.name, isBot: isBotActor(m.actorId) })),
+    ];
+    return list.filter(x => x.name.toLowerCase().includes(q)).slice(0, 8);
+  }, [mentionQuery, members, channel?.kind, meActor]);
+
+  const botDm = channel ? isBotChannel(channel) : false;
+  const title = channel?.name || t("会话");
+  const subtitle = channel
+    ? (botDm
+      ? (channel.peerActorType === "org_bot" ? t("组织助手") : t("对外助理"))
+      : channel.kind === "dm"
+        ? (channel.peerUserId && onlineSet.has(channel.peerUserId) ? t("在线") : t("离线"))
+        : t("{n} 人", { n: channel.memberCount }))
+    : "";
+
+  const activeCall = useHuddleStore((s) => s.activeCall);
+  const channelMeeting = useHuddleStore((s) => s.meetingsByChannel[channelId] ?? null);
+  const liveMeetingId = channelMeeting?.id ?? channel?.activeMeetingId ?? null;
+  const liveMeetingCount = channelMeeting
+    ? channelMeeting.participants.filter((p) => p.state === "joined").length
+    : (channel?.activeMeetingCount ?? 0);
+  const inThisCall = !!activeCall && activeCall.channelId === channelId;
+
+  const launchHuddle = async (kind: "direct_audio" | "direct_video" | "group_meeting") => {
+    try {
+      if (liveMeetingId) {
+        await useHuddleStore.getState().joinCall(orgId, channelId, title, liveMeetingId, kind === "direct_video");
+      } else {
+        await useHuddleStore.getState().startCall(orgId, channelId, title, kind);
+      }
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
+
+  return (
+    <div className="team-page">
+      <TopBar
+        menu={
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {menu}
+            <button className="icon-btn mobile-only" aria-label={t("返回")} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}`)}>
+              <ChevronLeft size={18} />
+            </button>
+          </span>
+        }
+        title={`${title}${subtitle ? ` · ${subtitle}` : ""}`}
+      >
+        {channel && !channel.archivedAt && !botDm && (
+          channel.kind === "dm" ? (
+            <>
+              <button className="icon-btn" title={t("语音通话")} aria-label={t("语音通话")} onClick={() => void launchHuddle("direct_audio")}>
+                <Phone size={16} />
+              </button>
+              <button className="icon-btn" title={t("视频通话")} aria-label={t("视频通话")} onClick={() => void launchHuddle("direct_video")}>
+                <Video size={16} />
+              </button>
+            </>
+          ) : (
+            <button className={`icon-btn ${liveMeetingId ? "on" : ""}`} title={liveMeetingId ? t("加入通话") : t("发起群组通话")} aria-label={liveMeetingId ? t("加入通话") : t("发起群组通话")} onClick={() => void launchHuddle("group_meeting")}>
+              <Phone size={16} />
+            </button>
+          )
+        )}
+        <button className={`icon-btn ${searchOpen ? "on" : ""}`} title={t("搜索本会话消息")} aria-label={t("搜索本会话消息")} onClick={() => { setSearchOpen(!searchOpen); setSearchHits(null); }}>
+          <Search size={16} />
+        </button>
+        {channel && (
+          <button className="icon-btn" title={t("会话设置")} aria-label={t("会话设置")} onClick={() => setSettingsOpen(true)}>
+            <Settings size={16} />
+          </button>
+        )}
+      </TopBar>
+
+      {liveMeetingId && (
+        <div className="team-huddle-banner">
+          <span className="team-huddle-banner-info">
+            <Phone size={14} />
+            <span>{t("通话进行中 · {n} 人", { n: Math.max(1, liveMeetingCount) })}</span>
+          </span>
+          <button
+            className="btn sm primary"
+            onClick={() => inThisCall ? useHuddleStore.getState().setMinimized(false) : void launchHuddle(channel?.kind === "dm" ? "direct_audio" : "group_meeting")}
+          >
+            {inThisCall ? t("返回通话") : t("加入")}
+          </button>
+        </div>
+      )}
+
+      {channel?.announcement && (
+        <div className="team-announcement"><strong>{t("群公告")}：</strong><span>{channel.announcement}</span></div>
+      )}
+
+      {searchOpen && (
+        <>
+          <div className="team-search-bar">
+            <input
+              className="input"
+              value={searchQ}
+              onChange={e => setSearchQ(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") void runSearch(); }}
+              placeholder={t("搜索当前会话消息…")}
+              autoFocus
+            />
+            <button className="btn sm" onClick={() => void runSearch()}>{t("搜索")}</button>
+            <button className="icon-btn sm" onClick={() => { setSearchOpen(false); setSearchHits(null); }} aria-label={t("关闭")}><X size={15} /></button>
+          </div>
+          {searchHits !== null && (
+            <div className="team-search-results">
+              {searchHits.length ? searchHits.map(h => (
+                <div key={h.id} className="team-search-hit">
+                  <small>{h.senderName} · {formatTime(h.createdAt)}</small>
+                  <div>{h.content}</div>
+                </div>
+              )) : <small className="hint">{t("没有找到匹配消息")}</small>}
+            </div>
+          )}
+        </>
+      )}
+
+      <div className="team-chat-wrap">
+        {error ? (
+          <div className="empty"><p role="alert">{error}</p></div>
+        ) : loading && !messages.length ? (
+          <div className="empty">{t("正在加载…")}</div>
+        ) : (
+          <div className="team-feed" ref={feedRef}>
+            {hasMore && (
+              <button className="btn sm ghost team-load-more" onClick={() => void useImStore.getState().loadMore(orgId, channelId)}>
+                {t("加载更早消息")}
+              </button>
+            )}
+            {messages.map(msg => {
+              if (msg.kind === "system") {
+                return <div key={msg.id} className="team-sys-msg">{msg.content}</div>;
+              }
+              if (msg.kind === "call_card") {
+                return (
+                  <div key={msg.id} className="team-call-card">
+                    <div className="team-call-card-head">
+                      <Phone size={13} />
+                      <span>{formatTime(msg.createdAt)}</span>
+                    </div>
+                    <div className="team-call-card-body">
+                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{msg.content}</ReactMarkdown>
+                    </div>
+                  </div>
+                );
+              }
+              if (msg.kind === "ai_card") {
+                return (
+                  <div key={msg.id} className="team-ai-card">
+                    <div className="team-call-card-head">
+                      <Bot size={13} />
+                      <span>{msg.senderName}</span>
+                      <span className="team-ai-tag">AI</span>
+                      <span>{formatTime(msg.createdAt)}</span>
+                    </div>
+                    <div className="team-call-card-body">
+                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{msg.content}</ReactMarkdown>
+                    </div>
+                  </div>
+                );
+              }
+              const mine = msg.senderId === meActor;
+              const isAiMsg = msg.senderType !== "user";
+              const isGroupAdmin = channel && channel.kind !== "dm" && (channel.myRole === "owner" || channel.myRole === "admin");
+              const canRecall = !msg.recalledAt && (isGroupAdmin || (mine && Date.now() - msg.createdAt <= IM_RECALL_WINDOW_MS));
+              return (
+                <div key={msg.id} className={`team-msg ${mine ? "mine" : ""}`}>
+                  <div className={`team-msg-avatar ${isAiMsg ? "ai" : ""}`} title={msg.senderName}>
+                    {isAiMsg ? <Bot size={15} /> : Array.from(msg.senderName || "?")[0]}
+                  </div>
+                  <div className="team-msg-content">
+                    <div className="team-msg-meta">
+                      <strong>{msg.senderName}</strong>
+                      {isAiMsg && <span className="team-ai-tag">AI</span>}
+                      {msg.senderOwnerName && <span>· {msg.senderOwnerName}</span>}
+                      <span>{formatTime(msg.createdAt)}</span>
+                      {msg.editedAt && !msg.recalledAt && <span>({t("已编辑")})</span>}
+                    </div>
+                    {msg.recalledAt ? (
+                      <div className="team-msg-recalled">{t("撤回了一条消息")}</div>
+                    ) : (
+                      <>
+                        <div className="team-msg-bubble">
+                          {msg.replyTo && (
+                            <div className="team-reply-quote">
+                              <strong>{msg.replyTo.senderName}</strong>：{msg.replyTo.recalled ? t("原消息已不可见") : msg.replyTo.content}
+                            </div>
+                          )}
+                          {msg.content && (
+                            <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{msg.content}</ReactMarkdown>
+                          )}
+                          {msg.attachments.length > 0 && (
+                            <div className="team-attachments">
+                              {msg.attachments.map(att => INLINE_IMG_MIMES.has(att.mime.toLowerCase()) ? (
+                                <a key={att.id} href={ImAPI.fileUrl(orgId, channelId, att.id, false)} target="_blank" rel="noreferrer">
+                                  <img className="team-att-img" src={ImAPI.fileUrl(orgId, channelId, att.id, true)} alt={att.name} />
+                                </a>
+                              ) : (
+                                <a key={att.id} className="team-att-file" href={ImAPI.fileUrl(orgId, channelId, att.id, false)} download={att.name}>
+                                  <Paperclip size={13} /><span>{att.name}</span>
+                                  <small>({(att.size / 1024).toFixed(1)} KB)</small>
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        {msg.reactions.length > 0 && (
+                          <div className="team-reactions">
+                            {msg.reactions.map(r => (
+                              <button
+                                key={r.emoji}
+                                className={`team-react-pill ${r.actors.includes(meActor) ? "on" : ""}`}
+                                onClick={() => void ImAPI.react(orgId, channelId, msg.id, r.emoji).catch(e => toast(errorText(e)))}
+                              >
+                                {r.emoji} {r.actors.length}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {!msg.recalledAt && !channel?.archivedAt && !demoReader && (
+                    <div className="team-msg-actions">
+                      <button className="icon-btn xs" title={t("回复")} onClick={() => { setEditing(null); setReplyTo(msg); }}><Reply size={13} /></button>
+                      {QUICK_EMOJIS.slice(0, 3).map(em => (
+                        <button key={em} className="icon-btn xs" title={em} onClick={() => void ImAPI.react(orgId, channelId, msg.id, em).catch(e => toast(errorText(e)))}>{em}</button>
+                      ))}
+                      {mine && msg.kind === "text" && (
+                        <button className="icon-btn xs" title={t("编辑")} onClick={() => { setReplyTo(null); setEditing(msg); setDraft(msg.content); }}><Edit3 size={13} /></button>
+                      )}
+                      {canRecall && (
+                        <button className="icon-btn xs" title={t("撤回")} onClick={() => void ImAPI.recall(orgId, channelId, msg.id).catch(e => toast(errorText(e)))}><RotateCcw size={13} /></button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {botStream && (
+              <div className="team-msg">
+                <div className="team-msg-avatar ai"><Bot size={15} /></div>
+                <div className="team-msg-content">
+                  <div className="team-msg-meta">
+                    <strong>{botStream.botName || t("AI 助手")}</strong>
+                    <span className="team-ai-tag">AI</span>
+                    <span>{t("正在回复…")}</span>
+                  </div>
+                  <div className="team-msg-bubble streaming">
+                    {botStream.text ? (
+                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{botStream.text}</ReactMarkdown>
+                    ) : (
+                      <span className="hint">{t("正在思考…")}</span>
+                    )}
+                    <div className="team-stream-foot">
+                      <span>{t("流式生成中")}</span>
+                      <button
+                        className="btn xs ghost"
+                        onClick={() => void ImAPI.abortBotRun(orgId, channelId).catch(e => toast(errorText(e)))}
+                      >
+                        <Square size={11} />{t("停止生成")}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {channel?.archivedAt ? (
+          <div className="team-composer"><small className="hint">{t("该群组已归档，无法发送新消息。")}</small></div>
+        ) : (
+          <div className="team-composer">
+            {mentionCandidates.length > 0 && (
+              <div className="team-mention-pop" role="listbox">
+                {mentionCandidates.map(c => (
+                  <button key={c.actorId} className="team-mention-item" onClick={() => insertMention(c.actorId, c.name)}>
+                    <span>@{c.name}</span>
+                    {c.isBot && <span className="team-ai-tag">AI</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+            {replyTo && (
+              <div className="team-composer-banner">
+                <span>{t("回复 {name}：{text}", { name: replyTo.senderName, text: replyTo.content.slice(0, 60) })}</span>
+                <button className="icon-btn xs" onClick={() => setReplyTo(null)}><X size={13} /></button>
+              </div>
+            )}
+            {editing && (
+              <div className="team-composer-banner">
+                <span>{t("正在编辑消息")}</span>
+                <button className="icon-btn xs" onClick={() => { setEditing(null); setDraft(""); }}><X size={13} /></button>
+              </div>
+            )}
+            {pendingFiles.length > 0 && (
+              <div className="team-attachments">
+                {pendingFiles.map(f => (
+                  <span key={f.id} className="team-att-file">
+                    <Paperclip size={12} />{f.name}
+                    <button className="icon-btn xs" onClick={() => setPendingFiles(p => p.filter(x => x.id !== f.id))}><X size={11} /></button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="team-composer-row">
+              <input ref={fileInputRef} type="file" hidden multiple onChange={e => void onPickFiles(e.target.files)} />
+              <button className="icon-btn" disabled={uploading || !!editing} title={t("上传文件（上限 20 MB）")} onClick={() => fileInputRef.current?.click()}>
+                <Paperclip size={17} />
+              </button>
+              <textarea
+                value={draft}
+                onChange={e => onDraftChange(e.target.value)}
+                onKeyDown={onKeyDown}
+                placeholder={t("输入消息，Enter 发送，Shift+Enter 换行，@ 提及成员…")}
+                rows={1}
+              />
+              <button className="btn primary sm" disabled={sending || uploading || (!draft.trim() && !pendingFiles.length)} onClick={() => void handleSend()}>
+                {editing ? <Check size={15} /> : <Send size={15} />}
+                <span>{editing ? t("保存") : t("发送")}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {settingsOpen && channel && (
+        <ChannelSettingsModal
+          orgId={orgId}
+          channel={channel}
+          members={members}
+          onClose={() => setSettingsOpen(false)}
+          onLeft={() => { setSettingsOpen(false); navigate(`/team/${encodeURIComponent(orgId)}`); }}
+        />
+      )}
+    </div>
+  );
+}
+
+// MARK: 发起私聊 / 新建群聊弹窗
+
+function NewChannelModal({ orgId, initialTab, onClose, onCreated }: {
+  orgId: string;
+  initialTab: "dm" | "group";
+  onClose: () => void;
+  onCreated: (ch: ImChannelSummary) => void;
+}) {
+  const [tab, setTab] = useState<"dm" | "group">(initialTab);
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const [assistants, setAssistants] = useState<OrgAssistantsState | null>(null);
+  const [name, setName] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [pickedBots, setPickedBots] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    Promise.all([Orgs.members(orgId), Orgs.assistants(orgId).catch(() => null)])
+      .then(([m, a]) => { setMembers(m); setAssistants(a); })
+      .catch(e => setErr(errorText(e)));
+  }, [orgId]);
+
+  const others = members.filter(m => m.userId !== auth.userId);
+  const enabledBots = (assistants?.bots ?? []).filter(b => b.enabled);
+  const colleagueAssistants = (assistants?.memberAssistants ?? []).filter(a => a.enabled && a.userId !== auth.userId);
+  const allEnabledAssistants = [
+    ...enabledBots.map(b => ({ actorId: b.actorId, label: b.name, sub: t("组织助手") })),
+    ...(assistants?.memberAssistants ?? []).filter(a => a.enabled).map(a => ({ actorId: a.actorId, label: a.displayName, sub: a.ownerName })),
+  ];
+
+  const submitGroup = async () => {
+    if (!name.trim() || busy) return;
+    setBusy(true); setErr("");
+    try {
+      const { channel } = await ImAPI.createGroup(orgId, name.trim(), [...picked], [...pickedBots]);
+      onCreated(channel);
+    } catch (e) { setErr(errorText(e)); setBusy(false); }
+  };
+
+  const startDm = async (uid: string) => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try {
+      const { channel } = await ImAPI.createDm(orgId, uid);
+      onCreated(channel);
+    } catch (e) { setErr(errorText(e)); setBusy(false); }
+  };
+
+  const startActorDm = async (actorId: string) => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try {
+      const { channel } = await ImAPI.createActorDm(orgId, actorId);
+      onCreated(channel);
+    } catch (e) { setErr(errorText(e)); setBusy(false); }
+  };
+
+  return (
+    <Modal
+      title={t("发起会话")}
+      onClose={() => { if (!busy) onClose(); }}
+      actions={tab === "group" ? (
+        <>
+          <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy || !name.trim()} onClick={() => void submitGroup()}>{t("创建群聊")}</button>
+        </>
+      ) : (
+        <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
+      )}
+    >
+      <div className="segmented" style={{ marginBottom: 12 }}>
+        <button className={tab === "group" ? "on" : ""} onClick={() => setTab("group")}>{t("新建群聊")}</button>
+        <button className={tab === "dm" ? "on" : ""} onClick={() => setTab("dm")}>{t("1:1 私聊")}</button>
+      </div>
+      {tab === "group" ? (
+        <>
+          <label className="field">
+            <span>{t("群名称")}</span>
+            <input className="input" maxLength={80} value={name} onChange={e => setName(e.target.value)} placeholder={t("例如：产品评审群")} autoFocus />
+          </label>
+          <div style={{ marginTop: 10 }}><strong>{t("选择初始成员")}</strong></div>
+          <div className="team-modal-list">
+            {others.map(m => (
+              <label key={m.userId} className="team-modal-check">
+                <input
+                  type="checkbox"
+                  checked={picked.has(m.userId)}
+                  onChange={e => {
+                    const next = new Set(picked);
+                    if (e.target.checked) next.add(m.userId); else next.delete(m.userId);
+                    setPicked(next);
+                  }}
+                />
+                <span>{m.name || m.email || m.userId}</span>
+              </label>
+            ))}
+            {allEnabledAssistants.map(bot => (
+              <label key={bot.actorId} className="team-modal-check">
+                <input
+                  type="checkbox"
+                  checked={pickedBots.has(bot.actorId)}
+                  onChange={e => {
+                    const next = new Set(pickedBots);
+                    if (e.target.checked) next.add(bot.actorId); else next.delete(bot.actorId);
+                    setPickedBots(next);
+                  }}
+                />
+                <span>{bot.label}</span>
+                <span className="team-ai-tag">AI</span>
+                <small className="hint">{bot.sub}</small>
+              </label>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="team-modal-list">
+          {others.map(m => (
+            <button key={m.userId} className="team-ch-row" disabled={busy} onClick={() => void startDm(m.userId)}>
+              <span className="team-ch-avatar">{Array.from(m.name || m.email || m.userId)[0]}</span>
+              <span>{m.name || m.email || m.userId}</span>
+            </button>
+          ))}
+          {enabledBots.map(b => (
+            <button key={b.actorId} className="team-ch-row" disabled={busy} onClick={() => void startActorDm(b.actorId)}>
+              <span className="team-ch-avatar ai"><Bot size={15} /></span>
+              <span>{b.name}</span>
+              <span className="team-ai-tag">AI</span>
+            </button>
+          ))}
+          {colleagueAssistants.map(ma => (
+            <button key={ma.actorId} className="team-ch-row" disabled={busy} onClick={() => void startActorDm(ma.actorId)}>
+              <span className="team-ch-avatar ai"><Bot size={15} /></span>
+              <span>{ma.displayName}</span>
+              <span className="team-ai-tag">AI</span>
+            </button>
+          ))}
+          {!others.length && !enabledBots.length && !colleagueAssistants.length && <p className="hint">{t("暂无其他组织成员")}</p>}
+        </div>
+      )}
+      {err && <p role="alert" className="error-text">{err}</p>}
+    </Modal>
+  );
+}
+
+// MARK: 会话设置与拉人/拉助手入群（含「允许查看历史消息」与「多助手有限接力」开关）
+
+function ChannelSettingsModal({ orgId, channel, members, onClose, onLeft }: {
+  orgId: string;
+  channel: ImChannelSummary;
+  members: { actorId: string; userId?: string | null; ownerUserId?: string | null; actorType: string; name: string; role: string }[];
+  onClose: () => void;
+  onLeft: () => void;
+}) {
+  const isGroup = channel.kind !== "dm";
+  const isGroupAdmin = isGroup && (channel.myRole === "owner" || channel.myRole === "admin");
+  const [name, setName] = useState(channel.name);
+  const [announcement, setAnnouncement] = useState(channel.announcement ?? "");
+  const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
+  const [assistants, setAssistants] = useState<OrgAssistantsState | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [pickedBots, setPickedBots] = useState<Set<string>>(new Set());
+  const [showHistory, setShowHistory] = useState(true); // D7 默认勾选
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const meActor = auth.userId ? userActor(auth.userId) : "";
+
+  useEffect(() => {
+    if (isGroup) {
+      if (channel.kind === "group") Orgs.members(orgId).then(setOrgMembers).catch(() => undefined);
+      Orgs.assistants(orgId).then(setAssistants).catch(() => undefined);
+    }
+  }, [orgId, channel.kind, isGroup]);
+
+  const memberIds = new Set(members.map(m => m.userId).filter(Boolean));
+  const memberActorIds = new Set(members.map(m => m.actorId));
+  const candidates = channel.kind === "group" ? orgMembers.filter(m => !memberIds.has(m.userId)) : [];
+  const botCandidates = [
+    ...(assistants?.bots ?? []).filter(b => b.enabled && !memberActorIds.has(b.actorId)).map(b => ({ actorId: b.actorId, label: b.name, sub: t("组织助手") })),
+    ...(assistants?.memberAssistants ?? []).filter(a => a.enabled && !memberActorIds.has(a.actorId)).map(a => ({ actorId: a.actorId, label: a.displayName, sub: a.ownerName })),
+  ];
+
+  const savePatch = async (patch: Parameters<typeof ImAPI.updateSettings>[2]) => {
+    setBusy(true); setErr("");
+    try {
+      const { channel: next } = await ImAPI.updateSettings(orgId, channel.id, patch);
+      useImStore.getState().upsertChannel(next);
+      toast(t("已保存"));
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const addMembers = async () => {
+    if (!picked.size && !pickedBots.size) return;
+    setBusy(true); setErr("");
+    try {
+      await ImAPI.addMembers(orgId, channel.id, [...picked], showHistory, [...pickedBots]);
+      await useImStore.getState().openChannel(orgId, channel.id);
+      setPicked(new Set());
+      setPickedBots(new Set());
+      setInviteOpen(false);
+      toast(t("已邀请加入"));
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const remove = async (actorId: string) => {
+    setBusy(true); setErr("");
+    try {
+      await ImAPI.removeMember(orgId, channel.id, actorId);
+      if (actorId === meActor) { onLeft(); return; }
+      await useImStore.getState().openChannel(orgId, channel.id);
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Modal title={t("会话设置")} onClose={onClose} actions={<button className="btn" onClick={onClose}>{t("关闭")}</button>}>
+      <div style={{ display: "flex", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
+        <label className="team-modal-check">
+          <input type="checkbox" checked={channel.pinned} disabled={busy} onChange={e => void savePatch({ pinned: e.target.checked })} />
+          <span>{t("置顶会话")}</span>
+        </label>
+        <label className="team-modal-check">
+          <input type="checkbox" checked={channel.muted} disabled={busy} onChange={e => void savePatch({ muted: e.target.checked })} />
+          <span>{t("消息免打扰")}</span>
+        </label>
+        {isGroupAdmin && (
+          <label className="team-modal-check">
+            <input
+              type="checkbox"
+              checked={!!channel.allowBotRelay}
+              disabled={busy}
+              onChange={e => void savePatch({ allowBotRelay: e.target.checked })}
+            />
+            <span>{t("允许群内多助手有限接力（最多 2 跳）")}</span>
+          </label>
+        )}
+      </div>
+
+      {isGroupAdmin && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+          {channel.kind === "group" && (
+            <label className="field">
+              <span>{t("群名称")}</span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input className="input" value={name} onChange={e => setName(e.target.value)} maxLength={80} />
+                <button className="btn sm" disabled={busy || !name.trim() || name === channel.name} onClick={() => void savePatch({ name: name.trim() })}>{t("修改")}</button>
+              </div>
+            </label>
+          )}
+          <label className="field">
+            <span>{t("群公告")}</span>
+            <textarea className="input" rows={2} value={announcement} onChange={e => setAnnouncement(e.target.value)} maxLength={1000} />
+            <button className="btn sm" style={{ alignSelf: "flex-start", marginTop: 4 }} disabled={busy} onClick={() => void savePatch({ announcement })}>{t("更新公告")}</button>
+          </label>
+        </div>
+      )}
+
+      {isGroup && (
+        <div style={{ marginBottom: 12 }}>
+          <div className="team-section-head">
+            <strong>{t("群成员")} ({members.length})</strong>
+            {!channel.archivedAt && (
+              <button className="btn xs" onClick={() => setInviteOpen(!inviteOpen)}>
+                <UserPlus size={13} />{channel.kind === "dept" ? t("邀请助手") : t("邀请成员与助手")}
+              </button>
+            )}
+          </div>
+
+          {inviteOpen && (
+            <div style={{ padding: 10, border: "1px solid var(--line)", borderRadius: 8, marginBottom: 10 }}>
+              {channel.kind === "group" && (
+                <label className="team-modal-check" style={{ marginBottom: 6 }}>
+                  <input type="checkbox" checked={showHistory} onChange={e => setShowHistory(e.target.checked)} />
+                  <span>{t("允许新成员查看历史消息")}</span>
+                </label>
+              )}
+              <div className="team-modal-list">
+                {candidates.map(m => (
+                  <label key={m.userId} className="team-modal-check">
+                    <input
+                      type="checkbox"
+                      checked={picked.has(m.userId)}
+                      onChange={e => {
+                        const next = new Set(picked);
+                        if (e.target.checked) next.add(m.userId); else next.delete(m.userId);
+                        setPicked(next);
+                      }}
+                    />
+                    <span>{m.name || m.email || m.userId}</span>
+                  </label>
+                ))}
+                {botCandidates.map(bot => (
+                  <label key={bot.actorId} className="team-modal-check">
+                    <input
+                      type="checkbox"
+                      checked={pickedBots.has(bot.actorId)}
+                      onChange={e => {
+                        const next = new Set(pickedBots);
+                        if (e.target.checked) next.add(bot.actorId); else next.delete(bot.actorId);
+                        setPickedBots(next);
+                      }}
+                    />
+                    <span>{bot.label}</span>
+                    <span className="team-ai-tag">AI</span>
+                    <small className="hint">{bot.sub}</small>
+                  </label>
+                ))}
+                {!candidates.length && !botCandidates.length && <small className="hint">{t("没有可邀请的新成员或助手")}</small>}
+              </div>
+              <button className="btn sm primary" disabled={busy || (!picked.size && !pickedBots.size)} onClick={() => void addMembers()}>{t("确认邀请")}</button>
+            </div>
+          )}
+
+          <div className="team-modal-list">
+            {members.map(m => {
+              const bot = isBotActor(m.actorId);
+              const isMyOwnAssistant = m.actorType === "user_assistant" && m.ownerUserId === auth.userId;
+              const canKick = bot
+                ? (isGroupAdmin || isMyOwnAssistant)
+                : (channel.kind === "group" && isGroupAdmin && m.actorId !== meActor && m.role !== "owner");
+              return (
+                <div key={m.actorId} className="team-admin-row" style={{ padding: "5px 0" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <span>{m.name}</span>
+                    {bot && <span className="team-ai-tag">AI</span>}
+                    {m.role === "owner" && <span className="chip">{t("群主")}</span>}
+                  </span>
+                  {canKick && (
+                    <button className="icon-btn xs" title={t("移出群聊")} disabled={busy} onClick={() => void remove(m.actorId)}><Trash2 size={13} /></button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            {channel.kind === "group" && (
+              <button className="btn sm ghost" disabled={busy} onClick={() => void remove(meActor)}>{t("退出群聊")}</button>
+            )}
+            {isGroupAdmin && !channel.archivedAt && (
+              <button className="btn sm ghost" disabled={busy} onClick={() => void savePatch({ archived: true })}><Archive size={13} />{t("归档群组")}</button>
+            )}
+          </div>
+        </div>
+      )}
+      {err && <p role="alert" className="error-text">{err}</p>}
+    </Modal>
+  );
+}

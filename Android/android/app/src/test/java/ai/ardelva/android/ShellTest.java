@@ -107,4 +107,25 @@ public class ShellTest {
         assertThrows(IllegalArgumentException.class, () -> Shell.sharePayload("", "file:///etc/passwd"));
         assertThrows(IllegalArgumentException.class, () -> Shell.sharePayload("  ", "  "));
     }
+
+    @Test
+    public void normalizesAudioRoutesAndFiltersHuddleResources() {
+        assertEquals("speaker", Shell.normalizeAudioRoute("speaker"));
+        assertEquals("earpiece", Shell.normalizeAudioRoute("EARPIECE"));
+        assertEquals("bluetooth", Shell.normalizeAudioRoute(" bluetooth "));
+        assertEquals("speaker", Shell.normalizeAudioRoute("unknown"));
+        assertEquals("speaker", Shell.normalizeAudioRoute(null));
+
+        String[] allowed = Shell.filterHuddleResources(
+            new String[] {
+                "android.webkit.resource.AUDIO_CAPTURE",
+                "android.webkit.resource.VIDEO_CAPTURE",
+                "android.webkit.resource.PROTECTED_MEDIA_ID",
+            }
+        );
+        assertEquals(2, allowed.length);
+        assertEquals("android.webkit.resource.AUDIO_CAPTURE", allowed[0]);
+        assertEquals("android.webkit.resource.VIDEO_CAPTURE", allowed[1]);
+        assertEquals(0, Shell.filterHuddleResources(new String[] { "android.webkit.resource.MIDI_SYSEX" }).length);
+    }
 }

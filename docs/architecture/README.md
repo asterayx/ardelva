@@ -324,6 +324,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | 从 GitHub 导入技能 | 服务器（用户点「从 GitHub 导入」时） | 否（只下载仓库的 zip） | 不用这个功能，或改用上传 zip |
 | 账号登录 | 服务器、浏览器 | 账号信息 | 用访问令牌，或对接内部的 OIDC 身份系统 |
 | 推送通知 | 服务器 → Apple | 通知标题 | 默认不启用（没有 APNs 密钥就不发） |
+| 音视频通话与桌面共享（LiveKit） | 客户端（SRTP/DTLS 音视频与屏幕画面）+ 服务器（Twirp 管理与 Webhook） | 是（通话媒体流） | 默认不启用（未配置时不发起任何外部连接）；私有化在内网自托管开源 `livekit-server`，通过 `DEFAULT_RTC_URL` 或组织级「外部服务 → 音视频会议」指向内网地址并将主机加入 `ALLOW_PRIVATE_HOSTS`，即可做到音视频全程不出域 |
 | `https://workers.cloudflare.com/cf.json` | wrangler 启动时 | 否（只下载请求元数据的默认值） | 拿不到时自动用默认值，可以在防火墙上拦掉 |
 | 软件源、npm、Docker 镜像 | 安装和升级时 | 否 | 内网环境可以改用内部镜像源，或做离线安装包 |
 
