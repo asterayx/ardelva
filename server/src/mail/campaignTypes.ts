@@ -151,6 +151,7 @@ export interface Activity {
   title: string;
   purpose: Purpose;
   proof?: number;
+  sender?: string;
   start: number;
   state: "active" | "paused" | "cancelled" | "done";
   channel: Channel;

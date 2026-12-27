@@ -1159,6 +1159,36 @@ export class NotesService {
   }
 
   private async readAttachment(r: Row, args: Record<string, unknown>, ctx?: ToolContext) {
+    if (ctx?.offlineReadOnly) {
+      if (r.kind !== "file" || r.deleted) throw new NoteError("附件不存在", 404);
+      const c = this.d.sql.exec<{ hash: string; att: string }>("SELECT hash, att FROM note_extracts WHERE id = ?", r.id).toArray()[0];
+      const att = c?.hash === r.hash ? (JSON.parse(c.att) as CachedAttachment) : null;
+      if (!att) {
+        return {
+          att: {
+            id: r.id,
+            filename: baseName(r.path),
+            kind: "text",
+            mimeType: "application/octet-stream",
+          } satisfies Attachment,
+          text: null,
+        };
+      }
+      if (att.kind === "text" && r.blob_key) {
+        const obj = await this.d.bucket.get(r.blob_key);
+        if (!obj) throw new NoteError("附件文件不见了", 404);
+        return { att, text: decodeText(new Uint8Array(await obj.arrayBuffer()), att.filename) };
+      }
+      if (att.documentKey) {
+        const obj = await this.d.bucket.get(att.documentKey);
+        return { att, text: obj ? (parseDocument(await obj.text()) ?? null) : null };
+      }
+      if (att.textKey) {
+        const obj = await this.d.bucket.get(att.textKey);
+        return { att, text: obj ? await obj.text() : null };
+      }
+      return { att, text: null };
+    }
     let att = await this.cachedAttachment(r, true);
     if (att.documentKey === undefined && ["pdf", "office"].includes(att.kind))
       throw new NoteError("无法保存完整解析结果，请稍后重试", 503);

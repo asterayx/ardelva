@@ -407,7 +407,14 @@ export function MailCampaigns({
                       >
                         <option value="">{t("请选择首封开发活动")}</option>
                         {(setup?.campaigns ?? [])
-                          .filter((a) => a.purpose === "outreach" && !a.proof && (a.sent ?? 0) > 0)
+                          .filter(
+                            (a) =>
+                              a.purpose === "outreach" &&
+                              !a.proof &&
+                              (a.step ?? 1) === 1 &&
+                              (a.sent ?? 0) > 0 &&
+                              (!sender || a.sender === sender),
+                          )
                           .map((a) => (
                             <option key={a.id} value={a.id}>
                               {a.title} ({a.id.slice(0, 8)})
@@ -454,7 +461,27 @@ export function MailCampaigns({
               </label>
               <label className="field">
                 <span>{t("发件渠道")}</span>
-                <select className="input" value={sender} onChange={(e) => setSender(e.target.value)}>
+                <select
+                  className="input"
+                  value={sender}
+                  onChange={(e) => {
+                    const nextSender = e.target.value;
+                    setSender(nextSender);
+                    if (parentCampaign) {
+                      const cur = (setup?.campaigns ?? []).find((a) => a.id === parentCampaign);
+                      if (
+                        !cur ||
+                        cur.purpose !== "outreach" ||
+                        cur.proof ||
+                        (cur.step ?? 1) !== 1 ||
+                        (cur.sent ?? 0) <= 0 ||
+                        (nextSender && cur.sender !== nextSender)
+                      ) {
+                        setParentCampaign("");
+                      }
+                    }
+                  }}
+                >
                   <option value="">{t("请选择")}</option>
                   {choices.map((s) => (
                     <option key={s.id} value={s.id}>

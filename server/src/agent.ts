@@ -34,7 +34,7 @@ import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
-import { assertPublicResolvedHost, configureNetGuard, isPrivateHostAllowed } from "./netguard";
+import { assertMailConnectAllowed, assertPublicResolvedHost, configureNetGuard } from "./netguard";
 import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
@@ -473,13 +473,7 @@ export class UserAgent extends DurableObject<Env> {
       notes: this.notes,
       // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验端口与 DNS 解析结果）
       connect: async (host, port, tls) => {
-        if (![465, 587, 993].includes(port)) {
-          throw new Error("仅允许连接标准加密邮件端口（465/587/993）");
-        }
-        const selfhost = env.PERSONAL_STORAGE === "server" || env.PERSONAL_STORAGE === "sync";
-        if (selfhost && !env.SELFHOST_DNS_GUARD && !isPrivateHostAllowed(host)) {
-          throw new Error("私有化部署缺少出站 DNS 安全守卫（SELFHOST_DNS_GUARD）");
-        }
+        assertMailConnectAllowed(host, port, env);
         await assertPublicResolvedHost(host);
         return connect({ hostname: host, port }, { secureTransport: tls === "starttls" ? "starttls" : tls ? "on" : "off", allowHalfOpen: false });
       },

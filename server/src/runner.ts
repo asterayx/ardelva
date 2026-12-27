@@ -1204,16 +1204,21 @@ export class Runner {
   }
 
   private toolContext(convId: string, signal: AbortSignal, run?: RunRecord): ToolContext {
+    const trigger = run?.sourceMessageId
+      ? this.store.message?.(convId, run.sourceMessageId)
+      : this.store.lastUserMessage?.(convId);
+    const offlineReadOnly = trigger?.context?.output === "cell" && !!trigger.context.anchor;
     return {
       env: this.h.env, userId: this.h.userId(), convId, config: this.config,
-      prepareSandbox: this.h.prepareSandbox && (box=>this.h.prepareSandbox!(convId,box)),
+      prepareSandbox: offlineReadOnly ? undefined : this.h.prepareSandbox && (box => this.h.prepareSandbox!(convId, box)),
       secret: (k) => this.h.secret(k),
       saveFile: (b, f, m) => this.h.saveFile(b, f, m),
       signal,
       timeZone: this.timeZone(),
       readBlob: (k) => this.h.readBlob(k),
       online: id => this.h.isOnline(id),
-      docDeps: this.h.docDeps && (() => this.h.docDeps!()),
+      docDeps: offlineReadOnly ? undefined : this.h.docDeps && (() => this.h.docDeps!()),
+      offlineReadOnly,
       attachments: () => this.store.conversationAttachments(convId),
       // 存在运行记录里（executeCalls 结束时保存），任务结束随记录一起清掉
       draft: run && {

@@ -221,79 +221,79 @@ export function TableComposeDrawer({
     ): Promise<{ row?: RowOut; seq?: number } | undefined> => {
       if (!colId) return undefined;
       const k = cellKey(rowId, colId);
-      // P1-13: serialize writes per ROW so subject & body saves on the same row coordinate revisions cleanly.
-      const prevRowTask = rowInflightRef.current.get(rowId);
-      if (prevRowTask) {
-        try {
-          await prevRowTask;
-        } catch {
-          /* allow subsequent save attempt to proceed or report error */
-        }
-      }
-      const propRow = confirmedRowsRef.current.get(rowId) ?? rowsRef.current.find((r) => r.id === rowId);
-      const currentDraft = draftsRef.current[k];
-      const expectedRev =
-        expectedRevOverride ??
-        (currentDraft ? currentDraft.baseRev : propRow?.rev);
-      if (
-        expectedRevOverride === undefined &&
-        currentDraft &&
-        !currentDraft.dirty &&
-        currentDraft.text === value &&
-        propRow &&
-        currentDraft.baseRev === propRow.rev
-      ) {
-        return { row: propRow, seq: latestSeqRef.current };
-      }
-      const genAtStart = editGenRef.current[k] ?? 0;
-      const task = (async () => {
-        setSaving(true);
-        try {
-          const res = await onSave(rowId, colId, value, expectedRev);
-          const nextRev = res.row?.rev ?? (expectedRev !== undefined ? expectedRev + 1 : 0);
-          if (res.row) {
-            confirmedRowsRef.current.set(rowId, res.row);
-          } else if (propRow) {
-            confirmedRowsRef.current.set(rowId, {
-              ...propRow,
-              rev: nextRev,
-              values: { ...propRow.values, [colId]: value },
-            });
+      // P1-R4-04: capture the cell's edit generation BEFORE queuing behind an earlier save on the same row.
+      // If the user types a newer value while this save is waiting in the FIFO queue, the stale queued save
+      // MUST NOT overwrite the newer draft or clear its dirty state.
+      const genAtCall = editGenRef.current[k] ?? 0;
+      const prevRowTask = rowInflightRef.current.get(rowId) ?? Promise.resolve();
+      const task = prevRowTask
+        .catch(() => undefined)
+        .then(async (): Promise<{ row?: RowOut; seq?: number } | undefined> => {
+          if (expectedRevOverride === undefined && (editGenRef.current[k] ?? 0) !== genAtCall) {
+            return undefined;
           }
-          if (typeof res.seq === "number") latestSeqRef.current = res.seq;
-          // Coordinate sibling columns on the same row:
-          // - Non-dirty siblings safely advance to nextRev.
-          // - Dirty siblings advance to nextRev ONLY when the server receipt confirms the sibling column
-          //   still equals `serverValAtStart` (meaning ONLY our own write to `colId` bumped the row rev).
-          setDrafts((prev) => {
-            const copy = { ...prev };
-            const editedDuringSave = (editGenRef.current[k] ?? 0) !== genAtStart;
-            if (editedDuringSave && copy[k]) {
-              copy[k] = { ...copy[k], baseRev: nextRev, serverValAtStart: value, dirty: true };
-            } else {
-              copy[k] = { text: value, baseRev: nextRev, serverValAtStart: value, dirty: false };
+          const propRow = confirmedRowsRef.current.get(rowId) ?? rowsRef.current.find((r) => r.id === rowId);
+          const currentDraft = draftsRef.current[k];
+          const expectedRev =
+            expectedRevOverride ??
+            (currentDraft ? currentDraft.baseRev : propRow?.rev);
+          if (
+            expectedRevOverride === undefined &&
+            currentDraft &&
+            !currentDraft.dirty &&
+            currentDraft.text === value &&
+            propRow &&
+            currentDraft.baseRev === propRow.rev
+          ) {
+            return { row: propRow, seq: latestSeqRef.current };
+          }
+          setSaving(true);
+          try {
+            const res = await onSave(rowId, colId, value, expectedRev);
+            const nextRev = res.row?.rev ?? (expectedRev !== undefined ? expectedRev + 1 : 0);
+            if (res.row) {
+              confirmedRowsRef.current.set(rowId, res.row);
+            } else if (propRow) {
+              confirmedRowsRef.current.set(rowId, {
+                ...propRow,
+                rev: nextRev,
+                values: { ...propRow.values, [colId]: value },
+              });
             }
-            const confirmed = res.row ?? confirmedRowsRef.current.get(rowId);
-            for (const key of Object.keys(copy)) {
-              if (key === k || !key.startsWith(`${rowId}:`)) continue;
-              const siblingCol = key.slice(rowId.length + 1);
-              const sib = copy[key];
-              const confirmedSibVal = confirmed ? String(confirmed.values[siblingCol] ?? "") : undefined;
-              if (!sib.dirty) {
-                const synced = confirmedSibVal ?? sib.text;
-                copy[key] = { text: synced, baseRev: nextRev, serverValAtStart: synced, dirty: false };
-              } else if (confirmedSibVal !== undefined && confirmedSibVal === sib.serverValAtStart) {
-                copy[key] = { ...sib, baseRev: nextRev };
+            if (typeof res.seq === "number") latestSeqRef.current = res.seq;
+            // Coordinate sibling columns on the same row:
+            // - Non-dirty siblings safely advance to nextRev.
+            // - Dirty siblings advance to nextRev ONLY when the server receipt confirms the sibling column
+            //   still equals `serverValAtStart` (meaning ONLY our own write to `colId` bumped the row rev).
+            setDrafts((prev) => {
+              const copy = { ...prev };
+              const editedDuringSave = (editGenRef.current[k] ?? 0) !== genAtCall;
+              if (editedDuringSave && copy[k]) {
+                copy[k] = { ...copy[k], baseRev: nextRev, serverValAtStart: value, dirty: true };
+              } else {
+                copy[k] = { text: value, baseRev: nextRev, serverValAtStart: value, dirty: false };
               }
-            }
-            draftsRef.current = copy;
-            return copy;
-          });
-          return res;
-        } finally {
-          setSaving(false);
-        }
-      })();
+              const confirmed = res.row ?? confirmedRowsRef.current.get(rowId);
+              for (const key of Object.keys(copy)) {
+                if (key === k || !key.startsWith(`${rowId}:`)) continue;
+                const siblingCol = key.slice(rowId.length + 1);
+                const sib = copy[key];
+                const confirmedSibVal = confirmed ? String(confirmed.values[siblingCol] ?? "") : undefined;
+                if (!sib.dirty) {
+                  const synced = confirmedSibVal ?? sib.text;
+                  copy[key] = { text: synced, baseRev: nextRev, serverValAtStart: synced, dirty: false };
+                } else if (confirmedSibVal !== undefined && confirmedSibVal === sib.serverValAtStart) {
+                  copy[key] = { ...sib, baseRev: nextRev };
+                }
+              }
+              draftsRef.current = copy;
+              return copy;
+            });
+            return res;
+          } finally {
+            setSaving(false);
+          }
+        });
       rowInflightRef.current.set(rowId, task);
       try {
         return await task;

@@ -627,6 +627,7 @@ const mail: Record<string, string> = {
   "关联的知识库笔记已变更或删除，已暂停队列": "Linked note changed or deleted; campaign paused",
   "关联的知识库笔记已变更或缺少版本号，已暂停队列": "Linked note changed or missing revision; campaign paused",
   "关联的试发校样已失效（退信/投诉/失败），请重新试发后再发送": "Linked proof email is no longer valid (bounced/complained/failed); send a new proof first",
+  "历史大批量 Newsletter 队列缺少有效试发校样记录，请重新试发并审批": "Legacy bulk newsletter queue lacks a valid bound proof email; send a new proof and re-approve",
   "历史队列缺少权威来源字段，请重新预览并审批": "Queued campaign is missing authoritative source fields; please preview and approve again",
   "Step 2+ 跟进必须绑定有效的父活动": "Step 2+ follow-ups must link to a valid parent campaign",
   "未在父活动中找到成功投递记录，无法发起跟进": "No confirmed prior delivery in the parent campaign for follow-up",

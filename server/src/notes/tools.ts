@@ -137,7 +137,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
           if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
           return { text: readDocument(`# ${r.path}${sub ? "#" + sub : ""}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n`, t.text, a, sub) };
         }
-        notes.markRead(r.id);
+        if (!ctx.offlineReadOnly) notes.markRead(r.id);
         if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
           const part = extractSubpath(r.content ?? "", sub);
           if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);

@@ -119,6 +119,7 @@ type Job = Letter & {
   campaign_id: string;
   source_table: string;
   retries: number;
+  attempt?: number;
   topic: string;
   purpose: CampaignInput["purpose"];
   sender: string;
@@ -143,6 +144,7 @@ type Receipt = {
   remote?: string;
   email: string;
   token: string;
+  attempt?: number;
   purpose: string;
   topic: string;
   campaign_id?: string;
@@ -185,11 +187,12 @@ export class Campaigns {
       CREATE TABLE IF NOT EXISTS mail_permission_log (
         email TEXT, topic TEXT, allowed INTEGER, evidence TEXT, updated INTEGER);
       CREATE TABLE IF NOT EXISTS mail_events (
-        channel TEXT, event_id TEXT, token TEXT, kind TEXT, received INTEGER, PRIMARY KEY(channel,event_id));
+        channel TEXT, event_id TEXT, token TEXT, kind TEXT, received INTEGER, status TEXT NOT NULL DEFAULT 'applied',
+        PRIMARY KEY(channel,event_id));
       CREATE TABLE IF NOT EXISTS mail_pending_events (
-        event_id TEXT PRIMARY KEY, delivery_token TEXT NOT NULL DEFAULT '', sender TEXT NOT NULL, revision TEXT NOT NULL,
-        remote TEXT NOT NULL, email TEXT NOT NULL, payload TEXT NOT NULL, received INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS mail_pending_tok ON mail_pending_events(delivery_token);
+        event_id TEXT PRIMARY KEY, delivery_token TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0,
+        sender TEXT NOT NULL, revision TEXT NOT NULL, remote TEXT NOT NULL, email TEXT NOT NULL,
+        payload TEXT NOT NULL, received INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS mail_neg_events (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, token TEXT NOT NULL,
         kind TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(token,kind));
@@ -219,10 +222,21 @@ export class Campaigns {
       this.query("ALTER TABLE mail_callback_keys ADD COLUMN campaign_remote TEXT");
     }
 
+    const evtCols = new Set(this.query<{ name: string }>("PRAGMA table_info(mail_events)").map((c) => c.name));
+    if (!evtCols.has("status")) {
+      this.query("ALTER TABLE mail_events ADD COLUMN status TEXT NOT NULL DEFAULT 'applied'");
+    }
+
     const pendCols = new Set(this.query<{ name: string }>("PRAGMA table_info(mail_pending_events)").map((c) => c.name));
     if (!pendCols.has("delivery_token")) {
       this.query("ALTER TABLE mail_pending_events ADD COLUMN delivery_token TEXT NOT NULL DEFAULT ''");
     }
+    if (!pendCols.has("attempt")) {
+      this.query("ALTER TABLE mail_pending_events ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0");
+    }
+    // P1-R4-01: create indexes on migrated columns AFTER ALTER TABLE so upgrading from older schemas succeeds.
+    this.query("CREATE INDEX IF NOT EXISTS mail_pending_tok ON mail_pending_events(delivery_token)");
+    this.query("CREATE INDEX IF NOT EXISTS mail_pending_tok_att ON mail_pending_events(delivery_token,attempt)");
 
     const campCols = new Set(this.query<{ name: string }>("PRAGMA table_info(mail_campaigns)").map((c) => c.name));
     const addCampCol = (name: string, def: string) => {
@@ -265,6 +279,7 @@ export class Campaigns {
     addDelCol("bounced", "INTEGER");
     addDelCol("complained", "INTEGER");
     addDelCol("unsubscribed", "INTEGER");
+    addDelCol("attempt", "INTEGER NOT NULL DEFAULT 0");
     // P2-02: backfill counts & independent negative-event columns for historical rows on upgrade.
     if (!hadOpenCount) {
       this.query("UPDATE mail_deliveries SET open_count=1 WHERE opened IS NOT NULL AND open_count=0");
@@ -723,14 +738,14 @@ export class Campaigns {
     check(!senderId || row.sender === senderId, "Step 2 跟进须与父活动使用同一发件渠道");
     return parentCampaign;
   }
-  // P1-05 & P1-06: bind Step 2 thread lookup to original customer row_id when available and return raw_thread_id for Gmail API.
+  // P1-05 & P1-06 & P1-R4-02: bind Step 2 thread lookup strictly to matching non-empty row_id when available.
   private priorThread(email: string, sourceTable: string, parentCampaign?: string, senderId?: string, rowId?: string) {
     const rid = rowId ? text(rowId, 100) : "";
     const row = parentCampaign
       ? this.query<{ token: string; raw_thread_id: string | null; sender: string }>(
           `SELECT d.token,d.raw_thread_id,c.sender FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
           WHERE d.campaign_id=? AND d.email=? AND d.claimed IS NOT NULL AND d.state IN ('accepted','imported')
-          AND (?='' OR d.row_id IS NULL OR d.row_id='' OR d.row_id=?)
+          AND (?='' OR d.row_id=?)
           ORDER BY d.claimed DESC LIMIT 1`,
           parentCampaign,
           email,
@@ -742,7 +757,7 @@ export class Campaigns {
             `SELECT d.token,d.raw_thread_id,c.sender FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
             WHERE c.source_table=? AND c.purpose='outreach' AND c.proof=0 AND (?='' OR c.sender=?)
             AND d.email=? AND d.claimed IS NOT NULL AND d.state IN ('accepted','imported')
-            AND (?='' OR d.row_id IS NULL OR d.row_id='' OR d.row_id=?)
+            AND (?='' OR d.row_id=?)
             ORDER BY d.claimed DESC LIMIT 1`,
             sourceTable,
             senderId ?? "",
@@ -868,6 +883,21 @@ export class Campaigns {
         proofToken,
       ).length > 0
     );
+  }
+  private proofPauseReason(j: { campaign_id: string; proof: number; purpose: string; proof_token: string | null }): string | null {
+    if (j.proof || j.purpose !== "newsletter") return null;
+    if (j.proof_token) {
+      return this.isProofTokenStillValid(j.proof_token)
+        ? null
+        : "关联的试发校样已失效（退信/投诉/失败），请重新试发后再发送";
+    }
+    if (this.d.requireChannelGate !== false) {
+      const total = this.query<{ n: number }>("SELECT COUNT(*) n FROM mail_deliveries WHERE campaign_id=?", j.campaign_id)[0]?.n ?? 0;
+      if (total > 100) {
+        return "历史大批量 Newsletter 队列缺少有效试发校样记录，请重新试发并审批";
+      }
+    }
+    return null;
   }
   private async preview(b: CampaignInput): Promise<Preview> {
     const sender = this.sender(text(b.sender))?.s;
@@ -1052,10 +1082,8 @@ export class Campaigns {
         review.excluded.push({ email, reason });
         continue;
       }
-      seen.add(email);
-      if (!proof && row?.emailStatus?.toLowerCase() === "extrapolated") extrapolated++;
-      // P0-03 & P1-05: thread linkage comes EXCLUSIVELY from server-side prior deliveries — never from client input.
-      // Step 2+ outreach requires a verified successful formal delivery in parentCampaign matching email & customer row.
+      // P0-03 & P1-05 & P1-R4-02: thread linkage comes EXCLUSIVELY from server-side prior deliveries — never from client input.
+      // Validate Step 2 parent match BEFORE adding email to `seen`, so an unmatched duplicate row cannot block a later matching row.
       const thread =
         !proof && purpose === "outreach" && (step > 1 || parentCampaign)
           ? this.priorThread(email, table, parentCampaign || undefined, sender.id, row.row)
@@ -1064,6 +1092,8 @@ export class Campaigns {
         review.excluded.push({ email, reason: "未在父活动中找到成功投递记录，无法发起跟进" });
         continue;
       }
+      seen.add(email);
+      if (!proof && row?.emailStatus?.toLowerCase() === "extrapolated") extrapolated++;
       review.letters.push({
         email,
         subject: proof ? "[TEST] " + subject : subject,
@@ -1290,7 +1320,7 @@ export class Campaigns {
   }
   activities(table = "") {
     return this.query<Activity>(
-      `SELECT c.id,title,purpose,c.proof,start,c.state,channel,c.step,c.pause_reason,COUNT(*) total,
+      `SELECT c.id,title,purpose,c.proof,c.sender,start,c.state,channel,c.step,c.pause_reason,COUNT(*) total,
       SUM(d.state='queued') pending,SUM(d.state IN ('unknown','failed','skipped')) problems,
       COUNT(d.sent) sent,COUNT(d.delivered) delivered,COUNT(d.opened) opened,
       COUNT(d.clicked) clicked,COUNT(d.replied) replied,
@@ -1547,16 +1577,25 @@ export class Campaigns {
     this.query("DELETE FROM mail_previews WHERE expires<=?", this.now());
     this.query("DELETE FROM mail_events WHERE received<=?", this.now() - 90 * 86400000);
     this.query("DELETE FROM mail_pending_events WHERE received<=?", this.now() - 3600000);
-    this.query(
-      `UPDATE mail_campaigns SET state='paused' WHERE state='active' AND id IN
-      (SELECT campaign_id FROM mail_deliveries WHERE state='sending' AND claimed<=?)`,
+    const timedOut = this.query<{ token: string; attempt: number }>(
+      "SELECT token,attempt FROM mail_deliveries WHERE state='sending' AND claimed<=?",
       this.now() - 120000,
     );
-    this.query(
-      "UPDATE mail_deliveries SET state='unknown',reason=? WHERE state='sending' AND claimed<=?",
-      "结果不明，请在服务商处核实，避免重复发送",
-      this.now() - 120000,
-    );
+    if (timedOut.length) {
+      this.atomic(() => {
+        for (const t of timedOut) this.discardPendingSmartleadEvents(t.token, t.attempt);
+        this.query(
+          `UPDATE mail_campaigns SET state='paused' WHERE state='active' AND id IN
+          (SELECT campaign_id FROM mail_deliveries WHERE state='sending' AND claimed<=?)`,
+          this.now() - 120000,
+        );
+        this.query(
+          "UPDATE mail_deliveries SET state='unknown',reason=? WHERE state='sending' AND claimed<=?",
+          "结果不明，请在服务商处核实，避免重复发送",
+          this.now() - 120000,
+        );
+      });
+    }
     if (this.mode() === "off") return;
     const batch = new SmtpBatch();
     try {
@@ -1589,9 +1628,10 @@ export class Campaigns {
       this.control(j.campaign_id, "pause", "发件渠道尚未完成验活，请先测试连接、试发给自己并确认回调正常");
       return;
     }
-    // P0-06: if a >100 formal Newsletter's bound proof bounced/complained/failed after approval, pause before sending.
-    if (!j.proof && j.purpose === "newsletter" && j.proof_token && !this.isProofTokenStillValid(j.proof_token)) {
-      this.control(j.campaign_id, "pause", "关联的试发校样已失效（退信/投诉/失败），请重新试发后再发送");
+    // P0-06 & P0-R4-02: pause formal Newsletter if bound proof failed/bounced or legacy >100 queue lacks proof_token.
+    const earlyProofErr = this.proofPauseReason(j);
+    if (earlyProofErr) {
+      this.control(j.campaign_id, "pause", earlyProofErr);
       return;
     }
     // P0-07: re-evaluate circuit breaker before claiming the next formal send.
@@ -1668,10 +1708,25 @@ export class Campaigns {
       );
       return;
     }
-    // P1-07: atomic sender-level pacing check & slot reservation covering newly approved and concurrent campaigns.
+    // P1-07, P0-R4-01 & P0-R4-02: re-check all safety gates (revision, Gate 1, breaker, proof validity)
+    // synchronously inside the SAME atomic transaction that claims the delivery and increments `attempt`.
     const paced = !j.proof && (s.channel === "gmail" || s.channel === "smtp") && (s.intervalSec ?? 0) > 0;
-    let claimed = false;
+    let claimedAttempt = 0;
     this.atomic(() => {
+      const liveCfg = this.sender(s.id);
+      if (!liveCfg || liveCfg.s.revision !== j.revision || (!j.proof && liveCfg.s.pausedReason)) {
+        this.control(j.campaign_id, "pause", liveCfg?.s.pausedReason ?? undefined);
+        return;
+      }
+      if (!j.proof && this.d.requireChannelGate !== false && this.senderStatus(liveCfg.s) !== "live_ready") {
+        this.control(j.campaign_id, "pause", "发件渠道尚未完成验活，请先测试连接、试发给自己并确认回调正常");
+        return;
+      }
+      const liveProofErr = this.proofPauseReason(j);
+      if (liveProofErr) {
+        this.control(j.campaign_id, "pause", liveProofErr);
+        return;
+      }
       if (paced) {
         const pace = this.query<{ next_at: number }>("SELECT next_at FROM mail_sender_pace WHERE sender=?", s.id)[0];
         if (pace && pace.next_at > now) {
@@ -1685,15 +1740,15 @@ export class Campaigns {
           return;
         }
       }
-      const rows = this.query(
-        `UPDATE mail_deliveries SET state='sending',claimed=? WHERE token=? AND state='queued' AND due<=?
-        AND campaign_id IN (SELECT id FROM mail_campaigns WHERE state='active') RETURNING token`,
+      const rows = this.query<{ token: string; attempt: number }>(
+        `UPDATE mail_deliveries SET state='sending',claimed=?,attempt=attempt+1 WHERE token=? AND state='queued' AND due<=?
+        AND campaign_id IN (SELECT id FROM mail_campaigns WHERE state='active') RETURNING token,attempt`,
         now,
         j.token,
         now,
       );
       if (!rows.length) return;
-      claimed = true;
+      claimedAttempt = rows[0].attempt;
       if (paced) {
         const nextAllowed = now + (s.intervalSec ?? 0) * 1000;
         this.query("INSERT OR REPLACE INTO mail_sender_pace(sender,next_at) VALUES(?,?)", s.id, nextAllowed);
@@ -1706,7 +1761,7 @@ export class Campaigns {
         );
       }
     });
-    if (!claimed) return;
+    if (!claimedAttempt) return;
     try {
       const meta = j.meta ? (JSON.parse(j.meta) as Record<string, unknown>) : {};
       // P1-08: apply frozen rendering config captured at preview/approval time.
@@ -1740,15 +1795,16 @@ export class Campaigns {
       this.atomic(() => {
         this.query(
           `UPDATE mail_deliveries SET state=?,provider_id=?,thread_id=COALESCE(?,thread_id),
-          raw_thread_id=COALESCE(?,raw_thread_id),reason=NULL WHERE token=?`,
+          raw_thread_id=COALESCE(?,raw_thread_id),reason=NULL WHERE token=? AND attempt=?`,
           s.channel === "smartlead" ? "imported" : "accepted",
           result.providerId.toLowerCase(),
           normThread,
           result.threadId ?? null,
           j.token,
+          claimedAttempt,
         );
         if (s.channel === "smartlead") {
-          this.replayPendingSmartleadEvents(j.token);
+          this.replayPendingSmartleadEvents(j.token, claimedAttempt);
         } else {
           this.record(j.token, "sent");
         }
@@ -1759,15 +1815,16 @@ export class Campaigns {
       if (!j.proof) this.checkCircuitBreaker(s.id);
     } catch (e) {
       if (e instanceof LeadSkipped) {
-        // P0-04 A & P1-11: atomically mark skipped and discard any early stashed webhooks bound to this delivery token.
+        // P0-04 A, P1-11 & P0-R4-01: atomically mark skipped and tombstone stashed webhooks so redelivery cannot leak.
         this.atomic(() => {
           this.query(
-            "UPDATE mail_deliveries SET state='skipped',claimed=NULL,reason=? WHERE token=?",
+            "UPDATE mail_deliveries SET state='skipped',claimed=NULL,reason=? WHERE token=? AND attempt=?",
             e.reasonText,
             j.token,
+            claimedAttempt,
           );
           if (s.channel === "smartlead") {
-            this.query("DELETE FROM mail_pending_events WHERE delivery_token=?", j.token);
+            this.discardPendingSmartleadEvents(j.token, claimedAttempt);
           }
         });
         return;
@@ -1781,14 +1838,15 @@ export class Campaigns {
           this.query(
             `UPDATE mail_deliveries SET state=CASE WHEN EXISTS
             (SELECT 1 FROM mail_campaigns WHERE id=? AND state='cancelled') THEN 'cancelled' ELSE 'queued' END,
-            claimed=NULL,retries=retries+1,due=?,reason=? WHERE token=? AND state='sending'`,
+            claimed=NULL,retries=retries+1,due=?,reason=? WHERE token=? AND state='sending' AND attempt=?`,
             j.campaign_id,
             due,
             "服务商暂时拒绝，稍后重试",
             j.token,
+            claimedAttempt,
           );
           if (s.channel === "smartlead") {
-            this.query("DELETE FROM mail_pending_events WHERE delivery_token=?", j.token);
+            this.discardPendingSmartleadEvents(j.token, claimedAttempt);
           }
           this.query(
             `UPDATE mail_deliveries SET due=? WHERE state='queued' AND due<? AND campaign_id IN
@@ -1803,13 +1861,14 @@ export class Campaigns {
       const rejected = e instanceof Rejected;
       this.atomic(() => {
         this.query(
-          "UPDATE mail_deliveries SET state=?,reason=? WHERE token=?",
+          "UPDATE mail_deliveries SET state=?,reason=? WHERE token=? AND attempt=?",
           rejected ? "failed" : "unknown",
           rejected ? "服务商拒绝，请检查发件配置及收件人" : "结果不明，请在服务商处核实，避免重复发送",
           j.token,
+          claimedAttempt,
         );
         if (s.channel === "smartlead") {
-          this.query("DELETE FROM mail_pending_events WHERE delivery_token=?", j.token);
+          this.discardPendingSmartleadEvents(j.token, claimedAttempt);
         }
       });
       if (e instanceof RecipientRejected) {
@@ -2120,14 +2179,15 @@ export class Campaigns {
       this.checkCircuitBreaker(r.sender);
     }
   }
-  private applyProviderEvent(r: Receipt, key: string, event: any, e: any, type: string, eventId: string | null) {
+  private applyProviderEvent(r: Receipt, key: string, event: any, e: any, type: string, eventId: string | null): boolean {
     const smart = key === "smartlead";
+    let applied = false;
     this.atomic(() => {
       if (
         typeof eventId === "string" &&
         eventId &&
         !this.query(
-          "INSERT OR IGNORE INTO mail_events VALUES(?,?,?,?,?) RETURNING token",
+          "INSERT OR IGNORE INTO mail_events(channel,event_id,token,kind,received,status) VALUES(?,?,?,?,?,'applied') RETURNING token",
           key,
           eventId,
           r.token,
@@ -2136,6 +2196,7 @@ export class Campaigns {
         ).length
       )
         return;
+      applied = true;
       switch (type) {
         case "FIRST_EMAIL_SENT":
         case "EMAIL_SENT":
@@ -2181,38 +2242,76 @@ export class Campaigns {
           break;
       }
     });
+    return applied;
   }
-  // P0-04 A & P1-11: replay verified early Smartlead callbacks bound strictly to this specific delivery_token inside the caller's atomic transaction.
-  private replayPendingSmartleadEvents(deliveryToken: string) {
+  // P0-R4-01: tombstone discarded early Smartlead events in mail_events so redelivery cannot bind to a later import/retry.
+  private discardPendingSmartleadEvents(deliveryToken: string, attempt: number) {
     const pending = this.query<{ event_id: string; payload: string }>(
-      "SELECT event_id,payload FROM mail_pending_events WHERE delivery_token=? ORDER BY received,rowid",
+      "SELECT event_id,payload FROM mail_pending_events WHERE delivery_token=? AND attempt=?",
       deliveryToken,
+      attempt,
+    );
+    const now = this.now();
+    for (const item of pending) {
+      let eventId: string | null = item.event_id.startsWith("early:") ? null : item.event_id;
+      let type = "DISCARDED";
+      try {
+        const parsed = JSON.parse(item.payload) as { event?: any; eventId?: string | null };
+        if (typeof parsed.eventId === "string" && parsed.eventId) eventId = parsed.eventId;
+        if (parsed.event?.event_type) type = String(parsed.event.event_type);
+      } catch {
+        /* ignore malformed payload */
+      }
+      if (eventId) {
+        this.query(
+          "INSERT OR IGNORE INTO mail_events(channel,event_id,token,kind,received,status) VALUES('smartlead',?,?,?,?,'discarded')",
+          eventId,
+          deliveryToken,
+          type,
+          now,
+        );
+      }
+    }
+    this.query("DELETE FROM mail_pending_events WHERE delivery_token=? AND attempt=?", deliveryToken, attempt);
+  }
+  // P0-04 A, P1-11 & P0-R4-01: replay verified early Smartlead callbacks bound strictly to (delivery_token, attempt).
+  private replayPendingSmartleadEvents(deliveryToken: string, attempt: number) {
+    const pending = this.query<{ event_id: string; payload: string }>(
+      "SELECT event_id,payload FROM mail_pending_events WHERE delivery_token=? AND attempt=? ORDER BY received,rowid",
+      deliveryToken,
+      attempt,
     );
     if (!pending.length) return;
     const r = this.query<Receipt>(
-      `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
-      FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id WHERE d.token=? AND d.state='imported' LIMIT 1`,
+      `SELECT d.email,d.token,d.attempt,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
+      FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id WHERE d.token=? AND d.attempt=? AND d.state='imported' LIMIT 1`,
       deliveryToken,
+      attempt,
     )[0];
     if (!r) return;
-    const active = this.sender(r.sender);
-    if (active && active.s.revision === r.revision && !active.s.webhookAt) {
-      this.updateSenderConfig(active.s.id, { webhookAt: this.now() }, r.revision);
-    }
+    let anyApplied = false;
     for (const item of pending) {
       try {
         const parsed = JSON.parse(item.payload) as { event: any; eventId: string | null };
         const type = String(parsed.event?.event_type ?? "");
-        this.applyProviderEvent(r, "smartlead", parsed.event, parsed.event, type, parsed.eventId);
+        if (this.applyProviderEvent(r, "smartlead", parsed.event, parsed.event, type, parsed.eventId)) {
+          anyApplied = true;
+        }
       } catch {
         /* ignore malformed stashed event */
       }
     }
-    this.query("DELETE FROM mail_pending_events WHERE delivery_token=?", deliveryToken);
+    if (anyApplied) {
+      const active = this.sender(r.sender);
+      if (active && active.s.revision === r.revision && !active.s.webhookAt) {
+        this.updateSenderConfig(active.s.id, { webhookAt: this.now() }, r.revision);
+      }
+    }
+    this.query("DELETE FROM mail_pending_events WHERE delivery_token=? AND attempt=?", deliveryToken, attempt);
   }
   async callback(req: Request, action: string, key: string) {
     const missing = () => new Response(null, { status: 404 });
-    const lookup = `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id FROM mail_deliveries d JOIN mail_campaigns c
+    const lookup = `SELECT d.email,d.token,d.attempt,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id FROM mail_deliveries d JOIN mail_campaigns c
       ON c.id=d.campaign_id WHERE claimed IS NOT NULL AND `;
     if (action === "open" || action === "unsubscribe") {
       const r = this.query<Receipt>(lookup + "token=?", key)[0];
@@ -2255,7 +2354,7 @@ export class Campaigns {
     const r = smart
       ? this.query<Receipt>(
           lookup +
-            "c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending') ORDER BY CASE WHEN d.state='imported' THEN 0 ELSE 1 END, claimed DESC LIMIT 1",
+            "c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending') ORDER BY claimed DESC, d.rowid DESC LIMIT 1",
           String(e.campaign_id),
           smartEmail,
         )[0]
@@ -2289,23 +2388,58 @@ export class Campaigns {
       return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
     const eventId = smart ? req.headers.get("webhook-id") : typeof event.id === "string" ? event.id : null;
     if (smart) {
-      // P0-04 A & P1-11: atomically re-read the exact delivery's LIVE state after async HMAC verification!
-      // - If it transitioned to 'imported' while verifying: apply immediately (never stranded in pending table).
-      // - If still 'sending': stash bound strictly to this `delivery_token` (never leaks to future attempts).
-      // - If it became 'skipped'/'failed'/'cancelled'/'unknown': discard cleanly.
-      let discarded = false;
+      // P0-04 A, P1-11 & P0-R4-01: atomically check event tombstones, re-read live (state, attempt), and apply/stash/tombstone.
+      let statusCode = 204;
       this.atomic(() => {
-        const live = this.query<{ state: string }>("SELECT state FROM mail_deliveries WHERE token=? LIMIT 1", r.token)[0];
-        if (!live || live.state === "skipped" || live.state === "failed" || live.state === "cancelled" || live.state === "unknown") {
-          discarded = true;
+        if (eventId) {
+          const prior = this.query<{ status: string }>(
+            "SELECT status FROM mail_events WHERE channel=? AND event_id=? LIMIT 1",
+            key,
+            eventId,
+          )[0];
+          if (prior) {
+            statusCode = prior.status === "applied" ? 204 : 404;
+            return;
+          }
+          const stashed = this.query<{ delivery_token: string; attempt: number }>(
+            "SELECT delivery_token,attempt FROM mail_pending_events WHERE event_id=? LIMIT 1",
+            eventId,
+          )[0];
+          if (stashed && (stashed.delivery_token !== r.token || stashed.attempt !== (r.attempt ?? 0))) {
+            statusCode = 404;
+            return;
+          }
+        }
+        const live = this.query<{ state: string; attempt: number }>(
+          "SELECT state,attempt FROM mail_deliveries WHERE token=? LIMIT 1",
+          r.token,
+        )[0];
+        const expectedAttempt = r.attempt ?? 0;
+        if (
+          !live ||
+          live.attempt !== expectedAttempt ||
+          (live.state !== "sending" && live.state !== "imported")
+        ) {
+          if (eventId) {
+            this.query(
+              "INSERT OR IGNORE INTO mail_events(channel,event_id,token,kind,received,status) VALUES(?,?,?,?,?,'discarded')",
+              key,
+              eventId,
+              r.token,
+              type,
+              this.now(),
+            );
+          }
+          statusCode = 404;
           return;
         }
         if (live.state === "sending") {
           const stashKey = eventId || `early:${id()}`;
           this.query(
-            "INSERT OR IGNORE INTO mail_pending_events(event_id,delivery_token,sender,revision,remote,email,payload,received) VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO mail_pending_events(event_id,delivery_token,attempt,sender,revision,remote,email,payload,received) VALUES(?,?,?,?,?,?,?,?,?)",
             stashKey,
             r.token,
+            expectedAttempt,
             r.sender,
             r.revision,
             r.remote ?? String(e.campaign_id),
@@ -2315,22 +2449,25 @@ export class Campaigns {
           );
           return;
         }
-        if (live.state === "imported") {
+        // live.state === "imported" && live.attempt === expectedAttempt
+        const applied = this.applyProviderEvent(r, key, event, e, type, eventId);
+        if (applied) {
           const latestActive = this.sender(r.sender);
           if (latestActive && latestActive.s.revision === r.revision && !latestActive.s.webhookAt) {
             this.updateSenderConfig(latestActive.s.id, { webhookAt: this.now() }, r.revision);
           }
-          this.applyProviderEvent(r, key, event, e, type, eventId);
         }
       });
-      return discarded ? missing() : new Response(null, { status: 204 });
+      return statusCode === 404 ? missing() : new Response(null, { status: 204 });
     }
-    // Gate 1 (P0-04): revision-guarded webhookAt update on the matching live sender ONLY for confirmed deliveries.
-    const latestActive = this.sender(r.sender);
-    if (latestActive && latestActive.s.revision === r.revision && !latestActive.s.webhookAt) {
-      this.updateSenderConfig(latestActive.s.id, { webhookAt: this.now() }, r.revision);
+    // Gate 1 (P0-04 & P0-R4-01): update webhookAt ONLY after event passes dedup and is newly applied.
+    const applied = this.applyProviderEvent(r, key, event, e, type, eventId);
+    if (applied) {
+      const latestActive = this.sender(r.sender);
+      if (latestActive && latestActive.s.revision === r.revision && !latestActive.s.webhookAt) {
+        this.updateSenderConfig(latestActive.s.id, { webhookAt: this.now() }, r.revision);
+      }
     }
-    this.applyProviderEvent(r, key, event, e, type, eventId);
     return new Response(null, { status: 204 });
   }
 }

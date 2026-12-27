@@ -6,6 +6,9 @@ import { Campaigns, normalizeThreadId, parseAllowlist, parseOutboundMode } from 
 import type { MailAccount, MailDeps } from "../src/mail";
 import { parseMail } from "../src/mail/mime";
 import { hasLocalizableMessageKey, localizeJSON } from "../src/i18n";
+import { assertMailConnectAllowed, configureNetGuard } from "../src/netguard";
+import { NotesService } from "../src/notes";
+import { noteTools } from "../src/notes/tools";
 import { filterVisibleTools } from "../src/runner";
 import { SecretBox } from "../src/secure";
 import { TablesService } from "../src/tables";
@@ -2077,6 +2080,8 @@ test("R2 P0-04 & P1-11 回归：Smartlead 早到回调暂存且 LeadSkipped 丢�
   await call("configure", { ...smart, id: "smartlead:r2", campaign: "777", webhook: sec, limit: 10 });
 
   let releaseImport!: () => void;
+  let markImportStarted!: () => void;
+  let importReady = new Promise<void>((res) => (markImportStarted = res));
   let importResult: object = { ok: true, upload_count: 0, duplicate_count: 1 };
   deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
     const req = new Request(input, init);
@@ -2092,6 +2097,7 @@ test("R2 P0-04 & P1-11 回归：Smartlead 早到回调暂存且 LeadSkipped 丢�
       ]);
     }
     if (req.url.endsWith("/campaigns/777")) return Response.json({ id: 777, status: "PAUSED" });
+    markImportStarted();
     await new Promise<void>((res) => {
       releaseImport = res;
     });
@@ -2119,7 +2125,7 @@ test("R2 P0-04 & P1-11 回归：Smartlead 早到回调暂存且 LeadSkipped 丢�
 
   // 1) 导入请求挂起中收到早到签名回调，随后导入返回 LeadSkipped -> 不得记打开、不得解锁 live_ready
   const tick1 = c.tick(5);
-  await new Promise((r) => setTimeout(r, 5));
+  await importReady;
   const earlyResp = await postSigned("ev-early-skip", { event_type: "EMAIL_OPEN", campaign_id: "777", sl_lead_email: "qa@internal.test" });
   assert.equal(earlyResp.status, 204);
   releaseImport();
@@ -2132,10 +2138,11 @@ test("R2 P0-04 & P1-11 回归：Smartlead 早到回调暂存且 LeadSkipped 丢�
 
   // 2) 若导入确实成功（imported），早到签名回调在导入确认后回放并解锁 live_ready
   importResult = { ok: true, upload_count: 1 };
+  importReady = new Promise<void>((res) => (markImportStarted = res));
   const proof2 = await call("preview", { ...draft, sender: "smartlead:r2", proof: true, proofEmail: "qa@internal.test" });
   await approve(proof2.id);
   const tick2 = c.tick(5);
-  await new Promise((r) => setTimeout(r, 5));
+  await importReady;
   assert.equal((await postSigned("ev-early-ok", { event_type: "EMAIL_OPEN", campaign_id: "777", sl_lead_email: "qa@internal.test" })).status, 204);
   releaseImport();
   await tick2;
@@ -2825,4 +2832,421 @@ test("R3 P0-09 & P1-05 & P1-06 & P1-15 & P2-05 回归：带 .eml 附件真人退
   for (const s of [enOut.warnings[0], enOut.blockedReasons[0], enOut.pausedReason, enOut.detail]) {
     assert.doesNotMatch(s, /[\u4e00-\u9fff]/, `should have no Chinese characters left: ${s}`);
   }
+});
+
+test("R4 P0-R4-01 回归：Smartlead LeadSkipped 后重投同事件不解锁新导入，429 重试旧尝试迟到验签不污染新尝试", async () => {
+  const { c, call, approve, deps, now, advance } = fixture();
+  deps.requireChannelGate = true;
+  deps.allowlist = () => ["qa@internal.test"];
+  const secRaw = "r4-race!".repeat(4);
+  const sec = "whsec_" + btoa(secRaw);
+  await call("configure", { ...smart, id: "smartlead:r4", campaign: "889", webhook: sec, limit: 20 });
+
+  let mode: "skip" | "ok" | "rate429" = "skip";
+  let releaseImport!: () => void;
+  let importStarted!: () => void;
+  let importWait = new Promise<void>((r) => (releaseImport = r));
+  let importReady = new Promise<void>((r) => (importStarted = r));
+
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 889,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: sec,
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/889")) return Response.json({ id: 889, status: "PAUSED" });
+    if (req.url.includes("smartlead")) {
+      importStarted();
+      await importWait;
+      if (mode === "skip") return Response.json({ ok: true, duplicate_count: 1, upload_count: 0 });
+      if (mode === "rate429") return new Response("rate limited", { status: 429, headers: { "Retry-After": "1" } });
+      return Response.json({ ok: true, upload_count: 1 });
+    }
+    return Response.json({ id: "gm-1" });
+  };
+  await call("test_sender", { id: "smartlead:r4" });
+
+  const postSigned = async (eventId: string, payload: object) => {
+    const body = JSON.stringify(payload);
+    const ts = String(Math.floor(now() / 1000));
+    const sig = "v1," + createHmac("sha256", Buffer.from(secRaw)).update(`${eventId}.${ts}.${body}`).digest("base64");
+    return c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+        body,
+      }),
+      "events",
+      "smartlead",
+    );
+  };
+
+  // 场景 A：第 1 次导入期间收到 EMAIL_OPEN 并暂存 -> LeadSkipped 清理并记录 tombstone -> 第 2 次导入成功 -> 重投同名签名事件必须返回 404 且不解锁 live_ready
+  const p1 = await call("preview", {
+    sender: "smartlead:r4",
+    title: "Proof 1",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p1.id);
+
+  const tick1 = c.tick(1);
+  await importReady;
+  const openPayload = { event_type: "EMAIL_OPEN", campaign_id: 889, sl_lead_email: "qa@internal.test" };
+  const earlyStash = await postSigned("evt-r4-redeliv", openPayload);
+  assert.equal(earlyStash.status, 204);
+  releaseImport();
+  await tick1;
+
+  // 第 2 次导入成功
+  mode = "ok";
+  importWait = Promise.resolve();
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p2 = await call("preview", {
+    sender: "smartlead:r4",
+    title: "Proof 2",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  const getSenderStatus = async (sid: string) =>
+    ((await (await c.handle(new Request(base), base)).json()) as any).senders.find((x: any) => x.id === sid)?.status;
+
+  await approve(p2.id);
+  await c.tick(1);
+  assert.equal(await getSenderStatus("smartlead:r4"), "proof_only");
+
+  // 重投第一次被丢弃的同名签名事件 -> 返回 404，open_count 仍为 0，渠道保持 proof_only
+  const redelivRes = await postSigned("evt-r4-redeliv", openPayload);
+  assert.equal(redelivRes.status, 404);
+  assert.equal(c.details(p2.id)[0].open_count, 0);
+  assert.equal(await getSenderStatus("smartlead:r4"), "proof_only");
+
+  // 场景 B：429 RetryLater 复用同一 delivery_token，尝试 1 验签挂起期间尝试 2 成功 -> 释放尝试 1 验签必须返回 404 且不污染尝试 2
+  const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
+  let releaseOpen: (() => void) | null = null;
+  let openGate: Promise<void> | null = null;
+  deps.outboundBox!.open = async (sealed: string) => {
+    const plain = await origOpen(sealed);
+    if (openGate) {
+      const g = openGate;
+      openGate = null;
+      await g;
+    }
+    return plain;
+  };
+
+  advance(1000);
+  mode = "rate429";
+  importWait = new Promise<void>((r) => (releaseImport = r));
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p3 = await call("preview", {
+    sender: "smartlead:r4",
+    title: "Proof 3",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p3.id);
+  const tick3a = c.tick(1);
+  await importReady;
+
+  openGate = new Promise<void>((r) => (releaseOpen = r));
+  const slowCallback = postSigned("evt-r4-429-stale", openPayload);
+  await new Promise((r) => setTimeout(r, 15));
+
+  releaseImport();
+  await tick3a;
+  assert.equal(c.details(p3.id)[0].state, "queued");
+
+  advance(60_000);
+  mode = "ok";
+  importWait = Promise.resolve();
+  importReady = new Promise<void>((r) => (importStarted = r));
+  await c.tick(1);
+  assert.equal(c.details(p3.id)[0].state, "imported");
+
+  releaseOpen!();
+  const staleRes = await slowCallback;
+  assert.equal(staleRes.status, 404);
+  assert.equal(c.details(p3.id)[0].open_count, 0);
+  assert.equal(await getSenderStatus("smartlead:r4"), "proof_only");
+});
+
+test("R4 P0-R4-02 & P1-R4-01 回归：获取 Gmail Token 期间校样退信零外发、历史>100缺proof_token阻断、第三轮库升级及重复初始化成功", async () => {
+  // 1) P1-R4-01: 模拟第三轮（86c507f）旧库结构升级到第四轮并重复初始化两次
+  const legacySql = fakeSql();
+  legacySql.exec(`
+    CREATE TABLE mail_senders (id TEXT PRIMARY KEY, config TEXT NOT NULL, credentials TEXT NOT NULL);
+    CREATE TABLE mail_callback_keys (revision TEXT PRIMARY KEY, channel TEXT, sealed TEXT, expires INTEGER);
+    CREATE TABLE mail_events (channel TEXT, event_id TEXT, token TEXT, kind TEXT, received INTEGER, PRIMARY KEY(channel,event_id));
+    CREATE TABLE mail_pending_events (
+      event_id TEXT PRIMARY KEY, sender TEXT NOT NULL, revision TEXT NOT NULL,
+      remote TEXT NOT NULL, email TEXT NOT NULL, payload TEXT NOT NULL, received INTEGER NOT NULL);
+    CREATE TABLE mail_campaigns (
+      id TEXT PRIMARY KEY, title TEXT, source_table TEXT, sender TEXT, revision TEXT, channel TEXT, purpose TEXT,
+      topic TEXT, start INTEGER, approved INTEGER, state TEXT, base TEXT, remote TEXT);
+    CREATE TABLE mail_deliveries (
+      token TEXT PRIMARY KEY, campaign_id TEXT, email TEXT, row_id TEXT, subject TEXT, body TEXT,
+      state TEXT, due INTEGER, claimed INTEGER, provider_id TEXT, reason TEXT, sent INTEGER, delivered INTEGER,
+      opened INTEGER, clicked INTEGER, replied INTEGER, blocked TEXT, UNIQUE(campaign_id,email));
+  `);
+  const { deps: upDeps } = fixture();
+  const upgraded = new Campaigns({ ...upDeps, sql: legacySql });
+  assert.doesNotThrow(() => upgraded.init());
+  assert.doesNotThrow(() => upgraded.init());
+  const pendCols = legacySql.exec("PRAGMA table_info(mail_pending_events)").toArray().map((r: any) => r.name);
+  assert.ok(pendCols.includes("delivery_token") && pendCols.includes("attempt"));
+
+  // 2) P0-R4-02 A: 101 人 Newsletter 在 tick() 挂起等待 Gmail token 期间校样收到 5.1.1 硬退信 -> 必须 0 外发并立即暂停
+  const { c, call, approve, deps, requests, now, advance } = fixture();
+  deps.requireChannelGate = true;
+  const rows101 = Array.from({ length: 101 }, (_, i) => ({
+    id: `R${i + 1}`,
+    values: { email: `u${i + 1}@example.org` },
+  }));
+  deps.readTableRows = (_t, ids) => ({
+    seq: 1,
+    rows: ids.map((id) => rows101.find((r) => r.id === id)!).filter(Boolean),
+  });
+  let tokenGate: Promise<void> | null = null;
+  let releaseToken!: () => void;
+  let tokenRequested!: () => void;
+  const tokenReqPromise = new Promise<void>((r) => (tokenRequested = r));
+  deps.google = {
+    has: () => true,
+    token: async () => {
+      if (tokenGate) {
+        tokenRequested();
+        await tokenGate;
+      }
+      return "tok-gmail";
+    },
+  };
+  await call("configure", { ...sender, limit: 500 });
+  await call("test_sender", { id: "own" });
+  await call("permission", {
+    emails: [ses.from, ...rows101.map((r) => r.values.email)],
+    topic: "Updates",
+    allow: true,
+    evidence: "signup",
+  });
+  const proofPrev = await call("preview", {
+    sender: "own",
+    title: "NL Proof",
+    purpose: "newsletter",
+    topic: "Updates",
+    table: "customers",
+    proof: true,
+    letters: [{ email: ses.from, subject: "Issue 1", body: "Hello newsletter" }],
+  });
+  await approve(proofPrev.id);
+  await c.tick(1);
+  const proofTok = (deps.sql.exec("SELECT token FROM mail_deliveries WHERE campaign_id=?", proofPrev.id).toArray()[0] as any).token;
+  requests.length = 0;
+
+  const nlPrev = await call("preview", {
+    sender: "own",
+    title: "NL 101",
+    purpose: "newsletter",
+    topic: "Updates",
+    table: "customers",
+    tableSeq: 1,
+    rowIds: rows101.map((r) => r.id),
+    emailCol: "email",
+    subject: "Issue 1",
+    body: "Hello newsletter",
+    start: now() + 5000,
+  });
+  assert.equal(nlPrev.gates.proofRequired, false);
+  await approve(nlPrev.id);
+
+  advance(6000);
+  tokenGate = new Promise<void>((r) => (releaseToken = r));
+  const tickRun = c.tick(1);
+  await tokenReqPromise;
+
+  const bounceDsn = [
+    "From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
+    "Subject: Delivery Status Notification (Failure)",
+    'Content-Type: multipart/report; report-type=delivery-status; boundary="rb"',
+    "",
+    "--rb",
+    "Content-Type: message/delivery-status",
+    "",
+    "Final-Recipient: rfc822; sender@example.org",
+    "Action: failed",
+    "Status: 5.1.1",
+    "--rb",
+    "Content-Type: text/rfc822-headers",
+    "",
+    `Message-ID: <${proofTok}@example.org>`,
+    "--rb--",
+  ].join("\r\n");
+  c.reply(parseMail(bounceDsn), undefined, "own");
+  releaseToken();
+  await tickRun;
+
+  assert.equal(requests.length, 0, "formal newsletter must emit 0 sends when proof bounced during token wait");
+  const nlState = (deps.sql.exec("SELECT state FROM mail_campaigns WHERE id=?", nlPrev.id).toArray()[0] as any).state;
+  assert.equal(nlState, "paused");
+
+  // 3) P0-R4-02 B: 历史 101 人正式 Newsletter 队列缺少 proof_token 时必须暂停且 0 外发
+  tokenGate = null;
+  deps.sql.exec("UPDATE mail_campaigns SET state='active',pause_reason=NULL,proof_token=NULL WHERE id=?", nlPrev.id);
+  await c.tick(1);
+  assert.equal(requests.length, 0);
+  const legacyState = deps.sql.exec("SELECT state,pause_reason FROM mail_campaigns WHERE id=?", nlPrev.id).toArray()[0] as any;
+  assert.equal(legacyState.state, "paused");
+  assert.match(legacyState.pause_reason, /缺少有效试发校样/);
+});
+
+test("R4 P1-R4-02 & P1-R4-03 & P1-R4-05 & P2-R4-01 回归：Step 2 逆序去重与空行拦截、空白DNS守卫与云端sync兼容、离线note_read零沙盒零写盘、活动含sender", async () => {
+  // 1) P1-R4-02 & P2-R4-01: Step 2 逆序 [R2, R1] 保留有效 R1、历史 row_id=NULL 不匹配 R2、activities() 返回 sender
+  const { c, call, approve, deps } = fixture();
+  await call("configure", { ...sender, limit: 20 });
+  const p1 = await call("preview", {
+    ...draft,
+    letters: [{ email: "dup@example.org", subject: "S1", body: "B1", row: "R1" }],
+  });
+  await approve(p1.id);
+  await c.tick(1);
+  assert.equal(c.activities("customers").find((a) => a.id === p1.id)?.sender, "own");
+
+  const revPreview = await call("preview", {
+    ...draft,
+    step: 2,
+    parentCampaign: p1.id,
+    letters: [
+      { email: "dup@example.org", subject: "Re: S1", body: "Wrong row", row: "R2" },
+      { email: "dup@example.org", subject: "Re: S1", body: "Right row", row: "R1" },
+    ],
+  });
+  assert.equal(revPreview.letters.length, 1);
+  assert.equal(revPreview.letters[0].row, "R1");
+
+  deps.sql.exec("UPDATE mail_deliveries SET row_id=NULL WHERE campaign_id=?", p1.id);
+  const nullParentPrev = await call("preview", {
+    ...draft,
+    step: 2,
+    parentCampaign: p1.id,
+    letters: [{ email: "dup@example.org", subject: "Re: S1", body: "Followup", row: "R2" }],
+  });
+  assert.equal(nullParentPrev.letters.length, 0);
+
+  // 2) P1-R4-03: 空白 SELFHOST_DNS_GUARD 拦截、无关 ALLOW_PRIVATE_HOSTS 拦截、云端默认 PERSONAL_STORAGE=sync 放行
+  try {
+    configureNetGuard({ ALLOW_PRIVATE_HOSTS: "", SELFHOST_DNS_GUARD: "   " }, null);
+    assert.throws(() => assertMailConnectAllowed("mx.example.org", 465, { SELFHOSTED: "1", PERSONAL_STORAGE: "sync", SELFHOST_DNS_GUARD: "   " }));
+    assert.throws(() => assertMailConnectAllowed("mx.example.org", 587, { PERSONAL_STORAGE: "server", SELFHOST_DNS_GUARD: "  \t " }));
+    assert.doesNotThrow(() => assertMailConnectAllowed("imap.gmail.com", 993, { PERSONAL_STORAGE: "sync" }));
+    assert.doesNotThrow(() => assertMailConnectAllowed("smtp.example.org", 587, { PERSONAL_STORAGE: "sync" }));
+    configureNetGuard({ ALLOW_PRIVATE_HOSTS: "10.0.0.9", SELFHOST_DNS_GUARD: "" }, null);
+    assert.throws(() => assertMailConnectAllowed("mx.example.org", 465, { SELFHOSTED: "1", PERSONAL_STORAGE: "server" }));
+    configureNetGuard({ ALLOW_PRIVATE_HOSTS: "mail.internal", SELFHOST_DNS_GUARD: "" }, null);
+    assert.doesNotThrow(() => assertMailConnectAllowed("mail.internal", 587, { SELFHOSTED: "1", PERSONAL_STORAGE: "server" }));
+    assert.throws(() => assertMailConnectAllowed("mail.internal", 1993, { PERSONAL_STORAGE: "sync" }));
+  } finally {
+    configureNetGuard({}, null);
+  }
+
+  // 3) P1-R4-05: 离线只读上下文下 note_read 读取含待 OCR 扫描页的 PDF 附件，沙盒、解析与写盘调用次数均为 0
+  const noteSql = fakeSql();
+  let r2Puts = 0;
+  let sandboxCalls = 0;
+  let extractCalls = 0;
+  const blobs = new Map<string, Uint8Array | string>();
+  const bucket = {
+    get: async (k: string) => {
+      const v = blobs.get(k);
+      if (v === undefined) return null;
+      const bytes = typeof v === "string" ? new TextEncoder().encode(v) : v;
+      return {
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        text: async () => (typeof v === "string" ? v : new TextDecoder().decode(v)),
+        httpMetadata: { contentType: "application/pdf" },
+      };
+    },
+    put: async (k: string, v: any) => {
+      r2Puts++;
+      blobs.set(k, v);
+    },
+    delete: async () => {},
+  } as any;
+  const notes = new NotesService({
+    sql: noteSql,
+    bucket,
+    blobPrefix: () => "u/U/notes/",
+    changed: () => {},
+    index: async () => {},
+    unindex: () => {},
+    timeZone: () => "Asia/Shanghai",
+    conversation: () => null,
+    extract: async () => {
+      extractCalls++;
+      throw new Error("extract should never run in offlineReadOnly");
+    },
+  });
+  notes.init();
+  const pdfDocKey = "u/U/notes/doc-scan.json";
+  blobs.set("u/U/notes/scan.pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46]));
+  blobs.set(pdfDocKey, JSON.stringify({ kind: "pdf", parts: ["[扫描页，需要 OCR 识别]"], pending: [1] }));
+  noteSql.exec(
+    `INSERT INTO notes(id,path,path_key,kind,rev,seq,content,blob_key,size,hash,mtime,created,deleted)
+     VALUES('N_PDF','资料/扫描.pdf','资料/扫描.pdf','file',1,1,NULL,'u/U/notes/scan.pdf',4,'h1',1,1,0)`,
+  );
+  noteSql.exec(
+    `INSERT INTO note_extracts(id,hash,att) VALUES('N_PDF','h1',?)`,
+    JSON.stringify({ id: "N_PDF", filename: "扫描.pdf", kind: "pdf", mimeType: "application/pdf", size: 4, documentKey: pdfDocKey }),
+  );
+  const noteReadTool = noteTools(notes).find((t) => t.name === "note_read")!;
+  const readRes = await noteReadTool.run!(
+    { path: "资料/扫描.pdf", pages: "1" },
+    {
+      env: {} as any,
+      userId: "U",
+      convId: "C",
+      config: {} as any,
+      secret: async () => "",
+      saveFile: async () => {
+        throw new Error("saveFile forbidden");
+      },
+      signal: new AbortController().signal,
+      timeZone: "Asia/Shanghai",
+      readBlob: async (k) => {
+        const v = blobs.get(k);
+        return v instanceof Uint8Array ? v : null;
+      },
+      attachments: () => [],
+      docDeps: () => ({
+        sandbox: async () => {
+          sandboxCalls++;
+          throw new Error("sandbox OCR forbidden in offlineReadOnly");
+        },
+        recordSandbox: () => {
+          sandboxCalls++;
+        },
+        newId: () => "x",
+      }),
+      offlineReadOnly: true,
+    },
+  );
+  assert.match(readRes.text, /扫描页/);
+  assert.equal(sandboxCalls, 0);
+  assert.equal(extractCalls, 0);
+  assert.equal(r2Puts, 0);
 });
