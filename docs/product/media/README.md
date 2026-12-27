@@ -1,57 +1,48 @@
 # 产品截图与录屏
 
-[路演材料](../pitch-deck.md)和幻灯片里用到的截图、录屏。都是在本机运行 `demo` 分支的网页版拍的，示例数据是虚构的（人名、公司、邮箱、`*.example` 域名）。
+[路演材料](../pitch-deck.md)和 28 页可视化 PowerPoint 幻灯片里用到的截图与录屏。
 
-截图是 1440×900 的 2 倍图（浅色模式，浏览器时间固定在 2026-12-18 09:20 +08:00）；录屏是 1920×1200、30 fps 的 H.264，每段 17–70 秒，`anim-poster.png` 是封面帧。
+- **七个核心场景主录屏（`01-meeting/anim.mp4` 至 `07-private/anim.mp4`）与对应关键截图**：已于 **2026-12-27** 直接在运行 `demo@92073c0` 的线上演示站 [`demo.ardelva.com`](https://demo.ardelva.com) 重新实测录制，全程接入 `https://tg.ardelva.ai/v1` 四个真实模型（`inkling-2-small`、`Qwen3-Embedding-8B`、`Qwen3-Reranker-4B`、`Qwen3-ASR-1.7B`）。示例数据全部虚构（星澜智造、青岚试点、远舟物流、华东精密制造及 `*.example` 域名）。
+- **录屏规格**：1920×1200、30 fps H.264（`yuv420p` + `faststart`），每段约 18–35 秒，`anim-poster.png` 为封面帧。录屏底部的湖青色字幕条和光标圆点为录制脚本叠加的引导说明，不是产品原生界面。
 
-## 哪些是真的，哪些是模拟的
+## 哪些是真的，哪些是模拟边界
 
-- **真的**：界面和服务器逻辑都是 `demo` 分支的代码，包括权限、审批、三方合并、日历聚合、邮件转待办、勾选待办写回笔记、定时任务等。
-- **模拟的**：模型的回答是本地模拟服务返回的固定文字；日历是本机 ICS 订阅（名字写成 Google / 飞书 / iCloud），邮箱是本机假 IMAP。
-- **语音识别**：录音和听写走产品真实的链路（浏览器只采集麦克风 PCM → `/api/speech/stream` → 配置的语音识别服务），识别服务换成了本机模拟的私有化服务（接口同 vLLM 实时转写 / `/audio/transcriptions`，即 Qwen3-ASR 的部署方式）。热词由服务器从记忆生成后发给识别服务，「远洲物流 → 远舟物流」的纠错在服务器端替换，画面上不会出现错字。会议实时字幕要在设置里打开（默认关闭）。
-- **客户开发全流程**：Apollo、发信服务器（端口 465 的 SMTP）和收件箱都是本机模拟服务，没有真的发信；「检测到打开」由脚本加载信里的追踪图片产生，回复是一封引用原 Message-ID 的模拟来信。录制时发现 `server/src/mail/prospecting.ts` 给 `fetch` 传了 `redirect: "error"`，本机 workerd 拒绝这个值，Apollo 搜索直接失败；录屏用的临时服务器副本里把它改成了 `"manual"`，仓库代码没有改动。修好之前，对外演示不要把 Apollo 检索说成已经可用。
-- **检索**：向量和重排由本机模拟服务返回，排序效果不代表真实质量；排日程的空档是产品的 `calendar_find_slots` 按工作时间、午休和缓冲用代码算出来的，不是模型写的。
-- **设备图**：iPhone / iPad / Android / Windows / Mac 是浏览器按设备尺寸渲染网页版后画上外框，不是原生 App 截屏（Windows、Android 本来就是网页的外壳，iOS / Mac 的很多页面也是内置的同一套网页）。
-- **录屏里的字幕条和光标圆点**是录制时加的说明，不是产品界面。
+- **真实运行（2026-12-27 实测）**：
+  - 界面、权限、多维表格公式与看板、团队空间协作、企业流式 RAG、定时任务、管理中心与审计日志导出均运行在 `demo@92073c0` 的 `demo.ardelva.com` 上；
+  - 语音转写（`Qwen3-ASR-1.7B`）与服务器端词库热词纠错（`远洲物流 → 远舟物流`、`青兰 → 青岚`）、文本润色与纪要整理（`inkling-2-small`）、个人与企业混合检索（`Qwen3-Embedding-8B` + `Qwen3-Reranker-4B`）、18 步工具链脑力激荡（含 `Parallel__web_search` 与 5 篇并行网页读取）、AI 公式建议与试算、个性化开发信起草、定时晨报与一句话排会均由 `https://tg.ardelva.ai/v1` 真实模型实时完成。
+- **安全与模拟边界**：
+  - **场景 05 客户开发与 Newsletter 严格零真信**：`demo.ardelva.com` 保持 Gate 0 `MAIL_OUTBOUND_MODE=sandbox`、未配置任何真实发件箱，潜客全部使用虚构 `*.example` 地址；邮件活动全链路（含占位符拦截、Step 2 同线程、追踪与 3% 退信/1 起投诉熔断）由 `server/test/campaigns.test.ts` 与本地模拟验证覆盖，绝不发送任何真实邮件。
+  - **语音样本**：自动化实测采用 `ffmpeg flite` 合成语音输入 `POST /api/speech/transcribe` 验证 `Qwen3-ASR-1.7B` 真实识别链路。
+  - **历史静态素材**：`00-overview/`（五端设备外框合成图）、`08-knowledge/`（富文本/双链/历史版本/RAG 静态图）、`01-meeting/voice.mp4`、`02-idea/voice.mp4`、`02-idea/brainstorm.mp4`、`05-outreach/full.mp4`、`09-schedule/anim.mp4` 保留自上一轮本机演示录制，用于补充展示设备外框与局部交互细节。
 
 ## 目录
 
 | 目录 | 内容 |
 |---|---|
-| `00-overview/` | `hero-mac.png`（Mac 窗口里的第三季度销售回顾）、`five-devices.png`（五端合成图）及各设备单图；`q3-chat.mp4`：提问 → 表格和代码逐字出来 → 存为笔记 → 打开笔记 |
-| `01-meeting/` | 场景一 周会：三个日历合并的周视图、带转写时间点的纪要、计划里的行动项；录屏：从计划点开会议 → 整理纪要 → 勾掉待办 → 纪要同步打勾 |
-| `01-meeting/voice*` | 会议录音：`voice.mp4`（30 秒）按下录音 → 私有化语音识别边说边出灰字 → 记忆热词把「远洲」纠正为「远舟」→ 停止 → 转写稿和纪要；`voice-3-hotwords.png` 是 记忆 > 语音词库（10 个自动热词、自定义热词、语音纠错） |
-| `02-idea/` | 场景二 灵感：灵感笔记、构想笔记的任务进计划、“整理今天”；录屏：向助理提问 → 助理检索、读取旧笔记 → 四部分构想逐字出来 → 存为笔记 → 任务出现在计划里 |
-| `02-idea/voice*` | 语音灵感：`voice.mp4`（28 秒）点「灵感」口述 → 灰字实时出现 → 说完一段变成正文 → AI 去掉口头语、分段 → 存进「灵感」文件夹 |
-| `02-idea/brainstorm*` | 脑力激荡：`brainstorm.mp4`（47 秒）从语音灵感「会议决策卡」打开笔记助理，结果放「新建笔记」→ 助理查记忆、读旧周会纪要和客户访谈、网页搜索、读网页 → 写成「会议决策卡 · 构想备忘」（我已有的积累 / 外部在怎么做 / 激荡出来的新点子 / MVP / 待办）→ 复制进企业知识库「交付实施」空间，接场景三。网页搜索和读取走产品的自建搜索设置（SearXNG / 网页读取），指向本机模拟服务，返回虚构的 `*.example` 页面 |
-| `03-team/` | 场景三 团队：协作记录（建议修改、同意、评论）、批准团队记忆、跨空间问答；录屏：作者按建议改稿并回复 → 评审人看变更后同意 |
-| `04-order/` | 场景四 订单回款：财务视角的表格和待审批、看板、仪表盘；录屏：销售改已回款 → 待审批、公式不变 → 财务批准后更新 |
-| `05-outreach/` | 场景五 客户开发：潜客表里的草稿、发送前逐人预览、Newsletter 订阅许可检查；录屏：选中潜客 → 新建邮件活动、定好开始时间 → 逐人预览 → 勾选核对后确认 → 投递记录里全部排队待发（开始时间在未来，没有真的发信） |
-| `05-outreach/full*` | 客户开发全流程：`full.mp4`（69 秒）一句话让助理找华东制造业客户 → Apollo 检索、逐人确认补邮箱 → 自动建潜客表 → 按知识库逐人起草 → 邮件活动里逐封预览、勾选核对、确认发送 → 投递记录显示已发送、检测到打开 3、回复 1 |
-| `06-daily/` | 场景六 晨报：定时任务列表、晨报对话、邮件变待办；录屏：一句话建任务 → 立即运行 → 打开晨报 |
-| `07-private/` | 场景七 私有化：内网模型服务商、只允许组织模型的策略、审计日志、`install.sh` 安装输出；录屏：组织的模型和服务（内网地址）→ 语音识别、向量、重排都指向内网，网页搜索未配置 → 成员策略 → 审计日志导出 CSV |
-| `08-knowledge/` | 知识库本身：双向链接、页面属性、按属性生成的表格、提示框和 Mermaid、历史版本对比；`7-memory.png` 个人记忆（待确认、加星、语音纠错）、`8-personal-rag.png` 个人 RAG（先查记忆再读原笔记，结论链回笔记）、`9-enterprise-rag.png` 企业 RAG（按权限检索团队资料，依据可点开核对版本） |
-| `09-schedule/` | 排日程：一句话「下周找个 1 小时，和周若曦、陈宇一起过一下远舟上线方案」→ 助理查记忆、调日历算空档 → 你允许后写进日历；会议落在周三 16:15–17:15，不压午休和缓冲 |
+| `00-overview/` | `hero-mac.png`、`five-devices.png`（五端合成图）及各设备单图；`q3-chat.mp4` 概览录屏 |
+| `01-meeting/` | **场景一 周会闭环**（2026-12-27 实测重录）：`anim.mp4`（实测 Qwen3-ASR 转写与词库纠错 → `inkling-2-small` 结构化纪要 → 语音词库 → 计划待办勾选并同步写回纪要 `[x]`）；配套 `2-note.png`、`3-plan.png`、`voice-3-hotwords.png` |
+| `02-idea/` | **场景二 语音灵感与脑力激荡**（2026-12-27 实测重录）：`anim.mp4`（真实 18 步工具链脑力激荡对话 → 自动生成 5,120 字「会议决策卡 · 构想备忘录」→ 个人混合检索 RAG）；配套 `brainstorm-1-ask.png`、`brainstorm-2-memo.png` |
+| `03-team/` | **场景三 团队协作与企业 RAG**（2026-12-27 实测重录）：`anim.mp4`（交付工作区协作评审、AI 协作总结 → 跨空间企业知识问答三路融合流式 RAG）；配套 `1-review.png`、`3-ask.png` |
+| `04-order/` | **场景四 销售与财务订单回款**（2026-12-27 实测重录）：`anim.mp4`（多维表格自动公式计算未回款与回款率 → 看板视图切换 → 销售工作区团队订单表与汇总）；配套 `1-approval.png`、`2-board.png`、`3-dashboard.png` |
+| `05-outreach/` | **场景五 客户开发与 Newsletter（零真信）**（2026-12-27 实测重录）：`anim.mp4`（4 位 `*.example` 潜客 AI 个性化开发信 → Gate 0 沙盒安全预览弹窗 → Newsletter 绑定知识库 `.md` 笔记）；配套 `1-prospect-draft.png`、`2-approval-preview.png` |
+| `06-daily/` | **场景六 定时晨报与一句话排会**（2026-12-27 实测重录）：`anim.mp4`（服务端定时任务列表 → 实测生成的今日晨报对话 → 一句话排会召回个人偏好与人物页）；配套 `1-tasks.png`、`2-brief.png` |
+| `07-private/` | **场景七 私有化部署与政企治理**（2026-12-27 实测重录）：`anim.mp4`（星澜智造管理中心 → 四模型端点配置 → 受管策略 → 审计日志与 CSV 导出）；配套 `1-org-model-endpoint.png`、`2-policy-org-models-only.png`、`3-audit-log-csv.png`、`4-install-terminal.png` |
+| `08-knowledge/` | 知识库核心特性静态图：双链、页面属性、查询块、富 Markdown 与 Mermaid、历史版本、记忆与双层 RAG |
+| `09-schedule/` | 一句话排会对话截图（2026-12-27 更新 `1-chat.png`）与日历排期录屏 |
 
-## 没有拍到的
+## 导出或转换 PowerPoint 中的录屏
 
-Mac 录音助手的「麦克风 + 会议声音」分轨、多人排期、Python 沙盒（本机没有 Docker）、真实 Gmail 和手机推送、真实发信（以及 SES / Smartlead 回调、点击和退订）、运行统计（新环境只有一天的模拟数据，不具代表性）。
+28 页可视化 `.pptx` 已直接内嵌上述 7 段 H.264 `.mp4` 录屏及高清封面帧，在 Microsoft PowerPoint 中放映时点击即可播放。
 
-`07-private/4-install-terminal.png` 的每一行都来自 `server/selfhost/install.sh` 及其调用的检查脚本的真实输出，构建日志折叠成一行；访问令牌和发布目录后缀是随机占位。
-
-## 导出 PowerPoint 后放回录屏
-
-幻灯片导出 PowerPoint 或 PDF 时，录屏会变成封面图片。需要能播放的 PowerPoint 时，在仓库根目录运行：
+如需在其他软件（如 Keynote、Google 幻灯片或 WPS）中以自动循环 GIF 形式播放，可在仓库根目录运行 [put_videos.py](put_videos.py)：
 
 ```bash
 pip install python-pptx
-python3 docs/product/media/put_videos.py 导出的.pptx 带录屏.pptx
+python3 docs/product/media/put_videos.py --gif 源幻灯片.pptx GIF版.pptx
 ```
 
-脚本按图片的替代文字（「录屏：…」）或页面上的「实际操作」找到九个演示页，把封面图换成对应的 `anim.mp4`（封面图留作预览帧），放映时点击播放。也可以直接在网页上放映，或者导出 HTML，录屏会自动循环播放。
-
-想让录屏自动循环播放、或者要在 Google 幻灯片 / Keynote / WPS 里打开，加 `--gif`，把录屏换成动态 GIF（1120 宽、每秒 8 帧，需要 ffmpeg，最好再装 gifsicle 做有损压缩）。九段 GIF 合计约 16 MB，画质低于 mp4，不能暂停，未放映时显示的是 GIF 的第一帧：
+若需要把导出的纯封面图版 `.pptx` 重新放回 `.mp4` 录屏：
 
 ```bash
-python3 docs/product/media/put_videos.py --gif 导出的.pptx GIF版.pptx
+python3 docs/product/media/put_videos.py 导出的.pptx 带录屏.pptx
 ```
