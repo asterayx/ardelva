@@ -127,9 +127,13 @@ function sanitizeCandidate(raw: unknown): EnrichCandidate | null {
 
 function candidateLabel(c: EnrichCandidate): string {
   const who = c.name || [c.first_name, c.last_name].filter(Boolean).join(" ") || c.id || c.linkedin_url || "未知联系人";
-  const org = c.organization_name || c.domain || "";
-  const mode = c.id ? `Apollo ID ${c.id}` : c.linkedin_url ? "LinkedIn" : "姓名+公司/域名";
-  return `${who}${org ? `（${org}）` : ""} · ${mode}`;
+  const org = [c.organization_name, c.domain].filter(Boolean).join(" / ");
+  const keyDesc = c.id
+    ? `Apollo ID: ${c.id}`
+    : c.linkedin_url
+      ? `LinkedIn: ${c.linkedin_url}`
+      : `姓名+公司/域名: ${org || "未指定"}`;
+  return `${who}${org && (c.id || c.linkedin_url) ? `（${org}）` : ""} · ${keyDesc}`;
 }
 
 function matchPayload(c: EnrichCandidate): Record<string, unknown> {
@@ -215,6 +219,8 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
             organization_num_employees_ranges,
             person_seniorities,
             contact_email_status,
+            reveal_personal_emails: false,
+            reveal_phone_number: false,
             page,
             per_page: limit,
           },
@@ -322,7 +328,7 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
             },
             ctx.signal,
           );
-          if (c.id && person && person.id && person.id !== c.id) throw new ToolError("Apollo 返回的人员 ID 不匹配");
+          if (c.id && person && person.id !== c.id) throw new ToolError("Apollo 返回的人员 ID 不匹配");
           return { text: JSON.stringify([person ? contact(person, true) : null]) };
         }
         const data = await request<{ matches?: (Person | null)[] }>(
@@ -338,7 +344,7 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
         const results = items.map((c, i) => {
           const p = data.matches?.[i] ?? null;
           if (!p) return null;
-          if (c.id && p.id && p.id !== c.id) return null;
+          if (c.id && p.id !== c.id) return null;
           return contact(p, true);
         });
         return { text: JSON.stringify(results) };

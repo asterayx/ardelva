@@ -34,6 +34,8 @@ export interface Sender {
   proofAt?: number | null;
   webhookAt?: number | null;
   pausedReason?: string | null;
+  breakerResetAt?: number | null;
+  breakerResetReason?: string | null;
 }
 
 export interface Letter {
@@ -53,6 +55,7 @@ export interface Letter {
 
 export interface CampaignInput {
   proof?: boolean;
+  proofEmail?: string;
   sender: string;
   purpose: Purpose;
   title: string;
@@ -105,6 +108,7 @@ export interface Delivery {
   email: string;
   row_id?: string;
   step?: number;
+  purpose?: Purpose;
   state: "queued" | "sending" | "unknown" | "failed" | "accepted" | "imported" | "skipped" | "cancelled";
   sent: number | null;
   opened: number | null;
@@ -117,11 +121,27 @@ export interface Delivery {
   click_count?: number;
   delivered: number | null;
   blocked: string | null;
+  bounced?: number | null;
+  complained?: number | null;
+  unsubscribed?: number | null;
   reason: string | null;
   subject?: string;
   campaign_id?: string;
   campaign_title?: string;
   channel?: Channel;
+}
+
+export interface TrackingPage {
+  rows: Delivery[];
+  total: number;
+  hasMore: boolean;
+  counts: {
+    all: number;
+    openedNoReply: number;
+    replied: number;
+    autoReplied: number;
+    blocked: number;
+  };
 }
 
 export interface Activity {

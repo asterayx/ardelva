@@ -135,21 +135,36 @@ export function markdownToSafeHtml(md: string) {
   return blocks.join("");
 }
 
+const messageIdPattern = /^<[^<>\s\x00-\x1f\x7f]+@[^<>\s\x00-\x1f\x7f]+>$/;
+function safeHeaderValue(value: string, label: string) {
+  if (/[\r\n\x00-\x1f\x7f]/.test(value)) throw new Rejected(`邮件头 ${label} 含非法字符`);
+  return value;
+}
+function safeMessageId(value: string) {
+  const trimmed = value.trim();
+  if (!messageIdPattern.test(trimmed)) throw new Rejected("无效的 Message-ID 引用头");
+  return trimmed;
+}
+
 export function renderMail(s: Sender, m: Envelope) {
-  const unsubscribe = m.base + "/unsubscribe/" + m.token;
-  const from = s.display ? utf8(s.display) + " <" + s.from + ">" : s.from;
+  const unsubscribe = safeHeaderValue(m.base + "/unsubscribe/" + m.token, "List-Unsubscribe");
+  const fromEmail = safeHeaderValue(s.from, "From");
+  const toEmail = safeHeaderValue(m.email, "To");
+  safeHeaderValue(m.subject, "Subject");
+  const from = s.display ? utf8(safeHeaderValue(s.display, "Display")) + " <" + fromEmail + ">" : fromEmail;
   const plainOnly = m.purpose === "outreach" && (m.plainTextOnly ?? s.plainTextOnly) === true;
   const headers = [
     "From: " + from,
-    "To: " + m.email,
-    "Reply-To: " + s.from,
+    "To: " + toEmail,
+    "Reply-To: " + fromEmail,
     "Subject: " + (m.subject.match(/.{1,15}/gu) ?? []).map(utf8).join("\r\n "),
     "Date: " + new Date().toUTCString(),
-    "Message-ID: <" + m.token + "@" + s.from.split("@")[1] + ">",
+    "Message-ID: " + safeMessageId("<" + m.token + "@" + fromEmail.split("@")[1] + ">"),
   ];
   if (m.inReplyTo) {
-    headers.push("In-Reply-To: " + m.inReplyTo);
-    const refs = m.references?.length ? m.references : [m.inReplyTo];
+    const replyId = safeMessageId(m.inReplyTo);
+    headers.push("In-Reply-To: " + replyId);
+    const refs = (m.references?.length ? m.references : [replyId]).map(safeMessageId);
     headers.push("References: " + refs.join(" "));
   }
   if (!plainOnly) {
@@ -157,18 +172,18 @@ export function renderMail(s: Sender, m: Envelope) {
     headers.push("List-Unsubscribe-Post: List-Unsubscribe=One-Click");
   }
   headers.push("MIME-Version: 1.0");
+  const footer = "退订 / Unsubscribe";
   if (plainOnly) {
     return [
       ...headers,
       "Content-Type: text/plain; charset=UTF-8",
       "Content-Transfer-Encoding: base64",
       "",
-      wrap(m.body),
+      wrap(m.body + "\n\n" + footer + ": " + unsubscribe),
       "",
     ].join("\r\n");
   }
   const pixel = s.tracking ? '<img alt="" width="1" height="1" src="' + escape(m.base) + "/open/" + m.token + '">' : "";
-  const footer = "退订 / Unsubscribe";
   const html =
     '<div style="white-space:pre-wrap">' +
     (m.markdown ? markdownToSafeHtml(m.body) : htmlBody(m.body)) +

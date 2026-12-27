@@ -276,8 +276,16 @@ export interface MessageContext {
   /// 手帐里随心聊的一条交给助理（写成博客、转成页面、并入）时，用户挑的素材：首页那几句话（用户消息的 id）。
   /// 服务端附上每一问和助理对它的回答；给了（哪怕是空的）就只用这些，不再按选中的文字去找整次对话
   chats?: string[] | null;
-  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行、以及可选的当前正在精修的草稿单元格
-  table?: { id: string; name: string; seq?: number; view?: string | null; rows?: string[] | null; cell?: { rowId: string; column: string } | null } | null;
+  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行、当前精修的草稿单元格，以及可选的外部回信不可信参考资料
+  table?: {
+    id: string;
+    name: string;
+    seq?: number;
+    view?: string | null;
+    rows?: string[] | null;
+    cell?: { rowId: string; column: string } | null;
+    untrustedReply?: string | null;
+  } | null;
 }
 
 export interface Conversation {

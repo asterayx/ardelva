@@ -318,7 +318,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [shareSource, setShareSource] = useState("");
   const [mailRows,setMailRows] = useState<RowOut[]>();
   const [mailStep,setMailStep] = useState(1);
-  const [composeState,setComposeState] = useState<{rows:RowOut[];step:number}>();
+  const [mailParentCampaign,setMailParentCampaign] = useState("");
+  const [composeState,setComposeState] = useState<{rows:RowOut[];step:number;parentCampaign?:string}>();
   const [chartOpen, setChartOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [autoOpen, setAutoOpen] = useState(false);
@@ -555,6 +556,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) { toast(errorText(e), undefined, { error: true }); }
   };
+  const saveStrict = async (rowId: string, colId: string, value: unknown, expectedRev?: number): Promise<{ row?: RowOut; seq?: number }> => {
+    const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value }, ...(expectedRev !== undefined ? { expectedRev } : {}) }]);
+    replaceRows(res.rows);
+    if (typeof res.seq === "number") setSourceSeq(res.seq);
+    pushUndo(res.logIds);
+    if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
+    return { row: res.rows[0], seq: res.seq };
+  };
   const saveBatch = async (
     updates: { id: string; values: Record<string, unknown> }[],
     inserts: Record<string, unknown>[] = [],
@@ -756,14 +765,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const snapshot = rows.filter(r=>selected.has(r.id));
     if (snapshot.length!==selected.size) { toast(t("所选行已变化，请重新选择")); return; }
     setMailStep(1);
+    setMailParentCampaign("");
     setMailRows(snapshot);
   };
-  const openCompose = (step = 1, ids?: string[]) => {
+  const openCompose = (step = 1, ids?: string[], parentCampaign?: string) => {
     const targetIds = ids ? new Set(ids) : selected;
     const snapshot = rows.filter(r => targetIds.has(r.id));
     if (!snapshot.length) { toast(t("请先勾选要撰写邮件的行")); return; }
     setAgentOpen(false);
-    setComposeState({ rows: snapshot, step });
+    setComposeState({ rows: snapshot, step, parentCampaign });
   };
   const moreMenu = (el: HTMLElement) => {
     if (!meta || !view) return;
@@ -963,9 +973,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           rows={mailRows}
           sourceSeq={sourceSeq}
           initialStep={mailStep}
-          onStartFollowup={(rowIds, step) => {
+          initialParentCampaign={mailParentCampaign}
+          onStartFollowup={(rowIds, step, parentCampaign) => {
             setSelected(new Set(rowIds));
-            openCompose(step, rowIds);
+            openCompose(step, rowIds, parentCampaign);
           }}
           close={() => setMailRows(undefined)}
         />
@@ -980,10 +991,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
               sourceSeq={sourceSeq}
               rows={composeState.rows.map((cr) => rows.find((r) => r.id === cr.id) ?? cr)}
               initialStep={composeState.step}
-              onSave={save}
+              onSave={saveStrict}
               onApprove={(targetRows, step) => {
                 setComposeState(undefined);
                 setMailStep(step);
+                setMailParentCampaign(composeState.parentCampaign ?? "");
                 setMailRows(targetRows);
               }}
               onClose={() => setComposeState(undefined)}

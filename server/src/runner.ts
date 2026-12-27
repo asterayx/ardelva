@@ -686,7 +686,8 @@ export class Runner {
     });
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
-    const planReadOnly = run.executionMode === "plan";
+    const cellAnchorReadOnly = trigger?.context?.output === "cell" && !!trigger.context.anchor;
+    const planReadOnly = run.executionMode === "plan" || cellAnchorReadOnly;
     const allowQuestionCard = run.trigger !== "scheduled" && this.supportsQuestionCard(convId);
     const visibleTools = tools.filter((t) => (!planReadOnly || !t.sideEffect) && (allowQuestionCard || t.name !== ASK_USER_QUESTION_TOOL));
     const specs = visibleTools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
@@ -871,7 +872,7 @@ export class Runner {
       run.results = truncatedResults(result);
       run.pending = [];
       this.store.saveRun(run);
-      await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, tools, signal));
+      await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, planReadOnly ? visibleTools : tools, signal));
       if (signal.aborted) return;
       run = this.store.run(convId);
       if (!run) return;

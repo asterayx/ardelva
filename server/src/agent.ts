@@ -452,7 +452,7 @@ export class UserAgent extends DurableObject<Env> {
       requireChannelGate: true,
       readTableRows: (tableId, rowIds, tableSeq) => {
         if (this.localLibrary) return null;
-        if (tableSeq !== undefined && !this.tables.matchesSource({ id: tableId, name: "", seq: tableSeq, rows: rowIds })) return null;
+        if (tableSeq !== undefined && !this.tables.matchesTableRows(tableId, rowIds, tableSeq)) return null;
         const meta = this.tables.get(tableId);
         if (!meta) return null;
         const queried = this.tables.query(tableId, { ids: rowIds, limit: Math.min(1000, Math.max(1, rowIds.length)) });

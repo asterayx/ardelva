@@ -3,7 +3,7 @@ import { auth } from "../lib/api";
 import { CampaignAPI } from "../lib/campaigns";
 import { useNotes } from "../lib/notes";
 import type { RowOut, TableMeta } from "../lib/tables";
-import type { Activity, CampaignSetup, Delivery, Preview, Purpose, Sender } from "../../src/mail/campaignTypes";
+import type { Activity, CampaignSetup, Delivery, Preview, Purpose, Sender, TrackingPage } from "../../src/mail/campaignTypes";
 import { askConfirm, errorText, formatTime, Modal, toast } from "./common";
 import { t } from "../lib/i18n";
 import "./campaigns.css";
@@ -38,12 +38,19 @@ const blockedText = (b: string | null) => {
 };
 
 type TrackFilter = "all" | "opened_no_reply" | "no_open" | "replied" | "auto_replied" | "blocked";
+const EMPTY_TRACKING: TrackingPage = {
+  rows: [],
+  total: 0,
+  hasMore: false,
+  counts: { all: 0, openedNoReply: 0, replied: 0, autoReplied: 0, blocked: 0 },
+};
 
 export function MailCampaigns({
   table,
   rows,
   sourceSeq,
   initialStep = 1,
+  initialParentCampaign = "",
   initialTab,
   onStartFollowup,
   close,
@@ -52,13 +59,15 @@ export function MailCampaigns({
   rows: RowOut[];
   sourceSeq?: number;
   initialStep?: number;
+  initialParentCampaign?: string;
   initialTab?: "draft" | "permission" | "history";
-  onStartFollowup?: (rowIds: string[], step: number) => void;
+  onStartFollowup?: (rowIds: string[], step: number, parentCampaign?: string) => void;
   close: () => void;
 }) {
   const cols = (table?.columns ?? []).filter((c) => c.type === "text");
   const detect = (pattern: RegExp) => cols.find((c) => pattern.test(c.name))?.id ?? "";
   const [step, setStep] = useState(initialStep);
+  const [parentCampaign, setParentCampaign] = useState(initialParentCampaign);
   const [email, setEmail] = useState(() => detect(/邮箱|e-?mail/i));
   const [subjectCol, setSubjectCol] = useState(() =>
     initialStep > 1
@@ -76,9 +85,10 @@ export function MailCampaigns({
   const linkedinCol = useMemo(() => detect(/linkedin|档案链接/i), [cols]);
 
   const [setup, setSetup] = useState<CampaignSetup>();
-  const [tracking, setTracking] = useState<Delivery[]>();
+  const [trackingPage, setTrackingPage] = useState<TrackingPage>(EMPTY_TRACKING);
   const [purpose, choose] = useState<Purpose>("outreach");
   const [sender, setSender] = useState("");
+  const [proofEmail, setProofEmail] = useState("");
   const [topic, setTopic] = useState("Newsletter");
   const [title, setTitle] = useState(table?.name ?? "");
   const [subject, setSubject] = useState("");
@@ -126,16 +136,22 @@ export function MailCampaigns({
       wait(false);
     }
   }
-  const load = async () => {
+  const loadTracking = async (filter: TrackFilter = trackFilter, offset = 0, append = false) => {
+    const tr = await CampaignAPI.tracking(table?.id, { filter, limit: 200, offset }).catch(() => EMPTY_TRACKING);
+    setTrackingPage((prev) =>
+      append ? { ...tr, rows: [...prev.rows, ...tr.rows] } : tr,
+    );
+  };
+  const load = async (filter: TrackFilter = trackFilter) => {
     const [s, tr] = await Promise.all([
       CampaignAPI.setup(table?.id),
-      CampaignAPI.tracking(table?.id).catch(() => [] as Delivery[]),
+      CampaignAPI.tracking(table?.id, { filter, limit: 200, offset: 0 }).catch(() => EMPTY_TRACKING),
     ]);
     setSetup(s);
-    setTracking(tr);
+    setTrackingPage(tr);
   };
   useEffect(() => {
-    void run(load);
+    void run(() => load(trackFilter));
     if (!notesLoaded && !auth.localLibrary) void useNotes.getState().refresh().catch(() => undefined);
   }, []);
 
@@ -175,14 +191,15 @@ export function MailCampaigns({
       return;
     }
     const pickedNote = common && noteId ? notesMap[noteId] : undefined;
+    // P1-03: when a Markdown note is bound, never send stale hidden local body text; let server read authoritative note.
     const letters = (proof ? rows.slice(0, 1) : rows).map((r) => {
       const fullName = nameCol ? cell(r, nameCol) : "";
       const parts = fullName.split(/\s+/).filter(Boolean);
       return {
         row: proof ? "" : r.id,
         email: proof ? "" : cell(r, email),
-        subject: common || !subjectCol ? subject : cell(r, subjectCol),
-        body: common || !bodyCol ? body : cell(r, bodyCol),
+        subject: pickedNote ? "" : common || !subjectCol ? subject : cell(r, subjectCol),
+        body: pickedNote ? "" : common || !bodyCol ? body : cell(r, bodyCol),
         emailStatus: statusCol ? cell(r, statusCol) : undefined,
         firstName: parts[0] || undefined,
         lastName: parts.length > 1 ? parts.slice(1).join(" ") : undefined,
@@ -192,26 +209,28 @@ export function MailCampaigns({
     });
     const result = await CampaignAPI.post<Preview>("preview", {
       proof,
+      proofEmail: proof && selectedSender?.channel === "smartlead" ? proofEmail.trim() : undefined,
       purpose,
       sender,
       title,
       topic,
       step: common ? 1 : step,
+      parentCampaign: !common && step > 1 ? parentCampaign || undefined : undefined,
       plainTextOnly: common ? false : plainTextOnly,
       table: table?.id,
       tableSeq: sourceSeq,
       rowIds: !proof && table?.id ? rows.map((r) => r.id) : undefined,
       emailCol: email,
-      subjectCol: common ? "" : subjectCol,
-      bodyCol: common ? "" : bodyCol,
+      subjectCol: common || pickedNote ? "" : subjectCol,
+      bodyCol: common || pickedNote ? "" : bodyCol,
       statusCol,
       nameCol,
       companyCol,
       linkedinCol,
       noteId: pickedNote?.id,
       noteRev: pickedNote?.rev,
-      subject,
-      body,
+      subject: pickedNote ? "" : subject,
+      body: pickedNote ? "" : body,
       letters,
       start: start ? new Date(start).getTime() : 0,
     });
@@ -234,28 +253,15 @@ export function MailCampaigns({
     if (!busy && (!review || (await askConfirm(t("放弃未保存的修改？"), { danger: true })))) close();
   };
 
-  const filteredTracking = useMemo(() => {
-    const list = tracking ?? [];
-    return list.filter((d) => {
-      if (trackFilter === "opened_no_reply") return !!d.opened && !d.replied && !d.blocked;
-      if (trackFilter === "no_open") return !!d.sent && !d.opened && !d.replied && !d.blocked;
-      if (trackFilter === "replied") return !!d.replied;
-      if (trackFilter === "auto_replied") return !!d.auto_replied && !d.replied;
-      if (trackFilter === "blocked") return !!d.blocked;
-      return true;
-    });
-  }, [tracking, trackFilter]);
-
-  const trackKpis = useMemo(() => {
-    const list = tracking ?? [];
-    const sent = list.filter((d) => d.sent).length;
-    const opened = list.filter((d) => d.opened).length;
-    const clicked = list.filter((d) => d.clicked).length;
-    const replied = list.filter((d) => d.replied).length;
-    const bounced = list.filter((d) => d.blocked === "bounce").length;
-    const blocked = list.filter((d) => d.blocked).length;
-    return { total: list.length, sent, opened, clicked, replied, bounced, blocked };
-  }, [tracking]);
+  const filteredTracking = trackingPage.rows;
+  const canFollowup = (d: Delivery) =>
+    d.purpose === "outreach" &&
+    !!d.row_id &&
+    !!d.sent &&
+    !d.replied &&
+    !d.blocked &&
+    d.state !== "failed" &&
+    d.state !== "skipped";
 
   const gatesBlocked = !review?.proof && (review?.gates?.blockedReasons.length ?? 0) > 0;
 
@@ -399,7 +405,18 @@ export function MailCampaigns({
                   </label>
                   <label className="field">
                     <span>{t("关联知识库 Markdown 笔记（可选，直接作为本期正文）")}</span>
-                    <select className="input" value={noteId} onChange={(e) => setNoteId(e.target.value)}>
+                    <select
+                      className="input"
+                      value={noteId}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setNoteId(next);
+                        if (next) {
+                          setSubject("");
+                          setBody("");
+                        }
+                      }}
+                    >
                       <option value="">{t("手动填写主题与正文")}</option>
                       {mdNotes.map((n) => (
                         <option key={n.id} value={n.id}>
@@ -448,7 +465,18 @@ export function MailCampaigns({
                     checked={plainTextOnly}
                     onChange={(e) => setPlainTextOnly(e.target.checked)}
                   />{" "}
-                  {t("纯文本优先发送（关闭打开追踪时去除群发头与 HTML 包装）")}
+                  {t("纯文本优先发送（关闭 HTML 与打开追踪像素，保留纯文本退订入口）")}
+                </label>
+              )}
+              {selectedSender?.channel === "smartlead" && selectedSender.status !== "live_ready" && (
+                <label className="field">
+                  <span>{t("Smartlead 回调验活测试邮箱（仅允许内部白名单或已连接邮箱）")}</span>
+                  <input
+                    className="input"
+                    value={proofEmail}
+                    onChange={(e) => setProofEmail(e.target.value)}
+                    placeholder="you@company.com"
+                  />
                 </label>
               )}
               <label className="field">
@@ -468,13 +496,13 @@ export function MailCampaigns({
                 >
                   {t("预览收件人与邮件")}
                 </button>
-                {selectedSender && selectedSender.channel !== "smartlead" && (
+                {selectedSender && (selectedSender.channel !== "smartlead" || proofEmail.trim()) && (
                   <button
                     className="btn ghost"
-                    disabled={!rows.length || !title.trim()}
+                    disabled={!title.trim() || (!rows.length && !noteId)}
                     onClick={() => void run(() => preview(true))}
                   >
-                    {t("预览试发给自己")}
+                    {selectedSender.channel === "smartlead" ? t("预览导入测试邮箱") : t("预览试发给自己")}
                   </button>
                 )}
               </div>
@@ -543,9 +571,13 @@ export function MailCampaigns({
               <p className="hint">
                 {review.sender.channel === "smartlead"
                   ? t("将导入指定活动。Smartlead 控制模板、跟进和退订，运行中的活动可能立即发送。")
-                  : t("系统会附上退订链接（纯文本优先除外）。投递结果不明时请先核对，避免重发。")}
+                  : !common && (plainTextOnly || review.sender.plainTextOnly)
+                    ? t("当前为纯文本模式：不含 HTML 与打开追踪像素，正文末尾保留纯文本退订链接。投递结果不明时请先核对，避免重发。")
+                    : t("系统会附上退订链接。投递结果不明时请先核对，避免重发。")}
               </p>
-              {review.sender.tracking && <p className="hint">{t("将添加打开追踪图片。检测到打开不代表真人阅读。")}</p>}
+              {review.sender.tracking && !(!common && (plainTextOnly || review.sender.plainTextOnly)) && (
+                <p className="hint">{t("将添加打开追踪图片。检测到打开不代表真人阅读。")}</p>
+              )}
               <label>
                 <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />{" "}
                 {t("已核对内容和收件人，确认符合发送许可与服务商政策。")}
@@ -587,13 +619,13 @@ export function MailCampaigns({
                   className={"btn sm " + (historyView === "table" ? "primary" : "ghost")}
                   onClick={() => setHistoryView("table")}
                 >
-                  {t("追踪表格（{n}）", { n: tracking?.length ?? 0 })}
+                  {t("追踪表格（{n}）", { n: trackingPage.counts.all })}
                 </button>
                 <button
                   className="btn sm"
                   onClick={() =>
                     void run(async () => {
-                      await load();
+                      await load(trackFilter);
                       if (selected) await read(selected);
                     })
                   }
@@ -606,24 +638,24 @@ export function MailCampaigns({
                 <>
                   <div className="campaign-kpis">
                     <div className="campaign-kpi">
-                      <small>{t("已发送")}</small>
-                      <strong>{trackKpis.sent}</strong>
+                      <small>{t("总投递")}</small>
+                      <strong>{trackingPage.counts.all}</strong>
                     </div>
                     <div className="campaign-kpi">
-                      <small>{t("检测到打开")}</small>
-                      <strong>{trackKpis.opened}</strong>
-                    </div>
-                    <div className="campaign-kpi">
-                      <small>{t("点击")}</small>
-                      <strong>{trackKpis.clicked}</strong>
+                      <small>{t("已打开未回复")}</small>
+                      <strong>{trackingPage.counts.openedNoReply}</strong>
                     </div>
                     <div className="campaign-kpi">
                       <small>{t("已回复")}</small>
-                      <strong>{trackKpis.replied}</strong>
+                      <strong>{trackingPage.counts.replied}</strong>
+                    </div>
+                    <div className="campaign-kpi">
+                      <small>{t("自动回复")}</small>
+                      <strong>{trackingPage.counts.autoReplied}</strong>
                     </div>
                     <div className="campaign-kpi">
                       <small>{t("退信 / 停发")}</small>
-                      <strong>{trackKpis.blocked}</strong>
+                      <strong>{trackingPage.counts.blocked}</strong>
                     </div>
                   </div>
 
@@ -641,7 +673,11 @@ export function MailCampaigns({
                       <button
                         key={k}
                         className={"btn sm " + (trackFilter === k ? "primary" : "ghost")}
-                        onClick={() => setTrackFilter(k)}
+                        onClick={() => {
+                          setTrackFilter(k);
+                          setTrackPicked(new Set());
+                          void run(() => loadTracking(k, 0, false));
+                        }}
                       >
                         {lbl}
                       </button>
@@ -655,7 +691,7 @@ export function MailCampaigns({
                         onClick={() => {
                           const next = new Set(
                             filteredTracking
-                              .filter((d) => d.row_id && !d.replied && !d.blocked)
+                              .filter(canFollowup)
                               .map((d) => d.row_id!),
                           );
                           setTrackPicked(next);
@@ -667,7 +703,11 @@ export function MailCampaigns({
                         className="btn sm primary"
                         disabled={!trackPicked.size}
                         onClick={() => {
-                          onStartFollowup([...trackPicked], 2);
+                          const pickedDeliveries = filteredTracking.filter((d) => d.row_id && trackPicked.has(d.row_id));
+                          const campIds = new Set(pickedDeliveries.map((d) => d.campaign_id).filter((x): x is string => !!x));
+                          const commonParent = campIds.size === 1 ? [...campIds][0] : undefined;
+                          if (commonParent) setParentCampaign(commonParent);
+                          onStartFollowup([...trackPicked], 2, commonParent);
                           close();
                         }}
                       >
@@ -679,55 +719,56 @@ export function MailCampaigns({
                   {!filteredTracking.length ? (
                     <p className="hint">{t("当前筛选条件下暂无投递记录。")}</p>
                   ) : (
-                    <div className="campaign-table-wrap">
-                      <table className="campaign-table">
-                        <thead>
-                          <tr>
-                            {onStartFollowup && <th />}
-                            <th>{t("收件人")}</th>
-                            <th>{t("活动 / 步骤")}</th>
-                            <th>{t("状态")}</th>
-                            <th>{t("互动")}</th>
-                            <th>{t("回复 / 拦截")}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredTracking.map((d, idx) => {
-                            const canPick = !!d.row_id && !d.replied && !d.blocked;
-                            return (
-                              <tr key={`${d.campaign_id ?? ""}:${d.email}:${idx}`}>
-                                {onStartFollowup && (
+                    <>
+                      <div className="campaign-table-wrap">
+                        <table className="campaign-table">
+                          <thead>
+                            <tr>
+                              {onStartFollowup && <th />}
+                              <th>{t("收件人")}</th>
+                              <th>{t("活动 / 步骤")}</th>
+                              <th>{t("状态")}</th>
+                              <th>{t("互动")}</th>
+                              <th>{t("回复 / 拦截")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredTracking.map((d, idx) => {
+                              const canPick = canFollowup(d);
+                              return (
+                                <tr key={`${d.campaign_id ?? ""}:${d.email}:${idx}`}>
+                                  {onStartFollowup && (
+                                    <td>
+                                      <input
+                                        type="checkbox"
+                                        disabled={!canPick}
+                                        checked={!!d.row_id && trackPicked.has(d.row_id)}
+                                        onChange={(e) => {
+                                          if (!d.row_id) return;
+                                          const next = new Set(trackPicked);
+                                          if (e.target.checked) next.add(d.row_id);
+                                          else next.delete(d.row_id);
+                                          setTrackPicked(next);
+                                        }}
+                                      />
+                                    </td>
+                                  )}
                                   <td>
-                                    <input
-                                      type="checkbox"
-                                      disabled={!canPick}
-                                      checked={!!d.row_id && trackPicked.has(d.row_id)}
-                                      onChange={(e) => {
-                                        if (!d.row_id) return;
-                                        const next = new Set(trackPicked);
-                                        if (e.target.checked) next.add(d.row_id);
-                                        else next.delete(d.row_id);
-                                        setTrackPicked(next);
-                                      }}
-                                    />
+                                    <strong>{d.email}</strong>
                                   </td>
-                                )}
-                                <td>
-                                  <strong>{d.email}</strong>
-                                </td>
-                                <td>
-                                  <div>{d.campaign_title || d.channel}</div>
-                                  <small>Step {d.step ?? 1}</small>
-                                </td>
-                                <td>
-                                  {states[d.state]}
-                                  {d.sent && <div>{formatTime(d.sent)}</div>}
-                                  {d.reason && <div className="hint">{d.reason}</div>}
-                                </td>
-                                <td>
-                                  {d.opened ? (
-                                    <div>
-                                      {t("打开")} ×{d.open_count || 1}
+                                  <td>
+                                    <div>{d.campaign_title || d.channel}</div>
+                                    <small>Step {d.step ?? 1}</small>
+                                  </td>
+                                  <td>
+                                    {states[d.state]}
+                                    {d.sent && <div>{formatTime(d.sent)}</div>}
+                                    {d.reason && <div className="hint">{d.reason}</div>}
+                                  </td>
+                                  <td>
+                                    {d.opened ? (
+                                      <div>
+                                        {t("打开")} ×{d.open_count || 1}
                                     </div>
                                   ) : (
                                     <span>—</span>
@@ -756,6 +797,20 @@ export function MailCampaigns({
                         </tbody>
                       </table>
                     </div>
+                    {trackingPage.hasMore && (
+                      <div className="mail-actions">
+                        <button
+                          className="btn sm ghost"
+                          onClick={() => void run(() => loadTracking(trackFilter, trackingPage.rows.length, true))}
+                        >
+                          {t("加载更多（已显示 {n} / {total}）", {
+                            n: trackingPage.rows.length,
+                            total: trackingPage.total,
+                          })}
+                        </button>
+                      </div>
+                    )}
+                    </>
                   )}
                 </>
               ) : (

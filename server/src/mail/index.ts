@@ -573,7 +573,7 @@ export class MailService {
 
     for (const f of msgs) {
       const m = parseMail(f.raw);
-      this.campaigns.reply(m, f.thrid);
+      this.campaigns.reply(m, f.thrid, a.id);
       const itemId = `${a.id}:${f.gid ?? f.uid}`;
       const at = this.now();
       if (m.messageId && this.rows("SELECT 1 FROM mail_items WHERE message_id = ? AND verdict != 'failed' AND verdict != 'limit'", m.messageId).length) {

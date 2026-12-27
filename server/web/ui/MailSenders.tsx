@@ -192,28 +192,18 @@ function EditSender({ account, service, setup, reload, saved, close }: Props & {
                   )}
                   <div className="mail-actions">
                     <label className="field" style={{ flex: 1 }}>
-                      <span>{t("端口")}</span>
-                      <input
-                        required
-                        className="input"
-                        type="number"
-                        value={port}
-                        onChange={(e) => {
-                          setPort(e.target.value);
-                          if (e.target.value === "587") setSecurity("starttls");
-                          else if (e.target.value === "465") setSecurity("tls");
-                        }}
-                      />
-                    </label>
-                    <label className="field" style={{ flex: 1 }}>
-                      <span>{t("加密方式")}</span>
+                      <span>{t("端口与加密")}</span>
                       <select
                         className="input"
                         value={security}
-                        onChange={(e) => setSecurity(e.target.value as "tls" | "starttls")}
+                        onChange={(e) => {
+                          const next = e.target.value as "tls" | "starttls";
+                          setSecurity(next);
+                          setPort(next === "starttls" ? "587" : "465");
+                        }}
                       >
-                        <option value="starttls">STARTTLS (587)</option>
-                        <option value="tls">隐式 TLS (465)</option>
+                        <option value="starttls">587 · STARTTLS</option>
+                        <option value="tls">465 · {t("隐式 TLS")}</option>
                       </select>
                     </label>
                     <label className="field" style={{ flex: 1 }}>
@@ -232,7 +222,7 @@ function EditSender({ account, service, setup, reload, saved, close }: Props & {
                     "",
                     true,
                     !saved,
-                    saved ? t("留空保留原密钥") : "",
+                    saved ? t("未改动主机/账号时留空保留原密钥；修改主机或账号须重新填写") : "",
                   )}
                 </>
               )}

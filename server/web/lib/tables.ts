@@ -144,7 +144,8 @@ export const Tables = {
   insert: (id: string, rows: Record<string, unknown>[], after?: string | null,before?:string) => api<{ rows: RowOut[]; logIds?: number[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after,before }),
   row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
   updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
-  updateRows: (id: string, rows: { id: string; values: Record<string, unknown> }[]) => api<{ rows: RowOut[]; logIds: number[] }>("PATCH", `/tables/${enc(id)}/rows`, { rows }),
+  updateRows: (id: string, rows: { id: string; values: Record<string, unknown>; expectedRev?: number }[]) =>
+    api<{ rows: RowOut[]; logIds: number[]; seq?: number }>("PATCH", `/tables/${enc(id)}/rows`, { rows }),
   batchWriteRows: (id: string, payload: { updates?: { id: string; values: Record<string, unknown> }[]; inserts?: Record<string, unknown>[] }) =>
     api<{ updated: RowOut[]; inserted: RowOut[]; logIds: number[] }>("POST", `/tables/${enc(id)}/rows/batch-write`, payload),
   deleteRows: (id: string, rows: Pick<RowOut, "id" | "rev">[], seq?: number) =>
