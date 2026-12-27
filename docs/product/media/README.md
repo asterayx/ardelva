@@ -30,7 +30,7 @@
 | `02-idea/` | **场景 02 · 语音灵感与脑力激荡**（2026-12-27 实测重录）：`anim.mp4`（真实 18 步工具链脑力激荡对话 → 自动生成 5,120 字「会议决策卡 · 构想备忘录」→ 个人混合检索）；配套 `brainstorm-1-ask.png`、`brainstorm-2-memo.png` |
 | `03-team/` | **场景 03 · 团队协作与企业问答**（2026-12-27 实测重录）：`anim.mp4`（交付工作区协作评审、AI 协作总结 → 跨空间企业知识问答三路融合流式检索）；配套 `1-review.png`、`3-ask.png` |
 | `05-outreach/` | **场景 04 · 客户开发与 Newsletter（零真信）**（2026-12-27 实测重录）：`anim.mp4`（4 位 `*.example` 潜客 AI 个性化开发信 → 发前四重安全保护与沙盒预览 → Newsletter 绑定知识库 `.md` 笔记）；配套 `1-prospect-draft.png`、`2-approval-preview.png` |
-| `04-order/` | **场景 05 · 销售订单与回款管理**（2026-12-27 实测重录）：`anim.mp4`（多维表格自动公式计算未回款与回款率 → 看板视图切换 → 销售工作区团队订单表与汇总）；配套 `1-approval.png`、`2-board.png`、`3-dashboard.png` |
+| `04-order/` | **场景 05 · 从报价审批到经营复盘（Quote-to-Cash）**（2026-12-27 实测重录）：`anim.mp4`（承接远舟精密制造等线索跨表关联产品目录算毛利 → 折扣/回款字段审批与成本列隔离 → 5 阶段看板视图 → 仪表盘 668.4 万阶段汇总与 `Mistral 5 Flash` 实时 AI 经营分析）；配套 `1-approval.png`、`2-board.png`、`3-dashboard.png` |
 | `06-daily/` | **场景 06 · 定时晨报与一句话排会**（2026-12-27 实测重录）：`anim.mp4`（服务端定时任务列表 → 实测生成的今日晨报对话 → 一句话排会召回个人偏好与人物页）；配套 `1-tasks.png`、`2-brief.png` |
 | `07-private/` | **场景 07 · 零难度内网安装与合规审计（VM 实测）**（2026-12-27 虚拟机实测重录）：`anim.mp4`（Linux 终端预检/自检/启动/备份 → 本机 `127.0.0.1:18787` 内网四模型配置与关闭外网搜索 → 受管策略 → 审计日志与 CSV 导出）；配套 `4-install-terminal.png`、`1-org-model-endpoint.png`、`2-policy-org-models-only.png`、`3-audit-log-csv.png` |
 | `08-knowledge/` | 知识库核心特性静态图：双链、页面属性、查询块、富 Markdown 与 Mermaid、历史版本、记忆与双层 RAG |
