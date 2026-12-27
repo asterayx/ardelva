@@ -3,7 +3,7 @@ import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
 import { publicMessage } from "../limits";
 import { relevantPassages } from "../rag/compare";
-import { backfillTextSearch } from "../rag/textSearch";
+import { backfillTextSearchStatus, hasPendingTextSearch } from "../rag/textSearch";
 import { activeFact } from "./factPolicy";
 import { visibleTurns } from "./historyAccess";
 import { buildPrintJob, renderPDF, pdfFileName } from "../notes/pdf";
@@ -102,8 +102,7 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
-    const thinVersions = /^(1|on|true)$/i.test((env.ORG_VERSION_THIN ?? "").trim());
-    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", thinVersions);
+    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", this.thinEnabled);
     initRoster(this.sql);
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
@@ -231,6 +230,9 @@ export class Org extends DurableObject<Env> {
     });
   }
 
+  private ftsBackoffMs = 15_000;
+  private get thinEnabled() { return /^(1|on|true)$/i.test((this.env.ORG_VERSION_THIN ?? "").trim()); }
+
   private pending() {
     return !!this.sql.exec("SELECT 1 FROM directory_queue UNION ALL SELECT 1 FROM notifications LIMIT 1").toArray().length;
   }
@@ -239,9 +241,15 @@ export class Org extends DurableObject<Env> {
     const due=this.index?.next();
     const directory=this.index && this.kv("directory.dirty")==="1" &&
       this.sql.exec("SELECT 1 FROM space_categories WHERE category='common' LIMIT 1").toArray().length;
+    const ftsPending = hasPendingTextSearch(this.sql, "space_items");
     const sweep=Number(this.kv("maintenance.at"));
-    const at=Math.min(sweep>now?sweep:Infinity,now+(this.pending()?60_000:86400_000),
-      directory?now+1000:Infinity,due==null?Infinity:Math.max(now+750,due));
+    const at=Math.min(
+      sweep>now?sweep:Infinity,
+      now+(this.pending()?60_000:86400_000),
+      directory?now+1000:Infinity,
+      due==null?Infinity:Math.max(now+750,due),
+      ftsPending?now+this.ftsBackoffMs:Infinity,
+    );
     const current = await this.ctx.storage.getAlarm();
     if (current == null || at < current) await this.ctx.storage.setAlarm(at);
   }
@@ -275,18 +283,21 @@ export class Org extends DurableObject<Env> {
 
   async alarm() {
     try {
+      // 独立推进企业库 FTS 后台回填（每批 <= 4 MiB），不依赖每日维护周期即可连续排空
+      const ftsStatus = backfillTextSearchStatus(this.sql, "space_items", 256);
+      if (ftsStatus === "more") this.ftsBackoffMs = 15_000;
+      else if (ftsStatus === "error") this.ftsBackoffMs = Math.min(this.ftsBackoffMs * 2, 5 * 60_000);
+      else this.ftsBackoffMs = 15_000;
+
       if(this.index){
         if(this.kv("directory.dirty")==="1")this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
         await this.index.run();
-        // Index batches may wake this object every second. Keep the existing
-        // maintenance work on its own cadence, including the daily sweep.
-        if(!this.pending() && Number(this.kv("maintenance.at"))>Date.now())return;
       }
-      const thin = /^(1|on|true)$/i.test((this.env.ORG_VERSION_THIN ?? "").trim());
+      // 索引批处理或 FTS 续跑可能每几秒唤醒一次；每日维护段保持按天节奏
+      if(!this.pending() && Number(this.kv("maintenance.at"))>Date.now())return;
       this.ctx.storage.transactionSync(() => {
         this.spaces.deadlines();
-        backfillTextSearch(this.sql, "space_items", 256);
-        if (this.id && thin) this.spaces.thinVersions(Date.now());
+        if (this.id && this.thinEnabled) this.spaces.thinVersions(Date.now());
       });
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
@@ -881,6 +892,8 @@ export class Org extends DurableObject<Env> {
           ? { sizes: true }
           : m === "GET" && seg[2] === "detail" && url.searchParams.has("commentsBefore")
           ? {commentsBefore:Number(url.searchParams.get("commentsBefore"))}
+          : m === "GET" && seg[2] === "version" && url.searchParams.get("previous") === "1"
+          ? { previous: true }
           : body<Form>();
         if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试",409);
@@ -934,6 +947,9 @@ export class Org extends DurableObject<Env> {
         };
         const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity","dictation"].includes(seg[2]) && seg[1]!=="directory");
         const result = readOnly ? run() : this.ctx.storage.transactionSync(() => run());
+        if (!readOnly && this.id && hasPendingTextSearch(this.sql, "space_items")) {
+          this.ctx.waitUntil(this.scheduleMaintenance());
+        }
         if (seg[2]==="dictation" && req.headers.get("x-space-ai")==="1" && m==="POST") {
           const current=words();
           if(args.wordRev!==undefined && current.rev!==args.wordRev)return fail("组织配置已更新，请刷新后重试",409);

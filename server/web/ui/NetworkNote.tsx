@@ -232,7 +232,7 @@ export function NetworkNote({
         const result = await api<{ rev: number; content?: string }>(
           "POST",
           path,
-          { text: body.content, rev },
+          { text: body.content, rev, client: TAB_CLIENT },
           opts?.keepalive && new Blob([body.content]).size < 60000 ? { keepalive: true } : undefined,
         );
         accepted.current = undefined;

@@ -146,10 +146,12 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
         show(undefined);
         return;
       }
-      const read = async (n: number) =>
-        (await api<{ text: string }>("GET", base + "/version/" + item.id + "/" + n)).text.split("\n");
-      const a = await read(e.rev - 1),
-        b = await read(e.rev);
+      const res = await api<{ text: string; previousRev?: number | null; previousText?: string }>(
+        "GET",
+        base + "/version/" + item.id + "/" + e.rev + "?previous=1",
+      );
+      const a = (res.previousText ?? "").split("\n"),
+        b = res.text.split("\n");
       show({
         id: e.id,
         lines:
