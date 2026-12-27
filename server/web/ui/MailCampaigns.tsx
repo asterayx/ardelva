@@ -382,6 +382,7 @@ export function MailCampaigns({
                   onChange={(e) => {
                     choose(e.target.value as Purpose);
                     setSender("");
+                    setParentCampaign("");
                   }}
                 >
                   <option value="outreach">{t("客户开发")}</option>
@@ -402,18 +403,19 @@ export function MailCampaigns({
                       <span>{t("关联父活动（须与首封使用同一发件渠道）")}</span>
                       <select
                         className="input"
-                        value={parentCampaign}
+                        disabled={!sender}
+                        value={sender ? parentCampaign : ""}
                         onChange={(e) => setParentCampaign(e.target.value)}
                       >
-                        <option value="">{t("请选择首封开发活动")}</option>
-                        {(setup?.campaigns ?? [])
+                        <option value="">{sender ? t("请选择首封开发活动") : t("请先选择发件渠道")}</option>
+                        {(sender ? setup?.campaigns ?? [] : [])
                           .filter(
                             (a) =>
                               a.purpose === "outreach" &&
                               !a.proof &&
                               (a.step ?? 1) === 1 &&
                               (a.sent ?? 0) > 0 &&
-                              (!sender || a.sender === sender),
+                              a.sender === sender,
                           )
                           .map((a) => (
                             <option key={a.id} value={a.id}>
@@ -467,7 +469,9 @@ export function MailCampaigns({
                   onChange={(e) => {
                     const nextSender = e.target.value;
                     setSender(nextSender);
-                    if (parentCampaign) {
+                    if (!nextSender) {
+                      setParentCampaign("");
+                    } else if (parentCampaign) {
                       const cur = (setup?.campaigns ?? []).find((a) => a.id === parentCampaign);
                       if (
                         !cur ||
@@ -475,7 +479,7 @@ export function MailCampaigns({
                         cur.proof ||
                         (cur.step ?? 1) !== 1 ||
                         (cur.sent ?? 0) <= 0 ||
-                        (nextSender && cur.sender !== nextSender)
+                        cur.sender !== nextSender
                       ) {
                         setParentCampaign("");
                       }

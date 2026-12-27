@@ -3250,3 +3250,366 @@ test("R4 P1-R4-02 & P1-R4-03 & P1-R4-05 & P2-R4-01 回归：Step 2 逆序去重�
   assert.equal(extractCalls, 0);
   assert.equal(r2Puts, 0);
 });
+
+test("R5 P0-R5-01 回归：正式投递的真实退订不得被后续试发抢占或吞掉，且 Gmail 跨渠道外发必须为 0", async () => {
+  const { c, call, approve, deps, requests, now, advance } = fixture();
+  deps.requireChannelGate = true;
+  deps.allowlist = () => ["qa@internal.test", "leada@internal.test"];
+  const secRaw = "r5-unsub".repeat(4);
+  const sec = "whsec_" + btoa(secRaw);
+  await call("configure", { ...smart, id: "smartlead:r5", campaign: "901", webhook: sec, limit: 20 });
+  await call("configure", { ...sender, limit: 20 });
+
+  let importResp: object = { ok: true, upload_count: 1 };
+  let releaseImport: (() => void) | null = null;
+  let markImportStarted: (() => void) | null = null;
+  let holdImport = false;
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 901,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: sec,
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/901")) return Response.json({ id: 901, status: "PAUSED" });
+    if (req.url.includes("smartlead")) {
+      if (holdImport) {
+        markImportStarted?.();
+        await new Promise<void>((res) => (releaseImport = res));
+      }
+      return Response.json(importResp);
+    }
+    requests.push(req);
+    return Response.json({ id: "gm-r5" });
+  };
+  await call("test_sender", { id: "smartlead:r5" });
+  await call("test_sender", { id: "own" });
+
+  // 解锁 Gmail 与 Smartlead 渠道
+  const gmProof = await call("preview", { ...draft, proof: true });
+  await approve(gmProof.id);
+  await c.tick(1);
+  requests.length = 0;
+
+  const postSigned = async (eventId: string, payload: object) => {
+    const body = JSON.stringify(payload);
+    const ts = String(Math.floor(now() / 1000));
+    const sig = "v1," + createHmac("sha256", Buffer.from(secRaw)).update(`${eventId}.${ts}.${body}`).digest("base64");
+    return c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+        body,
+      }),
+      "events",
+      "smartlead",
+    );
+  };
+  const slProof = await call("preview", {
+    sender: "smartlead:r5",
+    title: "SL Proof",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(slProof.id);
+  await c.tick(1);
+  assert.equal((await postSigned("evt-r5-unlock", { event_type: "EMAIL_OPEN", campaign_id: 901, sl_lead_email: "qa@internal.test" })).status, 204);
+
+  // 正式活动成功导入 leada@internal.test
+  const formalPrev = await call("preview", {
+    sender: "smartlead:r5",
+    title: "Formal 901",
+    purpose: "outreach",
+    table: "customers",
+    letters: [{ email: "leada@internal.test", subject: "Hi A", body: "Body A", row: "RA" }],
+  });
+  await approve(formalPrev.id);
+  await c.tick(1);
+  assert.equal(c.details(formalPrev.id)[0].state, "imported");
+
+  // 1) 结构层防护：不允许对同一活动已正式导入的邮箱再发起试发
+  const blockedProof = await call("preview", {
+    sender: "smartlead:r5",
+    title: "Colliding Proof",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "leada@internal.test",
+    letters: [{ email: "leada@internal.test", subject: "Hi", body: "Body" }],
+  });
+  assert.equal(blockedProof.letters.length, 0);
+  assert.match(blockedProof.excluded[0].reason, /正式投递记录/);
+
+  // 2) 归属层兜底：即使库中同时存在一条更新的 sending 试发记录，真实 LEAD_UNSUBSCRIBED 也必须归属到正式 imported 投递
+  advance(5000);
+  deps.sql.exec(
+    `INSERT INTO mail_campaigns(id,title,source_table,sender,revision,channel,purpose,topic,start,approved,state,base,remote,proof)
+     SELECT 'proof-collide','P','customers',sender,revision,channel,purpose,topic,?,?, 'active',base,remote,1
+     FROM mail_campaigns WHERE id=?`,
+    now(),
+    now(),
+    formalPrev.id,
+  );
+  deps.sql.exec(
+    `INSERT INTO mail_deliveries(token,campaign_id,email,row_id,subject,body,state,due,claimed,attempt)
+     VALUES('tok-proof-collide','proof-collide','leada@internal.test','','S','B','sending',?,?,1)`,
+    now(),
+    now(),
+  );
+  const unsubRes = await postSigned("evt-r5-unsub", {
+    event_type: "LEAD_UNSUBSCRIBED",
+    campaign_id: 901,
+    sl_lead_email: "leada@internal.test",
+  });
+  assert.equal(unsubRes.status, 204);
+  assert.equal(c.details(formalPrev.id)[0].blocked, "unsubscribe");
+  const evtRow = deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r5-unsub'").toArray()[0] as any;
+  assert.equal(evtRow.status, "applied");
+
+  // Gmail 后续预览必须排除 leada@internal.test，外发请求为 0
+  const gmAfter = await call("preview", {
+    ...draft,
+    letters: [{ email: "leada@internal.test", subject: "Followup", body: "Hello" }],
+  });
+  assert.equal(gmAfter.letters.length, 0);
+  assert.equal(requests.length, 0);
+});
+
+test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解锁，未支持/跳过事件不解锁 webhookAt", async () => {
+  const { c, call, approve, deps, now, advance } = fixture();
+  deps.requireChannelGate = true;
+  deps.allowlist = () => ["qa@internal.test", "qa2@internal.test"];
+  const secRaw = "r5-conc!".repeat(4);
+  const sec = "whsec_" + btoa(secRaw);
+  await call("configure", { ...smart, id: "smartlead:r5c", campaign: "902", webhook: sec, limit: 20 });
+
+  let mode: "skip" | "ok" | "rate429" = "skip";
+  let releaseImport!: () => void;
+  let importStarted!: () => void;
+  let importWait = new Promise<void>((r) => (releaseImport = r));
+  let importReady = new Promise<void>((r) => (importStarted = r));
+
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 902,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: sec,
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/902")) return Response.json({ id: 902, status: "PAUSED" });
+    if (req.url.includes("smartlead")) {
+      importStarted();
+      await importWait;
+      if (mode === "skip") return Response.json({ ok: true, duplicate_count: 1, upload_count: 0 });
+      if (mode === "rate429") return new Response("rate limited", { status: 429, headers: { "Retry-After": "1" } });
+      return Response.json({ ok: true, upload_count: 1 });
+    }
+    return Response.json({ id: "gm-1" });
+  };
+  await call("test_sender", { id: "smartlead:r5c" });
+
+  const getStatus = async () =>
+    ((await (await c.handle(new Request(base), base)).json()) as any).senders.find((x: any) => x.id === "smartlead:r5c")?.status;
+  const postSigned = (eventId: string, payload: object, secretOverride?: string) => {
+    const body = JSON.stringify(payload);
+    const ts = String(Math.floor(now() / 1000));
+    const sig =
+      "v1," +
+      createHmac("sha256", Buffer.from(secretOverride ?? secRaw))
+        .update(`${eventId}.${ts}.${body}`)
+        .digest("base64");
+    return c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+        body,
+      }),
+      "events",
+      "smartlead",
+    );
+  };
+
+  const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
+  let releaseOpen: (() => void) | null = null;
+  let openGate: Promise<void> | null = null;
+  let onOpenBlocked: (() => void) | null = null;
+  deps.outboundBox!.open = async (sealed: string) => {
+    const plain = await origOpen(sealed);
+    if (openGate) {
+      const g = openGate;
+      openGate = null;
+      onOpenBlocked?.();
+      await g;
+    }
+    return plain;
+  };
+
+  // 1) P0-R5-02 Repro A: 首次验签挂起 -> 第 1 次 LeadSkipped -> 第 2 次成功 -> 首次验签未结束时并发重投同一 webhook-id
+  const p1 = await call("preview", {
+    sender: "smartlead:r5c",
+    title: "Skip 1",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p1.id);
+  const t1 = c.tick(1);
+  await importReady;
+
+  const openPayload = { event_type: "EMAIL_OPEN", campaign_id: 902, sl_lead_email: "qa@internal.test" };
+  let firstOpenEntered!: () => void;
+  const firstOpenReady = new Promise<void>((r) => (firstOpenEntered = r));
+  onOpenBlocked = firstOpenEntered;
+  openGate = new Promise<void>((r) => (releaseOpen = r));
+  const cbFirst = postSigned("evt-r5-conc-skip", openPayload);
+  await firstOpenReady;
+
+  releaseImport();
+  await t1;
+  assert.equal(c.details(p1.id)[0].state, "skipped");
+
+  advance(1000);
+  mode = "ok";
+  importWait = Promise.resolve();
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p2 = await call("preview", {
+    sender: "smartlead:r5c",
+    title: "OK 2",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p2.id);
+  await c.tick(1);
+  assert.equal(c.details(p2.id)[0].state, "imported");
+
+  // 首次验签尚未结束时并发重投同一个 webhook-id -> 必须串行等待首次验签完成并全部返回 404
+  const cbRedeliv = postSigned("evt-r5-conc-skip", openPayload);
+  await new Promise((r) => setTimeout(r, 15));
+  releaseOpen!();
+  const [rFirst, rRedeliv] = await Promise.all([cbFirst, cbRedeliv]);
+  assert.equal(rFirst.status, 404);
+  assert.equal(rRedeliv.status, 404);
+  assert.equal(c.details(p2.id)[0].open_count, 0);
+  assert.equal(await getStatus(), "proof_only");
+
+  // 2) P0-R5-02 Repro B: 429 重试期间并发重投同一 webhook-id -> 均返回 404，open_count=0，保持 proof_only
+  advance(1000);
+  mode = "rate429";
+  importWait = new Promise<void>((r) => (releaseImport = r));
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p3 = await call("preview", {
+    sender: "smartlead:r5c",
+    title: "Retry 3",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa2@internal.test",
+    letters: [{ email: "qa2@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p3.id);
+  const t3a = c.tick(1);
+  await importReady;
+
+  const openPayload2 = { event_type: "EMAIL_OPEN", campaign_id: 902, sl_lead_email: "qa2@internal.test" };
+  let open429Entered!: () => void;
+  const open429Ready = new Promise<void>((r) => (open429Entered = r));
+  onOpenBlocked = open429Entered;
+  openGate = new Promise<void>((r) => (releaseOpen = r));
+  const cb429First = postSigned("evt-r5-conc-429", openPayload2);
+  await open429Ready;
+
+  releaseImport();
+  await t3a;
+  assert.equal(c.details(p3.id)[0].state, "queued");
+
+  advance(60_000);
+  mode = "ok";
+  importWait = Promise.resolve();
+  importReady = new Promise<void>((r) => (importStarted = r));
+  await c.tick(1);
+  assert.equal(c.details(p3.id)[0].state, "imported");
+
+  const cb429Redeliv = postSigned("evt-r5-conc-429", openPayload2);
+  await new Promise((r) => setTimeout(r, 15));
+  releaseOpen!();
+  const [r429a, r429b] = await Promise.all([cb429First, cb429Redeliv]);
+  assert.equal(r429a.status, 404);
+  assert.equal(r429b.status, 404);
+  assert.equal(c.details(p3.id)[0].open_count, 0);
+  assert.equal(await getStatus(), "proof_only");
+
+  // 3) P1-R5-01: 未支持事件（直接 & 暂存回放）与试发退订事件均不得更新 webhookAt / 解锁 live_ready
+  const unknownDirect = await postSigned("evt-r5-unk-direct", {
+    event_type: "CAMPAIGN_COMPLETED",
+    campaign_id: 902,
+    sl_lead_email: "qa@internal.test",
+  });
+  assert.equal(unknownDirect.status, 204);
+  assert.equal(await getStatus(), "proof_only");
+  assert.equal((deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r5-unk-direct'").toArray()[0] as any).status, "ignored");
+
+  // 试发投递上的 LEAD_UNSUBSCRIBED 被业务跳过 -> 记为 ignored，不得解锁 live_ready
+  const proofUnsub = await postSigned("evt-r5-proof-unsub", {
+    event_type: "LEAD_UNSUBSCRIBED",
+    campaign_id: 902,
+    sl_lead_email: "qa@internal.test",
+  });
+  assert.equal(proofUnsub.status, 204);
+  assert.equal(await getStatus(), "proof_only");
+  assert.equal((deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r5-proof-unsub'").toArray()[0] as any).status, "ignored");
+
+  // 先暂存后回放的未支持事件也不得解锁 live_ready
+  advance(1000);
+  mode = "ok";
+  importWait = new Promise<void>((r) => (releaseImport = r));
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p4 = await call("preview", {
+    sender: "smartlead:r5c",
+    title: "Stash Unknown",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p4.id);
+  const t4 = c.tick(1);
+  await importReady;
+  const stashUnk = await postSigned("evt-r5-unk-stash", {
+    event_type: "CAMPAIGN_COMPLETED",
+    campaign_id: 902,
+    sl_lead_email: "qa@internal.test",
+  });
+  assert.equal(stashUnk.status, 204);
+  releaseImport();
+  await t4;
+  assert.equal(await getStatus(), "proof_only");
+
+  // 4) 伪造签名的同名 webhook-id 不得阻断后续合法签名事件
+  const forged = await postSigned("evt-r5-real-after-forge", openPayload, "wrong-secret".repeat(3));
+  assert.equal(forged.status, 404);
+  assert.equal(await getStatus(), "proof_only");
+  const realAfterForge = await postSigned("evt-r5-real-after-forge", openPayload);
+  assert.equal(realAfterForge.status, 204);
+  assert.equal(await getStatus(), "live_ready");
+});

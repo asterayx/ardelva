@@ -246,4 +246,5 @@ export const campaigns: Record<string, string> = {
   取消等待: "Cancel waiting",
   "关联父活动（须与首封使用同一发件渠道）": "Parent campaign (must use the same sending channel as Step 1)",
   请选择首封开发活动: "Select Step 1 outreach campaign",
+  请先选择发件渠道: "Select a sending channel first",
 };

@@ -631,6 +631,7 @@ const mail: Record<string, string> = {
   "历史队列缺少权威来源字段，请重新预览并审批": "Queued campaign is missing authoritative source fields; please preview and approve again",
   "Step 2+ 跟进必须绑定有效的父活动": "Step 2+ follow-ups must link to a valid parent campaign",
   "未在父活动中找到成功投递记录，无法发起跟进": "No confirmed prior delivery in the parent campaign for follow-up",
+  "该测试地址已存在于此 Smartlead 活动的正式投递记录中，请使用独立测试邮箱试发": "This test address already has a formal delivery in this Smartlead campaign; use a separate test mailbox",
   "仅允许连接标准加密邮件端口（465/587/993）": "Only standard encrypted mail ports (465/587/993) are allowed",
   "私有化部署缺少出站 DNS 安全守卫（SELFHOST_DNS_GUARD）": "Self-hosted deployment is missing outbound DNS guard (SELFHOST_DNS_GUARD)",
   "名单中包含 {n} 个推测邮箱（extrapolated），退信风险较高": "List includes {n} extrapolated email addresses with higher bounce risk",

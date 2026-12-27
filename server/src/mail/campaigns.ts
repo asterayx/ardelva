@@ -159,6 +159,9 @@ type Review = Preview &
 
 export class Campaigns {
   private eventRate = new RateLimiter(6000, 6000);
+  // P0-R5-02: serialize concurrent in-flight verifications for the same webhook-id so a redelivery
+  // arriving before first HMAC verification finishes cannot re-bind to a newer import/attempt.
+  private webhookChains = new Map<string, Promise<unknown>>();
   constructor(
     private d: MailDeps,
     private accounts: () => MailAccount[],
@@ -817,6 +820,19 @@ export class Campaigns {
       ).length
     )
       return "已向此 Smartlead 活动提交过该地址";
+    // P0-R5-01: never let a proof import collide with an active/confirmed formal delivery on the same Smartlead campaign + email.
+    if (
+      sender.channel === "smartlead" &&
+      opts?.proof &&
+      this.query(
+        `SELECT 1 FROM mail_deliveries d
+        JOIN mail_campaigns c ON d.campaign_id=c.id WHERE d.email=? AND c.channel='smartlead'
+        AND c.remote=? AND c.proof=0 AND d.claimed IS NOT NULL AND d.state NOT IN ('failed','skipped') LIMIT 1`,
+        email,
+        sender.campaign,
+      ).length
+    )
+      return "该测试地址已存在于此 Smartlead 活动的正式投递记录中，请使用独立测试邮箱试发";
     if (purpose === "newsletter" && !list.some((p) => p.topic === topic && p.allowed)) return "缺少该主题的订阅授权";
     return "";
   }
@@ -2181,39 +2197,59 @@ export class Campaigns {
   }
   private applyProviderEvent(r: Receipt, key: string, event: any, e: any, type: string, eventId: string | null): boolean {
     const smart = key === "smartlead";
+    // P1-R5-01: only supported events that actually execute a business action may be marked 'applied' and unlock webhookAt.
+    // Unsupported types (e.g. CAMPAIGN_COMPLETED) or explicitly skipped branches (proof unsubscribe, transient SES bounce)
+    // are recorded as 'ignored' so they never unlock Gate 1.
+    const actionable = smart
+      ? type === "FIRST_EMAIL_SENT" ||
+        type === "EMAIL_SENT" ||
+        type === "EMAIL_OPEN" ||
+        type === "EMAIL_LINK_CLICK" ||
+        type === "EMAIL_REPLY" ||
+        type === "EMAIL_BOUNCE" ||
+        (type === "LEAD_UNSUBSCRIBED" && !r.proof)
+      : type === "Send" ||
+        type === "Delivery" ||
+        type === "Open" ||
+        type === "Click" ||
+        type === "Complaint" ||
+        (type === "Bounce" && e.bounce?.bounceType === "Permanent");
     let applied = false;
     this.atomic(() => {
-      if (
-        typeof eventId === "string" &&
-        eventId &&
-        !this.query(
-          "INSERT OR IGNORE INTO mail_events(channel,event_id,token,kind,received,status) VALUES(?,?,?,?,?,'applied') RETURNING token",
+      if (typeof eventId === "string" && eventId) {
+        const inserted = this.query(
+          "INSERT OR IGNORE INTO mail_events(channel,event_id,token,kind,received,status) VALUES(?,?,?,?,?,?) RETURNING token",
           key,
           eventId,
           r.token,
           type,
           this.now(),
-        ).length
-      )
-        return;
-      applied = true;
+          actionable ? "applied" : "ignored",
+        );
+        if (!inserted.length) return;
+      }
+      if (!actionable) return;
       switch (type) {
         case "FIRST_EMAIL_SENT":
         case "EMAIL_SENT":
         case "Send":
           this.record(r.token, "sent");
           if (smart && !r.proof && r.sender) this.checkCircuitBreaker(r.sender);
+          applied = true;
           break;
         case "Delivery":
           this.record(r.token, "delivered");
+          applied = true;
           break;
         case "EMAIL_OPEN":
         case "Open":
           this.record(r.token, "opened");
+          applied = true;
           break;
         case "EMAIL_LINK_CLICK":
         case "Click":
           this.record(r.token, "clicked");
+          applied = true;
           break;
         case "EMAIL_REPLY": {
           this.record(r.token, "replied");
@@ -2226,19 +2262,24 @@ export class Campaigns {
             r.token,
           );
           if (optOut && !r.proof) this.block(r, "unsubscribe", true);
+          applied = true;
           break;
         }
         case "LEAD_UNSUBSCRIBED":
           this.block(r, "unsubscribe");
+          applied = true;
           break;
         case "Complaint":
           this.block(r, "complaint");
+          applied = true;
           break;
         case "EMAIL_BOUNCE":
           this.block(r, "bounce");
+          applied = true;
           break;
         case "Bounce":
-          if (e.bounce?.bounceType === "Permanent") this.block(r, "bounce");
+          this.block(r, "bounce");
+          applied = true;
           break;
       }
     });
@@ -2340,6 +2381,28 @@ export class Campaigns {
       return new Response("已退订 / Unsubscribed", { headers });
     }
     if (req.method !== "POST" || !["ses", "smartlead"].includes(key)) return missing();
+    // P0-R5-02: serialize concurrent requests carrying the same Smartlead webhook-id BEFORE any await,
+    // so a redelivery arriving while the first arrival's HMAC verification is in flight cannot overtake it
+    // and bind to a later import/attempt. Unauthenticated forged signatures fail verification without
+    // writing to mail_events, so subsequent legitimate deliveries remain unaffected.
+    const headerEventId = key === "smartlead" ? req.headers.get("webhook-id") : null;
+    if (headerEventId) {
+      const chainKey = `${key}:${headerEventId}`;
+      const prev = this.webhookChains.get(chainKey);
+      const task = prev
+        ? prev.catch(() => undefined).then(() => this.handleEventCallback(req, key, lookup))
+        : this.handleEventCallback(req, key, lookup);
+      this.webhookChains.set(chainKey, task);
+      try {
+        return await task;
+      } finally {
+        if (this.webhookChains.get(chainKey) === task) this.webhookChains.delete(chainKey);
+      }
+    }
+    return this.handleEventCallback(req, key, lookup);
+  }
+  private async handleEventCallback(req: Request, key: string, lookup: string) {
+    const missing = () => new Response(null, { status: 404 });
     const raw = await req.text();
     const smart = key === "smartlead";
     // Decode only to find the corresponding revision. No mutations until verified.
@@ -2349,12 +2412,18 @@ export class Campaigns {
     const smartEmail = smart
       ? String(e.sl_lead_email ?? e.to_email ?? e.lead_email ?? e.lead_data?.email ?? "").toLowerCase()
       : "";
-    // P0-04 A & P1-11: locate candidate delivery (imported or sending) for signature verification.
-    // Final apply/stash/discard decision is made atomically AFTER async signature verification by re-reading live state.
+    // P0-04 A, P1-11 & P0-R5-01: locate candidate delivery for signature verification.
+    // Formal confirmed deliveries ALWAYS take priority over proof deliveries so a subsequent proof import
+    // can never hijack real opt-outs / bounces belonging to a formal recipient.
     const r = smart
       ? this.query<Receipt>(
           lookup +
-            "c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending') ORDER BY claimed DESC, d.rowid DESC LIMIT 1",
+            `c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending')
+            ORDER BY CASE
+              WHEN c.proof=0 AND d.state='imported' THEN 0
+              WHEN c.proof=0 AND d.state='sending' THEN 1
+              ELSE 2
+            END, claimed DESC, d.rowid DESC LIMIT 1`,
           String(e.campaign_id),
           smartEmail,
         )[0]
@@ -2398,7 +2467,7 @@ export class Campaigns {
             eventId,
           )[0];
           if (prior) {
-            statusCode = prior.status === "applied" ? 204 : 404;
+            statusCode = prior.status === "discarded" ? 404 : 204;
             return;
           }
           const stashed = this.query<{ delivery_token: string; attempt: number }>(
@@ -2460,7 +2529,7 @@ export class Campaigns {
       });
       return statusCode === 404 ? missing() : new Response(null, { status: 204 });
     }
-    // Gate 1 (P0-04 & P0-R4-01): update webhookAt ONLY after event passes dedup and is newly applied.
+    // Gate 1 (P0-04, P0-R4-01 & P1-R5-01): update webhookAt ONLY after event passes dedup and is actually applied.
     const applied = this.applyProviderEvent(r, key, event, e, type, eventId);
     if (applied) {
       const latestActive = this.sender(r.sender);
