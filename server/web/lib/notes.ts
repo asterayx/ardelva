@@ -235,14 +235,25 @@ export const NotesAPI = {
   },
   /// 一条回答那一轮生成的文件复制进「附件」，返回文件名
   chatFiles: async (convId: string, messageId: string) => (await api<{ names: string[] }>("POST", "/notes/chat-files", { convId, messageId })).names,
-  /// 附件（图片等）的本地地址：带上登录信息下载后转成 object URL
-  rawURL: async (id: string): Promise<string> => {
+  /// 附件（图片等）的本地地址：带上登录信息下载后转成 object URL；.svg 等类型为 octet-stream 时按扩展名补全
+  rawURL: async (id: string, path?: string): Promise<string> => {
     const h = new Headers();
     auth.headers(h);
     const res = await libraryFetch(`/notes/raw?${q({ id })}`, { headers: h });
     if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
-    return URL.createObjectURL(await res.blob());
+    let blob = await res.blob();
+    if (path && (!blob.type || blob.type === "application/octet-stream")) {
+      const ext = path.split(".").pop()?.toLowerCase() ?? "";
+      const mime = RAW_IMAGE_TYPES[ext];
+      if (mime) blob = new Blob([blob], { type: mime });
+    }
+    return URL.createObjectURL(blob);
   },
+};
+
+const RAW_IMAGE_TYPES: Record<string, string> = {
+  svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif", heic: "image/heic",
 };
 
 const textCache = new Map<string, Promise<string>>();
@@ -273,7 +284,7 @@ export function cachedRaw(n: NoteMeta): Promise<string> {
   const k = JSON.stringify([auth.userId,n.id,n.hash || n.rev]);
   const entry = blobCache.get(k);
   if (entry) { blobCache.delete(k); blobCache.set(k,entry); return entry.url; }
-  const url = NotesAPI.rawURL(n.id);
+  const url = NotesAPI.rawURL(n.id, n.path);
   const budget = (mobileReader() ? 64 : 256)*1024*1024;
   blobCache.set(k,{url,size:n.size});
   url.catch(()=>{ if(blobCache.get(k)?.url===url)blobCache.delete(k); });
