@@ -45,6 +45,7 @@ case "${1:-}" in
     npm run test:e2e
     node --import tsx test/fact-clock.mjs
     node --import tsx test/rag-index-workerd.mjs
+    node --import tsx test/kb-fts-workerd.mjs
     ;;
   site)
     node ../website/build.mjs

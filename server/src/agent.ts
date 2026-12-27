@@ -300,6 +300,7 @@ export class UserAgent extends DurableObject<Env> {
         remove: (id) => this.tables.deleteTable(id),
       },
       sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
       changed: (seq) => {
