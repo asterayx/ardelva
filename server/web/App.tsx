@@ -126,7 +126,7 @@ export class RootBoundary extends Component<{ children: ReactNode }, { error: un
 
 type AuthState = "checking" | "in" | "out";
 
-const readingLink = location.pathname === "/l/";
+const readingLink = location.pathname === "/l/" || location.pathname === "/l";
 const openingForm = location.pathname === "/f/" || location.pathname === "/f";
 const PublicTableForm = lazy(() => import("./ui/TableForm").then((m) => ({ default: m.PublicTableForm })));
 if (readingLink) {
@@ -258,6 +258,7 @@ export function App() {
     </div></div>
   );
 
+  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">
       <img src={symbol} alt=""/><h1>Ardelva</h1>
@@ -268,7 +269,6 @@ export function App() {
       {loginFailure&&<p role="alert">{loginFailure}</p>}
     </div></div>
   );
-  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
   if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);

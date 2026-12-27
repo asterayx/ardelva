@@ -21,12 +21,31 @@ import { auth, api, apiResponse, APIError, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
+import { renderMermaidImageUrl } from "../markdown/mermaid";
 
 type Source = { kind: ShareKind; source: string; appVersion?:number };
 type Preview = { files: { id: string; name: string }[]; content: ShareContent; revision: string };
 const label = (mode: ShareMode) => ({ live: t("实时只读"), fixed: t("固定快照"), publish: t("可更新快照") })[mode];
 
-// 分享内容不能调用已登录账号的解析器、图表、HTML 预览、笔记跳转或外部图片加载器。
+function SharedMermaid({ code }: { code: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setSrc(null);
+    setFailed(false);
+    void renderMermaidImageUrl(code)
+      .then((url) => { if (live) setSrc(url); })
+      .catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [code]);
+  if (failed) return <pre><code className="md-inline-code">{code}</code></pre>;
+  if (!src) return <div className="link-mermaid muted">{t("正在绘制图表…")}</div>;
+  return <div className="link-mermaid"><img src={src} alt={t("Mermaid 图")} /></div>;
+}
+
+// 分享内容不能调用已登录账号的解析器、HTML 预览、笔记跳转或外部图片加载器；
+// Mermaid 仅在 strict 模式下渲染为独立 SVG Data URL 放进 <img>（浏览器隔离沙盒，零脚本/零外网请求）。
 export function Document({ content }: { content: ShareContent }) {
   return (
     <article className="link-document">
@@ -52,6 +71,13 @@ export function Document({ content }: { content: ShareContent }) {
                     <table>{children}</table>
                   </div>
                 ),
+                pre: ({ children }) => {
+                  const el = (Array.isArray(children) ? children[0] : children) as { props?: { className?: string; children?: unknown } };
+                  const lang = /language-([\w+#.-]+)/.exec(el?.props?.className ?? "")?.[1]?.toLowerCase() ?? "";
+                  const code = String(el?.props?.children ?? "").replace(/\n$/, "");
+                  if (lang === "mermaid" && code.trim()) return <SharedMermaid code={code} />;
+                  return <pre>{children}</pre>;
+                },
                 code: ({ children }) => <code className="md-inline-code">{children}</code>,
               }}
             >

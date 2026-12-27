@@ -277,6 +277,39 @@ export function svgToDataUrl(svg: string): string {
   return `data:image/svg+xml;base64,${btoa(bin)}`;
 }
 
+/// 将 Mermaid 渲染出的 SVG 规范化为可安全放进 <img src="data:image/svg+xml;base64,..."> 的独立矢量图：
+/// 1. 依据 viewBox 写入显式数值 width/height（替换 width="100%"），保证 Safari / Chromium / paged.js 在 max-height 下按准确比例缩放；
+/// 2. 去掉根元素上的 inline max-width，由打印 CSS 统一控制单页缩放；
+/// 3. 自闭合偶发的 HTML 风格 <br> / <hr>，防止独立 SVG XML 解析失败。
+export function prepareMermaidPrintSvg(raw: string): string | null {
+  const normalized = normalizeSvgSource(raw);
+  if (!normalized) return null;
+  const open = /^<svg\b([^>]*)>/i.exec(normalized);
+  if (!open) return null;
+  let attrs = open[1];
+  const dims = extractSvgDimensions(normalized);
+  const w = dims.viewBoxWidth ?? dims.width;
+  const h = dims.viewBoxHeight ?? dims.height;
+  if (w && h) {
+    attrs = attrs
+      .replace(/\s+width\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, "")
+      .replace(/\s+height\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, "");
+    attrs += ` width="${Math.ceil(w)}" height="${Math.ceil(h)}"`;
+  }
+  attrs = attrs.replace(/\s+style\s*=\s*(["'])([^"']*)\1/i, (_all, q: string, s: string) => {
+    const cleaned = s
+      .split(";")
+      .map((x) => x.trim())
+      .filter((x) => x && !/^max-width\s*:/i.test(x))
+      .join("; ");
+    return cleaned ? ` style=${q}${cleaned}${q}` : "";
+  });
+  const body = normalized
+    .slice(open[0].length)
+    .replace(/<(br|hr)(\s[^<>]*?)?(?<!\/)>/gi, "<$1$2/>");
+  return `<svg${attrs}>${body}`;
+}
+
 export function extractSvgTitle(svg: string): string {
   const open = /<svg\b([^>]*)>/i.exec(svg);
   if (open) {

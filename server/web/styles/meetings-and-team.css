@@ -395,6 +395,8 @@
 .link-block pre { overflow: auto; background: var(--code-bg); padding: 14px; border-radius: var(--r-lg); }
 .link-block pre code { padding: 0; background: none; white-space: pre; }
 .link-block .md-table { overflow-x: auto; }
+.link-block .link-mermaid { margin: 16px 0; text-align: center; overflow-x: auto; }
+.link-block .link-mermaid img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .link-gate { display:grid; gap:16px; max-width:400px; margin:10vh auto; padding:28px; border:1px solid var(--hairline); border-radius:var(--r-3xl); background:var(--card); box-shadow:var(--shadow); }
 .link-gate svg { color:var(--action); }
 .link-gate h2 { font:600 var(--fs-4xl)/1.45 var(--serif); margin:0; }
