@@ -1493,12 +1493,48 @@ test("P518-A4/A6 大目录移动（>20篇）与大笔记保存（>64KiB）延后
   assert.equal(svc.search("MKEY-24", 10)[0]?.note.path, "bulk2/n24.md");
 });
 
+test("无 FTS5 的环境用过之后回到有 FTS5 的环境：期间新建、修改、删除的笔记搜索结果正确", async () => {
+  const raw = fakeSql();
+  const passthrough = (): SqlStorage => ({
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) { return raw.exec<T>(q, ...args); },
+  } as unknown as SqlStorage);
+  const save = (svc: ReturnType<typeof makeNotes>, path: string, content: string, baseRev = 0) =>
+    svc.saveMd({ path, content, baseRev, mtime: 1_000 }, "web");
+  const paths = (svc: ReturnType<typeof makeNotes>, q: string) => svc.search(q, 10).map((h) => h.note.path);
+
+  // 1) 有 FTS5：建两篇并建好索引
+  const withFts = makeNotes(passthrough());
+  const a = await save(withFts, "a.md", "原文 alphaword");
+  await save(withFts, "b.md", "原文 betaword");
+  await withFts.flushIndex();
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+
+  // 2) 同一份库换到没有 FTS5 的环境：新建、修改、删除各一篇
+  const noFts = makeNotes(wrapSqlNoFts(raw));
+  await save(noFts, "c.md", "期间新建 gammaword");
+  await save(noFts, "a.md", "期间修改 deltaword", a.note.rev);
+  await noFts.remove({ path: "b.md" }, undefined, "web");
+  assert.deepEqual(paths(noFts, "gammaword"), ["c.md"]);
+
+  // 3) 回到有 FTS5 的环境：排空前后结果都要对
+  const back = makeNotes(passthrough());
+  for (const round of ["排空前", "排空后"]) {
+    assert.deepEqual(paths(back, "gammaword"), ["c.md"], `${round}：期间新建的笔记`);
+    assert.deepEqual(paths(back, "deltaword"), ["a.md"], `${round}：期间修改的笔记`);
+    assert.deepEqual(paths(back, "alphaword"), [], `${round}：修改前的旧内容`);
+    assert.deepEqual(paths(back, "betaword"), [], `${round}：期间删除的笔记`);
+    await back.flushIndex();
+  }
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+});
+
 test("P518-A5 全库待办超 8 MiB 内存预算后流式消费 note_derived.tasks_json，零抖动、零回退读正文", () => {
   const raw = fakeSql();
   let contentReads = 0;
   const spied: SqlStorage = {
     exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
-      if (/SELECT content FROM notes WHERE id = \?/.test(q)) contentReads++;
+      // 匹配 readNoteContent 和 loadDerivedBatch 两处读正文的语句
+      if (/SELECT content FROM notes WHERE deleted = 0 AND id = \?|SELECT id, rev, hash, content FROM notes\b/.test(q)) contentReads++;
       return raw.exec<T>(q, ...args);
     },
   } as unknown as SqlStorage;
@@ -1519,6 +1555,7 @@ test("P518-A5 全库待办超 8 MiB 内存预算后流式消费 note_derived.tas
   // 第 1 次重建 note_derived
   const first = svc.allTasks();
   assert.equal(first.length, 220 * 130);
+  assert.ok(contentReads > 0, "首次重建要读正文；计数为 0 说明上面的匹配条件已经对不上实际语句");
 
   // 第 2、3 次调用：超出 8 MiB 的笔记直接流式读 note_derived.tasks_json，绝不回退读 notes.content
   contentReads = 0;
@@ -1569,7 +1606,7 @@ test("P518-B1/B2/B12 企业搜索下界截断免扫旧大表/旧评论、全局�
   let commentRowsReturned = 0;
   const spiedDb: SqlStorage = {
     exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
-      if (/FROM\s+space_table_rows\b/i.test(q)) tableRowReads++;
+      if (/FROM\s+space_rows\b/i.test(q)) tableRowReads++;
       const cur = db.exec<T>(q, ...args);
       if (/FROM\s+space_visible_comments_v2\s+c\s+JOIN\s+space_items/i.test(q)) {
         const arr = cur.toArray();
@@ -1615,6 +1652,7 @@ test("P518-B1/B2/B12 企业搜索下界截断免扫旧大表/旧评论、全局�
   // 临时用单字符对比太慢，改为搜稀有表格词确认表格流仍正常工作
   const rareTbl = (spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "旧客户常用词-39" }, false) as { item: { id: string } }[]).map((x) => x.item.id);
   assert.deepEqual(rareTbl, [tbl]);
+  assert.ok(tableRowReads > 0, "搜表格里的词要读表格行；计数为 0 说明上面的匹配条件已经对不上实际表名");
   const rareComment = (spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "旧评论常用词-59" }, false) as { item: { id: string } }[]).map((x) => x.item.id);
   assert.deepEqual(rareComment, [oldNote]);
 
