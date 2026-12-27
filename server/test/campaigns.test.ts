@@ -3844,3 +3844,245 @@ test("R6 P0-R6-01 回归：LeadSkipped/429 间隙迟到事件重投、及排在�
   assert.equal(c.details(p5.id)[0].open_count, 0);
   await assertFormalBlocked();
 });
+
+test("R7 P0-R7-01 & P1-R7-01 回归：跨/同 revision 旧成功试发不得遮蔽最近跳过尝试，且 req.text() 延迟同毫秒切投递不得解锁 live_ready", async () => {
+  const { c, call, approve, deps, now, advance } = fixture();
+  deps.requireChannelGate = true;
+  deps.allowlist = () => ["qa@internal.test", "qa2@internal.test"];
+
+  const secARaw = "r7-revA!".repeat(4);
+  const secA = "whsec_" + btoa(secARaw);
+  const secBRaw = "r7-revB!".repeat(4);
+  const secB = "whsec_" + btoa(secBRaw);
+  let activeWebhookSecret = secA;
+
+  let mode: "skip" | "ok" = "ok";
+  let releaseImport!: () => void;
+  let importStarted!: () => void;
+  let importWait: Promise<void> = Promise.resolve();
+  let importReady = new Promise<void>((r) => (importStarted = r));
+  let formalImportRequests = 0;
+
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 904,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: activeWebhookSecret,
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/904")) return Response.json({ id: 904, status: "PAUSED" });
+    if (req.url.includes("smartlead")) {
+      const bodyText = await req.clone().text();
+      if (bodyText.includes("formal-target@example.org")) formalImportRequests++;
+      importStarted();
+      await importWait;
+      if (mode === "skip") return Response.json({ ok: true, duplicate_count: 1, upload_count: 0 });
+      return Response.json({ ok: true, upload_count: 1 });
+    }
+    return Response.json({ id: "gm-1" });
+  };
+
+  const getStatus = async () =>
+    ((await (await c.handle(new Request(base), base)).json()) as any).senders.find((x: any) => x.id === "smartlead:r7")?.status;
+  const sign = (eventId: string, payload: object, secretRaw: string, tsOverride?: number) => {
+    const body = JSON.stringify(payload);
+    const ts = String(tsOverride ?? Math.floor(now() / 1000));
+    const sig =
+      "v1," +
+      createHmac("sha256", Buffer.from(secretRaw))
+        .update(`${eventId}.${ts}.${body}`)
+        .digest("base64");
+    return { body, headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig } };
+  };
+  const makeSigned = (eventId: string, payload: object, secretRaw: string, tsOverride?: number) => {
+    const { body, headers } = sign(eventId, payload, secretRaw, tsOverride);
+    return new Request(base, { method: "POST", headers, body });
+  };
+  const assertFormalBlocked = async () => {
+    assert.equal(await getStatus(), "proof_only");
+    const fp = await call("preview", {
+      sender: "smartlead:r7",
+      title: "Formal Should Block R7",
+      purpose: "outreach",
+      table: "customers",
+      letters: [{ email: "formal-target@example.org", subject: "Hi", body: "Body", row: "RF7" }],
+    });
+    assert.equal(fp.gates.channelReady, false);
+    const approveRes = await c.handle(
+      new Request(base, { method: "POST", body: JSON.stringify({ action: "approve", id: fp.id, confirm: true }) }),
+      base,
+    );
+    assert.equal(approveRes.status, 400);
+    assert.equal(formalImportRequests, 0);
+  };
+
+  // --- P0-R7-01 A (跨 revision): Rev A 成功试发（未验活）-> 换密钥为 Rev B -> Rev B 试发 LeadSkipped
+  //     -> Rev B 合法迟到事件必须匹配 Rev B 并记录 discarded(404) -> 同秒 Rev B 二次导入成功 + 重投同一事件仍为 404 ---
+  await call("configure", { ...smart, id: "smartlead:r7", campaign: "904", webhook: secA, limit: 20 });
+  await call("test_sender", { id: "smartlead:r7" });
+  const pRevA = await call("preview", {
+    sender: "smartlead:r7",
+    title: "Rev A Proof OK",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(pRevA.id);
+  await c.tick(1);
+  assert.equal(c.details(pRevA.id)[0].state, "imported");
+  assert.equal(await getStatus(), "proof_only");
+
+  // 更换 webhook 密钥，生成 Rev B
+  advance(1000);
+  activeWebhookSecret = secB;
+  await call("configure", { ...smart, id: "smartlead:r7", campaign: "904", webhook: secB, limit: 20 });
+  await call("test_sender", { id: "smartlead:r7" });
+
+  // Rev B 试发返回 LeadSkipped
+  mode = "skip";
+  const pRevBSkip = await call("preview", {
+    sender: "smartlead:r7",
+    title: "Rev B Proof Skip",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(pRevBSkip.id);
+  const tsRevB = Math.floor(now() / 1000);
+  await c.tick(1);
+  assert.equal(c.details(pRevBSkip.id)[0].state, "skipped");
+
+  const payloadCross = { event_type: "EMAIL_OPEN", campaign_id: 904, sl_lead_email: "qa@internal.test" };
+  const firstCross = await c.callback(makeSigned("evt-r7-cross-rev", payloadCross, secBRaw, tsRevB), "events", "smartlead");
+  assert.equal(firstCross.status, 404);
+  assert.equal(
+    (deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r7-cross-rev'").toArray()[0] as any)?.status,
+    "discarded",
+  );
+
+  // 同秒内 Rev B 再次试发导入成功，重投完全相同的已签名事件
+  mode = "ok";
+  const pRevBOk = await call("preview", {
+    sender: "smartlead:r7",
+    title: "Rev B Proof OK Same Sec",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(pRevBOk.id);
+  await c.tick(1);
+  assert.equal(c.details(pRevBOk.id)[0].state, "imported");
+
+  const redeliverCross = await c.callback(makeSigned("evt-r7-cross-rev", payloadCross, secBRaw, tsRevB), "events", "smartlead");
+  assert.equal(redeliverCross.status, 404);
+  assert.equal(c.details(pRevBOk.id)[0].open_count, 0);
+  await assertFormalBlocked();
+
+  // --- P0-R7-01 B (同 revision): 已有更早的 imported 试发（pRevBOk），后续同 revision 试发被跳过 -> 迟到事件不得落回旧 imported 试发解锁 ---
+  advance(1000);
+  mode = "skip";
+  const pSameRevSkip = await call("preview", {
+    sender: "smartlead:r7",
+    title: "Same Rev Proof Skip",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(pSameRevSkip.id);
+  const tsSameRev = Math.floor(now() / 1000);
+  await c.tick(1);
+  assert.equal(c.details(pSameRevSkip.id)[0].state, "skipped");
+
+  const sameRevCb = await c.callback(makeSigned("evt-r7-same-rev", payloadCross, secBRaw, tsSameRev), "events", "smartlead");
+  assert.equal(sameRevCb.status, 404);
+  assert.equal(
+    (deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r7-same-rev'").toArray()[0] as any)?.status,
+    "discarded",
+  );
+  assert.equal(c.details(pRevBOk.id)[0].open_count, 0);
+  await assertFormalBlocked();
+
+  // --- P1-R7-01 (req.text() 延迟读取期间同毫秒切换投递): 到达时记录 maxAttemptIdAtArrival，防止绑定到后发起的导入 ---
+  advance(1000);
+  mode = "skip";
+  importWait = new Promise<void>((r) => (releaseImport = r));
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const pBody1 = await call("preview", {
+    sender: "smartlead:r7",
+    title: "Slow Body Skip 1",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa2@internal.test",
+    letters: [{ email: "qa2@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(pBody1.id);
+  const tBody1 = c.tick(1);
+  await importReady;
+
+  const payloadBody = { event_type: "EMAIL_OPEN", campaign_id: 904, sl_lead_email: "qa2@internal.test" };
+  const signedBody = sign("evt-r7-slow-body", payloadBody, secBRaw);
+  let releaseBody!: () => void;
+  const bodyGate = new Promise<void>((r) => (releaseBody = r));
+  let bodyReadStarted!: () => void;
+  const bodyReadReady = new Promise<void>((r) => (bodyReadStarted = r));
+  const delayedReq = {
+    method: "POST",
+    headers: new Headers(signedBody.headers),
+    text: async () => {
+      bodyReadStarted();
+      await bodyGate;
+      return signedBody.body;
+    },
+  } as unknown as Request;
+
+  // 回调进入 callback() 同步捕获 maxAttemptIdAtArrival 后挂起在 await req.text()
+  const slowCb = c.callback(delayedReq, "events", "smartlead");
+  await bodyReadReady;
+
+  // 不推进时钟（严格同一毫秒内）：pBody1 被跳过，pBody2 立即导入成功
+  releaseImport();
+  await tBody1;
+  assert.equal(c.details(pBody1.id)[0].state, "skipped");
+
+  mode = "ok";
+  importWait = Promise.resolve();
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const pBody2 = await call("preview", {
+    sender: "smartlead:r7",
+    title: "Slow Body OK 2",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa2@internal.test",
+    letters: [{ email: "qa2@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(pBody2.id);
+  await c.tick(1);
+  assert.equal(c.details(pBody2.id)[0].state, "imported");
+
+  // 释放 req.text() -> 仍只能看到到达时的 pBody1(skipped)，必须返回 404 并记录 discarded，不得污染 pBody2
+  releaseBody();
+  const slowRes = await slowCb;
+  assert.equal(slowRes.status, 404);
+  assert.equal(
+    (deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r7-slow-body'").toArray()[0] as any)?.status,
+    "discarded",
+  );
+  assert.equal(c.details(pBody2.id)[0].open_count, 0);
+  await assertFormalBlocked();
+});

@@ -2428,8 +2428,14 @@ export class Campaigns {
       return new Response("已退订 / Unsubscribed", { headers });
     }
     if (req.method !== "POST" || !["ses", "smartlead"].includes(key)) return missing();
-    const raw = await req.text();
     const smart = key === "smartlead";
+    // P1-R7-01: snapshot the highest monotonic attempt ID synchronously BEFORE `await req.text()`,
+    // so a delayed request body can never re-bind to a newer attempt started while the body was being read
+    // (even within the same millisecond/second).
+    const maxAttemptIdAtArrival = smart
+      ? (this.query<{ m: number | null }>("SELECT MAX(id) m FROM mail_smartlead_attempts")[0]?.m ?? 0)
+      : 0;
+    const raw = await req.text();
     // Decode only to locate candidate identity before verification. No mutations until verified.
     const event = JSON.parse(raw);
     const e = smart ? event : (event.detail ?? event);
@@ -2437,12 +2443,10 @@ export class Campaigns {
     const smartEmail = smart
       ? String(e.sl_lead_email ?? e.to_email ?? e.lead_email ?? e.lead_data?.email ?? "").toLowerCase()
       : "";
-    // P0-R6-01: capture candidate identity at arrival BEFORE awaiting any earlier same-webhook-id request,
-    // so a legitimate request queued behind a forged-signature request never re-binds to a later import.
-    // When no active sending/imported delivery exists (e.g. between LeadSkipped and 2nd import, or during 429
-    // retry wait), fall back to mail_smartlead_attempts so valid stale events are still authenticated and tombstoned.
+    // P0-R6-01, P0-R7-01 & P1-R7-01: capture candidate identity at arrival BEFORE awaiting any earlier
+    // same-webhook-id request, bounded to attempts that already existed when the request entered callback().
     const candidate = smart
-      ? this.lookupSmartleadCandidate(String(e.campaign_id), smartEmail, lookup)
+      ? this.lookupSmartleadCandidate(String(e.campaign_id), smartEmail, lookup, maxAttemptIdAtArrival)
       : this.query<Receipt>(lookup + "c.channel='ses' AND d.token=?", String(e.mail?.tags?.ardelva?.[0]))[0];
     if (!candidate) return missing();
     const headerEventId = smart ? req.headers.get("webhook-id") : null;
@@ -2461,32 +2465,62 @@ export class Campaigns {
     }
     return this.handleEventCallback(req, key, raw, event, e, type, smartEmail, candidate);
   }
-  // P0-R5-01 & P0-R6-01: locate candidate Smartlead receipt with formal-first priority, falling back to
-  // recent mail_smartlead_attempts (skipped/retry/failed/unknown) so stale events arriving in the gap
-  // between imports can be authenticated and tombstoned as 'discarded'.
-  private lookupSmartleadCandidate(remote: string, smartEmail: string, lookup: string): Receipt | undefined {
-    const active = this.query<Receipt>(
+  // P0-R5-01, P0-R6-01, P0-R7-01 & P1-R7-01:
+  // Tier 1: formal deliveries (c.proof=0) ALWAYS take priority over proofs so real opt-outs/bounces are never hijacked.
+  // Tier 2: for proofs, pick the MOST RECENT attempt (whether imported, sending, skipped, retry, failed, or unknown)
+  //         that already existed at `maxAttemptIdAtArrival`, so an older imported proof (same or prior revision)
+  //         can never shadow a newer skipped/failed attempt.
+  private lookupSmartleadCandidate(
+    remote: string,
+    smartEmail: string,
+    lookup: string,
+    maxAttemptIdAtArrival: number,
+  ): Receipt | undefined {
+    const formal = this.query<Receipt>(
       lookup +
-        `c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending')
-        ORDER BY CASE
-          WHEN c.proof=0 AND d.state='imported' THEN 0
-          WHEN c.proof=0 AND d.state='sending' THEN 1
-          ELSE 2
-        END, claimed DESC, d.rowid DESC LIMIT 1`,
+        `c.channel='smartlead' AND c.remote=? AND d.email=? AND c.proof=0 AND d.state IN ('imported','sending')
+        AND NOT EXISTS (
+          SELECT 1 FROM mail_smartlead_attempts a
+          WHERE a.delivery_token=d.token AND a.attempt=d.attempt AND a.id>?
+        )
+        ORDER BY CASE WHEN d.state='imported' THEN 0 ELSE 1 END, claimed DESC, d.rowid DESC LIMIT 1`,
       remote,
       smartEmail,
+      maxAttemptIdAtArrival,
     )[0];
-    if (active) return active;
-    return this.query<Receipt>(
-      `SELECT d.email,a.delivery_token AS token,a.attempt,c.topic,c.purpose,c.proof,a.revision,a.sender,a.remote,c.id AS campaign_id
+    if (formal) return formal;
+
+    const latestAttempt = this.query<Receipt & { started: number }>(
+      `SELECT d.email,a.delivery_token AS token,a.attempt,c.topic,c.purpose,c.proof,a.revision,a.sender,a.remote,c.id AS campaign_id,a.started
        FROM mail_smartlead_attempts a
        JOIN mail_deliveries d ON d.token=a.delivery_token
        JOIN mail_campaigns c ON c.id=d.campaign_id
-       WHERE a.remote=? AND a.email=?
+       WHERE a.remote=? AND a.email=? AND a.id<=?
        ORDER BY a.started DESC, a.id DESC LIMIT 1`,
       remote,
       smartEmail,
+      maxAttemptIdAtArrival,
     )[0];
+
+    const activeProof = this.query<Receipt & { claimed: number }>(
+      `SELECT d.email,d.token,d.attempt,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id,d.claimed
+       FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
+       WHERE d.claimed IS NOT NULL AND c.channel='smartlead' AND c.remote=? AND d.email=?
+       AND c.proof=1 AND d.state IN ('imported','sending')
+       AND NOT EXISTS (
+         SELECT 1 FROM mail_smartlead_attempts a
+         WHERE a.delivery_token=d.token AND a.attempt=d.attempt AND a.id>?
+       )
+       ORDER BY d.claimed DESC, d.rowid DESC LIMIT 1`,
+      remote,
+      smartEmail,
+      maxAttemptIdAtArrival,
+    )[0];
+
+    if (latestAttempt && activeProof) {
+      return latestAttempt.started >= activeProof.claimed ? latestAttempt : activeProof;
+    }
+    return latestAttempt ?? activeProof;
   }
   private async handleEventCallback(
     req: Request,
