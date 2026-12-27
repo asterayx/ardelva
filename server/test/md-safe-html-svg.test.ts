@@ -14,6 +14,7 @@ import {
   parseSafeAnchorOpen,
   parseSafeImgTag,
   parseSvgBlock,
+  prepareMermaidPrintSvg,
   safeLinkHref,
   safeMediaHref,
   scanSafeHtmlBlocksInMarkdown,
@@ -285,3 +286,20 @@ test("printableMarkdown preserves inline <svg> contents from Markdown substituti
   assert.match(out, /\[\[not-a-link\]\] ==not-highlight==/);
   assert.match(out, /\*\*高亮\*\*/);
 });
+
+test("prepareMermaidPrintSvg sets explicit viewBox width/height, strips inline max-width, and self-closes br/hr for <img> XML", () => {
+  const raw = `<svg id="pmmd-1" width="100%" style="max-width: 742.5px; background: transparent;" viewBox="0 0 742.5 1120.25"><style>#pmmd-1 .cluster rect { fill: #f4f4f4; }</style><g><foreignObject><div>第一行<br>第二行<hr class="sep"></div></foreignObject></g></svg>`;
+  const out = prepareMermaidPrintSvg(raw);
+  assert.ok(out);
+  assert.match(out, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(out, /\bwidth="743"/);
+  assert.match(out, /\bheight="1121"/);
+  assert.doesNotMatch(out, /width="100%"/);
+  assert.doesNotMatch(out, /max-width:/);
+  assert.match(out, /style="background: transparent"/);
+  assert.match(out, /第一行<br\/>第二行<hr class="sep"\/>/);
+  const url = svgToDataUrl(out);
+  assert.ok(url.startsWith("data:image/svg+xml;base64,"));
+  assert.equal(prepareMermaidPrintSvg("not svg"), null);
+});
+

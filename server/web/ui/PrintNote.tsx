@@ -17,6 +17,7 @@ import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
 import { remarkSafeHtml } from "../markdown/safeHtml";
+import { renderMermaidImageUrl } from "../markdown/mermaid";
 import { extractSvgDimensions, safeMediaHref, svgToDataUrl, type SafeAlign } from "../../src/notes/safeHtml";
 import { locale, t as tr } from "../lib/i18n";
 
@@ -38,17 +39,10 @@ const today = () => {
 };
 const cssString = (s: string) => JSON.stringify(s.replace(/[\r\n]+/g, " "));
 
-let mermaidLoad: Promise<typeof import("mermaid").default> | null = null;
-let mermaidSeq = 0;
-async function mermaidSvg(code: string): Promise<string> {
-  mermaidLoad ??= import("mermaid").then((m) => m.default);
-  const mermaid = await mermaidLoad;
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral", fontFamily: "inherit" });
-  return (await mermaid.render(`pmmd-${++mermaidSeq}`, code)).svg;
-}
-
 const SANS = "'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif";
 const SERIF = "'Noto Serif Variable', 'Noto Serif SC Variable', 'Songti SC', serif";
+
+const mermaidImageUrl = (code: string) => renderMermaidImageUrl(code, "neutral");
 
 /// 打印页的样式（交给 paged.js：@page 规则生成页眉页脚，其余是正文排版）
 /// 页眉一格的 content（品牌设置里选的）：Logo 是 running 元素，没有 Logo 时空着
@@ -148,7 +142,8 @@ function pageCSS(title: string, path: string, date: string, brand?: PrintBrand |
 .print-doc u, .print-doc ins { text-decoration: underline; text-underline-offset: 1.5pt; }
 .print-doc small { font-size: 0.86em; color: #5b5852; }
 .print-doc .mermaid { margin: 2mm 0 4mm; text-align: center; break-inside: avoid; }
-.print-doc .mermaid svg { max-width: 100%; height: auto; }
+.print-doc .mermaid img { display: block; width: auto; height: auto; max-width: 100%; max-height: 200mm; margin: 0 auto; border-radius: 0; }
+.print-doc .mermaid svg { max-width: 100%; max-height: 200mm; height: auto; }
 .print-doc .katex-display { margin: 3mm 0; }
 .print-doc section.footnotes { font-size: 8.5pt; color: #5b5852; border-top: 0.5pt solid #d8d4cc; margin-top: 8mm; padding-top: 2mm; }
 ` + (brand ? brandCSS(brand) : "");
@@ -231,7 +226,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
         const lang = m[2].toLowerCase(), code = m[3].replace(/\n$/, "");
         const key = `${lang}\u0000${code}`;
         if (pre.has(key)) continue;
-        if (lang === "mermaid") pre.set(key, await mermaidSvg(code).catch(() => ""));
+        if (lang === "mermaid") pre.set(key, await mermaidImageUrl(code).catch(() => ""));
         else pre.set(key, await highlight(code, lang || undefined).catch(() => ""));
       }
       if (!live) return;
@@ -248,7 +243,9 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       const lang = /language-([\w+#.-]+)/.exec(el?.props?.className ?? "")?.[1]?.toLowerCase() ?? "";
       const code = String(el?.props?.children ?? "").replace(/\n$/, "");
       const html = blocks.get(`${lang}\u0000${code}`);
-      if (lang === "mermaid" && html) return <div className="mermaid" dangerouslySetInnerHTML={{ __html: html }} />;
+      if (lang === "mermaid" && html) {
+        return <div className="mermaid"><img src={html} alt={tr("Mermaid 图")} /></div>;
+      }
       if (html) return <div className="code-wrap">{lang && <span className="code-lang">{lang}</span>}<div dangerouslySetInnerHTML={{ __html: html }} /></div>;
       return <pre>{lang && <span className="code-lang">{lang}</span>}<code>{code}</code></pre>;
     },
@@ -300,7 +297,11 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
     (async () => {
       const root = source.current!;
       await document.fonts.ready;
-      await Promise.all([...root.querySelectorAll("img")].map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
+      await Promise.all([...root.querySelectorAll("img")].map((img) => (
+        img.complete
+          ? img.decode?.().catch(() => {})
+          : new Promise((r) => { img.onload = img.onerror = r; })
+      )));
       const { Previewer, Chunker } = await import("pagedjs");
       // paged.js 分页前会把页面声明的每个字体都加载一遍（Noto 四套 + 中文分片，两百多个文件、十几 MB），
       // 在导出用的小容器里要几十秒。只等实际用到的字体：上面已经等过 fonts.ready，分页后再等一次页眉页脚用到的

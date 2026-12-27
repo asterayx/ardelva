@@ -8,7 +8,7 @@ let browser;
 try {
   const { note } = await dev.api("PUT", "/notes/file", {
     path: "周末的城市漫步.md", baseRev: 0,
-    content: "---\nprivate: 保密\n---\n## 沿河去书店\n\n周六早上九点，在老桥南边的咖啡馆碰面。\n\n- 沿河走到旧码头\n- 去书店挑一本想读的书\n\n> 傍晚一起坐轮渡回来。\n\n![照片](https://invalid.example/private.png)",
+    content: "---\nprivate: 保密\n---\n## 沿河去书店\n\n周六早上九点，在老桥南边的咖啡馆碰面。\n\n- 沿河走到旧码头\n- 去书店挑一本想读的书\n\n```mermaid\nflowchart LR\n  A[\"咖啡馆\"] --> B[\"旧码头\"] --> C[\"书店\"]\n```\n\n> 傍晚一起坐轮渡回来。\n\n![照片](https://invalid.example/private.png)",
   });
   const chat = await dev.api("POST", "/conversations", { title: "准备清单" });
   await dev.api("POST", "/conversations/" + chat.id + "/send", { message: { text: "需要准备什么？" } });
@@ -94,6 +94,10 @@ try {
     await anon.goto(url);
     await anon.locator(".link-document").waitFor();
     await anon.locator(".link-byline").waitFor();
+    const shareMermaid = anon.locator(".link-mermaid img");
+    await shareMermaid.waitFor();
+    assert.equal(await anon.locator(".link-mermaid svg").count(), 0);
+    assert.ok(await shareMermaid.evaluate((img) => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0 && img.src.startsWith("data:image/svg+xml;base64,")));
     assert.doesNotMatch(await anon.locator("body").innerText(), /保密|访问令牌/);
     await fits(anon, ".link-reader");
     await click("更新快照");
