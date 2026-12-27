@@ -3,8 +3,8 @@ import { QRCodeSVG } from "qrcode.react";
 import { withoutTitle } from "../lib/sharedDocument";
 import { post } from "../embed/bridge";
 import { canShellShare, shellShare } from "../lib/shell";
-import { useEffect, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
@@ -21,16 +21,22 @@ import { auth, api, apiResponse, APIError, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
-import { renderMermaidImageUrl } from "../markdown/mermaid";
+import { peekMermaidImageUrl, renderMermaidImageUrl } from "../markdown/mermaid";
 
 type Source = { kind: ShareKind; source: string; appVersion?:number };
 type Preview = { files: { id: string; name: string }[]; content: ShareContent; revision: string };
 const label = (mode: ShareMode) => ({ live: t("实时只读"), fixed: t("固定快照"), publish: t("可更新快照") })[mode];
 
-function SharedMermaid({ code }: { code: string }) {
-  const [src, setSrc] = useState<string | null>(null);
+const SharedMermaid = memo(function SharedMermaid({ code }: { code: string }) {
+  const [src, setSrc] = useState<string | null>(() => peekMermaidImageUrl(code));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    const cached = peekMermaidImageUrl(code);
+    if (cached) {
+      setSrc(cached);
+      setFailed(false);
+      return;
+    }
     let live = true;
     setSrc(null);
     setFailed(false);
@@ -42,11 +48,32 @@ function SharedMermaid({ code }: { code: string }) {
   if (failed) return <pre><code className="md-inline-code">{code}</code></pre>;
   if (!src) return <div className="link-mermaid muted">{t("正在绘制图表…")}</div>;
   return <div className="link-mermaid"><img src={src} alt={t("Mermaid 图")} /></div>;
-}
+});
+
+// ReactMarkdown 的 remarkPlugins 与 components 必须保持稳定引用：
+// 若内联创建 components，每次父组件重渲染都会让 pre 换新函数身份，导致 SharedMermaid 反复卸载重挂、高度塌陷抖动。
+const SHARED_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
+const SHARED_MD_COMPONENTS: Components = {
+  a: ({ children }) => <span>{children}</span>,
+  img: ({ alt }) => <span className="muted">〔{alt || t("图片")}〕</span>,
+  table: ({ children }) => (
+    <div className="md-table">
+      <table>{children}</table>
+    </div>
+  ),
+  pre: ({ children }) => {
+    const el = (Array.isArray(children) ? children[0] : children) as { props?: { className?: string; children?: unknown } };
+    const lang = /language-([\w+#.-]+)/.exec(el?.props?.className ?? "")?.[1]?.toLowerCase() ?? "";
+    const code = String(el?.props?.children ?? "").replace(/\n$/, "");
+    if (lang === "mermaid" && code.trim()) return <SharedMermaid code={code} />;
+    return <pre>{children}</pre>;
+  },
+  code: ({ children }) => <code className="md-inline-code">{children}</code>,
+};
 
 // 分享内容不能调用已登录账号的解析器、HTML 预览、笔记跳转或外部图片加载器；
 // Mermaid 仅在 strict 模式下渲染为独立 SVG Data URL 放进 <img>（浏览器隔离沙盒，零脚本/零外网请求）。
-export function Document({ content }: { content: ShareContent }) {
+export const Document = memo(function Document({ content }: { content: ShareContent }) {
   return (
     <article className="link-document">
       {content.title && <h1>{content.title}</h1>}
@@ -61,25 +88,9 @@ export function Document({ content }: { content: ShareContent }) {
           {role !== "note" && <strong>{role === "user" ? t("提问") : t("助理")}</strong>}
           <div className="md">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkCjkFriendly]}
+              remarkPlugins={SHARED_REMARK_PLUGINS}
               skipHtml
-              components={{
-                a: ({ children }) => <span>{children}</span>,
-                img: ({ alt }) => <span className="muted">〔{alt || t("图片")}〕</span>,
-                table: ({ children }) => (
-                  <div className="md-table">
-                    <table>{children}</table>
-                  </div>
-                ),
-                pre: ({ children }) => {
-                  const el = (Array.isArray(children) ? children[0] : children) as { props?: { className?: string; children?: unknown } };
-                  const lang = /language-([\w+#.-]+)/.exec(el?.props?.className ?? "")?.[1]?.toLowerCase() ?? "";
-                  const code = String(el?.props?.children ?? "").replace(/\n$/, "");
-                  if (lang === "mermaid" && code.trim()) return <SharedMermaid code={code} />;
-                  return <pre>{children}</pre>;
-                },
-                code: ({ children }) => <code className="md-inline-code">{children}</code>,
-              }}
+              components={SHARED_MD_COMPONENTS}
             >
               {index === 0 && role === "note" ? withoutTitle(text, content.title) : text}
             </ReactMarkdown>
@@ -88,7 +99,7 @@ export function Document({ content }: { content: ShareContent }) {
       ))}
     </article>
   );
-}
+});
 
 function SharedTable({ table }: { table: NonNullable<ShareContent["table"]> }) {
   const [limit, setLimit] = useState(100);
@@ -716,7 +727,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
   const [password, setPassword] = useState("");
   const [attempt, submit] = useState({ password: "" });
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const progressRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(17);
   const [outline, setOutline] = useState<string[]>([]);
   const [picture, setPicture] = useState("");
@@ -743,6 +754,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
     const controller = new AbortController();
     setView(undefined);
     setStatus(0);
+    if (progressRef.current) progressRef.current.style.transform = "scaleX(0)";
     void request(attempt, controller.signal)
       .then((r) => r.json())
       .then((data) => {
@@ -784,11 +796,12 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
       className="link-reader"
       onScroll={(e) => {
         const el = e.currentTarget;
-        setProgress(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight));
+        const p = el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight);
+        if (progressRef.current) progressRef.current.style.transform = `scaleX(${p})`;
       }}
     >
       <div>
-        <div className="link-progress" style={{ transform: "scaleX(" + progress + ")" }} />
+        <div ref={progressRef} className="link-progress" style={{ transform: "scaleX(0)" }} />
         <header>
           <strong>Ardelva</strong>
           {view && (
