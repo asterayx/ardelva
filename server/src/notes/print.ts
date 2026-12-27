@@ -27,9 +27,9 @@ export interface PrintSources {
   today: string;
 }
 
-/// 在代码块外面的部分上做替换（代码块原样保留）
+/// 在代码块与内联 <svg> 外面的部分上做替换（代码块与 SVG 源码原样保留）
 function outsideCode(md: string, fn: (text: string) => string): string {
-  const parts = md.split(/(^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$)/m);
+  const parts = md.split(/(^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$|<svg\b[\s\S]*?<\/svg>)/gim);
   return parts.map((p, i) => (i % 2 ? p : fn(p))).join("");
 }
 

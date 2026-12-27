@@ -1812,6 +1812,7 @@ struct ReplyTextView: View {
             || s.contains("[[") || s.contains("![")
             || s.contains("$") || s.contains("\\(") || s.contains("\\[")
             || s.contains("\n|") || s.hasPrefix("|")
+            || (s.contains("<") && s.contains(">"))
             || s.contains("/tables") || s.contains("/notes/")
     }
 

@@ -10,6 +10,8 @@ const STICKY = /^(?:\s|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|\||={3,}\s*$|-{3,}\s*
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
 
+const HTML_BLOCK_OPEN = /^ {0,3}<(svg|figure|details|div)\b[^>]*>/i;
+
 export function splitBlocks(source: string): string[] {
   if (source.length < 400 || DEFINITION.test(source) || source.includes("[^")) return [source];
   const lines = source.split("\n");
@@ -17,6 +19,9 @@ export function splitBlocks(source: string): string[] {
   let start = 0;
   let fence: string | null = null;   // 正在围栏代码块里：记下开头的围栏
   let math = false;                  // 正在 $$ 公式块里
+  let htmlComment = false;           // 正在 <!-- 多行注释 --> 里
+  let htmlTag: string | null = null; // 正在 <svg>/<figure>/<details>/<div> 块里
+  let htmlDepth = 0;
   let lastText = "";                 // 当前这段里最后一个非空行
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -31,9 +36,31 @@ export function splitBlocks(source: string): string[] {
       lastText = "$$";
       continue;
     }
+    if (htmlComment) {
+      if (line.includes("-->")) htmlComment = false;
+      lastText = line.trim() || lastText;
+      continue;
+    }
+    if (htmlTag) {
+      const openRe = new RegExp(`<${htmlTag}\\b[^>]*>`, "gi");
+      const closeRe = new RegExp(`</${htmlTag}\\s*>`, "gi");
+      htmlDepth += (line.match(openRe) ?? []).length - (line.match(closeRe) ?? []).length;
+      if (htmlDepth <= 0) { htmlTag = null; htmlDepth = 0; }
+      lastText = line.trim() || lastText;
+      continue;
+    }
     const open = FENCE.exec(line);
     if (open) { fence = open[1]; lastText = line; continue; }
     if (line.trim().startsWith("$$") && !(line.trim().length > 2 && line.trim().endsWith("$$"))) { math = true; lastText = line; continue; }
+    if (/^ {0,3}<!--/.test(line) && !line.includes("-->")) { htmlComment = true; lastText = line; continue; }
+    const ho = HTML_BLOCK_OPEN.exec(line);
+    if (ho) {
+      const tag = ho[1].toLowerCase();
+      const openRe = new RegExp(`<${tag}\\b[^>]*>`, "gi");
+      const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+      const delta = (line.match(openRe) ?? []).length - (line.match(closeRe) ?? []).length;
+      if (delta > 0) { htmlTag = tag; htmlDepth = delta; lastText = line; continue; }
+    }
     if (line.trim() !== "") { lastText = line; continue; }
     // 空行：看能不能在这里切
     let next = i + 1;

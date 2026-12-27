@@ -4,7 +4,16 @@
 // 表格（光标不在表格里时）显示成真正的表格。跨行的块（表格、嵌入、公式块、Mermaid、注释块、折叠的提示框）在 blocks.ts。
 // 行内另外处理：==高亮==、$公式$、[^脚注]、%%注释%%、提示框 > [!note] 的样式。
 import { isExternalLink, openExternal } from "../../lib/links";
-import { SPAN_RE, safeStyle } from "../../lib/inlineStyle";
+import {
+  extractSvgDimensions,
+  extractSvgTitle,
+  normalizeSvgSource,
+  parseSafeAnchorOpen,
+  parseSafeImgTag,
+  SAFE_INLINE_TAGS,
+  SPAN_RE,
+  safeStyle,
+} from "../../../src/notes/safeHtml";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
@@ -252,6 +261,7 @@ class LinkWidget extends WidgetType {
 
 class ImageWidget extends WidgetType {
   private cleanupDrag: (() => void) | null = null;
+  private disposed = false;
   constructor(
     readonly target: string,
     readonly alt: string,
@@ -273,6 +283,7 @@ class ImageWidget extends WidgetType {
       o.assetKey === this.assetKey;
   }
   toDOM(view: EditorView) {
+    this.disposed = false;
     const wrap = document.createElement("span");
     wrap.className = "cm-image";
     if (!this.src) {
@@ -284,10 +295,18 @@ class ImageWidget extends WidgetType {
     frame.className = "cm-image-frame";
     const img = document.createElement("img");
     img.alt = this.alt;
+    img.referrerPolicy = "no-referrer";
     if (this.width) img.style.width = `${this.width}px`;
     if (this.height) img.style.height = `${this.height}px`;
     if (this.width || this.height) img.style.maxHeight = "none";
-    img.addEventListener("load", () => view.requestMeasure());
+    img.addEventListener("load", () => {
+      // 无显式像素宽高的 SVG（仅 viewBox 或 width="100%"）在 display:inline-block 容器里会塌缩成 0px：
+      // 加载后检测到渲染宽为 0 时切到块级自适应宽度
+      if (!this.width && !this.height && img.getBoundingClientRect().width === 0) {
+        frame.classList.add("svg-fluid");
+      }
+      view.requestMeasure();
+    });
     img.addEventListener("error", () => view.requestMeasure());
     let loadedUrl = "";
     img.addEventListener("click", (e) => {
@@ -298,8 +317,8 @@ class ImageWidget extends WidgetType {
     });
     frame.appendChild(img);
 
-    // 悬停右侧拖拽调宽（支持鼠标与触屏 Pointer Events，只读时隐藏）
-    if (!this.readOnly && !view.state.readOnly) {
+    // 悬停右侧拖拽调宽（支持鼠标与触屏 Pointer Events，只读或 HTML <img> 标签时隐藏）
+    if (!this.readOnly && !view.state.readOnly && this.raw.startsWith("![")) {
       const handle = document.createElement("span");
       handle.className = "cm-image-resize";
       handle.title = tr("拖动调整图片宽度");
@@ -314,6 +333,7 @@ class ImageWidget extends WidgetType {
         const maxW = Math.max(240, view.contentDOM.clientWidth - 16);
         let curW = startW;
         wrap.classList.add("resizing");
+        frame.classList.remove("svg-fluid");
         try { handle.setPointerCapture(pointerId); } catch { /* ignore */ }
 
         const onMove = (mv: PointerEvent) => {
@@ -355,12 +375,8 @@ class ImageWidget extends WidgetType {
     }
 
     wrap.appendChild(frame);
-    let disposed = false;
-    const prevCleanup = () => { disposed = true; };
-    const origDestroy = this.cleanupDrag;
-    this.cleanupDrag = () => { prevCleanup(); origDestroy?.(); };
     void this.src.then((u) => {
-      if (disposed || !wrap.isConnected) return;
+      if (this.disposed) return;
       if (u) {
         loadedUrl = u;
         img.src = u;
@@ -374,8 +390,62 @@ class ImageWidget extends WidgetType {
     return wrap;
   }
   destroy() {
+    this.disposed = true;
     this.cleanupDrag?.();
     this.cleanupDrag = null;
+  }
+  ignoreEvent() { return true; }
+}
+
+/// 正文里的 <br> / <br/>：不改文档行号，用视觉换行占位
+class BrWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() {
+    const s = document.createElement("span");
+    s.className = "cm-br";
+    return s;
+  }
+}
+
+/// 行内内联的 <svg>…</svg>：始终用 <img src="blob:image/svg+xml"> 渲染
+class InlineSvgSpanWidget extends WidgetType {
+  private url: string | null = null;
+  constructor(
+    readonly svg: string,
+    readonly title: string,
+    readonly onImageClick?: (url: string, alt: string) => void,
+  ) { super(); }
+  eq(o: InlineSvgSpanWidget) { return o.svg === this.svg && o.title === this.title; }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-svg-inline";
+    const dims = extractSvgDimensions(this.svg);
+    const img = document.createElement("img");
+    this.url = URL.createObjectURL(new Blob([this.svg], { type: "image/svg+xml" }));
+    img.src = this.url;
+    img.alt = this.title || tr("SVG 图");
+    if (dims.width) img.width = dims.width;
+    if (dims.height) img.height = dims.height;
+    if (dims.fluid) {
+      img.style.width = dims.viewBoxWidth ? `${Math.min(Math.round(dims.viewBoxWidth), 960)}px` : "100%";
+      img.style.maxWidth = "100%";
+      img.style.height = "auto";
+    }
+    img.addEventListener("load", () => view.requestMeasure());
+    if (this.onImageClick) {
+      img.classList.add("zoomable");
+      img.addEventListener("click", (e) => {
+        if (!this.url) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.onImageClick?.(this.url, this.title || tr("SVG 图"));
+      });
+    }
+    wrap.append(img);
+    return wrap;
+  }
+  destroy() {
+    if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
   }
   ignoreEvent() { return true; }
 }
@@ -712,17 +782,90 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-blockid" }).range(a, b));
       else decos.push(hidden.range(m[1] ? a - m[1].length : a, b));
     }
-    // <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
+    // 安全行内 HTML 渲染（跳过代码区与光标编辑区，避免嵌套重叠替换）
+    const htmlReplaced: [number, number][] = [];
+    const inHtmlReplaced = (a: number, b: number) => htmlReplaced.some(([x, y]) => a < y && b > x);
+    // 1. 单行 HTML 注释 <!-- ... -->
+    for (const m of text.matchAll(/<!--[^\n]*?-->/g)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b)) continue;
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-comment" }).range(a, b));
+      else { decos.push(hidden.range(a, b)); htmlReplaced.push([a, b]); }
+    }
+    // 2. 行内内联 <svg>…</svg>（独立成块的已由 blocks.ts 处理；此处兜底行内混排）
+    if (text.includes("<svg") || text.includes("<SVG")) {
+      for (const m of text.matchAll(/<svg\b[^\n]*?<\/svg>/gi)) {
+        const a = from + (m.index ?? 0), b = a + m[0].length;
+        if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+        const norm = normalizeSvgSource(m[0]);
+        if (!norm) continue;
+        decos.push(Decoration.replace({ widget: new InlineSvgSpanWidget(norm, extractSvgTitle(norm), o.onImageClick) }).range(a, b));
+        htmlReplaced.push([a, b]);
+      }
+    }
+    // 3. 行内 <img …>
+    if (text.includes("<img") || text.includes("<IMG")) {
+      for (const m of text.matchAll(/<img\b[^>]*?\/?>/gi)) {
+        const a = from + (m.index ?? 0), b = a + m[0].length;
+        if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+        const img = parseSafeImgTag(m[0]);
+        if (!img) continue;
+        const isExt = /^https?:/i.test(img.src);
+        const isDirect = /^data:|^blob:/i.test(img.src);
+        const decoded = isExt || isDirect ? img.src : decodeSafe(img.src);
+        const src = isDirect ? Promise.resolve(img.src) : isExt ? (o.library ? null : Promise.resolve(img.src)) : o.imageURL(decoded);
+        const key = isExt || isDirect ? `ext:${img.src}` : (o.imageKey?.(decoded) ?? `local:${decoded}:${src ? "1" : "0"}`);
+        decos.push(Decoration.replace({ widget: new ImageWidget(img.src, img.alt, src, img.width, img.height, m[0], state.readOnly, key, o.onImageClick) }).range(a, b));
+        htmlReplaced.push([a, b]);
+      }
+    }
+    // 4. <br> / <br/>
+    for (const m of text.matchAll(/<br\s*\/?>/gi)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+      decos.push(Decoration.replace({ widget: new BrWidget() }).range(a, b));
+      htmlReplaced.push([a, b]);
+    }
+    // 5. <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
     for (const m of text.matchAll(SPAN_RE)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
-      if (inCode(a) || shows(a, b)) continue;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
       const style = safeStyle(m[2]);
       if (!style) continue;
-      if (!m[3]) { decos.push(Decoration.replace({ widget: new StyledSpanWidget(style) }).range(a, b)); continue; }
+      if (!m[3]) {
+        decos.push(Decoration.replace({ widget: new StyledSpanWidget(style) }).range(a, b));
+        htmlReplaced.push([a, b]);
+        continue;
+      }
       const open = a + m[0].indexOf(">") + 1, close = open + m[3].length;
       decos.push(hidden.range(a, open));
       decos.push(Decoration.mark({ attributes: { style } }).range(open, close));
       decos.push(hidden.range(close, b));
+      htmlReplaced.push([a, open], [close, b]);
+    }
+    // 6. <a href="…">文字</a>：复用链接点击处理与协议校验
+    for (const m of text.matchAll(/<a\b([^>]*)>([^<\n]+?)<\/a\s*>/gi)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+      const anchor = parseSafeAnchorOpen(`<a${m[1]}>`);
+      if (!anchor) continue;
+      const open = a + m[0].indexOf(">") + 1, close = open + m[2].length;
+      decos.push(hidden.range(a, open));
+      decos.push(Decoration.mark({ class: "cm-link", attributes: { "data-href": anchor.href } }).range(open, close));
+      decos.push(hidden.range(close, b));
+      htmlReplaced.push([a, open], [close, b]);
+    }
+    // 7. 纯语义行内标签：<sup><sub><kbd><u><mark><del><ins><small><strong><b><em><i><s><code>
+    for (const m of text.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>([^<\n]+?)<\/\1\s*>/gi)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+      const tag = m[1].toLowerCase();
+      if (!SAFE_INLINE_TAGS.has(tag)) continue;
+      const open = a + m[0].indexOf(">") + 1, close = open + m[2].length;
+      decos.push(hidden.range(a, open));
+      decos.push(Decoration.mark({ class: `cm-html-${tag}` }).range(open, close));
+      decos.push(hidden.range(close, b));
+      htmlReplaced.push([a, open], [close, b]);
     }
     // ==高亮==
     for (const m of text.matchAll(/(==)(?=\S)([^=\n]+?)(?<=\S)==/g)) {

@@ -4,12 +4,13 @@
 // 读不到本站的 cookie、localStorage（登录令牌）和接口，也改不了外面的页面。
 // 不用 srcdoc：srcdoc 的页面继承主页面的 CSP（只允许本站脚本），模型生成的页面脚本跑不了。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useEscape, useFocusTrap } from "./common";
+import { Lightbox, useEscape, useFocusTrap } from "./common";
 import { createPortal } from "react-dom";
 import { Download, Maximize2, X } from "lucide-react";
 import { t } from "../lib/i18n";
 import { saveBlob } from "../lib/api";
 import { floatTip } from "../lib/pdfExports";
+import { extractSvgDimensions, normalizeSvgSource, type SafeAlign } from "../../src/notes/safeHtml";
 
 const SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox";
 
@@ -24,15 +25,85 @@ export const looksLikeSvg = (code: string, lang?: string) =>
   (/^svg$/i.test(lang ?? "") || (!lang || /^xml$/i.test(lang ?? ""))) && /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(code);
 
 /// SVG 当图片显示（<img> 里的 SVG 不运行脚本、不加载外部资源）
-export function SvgImage({ svg, title }: { svg: string; title: string }) {
-  const src = useMemo(() => URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })), [svg]);
+export function SvgImage({ svg, title, onZoom }: { svg: string; title: string; onZoom?: (url: string) => void }) {
+  const normalized = useMemo(() => normalizeSvgSource(svg) ?? svg, [svg]);
+  const dims = useMemo(() => extractSvgDimensions(normalized), [normalized]);
+  const src = useMemo(() => URL.createObjectURL(new Blob([normalized], { type: "image/svg+xml" })), [normalized]);
   useEffect(() => () => URL.revokeObjectURL(src), [src]);
-  return <div className="svg-preview"><img src={src} alt={title} /></div>;
+  const style = dims.fluid
+    ? { width: dims.viewBoxWidth ? `${Math.min(Math.round(dims.viewBoxWidth), 960)}px` : "100%", maxWidth: "100%", height: "auto" }
+    : undefined;
+  return (
+    <div className="svg-preview">
+      <img
+        src={src}
+        alt={title}
+        width={dims.width ?? undefined}
+        height={dims.height ?? undefined}
+        style={style}
+        className={onZoom ? "zoomable" : undefined}
+        onClick={onZoom ? () => onZoom(src) : undefined}
+      />
+    </div>
+  );
+}
+
+/// 笔记/文档中内联的 <svg> 或 <figure><svg>…</svg><figcaption>…</figcaption></figure>：
+/// 始终通过 <img src="blob:image/svg+xml"> 渲染（不执行脚本，个人库与企业空间通用）
+export function InlineSvgFigure({
+  svg,
+  title,
+  caption,
+  align,
+  onEdit,
+  onZoom,
+}: {
+  svg: string;
+  title?: string;
+  caption?: string;
+  align?: SafeAlign | null;
+  onEdit?: () => void;
+  onZoom?: (url: string) => void;
+}) {
+  const [zoomUrl, setZoomUrl] = useState<string | null>(null);
+  const normalized = useMemo(() => normalizeSvgSource(svg) ?? svg, [svg]);
+  const dims = useMemo(() => extractSvgDimensions(normalized), [normalized]);
+  const src = useMemo(() => URL.createObjectURL(new Blob([normalized], { type: "image/svg+xml" })), [normalized]);
+  useEffect(() => () => URL.revokeObjectURL(src), [src]);
+  const alt = title || caption || t("SVG 图");
+  const openZoom = () => {
+    if (onZoom) onZoom(src);
+    else setZoomUrl(src);
+  };
+  const imgStyle = dims.fluid
+    ? { width: dims.viewBoxWidth ? `${Math.min(Math.round(dims.viewBoxWidth), 960)}px` : "100%", maxWidth: "100%", height: "auto" }
+    : undefined;
+  return (
+    <figure className="md-svg-figure" style={align ? { textAlign: align } : undefined}>
+      <div className="md-svg-stage">
+        <img
+          src={src}
+          alt={alt}
+          width={dims.width ?? undefined}
+          height={dims.height ?? undefined}
+          style={imgStyle}
+          className="zoomable"
+          onClick={openZoom}
+        />
+        <span className="md-svg-actions">
+          {onEdit && <button type="button" className="md-code-copy" onClick={onEdit}>{t("编辑源码")}</button>}
+          <button type="button" className="md-code-copy" onClick={openZoom} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>
+        </span>
+      </div>
+      {caption && <figcaption className="md-figcaption">{caption}</figcaption>}
+      {zoomUrl && <Lightbox url={zoomUrl} onClose={() => setZoomUrl(null)} />}
+    </figure>
+  );
 }
 
 /// 全屏看 SVG：包成一个居中的网页（在沙盒外壳页里显示）
 export const svgPage = (svg: string) =>
-  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}body{display:grid;place-items:center;background:#fff}svg{max-width:100vw;max-height:100vh;width:auto;height:auto}</style>${svg}`;
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}body{display:grid;place-items:center;background:#fff}svg{max-width:100vw;max-height:100vh;width:auto;height:auto}</style>${normalizeSvgSource(svg) ?? svg}`;
 
 export function HtmlFrame({ html, title, height = 420 }: { html: string; title: string; height?: number | string }) {
   // 外壳页只接一次内容（document.write 之后监听就没了），内容变了换一个新的 iframe

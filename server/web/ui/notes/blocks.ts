@@ -25,10 +25,18 @@ import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
 import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
-import { CodePreviewCard, HtmlCard, isHtmlFile } from "../HtmlPreview";
+import { CodePreviewCard, HtmlCard, InlineSvgFigure, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
 import { cellToEditorText, deleteCol, deleteRow, insertCol, insertRow, MAX_PASTE_CELLS, MAX_PASTE_COLS, MAX_PASTE_ROWS, moveCol, parseTable, parseTsvGridResult, setAlign, setCellMultiline, splitRow, tableMarkdown, tryPasteTabularGrid, type ParsedGridResult, type PasteLimitReason } from "../../../src/notes/table";
 import { parseFrontmatterEntries, setFrontmatterEntries, splitFrontmatterBlock, type FrontmatterEntry, type Prop, type PropValue } from "../../../src/notes/properties";
+import {
+  matchSafeHtmlBlockAt,
+  parseSafeAnchorOpen,
+  SAFE_INLINE_TAGS,
+  safeStyle,
+  type SafeAlign,
+  type SafeImgSpec,
+} from "../../../src/notes/safeHtml";
 import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
 import { toast } from "../common";
@@ -130,6 +138,260 @@ class CodePreviewWidget extends WidgetType {
     return d;
   }
   destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// 正文内联的 <svg>…</svg> 或 <figure>…<svg>…</svg>…</figure>：以 <img src="blob:image/svg+xml"> 安全渲染
+class InlineSvgWidget extends WidgetType {
+  root: Root | null = null;
+  private resize: ResizeObserver | null = null;
+  constructor(
+    readonly svg: string,
+    readonly title: string,
+    readonly caption: string,
+    readonly align: SafeAlign | null,
+    readonly readOnly: boolean,
+  ) { super(); }
+  eq(o: InlineSvgWidget) {
+    return o.svg === this.svg && o.title === this.title && o.caption === this.caption && o.align === this.align && o.readOnly === this.readOnly;
+  }
+  toDOM(view: EditorView) {
+    const d = document.createElement("div");
+    d.className = "cm-svg-block";
+    d.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(d);
+    this.root.render(createElement(InlineSvgFigure, {
+      svg: this.svg,
+      title: this.title,
+      caption: this.caption,
+      align: this.align,
+      onEdit: this.readOnly ? undefined : () => enter(view, d),
+    }));
+    this.resize = observeResize(d, view);
+    return d;
+  }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// <figure><img …><figcaption>…</figcaption></figure>：复用编辑器图片解析与缩放策略
+class FigureImgWidget extends WidgetType {
+  private disposed = false;
+  constructor(
+    readonly img: SafeImgSpec,
+    readonly caption: string,
+    readonly align: SafeAlign | null,
+    readonly srcPromise: Promise<string | null> | null,
+    readonly assetKey: string,
+    readonly readOnly: boolean,
+    readonly onImageClick?: (url: string, alt: string) => void,
+  ) { super(); }
+  eq(o: FigureImgWidget) {
+    return o.img.src === this.img.src &&
+      o.img.alt === this.img.alt &&
+      o.img.width === this.img.width &&
+      o.img.height === this.img.height &&
+      o.caption === this.caption &&
+      o.align === this.align &&
+      o.assetKey === this.assetKey &&
+      o.readOnly === this.readOnly;
+  }
+  toDOM(view: EditorView) {
+    this.disposed = false;
+    const fig = document.createElement("figure");
+    fig.className = "cm-figure-block";
+    if (this.align) fig.style.textAlign = this.align;
+    fig.addEventListener("mousedown", (e) => e.stopPropagation());
+    const stage = document.createElement("div");
+    stage.className = "md-svg-stage";
+    if (!this.srcPromise) {
+      const miss = document.createElement("span");
+      miss.className = "cm-image missing";
+      miss.textContent = `🖼 ${tl("{name}（找不到）", { name: this.img.alt || this.img.src })}`;
+      stage.append(miss);
+    } else {
+      const el = document.createElement("img");
+      el.alt = this.img.alt || this.caption;
+      el.referrerPolicy = "no-referrer";
+      if (this.img.width) el.style.width = `${this.img.width}px`;
+      if (this.img.height) el.style.height = `${this.img.height}px`;
+      if (this.img.width || this.img.height) el.style.maxHeight = "none";
+      let loaded = "";
+      el.addEventListener("load", () => {
+        if (!this.img.width && !this.img.height && el.getBoundingClientRect().width === 0) {
+          el.style.width = "100%";
+          el.style.height = "auto";
+        }
+        view.requestMeasure();
+      });
+      el.addEventListener("error", () => view.requestMeasure());
+      el.addEventListener("click", (e) => {
+        if (!loaded || !this.onImageClick) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.onImageClick(loaded, this.img.alt || this.caption || this.img.src);
+      });
+      stage.append(el);
+      void this.srcPromise.then((u) => {
+        if (this.disposed) return;
+        if (u) {
+          loaded = u;
+          el.src = u;
+          if (this.onImageClick) el.classList.add("zoomable");
+        } else {
+          el.remove();
+          const miss = document.createElement("span");
+          miss.className = "cm-image missing";
+          miss.textContent = `🖼 ${tl("{name}（找不到）", { name: this.img.src })}`;
+          stage.prepend(miss);
+          view.requestMeasure();
+        }
+      }).catch(() => undefined);
+    }
+    if (!this.readOnly) {
+      const actions = document.createElement("span");
+      actions.className = "md-svg-actions";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "md-code-copy";
+      editBtn.textContent = tl("编辑源码");
+      editBtn.addEventListener("click", () => enter(view, fig));
+      actions.append(editBtn);
+      stage.append(actions);
+    }
+    fig.append(stage);
+    if (this.caption) {
+      const cap = document.createElement("figcaption");
+      cap.className = "md-figcaption";
+      cap.textContent = this.caption;
+      fig.append(cap);
+    }
+    return fig;
+  }
+  destroy() { this.disposed = true; }
+  ignoreEvent() { return true; }
+}
+
+/// <details><summary>…</summary>…</details>：原生折叠块，展开/收起不退出预览，点「编辑源码」进入原文
+class DetailsWidget extends WidgetType {
+  root: Root | null = null;
+  private resize: ResizeObserver | null = null;
+  constructor(
+    readonly summary: string,
+    readonly body: string,
+    readonly defaultOpen: boolean,
+    readonly readOnly: boolean,
+    readonly o: LiveOptions,
+  ) { super(); }
+  eq(o: DetailsWidget) {
+    return o.summary === this.summary && o.body === this.body && o.defaultOpen === this.defaultOpen && o.readOnly === this.readOnly;
+  }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-details-wrap";
+    wrap.addEventListener("mousedown", (e) => e.stopPropagation());
+    const det = document.createElement("details");
+    det.className = "cm-details md-details";
+    det.open = this.defaultOpen;
+    det.addEventListener("toggle", () => view.requestMeasure());
+    const sum = document.createElement("summary");
+    const label = document.createElement("span");
+    label.className = "cm-details-summary-text";
+    label.textContent = this.summary || tl("详情");
+    sum.append(label);
+    if (!this.readOnly) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "cm-embed-edit cm-details-edit";
+      edit.textContent = tl("编辑源码");
+      edit.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      edit.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); enter(view, wrap); });
+      sum.append(edit);
+    }
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "cm-details-body";
+    det.append(sum, bodyEl);
+    wrap.append(det);
+    this.root = createRoot(bodyEl);
+    const mdEl = createElement(Markdown, { text: this.body, className: "embed-md" });
+    this.root.render(createElement(MarkdownHost.Provider, {
+      value: {
+        fullTables: true,
+        openNote: this.o.openLink,
+        ...(this.o.library ? { view: (source: string) => createElement(DataView, { source, network: this.o.library!.table }) } : {}),
+      },
+    }, mdEl));
+    this.resize = observeResize(wrap, view);
+    return wrap;
+  }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// <div align="…">…</div> / <p align="…">…</p>：安全对齐容器
+class AlignBlockWidget extends WidgetType {
+  root: Root | null = null;
+  private resize: ResizeObserver | null = null;
+  constructor(
+    readonly align: SafeAlign,
+    readonly body: string,
+    readonly readOnly: boolean,
+    readonly o: LiveOptions,
+  ) { super(); }
+  eq(o: AlignBlockWidget) { return o.align === this.align && o.body === this.body && o.readOnly === this.readOnly; }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-align-block";
+    wrap.style.textAlign = this.align;
+    wrap.addEventListener("mousedown", (e) => {
+      if (this.readOnly) return;
+      if ((e.target as HTMLElement).closest("a, button, img, summary, details")) { e.stopPropagation(); return; }
+      e.preventDefault();
+      enter(view, wrap);
+    });
+    const bodyEl = document.createElement("div");
+    wrap.append(bodyEl);
+    this.root = createRoot(bodyEl);
+    const mdEl = createElement(Markdown, { text: this.body, className: "embed-md" });
+    this.root.render(createElement(MarkdownHost.Provider, {
+      value: {
+        fullTables: true,
+        openNote: this.o.openLink,
+        ...(this.o.library ? { view: (source: string) => createElement(DataView, { source, network: this.o.library!.table }) } : {}),
+      },
+    }, mdEl));
+    this.resize = observeResize(wrap, view);
+    return wrap;
+  }
+  destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// <!-- 多行 HTML 注释 -->：编辑态收起成一行提示，只读态隐藏
+class HtmlCommentWidget extends WidgetType {
+  constructor(readonly lines: number, readonly readOnly: boolean) { super(); }
+  eq(o: HtmlCommentWidget) { return o.lines === this.lines && o.readOnly === this.readOnly; }
+  toDOM(view: EditorView) {
+    const d = document.createElement("div");
+    if (this.readOnly) { d.className = "cm-comment-hidden"; return d; }
+    d.className = "cm-comment-block";
+    d.textContent = tl("<!-- 注释（{n} 行，阅读时不显示）-->", { n: this.lines });
+    d.addEventListener("mousedown", (e) => { e.preventDefault(); enter(view, d); });
+    return d;
+  }
+  ignoreEvent() { return true; }
+}
+
+/// 独立的 <hr> / <hr/>
+class HtmlHrWidget extends WidgetType {
+  eq() { return true; }
+  toDOM(view: EditorView) {
+    const d = document.createElement("div");
+    d.className = "cm-hr-block";
+    d.append(document.createElement("hr"));
+    d.addEventListener("mousedown", (e) => { e.preventDefault(); enter(view, d); });
+    return d;
+  }
   ignoreEvent() { return true; }
 }
 
@@ -344,9 +606,9 @@ export class EmbedWidget extends WidgetType {
 /// 一行表格 → 单元格（去掉首尾的 |，\| 不算分隔，行内代码里的 | 也不算）
 export const tableCells = splitRow;
 
-/// 单元格里的行内 Markdown：加粗、斜体、删除线、高亮、行内代码、公式、[[双链]]、[链接](地址)
+/// 单元格里的行内 Markdown：加粗、斜体、删除线、高亮、行内代码、公式、[[双链]]、[链接](地址)、安全行内 HTML
 export function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
-  const re = /(`[^`]+`)|(\*\*|__)(.+?)\2|(~~)(.+?)~~|(==)(.+?)==|(?<![*\w])([*_])([^*_]+?)\8(?![*\w])|(!?)\[\[([^\[\]]+?)\]\]|\[([^\]]*)\]\(([^)\s]+)\)|\$([^$\n]+?)\$|<br\s*\/?>/g;
+  const re = /(`[^`]+`)|(\*\*|__)(.+?)\2|(~~)(.+?)~~|(==)(.+?)==|(?<![*\w])([*_])([^*_]+?)\8(?![*\w])|(!?)\[\[([^\[\]]+?)\]\]|\[([^\]]*)\]\(([^)\s]+)\)|\$([^$\n]+?)\$|<br\s*\/?>|<!--[\s\S]*?-->|<span\s+style\s*=\s*(["'])([^"'<>]*)\15\s*>([^<]*)<\/span>|<a\b([^>]*)>([^<]*)<\/a>|<([a-z][a-z0-9]*)\b[^>]*>([^<]*)<\/\20\s*>/gi;
   let last = 0;
   for (const m of text.matchAll(re)) {
     const i = m.index ?? 0;
@@ -382,7 +644,48 @@ export function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
       const s = document.createElement("span");
       s.innerHTML = renderMath(m[14], false);
       into.append(s);
-    } else into.append(document.createElement("br"));
+    } else if (m[0].startsWith("<!--")) {
+      // HTML 注释在预览态隐藏
+    } else if (m[16] !== undefined) {
+      const style = safeStyle(m[16]);
+      if (style) {
+        const s = document.createElement("span");
+        s.setAttribute("style", style);
+        if (m[17]) renderInline(m[17], s, o);
+        else s.className = "cm-styled-empty";
+        into.append(s);
+      } else {
+        into.append(m[0]);
+      }
+    } else if (m[18] !== undefined) {
+      const anchor = parseSafeAnchorOpen(`<a ${m[18]}>`);
+      if (anchor) {
+        const a = document.createElement("a");
+        a.className = "cm-link";
+        renderInline(m[19] ?? "", a, o);
+        const href = anchor.href;
+        a.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+        a.addEventListener("click", (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (isExternalLink(href)) openExternal(href);
+          else o.openLink(decodeSafe(href).replace(/^\.\//, "").replace(/#.*$/, ""));
+        });
+        into.append(a);
+      } else {
+        into.append(m[0]);
+      }
+    } else if (m[20] !== undefined) {
+      const tag = m[20].toLowerCase();
+      if (SAFE_INLINE_TAGS.has(tag)) {
+        const el = document.createElement(tag);
+        renderInline(m[21] ?? "", el, o);
+        into.append(el);
+      } else {
+        into.append(m[0]);
+      }
+    } else {
+      into.append(document.createElement("br"));
+    }
   }
   if (last < text.length) into.append(text.slice(last));
 }
@@ -892,6 +1195,12 @@ type ParsedBlock =
   | { kind: "fence"; from: number; to: number; lang: string; code: string }
   | { kind: "math"; from: number; to: number; src: string }
   | { kind: "comment"; from: number; to: number; lines: number }
+  | { kind: "html-comment"; from: number; to: number; lines: number }
+  | { kind: "html-svg"; from: number; to: number; svg: string; title: string; caption: string; align: SafeAlign | null }
+  | { kind: "html-figure-img"; from: number; to: number; img: SafeImgSpec; caption: string; align: SafeAlign | null }
+  | { kind: "html-details"; from: number; to: number; summary: string; body: string; open: boolean }
+  | { kind: "html-align"; from: number; to: number; align: SafeAlign; body: string }
+  | { kind: "html-hr"; from: number; to: number }
   | { kind: "embed"; from: number; to: number; raw: string; target: string }
   | { kind: "callout"; from: number; to: number; bodyFrom: number; flag: "-" | "+" }
   | { kind: "jot"; pos: number; text: string };
@@ -910,6 +1219,7 @@ interface BlockFieldState {
 export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: () => NoteMeta | null): ScannedDoc {
   const doc = state.doc;
   const blocks: ParsedBlock[] = [];
+  const tableBlocks: { kind: "table"; from: number; to: number; source: string }[] = [];
   let pageProps: Record<string, PropValue> = {};
 
   // 表格：用语法树（GFM）
@@ -918,7 +1228,7 @@ export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: (
       if (n.name === "FencedCode" || n.name === "CodeBlock") return false;
       if (n.name !== "Table") return;
       const from = doc.lineAt(n.from).from, to = doc.lineAt(n.to).to;
-      blocks.push({ kind: "table", from, to, source: doc.sliceString(from, to) });
+      tableBlocks.push({ kind: "table", from, to, source: doc.sliceString(from, to) });
       return false;
     },
   });
@@ -937,6 +1247,9 @@ export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: (
       blocks.push({ kind: "frontmatter", from: 0, to, fm: block.fm, props, entries });
     }
   }
+
+  const lineText = (i: number) => doc.line(i).text;
+  const sliceLines = (a: number, b: number) => doc.sliceString(doc.line(a).from, doc.line(b).to);
 
   while (ln <= doc.lines) {
     const line = doc.line(ln);
@@ -991,6 +1304,20 @@ export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: (
         continue;
       }
     }
+    // 安全块级 HTML（<!-- -->、<hr>、<figure>、<svg>、<details>、<div/p align>）
+    const htmlBlock = matchSafeHtmlBlockAt(doc.lines, lineText, sliceLines, ln);
+    if (htmlBlock) {
+      const from = doc.line(htmlBlock.startLine).from;
+      const to = doc.line(htmlBlock.endLine).to;
+      if (htmlBlock.kind === "html-comment") blocks.push({ kind: "html-comment", from, to, lines: htmlBlock.lines });
+      else if (htmlBlock.kind === "html-hr") blocks.push({ kind: "html-hr", from, to });
+      else if (htmlBlock.kind === "html-svg") blocks.push({ kind: "html-svg", from, to, svg: htmlBlock.svg, title: htmlBlock.title, caption: htmlBlock.caption, align: htmlBlock.align });
+      else if (htmlBlock.kind === "html-figure-img") blocks.push({ kind: "html-figure-img", from, to, img: htmlBlock.img, caption: htmlBlock.caption, align: htmlBlock.align });
+      else if (htmlBlock.kind === "html-details") blocks.push({ kind: "html-details", from, to, summary: htmlBlock.summary, body: htmlBlock.body, open: htmlBlock.open });
+      else if (htmlBlock.kind === "html-align") blocks.push({ kind: "html-align", from, to, align: htmlBlock.align, body: htmlBlock.body });
+      ln = htmlBlock.endLine + 1;
+      continue;
+    }
     // 整行的嵌入 ![[笔记]]（图片由行内处理）
     const em = /^\s*!\[\[([^\[\]\n|]+?)(?:\|[^\[\]\n]*)?\]\]\s*$/.exec(t);
     if (em) {
@@ -1012,6 +1339,12 @@ export function scanStructuralBlocks(state: EditorState, o: LiveOptions, host: (
       continue;
     }
     ln++;
+  }
+
+  // 合并 GFM 表格（排除已被外层 HTML 块如 <details>/<div align> 包裹的表格，避免替换区间重叠）
+  const ranged = blocks.filter((b): b is Exclude<ParsedBlock, { kind: "jot" }> => b.kind !== "jot");
+  for (const tb of tableBlocks) {
+    if (!ranged.some((b) => tb.from < b.to && tb.to > b.from)) blocks.push(tb);
   }
 
   // 「## 随手记」「## 随心聊」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
@@ -1051,6 +1384,10 @@ function computeBlockMask(blocks: ParsedBlock[], state: EditorState, toggled: nu
     } else if (b.kind === "embed") {
       const emFile = !o.library && isHtmlFile(b.target) ? fileByName(b.target, hostNote?.path) : undefined;
       mask += touched(b.from, b.to) ? "1" : `0[${emFile ? `${emFile.id}:${emFile.rev}:${emFile.hash}` : "-"}]`;
+    } else if (b.kind === "html-figure-img") {
+      const isExt = /^https?:|^data:|^blob:/i.test(b.img.src);
+      const key = isExt ? `ext:${b.img.src}` : (o.imageKey?.(decodeSafe(b.img.src)) ?? b.img.src);
+      mask += touched(b.from, b.to) ? "1" : `0[${key}]`;
     } else {
       mask += touched(b.from, b.to) ? "1" : "0";
     }
@@ -1099,6 +1436,31 @@ function buildDecorations(scanned: ScannedDoc, state: EditorState, o: LiveOption
         break;
       case "comment":
         if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new CommentWidget(b.lines), block: true }).range(b.from, b.to));
+        break;
+      case "html-comment":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new HtmlCommentWidget(b.lines, ro), block: true }).range(b.from, b.to));
+        break;
+      case "html-hr":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new HtmlHrWidget(), block: true }).range(b.from, b.to));
+        break;
+      case "html-svg":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new InlineSvgWidget(b.svg, b.title, b.caption, b.align, ro), block: true }).range(b.from, b.to));
+        break;
+      case "html-figure-img": {
+        if (touched(b.from, b.to)) break;
+        const isExt = /^https?:/i.test(b.img.src);
+        const isDirect = /^data:|^blob:/i.test(b.img.src);
+        const decoded = isExt || isDirect ? b.img.src : decodeSafe(b.img.src);
+        const srcPromise = isDirect ? Promise.resolve(b.img.src) : isExt ? (o.library ? null : Promise.resolve(b.img.src)) : o.imageURL(decoded);
+        const key = isExt || isDirect ? `ext:${b.img.src}` : (o.imageKey?.(decoded) ?? `local:${decoded}`);
+        decos.push(Decoration.replace({ widget: new FigureImgWidget(b.img, b.caption, b.align, srcPromise, key, ro, o.onImageClick), block: true }).range(b.from, b.to));
+        break;
+      }
+      case "html-details":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new DetailsWidget(b.summary, b.body, b.open, ro, o), block: true }).range(b.from, b.to));
+        break;
+      case "html-align":
+        if (!touched(b.from, b.to)) decos.push(Decoration.replace({ widget: new AlignBlockWidget(b.align, b.body, ro, o), block: true }).range(b.from, b.to));
         break;
       case "embed": {
         if (touched(b.from, b.to)) break;
