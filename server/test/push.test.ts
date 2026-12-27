@@ -169,5 +169,55 @@ test("dispatchPushBatch returns expired APNs and UNREGISTERED FCM tokens for cle
     { kind: "im", title: "Hi", body: "test", extra: { kind: "im" } },
     fakeFetch,
   );
-  assert.deepEqual(invalid, ["d".repeat(64), "fcmDeadToken_123456789012345678901234567890"]);
+  assert.deepEqual([...invalid].sort(), ["d".repeat(64), "fcmDeadToken_123456789012345678901234567890"].sort());
+});
+
+test("dispatchPushBatch ignores generic FCM 404, refreshes on 401, and falls back to APNs alert when VoIP fails", async () => {
+  resetPushTokenCachesForTest();
+  const { apnsPem, fcmPem } = await generateTestKeys();
+  const cfg: MultiPushConfig = {
+    apns: { key: apnsPem, keyId: "KEY123", teamId: "TEAM456", topic: "ai.ardelva.app" },
+    fcm: { projectId: "ardelva-prod", clientEmail: "push@ardelva-prod.iam.gserviceaccount.com", privateKey: fcmPem },
+  };
+  let oauthCount = 0;
+  let fcmAttempts = 0;
+  const hitUrls: string[] = [];
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    hitUrls.push(url);
+    if (url.includes("oauth2.googleapis.com")) {
+      oauthCount++;
+      return new Response(JSON.stringify({ access_token: `ya29.tok-${oauthCount}`, expires_in: 3600 }), { status: 200 });
+    }
+    if (url.includes("fcm.googleapis.com")) {
+      fcmAttempts++;
+      // 首次 401 应刷新令牌重试；第二次返回无 UNREGISTERED 的通用 404（项目配置错误）不应删令牌
+      if (fcmAttempts === 1) return new Response(JSON.stringify({ error: { status: "UNAUTHENTICATED" } }), { status: 401 });
+      return new Response(JSON.stringify({ error: { status: "NOT_FOUND", message: "Project not found" } }), { status: 404 });
+    }
+    if (url.endsWith("b".repeat(64))) {
+      // VoIP 令牌失效 -> 必须回退给同 session 的标准 APNs alert
+      return new Response(JSON.stringify({ reason: "Unregistered" }), { status: 410 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const invalid = await dispatchPushBatch(
+    cfg,
+    [
+      { token: "a".repeat(64), environment: "production", sessionId: "ios-1", channel: "apns", platform: "ios" },
+      { token: "b".repeat(64), environment: "production", sessionId: "ios-1", channel: "apns_voip", platform: "ios" },
+      { token: "fcmKeepAliveToken_1234567890123456789012345", environment: "production", sessionId: "and-1", channel: "fcm", platform: "android" },
+    ],
+    {
+      kind: "call_invite",
+      title: "Alice",
+      body: "邀请你进行语音通话",
+      extra: { kind: "call_invite", meetingId: "m-fallback" },
+    },
+    fakeFetch,
+  );
+  assert.deepEqual(invalid, ["b".repeat(64)], "普通 FCM 404 不得误删令牌，仅删除已失效 VoIP 令牌");
+  assert.equal(oauthCount, 2, "FCM 401 应刷新 OAuth2 令牌并重试一次");
+  assert.equal(fcmAttempts, 2);
+  assert.ok(hitUrls.some((u) => u.endsWith("a".repeat(64))), "同 Session VoIP 失效后应回退投递 APNs Alert");
 });

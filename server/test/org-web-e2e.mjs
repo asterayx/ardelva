@@ -27,7 +27,7 @@ try {
   const example = page.getByRole("dialog");
   await example.getByText(/29 名无法登录/).waitFor();
   await example.getByRole("button",{name:"创建示例组织"}).click();
-  await page.getByText("海棠项目 · 示例组织", {exact:true}).waitFor();
+  await page.getByRole("heading", { name: "海棠项目 · 示例组织", exact: true }).waitFor();
   await page.getByText(/其中 29 名为示例成员/).waitFor();
   await page.getByText(/30 \/ 200/).waitFor();
   assert.equal(await page.getByTitle("移出组织").count(),0);

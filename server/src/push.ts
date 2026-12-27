@@ -101,6 +101,13 @@ function stripPem(pem: string): Uint8Array {
   return base64ToBytes(body);
 }
 
+async function keyFingerprint(material: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(material)));
+  let hex = "";
+  for (let i = 0; i < 12; i++) hex += digest[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
 let apnsJwtCache: { cacheKey: string; jwt: string; at: number } | undefined;
 let fcmAccessCache: { cacheKey: string; token: string; expAt: number } | undefined;
 
@@ -109,9 +116,10 @@ export function resetPushTokenCachesForTest() {
   fcmAccessCache = undefined;
 }
 
-export async function createApnsJwt(keyP8: string, keyId: string, teamId: string): Promise<string> {
-  const cacheKey = `${teamId}:${keyId}:${keyP8.length}`;
-  if (apnsJwtCache && apnsJwtCache.cacheKey === cacheKey && Date.now() - apnsJwtCache.at < 50 * 60_000) {
+export async function createApnsJwt(keyP8: string, keyId: string, teamId: string, forceRefresh = false): Promise<string> {
+  const fp = await keyFingerprint(keyP8);
+  const cacheKey = `${teamId}:${keyId}:${fp}`;
+  if (!forceRefresh && apnsJwtCache && apnsJwtCache.cacheKey === cacheKey && Date.now() - apnsJwtCache.at < 50 * 60_000) {
     return apnsJwtCache.jwt;
   }
   const key = await crypto.subtle.importKey(
@@ -162,9 +170,11 @@ export async function createFcmServiceAccountJwt(clientEmail: string, privateKey
 async function getFcmAccessToken(
   cfg: { projectId: string; clientEmail: string; privateKey: string },
   fetchFn: typeof fetch,
+  forceRefresh = false,
 ): Promise<string> {
-  const cacheKey = `${cfg.projectId}:${cfg.clientEmail}:${cfg.privateKey.length}`;
-  if (fcmAccessCache && fcmAccessCache.cacheKey === cacheKey && Date.now() < fcmAccessCache.expAt) {
+  const fp = await keyFingerprint(cfg.privateKey);
+  const cacheKey = `${cfg.projectId}:${cfg.clientEmail}:${fp}`;
+  if (!forceRefresh && fcmAccessCache && fcmAccessCache.cacheKey === cacheKey && Date.now() < fcmAccessCache.expAt) {
     return fcmAccessCache.token;
   }
   const assertion = await createFcmServiceAccountJwt(cfg.clientEmail, cfg.privateKey);
@@ -197,33 +207,41 @@ async function sendApnsAlert(
 ): Promise<boolean> {
   if (!apnsConfigured(cfg)) return true;
   const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
-  const jwt = await createApnsJwt(cfg.key, cfg.keyId, cfg.teamId);
-  const headers: Record<string, string> = {
-    authorization: `bearer ${jwt}`,
-    "apns-topic": cfg.topic,
-    "apns-push-type": "alert",
-    "apns-priority": "10",
-    "content-type": "application/json",
-  };
-  if (msg.ttlSec && msg.ttlSec > 0) {
-    headers["apns-expiration"] = String(Math.floor(Date.now() / 1000) + msg.ttlSec);
-  }
-  const resp = await fetchFn(`https://${host}/3/device/${device.token}`, {
-    signal: AbortSignal.timeout(15_000),
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      aps: {
-        alert: { title: msg.title, body: msg.body },
-        sound: "default",
-        "thread-id": String(msg.extra.convId ?? ""),
-      },
-      ...msg.extra,
-    }),
+  const body = JSON.stringify({
+    aps: {
+      alert: { title: msg.title, body: msg.body },
+      sound: "default",
+      "thread-id": String(msg.extra.convId ?? ""),
+    },
+    ...msg.extra,
   });
-  if (resp.status === 410 || resp.status === 400) {
-    const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
-    if (resp.status === 410 || reason === "BadDeviceToken") return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const jwt = await createApnsJwt(cfg.key, cfg.keyId, cfg.teamId, attempt > 0);
+    const headers: Record<string, string> = {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": cfg.topic,
+      "apns-push-type": "alert",
+      "apns-priority": "10",
+      "content-type": "application/json",
+    };
+    if (msg.ttlSec && msg.ttlSec > 0) {
+      headers["apns-expiration"] = String(Math.floor(Date.now() / 1000) + msg.ttlSec);
+    }
+    const resp = await fetchFn(`https://${host}/3/device/${device.token}`, {
+      signal: AbortSignal.timeout(15_000),
+      method: "POST",
+      headers,
+      body,
+    });
+    if ((resp.status === 401 || resp.status === 403) && attempt === 0) {
+      apnsJwtCache = undefined;
+      continue;
+    }
+    if (resp.status === 410 || resp.status === 400) {
+      const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
+      if (resp.status === 410 || reason === "BadDeviceToken") return false;
+    }
+    return true;
   }
   return true;
 }
@@ -238,30 +256,38 @@ async function sendApnsVoip(
   // Apple PushKit 政策：VoIP 推送通道严禁发送非通话消息
   if (msg.kind !== "call_invite" && msg.kind !== "call_handled") return true;
   const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
-  const jwt = await createApnsJwt(cfg.key, cfg.keyId, cfg.teamId);
   const voipTopic = cfg.voipTopic?.trim() || `${cfg.topic}.voip`;
   const ttl = msg.ttlSec ?? (msg.kind === "call_invite" ? 45 : 15);
-  const resp = await fetchFn(`https://${host}/3/device/${device.token}`, {
-    signal: AbortSignal.timeout(15_000),
-    method: "POST",
-    headers: {
-      authorization: `bearer ${jwt}`,
-      "apns-topic": voipTopic,
-      "apns-push-type": "voip",
-      "apns-priority": "10",
-      "apns-expiration": String(Math.floor(Date.now() / 1000) + ttl),
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      kind: msg.kind,
-      title: msg.title,
-      body: msg.body,
-      ...msg.extra,
-    }),
+  const body = JSON.stringify({
+    kind: msg.kind,
+    title: msg.title,
+    body: msg.body,
+    ...msg.extra,
   });
-  if (resp.status === 410 || resp.status === 400) {
-    const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
-    if (resp.status === 410 || reason === "BadDeviceToken") return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const jwt = await createApnsJwt(cfg.key, cfg.keyId, cfg.teamId, attempt > 0);
+    const resp = await fetchFn(`https://${host}/3/device/${device.token}`, {
+      signal: AbortSignal.timeout(15_000),
+      method: "POST",
+      headers: {
+        authorization: `bearer ${jwt}`,
+        "apns-topic": voipTopic,
+        "apns-push-type": "voip",
+        "apns-priority": "10",
+        "apns-expiration": String(Math.floor(Date.now() / 1000) + ttl),
+        "content-type": "application/json",
+      },
+      body,
+    });
+    if ((resp.status === 401 || resp.status === 403) && attempt === 0) {
+      apnsJwtCache = undefined;
+      continue;
+    }
+    if (resp.status === 410 || resp.status === 400) {
+      const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
+      if (resp.status === 410 || reason === "BadDeviceToken") return false;
+    }
+    return true;
   }
   return true;
 }
@@ -284,7 +310,6 @@ async function sendFcmPush(
   fetchFn: typeof fetch,
 ): Promise<boolean> {
   if (!fcmConfigured(cfg)) return true;
-  const accessToken = await getFcmAccessToken(cfg, fetchFn);
   const isCallSignal = msg.kind === "call_invite" || msg.kind === "call_handled";
   const data = stringifyData({
     kind: msg.kind,
@@ -314,31 +339,53 @@ async function sendFcmPush(
   if (!isCallSignal) {
     fcmMessage.notification = { title: msg.title, body: msg.body };
   }
+  const payload = JSON.stringify({ message: fcmMessage });
 
-  const resp = await fetchFn(
-    `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/messages:send`,
-    {
-      signal: AbortSignal.timeout(15_000),
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        "content-type": "application/json",
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const accessToken = await getFcmAccessToken(cfg, fetchFn, attempt > 0);
+    const resp = await fetchFn(
+      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/messages:send`,
+      {
+        signal: AbortSignal.timeout(15_000),
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: payload,
       },
-      body: JSON.stringify({ message: fcmMessage }),
-    },
-  );
-  if (resp.status === 404 || resp.status === 400) {
-    const errBody = (await resp.json().catch(() => ({}))) as {
-      error?: { status?: string; details?: Array<{ errorCode?: string }> };
-    };
-    const status = errBody.error?.status;
-    const fcmCode = errBody.error?.details?.find((d) => d.errorCode)?.errorCode;
-    if (resp.status === 404 || status === "NOT_FOUND" || fcmCode === "UNREGISTERED") return false;
+    );
+    if ((resp.status === 401 || resp.status === 403) && attempt === 0) {
+      fcmAccessCache = undefined;
+      continue;
+    }
+    if (resp.status === 404 || resp.status === 400) {
+      const errBody = (await resp.json().catch(() => ({}))) as {
+        error?: { status?: string; details?: Array<{ errorCode?: string }> };
+      };
+      const fcmCode = errBody.error?.details?.find((d) => d.errorCode)?.errorCode;
+      // P1-13：仅当 FCM 明确返回 UNREGISTERED（设备令牌已注销）时删令牌，避免项目配置错误导致的普通 404 误删全体设备
+      if (fcmCode === "UNREGISTERED") return false;
+    }
+    return true;
   }
   return true;
 }
 
 // MARK: 统一多通道路由
+
+const PUSH_CONCURRENCY = 6;
+
+async function runBounded<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
+  let idx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const cur = items[idx++];
+      await worker(cur);
+    }
+  });
+  await Promise.all(runners);
+}
 
 /// 向目标设备集合路由推送，返回已失效需要删除的设备 token 列表。
 export async function dispatchPushBatch(
@@ -350,34 +397,48 @@ export async function dispatchPushBatch(
   if (!devices.length || !anyPushConfigured(cfg)) return [];
   const invalidTokens: string[] = [];
 
-  // 统计哪些会话（或全局）已登记 APNs VoIP 令牌，避免同一台 iOS 设备同时弹出普通通知与 CallKit 来电界面
-  const voipSessions = new Set<string>();
-  let hasAnyVoip = false;
+  // P2-04：先尝试推送 VoIP 通道；同一 Session 下若 VoIP 令牌失效（410/BadDeviceToken），回退到同 Session 的 APNs Alert 兜底
+  const voipDevices: PushDevice[] = [];
+  const otherDevices: PushDevice[] = [];
   for (const d of devices) {
-    if ((d.channel ?? "apns") === "apns_voip") {
-      hasAnyVoip = true;
-      if (d.sessionId) voipSessions.add(d.sessionId);
-    }
+    if ((d.channel ?? "apns") === "apns_voip") voipDevices.push(d);
+    else otherDevices.push(d);
   }
 
-  for (const d of devices) {
+  const succeededVoipSessions = new Set<string>();
+  let anyVoipSucceeded = false;
+
+  if (voipDevices.length && (msg.kind === "call_invite" || msg.kind === "call_handled")) {
+    await runBounded(voipDevices, PUSH_CONCURRENCY, async (d) => {
+      try {
+        const ok = await sendApnsVoip(cfg.apns ?? {}, d, msg, fetchFn);
+        if (!ok) {
+          invalidTokens.push(d.token);
+        } else {
+          anyVoipSucceeded = true;
+          if (d.sessionId) succeededVoipSessions.add(d.sessionId);
+        }
+      } catch (e) {
+        console.error(`push failed (apns_voip/${msg.kind})`, e);
+      }
+    });
+  }
+
+  await runBounded(otherDevices, PUSH_CONCURRENCY, async (d) => {
     const channel: PushChannel = d.channel ?? "apns";
     try {
       let ok = true;
       if (channel === "selfhost") {
         // 非 GMS / 国产 Android 自建保活：依赖 OrgHub WS 与客户端前景保活服务，不走 APNs/FCM
-        continue;
-      } else if (channel === "apns_voip") {
-        if (msg.kind !== "call_invite" && msg.kind !== "call_handled") continue;
-        ok = await sendApnsVoip(cfg.apns ?? {}, d, msg, fetchFn);
+        return;
       } else if (channel === "fcm") {
         ok = await sendFcmPush(cfg.fcm ?? {}, d, msg, fetchFn);
       } else {
         // 标准 APNs Alert
-        if (msg.kind === "call_handled") continue;
+        if (msg.kind === "call_handled") return;
         if (msg.kind === "call_invite") {
-          const coveredByVoip = d.sessionId ? voipSessions.has(d.sessionId) : hasAnyVoip;
-          if (coveredByVoip) continue;
+          const coveredByVoip = d.sessionId ? succeededVoipSessions.has(d.sessionId) : anyVoipSucceeded;
+          if (coveredByVoip) return;
         }
         ok = await sendApnsAlert(cfg.apns ?? {}, d, msg, fetchFn);
       }
@@ -385,6 +446,6 @@ export async function dispatchPushBatch(
     } catch (e) {
       console.error(`push failed (${channel}/${msg.kind})`, e);
     }
-  }
+  });
   return invalidTokens;
 }

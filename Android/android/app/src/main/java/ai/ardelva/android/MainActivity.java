@@ -222,6 +222,15 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        // P1-14：首次 WebRTC 授出 RECORD_AUDIO 权限后，补启此前因未授权跳过的通话前台服务
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            HuddleCallService.retryPendingStart(this);
+        }
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         // 启动时 BridgeActivity 也会用启动它的 Intent 调这里，那时已经按它打开了，不再重启
         boolean launch = intent == getIntent();

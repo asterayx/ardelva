@@ -22,7 +22,7 @@ import { APIError } from "../lib/api";
 import { t } from "../lib/i18n";
 import { HuddleAPI, canStartScreenShare, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
-import { shell, shellAudioRoute, type ShellAudioRoute } from "../lib/shell";
+import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
 import "./huddle.css";
 
@@ -250,7 +250,19 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   const [noteMeetingId, setNoteMeetingId] = useState<string | null>(null);
   const [noteId, setNoteId] = useState<string | null>(null);
   const [noteBusy, setNoteBusy] = useState(false);
+  const noteMeetingIdRef = useRef<string | null>(null);
+  const callAliveRef = useRef(true);
   const noteRecording = !!noteMeetingId && recorder.meetingId === noteMeetingId;
+
+  const stopBoundNoteRecorder = useCallback(() => {
+    const boundId = noteMeetingIdRef.current;
+    if (!boundId) return;
+    noteMeetingIdRef.current = null;
+    setNoteMeetingId(null);
+    if (useRecorder.getState().meetingId === boundId) {
+      void useRecorder.getState().stop().catch(() => undefined);
+    }
+  }, []);
 
   const canShare = canStartScreenShare() && call.rtc.canScreenShare;
   const startedAt = call.meeting.startedAt || call.meeting.createdAt;
@@ -312,8 +324,16 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   // 建立 LiveKit 连接
   useEffect(() => {
     let alive = true;
+    callAliveRef.current = true;
     const room = new Room({ adaptiveStream: true, dynacast: true });
     roomRef.current = room;
+    let hb: number | null = null;
+    const stopHeartbeat = () => {
+      if (hb !== null) {
+        clearInterval(hb);
+        hb = null;
+      }
+    };
 
     const refresh = () => { if (alive) rebuildTracks(room); };
     const onLocalUnpub = (pub: LocalTrackPublication) => {
@@ -337,6 +357,9 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       .on(RoomEvent.Reconnecting, () => { if (alive) setConnState("reconnecting"); })
       .on(RoomEvent.Reconnected, () => { if (alive) { setConnState("connected"); refresh(); } })
       .on(RoomEvent.Disconnected, () => {
+        // P1-11 / P0-08：永久断线时立即停止心跳续租，并终止绑定到当前通话的纪要麦克风采集
+        stopHeartbeat();
+        stopBoundNoteRecorder();
         if (alive) setConnState("error");
       });
 
@@ -346,30 +369,56 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
         if (!alive) { void room.disconnect(); return; }
         setConnState("connected");
         setConnError(null);
-        await room.localParticipant.setMicrophoneEnabled(true).catch(() => undefined);
+        // 仅在真正连接成功后启动 30 秒续租心跳
+        hb = window.setInterval(() => {
+          void HuddleAPI.heartbeat(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
+        }, 30_000);
+        await room.localParticipant.setMicrophoneEnabled(true)
+          .then(() => {
+            // P1-14：麦克风权限授出后重试启动 Android 前台通话服务（避免首次未授权时启动失败后缺失前台通知）
+            if (alive) {
+              void shellHuddle(true, {
+                title: call.channelName,
+                path: `/team/${encodeURIComponent(call.orgId)}/c/${encodeURIComponent(call.channelId)}`,
+              });
+            }
+          })
+          .catch(() => undefined);
         if (call.initialVideo) {
           await room.localParticipant.setCameraEnabled(true).catch(() => undefined);
         }
         refresh();
       } catch (e) {
+        stopHeartbeat();
+        stopBoundNoteRecorder();
         if (!alive) return;
         setConnState("error");
         setConnError(errorText(e));
       }
     })();
 
-    // 每 30 秒续租心跳（无 Webhook 时由服务端 DO alarm 兜底收敛）
-    const hb = window.setInterval(() => {
-      void HuddleAPI.heartbeat(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
-    }, 30_000);
-
     return () => {
       alive = false;
-      clearInterval(hb);
+      callAliveRef.current = false;
+      stopHeartbeat();
+      stopBoundNoteRecorder();
       roomRef.current = null;
       void room.disconnect();
     };
-  }, [call.orgId, call.channelId, call.meeting.id, call.rtc.url, call.rtc.token, call.initialVideo, rebuildTracks]);
+  }, [call.orgId, call.channelId, call.channelName, call.meeting.id, call.rtc.url, call.rtc.token, call.initialVideo, rebuildTracks, stopBoundNoteRecorder]);
+
+  // P0-08：若服务端将当前会议置为结束或将自己踢出，立刻停止对应纪要录制
+  useEffect(() => {
+    const mePart = call.meeting.participants.find((p) => p.actorId === call.rtc.identity);
+    if (
+      call.meeting.status === "ended"
+      || call.meeting.status === "missed"
+      || call.meeting.status === "declined"
+      || mePart?.state === "kicked"
+    ) {
+      stopBoundNoteRecorder();
+    }
+  }, [call.meeting.status, call.meeting.participants, call.rtc.identity, stopBoundNoteRecorder]);
 
   // 被他人抢占屏幕共享时立刻停止本地推流
   useEffect(() => {
@@ -447,7 +496,11 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     setNoteBusy(true);
     try {
       if (noteRecording && noteMeetingId && noteId) {
-        await useRecorder.getState().stop();
+        const targetNoteMeetingId = noteMeetingId;
+        noteMeetingIdRef.current = null;
+        if (useRecorder.getState().meetingId === targetNoteMeetingId) {
+          await useRecorder.getState().stop();
+        }
         const title = `${call.channelName} · ${t("通话纪要")}`;
         await HuddleAPI.publishSummary(call.orgId, call.channelId, call.meeting.id, {
           title,
@@ -457,15 +510,29 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
         toast(t("通话纪要卡片已发送到会话"));
         setNoteMeetingId(null);
       } else {
+        const boundCallId = call.meeting.id;
         const title = `${call.channelName} · ${t("通话纪要")}`;
         const opened = await MeetingsAPI.open({
           title,
           start: Date.now(),
           attendees: call.meeting.participants.map((p) => p.name),
         });
+        if (!callAliveRef.current || useHuddleStore.getState().activeCall?.meeting.id !== boundCallId) {
+          return;
+        }
+        noteMeetingIdRef.current = opened.meeting.id;
         setNoteMeetingId(opened.meeting.id);
         setNoteId(opened.meeting.noteId);
         await useRecorder.getState().start(opened.meeting, false);
+        // P0-08：若启动录音的异步窗口内通话已远端结束/被踢/卸载，立刻停止刚启动的采集，且绝不误停其他录音
+        if (!callAliveRef.current || useHuddleStore.getState().activeCall?.meeting.id !== boundCallId) {
+          if (useRecorder.getState().meetingId === opened.meeting.id) {
+            await useRecorder.getState().stop().catch(() => undefined);
+          }
+          noteMeetingIdRef.current = null;
+          setNoteMeetingId(null);
+          return;
+        }
         toast(t("已开启通话纪要录制"));
       }
     } catch (e) {
@@ -476,17 +543,13 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   };
 
   const handleLeave = async () => {
-    if (noteRecording) {
-      await useRecorder.getState().stop().catch(() => undefined);
-    }
+    stopBoundNoteRecorder();
     await leaveCall();
   };
 
   const handleEndAll = async () => {
     if (!await ask(t("结束全员通话？所有参与者将被移出房间。"), { confirm: t("结束通话"), danger: true })) return;
-    if (noteRecording) {
-      await useRecorder.getState().stop().catch(() => undefined);
-    }
+    stopBoundNoteRecorder();
     await endCall();
   };
 

@@ -1,6 +1,6 @@
 // 团队一级模块：消息（1:1 / 群聊 / 部门群）、通讯录（复用 MemberTree / RosterEditor）与组织管理
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
@@ -19,7 +19,7 @@ import {
   type AssistantInboxItem, type MemberAssistantInfo, type MyOrgs,
   type OrgAssistantsState, type OrgBotInfo, type OrgGroup, type OrgMember,
 } from "../lib/orgs";
-import { ImAPI, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMessage } from "../lib/im";
+import { ImAPI, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMember, type ImMessage } from "../lib/im";
 import { useHuddleStore } from "../lib/huddle";
 import { orgSync } from "../lib/orgSync";
 import { Modal, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
@@ -30,6 +30,20 @@ import "./team.css";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "😂", "👀"];
 const INLINE_IMG_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+// P2-01：Zustand 5 selector 必须返回稳定引用，禁止内联 `?? []`
+const EMPTY_MESSAGES: ImMessage[] = [];
+const EMPTY_MEMBERS: ImMember[] = [];
+
+interface ChannelComposerDraft {
+  draft: string;
+  replyTo: ImMessage | null;
+  editing: ImMessage | null;
+  pendingFiles: ImAttachment[];
+  pickedMentions: string[];
+  pendingClientMsgId: string | null;
+}
+
+const channelDrafts = new Map<string, ChannelComposerDraft>();
 
 function isBotChannel(ch: ImChannelSummary): boolean {
   return ch.kind === "dm" && !!ch.peerActorId && isBotActor(ch.peerActorId);
@@ -53,7 +67,8 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
   const routeOrg = /^\/team\/([^/]+)/.exec(location)?.[1];
   const orgId = useActiveOrgId(mine, routeOrg ? decodeURIComponent(routeOrg) : undefined);
   const channels = useImStore(s => s.channels);
-  const onlineSet = useMemo(() => new Set(useImStore.getState().onlineUserIds), [useImStore(s => s.onlineUserIds)]);
+  const onlineUserIds = useImStore(s => s.onlineUserIds);
+  const onlineSet = useMemo(() => new Set(onlineUserIds), [onlineUserIds]);
   const [query, setQuery] = useState("");
   const [createMode, setCreateMode] = useState<null | "dm" | "group">(null);
 
@@ -695,6 +710,9 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
 // MARK: 组织管理、群组治理与组织公共助手管理（D8 / D9）
 
 function TeamAdminView({ menu, orgId, canManage }: { menu: ReactNode; orgId: string; canManage: boolean }) {
+  const search = useSearch();
+  const rawReturnTo = new URLSearchParams(search).get("returnTo");
+  const returnTo = rawReturnTo && rawReturnTo.startsWith("/") && !rawReturnTo.startsWith("//") ? rawReturnTo : null;
   const [adminChannels, setAdminChannels] = useState<ImAdminChannelSummary[]>([]);
   const [assistants, setAssistants] = useState<OrgAssistantsState | null>(null);
   const [editingBot, setEditingBot] = useState<OrgBotInfo | "new" | null>(null);
@@ -735,12 +753,17 @@ function TeamAdminView({ menu, orgId, canManage }: { menu: ReactNode; orgId: str
     <div className="team-page">
       {node}
       <div className="team-scroll" style={{ padding: 0 }}>
+        {returnTo && (
+          <div style={{ padding: "12px 22px 0" }}>
+            <Link className="btn sm ghost" href={returnTo}><ChevronLeft size={14} />{t("返回表格")}</Link>
+          </div>
+        )}
         {canManage && (
           <div style={{ padding: "16px 22px 0" }}>
             <div className="team-section-card">
               <div className="team-section-head">
                 <h3><Shield size={16} style={{ verticalAlign: -2, marginRight: 6 }} />{t("群组治理")}</h3>
-                <small className="hint">{t("管理员仅可查看群组元信息与归档，不可阅读非本人所在的聊天正文或 1:1 私聊。")}</small>
+                <small className="hint">{t("管理员仅可治理部门群及本人所在群组，不可查看或归档非本人所在的私密群及 1:1 私聊。")}</small>
               </div>
               {err && <p role="alert" className="error-text">{err}</p>}
               {adminChannels.length ? adminChannels.map(ch => (
@@ -913,72 +936,131 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   menu: ReactNode; orgId: string; channelId: string; demoReader: boolean;
 }) {
   const [, navigate] = useLocation();
+  const search = useSearch();
+  const channelKey = `${orgId}:${channelId}`;
   const channel = useImStore(s => s.channels.find(c => c.id === channelId));
-  const messages = useImStore(s => s.messages[channelId] ?? []);
-  const members = useImStore(s => s.members[channelId] ?? []);
+  const messages = useImStore(s => s.messages[channelId] ?? EMPTY_MESSAGES);
+  const members = useImStore(s => s.members[channelId] ?? EMPTY_MEMBERS);
   const hasMore = useImStore(s => s.hasMore[channelId] ?? false);
-  const onlineSet = useMemo(() => new Set(useImStore.getState().onlineUserIds), [useImStore(s => s.onlineUserIds)]);
+  const contiguousSeq = useImStore(s => s.contiguousSeq[channelId] ?? 0);
+  const syncGap = useImStore(s => s.syncGap[channelId] ?? false);
+  const onlineUserIds = useImStore(s => s.onlineUserIds);
+  const onlineSet = useMemo(() => new Set(onlineUserIds), [onlineUserIds]);
 
+  const savedInit = channelDrafts.get(channelKey);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(savedInit?.draft ?? "");
   const [sending, setSending] = useState(false);
-  const [replyTo, setReplyTo] = useState<ImMessage | null>(null);
-  const [editing, setEditing] = useState<ImMessage | null>(null);
-  const [pendingFiles, setPendingFiles] = useState<ImAttachment[]>([]);
+  const [replyTo, setReplyTo] = useState<ImMessage | null>(savedInit?.replyTo ?? null);
+  const [editing, setEditing] = useState<ImMessage | null>(savedInit?.editing ?? null);
+  const [pendingFiles, setPendingFiles] = useState<ImAttachment[]>(savedInit?.pendingFiles ?? []);
   const [uploading, setUploading] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchHits, setSearchHits] = useState<ImMessage[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
-  const [pickedMentions, setPickedMentions] = useState<string[]>([]);
+  const [pickedMentions, setPickedMentions] = useState<string[]>(savedInit?.pickedMentions ?? []);
 
   const feedRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeKeyRef = useRef(channelKey);
+  const pendingClientMsgIdRef = useRef<string | null>(savedInit?.pendingClientMsgId ?? null);
+  const acceptedMeetingRef = useRef<string | null>(null);
   const meActor = auth.userId ? userActor(auth.userId) : "";
 
+  // P2-02：按 (orgId, channelId) 持久化/恢复草稿、附件、引用、提及与稳定重试 clientMsgId，防快速切群串稿
   useEffect(() => {
+    activeKeyRef.current = channelKey;
+    const saved = channelDrafts.get(channelKey);
+    setDraft(saved?.draft ?? "");
+    setReplyTo(saved?.replyTo ?? null);
+    setEditing(saved?.editing ?? null);
+    setPendingFiles(saved?.pendingFiles ?? []);
+    setPickedMentions(saved?.pickedMentions ?? []);
+    pendingClientMsgIdRef.current = saved?.pendingClientMsgId ?? null;
+    setMentionQuery(null);
+    setSending(false);
+    setUploading(false);
+  }, [channelKey]);
+
+  useEffect(() => {
+    channelDrafts.set(channelKey, {
+      draft,
+      replyTo,
+      editing,
+      pendingFiles,
+      pickedMentions,
+      pendingClientMsgId: pendingClientMsgIdRef.current,
+    });
+  }, [channelKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
+
+  useEffect(() => {
+    const reqKey = channelKey;
+    let cancelled = false;
     setLoading(true);
     setError("");
-    setReplyTo(null);
-    setEditing(null);
     setSearchOpen(false);
+    setSearchQ("");
     setSearchHits(null);
     useImStore.getState().openChannel(orgId, channelId)
       .then(res => {
-        if (res.channel.lastSeq > res.channel.readSeq) {
-          void ImAPI.markRead(orgId, channelId, res.channel.lastSeq).catch(() => undefined);
+        if (cancelled || activeKeyRef.current !== reqKey) return;
+        const latest = res.messages[res.messages.length - 1]?.seq ?? res.channel.lastSeq;
+        if (latest > res.channel.readSeq) {
+          void ImAPI.markRead(orgId, channelId, latest).catch(() => undefined);
         }
       })
-      .catch(e => setError(errorText(e)))
-      .finally(() => setLoading(false));
+      .catch(e => { if (!cancelled && activeKeyRef.current === reqKey) setError(errorText(e)); })
+      .finally(() => { if (!cancelled && activeKeyRef.current === reqKey) setLoading(false); });
     return () => {
+      cancelled = true;
       if (useImStore.getState().activeChannelId === channelId) {
         useImStore.getState().setActiveChannel(null);
       }
     };
-  }, [orgId, channelId]);
+  }, [orgId, channelId, channelKey]);
+
+  // P1-12：支持 iOS CallKit / 推送通知带入 ?acceptMeeting=<meetingId> 精准接听目标通话
+  useEffect(() => {
+    const qs = new URLSearchParams(search);
+    const acceptMeetingId = qs.get("acceptMeeting");
+    if (!acceptMeetingId || acceptedMeetingRef.current === acceptMeetingId || !channel) return;
+    acceptedMeetingRef.current = acceptMeetingId;
+    const withVideo = qs.get("video") === "1";
+    const cur = useHuddleStore.getState().activeCall;
+    if (cur?.meeting.id !== acceptMeetingId) {
+      void useHuddleStore.getState()
+        .joinCall(orgId, channelId, channel.name, acceptMeetingId, withVideo)
+        .catch(e => toast(errorText(e)));
+    }
+    navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channelId)}`, { replace: true });
+  }, [search, orgId, channelId, channel, navigate]);
 
   const lastSeq = messages[messages.length - 1]?.seq ?? 0;
   useEffect(() => {
-    if (!lastSeq || !channel) return;
-    if (lastSeq > channel.readSeq) {
-      void ImAPI.markRead(orgId, channelId, lastSeq).catch(() => undefined);
+    // P1-01：存在断线追平缺口时绝不越过连续水位标记已读
+    const safeReadSeq = syncGap ? contiguousSeq : lastSeq;
+    if (!safeReadSeq || !channel) return;
+    if (safeReadSeq > channel.readSeq) {
+      void ImAPI.markRead(orgId, channelId, safeReadSeq).catch(() => undefined);
     }
     const el = feedRef.current;
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [lastSeq, orgId, channelId]);
+  }, [lastSeq, contiguousSeq, syncGap, channel, orgId, channelId]);
 
   const onDraftChange = (val: string) => {
+    pendingClientMsgIdRef.current = null;
     setDraft(val);
     const m = /(?:^|\s)@([^\s@]{0,20})$/.exec(val);
     setMentionQuery(m ? m[1] : null);
   };
 
   const insertMention = (actorId: string, label: string) => {
+    pendingClientMsgIdRef.current = null;
     setDraft(d => d.replace(/(^|\s)@[^\s@]{0,20}$/, `$1@${label} `));
     setPickedMentions(prev => [...new Set([...prev, actorId])]);
     setMentionQuery(null);
@@ -987,20 +1069,31 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const handleSend = async () => {
     const content = draft.trim();
     if (sending || demoReader) return;
+    const reqKey = channelKey;
     if (editing) {
       if (!content) return;
+      const editId = editing.id;
       setSending(true);
       try {
-        await ImAPI.edit(orgId, channelId, editing.id, content);
-        setEditing(null);
-        setDraft("");
+        await ImAPI.edit(orgId, channelId, editId, content);
+        if (activeKeyRef.current === reqKey) {
+          setEditing(null);
+          setDraft("");
+        } else {
+          const prev = channelDrafts.get(reqKey);
+          if (prev) channelDrafts.set(reqKey, { ...prev, editing: null, draft: "" });
+        }
       } catch (e) { toast(errorText(e)); }
-      finally { setSending(false); }
+      finally { if (activeKeyRef.current === reqKey) setSending(false); }
       return;
     }
     if (!content && !pendingFiles.length) return;
     setSending(true);
-    const clientMsgId = crypto.randomUUID();
+    // P1-02：对同一条待发送消息复用稳定 clientMsgId，网络丢回包后重试不会产生重复消息
+    const clientMsgId = pendingClientMsgIdRef.current ?? crypto.randomUUID();
+    pendingClientMsgIdRef.current = clientMsgId;
+    const curDraft = channelDrafts.get(reqKey);
+    if (curDraft) channelDrafts.set(reqKey, { ...curDraft, pendingClientMsgId: clientMsgId });
     try {
       const { message } = await ImAPI.send(orgId, channelId, {
         content,
@@ -1010,15 +1103,19 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         attachmentIds: pendingFiles.map(f => f.id),
       });
       useImStore.getState().applyEvent(orgId, { type: "message_new", channelId, message });
-      setDraft("");
-      setReplyTo(null);
-      setPendingFiles([]);
-      setPickedMentions([]);
-      requestAnimationFrame(() => {
-        if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
-      });
+      channelDrafts.delete(reqKey);
+      if (activeKeyRef.current === reqKey) {
+        pendingClientMsgIdRef.current = null;
+        setDraft("");
+        setReplyTo(null);
+        setPendingFiles([]);
+        setPickedMentions([]);
+        requestAnimationFrame(() => {
+          if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
+        });
+      }
     } catch (e) { toast(errorText(e)); }
-    finally { setSending(false); }
+    finally { if (activeKeyRef.current === reqKey) setSending(false); }
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1030,6 +1127,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 
   const onPickFiles = async (files: FileList | null) => {
     if (!files?.length) return;
+    const reqKey = channelKey;
     setUploading(true);
     try {
       for (const f of Array.from(files)) {
@@ -1038,21 +1136,36 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           continue;
         }
         const uploaded = await ImAPI.uploadFile(orgId, channelId, f);
-        setPendingFiles(prev => [...prev, uploaded]);
+        if (activeKeyRef.current === reqKey) {
+          pendingClientMsgIdRef.current = null;
+          setPendingFiles(prev => [...prev, uploaded]);
+        } else {
+          const prev = channelDrafts.get(reqKey);
+          if (prev) {
+            channelDrafts.set(reqKey, {
+              ...prev,
+              pendingFiles: [...prev.pendingFiles, uploaded],
+              pendingClientMsgId: null,
+            });
+          }
+        }
       }
     } catch (e) { toast(errorText(e)); }
     finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (activeKeyRef.current === reqKey) {
+        setUploading(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      }
     }
   };
 
   const runSearch = async () => {
     const q = searchQ.trim();
     if (!q) { setSearchHits(null); return; }
+    const reqKey = channelKey;
     try {
       const res = await ImAPI.search(orgId, channelId, q);
-      setSearchHits(res.messages);
+      if (activeKeyRef.current === reqKey) setSearchHits(res.messages);
     } catch (e) { toast(errorText(e)); }
   };
 

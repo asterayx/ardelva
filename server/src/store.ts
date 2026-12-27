@@ -572,13 +572,35 @@ export class Store {
     sessionId: string | null;
     channel: "apns" | "apns_voip" | "fcm" | "selfhost";
     platform: "ios" | "android" | "windows" | "web";
+    updated: number;
   }[] {
     return this.sql.exec<any>(
-      "SELECT token, environment, session_id AS sessionId, COALESCE(channel, 'apns') AS channel, COALESCE(platform, 'ios') AS platform FROM devices",
+      "SELECT token, environment, session_id AS sessionId, COALESCE(channel, 'apns') AS channel, COALESCE(platform, 'ios') AS platform, updated FROM devices",
     ).toArray();
   }
-  removeDevice(token: string) {
-    this.sql.exec("DELETE FROM devices WHERE token = ?", token);
+  removeDevice(
+    token: string,
+    opts?: { sessionId?: string | null; channel?: string; maxUpdated?: number },
+  ) {
+    const conds = ["token = ?"];
+    const args: unknown[] = [token];
+    if (opts?.sessionId !== undefined) {
+      if (opts.sessionId === null) {
+        conds.push("session_id IS NULL");
+      } else {
+        conds.push("(session_id = ? OR session_id IS NULL)");
+        args.push(opts.sessionId);
+      }
+    }
+    if (opts?.channel) {
+      conds.push("COALESCE(channel, 'apns') = ?");
+      args.push(opts.channel);
+    }
+    if (opts?.maxUpdated !== undefined) {
+      conds.push("updated <= ?");
+      args.push(opts.maxUpdated);
+    }
+    this.sql.exec(`DELETE FROM devices WHERE ${conds.join(" AND ")}`, ...args);
   }
 
   // MARK: 运行记录

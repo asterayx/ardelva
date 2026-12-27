@@ -214,11 +214,16 @@ export class UserAgent extends DurableObject<Env> {
         due TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         note_id TEXT,
+        dedup_key TEXT,
         created_at INTEGER NOT NULL,
         resolved_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS assistant_inbox_status_created ON assistant_inbox(status, created_at DESC);
     `);
+    try { this.ctx.storage.sql.exec("ALTER TABLE assistant_inbox ADD COLUMN dedup_key TEXT"); } catch {}
+    this.ctx.storage.sql.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS assistant_inbox_dedup ON assistant_inbox(dedup_key) WHERE dedup_key IS NOT NULL",
+    );
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
       experimentalQwenIndex: env.MRAG_QWEN_INDEX === "on",
@@ -1144,7 +1149,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async dispatchToDevices(
-    targets: PushDevice[],
+    targets: (PushDevice & { updated?: number })[],
     kind: PushKind,
     title: string,
     body: string,
@@ -1154,7 +1159,14 @@ export class UserAgent extends DurableObject<Env> {
     const cfg = this.pushConfig();
     if (!targets.length || !anyPushConfigured(cfg)) return;
     const invalid = await dispatchPushBatch(cfg, targets, { kind, title, body, extra, ttlSec });
-    for (const token of invalid) this.store.removeDevice(token);
+    for (const token of invalid) {
+      const match = targets.find((d) => d.token === token);
+      this.store.removeDevice(token, {
+        sessionId: match?.sessionId,
+        channel: match?.channel,
+        maxUpdated: match?.updated,
+      });
+    }
   }
 
   private async push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null) {
@@ -1365,7 +1377,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
-    if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
+    for (const sid of this.sessions.expired()) this.revokeSession(sid);
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
     // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
     try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
@@ -1857,7 +1869,24 @@ export class UserAgent extends DurableObject<Env> {
         const title = String(b.title ?? "").trim().slice(0, 160);
         const detail = String(b.detail ?? "").trim().slice(0, 1000);
         const rawDue = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due.trim()) ? b.due.trim() : null;
+        const dedupKey = typeof b.dedupKey === "string" && b.dedupKey.trim() ? b.dedupKey.trim().slice(0, 128) : null;
         if (!orgId || !channelId || !fromUserId || !title) return fail("缺少必要字段", 400);
+        if (dedupKey) {
+          const dup = this.ctx.storage.sql
+            .exec<any>("SELECT * FROM assistant_inbox WHERE dedup_key = ?", dedupKey)
+            .toArray()[0];
+          if (dup) {
+            return json({
+              item: {
+                id: dup.id, orgId: dup.org_id, channelId: dup.channel_id,
+                fromUserId: dup.from_user_id, fromName: dup.from_name, kind: dup.kind,
+                title: dup.title, detail: dup.detail, due: dup.due, status: dup.status,
+                noteId: dup.note_id, createdAt: dup.created_at, resolvedAt: dup.resolved_at,
+              },
+              deduplicated: true,
+            });
+          }
+        }
         const pendingCount = this.ctx.storage.sql
           .exec<{ n: number }>("SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'")
           .one().n;
@@ -1865,9 +1894,9 @@ export class UserAgent extends DurableObject<Env> {
         const id = "ib_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
         const now = Date.now();
         this.ctx.storage.sql.exec(
-          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, created_at, resolved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)`,
-          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, now,
+          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL)`,
+          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, now,
         );
         const item: AssistantInboxItem = {
           id,
@@ -1917,7 +1946,7 @@ export class UserAgent extends DurableObject<Env> {
         }
         await Promise.allSettled(
           [...ids].map((orgId) =>
-            call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: id })
+            call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: id, userId: this.userId })
           )
         );
       })());
@@ -2069,25 +2098,49 @@ export class UserAgent extends DurableObject<Env> {
         return json({ items: rows.map(toItem), pendingCount });
       }
       if (seg.length === 3 && seg[2] === "decide" && m === "POST") {
+        const b = await req.json<{ action?: string; notifyChannel?: boolean }>().catch(() => ({} as { action?: string; notifyChannel?: boolean }));
+        const action = b.action === "approve" ? "approve" : b.action === "reject" ? "reject" : null;
+        if (!action) return fail("操作无效", 400);
+
         const row = this.ctx.storage.sql
           .exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", seg[1])
           .toArray()[0];
         if (!row) return fail("收件箱条目不存在", 404);
         if (row.status !== "pending") return fail("该条目已处理", 409);
-        const b = await req.json<{ action?: string; notifyChannel?: boolean }>().catch(() => ({} as { action?: string; notifyChannel?: boolean }));
-        const action = b.action === "approve" ? "approve" : b.action === "reject" ? "reject" : null;
-        if (!action) return fail("操作无效", 400);
+        // P1-08：本机个人库服务端无法代写待办，拒绝假成功
+        if (action === "approve" && row.kind === "todo" && this.localLibrary) {
+          return fail("当前账号使用本机个人库，服务端无法代写待办，请在设备端手动添加", 409);
+        }
+
+        // P1-08：原子占用 pending 状态，确保双端并发批准不会写入重复待办
+        const claimed = this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec(
+            "UPDATE assistant_inbox SET status = 'processing' WHERE id = ? AND status = 'pending'",
+            row.id,
+          );
+          return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+        });
+        if (claimed !== 1) return fail("该条目已处理或正在处理中", 409);
+
         let noteId: string | null = null;
-        if (action === "approve" && row.kind === "todo" && !this.localLibrary) {
-          const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
-          const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
-          const saved = await this.notes.addTask(taskText, validDue, null);
-          noteId = saved.note.id;
+        if (action === "approve" && row.kind === "todo") {
+          try {
+            const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
+            const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
+            const saved = await this.notes.addTask(taskText, validDue, null);
+            noteId = saved.note.id;
+          } catch (e) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'pending' WHERE id = ? AND status = 'processing'",
+              row.id,
+            );
+            throw e;
+          }
         }
         const now = Date.now();
         const nextStatus = action === "approve" ? "approved" : "rejected";
         this.ctx.storage.sql.exec(
-          "UPDATE assistant_inbox SET status = ?, note_id = ?, resolved_at = ? WHERE id = ?",
+          "UPDATE assistant_inbox SET status = ?, note_id = ?, resolved_at = ? WHERE id = ? AND status = 'processing'",
           nextStatus, noteId, now, row.id,
         );
         const updated = toItem(
@@ -2522,11 +2575,17 @@ export class UserAgent extends DurableObject<Env> {
       return json({ ok: true, channel, platform });
     }
     if (path === "/devices" && m === "DELETE") {
-      const b = await req.json<{ token?: string }>().catch(() => ({} as { token?: string }));
+      const b = await req.json<{ token?: string; channel?: string }>().catch(() => ({} as { token?: string; channel?: string }));
       const raw = typeof b.token === "string" ? b.token.trim() : "";
       if (!raw) return fail("token 无效");
-      this.store.removeDevice(raw);
-      this.store.removeDevice(raw.toLowerCase());
+      const channel = b.channel ? normalizePushChannel(b.channel) ?? undefined : undefined;
+      const scope = { sessionId: sid === "legacy" ? null : sid, channel };
+      // P1-13：保留 FCM/selfhost 令牌大小写；仅对十六进制 APNs 令牌兼容小写归一化
+      const normalized = /^[0-9a-fA-F]{64,256}$/.test(raw) && (!channel || channel === "apns" || channel === "apns_voip")
+        ? raw.toLowerCase()
+        : raw;
+      this.store.removeDevice(normalized, scope);
+      if (normalized !== raw) this.store.removeDevice(raw, scope);
       return json({ ok: true });
     }
 

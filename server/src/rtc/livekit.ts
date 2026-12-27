@@ -96,8 +96,9 @@ export class LiveKitAdapter implements RtcAdapter {
 
   async issueToken(params: RtcTokenParams): Promise<RtcTokenResult> {
     const nowSec = Math.floor(Date.now() / 1000);
-    const ttl = Math.max(60, Math.min(3600, params.ttlSec ?? 600));
-    const sources = canPublishSourcesFor(params.platform);
+    // P1-10：缩短令牌有效期（默认 15 分钟，上限 30 分钟），缩小撤权后残留窗口
+    const ttl = Math.max(60, Math.min(1800, params.ttlSec ?? 900));
+    const sources = canPublishSourcesFor(params.platform, !!params.grantScreenShare);
     const payload: Record<string, unknown> = {
       iss: this.apiKey,
       sub: params.identity,
@@ -158,6 +159,31 @@ export class LiveKitAdapter implements RtcAdapter {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
+  /** P0-06：由服务端直接通过 LiveKit UpdateParticipant 授予或收回 screen_share 推流权限，永不授予 screen_share_audio */
+  async updateParticipantPermissions(roomName: string, identity: string, canPublishSources: string[]): Promise<void> {
+    const safeSources = canPublishSources.filter((s) => s === "camera" || s === "microphone" || s === "screen_share");
+    try {
+      await this.twirp(
+        "UpdateParticipant",
+        {
+          room: roomName,
+          identity,
+          permission: {
+            can_publish: true,
+            can_subscribe: true,
+            can_publish_data: true,
+            can_publish_sources: safeSources,
+          },
+        },
+        { roomAdmin: true, room: roomName },
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("404") || msg.includes("not_found") || msg.includes("not found")) return;
+      throw e;
+    }
+  }
+
   async removeParticipant(roomName: string, identity: string): Promise<void> {
     try {
       await this.twirp("RemoveParticipant", { room: roomName, identity }, { roomAdmin: true, room: roomName });
@@ -194,6 +220,12 @@ export class LiveKitAdapter implements RtcAdapter {
     if (!token) return null;
     const claims = await verifyHs256Jwt(token, this.apiSecret);
     if (!claims || claims.iss !== this.apiKey) return null;
+    // P1-11：强制要求 Webhook JWT 具备有效时间窗（exp 必填且未过期，iat/nbf 不可大幅偏离当前时间）
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return null;
+    if (claims.exp < nowSec - 30 || claims.exp > nowSec + 3600) return null;
+    if (typeof claims.nbf === "number" && claims.nbf > nowSec + 60) return null;
+    if (typeof claims.iat === "number" && (claims.iat > nowSec + 60 || claims.iat < nowSec - 600)) return null;
     const claimedSha = typeof claims.sha256 === "string" ? claims.sha256.trim() : "";
     if (!claimedSha) return null;
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(rawBody)));
@@ -201,6 +233,7 @@ export class LiveKitAdapter implements RtcAdapter {
     const expectedB64Url = b64urlEncode(digest);
     if (claimedSha !== expectedB64 && claimedSha !== expectedB64Url) return null;
     let parsed: {
+      id?: string;
       event?: string;
       room?: { name?: string; metadata?: string };
       participant?: { identity?: string };
@@ -214,12 +247,18 @@ export class LiveKitAdapter implements RtcAdapter {
     const event = String(parsed.event ?? "");
     const roomName = String(parsed.room?.name ?? "");
     if (!event || !roomName) return null;
+    const createdAtRaw = parsed.createdAt !== undefined ? Number(parsed.createdAt) : undefined;
+    const createdAt = createdAtRaw !== undefined && Number.isFinite(createdAtRaw)
+      ? (createdAtRaw > 1e12 ? createdAtRaw : createdAtRaw * 1000)
+      : undefined;
+    if (createdAt !== undefined && Math.abs(Date.now() - createdAt) > 10 * 60_000) return null;
     return {
+      eventId: typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : `${event}:${roomName}:${parsed.participant?.identity ?? ""}:${claimedSha.slice(0, 16)}`,
       event,
       roomName,
       roomMetadata: typeof parsed.room?.metadata === "string" ? parsed.room.metadata : undefined,
       participantIdentity: typeof parsed.participant?.identity === "string" ? parsed.participant.identity : undefined,
-      createdAt: parsed.createdAt !== undefined ? Number(parsed.createdAt) : undefined,
+      createdAt,
     };
   }
 }

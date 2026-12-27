@@ -392,7 +392,7 @@ function SheetEditor({
         {layout !== "tree" && <strong>{t("共 {n} 行", { n: sheet.total })}</strong>}
         {manage ? item.directory==="departments"?
           <button className="btn sm primary" onClick={()=>openRoster("")}><Plus size={15}/>{t("新增部门")}</button>:
-          <Link className="btn sm" href={"/team/"+base.split("/")[2]+"/admin"}><Users size={15}/>{t("管理成员")}</Link>
+          <Link className="btn sm" href={`/team/${base.split("/")[2]}/admin?tab=members&returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`}><Users size={15}/>{t("管理成员")}</Link>
           :item.directory&&<small>{t("由组织通讯录自动更新")}</small>}
         {item.directory && <Link className="btn sm ghost" href={"/team/"+base.split("/")[2]+"/contacts"}>{t("前往团队通讯录")}</Link>}
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />

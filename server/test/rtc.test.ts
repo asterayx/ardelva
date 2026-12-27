@@ -27,12 +27,16 @@ describe("RTC LiveKit adapter & grants", () => {
     assert.equal(normalizeLiveKitUrls(""), null);
   });
 
-  it("enforces D4/D13 publish grants: desktop video-only screen share, mobile view-only", () => {
-    const desktop = canPublishSourcesFor("desktop");
-    assert.deepEqual(desktop, ["camera", "microphone", "screen_share"]);
-    assert.ok(!desktop.includes("screen_share_audio"), "桌面端不能推系统音频");
+  it("enforces D4/D13/P0-06 publish grants: initial camera/mic only, desktop screen_share only with lock, never screen_share_audio", () => {
+    const deskInitial = canPublishSourcesFor("desktop");
+    assert.deepEqual(deskInitial, ["camera", "microphone"]);
+    assert.ok(!deskInitial.includes("screen_share"), "初始令牌不应预先授予 screen_share");
 
-    const mobile = canPublishSourcesFor("mobile");
+    const deskGranted = canPublishSourcesFor("desktop", true);
+    assert.deepEqual(deskGranted, ["camera", "microphone", "screen_share"]);
+    assert.ok(!deskGranted.includes("screen_share_audio"), "桌面端不能推系统音频");
+
+    const mobile = canPublishSourcesFor("mobile", true);
     assert.deepEqual(mobile, ["camera", "microphone"]);
     assert.ok(!mobile.includes("screen_share"), "移动端不能推屏幕共享");
     assert.ok(!mobile.includes("screen_share_audio"), "移动端不能推屏幕音频");
@@ -88,13 +92,24 @@ describe("RTC LiveKit adapter & grants", () => {
     const deskVideo = deskClaims.video as Record<string, unknown>;
     assert.equal(deskVideo.roomJoin, true);
     assert.equal(deskVideo.room, "o-abc:mt-1");
-    assert.deepEqual(deskVideo.canPublishSources, ["camera", "microphone", "screen_share"]);
+    assert.deepEqual(deskVideo.canPublishSources, ["camera", "microphone"]);
+
+    const deskWithLock = await adapter.issueToken({
+      roomName: "o-abc:mt-1",
+      identity: "u:alice",
+      name: "Alice",
+      platform: "desktop",
+      grantScreenShare: true,
+    });
+    const deskLockClaims = await verifyHs256Jwt(deskWithLock.token, "super-secret-livekit-key-123456");
+    assert.deepEqual((deskLockClaims?.video as Record<string, unknown>).canPublishSources, ["camera", "microphone", "screen_share"]);
 
     const mob = await adapter.issueToken({
       roomName: "o-abc:mt-1",
       identity: "u:bob",
       name: "Bob",
       platform: "mobile",
+      grantScreenShare: true,
     });
     assert.equal(mob.canScreenShare, false);
     const mobClaims = await verifyHs256Jwt(mob.token, "super-secret-livekit-key-123456");
@@ -104,7 +119,7 @@ describe("RTC LiveKit adapter & grants", () => {
     assert.equal(await verifyHs256Jwt(desk.token, "wrong-secret"), null);
   });
 
-  it("verifies LiveKit webhook JWT signature and SHA-256 body digest", async () => {
+  it("verifies LiveKit webhook JWT signature, timestamps, eventId and SHA-256 body digest", async () => {
     const apiKey = "API-wh-key";
     const apiSecret = "webhook-secret-987654321";
     const adapter = new LiveKitAdapter({
@@ -116,23 +131,25 @@ describe("RTC LiveKit adapter & grants", () => {
       source: "org",
     });
 
+    const nowSec = Math.floor(Date.now() / 1000);
     const body = JSON.stringify({
+      id: "EV_12345",
       event: "participant_left",
       room: { name: "o-123:mt-9", metadata: JSON.stringify({ channelId: "ch-9" }) },
       participant: { identity: "u:bob" },
-      createdAt: 1700000000,
+      createdAt: nowSec,
     });
     const sha = createHash("sha256").update(body).digest("base64");
-    const nowSec = Math.floor(Date.now() / 1000);
     const jwt = await signHs256Jwt({ iss: apiKey, nbf: nowSec - 5, exp: nowSec + 60, sha256: sha }, apiSecret);
 
     const parsed = await adapter.verifyWebhook(body, `Bearer ${jwt}`);
     assert.deepEqual(parsed, {
+      eventId: "EV_12345",
       event: "participant_left",
       roomName: "o-123:mt-9",
       roomMetadata: JSON.stringify({ channelId: "ch-9" }),
       participantIdentity: "u:bob",
-      createdAt: 1700000000,
+      createdAt: nowSec * 1000,
     });
 
     // 篡改请求体应拒绝
@@ -140,8 +157,22 @@ describe("RTC LiveKit adapter & grants", () => {
     // 错误密钥签名应拒绝
     const badJwt = await signHs256Jwt({ iss: apiKey, nbf: nowSec - 5, exp: nowSec + 60, sha256: sha }, "other-secret");
     assert.equal(await adapter.verifyWebhook(body, `Bearer ${badJwt}`), null);
+    // 缺少 exp 应拒绝（P1-11）
+    const noExpJwt = await signHs256Jwt({ iss: apiKey, sha256: sha }, apiSecret);
+    assert.equal(await adapter.verifyWebhook(body, `Bearer ${noExpJwt}`), null);
     // 过期应拒绝
     const expJwt = await signHs256Jwt({ iss: apiKey, nbf: nowSec - 200, exp: nowSec - 100, sha256: sha }, apiSecret);
     assert.equal(await adapter.verifyWebhook(body, `Bearer ${expJwt}`), null);
+    // 陈旧 createdAt 应拒绝（防重放）
+    const oldBody = JSON.stringify({
+      id: "EV_OLD",
+      event: "participant_left",
+      room: { name: "o-123:mt-9" },
+      participant: { identity: "u:bob" },
+      createdAt: nowSec - 3600,
+    });
+    const oldSha = createHash("sha256").update(oldBody).digest("base64");
+    const oldJwt = await signHs256Jwt({ iss: apiKey, nbf: nowSec - 5, exp: nowSec + 60, sha256: oldSha }, apiSecret);
+    assert.equal(await adapter.verifyWebhook(oldBody, `Bearer ${oldJwt}`), null);
   });
 });

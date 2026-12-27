@@ -74,7 +74,10 @@ public class ShellPlugin extends Plugin {
                 String server = act.server();
                 String expectedToken = act.bridgeToken();
                 String providedToken = call.getString("__shellToken", "");
-                boolean tokenOk = expectedToken == null || expectedToken.equals(providedToken);
+                // P1-15：旧 WebView 不支持 DOCUMENT_START_SCRIPT（expectedToken == null）时，服务端敏感桥接命令必须 fail-closed 拒绝，绝不静默放行
+                boolean tokenOk = serverPage
+                    ? (expectedToken != null && !expectedToken.isEmpty() && expectedToken.equals(providedToken))
+                    : (expectedToken == null || expectedToken.equals(providedToken));
                 boolean originOk = serverPage ? server != null && server.equals(origin) : server == null && LOCAL_ORIGIN.equals(origin);
                 if (!originOk || !tokenOk) {
                     call.reject("这个页面不能调用壳的命令");
@@ -250,6 +253,38 @@ public class ShellPlugin extends Plugin {
         info.put("token", installId);
         info.put("environment", "production");
         return info;
+    }
+
+    /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onNewToken 写入刷新后的 FCM 令牌 */
+    public static void saveFcmToken(Context context, String token) {
+        if (context == null || token == null || token.trim().isEmpty()) return;
+        MainActivity.prefs(context).edit().putString(KEY_FCM_TOKEN, token.trim()).apply();
+    }
+
+    /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃与团队消息 */
+    public static void handleRemotePushData(Context context, java.util.Map<String, String> data) {
+        if (context == null || data == null || data.isEmpty()) return;
+        String kind = data.getOrDefault("kind", "im");
+        String meetingId = data.get("meetingId");
+        String title = data.getOrDefault("title", "Ardelva");
+        String body = data.getOrDefault("body", "");
+        String rawPath = data.get("path");
+        String path = Shell.sitePath(rawPath, "/team");
+        if ("call_handled".equals(kind)) {
+            DeviceTools.cancelCallNotification(context, meetingId);
+            return;
+        }
+        if ("call_invite".equals(kind)) {
+            String target = path;
+            if (meetingId != null && !meetingId.isEmpty()) {
+                String sep = path.contains("?") ? "&" : "?";
+                String video = "direct_video".equals(data.get("callKind")) ? "1" : "0";
+                target = path + sep + "acceptMeeting=" + Uri.encode(meetingId) + "&video=" + video;
+            }
+            DeviceTools.notifyCall(context, title, body.isEmpty() ? "收到团队通话邀请" : body, target, meetingId);
+            return;
+        }
+        DeviceTools.notify(context, title, body, path);
     }
 
     // MARK: 登录

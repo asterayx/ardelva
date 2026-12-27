@@ -31,19 +31,36 @@ public class HuddleCallService extends Service {
     private static final String EXTRA_TITLE = "title";
     private static final String EXTRA_PATH = "path";
 
+    private static volatile String pendingTitle;
+    private static volatile String pendingPath;
+
     public static void start(Context context, String title, String path) {
         Context app = context.getApplicationContext();
+        String cleanTitle = title == null ? "" : title.trim();
+        String safePath = Shell.sitePath(path, "/team");
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // P1-14：首次通话尚未拿到 RECORD_AUDIO 权限时记住待启动参数，待权限授出后自动补启
+            pendingTitle = cleanTitle;
+            pendingPath = safePath;
             return;
         }
+        pendingTitle = null;
+        pendingPath = null;
         Intent intent = new Intent(app, HuddleCallService.class);
-        if (title != null && !title.trim().isEmpty()) intent.putExtra(EXTRA_TITLE, title.trim());
-        String safePath = Shell.sitePath(path, "/team");
+        if (!cleanTitle.isEmpty()) intent.putExtra(EXTRA_TITLE, cleanTitle);
         intent.putExtra(EXTRA_PATH, safePath);
         ContextCompat.startForegroundService(app, intent);
     }
 
+    public static void retryPendingStart(Context context) {
+        String p = pendingPath;
+        if (p == null) return;
+        start(context, pendingTitle, p);
+    }
+
     public static void stop(Context context) {
+        pendingTitle = null;
+        pendingPath = null;
         Context app = context.getApplicationContext();
         resetAudio(app);
         app.stopService(new Intent(app, HuddleCallService.class));

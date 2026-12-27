@@ -105,10 +105,12 @@ try {
   await next.click();
   await create.getByRole("button",{name:"取消"}).click();
   await page.setViewportSize({width:390,height:844});
+  const teamGroup = await dev.api("POST", `/o/${org.id}/im/channels`, { kind: "group", name: "移动端导航测试群", memberIds: [] });
   const pages = [
     ["/notes","资料"], ["/tables","资料"], ["/templates","资料"], ["/skills","资料"], ["/spaces","资料"],
     ["/chats","助理"], ["/chat","助理"], ["/translate","资料"], ["/memory"], ["/tasks"], ["/stats"],
-    ["/team","团队"],
+    ["/team","团队"], ["/team/"+org.id,"团队"], ["/team/"+org.id+"/contacts","团队"], ["/team/"+org.id+"/admin","团队"],
+    ["/team/"+org.id+"/c/"+teamGroup.channel.id,"团队"],
     ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id,"团队"],
   ];
   let inspirationUrl;

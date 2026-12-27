@@ -85,7 +85,11 @@ export class Sessions {
   }
 
   expired(): string[] {
-    return this.sql.exec<{id:string}>("SELECT id FROM sessions WHERE expires<=?",Date.now()).toArray().map(row=>row.id);
+    const now = Date.now();
+    return this.sql.exec<{ id: string }>(
+      "SELECT id FROM sessions WHERE (expires IS NOT NULL AND expires <= ?) OR (expires IS NULL AND last_seen < ?)",
+      now, now - this.idleMs,
+    ).toArray().map(row => row.id);
   }
 
   /// 校验会话；有效时顺便更新最后活跃时间（最多 5 分钟写一次）
@@ -105,10 +109,16 @@ export class Sessions {
     for (let i = 0; i < Math.min(h.length, c.hash.length); i++) d |= h.charCodeAt(i) ^ c.hash.charCodeAt(i);
     if (d !== 0) return false;
     const now = Date.now();
-    if (c.expires != null && now >= c.expires) return false;
+    if (c.expires != null && now >= c.expires) {
+      this.cache.delete(id);
+      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+      try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
+      return false;
+    }
     if (c.expires == null && now - c.lastSeen > this.idleMs) {
       this.cache.delete(id);
       this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+      try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
       return false;
     }
     if (now - c.lastSeen > SEEN_WRITE_INTERVAL || (c.expires != null && first)) {

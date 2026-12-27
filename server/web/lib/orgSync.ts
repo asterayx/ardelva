@@ -1,5 +1,6 @@
 // 组织级 OrgHub WebSocket 实时同步：自动重连、焦点击活上报（用于桌面活跃抑制手机推送）、断线增量追平、壳推送注册与离屏提醒
 import { api, auth } from "./api";
+import { t } from "./i18n";
 import { useImStore, type ImWsEvent } from "./im";
 import { useHuddleStore } from "./huddle";
 import { shellKeepAlive, shellNotifyIfAway, shellPushInfo } from "./shell";
@@ -141,7 +142,9 @@ class OrgSync {
           const ch = useImStore.getState().channels.find((c) => c.id === ev.channelId);
           if (msg.senderId !== myActor && !ch?.muted) {
             const title = ch && ch.kind !== "dm" ? `${ch.name} · ${msg.senderName}` : msg.senderName;
-            const body = msg.content ? msg.content.slice(0, 100) : (msg.attachments.length ? `[文件] ${msg.attachments[0].name}` : "新消息");
+            const body = msg.content
+              ? msg.content.slice(0, 100)
+              : (msg.attachments.length ? t("[文件] {name}", { name: msg.attachments[0].name }) : t("新消息"));
             shellNotifyIfAway(title, body, `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(ev.channelId)}`);
           }
         }
@@ -152,9 +155,19 @@ class OrgSync {
       if (this.ws !== ws) return;
       this.ws = undefined;
       clearInterval(this.pingTimer);
+      clearTimeout(this.retryTimer);
       useImStore.getState().setConnection("offline");
-      // 4001 会话退出 / 4003 被移出组织：不再重连
-      if (this.stopped || e.code === 4001 || e.code === 4003) return;
+      // P1-06：4001 会话退出 / 4003 被移出组织：清空客户端缓存与通话状态，停止重连与保活
+      if (e.code === 4001 || e.code === 4003) {
+        this.stopped = true;
+        this.orgId = null;
+        this.retry = 0;
+        shellKeepAlive(false);
+        useImStore.getState().reset();
+        useHuddleStore.getState().reset();
+        return;
+      }
+      if (this.stopped) return;
       const delay = Math.min(30_000, 1000 * Math.pow(2, Math.min(this.retry++, 5)));
       this.retryTimer = window.setTimeout(() => this.open(), delay);
     };

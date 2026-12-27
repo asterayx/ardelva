@@ -413,7 +413,7 @@ export const team: Record<string, string> = {
   "{n} 人在线": "{n} online",
   "发消息": "Message",
   "群组治理": "Group governance",
-  "管理员仅可查看群组元信息与归档，不可阅读非本人所在的聊天正文或 1:1 私聊。": "Admins can view group metadata and archive groups, but cannot read private groups they are not in or 1:1 DMs.",
+  "管理员仅可治理部门群及本人所在群组，不可查看或归档非本人所在的私密群及 1:1 私聊。": "Admins can only govern department groups and groups they belong to, and cannot view or archive private groups they are not in or 1:1 DMs.",
   "归档群组": "Archive group",
   "归档「{name}」后成员将无法继续发送消息，历史记录保留给原成员。": "Archiving \"{name}\" stops new messages while keeping history for existing members.",
   "已归档": "Archived",
@@ -567,4 +567,8 @@ export const team: Record<string, string> = {
   "听筒": "Earpiece",
   "蓝牙": "Bluetooth",
   "切换音频输出": "Switch audio output",
+  "提交待办确认": "Submit task approval",
+  "返回表格": "Back to table",
+  "[文件] {name}": "[File] {name}",
+  "新消息": "New message",
 };

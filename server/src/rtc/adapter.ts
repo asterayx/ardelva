@@ -20,6 +20,8 @@ export interface RtcTokenParams {
   identity: string;
   name: string;
   platform: RtcClientPlatform;
+  /** P0-06：服务端默认仅授予摄像头与麦克风；只有持有房间屏幕共享锁的桌面端才允许授予 screen_share */
+  grantScreenShare?: boolean;
   metadata?: string;
   ttlSec?: number;
 }
@@ -34,6 +36,7 @@ export interface RtcTokenResult {
 }
 
 export interface RtcWebhookEvent {
+  eventId?: string;
   event: string;
   roomName: string;
   roomMetadata?: string;
@@ -45,6 +48,7 @@ export interface RtcAdapter {
   readonly providerKind: RtcProviderKind;
   readonly clientUrl: string;
   issueToken(params: RtcTokenParams): Promise<RtcTokenResult>;
+  updateParticipantPermissions(roomName: string, identity: string, canPublishSources: string[]): Promise<void>;
   removeParticipant(roomName: string, identity: string): Promise<void>;
   deleteRoom(roomName: string): Promise<void>;
   testConnection(): Promise<{ ok: boolean; rooms?: number; error?: string }>;
@@ -72,9 +76,9 @@ export function normalizeLiveKitUrls(raw: string): { wsUrl: string; httpUrl: str
   };
 }
 
-/** 按端区分 LiveKit 推流能力（D4/D13）：桌面端仅共享画面不推系统音频；移动端只开放摄像头和麦克风 */
-export function canPublishSourcesFor(platform: RtcClientPlatform): string[] {
-  return platform === "desktop"
+/** 按端区分 LiveKit 推流能力（D4/D13/P0-06）：初始仅开放 camera/microphone，桌面端仅在取得服务端屏幕共享锁后追加 screen_share，永不授予 screen_share_audio */
+export function canPublishSourcesFor(platform: RtcClientPlatform, grantScreenShare = false): string[] {
+  return platform === "desktop" && grantScreenShare
     ? ["camera", "microphone", "screen_share"]
     : ["camera", "microphone"];
 }

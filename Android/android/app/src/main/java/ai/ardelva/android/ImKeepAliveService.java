@@ -54,6 +54,13 @@ public class ImKeepAliveService extends Service {
     }
 
     @Override
+    public void onTimeout(int startId, int fgsType) {
+        // P1-14：遵守 Android 15 dataSync 前台服务时限，到期主动停止避免 ForegroundServiceDidNotStopInTimeException
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf(startId);
+    }
+
+    @Override
     public void onDestroy() {
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();

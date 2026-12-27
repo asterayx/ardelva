@@ -1,6 +1,7 @@
 // Huddle / WebRTC 通话状态与 API 封装（不静态引入 livekit-client，按需在 HuddleOverlay 中懒加载）
 import { create } from "zustand";
 import { api } from "./api";
+import { t } from "./i18n";
 import { shellCallAlert, shellHuddle } from "./shell";
 import type {
   ImClientPlatform,
@@ -233,7 +234,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
       set({ incomingCall: ev.call });
       shellCallAlert(
         ev.call.callerName,
-        ev.call.kind === "direct_video" ? "邀请你进行视频通话" : "邀请你进行语音通话",
+        ev.call.kind === "direct_video" ? t("邀请你进行视频通话") : t("邀请你进行语音通话"),
         channelPath(ev.call.orgId, ev.call.channelId),
       );
       return;

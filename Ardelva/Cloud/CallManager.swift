@@ -35,10 +35,12 @@ final class CallManager: NSObject {
         let callerName: String
         let isVideo: Bool
         let path: String
+        var answered: Bool = false
     }
 
     private var activeCalls: [UUID: CallRecord] = [:]
     private var meetingToUUID: [String: UUID] = [:]
+    private var handledMeetings: Set<String> = []
 
     #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
     private var registry: PKPushRegistry?
@@ -115,14 +117,28 @@ final class CallManager: NSObject {
         return rec
     }
 
-    private func notifyDecline(_ rec: CallRecord) {
-        guard let api = cloud?.api else { return }
+    private func rememberHandled(_ meetingId: String) {
+        if handledMeetings.count > 128 { handledMeetings.removeAll() }
+        handledMeetings.insert(meetingId)
+    }
+
+    private func notifyEndOnServer(_ rec: CallRecord) {
+        guard let api = cloud?.api, !rec.orgId.isEmpty, !rec.channelId.isEmpty, !rec.meetingId.isEmpty else { return }
         let orgSeg = CloudAPI.segment(rec.orgId)
         let chSeg = CloudAPI.segment(rec.channelId)
         let mSeg = CloudAPI.segment(rec.meetingId)
+        // P1-12：已接听后挂断调用 /leave，响铃期拒接调用 /decline
+        let endpoint = rec.answered ? "leave" : "decline"
         Task {
-            try? await api.perform("POST", "/o/\(orgSeg)/im/channels/\(chSeg)/meetings/\(mSeg)/decline", body: [String: String]())
+            try? await api.perform("POST", "/o/\(orgSeg)/im/channels/\(chSeg)/meetings/\(mSeg)/\(endpoint)", body: [String: String]())
         }
+    }
+
+    private func acceptDeepLink(for rec: CallRecord) -> String {
+        let base = rec.path.hasPrefix("/") ? rec.path : "/team"
+        let sep = base.contains("?") ? "&" : "?"
+        let encodedId = rec.meetingId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rec.meetingId
+        return "\(base)\(sep)acceptMeeting=\(encodedId)&video=\(rec.isVideo ? "1" : "0")"
     }
 }
 
@@ -159,7 +175,8 @@ extension CallManager: PKPushRegistryDelegate {
         let reason = (dict["reason"] as? String) ?? "ended"
         let path = (dict["path"] as? String) ?? (orgId.isEmpty || channelId.isEmpty ? "/team" : "/team/\(orgId)/c/\(channelId)")
 
-        Task { @MainActor in
+        // P1-12：PKPushRegistry(queue: .main) 已在主队列同步回调，禁止再异步切 Task 延迟上报 CallKit
+        MainActor.assumeIsolated {
             self.handleVoipPayload(
                 kind: kind,
                 meetingId: meetingId,
@@ -185,20 +202,45 @@ extension CallManager: PKPushRegistryDelegate {
         path: String,
         completion: @escaping () -> Void
     ) {
+        if provider == nil { start() }
         guard let provider else { completion(); return }
 
+        let cxReason: CXCallEndedReason = (reason == "accepted") ? .answeredElsewhere : (reason == "declined" ? .declinedElsewhere : .remoteEnded)
+
         if kind == "call_handled" {
+            rememberHandled(meetingId)
             if let uuid = meetingToUUID[meetingId] {
-                let cxReason: CXCallEndedReason = (reason == "accepted") ? .answeredElsewhere : (reason == "declined" ? .declinedElsewhere : .remoteEnded)
                 provider.reportCall(with: uuid, endedAt: Date(), reason: cxReason)
                 _ = cleanupRecord(uuid)
+                completion()
+                return
             }
+            // iOS 13+ PushKit 要求每次 VoIP 推送必须关联 CallKit 上报；无活跃记录时同步上报并立即结束，避免系统吊销 VoIP 权限
+            let placeholder = UUID()
+            let update = CXCallUpdate()
+            update.remoteHandle = CXHandle(type: .generic, value: callerName)
+            update.localizedCallerName = callerName
+            update.hasVideo = false
+            provider.reportNewIncomingCall(with: placeholder, update: update) { _ in
+                provider.reportCall(with: placeholder, endedAt: Date(), reason: cxReason)
+                completion()
+            }
+            return
+        }
+
+        // 重复的 call_invite：已有活跃通话则刷新 CallKit 信息后立即完成
+        if let existingUUID = meetingToUUID[meetingId], activeCalls[existingUUID] != nil {
+            let update = CXCallUpdate()
+            update.remoteHandle = CXHandle(type: .generic, value: callerName)
+            update.localizedCallerName = callerName
+            update.hasVideo = isVideo
+            provider.reportCall(with: existingUUID, updated: update)
             completion()
             return
         }
 
-        // Apple 规定收到 VoIP 推送后必须同步上报 CallKit 来电，避免系统终止 VoIP 唤醒权限
-        let uuid = meetingToUUID[meetingId] ?? UUID()
+        let uuid = UUID()
+        let alreadyHandled = handledMeetings.contains(meetingId)
         let rec = CallRecord(
             uuid: uuid,
             meetingId: meetingId,
@@ -208,8 +250,10 @@ extension CallManager: PKPushRegistryDelegate {
             isVideo: isVideo,
             path: path
         )
-        activeCalls[uuid] = rec
-        meetingToUUID[meetingId] = uuid
+        if !alreadyHandled {
+            activeCalls[uuid] = rec
+            meetingToUUID[meetingId] = uuid
+        }
 
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: callerName)
@@ -221,7 +265,9 @@ extension CallManager: PKPushRegistryDelegate {
         update.supportsDTMF = false
 
         provider.reportNewIncomingCall(with: uuid, update: update) { error in
-            if let error {
+            if alreadyHandled {
+                provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+            } else if let error {
                 Self.log.error("CallKit reportNewIncomingCall failed: \(error.localizedDescription, privacy: .public)")
                 Task { @MainActor in _ = self.cleanupRecord(uuid) }
             }
@@ -232,28 +278,30 @@ extension CallManager: PKPushRegistryDelegate {
 
 extension CallManager: CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
-        Task { @MainActor in
+        MainActor.assumeIsolated {
             self.activeCalls.removeAll()
             self.meetingToUUID.removeAll()
         }
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        Task { @MainActor in
-            guard let rec = self.activeCalls[action.callUUID] else {
+        MainActor.assumeIsolated {
+            guard var rec = self.activeCalls[action.callUUID] else {
                 action.fail()
                 return
             }
+            rec.answered = true
+            self.activeCalls[action.callUUID] = rec
             self.configureAudioSession(isVideo: rec.isVideo)
-            CloudPush.shared.openTeam(rec.path)
+            CloudPush.shared.openTeam(self.acceptDeepLink(for: rec))
             action.fulfill()
         }
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-        Task { @MainActor in
+        MainActor.assumeIsolated {
             if let rec = self.cleanupRecord(action.callUUID) {
-                self.notifyDecline(rec)
+                self.notifyEndOnServer(rec)
             }
             action.fulfill()
         }

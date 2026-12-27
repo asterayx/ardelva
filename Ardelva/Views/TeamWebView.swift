@@ -14,7 +14,10 @@ struct TeamWebView: View {
         NavigationStack {
             Group {
                 if let api = cloud.api {
+                    let sessionKey = "\(api.base)|\(api.token)"
                     TeamLiveWebView(base: api.base, token: api.token, path: store.teamPath, onReady: { loaded = true })
+                        .id(sessionKey)
+                        .onChange(of: sessionKey) { _, _ in loaded = false }
                         .overlay { if !loaded { ProgressView().controlSize(.large) } }
                         .ignoresSafeArea(.container, edges: .bottom)
                 } else {
@@ -32,6 +35,19 @@ struct TeamWebView: View {
     }
 }
 
+/// P0-07：原生换取 HttpOnly 会话 Cookie 时拒绝一切 HTTP 重定向，防止 Authorization 头跨源泄露
+private final class SameOriginNoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 private struct TeamLiveWebView: UIViewRepresentable {
     let base: String
     let token: String
@@ -42,6 +58,8 @@ private struct TeamLiveWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        // P0-07：使用隔离的非持久 DataStore，切换账号或服务器时彻底销毁旧会话 Cookie 与缓存
+        cfg.websiteDataStore = .nonPersistent()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         let wv = WKWebView(frame: .zero, configuration: cfg)
@@ -55,8 +73,14 @@ private struct TeamLiveWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        let prevBase = context.coordinator.parent.base
+        let prevToken = context.coordinator.parent.token
         context.coordinator.parent = self
-        context.coordinator.navigateIfNeeded(to: path)
+        if prevBase != base || prevToken != token {
+            context.coordinator.resetAndBootstrap()
+        } else {
+            context.coordinator.navigateIfNeeded(to: path)
+        }
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -64,15 +88,24 @@ private struct TeamLiveWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         private var bootstrapped = false
         private var currentPath = ""
+        private var bootstrapTask: Task<Void, Never>?
 
         init(_ parent: TeamLiveWebView) {
             self.parent = parent
         }
 
-        private var serverOrigin: String? {
-            guard let u = URL(string: parent.base), let scheme = u.scheme?.lowercased(), let host = u.host?.lowercased() else { return nil }
+        deinit {
+            bootstrapTask?.cancel()
+        }
+
+        private static func originOf(_ url: URL?) -> String? {
+            guard let u = url, let scheme = u.scheme?.lowercased(), let host = u.host?.lowercased() else { return nil }
             let port = u.port.map { ":\($0)" } ?? ""
             return "\(scheme)://\(host)\(port)"
+        }
+
+        private var serverOrigin: String? {
+            Self.originOf(URL(string: parent.base))
         }
 
         private func safePath(_ raw: String) -> String {
@@ -80,14 +113,70 @@ private struct TeamLiveWebView: UIViewRepresentable {
             return raw
         }
 
+        func resetAndBootstrap() {
+            bootstrapTask?.cancel()
+            bootstrapped = false
+            guard let webView else { return }
+            let dataStore = webView.configuration.websiteDataStore
+            dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
+                Task { @MainActor in
+                    self?.bootstrap()
+                }
+            }
+        }
+
         func bootstrap() {
-            guard let webView, let targetURL = URL(string: parent.base + safePath(parent.path)) else { return }
+            bootstrapTask?.cancel()
+            guard let webView,
+                  let meURL = URL(string: parent.base + "/api/me"),
+                  let targetURL = URL(string: parent.base + safePath(parent.path)),
+                  let expectedOrigin = serverOrigin else { return }
             currentPath = safePath(parent.path)
-            // 先加载服务器同源首页并换取 HttpOnly 会话，再由 SPA 进入目标路径
-            var req = URLRequest(url: targetURL)
-            req.setValue("Bearer \(parent.token)", forHTTPHeaderField: "Authorization")
-            req.setValue("1", forHTTPHeaderField: "x-ardelva-browser")
-            webView.load(req)
+            let token = parent.token
+
+            // P0-07：在原生侧用禁止重定向的临时 URLSession 换取 HttpOnly Cookie，绝不把长期 Bearer 令牌注入页面 JS 或 URL
+            bootstrapTask = Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
+                let sessionCfg = URLSessionConfiguration.ephemeral
+                sessionCfg.httpShouldSetCookies = false
+                sessionCfg.httpCookieAcceptPolicy = .never
+                sessionCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+                let delegate = SameOriginNoRedirectDelegate()
+                let urlSession = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: nil)
+                defer { urlSession.finishTasksAndInvalidate() }
+
+                var req = URLRequest(url: meURL)
+                req.httpMethod = "GET"
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("1", forHTTPHeaderField: "x-ardelva-browser")
+
+                do {
+                    let (_, resp) = try await urlSession.data(for: req)
+                    guard !Task.isCancelled,
+                          let http = resp as? HTTPURLResponse,
+                          (200..<300).contains(http.statusCode),
+                          Self.originOf(http.url) == expectedOrigin else {
+                        return
+                    }
+                    let headerFields = http.allHeaderFields.reduce(into: [String: String]()) { acc, pair in
+                        if let k = pair.key as? String, let v = pair.value as? String { acc[k] = v }
+                    }
+                    let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: meURL)
+                    let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
+                    for cookie in cookies {
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            cookieStore.setCookie(cookie) { cont.resume() }
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    var pageReq = URLRequest(url: targetURL)
+                    pageReq.cachePolicy = .reloadIgnoringLocalCacheData
+                    webView.load(pageReq)
+                } catch {
+                    return
+                }
+            }
         }
 
         func navigateIfNeeded(to rawPath: String) {
@@ -95,18 +184,15 @@ private struct TeamLiveWebView: UIViewRepresentable {
             guard next != currentPath, let webView else { return }
             currentPath = next
             guard bootstrapped else { return }
+            guard Self.originOf(webView.url) == serverOrigin else { return }
             guard let jsonData = try? JSONEncoder().encode(next), let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ardelva-shell-open',{detail:\(jsonStr)}))")
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard Self.originOf(webView.url) == serverOrigin else { return }
             if !bootstrapped {
                 bootstrapped = true
-                // 确保浏览器会话 Cookie 在同源页面中落盘，供后续 WebSocket /api/o/:orgId/ws 握手携带
-                let tokenData = try? JSONEncoder().encode(parent.token)
-                let tokenJSON = tokenData.flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
-                let js = "fetch('/api/me',{headers:{authorization:'Bearer '+\(tokenJSON),'x-ardelva-browser':'1'},cache:'no-store'}).catch(()=>{})"
-                webView.evaluateJavaScript(js)
                 parent.onReady()
             }
         }
@@ -124,12 +210,7 @@ private struct TeamLiveWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            let navOrigin: String? = {
-                guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
-                let port = url.port.map { ":\($0)" } ?? ""
-                return "\(scheme)://\(host)\(port)"
-            }()
-            if let serverOrigin, navOrigin == serverOrigin {
+            if let serverOrigin, Self.originOf(url) == serverOrigin {
                 decisionHandler(.allow)
             } else {
                 UIApplication.shared.open(url)
@@ -145,13 +226,20 @@ private struct TeamLiveWebView: UIViewRepresentable {
             type: WKMediaCaptureType,
             decisionHandler: @escaping (WKPermissionDecision) -> Void
         ) {
-            let port = origin.port > 0 ? ":\(origin.port)" : ""
-            let reqOrigin = "\(origin.protocol.lowercased())://\(origin.host.lowercased())\(port)"
-            guard let serverOrigin, reqOrigin == serverOrigin else {
+            // P0-07：必须校验主框架（isMainFrame）与最终页面来源完全一致，拒绝任何子帧媒体权限请求
+            guard frame.isMainFrame else {
                 decisionHandler(.deny)
                 return
             }
-            // 同源 Huddle 音视频通话允许麦克风与摄像头采集
+            let port = origin.port > 0 ? ":\(origin.port)" : ""
+            let reqOrigin = "\(origin.protocol.lowercased())://\(origin.host.lowercased())\(port)"
+            guard let serverOrigin,
+                  reqOrigin == serverOrigin,
+                  Self.originOf(frame.request.url) == serverOrigin,
+                  Self.originOf(webView.url) == serverOrigin else {
+                decisionHandler(.deny)
+                return
+            }
             decisionHandler(.grant)
         }
     }

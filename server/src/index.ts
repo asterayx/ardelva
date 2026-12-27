@@ -151,19 +151,31 @@ export default {
         } catch { /* 忽略非 JSON 元数据 */ }
       }
       if (!channelId) {
-        const resolved = await call<{ channelId: string | null }>(
-          orgHubStub(env, orgId),
-          "/internal/resolve-meeting-channel",
-          { meetingId },
-        ).catch(() => ({ channelId: null }));
-        channelId = resolved.channelId ?? "";
+        try {
+          const resolved = await call<{ channelId: string | null }>(
+            orgHubStub(env, orgId),
+            "/internal/resolve-meeting-channel",
+            { meetingId },
+          );
+          channelId = resolved.channelId ?? "";
+        } catch (e) {
+          console.error("[rtc-webhook] resolve-meeting-channel failed", e);
+          return Response.json({ error: "会议频道解析暂不可用" }, { status: 503 });
+        }
       }
       if (channelId) {
-        await call(imRoomStub(env, orgId, channelId), "/internal/rtc-webhook", {
-          event: event.event,
-          meetingId,
-          participantIdentity: event.participantIdentity ?? null,
-        }).catch(() => undefined);
+        try {
+          await call(imRoomStub(env, orgId, channelId), "/internal/rtc-webhook", {
+            eventId: event.eventId ?? null,
+            event: event.event,
+            meetingId,
+            participantIdentity: event.participantIdentity ?? null,
+            createdAt: event.createdAt ?? null,
+          });
+        } catch (e) {
+          console.error("[rtc-webhook] forward to ImRoom failed", e);
+          return Response.json({ error: "会议状态同步暂不可用" }, { status: 503 });
+        }
       }
       return Response.json({ ok: true });
     }

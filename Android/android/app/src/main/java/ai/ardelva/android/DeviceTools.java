@@ -276,7 +276,21 @@ public final class DeviceTools {
 
     /** 团队 Huddle 来电高优先级通知，点击直达对应会话接听 */
     public static void notifyCall(Context c, String title, String body, String path) {
-        post(c, CHANNEL_CALLS, ids.incrementAndGet(), title, body, path, true);
+        notifyCall(c, title, body, path, null);
+    }
+
+    public static void notifyCall(Context c, String title, String body, String path, String meetingId) {
+        int id = (meetingId != null && !meetingId.isEmpty()) ? callNotificationId(meetingId) : ids.incrementAndGet();
+        post(c, CHANNEL_CALLS, id, title, body, path, true);
+    }
+
+    public static void cancelCallNotification(Context c, String meetingId) {
+        if (meetingId == null || meetingId.isEmpty()) return;
+        NotificationManagerCompat.from(c).cancel(callNotificationId(meetingId));
+    }
+
+    private static int callNotificationId(String meetingId) {
+        return 700_000 + Math.abs(meetingId.hashCode() % 100_000);
     }
 
     private static final String CHANNEL_IM = "im";

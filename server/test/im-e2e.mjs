@@ -269,7 +269,12 @@ const llmServer = http.createServer((req, res) => {
     const userText = String(last?.content ?? "");
     const blockMatch = /<untrusted_im_messages>\n([\s\S]*?)\n<\/untrusted_im_messages>/.exec(userText);
     const historyLines = blockMatch ? blockMatch[1].split("\n").filter(Boolean) : [userText];
-    const latestLine = historyLines[historyLines.length - 1] ?? userText;
+    const rawLatest = historyLines[historyLines.length - 1] ?? userText;
+    let latestLine = rawLatest;
+    try {
+      const obj = JSON.parse(rawLatest);
+      if (obj && typeof obj.content === "string") latestLine = obj.content;
+    } catch {}
     const ragMatch = /ASK_RAG:([^\n<]+)/.exec(latestLine);
     if (ragMatch) {
       return sendReply(null, [{
@@ -400,8 +405,12 @@ try {
   assert.equal(bobList.channels.find(c => c.id === dmId).unreadCount, 0);
   log("1. DM + multi-device WS + idempotency + read passed");
 
-  // 2. D8 隐私铁律：组织所有者 Alice 不可读 Bob 与 Carol 的 1:1 与私密群，但可查看群元信息并归档
-  const bcDm = await bob.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: carol.userId });
+  // 2. 严格 D8 隐私铁律（P0-04）：组织所有者 Alice 不可读、不可枚举、也不可归档非本人所在的私密群及 1:1 私聊；并发创建 DM 返回同一确定性频道（P1-03）
+  const [bcDm, bcDmConcurrent] = await Promise.all([
+    bob.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: carol.userId }),
+    carol.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: bob.userId }),
+  ]);
+  assert.equal(bcDm.channel.id, bcDmConcurrent.channel.id, "P1-03：并发创建同一 1:1 DM 应返回同一频道");
   await bob.ok("POST", `/o/${orgId}/im/channels/${bcDm.channel.id}/messages`, {
     content: "bob-carol-dm-secret", clientMsgId: "bc-dm-1",
   });
@@ -418,28 +427,58 @@ try {
   assert.equal((await alice.no("GET", `/o/${orgId}/im/channels/${privGroup.channel.id}/search?q=secret`)).status, 403);
 
   const adminChs = await alice.ok("GET", `/o/${orgId}/im/admin/channels`);
-  const metaOnly = adminChs.channels.find(c => c.id === privGroup.channel.id);
-  assert.ok(metaOnly, "管理员应能看到群组元信息");
-  assert.equal(metaOnly.name, "BobCarol私密群");
-  assert.equal("lastPreview" in metaOnly, false, "管理员治理列表绝不能包含聊天预览");
-  assert.equal(adminChs.channels.some(c => c.id === bcDm.channel.id), false, "管理员治理列表绝不能包含 1:1 私聊");
+  assert.equal(adminChs.channels.some(c => c.id === privGroup.channel.id), false, "严格 D8：管理员不可枚举非成员私密群");
+  assert.equal(adminChs.channels.some(c => c.id === bcDm.channel.id), false, "严格 D8：管理员治理列表绝不能包含 1:1 私聊");
+  assert.equal((await alice.no("POST", `/o/${orgId}/im/admin/channels/${privGroup.channel.id}/archive`, {})).status, 404, "严格 D8：管理员不可归档非成员私密群");
+  // 本人所在的群可被管理员查看元信息（不含聊天预览）并归档
+  const memberGrp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group", name: "Alice所在治理测试群", memberIds: [bob.userId],
+  });
+  const adminChs2 = await alice.ok("GET", `/o/${orgId}/im/admin/channels`);
+  const metaOwn = adminChs2.channels.find(c => c.id === memberGrp.channel.id);
+  assert.ok(metaOwn, "管理员应能治理本人所在的群组");
+  assert.equal("lastPreview" in metaOwn, false, "管理员治理列表绝不能包含聊天预览");
+  await alice.ok("POST", `/o/${orgId}/im/admin/channels/${memberGrp.channel.id}/archive`, {});
+  assert.equal((await bob.no("POST", `/o/${orgId}/im/channels/${memberGrp.channel.id}/messages`, { content: "after archive" })).status, 403);
+  log("2. Strict D8 privacy iron rule, admin governance & concurrent DM dedup passed");
 
-  await alice.ok("POST", `/o/${orgId}/im/admin/channels/${privGroup.channel.id}/archive`, {});
-  assert.equal((await bob.no("POST", `/o/${orgId}/im/channels/${privGroup.channel.id}/messages`, { content: "after archive" })).status, 403);
-  log("2. D8 privacy iron rule & admin governance passed");
-
-  // 3. 群聊、showHistory=false 历史截断、编辑、撤回、表情、单会话搜索、R2 附件鉴权
+  // 3. 群聊、showHistory=false 历史截断（含 P0-01 原始 WS 帧防泄露）、P0-02 附件继承授权、编辑、撤回、表情、单会话搜索
   const grp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
     kind: "group", name: "产品评审群", memberIds: [bob.userId],
   });
   const grpId = grp.channel.id;
-  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, { content: "早期的保密讨论 alphaKeyword" });
+  const earlyFile = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/files`, new TextEncoder().encode("early-secret-file"), {
+    "content-type": "text/plain",
+    "x-file-name": encodeURIComponent("early.txt"),
+  });
+  const earlyMsg = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
+    content: "早期的保密讨论 alphaKeyword",
+    attachmentIds: [earlyFile.file.id],
+  });
   // 拉 Carol 入群但取消勾选历史可见
   await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/members`, { userIds: [carol.userId], showHistory: false });
   const carolBefore = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
   assert.equal(carolBefore.messages.some(m => m.content.includes("alphaKeyword")), false, "showHistory=false 不得看到入群前历史");
   const carolSearchBefore = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/search?q=alphaKeyword`);
   assert.equal(carolSearchBefore.messages.length, 0, "单会话搜索同样严守 visible_from_seq");
+  // P0-02：Carol 不可下载也不可二次引用入群前的历史附件
+  assert.equal((await carol.raw("GET", `/o/${orgId}/im/channels/${grpId}/files/${earlyFile.file.id}`)).status, 404, "P0-02：不可下载入群前历史附件");
+  assert.equal((await carol.no("POST", `/o/${orgId}/im/channels/${grpId}/messages`, { content: "re-cite", attachmentIds: [earlyFile.file.id] })).status, 403, "P0-02：不可二次引用入群前历史附件");
+
+  // P0-01：老成员编辑或引用入群前消息，Carol 的原始 WS 帧中绝不能出现旧正文
+  const carolEventStart = wsCarol.events.length;
+  await alice.ok("PATCH", `/o/${orgId}/im/channels/${grpId}/messages/${earlyMsg.message.id}`, {
+    content: "编辑后的早期保密讨论 alphaKeywordEdited",
+  });
+  const replyToEarly = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
+    content: "回复一条早期消息 replyAfterJoin",
+    replyToId: earlyMsg.message.id,
+  });
+  await waitFor("carol got replyAfterJoin WS event", () =>
+    wsCarol.events.slice(carolEventStart).some(e => e.type === "message_new" && e.message?.id === replyToEarly.message.id)
+  );
+  const carolNewFrames = JSON.stringify(wsCarol.events.slice(carolEventStart));
+  assert.equal(carolNewFrames.includes("alphaKeyword"), false, "P0-01：原始 WS 帧绝不能向新成员泄露入群前历史消息正文或引用预览");
 
   const afterMsg = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
     content: "入群后消息 betaKeyword", mentions: [`u:${carol.userId}`],
@@ -447,7 +486,7 @@ try {
   const carolAfter = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
   assert.ok(carolAfter.messages.some(m => m.id === afterMsg.message.id));
 
-  // 编辑 + 表情 + 附件上传下载 + 撤回
+  // 编辑 + 表情 + P0-02 草稿/引用/撤回附件授权 + 撤回
   const edited = await alice.ok("PATCH", `/o/${orgId}/im/channels/${grpId}/messages/${afterMsg.message.id}`, {
     content: "编辑后的消息 gammaKeyword",
   });
@@ -462,9 +501,20 @@ try {
     "content-type": "text/plain",
     "x-file-name": encodeURIComponent("spec.txt"),
   });
+  // P0-02：未发送的草稿附件仅上传者可访问
+  assert.equal((await alice.raw("GET", `/o/${orgId}/im/channels/${grpId}/files/${up.file.id}`)).status, 404, "P0-02：未发送草稿附件仅上传者可下载");
+  assert.equal((await bob.raw("GET", `/o/${orgId}/im/channels/${grpId}/files/${up.file.id}`)).status, 200);
+  const fileMsg = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, {
+    content: "附上文档",
+    attachmentIds: [up.file.id],
+  });
   const dl = await alice.raw("GET", `/o/${orgId}/im/channels/${grpId}/files/${up.file.id}`);
   assert.equal(dl.status, 200);
+  assert.ok((dl.headers.get("cache-control") || "").includes("no-store"), "P0-02：敏感附件响应应禁止共享缓存");
   assert.equal(await dl.text(), "hello-r2-file");
+  // 撤回附件消息后旧链接立即失效
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages/${fileMsg.message.id}/recall`, {});
+  assert.equal((await alice.raw("GET", `/o/${orgId}/im/channels/${grpId}/files/${up.file.id}`)).status, 404, "P0-02：消息撤回后旧附件链接必须立即失效");
 
   const toRecall = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, { content: "撤回关键词 deltaSecret" });
   await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages/${toRecall.message.id}/recall`, {});
@@ -473,7 +523,7 @@ try {
   assert.ok(recalledRow.recalledAt > 0 && recalledRow.content === "");
   const searchRecalled = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/search?q=deltaSecret`);
   assert.equal(searchRecalled.messages.length, 0, "已撤回消息不能被搜索命中");
-  log("3. Group history cutoff, edit, reactions, R2 files & recall passed");
+  log("3. Group history cutoff (P0-01 WS filter), attachment auth (P0-02), edit, reactions & recall passed");
 
   // 4. 部门群动态同步（增减部门成员自动同步进出部门群）
   const dept = await alice.ok("POST", `/o/${orgId}/groups`, { name: "研发部" });
@@ -531,7 +581,7 @@ try {
   assert.equal(rtcOrg.source, "org");
   log("5. Two-tier LiveKit RTC config & encrypted org override passed");
 
-  // 6. Phase 2：1:1 呼叫多端响铃、接听同步停铃、桌面/移动 Token 推流权限区分、挂断删房
+  // 6. Phase 2：1:1 呼叫多端响铃、接听同步停铃、P0-06 初始 Token 不预授 screen_share、P1-10 主叫不可 decline、挂断删房
   const wsBob2 = bob.connectOrgWs(orgId);
   await wsBob2.ready;
   const dmCall = await alice.ok("POST", `/o/${orgId}/im/channels/${dmId}/meetings`, {
@@ -542,7 +592,13 @@ try {
   assert.equal(dmCall.rtc.canScreenShare, true);
   const aliceLkClaims = decodeJwtPayload(dmCall.rtc.token);
   assert.equal(aliceLkClaims.iss, LK_ORG_KEY);
-  assert.deepEqual(aliceLkClaims.video.canPublishSources, ["camera", "microphone", "screen_share"]);
+  assert.deepEqual(aliceLkClaims.video.canPublishSources, ["camera", "microphone"], "P0-06：初始令牌仅授 camera/microphone，取得共享锁后才由服务端授予 screen_share");
+  // P1-10：主叫方不可调用 decline 拒接自己发起的响铃通话
+  assert.equal(
+    (await alice.no("POST", `/o/${orgId}/im/channels/${dmId}/meetings/${dmCall.meeting.id}/decline`, {})).status,
+    403,
+    "P1-10：主叫不可 decline 自己的通话",
+  );
 
   await waitFor("bob device 1 got call_invite", () =>
     wsBob.events.some((e) => e.type === "call_invite" && e.call.meetingId === dmCall.meeting.id)
@@ -582,7 +638,7 @@ try {
   );
   log("7. 1:1 ringing timeout alarm (missed) passed");
 
-  // 8. Phase 2：群 Huddle、移动端禁发屏、单人屏幕共享冲突抢占、纪要卡片、Webhook 验签
+  // 8. Phase 2：群 Huddle、P0-06 未知平台/移动端 UA 禁发屏 + LiveKit UpdateParticipant 强制撤旧授新、纪要卡片、Webhook 验签与去重
   const grpCall = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings`, {
     kind: "group_meeting",
     platform: "desktop",
@@ -595,18 +651,47 @@ try {
   assert.equal(grpSummary?.activeMeetingId, grpCall.meeting.id);
   assert.equal(grpSummary?.activeMeetingCount, 3);
 
-  // 移动端尝试发起屏幕共享 -> 403
+  // 移动端、缺省平台及伪造 platform=desktop 的移动端 UA 尝试发起屏幕共享 -> 均 403（P0-06）
   assert.equal(
     (await carol.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "mobile" })).status,
     403,
     "移动端严禁发起屏幕共享",
   );
-  // Alice 桌面共享 -> Bob 未强制抢占报 409 -> Bob 强制接管后 Alice 收到 screen_share_revoked
+  assert.equal(
+    (await carol.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, {})).status,
+    403,
+    "P0-06：缺省平台默认受限，禁止发起屏幕共享",
+  );
+  const spoofRes = await carol.raw(
+    "POST",
+    `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`,
+    { platform: "desktop" },
+    { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" },
+  );
+  assert.equal(spoofRes.status, 403, "P0-06：移动端 UA 伪造 platform=desktop 必须被服务端拒绝");
+
+  // Alice 桌面共享 -> LiveKit UpdateParticipant 授予 screen_share -> Bob 未强制抢占报 409 -> Bob 强制接管先撤 Alice 再授 Bob
+  const lkBeforeClaim = lkCalls.length;
   await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "desktop" });
+  const aliceGrantCall = lkCalls.slice(lkBeforeClaim).find(
+    (c) => c.path.endsWith("/UpdateParticipant") && c.body.identity === `u:${alice.userId}`,
+  );
+  assert.ok(aliceGrantCall, "P0-06：取得共享锁后服务端必须调用 LiveKit UpdateParticipant");
+  assert.deepEqual(aliceGrantCall.body.permission.can_publish_sources, ["camera", "microphone", "screen_share"]);
+
   const conflict = await bob.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "desktop", force: false });
   assert.equal(conflict.status, 409);
   assert.equal(conflict.body.conflict, true);
+
+  const lkBeforeTakeover = lkCalls.length;
   await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, { platform: "desktop", force: true });
+  const takeoverUpdates = lkCalls.slice(lkBeforeTakeover).filter((c) => c.path.endsWith("/UpdateParticipant"));
+  assert.equal(takeoverUpdates.length, 2, "P0-06：抢占共享必须先撤旧共享者再授新共享者");
+  assert.equal(takeoverUpdates[0].body.identity, `u:${alice.userId}`);
+  assert.deepEqual(takeoverUpdates[0].body.permission.can_publish_sources, ["camera", "microphone"]);
+  assert.equal(takeoverUpdates[1].body.identity, `u:${bob.userId}`);
+  assert.deepEqual(takeoverUpdates[1].body.permission.can_publish_sources, ["camera", "microphone", "screen_share"]);
+
   await waitFor("alice got screen_share_revoked", () =>
     wsAlice1.events.some((e) => e.type === "screen_share_revoked" && e.meetingId === grpCall.meeting.id)
   );
@@ -618,9 +703,12 @@ try {
   });
   assert.equal(sumRes.message.kind, "call_card");
 
-  // LiveKit Webhook 验签：伪造签名 401，正确签名同步参与者离开
+  // LiveKit Webhook 验签：伪造签名 401，正确签名同步参与者离开，重复 eventId 幂等去重
+  const nowSec = Math.floor(Date.now() / 1000);
   const whBody = JSON.stringify({
+    id: `ev-left-${nowSec}`,
     event: "participant_left",
+    createdAt: nowSec,
     room: { name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
     participant: { identity: `u:${bob.userId}` },
   });
@@ -631,7 +719,6 @@ try {
   });
   assert.equal(badWh.status, 401);
   const sha = createHash("sha256").update(whBody).digest("base64");
-  const nowSec = Math.floor(Date.now() / 1000);
   const goodJwt = signHs256({ iss: LK_ORG_KEY, nbf: nowSec - 5, exp: nowSec + 60, sha256: sha }, LK_ORG_SECRET);
   const goodWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
     method: "POST",
@@ -639,6 +726,13 @@ try {
     body: whBody,
   });
   assert.equal(goodWh.status, 200);
+  // 重复投递同一 eventId 不应报错或重复生效
+  const dupWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${goodJwt}` },
+    body: whBody,
+  });
+  assert.equal(dupWh.status, 200);
   await waitFor("webhook removed bob from active meeting", async () => {
     const a = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
     return a.meeting?.participants.find((p) => p.userId === bob.userId)?.state === "left";
@@ -802,20 +896,25 @@ try {
   const tasksBefore = await alice.ok("GET", "/notes/tasks");
   assert.equal(JSON.stringify(tasksBefore).includes("准备Q4评审材料"), false, "未经本人确认绝不可自动写入个人待办！");
 
-  // Alice 审批通过 -> 写入个人待办并在会话发出 ai_card 回执
-  const approved = await alice.ok("POST", `/assistant-inbox/${encodeURIComponent(inboxItem.id)}/decide`, {
-    action: "approve",
-    notifyChannel: true,
-  });
-  assert.equal(approved.item.status, "approved");
-  assert.ok(approved.item.noteId, "确认后应写入个人日记并返回 noteId");
+  // Alice 并发双端审批通过 -> 原子认领只允许写入 1 条待办，并发第二次返回 409（P1-08）
+  const [dec1, dec2] = await Promise.all([
+    alice.raw("POST", `/assistant-inbox/${encodeURIComponent(inboxItem.id)}/decide`, { action: "approve", notifyChannel: true }),
+    alice.raw("POST", `/assistant-inbox/${encodeURIComponent(inboxItem.id)}/decide`, { action: "approve", notifyChannel: true }),
+  ]);
+  const statuses = [dec1.status, dec2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 409], `P1-08：并发批准只能成功一次，另一次必须返回 409，实际 ${statuses}`);
+  const okBody = dec1.status === 200 ? await dec1.json() : await dec2.json();
+  assert.equal(okBody.item.status, "approved");
+  assert.ok(okBody.item.noteId, "确认后应写入个人日记并返回 noteId");
   const tasksAfter = await alice.ok("GET", "/notes/tasks");
-  assert.ok(JSON.stringify(tasksAfter).includes("准备Q4评审材料"), "确认后个人待办列表应出现该任务");
+  const taskList = Array.isArray(tasksAfter) ? tasksAfter : (tasksAfter.tasks ?? tasksAfter.items ?? []);
+  const matchingTasks = taskList.filter((t) => JSON.stringify(t).includes("准备Q4评审材料"));
+  assert.equal(matchingTasks.length, 1, `P1-08：并发批准只能产生一条个人待办，实际 ${matchingTasks.length}`);
   await waitFor("approval receipt ai_card delivered to DM", async () => {
     const res = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
     return res.messages.some((m) => m.kind === "ai_card" && m.content.includes("准备Q4评审材料"));
   });
-  log("8c. Personal assistant zero-leak free-busy & approval inbox (D9/D10) passed");
+  log("8c. Personal assistant zero-leak free-busy & idempotent approval inbox (D9/D10/P1-08) passed");
 
   // 8d. Phase 3：防环路 D11（默认 allowBotRelay=false 禁止互触；开启后严格停在 bot_hop <= 2）
   relayBotA = botPublic.actorId;
@@ -866,10 +965,15 @@ try {
   await carol.ok("PUT", `/o/${orgId}/assistants/me`, { enabled: true, displayName: "Carol助理" });
   await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/members`, { userIds: [], actorIds: [`ua:${carol.userId}`] });
 
-  // 9. 成员移出组织 -> WS 立刻以 4003 关闭、API 拒绝、LiveKit 踢出、且 ua:carol 立即禁用并移出群聊
+  // 9. 成员移出组织 -> WS 立刻以 4003 关闭、API 拒绝、LiveKit 踢出、ua:carol 立即禁用并移出群聊、P0-03 原 DM 禁止继续发消息
   await alice.ok("DELETE", `/o/${orgId}/members/${encodeURIComponent(carol.userId)}`);
   await waitFor("carol ws closed 4003", () => wsCarol.closeCode === 4003);
   assert.equal((await carol.no("GET", `/o/${orgId}/im/channels`)).status, 403);
+  assert.equal(
+    (await bob.no("POST", `/o/${orgId}/im/channels/${bcDm.channel.id}/messages`, { content: "post-removal-secret" })).status,
+    403,
+    "P0-03：对方离开组织后，原 1:1 DM 禁止继续发送消息及触发离线推送",
+  );
   await waitFor("carol kicked from LiveKit room", () =>
     lkCalls.some((c) => c.path.endsWith("/RemoveParticipant") && c.body.room === `${orgId}:${grpCall.meeting.id}` && c.body.identity === `u:${carol.userId}`)
   );
@@ -881,7 +985,7 @@ try {
   assert.equal(astAfterRevoke.memberAssistants.some((a) => a.userId === carol.userId), false, "离职成员的对外助理必须自动禁用");
   // Alice 结束群 Huddle
   await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/end`, {});
-  log("9. Org member removal disconnects WS (4003), kicks LiveKit & revokes ua:<userId> passed");
+  log("9. Org member removal disconnects WS (4003), blocks DM send (P0-03), kicks LiveKit & revokes ua:<userId> passed");
 
   // 10. 会话退出 -> 活跃 WS 立刻以 4001 关闭 & 旧 Cookie 立刻被 /ws 与 /im/* 拒绝（401）
   const savedBobCookie = bob.cookie();

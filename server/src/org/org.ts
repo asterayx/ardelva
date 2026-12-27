@@ -218,19 +218,35 @@ export class Org extends DurableObject<Env> {
   }
 
   /// 组织的数据密钥（DEK）：随机生成，用 MASTER_KEY 加密后保存。组织的 Key 用它加密（删除组织时销毁它，备份里的密文也解不开）
-  private box(): Promise<SecretBox> {
+  private async box(requireMaster = false): Promise<SecretBox> {
+    const master = new SecretBox(this.env.MASTER_KEY, { strict: requireMaster });
+    if (requireMaster && !master.configured) {
+      throw new HttpError("服务端未配置 MASTER_KEY，无法加密保存音视频密钥", 503);
+    }
     this.dek ??= (async () => {
-      const master = new SecretBox(this.env.MASTER_KEY);
+      const mBox = new SecretBox(this.env.MASTER_KEY);
       let sealed = this.kv("dek");
       if (!sealed) {
-        sealed = await master.seal(randomToken(32));
+        sealed = await mBox.seal(randomToken(32));
         this.setKV("dek", sealed);
       }
-      const dek = await master.open(sealed);
+      const dek = await mBox.open(sealed);
       if (!dek) throw new Error("组织密钥解不开（MASTER_KEY 变了？）");
+      // P2-05：历史遗留明文 DEK 在配置 MASTER_KEY 后自动升级为密文封装
+      if (sealed.startsWith("p:") && mBox.configured) {
+        this.setKV("dek", await mBox.seal(dek));
+      }
       return new SecretBox(dek);
     })().catch(e => { this.dek = undefined; throw e; });
-    return this.dek;
+    const inner = await this.dek;
+    if (requireMaster) {
+      const sealed = this.kv("dek");
+      if (sealed?.startsWith("p:")) {
+        const dek = await master.open(sealed);
+        if (dek) this.setKV("dek", await master.seal(dek));
+      }
+    }
+    return inner;
   }
 
   // 同一密钥仅合并并发中的解密请求，完成后不缓存明文。
@@ -807,6 +823,7 @@ export class Org extends DurableObject<Env> {
           allowInboxCapture: boolean;
           spaceWhitelist: string[] | null;
           modelId?: string | null;
+          updatedAt: number;
         } | null = null;
 
         if (botId) {
@@ -822,6 +839,7 @@ export class Org extends DurableObject<Env> {
             allowInboxCapture: false,
             spaceWhitelist: this.parseSpaceIds(row.space_ids),
             modelId: row.model_id,
+            updatedAt: row.updated_at,
           };
         } else if (ownerUserId) {
           const owner = this.member(ownerUserId);
@@ -844,6 +862,7 @@ export class Org extends DurableObject<Env> {
             allowInboxCapture: !!row.allow_inbox_capture,
             spaceWhitelist: null,
             modelId: null,
+            updatedAt: row.updated_at,
           };
         }
         if (!botMeta) return fail("助手不存在", 404);
@@ -852,6 +871,10 @@ export class Org extends DurableObject<Env> {
         if (!resolvedProvider) return fail("组织尚未配置可用的模型服务", 400);
 
         const scope = this.computeImRagScope(humanUserIds, botMeta.ownerUserId ?? null, botMeta.spaceWhitelist);
+        const authFingerprint = this.buildImBotAuthFingerprint({
+          botMeta,
+          scope,
+        });
         return json({
           orgName: this.name,
           bot: {
@@ -868,6 +891,22 @@ export class Org extends DurableObject<Env> {
           provider: resolvedProvider.provider,
           apiKey: resolvedProvider.apiKey,
           allowedSpaceCount: scope.rooms.length,
+          authFingerprint,
+        });
+      }
+      case "/internal/im-bot-auth-check": {
+        const botActorId = String(b.botActorId ?? "");
+        const humanUserIds: string[] = Array.isArray(b.humanUserIds) ? b.humanUserIds.map(String).filter(Boolean) : [];
+        const expectedFingerprint = typeof b.expectedFingerprint === "string" ? b.expectedFingerprint : "";
+        const snap = this.computeImBotAuthCheck(botActorId, humanUserIds);
+        if (!snap.ok) return json({ ok: false, match: false, authFingerprint: "" });
+        return json({
+          ok: true,
+          authFingerprint: snap.authFingerprint,
+          match: !expectedFingerprint || snap.authFingerprint === expectedFingerprint,
+          allowFreeBusy: snap.allowFreeBusy,
+          allowInboxCapture: snap.allowInboxCapture,
+          allowedSpaceCount: snap.allowedSpaceCount,
         });
       }
       case "/internal/im-bot-rag": {
@@ -909,6 +948,7 @@ export class Org extends DurableObject<Env> {
         const logId = String(b.logId ?? "");
         const botActorId = String(b.botActorId ?? "");
         const channelId = String(b.channelId ?? "");
+        const channelScope = String(b.channelScope ?? "");
         if (uid && logId) {
           this.ctx.storage.transactionSync(() => {
             recordUsage(this.sql, uid, {
@@ -918,12 +958,12 @@ export class Org extends DurableObject<Env> {
               inputTokens: Number(b.inputTokens ?? 0) || 0,
               outputTokens: Number(b.outputTokens ?? 0) || 0,
             });
-            this.audit(
-              uid,
-              "im.bot.run",
-              botActorId || channelId || null,
-              `${channelId} · ${String(b.status ?? "done")}`.slice(0, 200),
-            );
+            // D8：严禁在组织级审计日志中暴露 DM 频道 ID
+            const auditTarget = botActorId || (channelScope === "dm" ? "dm" : channelId) || null;
+            const auditDetail = channelScope === "dm"
+              ? `dm · ${String(b.status ?? "done")}`.slice(0, 200)
+              : `${channelId} · ${String(b.status ?? "done")}`.slice(0, 200);
+            this.audit(uid, "im.bot.run", auditTarget, auditDetail);
           });
         }
         return json({ ok: true });
@@ -1096,6 +1136,81 @@ export class Org extends DurableObject<Env> {
       rooms = rooms.filter((id) => wl.has(id));
     }
     return { rooms, denied: [...denied] };
+  }
+
+  /** P0-05：将成员名册版本、知识授权交集、隐藏文档并集及助手配置状态编码为指纹，用于在工具调用、流式输出和落库前实时复核 */
+  private buildImBotAuthFingerprint(params: {
+    botMeta: {
+      actorId: string;
+      allowFreeBusy: boolean;
+      allowInboxCapture: boolean;
+      updatedAt?: number;
+    };
+    scope: { rooms: string[]; denied: string[] };
+  }): string {
+    const rooms = [...params.scope.rooms].sort().join(",");
+    const denied = [...params.scope.denied].sort().join(",");
+    return [
+      rosterVersion(this.sql),
+      params.botMeta.actorId,
+      String(params.botMeta.updatedAt ?? 0),
+      params.botMeta.allowFreeBusy ? "1" : "0",
+      params.botMeta.allowInboxCapture ? "1" : "0",
+      rooms,
+      denied,
+    ].join("|");
+  }
+
+  private computeImBotAuthCheck(botActorId: string, humanUserIds: string[]): {
+    ok: boolean;
+    authFingerprint: string;
+    allowFreeBusy: boolean;
+    allowInboxCapture: boolean;
+    allowedSpaceCount: number;
+  } {
+    const botId = actorBotId(botActorId);
+    const ownerUserId = actorAssistantOwnerId(botActorId);
+    if (botId) {
+      const row = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).toArray()[0];
+      if (!row || !row.enabled) {
+        return { ok: false, authFingerprint: "", allowFreeBusy: false, allowInboxCapture: false, allowedSpaceCount: 0 };
+      }
+      const scope = this.computeImRagScope(humanUserIds, null, this.parseSpaceIds(row.space_ids));
+      return {
+        ok: true,
+        authFingerprint: this.buildImBotAuthFingerprint({
+          botMeta: { actorId: botActorId, allowFreeBusy: false, allowInboxCapture: false, updatedAt: row.updated_at },
+          scope,
+        }),
+        allowFreeBusy: false,
+        allowInboxCapture: false,
+        allowedSpaceCount: scope.rooms.length,
+      };
+    }
+    if (ownerUserId) {
+      const owner = this.member(ownerUserId);
+      const row = this.sql.exec<MemberAssistantRow>("SELECT * FROM member_assistants WHERE user_id = ?", ownerUserId).toArray()[0];
+      if (!owner || !row || !row.enabled) {
+        return { ok: false, authFingerprint: "", allowFreeBusy: false, allowInboxCapture: false, allowedSpaceCount: 0 };
+      }
+      const scope = this.computeImRagScope(humanUserIds, ownerUserId, null);
+      return {
+        ok: true,
+        authFingerprint: this.buildImBotAuthFingerprint({
+          botMeta: {
+            actorId: botActorId,
+            allowFreeBusy: !!row.allow_freebusy,
+            allowInboxCapture: !!row.allow_inbox_capture,
+            updatedAt: row.updated_at,
+          },
+          scope,
+        }),
+        allowFreeBusy: !!row.allow_freebusy,
+        allowInboxCapture: !!row.allow_inbox_capture,
+        allowedSpaceCount: scope.rooms.length,
+      };
+    }
+    return { ok: false, authFingerprint: "", allowFreeBusy: false, allowInboxCapture: false, allowedSpaceCount: 0 };
   }
 
   private async searchImIntersectionRag(params: {
@@ -1677,7 +1792,7 @@ export class Org extends DurableObject<Env> {
           await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
             orgId: this.id,
             botActorId: userAssistantActor(actor),
-            removeFromRooms: false,
+            removeFromRooms: true,
           }).catch((e) => console.error("org hub bot-revoked", e));
         }
         return json({ myAssistant: this.myMemberAssistant(me) });
@@ -1772,7 +1887,7 @@ export class Org extends DurableObject<Env> {
             await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
               orgId: this.id,
               botActorId: orgBotActor(botId),
-              removeFromRooms: false,
+              removeFromRooms: true,
             }).catch((e) => console.error("org hub bot-revoked", e));
           }
           const updated = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).one();
@@ -2003,8 +2118,12 @@ export class Org extends DurableObject<Env> {
         const validKeys = new Set(collections.flatMap(c => runtime[c].map(item => secretPrefix[c] + "." + item.id)));
         const changes = Object.entries(b.secrets ?? {});
         if (changes.some(([key, value]) => !SECRET_KEY.test(key) || typeof value !== "string" || (value && !validKeys.has(key)))) return fail("组织密钥无效");
+        const hasRtcSecret = changes.some(([key, value]) =>
+          !!value && key.startsWith("service.") && next.services.some((s) => s.id === key.slice(8) && s.kind === "livekit"),
+        );
+        const secretBox = await this.box(hasRtcSecret);
         const sealed = await Promise.all(changes.map(async ([key, value]) =>
-          [key, value ? await (await this.box()).seal(value) : null] as const));
+          [key, value ? await secretBox.seal(value) : null] as const));
         return this.ctx.storage.transactionSync(() => {
           if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限", 403);
           if (Number(this.kv("configRev") ?? 0) !== rev) return fail("组织配置已更新，请刷新后重试", 409);
