@@ -72,6 +72,32 @@ export function validFilterGroups(value: unknown): value is import("./types").Fi
   );
 }
 
+export const MAX_FROZEN_COLS = 5;
+export const MAX_FROZEN_ROWS = 8;
+
+const COL_ID_RE = /^c[a-z0-9]{6}$/;
+const ROW_ID_RE = /^r[a-z0-9]{9}$/;
+
+export function validFrozenCols(v: unknown): v is string[] {
+  if (!Array.isArray(v) || v.length > MAX_FROZEN_COLS) return false;
+  const seen = new Set<string>();
+  for (const id of v) {
+    if (typeof id !== "string" || !COL_ID_RE.test(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+export function validFrozenRows(v: unknown): v is string[] {
+  if (!Array.isArray(v) || v.length > MAX_FROZEN_ROWS) return false;
+  const seen = new Set<string>();
+  for (const id of v) {
+    if (typeof id !== "string" || !ROW_ID_RE.test(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 export interface Presentation {
   layout?: (typeof layouts)[number];
   groupBy?: string;
@@ -80,18 +106,26 @@ export interface Presentation {
   widths?: Record<string, number>;
   summaries?: Record<string, SummaryFn>;
   frozen?: number;
+  frozenCols?: string[];
+  frozenRows?: string[];
   wrap?: Record<string, boolean>;
   condFormats?: CondFormatRule[];
   charts?: DashboardChart[];
 }
 export function presentation(value: unknown, fields: Column[]): Presentation {
   if (!value || typeof value !== "object") return {};
-  const { layout, groupBy, widths, paint, merges, summaries, frozen, wrap, condFormats, charts } = value as Presentation;
+  const { layout, groupBy, widths, paint, merges, summaries, frozen, frozenCols, frozenRows, wrap, condFormats, charts } = value as Presentation;
   const visible = new Set(fields.map((f) => f.id));
   const cleanSummaries = summaries && typeof summaries === "object" && !Array.isArray(summaries)
     ? Object.fromEntries(
         Object.entries(summaries).filter(([id, fn]) => visible.has(id) && (SUMMARY_FNS as readonly string[]).includes(fn as string)),
       ) as Record<string, SummaryFn>
+    : undefined;
+  const cleanFrozenCols = Array.isArray(frozenCols)
+    ? [...new Set(frozenCols.filter((id): id is string => typeof id === "string" && visible.has(id)))].slice(0, MAX_FROZEN_COLS)
+    : undefined;
+  const cleanFrozenRows = Array.isArray(frozenRows)
+    ? [...new Set(frozenRows.filter((id): id is string => typeof id === "string" && ROW_ID_RE.test(id)))].slice(0, MAX_FROZEN_ROWS)
     : undefined;
   const cleanWrap = wrap && typeof wrap === "object" && !Array.isArray(wrap)
     ? Object.fromEntries(
@@ -136,7 +170,12 @@ export function presentation(value: unknown, fields: Column[]): Presentation {
     ...(layout && layouts.includes(layout) ? { layout } : {}),
     ...(groupBy && visible.has(groupBy) ? { groupBy } : {}),
     ...(cleanSummaries && Object.keys(cleanSummaries).length ? { summaries: cleanSummaries } : {}),
-    ...(typeof frozen === "number" && Number.isInteger(frozen) && frozen >= 0 && frozen <= 3 && frozen !== 1 ? { frozen } : {}),
+    ...(cleanFrozenCols?.length
+      ? { frozenCols: cleanFrozenCols }
+      : typeof frozen === "number" && Number.isInteger(frozen) && frozen >= 0 && frozen <= 3 && frozen !== 1
+        ? { frozen }
+        : {}),
+    ...(cleanFrozenRows?.length ? { frozenRows: cleanFrozenRows } : {}),
     ...(cleanWrap && Object.keys(cleanWrap).length ? { wrap: cleanWrap } : {}),
     ...(cleanCond?.length ? { condFormats: cleanCond } : {}),
     ...(cleanCharts?.length ? { charts: cleanCharts } : {}),

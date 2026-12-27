@@ -16,7 +16,8 @@ import { printSelection } from "../lib/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
-import { remarkStyledSpans } from "../markdown/styledSpans";
+import { remarkSafeHtml } from "../markdown/safeHtml";
+import { extractSvgDimensions, safeMediaHref, svgToDataUrl, type SafeAlign } from "../../src/notes/safeHtml";
 import { locale, t as tr } from "../lib/i18n";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
@@ -135,6 +136,17 @@ function pageCSS(title: string, path: string, date: string, brand?: PrintBrand |
 .print-doc th, .print-doc td { border: 0.5pt solid #d6d1c7; padding: 1.6mm 2.4mm; vertical-align: top; }
 .print-doc tr { break-inside: avoid; }
 .print-doc img { display: block; max-width: 100%; max-height: 200mm; margin: 2mm auto 4mm; border-radius: 1mm; break-inside: avoid; }
+.print-doc figure { margin: 3mm 0 4.5mm; break-inside: avoid; text-align: center; }
+.print-doc figure img { margin: 0 auto; }
+.print-doc figcaption { font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-size: 8.5pt; color: #6e6a62; margin-top: 1.5mm; text-align: center; }
+.print-doc .md-svg-inline img { display: inline-block; max-height: 1.4em; width: auto; margin: 0 1mm; vertical-align: middle; }
+.print-doc details { margin: 0 0 3.5mm; padding: 2mm 3.5mm; border: 0.5pt solid #d8d4cc; border-radius: 1.6mm; background: #faf9f6; }
+.print-doc summary { font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-weight: 600; color: #1d1c1a; margin-bottom: 1.5mm; }
+.print-doc kbd { font-family: 'JetBrains Mono', Menlo, Consolas, monospace; font-size: 0.84em; background: #f1efea; border: 0.5pt solid #cfc9be; border-radius: 1mm; padding: 0.2mm 1.2mm; }
+.print-doc mark { background: #fff3b0; color: inherit; padding: 0 0.6mm; border-radius: 0.8mm; }
+.print-doc sup, .print-doc sub { font-size: 0.76em; line-height: 0; }
+.print-doc u, .print-doc ins { text-decoration: underline; text-underline-offset: 1.5pt; }
+.print-doc small { font-size: 0.86em; color: #5b5852; }
 .print-doc .mermaid { margin: 2mm 0 4mm; text-align: center; break-inside: avoid; }
 .print-doc .mermaid svg { max-width: 100%; height: auto; }
 .print-doc .katex-display { margin: 3mm 0; }
@@ -181,7 +193,7 @@ async function loadNote(id: string): Promise<{ md: string; title: string; path: 
   const byPath = new Map(all.map((n) => [n.path, n]));
   const paths = all.map((n) => n.path);
   const read = async (p: string) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; };
-  const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; };
+  const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id, n.path).catch(() => null) : null; };
   const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image, view: spec => Tables.view(spec) });
   const t = withTitle(md, note.path);
   // 设置里的品牌（读不到时照常导出，只是不加品牌）；Logo 下载成 blob 地址
@@ -240,10 +252,43 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       if (html) return <div className="code-wrap">{lang && <span className="code-lang">{lang}</span>}<div dangerouslySetInnerHTML={{ __html: html }} /></div>;
       return <pre>{lang && <span className="code-lang">{lang}</span>}<code>{code}</code></pre>;
     },
-    img: ({ src, alt }) => {
+    figure: ({ node: _node, children, ...rest }) => {
+      const props = rest as Record<string, unknown>;
+      const svg = typeof props["data-safe-svg"] === "string" ? props["data-safe-svg"] : null;
+      if (svg) {
+        const dims = extractSvgDimensions(svg);
+        const title = typeof props["data-title"] === "string" ? props["data-title"] : "";
+        const caption = typeof props["data-caption"] === "string" ? props["data-caption"] : "";
+        const align = typeof props["data-align"] === "string" ? (props["data-align"] as SafeAlign) : null;
+        const imgStyle = dims.fluid ? { width: "100%", height: "auto" } : undefined;
+        return (
+          <figure className="md-svg-figure" style={align ? { textAlign: align } : undefined}>
+            <img src={svgToDataUrl(svg)} alt={title || caption || tr("SVG 图")} width={dims.width ?? undefined} height={dims.height ?? undefined} style={imgStyle} />
+            {caption && <figcaption>{caption}</figcaption>}
+          </figure>
+        );
+      }
+      return <figure {...rest}>{children}</figure>;
+    },
+    span: ({ node: _node, children, ...rest }) => {
+      const props = rest as Record<string, unknown>;
+      const svg = typeof props["data-safe-svg"] === "string" ? props["data-safe-svg"] : null;
+      if (svg) {
+        const title = typeof props["data-title"] === "string" ? props["data-title"] : "";
+        return <span className="md-svg-inline"><img src={svgToDataUrl(svg)} alt={title || tr("SVG 图")} /></span>;
+      }
+      return <span {...rest}>{children}</span>;
+    },
+    details: ({ node: _node, children, ...rest }) => <details {...rest} open>{children}</details>,
+    img: ({ src, alt, width, height }) => {
       if (typeof src !== "string" || !src) return null;
       const w = /^w=(\d+)$/.exec(alt ?? "")?.[1];
-      return <img src={src} alt={w ? "" : alt ?? ""} style={w ? { width: `${Math.min(Number(w) * 0.75, 600)}pt` } : undefined} />;
+      const numW = w ? Number(w) : typeof width === "number" ? width : typeof width === "string" && /^\d+$/.test(width) ? Number(width) : null;
+      const numH = typeof height === "number" ? height : typeof height === "string" && /^\d+$/.test(height) ? Number(height) : null;
+      const style = numW || numH
+        ? { ...(numW ? { width: `${Math.min(numW * 0.75, 600)}pt` } : {}), ...(numH ? { height: `${Math.min(numH * 0.75, 700)}pt` } : {}) }
+        : undefined;
+      return <img src={src} alt={w ? "" : alt ?? ""} style={style} />;
     },
     a: ({ href, children }) => <a href={href} rel="noopener noreferrer">{children}</a>,
   }), [blocks]);
@@ -336,10 +381,10 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       {state && !paged && (
         <div ref={source} className="print-doc print-source" aria-hidden>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkStyledSpans]}
+            remarkPlugins={[remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkSafeHtml]}
             rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
             components={components}
-            urlTransform={(url) => (url.startsWith("blob:") ? url : defaultUrlTransform(url))}
+            urlTransform={(url) => (url.startsWith("blob:") ? url : /^data:image\//i.test(url.trim()) ? safeMediaHref(url) ?? "" : defaultUrlTransform(url))}
           >
             {state.md}
           </ReactMarkdown>

@@ -1277,7 +1277,8 @@ export class TablesService extends TableReader {
       const nextCond = v.condFormats?.filter((r) => r.column !== c.id);
       const nextCharts = v.charts?.filter((ch) => ch.groupBy !== c.id && ch.metricCol !== c.id).map((ch) => (ch.seriesCol === c.id ? { ...ch, seriesCol: undefined } : ch));
       const nextGroups = v.filterGroups?.map((g) => ({ ...g, filters: g.filters.filter((f) => f.column !== c.id) })).filter((g) => g.filters.length > 0);
-      const { summaries: _s, wrap: _w, groupBy: prevGroup, condFormats: _cf, charts: _ch, filterGroups: _fg, ...restView } = v;
+      const nextFrozenCols = v.frozenCols?.filter((fid) => fid !== c.id);
+      const { summaries: _s, wrap: _w, groupBy: prevGroup, condFormats: _cf, charts: _ch, filterGroups: _fg, frozenCols: _fc, ...restView } = v;
       return {
         ...restView,
         ...(prevGroup && prevGroup !== c.id ? { groupBy: prevGroup } : {}),
@@ -1290,6 +1291,7 @@ export class TablesService extends TableReader {
         ...(nextWrap && Object.keys(nextWrap).length ? { wrap: nextWrap } : {}),
         ...(nextCond?.length ? { condFormats: nextCond } : {}),
         ...(nextCharts?.length ? { charts: nextCharts } : {}),
+        ...(nextFrozenCols?.length ? { frozenCols: nextFrozenCols } : {}),
       };
     }) });
     if (affected.length) {

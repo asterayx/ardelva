@@ -5,6 +5,20 @@
 import { splitFrontmatterBlock } from "./properties";
 import { parseTable } from "./table";
 import { baseName, parseLinksWithPos } from "./paths";
+import {
+  extractSvgTitle,
+  isHtmlCommentBlock,
+  isSafeHrTag,
+  normalizeSvgSource,
+  parseAlignBlock,
+  parseDetailsBlock,
+  parseFigureImgBlock,
+  parseSafeAnchorOpen,
+  parseSafeImgTag,
+  parseSvgBlock,
+  SAFE_INLINE_TAGS,
+  safeStyle,
+} from "./safeHtml";
 
 export interface ZipEntryInput {
   name: string;
@@ -134,9 +148,13 @@ function xmlEsc(s: string): string {
 interface RunStyle {
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
   strike?: boolean;
   code?: boolean;
   highlight?: boolean;
+  sup?: boolean;
+  sub?: boolean;
+  small?: boolean;
   color?: string;
 }
 
@@ -144,9 +162,13 @@ function makeRun(text: string, style: RunStyle = {}): string {
   const rpr: string[] = [];
   if (style.bold) rpr.push("<w:b/>");
   if (style.italic) rpr.push("<w:i/>");
+  if (style.underline) rpr.push('<w:u w:val="single"/>');
   if (style.strike) rpr.push("<w:strike/>");
   if (style.code) rpr.push('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="F3F4F6"/>');
   if (style.highlight) rpr.push('<w:highlight w:val="yellow"/>');
+  if (style.sup) rpr.push('<w:vertAlign w:val="superscript"/>');
+  if (style.sub) rpr.push('<w:vertAlign w:val="subscript"/>');
+  if (style.small) rpr.push('<w:sz w:val="18"/><w:szCs w:val="18"/>');
   if (style.color) rpr.push(`<w:color w:val="${style.color}"/>`);
   const rprXml = rpr.length ? `<w:rPr>${rpr.join("")}</w:rPr>` : "";
   const lines = text.split("\n");
@@ -224,13 +246,84 @@ function inlineRuns(text: string, base: RunStyle = {}, depth = 0): string {
       continue;
     }
 
-    // <br> / <br/>
+    // 安全行内 HTML 标签（<br>、<!-- -->、<svg>、<img>、<span style>、<a>、<sup><sub><kbd><u><mark><del><ins><small> 等）
     if (ch === "<") {
-      const br = /^<br\s*\/?>/i.exec(text.slice(i));
+      const slice = text.slice(i);
+      const comment = /^<!--[\s\S]*?-->/.exec(slice);
+      if (comment) {
+        flush();
+        i += comment[0].length;
+        continue;
+      }
+      const br = /^<br\s*\/?>/i.exec(slice);
       if (br) {
         flush();
         out += "<w:r><w:br/></w:r>";
         i += br[0].length;
+        continue;
+      }
+      const inlineSvg = /^<svg\b[\s\S]*?<\/svg>/i.exec(slice);
+      if (inlineSvg) {
+        const norm = normalizeSvgSource(inlineSvg[0]);
+        if (norm) {
+          flush();
+          const label = extractSvgTitle(norm);
+          out += makeRun(label ? `[SVG 图：${label}]` : "[SVG 图]", { ...base, italic: true, color: "6B7280" });
+          i += inlineSvg[0].length;
+          continue;
+        }
+      }
+      const imgTag = /^<img\b[^>]*?\/?>/i.exec(slice);
+      if (imgTag) {
+        const img = parseSafeImgTag(imgTag[0]);
+        if (img) {
+          flush();
+          out += makeRun(`[图片：${img.alt || baseName(img.src)}]`, { ...base, italic: true, color: "6B7280" });
+          i += imgTag[0].length;
+          continue;
+        }
+      }
+      const span = /^<span\s+style\s*=\s*(["'])([^"'<>]*)\1\s*>([^<]*)<\/span>/i.exec(slice);
+      if (span) {
+        const st = safeStyle(span[2]);
+        if (st !== null) {
+          flush();
+          const next: RunStyle = { ...base };
+          const hex = /(?:^|;)color:#([0-9a-f]{6})(?:$|;)/i.exec(st);
+          if (hex) next.color = hex[1].toUpperCase();
+          if (/(?:^|;)font-weight:(?:bold|[6-9]00)(?:$|;)/i.test(st)) next.bold = true;
+          if (/(?:^|;)font-style:italic(?:$|;)/i.test(st)) next.italic = true;
+          if (span[3]) out += inlineRuns(span[3], next, depth + 1);
+          i += span[0].length;
+          continue;
+        }
+      }
+      const anchor = /^<a\b([^>]*)>([\s\S]*?)<\/a\s*>/i.exec(slice);
+      if (anchor) {
+        const parsed = parseSafeAnchorOpen(`<a${anchor[1]}>`);
+        if (parsed) {
+          flush();
+          out += inlineRuns(anchor[2], { ...base, color: "2563EB", underline: true }, depth + 1);
+          i += anchor[0].length;
+          continue;
+        }
+      }
+      const sem = /^<([a-z][a-z0-9]*)\b[^>]*>([\s\S]*?)<\/\1\s*>/i.exec(slice);
+      if (sem && SAFE_INLINE_TAGS.has(sem[1].toLowerCase())) {
+        const tag = sem[1].toLowerCase();
+        const next: RunStyle = { ...base };
+        if (tag === "strong" || tag === "b") next.bold = true;
+        else if (tag === "em" || tag === "i") next.italic = true;
+        else if (tag === "u" || tag === "ins") next.underline = true;
+        else if (tag === "del" || tag === "s") next.strike = true;
+        else if (tag === "mark") next.highlight = true;
+        else if (tag === "code" || tag === "kbd") next.code = true;
+        else if (tag === "sup") next.sup = true;
+        else if (tag === "sub") next.sub = true;
+        else if (tag === "small") next.small = true;
+        flush();
+        out += inlineRuns(sem[2], next, depth + 1);
+        i += sem[0].length;
         continue;
       }
     }
@@ -373,21 +466,25 @@ function makeTableXml(mdLines: string[]): string {
   return `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/>${borders}</w:tblPr>${grid}${rowsXml}</w:tbl>`;
 }
 
-export function markdownToDocx(md: string, title = ""): Uint8Array {
-  const fm = splitFrontmatterBlock(md);
-  const body = (fm ? md.slice(fm.end) : md).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = body.split("\n");
-  const blocksXml: string[] = [];
-
-  // 若正文开头没有 H1 且提供了文档标题，则补上标题
-  const firstNonEmpty = lines.find((l) => l.trim() !== "") ?? "";
-  if (title && !/^#\s+/.test(firstNonEmpty)) {
-    blocksXml.push(makePara(makeRun(title, { bold: true }), '<w:pStyle w:val="Heading1"/>'));
+function findClosingTagIndex(lines: string[], start: number, tag: string): number {
+  const openRe = new RegExp(`<${tag}\\b[^>]*>`, "gi");
+  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  let depth = 0;
+  for (let i = start; i < lines.length; i++) {
+    const opens = (lines[i].match(openRe) ?? []).length;
+    const closes = (lines[i].match(closeRe) ?? []).length;
+    depth += opens - closes;
+    if (depth <= 0 && closes > 0) return i;
   }
+  return -1;
+}
 
+function appendDocxBlocks(lines: string[], blocksXml: string[], defaultJc = "") {
+  const jcXml = defaultJc ? `<w:jc w:val="${defaultJc}"/>` : "";
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!line.trim()) continue;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
 
     // 围栏代码块（严格匹配围栏字符与长度）
     const fence = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -407,11 +504,96 @@ export function markdownToDocx(md: string, title = ""): Uint8Array {
       continue;
     }
 
+    // HTML 注释 <!-- ... -->
+    if (trimmed.startsWith("<!--")) {
+      if (isHtmlCommentBlock(trimmed)) continue;
+      let end = i + 1;
+      while (end < lines.length && !lines[end].includes("-->")) end++;
+      if (end < lines.length && isHtmlCommentBlock(lines.slice(i, end + 1).join("\n"))) {
+        i = end;
+        continue;
+      }
+    }
+
+    // <hr> / <hr/>
+    if (trimmed.startsWith("<") && isSafeHrTag(trimmed)) {
+      blocksXml.push(makePara("", '<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="D1D5DB"/></w:pBdr>'));
+      continue;
+    }
+
+    // <figure>…</figure>（包裹 <svg> 或 <img>）
+    if (/^<figure\b/i.test(trimmed)) {
+      const end = findClosingTagIndex(lines, i, "figure");
+      if (end >= i) {
+        const raw = lines.slice(i, end + 1).join("\n");
+        const svgBlock = parseSvgBlock(raw);
+        if (svgBlock) {
+          const label = svgBlock.caption || svgBlock.title;
+          blocksXml.push(makePara(makeRun(label ? `[SVG 图：${label}]` : "[SVG 图]", { italic: true, color: "6B7280" }), `${jcXml || '<w:jc w:val="center"/>'}<w:spacing w:before="60" w:after="120"/>`));
+          i = end;
+          continue;
+        }
+        const figImg = parseFigureImgBlock(raw);
+        if (figImg) {
+          const label = figImg.caption || figImg.img.alt || baseName(figImg.img.src);
+          blocksXml.push(makePara(makeRun(`[图片：${label}]`, { italic: true, color: "6B7280" }), `${jcXml || '<w:jc w:val="center"/>'}<w:spacing w:before="60" w:after="120"/>`));
+          i = end;
+          continue;
+        }
+      }
+    }
+
+    // 独立 <svg>…</svg>
+    if (/^(?:<\?xml[\s\S]*?\?>\s*)?<svg\b/i.test(trimmed)) {
+      const end = findClosingTagIndex(lines, i, "svg");
+      if (end >= i) {
+        const raw = lines.slice(i, end + 1).join("\n");
+        const svgBlock = parseSvgBlock(raw);
+        if (svgBlock) {
+          const label = svgBlock.title;
+          blocksXml.push(makePara(makeRun(label ? `[SVG 图：${label}]` : "[SVG 图]", { italic: true, color: "6B7280" }), `${jcXml || '<w:jc w:val="center"/>'}<w:spacing w:before="60" w:after="120"/>`));
+          i = end;
+          continue;
+        }
+      }
+    }
+
+    // <details>…</details>
+    if (/^<details\b/i.test(trimmed)) {
+      const end = findClosingTagIndex(lines, i, "details");
+      if (end >= i) {
+        const raw = lines.slice(i, end + 1).join("\n");
+        const det = parseDetailsBlock(raw);
+        if (det) {
+          if (det.summary) blocksXml.push(makePara(makeRun(`▸ ${det.summary}`, { bold: true }), `${jcXml}<w:spacing w:before="80" w:after="60"/>`));
+          if (det.body) appendDocxBlocks(det.body.split("\n"), blocksXml, defaultJc);
+          i = end;
+          continue;
+        }
+      }
+    }
+
+    // <div align="…">…</div> 或 <p align="…">…</p>
+    const alignHead = /^<(div|p)\b[^>]*>/i.exec(trimmed);
+    if (alignHead && (/\balign\s*=/i.test(alignHead[0]) || /\btext-align\s*:/i.test(alignHead[0]))) {
+      const tag = alignHead[1].toLowerCase();
+      const end = findClosingTagIndex(lines, i, tag);
+      if (end >= i) {
+        const raw = lines.slice(i, end + 1).join("\n");
+        const aligned = parseAlignBlock(raw);
+        if (aligned) {
+          appendDocxBlocks(aligned.body.split("\n"), blocksXml, aligned.align);
+          i = end;
+          continue;
+        }
+      }
+    }
+
     // 标题
     const hm = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (hm) {
       const level = Math.min(6, hm[1].length);
-      blocksXml.push(makePara(inlineRuns(hm[2], { bold: true }), `<w:pStyle w:val="Heading${level}"/>`));
+      blocksXml.push(makePara(inlineRuns(hm[2], { bold: true }), `<w:pStyle w:val="Heading${level}"/>${jcXml}`));
       continue;
     }
 
@@ -439,7 +621,7 @@ export function markdownToDocx(md: string, title = ""): Uint8Array {
         i++;
         quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
       }
-      const pPr = '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="9CA3AF"/></w:pBdr><w:ind w:left="360"/><w:spacing w:before="60" w:after="100"/>';
+      const pPr = `<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="9CA3AF"/></w:pBdr><w:ind w:left="360"/>${jcXml}<w:spacing w:before="60" w:after="100"/>`;
       blocksXml.push(makePara(inlineRuns(quoteLines.join("\n"), { color: "4B5563" }), pPr));
       continue;
     }
@@ -450,7 +632,7 @@ export function markdownToDocx(md: string, title = ""): Uint8Array {
       const indent = Math.floor(lm[1].replace(/\t/g, "  ").length / 2);
       const prefix = lm[3] !== undefined ? (lm[3].toLowerCase() === "x" ? "☑ " : "☐ ") : /^[-*+]$/.test(lm[2]) ? "• " : `${lm[2]} `;
       const left = 360 + indent * 360;
-      blocksXml.push(makePara(makeRun(prefix) + inlineRuns(lm[4]), `<w:ind w:left="${left}" w:hanging="240"/><w:spacing w:after="60"/>`));
+      blocksXml.push(makePara(makeRun(prefix) + inlineRuns(lm[4]), `<w:ind w:left="${left}" w:hanging="240"/>${jcXml}<w:spacing w:after="60"/>`));
       continue;
     }
 
@@ -459,13 +641,28 @@ export function markdownToDocx(md: string, title = ""): Uint8Array {
     while (
       i + 1 < lines.length &&
       lines[i + 1].trim() !== "" &&
-      !/^(?:#{1,6}\s|\s*(?:`{3,}|~{3,})|\s*>|\s*(?:[-*+]|\d+[.)])\s|\s*\|.*\|\s*$|\s*(?:---+|\*\*\*+|___+)\s*$)/.test(lines[i + 1])
+      !/^(?:#{1,6}\s|\s*(?:`{3,}|~{3,})|\s*>|\s*(?:[-*+]|\d+[.)])\s|\s*\|.*\|\s*$|\s*(?:---+|\*\*\*+|___+)\s*$|\s*<(?:figure|svg|details|hr|!--|(?:div|p)\b[^>]*\b(?:align|text-align)\b))/i.test(lines[i + 1])
     ) {
       i++;
       paraLines.push(lines[i]);
     }
-    blocksXml.push(makePara(inlineRuns(paraLines.join("\n")), '<w:spacing w:after="120"/>'));
+    blocksXml.push(makePara(inlineRuns(paraLines.join("\n")), `${jcXml}<w:spacing w:after="120"/>`));
   }
+}
+
+export function markdownToDocx(md: string, title = ""): Uint8Array {
+  const fm = splitFrontmatterBlock(md);
+  const body = (fm ? md.slice(fm.end) : md).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = body.split("\n");
+  const blocksXml: string[] = [];
+
+  // 若正文开头没有 H1 且提供了文档标题，则补上标题
+  const firstNonEmpty = lines.find((l) => l.trim() !== "") ?? "";
+  if (title && !/^#\s+/.test(firstNonEmpty)) {
+    blocksXml.push(makePara(makeRun(title, { bold: true }), '<w:pStyle w:val="Heading1"/>'));
+  }
+
+  appendDocxBlocks(lines, blocksXml);
 
   const contentTypes =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +

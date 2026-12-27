@@ -18,8 +18,8 @@ export function LibraryCreateActions({ create, primary = false }: { create: () =
   </div>;
 }
 
-export function RecentDocuments({ notes, open, create }: {
-  notes: NoteMeta[]; open: (note: NoteMeta) => void; create: () => void;
+export function RecentDocuments({ notes, open }: {
+  notes: NoteMeta[]; open: (note: NoteMeta) => void;
 }) {
   const folders = useSpecialFolders();
   const files=useMemo(()=>documentsOnly(notes,folders),[notes,folders]);
@@ -41,7 +41,6 @@ export function RecentDocuments({ notes, open, create }: {
     return { docs, pinned };
   }, [notes, folders, pins]);
   return <section className="recent-docs">
-    <LibraryCreateActions create={create} />
     <HomeTree notes={files}/>
     {!!docs.length && <h2 className="library-section-title">{t("最近编辑")}</h2>}
     {docs.map(n => <button className="recent-doc" key={n.id} onClick={() => open(n)}>

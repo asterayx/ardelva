@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUp, ArrowDown, Rows3, Rows4 } from "lucide-react";
+import { ArrowUp, ArrowDown, Pin, Rows3, Rows4 } from "lucide-react";
 import type { Column, TableView } from "../../src/tables/types";
 import { t } from "../lib/i18n";
 import { TYPE_ICON } from "./TableCells";
@@ -41,7 +41,7 @@ export function useGridDensity(){
       ))}
     </div>
   );
-  return {mode,setMode,height,picker,
+  return {mode,setMode,height,touch,picker,
     control:<button className="icon-btn dt-density" type="button" title={label} aria-label={label} onClick={toggle}><Icon size={16}/></button>};
 }
 
@@ -109,6 +109,8 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   tfoot,
   colWindow,
   frozenLefts,
+  showColPinBadge,
+  rowClass,
   bodyProps,
   body,
 }: {
@@ -128,7 +130,9 @@ export function TableGrid<R extends { id: string }, C extends Column>({
   footer?: ReactNode;
   tfoot?: ReactNode;
   colWindow?: ColWindow;
-  frozenLefts?: number[];
+  frozenLefts?: ReadonlyMap<number, number> | number[];
+  showColPinBadge?: boolean;
+  rowClass?: (record: R, index: number) => string;
   bodyProps?: React.HTMLAttributes<HTMLTableSectionElement>;
   body?: ReactNode;
 }) {
@@ -183,13 +187,20 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     handle.addEventListener("pointercancel",cancel);
   };
 
+  const getFrozenLeft = (i: number): number | undefined => {
+    if (!frozenLefts) return i === 0 && indexWidth === 44 ? 44 : undefined;
+    if (Array.isArray(frozenLefts)) return i < frozenLefts.length ? frozenLefts[i] : undefined;
+    return frozenLefts.get(i);
+  };
+
   const renderTh = (c: C, i: number) => {
     const Icon = TYPE_ICON[c.type];
     const sorted = view.sorts.find((s) => s.column === c.id);
-    const isFrozen = frozenLefts ? i < frozenLefts.length : (i === 0 && indexWidth === 44);
-    const isEdge = frozenLefts ? i === frozenLefts.length - 1 : isFrozen;
-    const thClass = isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "";
-    const thStyle = frozenLefts && isFrozen ? { left: frozenLefts[i] } : undefined;
+    const frozenLeft = getFrozenLeft(i);
+    const isFrozen = frozenLeft !== undefined;
+    const isEdge = isFrozen && getFrozenLeft(i + 1) === undefined;
+    const thClass = [i === 0 ? "dt-first" : "", isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}` : ""].filter(Boolean).join(" ");
+    const thStyle = isFrozen ? { left: frozenLeft } : undefined;
     return (
       <th
         key={c.id}
@@ -209,6 +220,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
         >
           <Icon size={13} className="dt-th-icon" />
           <span className="dt-th-name">{c.name}</span>
+          {isFrozen && showColPinBadge && <Pin size={11} className="dt-th-pin" aria-hidden="true" />}
           {sorted && (sorted.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
         </button>
         <span className="dt-resize" role="separator" aria-orientation="vertical" tabIndex={0}
@@ -224,7 +236,11 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     );
   };
 
-  const pinnedCount = colWindow ? Math.max(0, Math.min(columns.length, frozenLefts ? frozenLefts.length : 1)) : 0;
+  let contiguousPinned = 0;
+  if (colWindow) {
+    while (contiguousPinned < columns.length && getFrozenLeft(contiguousPinned) !== undefined) contiguousPinned++;
+  }
+  const pinnedCount = colWindow ? contiguousPinned : 0;
   const pinnedCols = colWindow ? columns.slice(0, pinnedCount) : [];
   const visibleCols = colWindow ? columns.slice(colWindow.start, colWindow.end) : columns;
 
@@ -265,11 +281,15 @@ export function TableGrid<R extends { id: string }, C extends Column>({
       </thead>
       <tbody {...bodyProps}>
         {before}
-        {body ?? rows.map((r, i) => (
-          <tr key={r.id} className={selected?.has(r.id) ? "sel" : ""}>
-            {row(r, i)}
-          </tr>
-        ))}
+        {body ?? rows.map((r, i) => {
+          const extra = rowClass ? rowClass(r, i) : "";
+          const cls = [selected?.has(r.id) ? "sel" : "", extra].filter(Boolean).join(" ");
+          return (
+            <tr key={r.id} className={cls}>
+              {row(r, i)}
+            </tr>
+          );
+        })}
         {footer}
       </tbody>
       {tfoot && <tfoot>{tfoot}</tfoot>}

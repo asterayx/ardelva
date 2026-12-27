@@ -279,11 +279,40 @@
 .note-editor .cm-hr-w { display: inline-block; width: 100%; height: 1px; background: var(--hairline-strong); vertical-align: middle; }
 .note-editor .cm-image { display: block; margin: 6px 0; }
 .note-editor .cm-image-frame { position: relative; display: inline-block; max-width: 100%; }
+.note-editor .cm-image-frame.svg-fluid { display: block; width: 100%; }
+.note-editor .cm-image-frame.svg-fluid img { width: 100%; height: auto; }
 .note-editor .cm-image img { max-width: 100%; max-height: 480px; border-radius: var(--r-md); display: block; }
 .note-editor .cm-image img.zoomable { cursor: zoom-in; }
 .note-editor .cm-image-resize { position: absolute; top: 8px; right: 4px; bottom: 8px; width: 6px; border-radius: 3px; background: var(--accent); opacity: 0; cursor: ew-resize; touch-action: none; transition: opacity 0.12s; }
 .note-editor .cm-image-frame:hover .cm-image-resize, .note-editor .cm-image.resizing .cm-image-resize { opacity: 0.75; }
 .note-editor .cm-image.missing { color: var(--ink-3); font-size: 0.9em; }
+.note-editor .cm-svg-block, .note-editor .cm-figure-block { margin: 8px 0; }
+.note-editor .cm-figure-block img { max-width: 100%; max-height: 520px; border-radius: var(--r-md); display: block; margin: 0 auto; }
+.note-editor .cm-figure-block img.zoomable { cursor: zoom-in; }
+.note-editor .cm-svg-inline { display: inline-block; vertical-align: middle; max-width: 100%; }
+.note-editor .cm-svg-inline img { max-width: 100%; max-height: 480px; display: block; border-radius: var(--r-sm); }
+.note-editor .cm-svg-inline img.zoomable { cursor: zoom-in; }
+.note-editor .cm-details-wrap { margin: 8px 0; }
+.note-editor .cm-details summary { display: flex; align-items: center; gap: 8px; }
+.note-editor .cm-details-summary-text { flex: 1; min-width: 0; }
+.note-editor .cm-details-edit { opacity: 0; transition: opacity 0.12s; }
+.note-editor .cm-details:hover .cm-details-edit, .note-editor .cm-details-edit:focus-visible { opacity: 1; }
+.note-editor .cm-details-body { margin-top: 8px; }
+.note-editor .cm-align-block { margin: 6px 0; }
+.note-editor .cm-hr-block { padding: 8px 0; cursor: text; }
+.note-editor .cm-hr-block hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 0; }
+.note-editor .cm-comment-hidden { display: none; }
+.note-editor .cm-br { display: block; height: 0; }
+.note-editor .cm-html-sup { font-size: 0.75em; vertical-align: super; line-height: 1; }
+.note-editor .cm-html-sub { font-size: 0.75em; vertical-align: sub; line-height: 1; }
+.note-editor .cm-html-kbd { font-family: var(--mono); font-size: 0.84em; padding: 1px 6px; border: 1px solid var(--hairline-strong); border-bottom-width: 2px; border-radius: var(--r-xs); background: var(--card); color: var(--ink); }
+.note-editor .cm-html-u, .note-editor .cm-html-ins { text-decoration: underline; text-underline-offset: 3px; }
+.note-editor .cm-html-mark { background: color-mix(in srgb, var(--warn) 28%, transparent); padding: 0 2px; border-radius: 3px; }
+.note-editor .cm-html-del, .note-editor .cm-html-s { text-decoration: line-through; color: var(--ink-3); }
+.note-editor .cm-html-small { font-size: 0.85em; color: var(--ink-2); }
+.note-editor .cm-html-strong, .note-editor .cm-html-b { font-weight: 600; }
+.note-editor .cm-html-em, .note-editor .cm-html-i { font-style: italic; }
+.note-editor .cm-html-code { font-family: var(--mono); font-size: 0.86em; color: var(--action); background: var(--action-bg); padding: 0.12em 0.38em; border-radius: var(--r-sm); }
 .note-editor .cm-foldGutter { width: 16px; margin-right: 4px; }
 .note-editor .cm-gutters { background: transparent; border-right: 0; color: var(--ink-3); }
 .note-editor .cm-fold-marker { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 100%; font-size: var(--fs-xs); cursor: pointer; opacity: 0; transition: opacity 0.12s; user-select: none; }

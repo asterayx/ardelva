@@ -51,6 +51,9 @@ export const editor: Record<string, string> = {
   "找不到「{name}」": "Couldn't find “{name}”",
   "载入失败": "Couldn't load",
   "%% 注释（{n} 行，阅读时不显示）": "%% Comment ({n} {n:line:lines}, hidden when reading)",
+  "<!-- 注释（{n} 行，阅读时不显示）-->": "<!-- Comment ({n} {n:line:lines}, hidden when reading) -->",
+  "编辑源码": "Edit source",
+  "详情": "Details",
 
   // 标注块折叠
   "展开": "Expand",
