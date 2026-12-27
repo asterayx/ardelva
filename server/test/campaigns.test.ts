@@ -3613,3 +3613,234 @@ test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解
   assert.equal(realAfterForge.status, 204);
   assert.equal(await getStatus(), "live_ready");
 });
+
+test("R6 P0-R6-01 回归：LeadSkipped/429 间隙迟到事件重投、及排在伪造签名后的合法请求切投递均不得解锁 live_ready 或放行正式外发", async () => {
+  const { c, call, approve, deps, now, advance } = fixture();
+  deps.requireChannelGate = true;
+  deps.allowlist = () => ["qa@internal.test", "qa2@internal.test", "qa3@internal.test"];
+  const secRaw = "r6-gap!!".repeat(4);
+  const sec = "whsec_" + btoa(secRaw);
+  await call("configure", { ...smart, id: "smartlead:r6", campaign: "903", webhook: sec, limit: 20 });
+
+  let mode: "skip" | "ok" | "rate429" = "skip";
+  let releaseImport!: () => void;
+  let importStarted!: () => void;
+  let importWait: Promise<void> = Promise.resolve();
+  let importReady = new Promise<void>((r) => (importStarted = r));
+  let formalImportRequests = 0;
+
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 903,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: sec,
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/903")) return Response.json({ id: 903, status: "PAUSED" });
+    if (req.url.includes("smartlead")) {
+      const bodyText = await req.clone().text();
+      if (bodyText.includes("formal-target@example.org")) formalImportRequests++;
+      importStarted();
+      await importWait;
+      if (mode === "skip") return Response.json({ ok: true, duplicate_count: 1, upload_count: 0 });
+      if (mode === "rate429") return new Response("rate limited", { status: 429, headers: { "Retry-After": "1" } });
+      return Response.json({ ok: true, upload_count: 1 });
+    }
+    return Response.json({ id: "gm-1" });
+  };
+  await call("test_sender", { id: "smartlead:r6" });
+
+  const getStatus = async () =>
+    ((await (await c.handle(new Request(base), base)).json()) as any).senders.find((x: any) => x.id === "smartlead:r6")?.status;
+  const makeSigned = (eventId: string, payload: object, tsOverride?: number, secretOverride?: string) => {
+    const body = JSON.stringify(payload);
+    const ts = String(tsOverride ?? Math.floor(now() / 1000));
+    const sig =
+      "v1," +
+      createHmac("sha256", Buffer.from(secretOverride ?? secRaw))
+        .update(`${eventId}.${ts}.${body}`)
+        .digest("base64");
+    return new Request(base, {
+      method: "POST",
+      headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+      body,
+    });
+  };
+  const assertFormalBlocked = async () => {
+    assert.equal(await getStatus(), "proof_only");
+    const fp = await call("preview", {
+      sender: "smartlead:r6",
+      title: "Formal Should Block",
+      purpose: "outreach",
+      table: "customers",
+      letters: [{ email: "formal-target@example.org", subject: "Hi", body: "Body", row: "RF1" }],
+    });
+    assert.equal(fp.gates.channelReady, false);
+    const approveRes = await c.handle(
+      new Request(base, { method: "POST", body: JSON.stringify({ action: "approve", id: fp.id, confirm: true }) }),
+      base,
+    );
+    assert.equal(approveRes.status, 400);
+    assert.equal(formalImportRequests, 0);
+  };
+
+  // Repro A: LeadSkipped 完成后、第 2 次导入开始前，旧事件首次到达 -> 必须验证并 tombstone 为 discarded -> 第 2 次导入后重投仍返回 404
+  const p1 = await call("preview", {
+    sender: "smartlead:r6",
+    title: "Gap Skip 1",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p1.id);
+  const ts1 = Math.floor(now() / 1000);
+  await c.tick(1);
+  assert.equal(c.details(p1.id)[0].state, "skipped");
+
+  const payloadA = { event_type: "EMAIL_OPEN", campaign_id: 903, sl_lead_email: "qa@internal.test" };
+  const lateFirstA = await c.callback(makeSigned("evt-r6-gap-skip", payloadA, ts1), "events", "smartlead");
+  assert.equal(lateFirstA.status, 404);
+  assert.equal(
+    (deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r6-gap-skip'").toArray()[0] as any)?.status,
+    "discarded",
+  );
+
+  // 第 2 次导入成功
+  mode = "ok";
+  const p2 = await call("preview", {
+    sender: "smartlead:r6",
+    title: "Gap OK 2",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa@internal.test",
+    letters: [{ email: "qa@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p2.id);
+  await c.tick(1);
+  assert.equal(c.details(p2.id)[0].state, "imported");
+
+  // 签名窗口内重投相同旧事件 -> 必须返回 404，open_count=0，保持 proof_only，正式外发为 0
+  const redelivA = await c.callback(makeSigned("evt-r6-gap-skip", payloadA, ts1), "events", "smartlead");
+  assert.equal(redelivA.status, 404);
+  assert.equal(c.details(p2.id)[0].open_count, 0);
+  await assertFormalBlocked();
+
+  // Repro B: 429 导致 queued 等待期间旧事件首次到达 -> 推进 61s 重试成功 -> 重投同一事件必须返回 404
+  advance(1000);
+  mode = "rate429";
+  const p3 = await call("preview", {
+    sender: "smartlead:r6",
+    title: "Gap 429",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa2@internal.test",
+    letters: [{ email: "qa2@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p3.id);
+  const ts429 = Math.floor(now() / 1000);
+  await c.tick(1);
+  assert.equal(c.details(p3.id)[0].state, "queued");
+
+  const payloadB = { event_type: "EMAIL_OPEN", campaign_id: 903, sl_lead_email: "qa2@internal.test" };
+  const lateFirstB = await c.callback(makeSigned("evt-r6-gap-429", payloadB, ts429), "events", "smartlead");
+  assert.equal(lateFirstB.status, 404);
+  assert.equal(
+    (deps.sql.exec("SELECT status FROM mail_events WHERE event_id='evt-r6-gap-429'").toArray()[0] as any)?.status,
+    "discarded",
+  );
+
+  advance(61_000);
+  mode = "ok";
+  await c.tick(1);
+  assert.equal(c.details(p3.id)[0].state, "imported");
+
+  const redelivB = await c.callback(makeSigned("evt-r6-gap-429", payloadB, ts429), "events", "smartlead");
+  assert.equal(redelivB.status, 404);
+  assert.equal(c.details(p3.id)[0].open_count, 0);
+  await assertFormalBlocked();
+
+  // Repro C: 同 ID 伪造签名请求正在验签，合法旧请求排队等待；期间第 1 次导入 LeadSkipped 且第 2 次导入成功 -> 合法旧请求不得重新绑定到第 2 次导入
+  const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
+  let releaseOpen: (() => void) | null = null;
+  let openGate: Promise<void> | null = null;
+  let onOpenBlocked: (() => void) | null = null;
+  deps.outboundBox!.open = async (sealed: string) => {
+    const plain = await origOpen(sealed);
+    if (openGate) {
+      const g = openGate;
+      openGate = null;
+      onOpenBlocked?.();
+      await g;
+    }
+    return plain;
+  };
+
+  advance(1000);
+  mode = "skip";
+  importWait = new Promise<void>((r) => (releaseImport = r));
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p4 = await call("preview", {
+    sender: "smartlead:r6",
+    title: "Queue Forged 1",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa3@internal.test",
+    letters: [{ email: "qa3@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p4.id);
+  const t4 = c.tick(1);
+  await importReady;
+
+  const payloadC = { event_type: "EMAIL_OPEN", campaign_id: 903, sl_lead_email: "qa3@internal.test" };
+  let forgedBlocked!: () => void;
+  const forgedReady = new Promise<void>((r) => (forgedBlocked = r));
+  onOpenBlocked = forgedBlocked;
+  openGate = new Promise<void>((r) => (releaseOpen = r));
+  const cbForged = c.callback(makeSigned("evt-r6-forged-q", payloadC, undefined, "bad-key!".repeat(4)), "events", "smartlead");
+  await forgedReady;
+
+  // 合法旧请求在 p4 仍处于 sending 时抵达并排在伪造请求之后
+  const cbLegitQueued = c.callback(makeSigned("evt-r6-forged-q", payloadC), "events", "smartlead");
+  await new Promise((r) => setTimeout(r, 15));
+
+  // 此时第 1 次导入被跳过，第 2 次导入成功
+  releaseImport();
+  await t4;
+  assert.equal(c.details(p4.id)[0].state, "skipped");
+
+  advance(1000);
+  mode = "ok";
+  importWait = Promise.resolve();
+  importReady = new Promise<void>((r) => (importStarted = r));
+  const p5 = await call("preview", {
+    sender: "smartlead:r6",
+    title: "Queue Forged 2",
+    purpose: "outreach",
+    table: "customers",
+    proof: true,
+    proofEmail: "qa3@internal.test",
+    letters: [{ email: "qa3@internal.test", subject: "Hi", body: "Body" }],
+  });
+  await approve(p5.id);
+  await c.tick(1);
+  assert.equal(c.details(p5.id)[0].state, "imported");
+
+  // 释放伪造请求 -> 伪造失败 404，随后排队的合法旧请求必须使用其到达时绑定的 p4 身份并判为 discarded（404），不得污染 p5
+  releaseOpen!();
+  const [resForged, resLegit] = await Promise.all([cbForged, cbLegitQueued]);
+  assert.equal(resForged.status, 404);
+  assert.equal(resLegit.status, 404);
+  assert.equal(c.details(p5.id)[0].open_count, 0);
+  await assertFormalBlocked();
+});

@@ -196,6 +196,11 @@ export class Campaigns {
         event_id TEXT PRIMARY KEY, delivery_token TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0,
         sender TEXT NOT NULL, revision TEXT NOT NULL, remote TEXT NOT NULL, email TEXT NOT NULL,
         payload TEXT NOT NULL, received INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS mail_smartlead_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, delivery_token TEXT NOT NULL, attempt INTEGER NOT NULL,
+        sender TEXT NOT NULL, revision TEXT NOT NULL, remote TEXT NOT NULL, email TEXT NOT NULL,
+        started INTEGER NOT NULL, outcome TEXT NOT NULL DEFAULT 'sending', UNIQUE(delivery_token,attempt));
+      CREATE INDEX IF NOT EXISTS mail_sl_att_lookup ON mail_smartlead_attempts(remote,email,started);
       CREATE TABLE IF NOT EXISTS mail_neg_events (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, token TEXT NOT NULL,
         kind TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(token,kind));
@@ -1593,13 +1598,21 @@ export class Campaigns {
     this.query("DELETE FROM mail_previews WHERE expires<=?", this.now());
     this.query("DELETE FROM mail_events WHERE received<=?", this.now() - 90 * 86400000);
     this.query("DELETE FROM mail_pending_events WHERE received<=?", this.now() - 3600000);
+    this.query("DELETE FROM mail_smartlead_attempts WHERE started<=?", this.now() - 86400000);
     const timedOut = this.query<{ token: string; attempt: number }>(
       "SELECT token,attempt FROM mail_deliveries WHERE state='sending' AND claimed<=?",
       this.now() - 120000,
     );
     if (timedOut.length) {
       this.atomic(() => {
-        for (const t of timedOut) this.discardPendingSmartleadEvents(t.token, t.attempt);
+        for (const t of timedOut) {
+          this.discardPendingSmartleadEvents(t.token, t.attempt);
+          this.query(
+            "UPDATE mail_smartlead_attempts SET outcome='unknown' WHERE delivery_token=? AND attempt=?",
+            t.token,
+            t.attempt,
+          );
+        }
         this.query(
           `UPDATE mail_campaigns SET state='paused' WHERE state='active' AND id IN
           (SELECT campaign_id FROM mail_deliveries WHERE state='sending' AND claimed<=?)`,
@@ -1616,8 +1629,8 @@ export class Campaigns {
     const batch = new SmtpBatch();
     try {
       for (let n = 0; n < Math.min(limit, 10) && this.now() < deadline && canContinue(); n++) {
-        const job = this.query<Job & { proof: number; meta: string | null }>(
-          `SELECT d.*,c.sender,c.topic,c.purpose,c.revision,c.base,c.source_table,
+        const job = this.query<Job & { proof: number; meta: string | null; remote?: string }>(
+          `SELECT d.*,c.sender,c.topic,c.purpose,c.revision,c.base,c.source_table,c.remote,
           c.parent_campaign,c.plain_text_only,c.note_id,c.note_rev,c.proof,c.render_config,c.email_col,c.proof_token
       FROM mail_deliveries d JOIN mail_campaigns c ON d.campaign_id=c.id
       WHERE d.state='queued' AND c.state='active' AND due<=? ORDER BY due,d.rowid LIMIT 1`,
@@ -1632,7 +1645,7 @@ export class Campaigns {
     this.query(`UPDATE mail_campaigns SET state='done' WHERE state='active' AND NOT EXISTS
       (SELECT 1 FROM mail_deliveries d WHERE d.campaign_id=mail_campaigns.id AND d.state IN ('queued','sending'))`);
   }
-  private async process(j: Job & { proof: number; meta: string | null }, batch: SmtpBatch) {
+  private async process(j: Job & { proof: number; meta: string | null; remote?: string }, batch: SmtpBatch) {
     const cfg = this.sender(j.sender);
     if (!cfg || cfg.s.revision !== j.revision || (!j.proof && cfg.s.pausedReason)) {
       this.control(j.campaign_id, "pause", cfg?.s.pausedReason ?? undefined);
@@ -1765,6 +1778,19 @@ export class Campaigns {
       );
       if (!rows.length) return;
       claimedAttempt = rows[0].attempt;
+      if (s.channel === "smartlead") {
+        this.query(
+          `INSERT OR REPLACE INTO mail_smartlead_attempts(delivery_token,attempt,sender,revision,remote,email,started,outcome)
+           VALUES(?,?,?,?,?,?,?,'sending')`,
+          j.token,
+          claimedAttempt,
+          j.sender,
+          j.revision,
+          j.remote || s.campaign || "",
+          j.email.toLowerCase(),
+          now,
+        );
+      }
       if (paced) {
         const nextAllowed = now + (s.intervalSec ?? 0) * 1000;
         this.query("INSERT OR REPLACE INTO mail_sender_pace(sender,next_at) VALUES(?,?)", s.id, nextAllowed);
@@ -1820,6 +1846,11 @@ export class Campaigns {
           claimedAttempt,
         );
         if (s.channel === "smartlead") {
+          this.query(
+            "UPDATE mail_smartlead_attempts SET outcome='imported' WHERE delivery_token=? AND attempt=?",
+            j.token,
+            claimedAttempt,
+          );
           this.replayPendingSmartleadEvents(j.token, claimedAttempt);
         } else {
           this.record(j.token, "sent");
@@ -1840,6 +1871,11 @@ export class Campaigns {
             claimedAttempt,
           );
           if (s.channel === "smartlead") {
+            this.query(
+              "UPDATE mail_smartlead_attempts SET outcome='skipped' WHERE delivery_token=? AND attempt=?",
+              j.token,
+              claimedAttempt,
+            );
             this.discardPendingSmartleadEvents(j.token, claimedAttempt);
           }
         });
@@ -1862,6 +1898,11 @@ export class Campaigns {
             claimedAttempt,
           );
           if (s.channel === "smartlead") {
+            this.query(
+              "UPDATE mail_smartlead_attempts SET outcome='retry' WHERE delivery_token=? AND attempt=?",
+              j.token,
+              claimedAttempt,
+            );
             this.discardPendingSmartleadEvents(j.token, claimedAttempt);
           }
           this.query(
@@ -1884,6 +1925,12 @@ export class Campaigns {
           claimedAttempt,
         );
         if (s.channel === "smartlead") {
+          this.query(
+            "UPDATE mail_smartlead_attempts SET outcome=? WHERE delivery_token=? AND attempt=?",
+            rejected ? "failed" : "unknown",
+            j.token,
+            claimedAttempt,
+          );
           this.discardPendingSmartleadEvents(j.token, claimedAttempt);
         }
       });
@@ -2381,17 +2428,30 @@ export class Campaigns {
       return new Response("已退订 / Unsubscribed", { headers });
     }
     if (req.method !== "POST" || !["ses", "smartlead"].includes(key)) return missing();
-    // P0-R5-02: serialize concurrent requests carrying the same Smartlead webhook-id BEFORE any await,
-    // so a redelivery arriving while the first arrival's HMAC verification is in flight cannot overtake it
-    // and bind to a later import/attempt. Unauthenticated forged signatures fail verification without
-    // writing to mail_events, so subsequent legitimate deliveries remain unaffected.
-    const headerEventId = key === "smartlead" ? req.headers.get("webhook-id") : null;
+    const raw = await req.text();
+    const smart = key === "smartlead";
+    // Decode only to locate candidate identity before verification. No mutations until verified.
+    const event = JSON.parse(raw);
+    const e = smart ? event : (event.detail ?? event);
+    const type = String(smart ? e.event_type : e.eventType);
+    const smartEmail = smart
+      ? String(e.sl_lead_email ?? e.to_email ?? e.lead_email ?? e.lead_data?.email ?? "").toLowerCase()
+      : "";
+    // P0-R6-01: capture candidate identity at arrival BEFORE awaiting any earlier same-webhook-id request,
+    // so a legitimate request queued behind a forged-signature request never re-binds to a later import.
+    // When no active sending/imported delivery exists (e.g. between LeadSkipped and 2nd import, or during 429
+    // retry wait), fall back to mail_smartlead_attempts so valid stale events are still authenticated and tombstoned.
+    const candidate = smart
+      ? this.lookupSmartleadCandidate(String(e.campaign_id), smartEmail, lookup)
+      : this.query<Receipt>(lookup + "c.channel='ses' AND d.token=?", String(e.mail?.tags?.ardelva?.[0]))[0];
+    if (!candidate) return missing();
+    const headerEventId = smart ? req.headers.get("webhook-id") : null;
     if (headerEventId) {
       const chainKey = `${key}:${headerEventId}`;
       const prev = this.webhookChains.get(chainKey);
       const task = prev
-        ? prev.catch(() => undefined).then(() => this.handleEventCallback(req, key, lookup))
-        : this.handleEventCallback(req, key, lookup);
+        ? prev.catch(() => undefined).then(() => this.handleEventCallback(req, key, raw, event, e, type, smartEmail, candidate))
+        : this.handleEventCallback(req, key, raw, event, e, type, smartEmail, candidate);
       this.webhookChains.set(chainKey, task);
       try {
         return await task;
@@ -2399,36 +2459,47 @@ export class Campaigns {
         if (this.webhookChains.get(chainKey) === task) this.webhookChains.delete(chainKey);
       }
     }
-    return this.handleEventCallback(req, key, lookup);
+    return this.handleEventCallback(req, key, raw, event, e, type, smartEmail, candidate);
   }
-  private async handleEventCallback(req: Request, key: string, lookup: string) {
+  // P0-R5-01 & P0-R6-01: locate candidate Smartlead receipt with formal-first priority, falling back to
+  // recent mail_smartlead_attempts (skipped/retry/failed/unknown) so stale events arriving in the gap
+  // between imports can be authenticated and tombstoned as 'discarded'.
+  private lookupSmartleadCandidate(remote: string, smartEmail: string, lookup: string): Receipt | undefined {
+    const active = this.query<Receipt>(
+      lookup +
+        `c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending')
+        ORDER BY CASE
+          WHEN c.proof=0 AND d.state='imported' THEN 0
+          WHEN c.proof=0 AND d.state='sending' THEN 1
+          ELSE 2
+        END, claimed DESC, d.rowid DESC LIMIT 1`,
+      remote,
+      smartEmail,
+    )[0];
+    if (active) return active;
+    return this.query<Receipt>(
+      `SELECT d.email,a.delivery_token AS token,a.attempt,c.topic,c.purpose,c.proof,a.revision,a.sender,a.remote,c.id AS campaign_id
+       FROM mail_smartlead_attempts a
+       JOIN mail_deliveries d ON d.token=a.delivery_token
+       JOIN mail_campaigns c ON c.id=d.campaign_id
+       WHERE a.remote=? AND a.email=?
+       ORDER BY a.started DESC, a.id DESC LIMIT 1`,
+      remote,
+      smartEmail,
+    )[0];
+  }
+  private async handleEventCallback(
+    req: Request,
+    key: string,
+    raw: string,
+    event: any,
+    e: any,
+    type: string,
+    smartEmail: string,
+    r: Receipt,
+  ) {
     const missing = () => new Response(null, { status: 404 });
-    const raw = await req.text();
     const smart = key === "smartlead";
-    // Decode only to find the corresponding revision. No mutations until verified.
-    const event = JSON.parse(raw);
-    const e = smart ? event : (event.detail ?? event);
-    const type = String(smart ? e.event_type : e.eventType);
-    const smartEmail = smart
-      ? String(e.sl_lead_email ?? e.to_email ?? e.lead_email ?? e.lead_data?.email ?? "").toLowerCase()
-      : "";
-    // P0-04 A, P1-11 & P0-R5-01: locate candidate delivery for signature verification.
-    // Formal confirmed deliveries ALWAYS take priority over proof deliveries so a subsequent proof import
-    // can never hijack real opt-outs / bounces belonging to a formal recipient.
-    const r = smart
-      ? this.query<Receipt>(
-          lookup +
-            `c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state IN ('imported','sending')
-            ORDER BY CASE
-              WHEN c.proof=0 AND d.state='imported' THEN 0
-              WHEN c.proof=0 AND d.state='sending' THEN 1
-              ELSE 2
-            END, claimed DESC, d.rowid DESC LIMIT 1`,
-          String(e.campaign_id),
-          smartEmail,
-        )[0]
-      : this.query<Receipt>(lookup + "c.channel='ses' AND d.token=?", String(e.mail?.tags?.ardelva?.[0]))[0];
-    if (!r) return missing();
     // P0-08: strictly verify against the receipt's OWN revision key ONLY.
     // Never accept a different campaign/revision's key and never fall back to a default sender ID.
     const active = this.sender(r.sender);
@@ -2457,7 +2528,9 @@ export class Campaigns {
       return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
     const eventId = smart ? req.headers.get("webhook-id") : typeof event.id === "string" ? event.id : null;
     if (smart) {
-      // P0-04 A, P1-11 & P0-R4-01: atomically check event tombstones, re-read live (state, attempt), and apply/stash/tombstone.
+      const eventTsSec = Number(req.headers.get("webhook-timestamp") ?? "");
+      // P0-04 A, P1-11, P0-R4-01 & P0-R6-01: atomically check tombstones, re-read live (state, attempt)
+      // and attempt start causality, then apply/stash/tombstone.
       let statusCode = 204;
       this.atomic(() => {
         if (eventId) {
@@ -2484,8 +2557,27 @@ export class Campaigns {
           r.token,
         )[0];
         const expectedAttempt = r.attempt ?? 0;
+        let staleBeforeAttempt = false;
+        if (live && live.attempt === expectedAttempt && (live.state === "sending" || live.state === "imported") && Number.isFinite(eventTsSec)) {
+          const curAttempt = this.query<{ started: number }>(
+            "SELECT started FROM mail_smartlead_attempts WHERE delivery_token=? AND attempt=? LIMIT 1",
+            r.token,
+            expectedAttempt,
+          )[0];
+          if (curAttempt && eventTsSec < Math.floor(curAttempt.started / 1000)) {
+            const earlierEnded = this.query<{ id: number }>(
+              `SELECT id FROM mail_smartlead_attempts
+               WHERE remote=? AND email=? AND outcome IN ('skipped','retry','failed','unknown') AND started<? LIMIT 1`,
+              r.remote ?? String(e.campaign_id),
+              smartEmail,
+              curAttempt.started,
+            )[0];
+            if (earlierEnded) staleBeforeAttempt = true;
+          }
+        }
         if (
           !live ||
+          staleBeforeAttempt ||
           live.attempt !== expectedAttempt ||
           (live.state !== "sending" && live.state !== "imported")
         ) {
