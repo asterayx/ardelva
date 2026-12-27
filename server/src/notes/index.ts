@@ -6,7 +6,7 @@ import { splitFrontmatterBlock } from "./properties";
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
-import { backfillTextSearch, buildTextQuery, initTextSearch, syncNoteTextSearch, textSearchTable } from "../rag/textSearch";
+import { backfillTextSearchStatus, buildTextQuery, hasPendingTextSearch, initTextSearch, syncNoteTextSearch, textSearchTable, type BackfillStatus } from "../rag/textSearch";
 import type { PrintSources } from "./print";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
 //
@@ -170,6 +170,7 @@ function isDerivedSizeError(e: unknown): boolean {
 export class NotesService {
   private indexTimer: ReturnType<typeof setTimeout> | null = null;
   private indexing = false;
+  private ftsBackoffMs = 30_000;
 
   /// 后台导出 PDF；没有沙盒时为 null
   readonly pdfExports: PdfExports | null;
@@ -235,6 +236,7 @@ export class NotesService {
     // note_derived_v = 2：file_links 改用正式 WikiLink AST 解析器（parseLinksWithPos），原子清理旧格式派生行
     this.ensureDerivedVersion();
     initTextSearch(this.d.sql, "notes");
+    if (hasPendingTextSearch(this.d.sql, "notes")) this.scheduleIndex();
     if (this.d.extract && !this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k='fulltext_v1'").toArray().length) {
       // Use the ordinary revision queue, including its stale-source checks.
       this.d.sql.exec("UPDATE notes SET indexed_rev=0 WHERE kind='file' AND deleted=0");
@@ -2590,7 +2592,16 @@ export class NotesService {
     // Phase 2：未满 cap 时再按 (mtime DESC, rowid DESC) 补齐其余正文候选；
     // 任意阶段的元数据、标题与正文读取均受字节预算约束，绝不跨页持有完整正文或超长标题。
     const ftsQuery = buildTextQuery(words);
-    const ftsReady = ftsQuery ? backfillTextSearch(this.d.sql, "notes", 256) : false;
+    const ftsStatus: BackfillStatus = ftsQuery ? backfillTextSearchStatus(this.d.sql, "notes", 256) : "ready";
+    if (ftsQuery) {
+      if (ftsStatus === "more") {
+        this.ftsBackoffMs = 30_000;
+        this.scheduleIndex(1_000);
+      } else if (ftsStatus === "error") {
+        this.scheduleIndex(this.ftsBackoffMs);
+      }
+    }
+    const ftsReady = ftsQuery ? ftsStatus === "ready" : false;
     if (ftsQuery && ftsReady) {
       const fts = textSearchTable("notes");
       if (ftsQuery.allWordsIndexable) {
@@ -2702,17 +2713,42 @@ export class NotesService {
     scored.sort((a, b) => b.score - a.score || b.mtime - a.mtime || b.rid - a.rid);
     const winners = scored.slice(0, limit);
     if (!winners.length) return [];
-    // 仅对最终选出的 Top-K 补查不含 content 的返回元数据
+    // 仅对最终选出的 Top-K 补查不含 content 的返回元数据；旧库 derived 为 NULL 的获胜笔记按字节预算补读正文以保留 aliases/icon
     const metaById = new Map<string, NoteMeta>();
+    const missingDerived: { id: string; chars: number | null }[] = [];
     for (let i = 0; i < winners.length; i += 50) {
       const part = winners.slice(i, i + 50).map((w) => w.id);
       const ph = part.map(() => "?").join(",");
-      for (const r of this.rows(
-        `SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived
+      for (const r of this.d.sql.exec<Row & { _cchars: number | null }>(
+        `SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived,
+                length(coalesce(content,'')) AS _cchars
          FROM notes WHERE deleted = 0 AND id IN (${ph})`,
         ...part,
       )) {
-        metaById.set(r.id, this.meta(r));
+        if (r.kind === "md" && r.derived == null) {
+          missingDerived.push({ id: r.id, chars: r._cchars });
+        } else {
+          metaById.set(r.id, this.meta(r));
+        }
+      }
+    }
+    if (missingDerived.length) {
+      let i = 0;
+      while (i < missingDerived.length) {
+        const chunkIds: string[] = [];
+        let bytes = 0;
+        while (i < missingDerived.length && chunkIds.length < BODY_CHUNK_ROWS) {
+          const item = missingDerived[i];
+          const sz = estBytes(item.chars, BODY_CHUNK_BYTES);
+          if (chunkIds.length > 0 && bytes + sz > BODY_CHUNK_BYTES) break;
+          chunkIds.push(item.id);
+          bytes += sz;
+          i++;
+        }
+        const ph = chunkIds.map(() => "?").join(",");
+        for (const r of this.rows(`SELECT * FROM notes WHERE deleted = 0 AND id IN (${ph})`, ...chunkIds)) {
+          metaById.set(r.id, this.meta(r));
+        }
       }
     }
     const out: { note: NoteMeta; snippet: string }[] = [];
@@ -2888,9 +2924,12 @@ export class NotesService {
 
   async flushIndex(): Promise<void> {
     if (this.indexing) return;
+    if (this.indexTimer) { clearTimeout(this.indexTimer); this.indexTimer = null; }
     this.indexing = true;
+    let ftsStatus: BackfillStatus = "ready";
+    let failed = false;
     try {
-      backfillTextSearch(this.d.sql, "notes", 256);
+      ftsStatus = backfillTextSearchStatus(this.d.sql, "notes", 256);
       for (;;) {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
         if (!due.length) break;
@@ -2926,9 +2965,24 @@ export class NotesService {
         }
       }
     } catch {
-      this.scheduleIndex(); // 稍后重试
+      failed = true;
     } finally {
       this.indexing = false;
+    }
+    if (failed) {
+      this.scheduleIndex(30_000); // 稍后重试
+    } else if (ftsStatus === "more") {
+      // 仍有待回填积压：按单批预算继续调度下一批，直到队列排空
+      this.ftsBackoffMs = 30_000;
+      this.scheduleIndex(1_000);
+    } else if (ftsStatus === "error") {
+      // 瞬时 FTS 故障：指数退避重试，故障恢复后自动续跑
+      const wait = this.ftsBackoffMs;
+      this.ftsBackoffMs = Math.min(this.ftsBackoffMs * 2, 5 * 60_000);
+      this.scheduleIndex(wait);
+    } else {
+      // "ready" 或 "unsupported"（无 FTS5 运行时）：停止调度，避免空转
+      this.ftsBackoffMs = 30_000;
     }
   }
 

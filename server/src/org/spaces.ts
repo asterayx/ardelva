@@ -36,9 +36,18 @@ type ItemRow = {
   extra: string;
 };
 const itemCols = "id,title,kind,rev,author,modified,deleted,extra";
+function parseExtra(extra: string | null | undefined): Record<string, unknown> {
+  if (!extra) return {};
+  try {
+    const parsed = JSON.parse(extra);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
 function meta({ extra, ...row }: ItemRow): Item {
   // Listing a new item must not reveal the ID of a now-restricted predecessor.
-  const {supersedes: _, attachmentSource: _owner, ...metadata} = JSON.parse(extra);
+  const {supersedes: _, attachmentSource: _owner, ...metadata} = parseExtra(extra);
   return { ...row, ...metadata, format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
@@ -110,7 +119,7 @@ export class Spaces {
       ) SELECT * FROM memberships;`);
     db.exec(`CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item));
       CREATE INDEX IF NOT EXISTS space_items_tables ON space_items(space,modified) WHERE deleted=0 AND kind='table';
-      CREATE INDEX IF NOT EXISTS space_items_tagged ON space_items(space,modified) WHERE deleted=0 AND json_array_length(extra,'$.tags')>0;`);
+      CREATE INDEX IF NOT EXISTS space_items_tagged ON space_items(space,modified) WHERE deleted=0 AND json_valid(extra) AND json_array_length(extra,'$.tags')>0;`);
     initAccess(db);
     SpaceTables.init(db);
     initActivity(db);
@@ -457,7 +466,7 @@ export class Spaces {
         let tagHits = 0;
         for (const i of this.db.exec<ItemRow & { rid: number }>(
           `SELECT rowid AS rid,${itemCols} FROM space_items
-           WHERE space=? AND deleted=0 AND json_array_length(extra,'$.tags')>0
+           WHERE space=? AND deleted=0 AND json_valid(extra) AND json_array_length(extra,'$.tags')>0
            ORDER BY modified DESC, rowid DESC`,
           space,
         )) {

@@ -132,6 +132,7 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
   const fts = tableName(target);
   const pending = fts + "_pending";
   const state = fts + "_state";
+  const existed = !!db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", fts).toArray().length;
   try {
     db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${fts} USING fts5(
       head, body, tokenize='ascii', content='', contentless_delete=1, detail=column)`);
@@ -144,6 +145,7 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
   db.exec(`CREATE TABLE IF NOT EXISTS ${pending}(id INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS ${state}(version INTEGER PRIMARY KEY);`);
 
+  const hasState = !!db.exec(`SELECT 1 FROM ${state} WHERE version = 1`).toArray().length;
   if (target === "notes") {
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS ${fts}_ins AFTER INSERT ON notes
@@ -163,9 +165,9 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
         DELETE FROM ${fts} WHERE rowid = OLD.rowid;
         DELETE FROM ${pending} WHERE id = OLD.rowid;
       END;`);
-    if (!db.exec(`SELECT 1 FROM ${state} WHERE version = 1`).toArray().length) {
+    if (!existed || !hasState) {
       db.exec(`INSERT OR IGNORE INTO ${pending} SELECT rowid FROM notes WHERE deleted = 0 AND kind != 'dir'`);
-      db.exec(`INSERT INTO ${state} VALUES(1)`);
+      db.exec(`INSERT OR IGNORE INTO ${state} VALUES(1)`);
     }
   } else {
     db.exec(`
@@ -189,9 +191,9 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
       CREATE TRIGGER IF NOT EXISTS ${fts}_ver_ins AFTER INSERT ON space_versions BEGIN
         INSERT OR IGNORE INTO ${pending} SELECT rowid FROM space_items WHERE id = NEW.item AND deleted = 0;
       END;`);
-    if (!db.exec(`SELECT 1 FROM ${state} WHERE version = 1`).toArray().length) {
+    if (!existed || !hasState) {
       db.exec(`INSERT OR IGNORE INTO ${pending} SELECT rowid FROM space_items WHERE deleted = 0`);
-      db.exec(`INSERT INTO ${state} VALUES(1)`);
+      db.exec(`INSERT OR IGNORE INTO ${state} VALUES(1)`);
     }
   }
 
@@ -268,19 +270,30 @@ function estimateTextBytes(chars: unknown): number {
   return Math.max(256, Math.ceil(chars) * 2);
 }
 
-export function backfillTextSearch(
+export type BackfillStatus = "ready" | "more" | "unsupported" | "error";
+
+export function hasPendingTextSearch(db: SqlStorage, target: TextSearchTarget): boolean {
+  try {
+    if (!initTextSearch(db, target)) return false;
+    return !isReady(db, target);
+  } catch {
+    return false;
+  }
+}
+
+export function backfillTextSearchStatus(
   db: SqlStorage,
   target: TextSearchTarget,
   limit = 256,
   maxBytes = DEFAULT_BACKFILL_MAX_BYTES,
-): boolean {
+): BackfillStatus {
   try {
-    if (!initTextSearch(db, target)) return false;
-    if (isReady(db, target)) return true;
+    if (!initTextSearch(db, target)) return "unsupported";
+    if (isReady(db, target)) return "ready";
     const fts = tableName(target);
     const pending = fts + "_pending";
     const ids = db.exec<{ id: number }>(`SELECT id FROM ${pending} ORDER BY id LIMIT ?`, limit).toArray().map((r) => r.id);
-    if (!ids.length) return true;
+    if (!ids.length) return "ready";
 
     // 阶段 1：先只拉取 rowid / 删除标记 / SQLite 字符长度（不传任何正文给 JS），清理已删/不存在项并收集活跃项估算字节数
     const live: { rowid: number; estBytes: number }[] = [];
@@ -386,10 +399,20 @@ export function backfillTextSearch(
       }
       totalProcessedBytes += chunkBytes;
     }
-    return isReady(db, target);
-  } catch {
-    return false;
+    return isReady(db, target) ? "ready" : "more";
+  } catch (error) {
+    if (/no such table/i.test(String(error))) initialized.get(db)?.delete(target);
+    return "error";
   }
+}
+
+export function backfillTextSearch(
+  db: SqlStorage,
+  target: TextSearchTarget,
+  limit = 256,
+  maxBytes = DEFAULT_BACKFILL_MAX_BYTES,
+): boolean {
+  return backfillTextSearchStatus(db, target, limit, maxBytes) === "ready";
 }
 
 export function textSearchTable(target: TextSearchTarget): string {

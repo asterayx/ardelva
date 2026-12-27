@@ -1140,3 +1140,200 @@ test("R4-P2-01 原子 note_derived_v=2 迁移：清理或标记写入故障均�
   assert.equal(idempotent.revisions(saved.note.id).length, revsBefore);
   assert.equal(idempotent.read({ id: saved.note.id }).content, contentBefore);
 });
+
+test("R5-P2-01 后台 FTS 回填通过真实调度自行排空、故障退避续跑，且无 FTS5 运行时不空转", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const raw = fakeSql();
+  let failFtsWrite = false;
+  let backfillSelects = 0;
+  const spiedSql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (failFtsWrite && /INSERT\s+OR\s+REPLACE\s+INTO\s+notes_fts\b/i.test(q)) {
+        throw new Error("transient fts fault");
+      }
+      if (/SELECT id FROM notes_fts_pending ORDER BY id LIMIT/.test(q)) {
+        backfillSelects++;
+      }
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+
+  const svc = makeNotes(spiedSql);
+  const eqTail = "=".repeat(900 * 1024);
+  const baseTime = 1_700_000_000_000;
+  raw.exec("BEGIN");
+  for (let i = 0; i < 16; i++) {
+    const p = `bg/${String(i).padStart(3, "0")}.md`;
+    const body = `中文 bgdrain ${i}\n${eqTail}`;
+    // indexed_rev = rev = 1：普通向量索引已完成，仅剩 FTS pending 待回填
+    raw.exec(
+      "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title,indexed_rev) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?,1)",
+      `BG-${i}`, p, p, i + 1, body, Buffer.byteLength(body), `h-bg-${i}`, baseTime + i, baseTime + i, `BG ${i}`,
+    );
+  }
+  raw.exec("COMMIT");
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 16);
+
+  // 1) 首次前台搜索只处理 1 批（2 篇），记录搜索结果顺序
+  const beforeHits = svc.search("bgdrain", 16).map((h) => h.note.id);
+  assert.equal(beforeHits.length, 16);
+  assert.equal(beforeHits[0], "BG-15");
+  const afterFirst = raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n;
+  assert.ok(afterFirst > 0 && afterFirst < 16, `首次搜索后应保留积压，实际 ${afterFirst}`);
+
+  // 2) 注入瞬时 FTS 故障：1s 后的真实调度遇到故障应退避（30s），不会每 1s 空转
+  failFtsWrite = true;
+  backfillSelects = 0;
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.equal(backfillSelects, 1);
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, afterFirst);
+  // 再过 10s 不应重试（仍在 30s 退避期内）
+  t.mock.timers.tick(10_000);
+  await Promise.resolve();
+  assert.equal(backfillSelects, 1, "瞬时 FTS 故障应按 30s 退避，不可 1s 高频空转");
+  // 满 30s 触发一次重试（故障仍在，下一次退避升至 60s）
+  t.mock.timers.tick(20_000);
+  await Promise.resolve();
+  assert.equal(backfillSelects, 2);
+
+  // 3) 解除故障，不再有任何前台搜索/同步/写入，仅推进可控时钟，验证真实调度自动将 pending 排空至 0
+  failFtsWrite = false;
+  t.mock.timers.tick(60_000);
+  await Promise.resolve();
+  for (let step = 0; step < 30; step++) {
+    if (raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n === 0) break;
+    t.mock.timers.tick(1_000);
+    await Promise.resolve();
+  }
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0, "无前台流量时后台调度必须自行排空 pending");
+
+  // 排空后继续推进时钟不应再触发额外回填查询
+  const callsAtDone = backfillSelects;
+  t.mock.timers.tick(120_000);
+  await Promise.resolve();
+  assert.equal(backfillSelects, callsAtDone, "排空后后台调度必须停止，不可空转");
+
+  // 排空后 FTS 就绪结果与首次结果及顺序完全一致
+  const afterHits = svc.search("bgdrain", 16).map((h) => h.note.id);
+  assert.deepEqual(afterHits, beforeHits);
+
+  // 4) 无 FTS5 运行时（sql.js 形态）：init / search / flushIndex 均不调度重试，彻底零空转
+  const noFtsRaw = fakeSql();
+  let noFtsExecs = 0;
+  const noFtsSql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/CREATE\s+VIRTUAL\s+TABLE\b[\s\S]*\bUSING\s+fts5\b/i.test(q)) {
+        throw new Error("no such module: fts5");
+      }
+      noFtsExecs++;
+      return noFtsRaw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+  const noFtsSvc = makeNotes(noFtsSql);
+  await noFtsSvc.saveMd({ path: "plain.md", content: "无 fts 运行时", baseRev: 0 }, null);
+  noFtsSvc.search("运行时", 10);
+  await noFtsSvc.flushIndex();
+  const execsAfterFlush = noFtsExecs;
+  t.mock.timers.tick(120_000);
+  await Promise.resolve();
+  assert.equal(noFtsExecs, execsAfterFlush, "无 FTS5 运行时不得持续调度后台回填");
+});
+
+test("R5-02 派生 FTS 虚表单独丢失后冷启动自动检测并重新入队（个人库与企业库）", async () => {
+  const wrapFresh = (base: SqlStorage): SqlStorage => ({
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      return base.exec<T>(q, ...args);
+    },
+  }) as unknown as SqlStorage;
+
+  // 1) 个人库：只删除 notes_fts 虚表，保留 notes_fts_state=1 和空 notes_fts_pending 后冷启动
+  const noteRaw = fakeSql();
+  const n1 = makeNotes(wrapFresh(noteRaw));
+  await n1.saveMd({ path: "recovery/doc.md", content: "重要词条 孤立虚表恢复测试", baseRev: 0 }, null);
+  assert.equal(n1.search("孤立虚表恢复测试", 10).length, 1);
+
+  noteRaw.exec("DROP TABLE notes_fts");
+  assert.equal(noteRaw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_state WHERE version=1").one().n, 1);
+  assert.equal(noteRaw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+
+  const n2 = makeNotes(wrapFresh(noteRaw));
+  assert.equal(noteRaw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 1);
+  assert.equal(n2.search("孤立虚表恢复测试", 10).length, 1);
+  assert.equal(noteRaw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+
+  // 2) 企业库：只删除 space_search_fts 虚表，保留 state=1 和空 pending 后冷启动
+  const orgRaw = fakeSql();
+  orgRaw.exec(`
+    CREATE TABLE members(user_id TEXT PRIMARY KEY, name TEXT, status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT, group_id TEXT);
+    INSERT INTO members VALUES('u1', '甲', 'active');
+  `);
+  const s1 = new Spaces(wrapFresh(orgRaw), () => {}, true);
+  orgRaw.exec("INSERT INTO spaces VALUES('sp1','研发','u1',0,1)");
+  s1.run("u1", "POST", ["spaces", "sp1", "create", ""], { kind: "note", title: "孤立恢复", text: "企业孤立虚表恢复测试正文" }, false);
+  const hit1 = s1.run("u1", "POST", ["spaces", "search", "", ""], { query: "企业孤立虚表恢复测试正文" }, false) as unknown[];
+  assert.equal(hit1.length, 1);
+
+  orgRaw.exec("DROP TABLE space_search_fts");
+  assert.equal(orgRaw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_state WHERE version=1").one().n, 1);
+  assert.equal(orgRaw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 0);
+
+  const s2 = new Spaces(wrapFresh(orgRaw), () => {}, true);
+  assert.ok(orgRaw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n >= 1);
+  const hit2 = s2.run("u1", "POST", ["spaces", "search", "", ""], { query: "企业孤立虚表恢复测试正文" }, false) as unknown[];
+  assert.equal(hit2.length, 1);
+  assert.equal(orgRaw.exec<{ n: number }>("SELECT count(*) n FROM space_search_fts_pending").one().n, 0);
+});
+
+test("R5-03 旧库 derived 为 NULL 时搜索结果保留 frontmatter 别名与图标，且首次同步前后一致", () => {
+  const sql = fakeSql();
+  const svc = makeNotes(sql);
+  const content = "---\ntitle: 旧库笔记\naliases:\n  - 青岚别名\n  - 旧版代号\nicon: 🚀\n---\n这里是旧库正文 关键词旧库元";
+  const now = 1_700_000_000_000;
+  sql.exec(
+    "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title,derived) VALUES(?,?,?,'md',1,1,?,?,?,?,?,0,?,NULL)",
+    "LEGACY-1", "legacy/meta.md", "legacy/meta.md", content, Buffer.byteLength(content), "h-leg-1", now, now, "旧库笔记",
+  );
+
+  // 首次同步前：derived 仍为 NULL，搜索结果必须保留 aliases 与 icon
+  const beforeSync = svc.search("关键词旧库元", 10);
+  assert.equal(beforeSync.length, 1);
+  assert.deepEqual(beforeSync[0].note.aliases, ["青岚别名", "旧版代号"]);
+  assert.equal(beforeSync[0].note.icon, "🚀");
+
+  // 触发首次同步补齐 derived 后，再次搜索结果与首次同步前完全一致
+  svc.changes(0);
+  const afterSync = svc.search("关键词旧库元", 10);
+  assert.equal(afterSync.length, 1);
+  assert.deepEqual(afterSync[0].note, beforeSync[0].note);
+});
+
+test("R5-04 企业旧库存在脏 extra='' / 非法 JSON 行时初始化建索引与标签检索不报 malformed JSON", () => {
+  const db = fakeSql();
+  db.exec(`
+    CREATE TABLE members(user_id TEXT PRIMARY KEY, name TEXT, status TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT, group_id TEXT);
+    INSERT INTO members VALUES('u1', '甲', 'active');
+    CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER DEFAULT 0,created INTEGER);
+    CREATE TABLE space_items(space TEXT,id TEXT PRIMARY KEY,title TEXT,kind TEXT,rev INTEGER,author TEXT,modified INTEGER,deleted INTEGER DEFAULT 0,extra TEXT);
+    CREATE TABLE space_versions(item TEXT,rev INTEGER,text TEXT,author TEXT,modified INTEGER,PRIMARY KEY(item,rev));
+    INSERT INTO spaces VALUES('sp1','旧空间','u1',0,100);
+    INSERT INTO space_items VALUES('sp1','bad1','空串脏行','note',1,'u1',101,0,'');
+    INSERT INTO space_items VALUES('sp1','bad2','坏JSON脏行','note',1,'u1',102,0,'{broken');
+    INSERT INTO space_items VALUES('sp1','bad3','空值行','note',1,'u1',103,0,NULL);
+    INSERT INTO space_items VALUES('sp1','ok1','正常标签文档','note',1,'u1',104,0,'{"tags":["紧急"]}');
+    INSERT INTO space_versions VALUES('bad1',1,'空串正文','u1',101);
+    INSERT INTO space_versions VALUES('bad2',1,'坏JSON正文','u1',102);
+    INSERT INTO space_versions VALUES('bad3',1,'空值正文','u1',103);
+    INSERT INTO space_versions VALUES('ok1',1,'正常正文','u1',104);
+  `);
+  let spaces!: Spaces;
+  assert.doesNotThrow(() => { spaces = new Spaces(db, () => {}, false); });
+  const tagHits = spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "#紧急" }, false) as { item: { id: string } }[];
+  assert.deepEqual(tagHits.map((x) => x.item.id), ["ok1"]);
+  const textHits = spaces.run("u1", "POST", ["spaces", "search", "", ""], { query: "空串正文" }, false) as { item: { id: string } }[];
+  assert.deepEqual(textHits.map((x) => x.item.id), ["bad1"]);
+});
