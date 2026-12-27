@@ -8,11 +8,40 @@ export type TextSearchTarget = "notes" | "space_items";
 
 const initialized = new WeakMap<SqlStorage, Map<TextSearchTarget, boolean>>();
 const CJK_RUN = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]+/g;
+const CJK_TEST = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 const WORD_RUN = /[\p{L}\p{N}]+/gu;
 const MAX_QUERY_TOKENS = 24;
+/// 单批拉取正文的最大估算字节数（按 UTF-16 双字节保守估算，留足分词与 V8 临时对象空间）
+const BACKFILL_CHUNK_BYTES = 1 * 1024 * 1024;
+const BACKFILL_CHUNK_ROWS = 32;
+/// 单次前台回填默认最大累计估算字节数（避免一次前台搜索阻塞或超出 Workers 内存预算，余量留给后续请求/后台续跑）
+const DEFAULT_BACKFILL_MAX_BYTES = 4 * 1024 * 1024;
 
 function tableName(target: TextSearchTarget): string {
   return target === "notes" ? "notes_fts" : "space_search_fts";
+}
+
+function addNonCjkWordTokens(raw: string, out: Set<string>, queryOnly: boolean, max: number) {
+  const segments = CJK_TEST.test(raw) ? raw.replace(CJK_RUN, " ").split(" ") : [raw];
+  for (const seg of segments) {
+    if (seg.length < 2) continue;
+    const chars = Array.from(seg);
+    if (chars.length < 2) continue;
+    if (queryOnly) {
+      if (chars.length === 2) {
+        if (out.size < max) out.add("g" + chars[0] + chars[1]);
+      } else {
+        for (let i = 0; i < chars.length - 2 && out.size < max; i++) {
+          out.add("t" + chars[i] + chars[i + 1] + chars[i + 2]);
+        }
+      }
+    } else {
+      for (let i = 0; i < chars.length - 1; i++) {
+        out.add("g" + chars[i] + chars[i + 1]);
+        if (i + 2 < chars.length) out.add("t" + chars[i] + chars[i + 1] + chars[i + 2]);
+      }
+    }
+  }
 }
 
 function collectQueryTokens(word: string, max = MAX_QUERY_TOKENS): string[] {
@@ -28,16 +57,9 @@ function collectQueryTokens(word: string, max = MAX_QUERY_TOKENS): string[] {
       for (let i = 0; i < r.length - 1 && out.size < max; i++) add("b" + r[i] + r[i + 1]);
     }
   }
-  const nonCjk = s.replace(CJK_RUN, " ");
-  for (const m of nonCjk.matchAll(WORD_RUN)) {
-    const chars = Array.from(m[0]);
-    if (chars.length === 2) {
-      add("g" + chars[0] + chars[1]);
-    } else if (chars.length >= 3) {
-      for (let i = 0; i < chars.length - 2 && out.size < max; i++) {
-        add("t" + chars[i] + chars[i + 1] + chars[i + 2]);
-      }
-    }
+  for (const m of s.matchAll(WORD_RUN)) {
+    addNonCjkWordTokens(m[0], out, true, max);
+    if (out.size >= max) break;
   }
   return [...out];
 }
@@ -55,15 +77,9 @@ export function indexTokens(text: string): string {
       if (i + 1 < r.length) out.add("b" + r[i] + r[i + 1]);
     }
   }
-  const nonCjk = s.replace(CJK_RUN, " ");
-  for (const m of nonCjk.matchAll(WORD_RUN)) {
-    const raw = m[0];
-    if (raw.length < 2) continue;
-    const chars = Array.from(raw);
-    for (let i = 0; i < chars.length - 1; i++) {
-      out.add("g" + chars[i] + chars[i + 1]);
-      if (i + 2 < chars.length) out.add("t" + chars[i] + chars[i + 1] + chars[i + 2]);
-    }
+  // 仅在每个匹配的词元片段上剥离 CJK，避免对 900 KiB 含非文字填充的正文再做整串 replace 拷贝
+  for (const m of s.matchAll(WORD_RUN)) {
+    addNonCjkWordTokens(m[0], out, false, Number.MAX_SAFE_INTEGER);
   }
   return [...out].join(" ");
 }
@@ -245,7 +261,19 @@ function isReady(db: SqlStorage, target: TextSearchTarget): boolean {
   return !db.exec(`SELECT 1 FROM ${fts}_pending LIMIT 1`).toArray().length;
 }
 
-export function backfillTextSearch(db: SqlStorage, target: TextSearchTarget, limit = 256): boolean {
+/// 按保守 UTF-16 展开系数估算字符串内存；缺失或非法长度时按单批上限处理以强制逐篇拉取
+function estimateTextBytes(chars: unknown): number {
+  if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) return BACKFILL_CHUNK_BYTES;
+  // 混合中文/非 BMP 字符在 JS UTF-16 中按 2–4 字节展开；乘以 2 并保留基础开销，确保 900 KiB 笔记严格逐篇拉取
+  return Math.max(256, Math.ceil(chars) * 2);
+}
+
+export function backfillTextSearch(
+  db: SqlStorage,
+  target: TextSearchTarget,
+  limit = 256,
+  maxBytes = DEFAULT_BACKFILL_MAX_BYTES,
+): boolean {
   try {
     if (!initTextSearch(db, target)) return false;
     if (isReady(db, target)) return true;
@@ -254,17 +282,83 @@ export function backfillTextSearch(db: SqlStorage, target: TextSearchTarget, lim
     const ids = db.exec<{ id: number }>(`SELECT id FROM ${pending} ORDER BY id LIMIT ?`, limit).toArray().map((r) => r.id);
     if (!ids.length) return true;
 
-    if (target === "notes") {
-      const found = new Set<number>();
-      for (let i = 0; i < ids.length; i += 80) {
-        const part = ids.slice(i, i + 80);
-        const ph = part.map(() => "?").join(",");
-        const rows = db.exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
-          `SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN (${ph})`,
-          ...part,
-        ).toArray();
+    // 阶段 1：先只拉取 rowid / 删除标记 / SQLite 字符长度（不传任何正文给 JS），清理已删/不存在项并收集活跃项估算字节数
+    const live: { rowid: number; estBytes: number }[] = [];
+    const found = new Set<number>();
+    for (let i = 0; i < ids.length; i += 80) {
+      const part = ids.slice(i, i + 80);
+      const ph = part.map(() => "?").join(",");
+      if (target === "notes") {
+        const metas = db
+          .exec<{ rowid: number; deleted: number; kind: string; chars: number | null }>(
+            `SELECT rowid, deleted, kind,
+                    length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
+             FROM notes WHERE rowid IN (${ph})`,
+            ...part,
+          )
+          .toArray();
+        for (const m of metas) {
+          found.add(m.rowid);
+          if (m.deleted || m.kind === "dir") {
+            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, m.rowid);
+            db.exec(`DELETE FROM ${pending} WHERE id = ?`, m.rowid);
+          } else {
+            live.push({ rowid: m.rowid, estBytes: estimateTextBytes(m.chars) });
+          }
+        }
+      } else {
+        const metas = db
+          .exec<{ rowid: number; deleted: number; chars: number | null }>(
+            `SELECT i.rowid AS rowid, i.deleted AS deleted,
+                    length(coalesce(i.title,'')) + length(coalesce(v.text,'')) AS chars
+             FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+             WHERE i.rowid IN (${ph})`,
+            ...part,
+          )
+          .toArray();
+        for (const m of metas) {
+          found.add(m.rowid);
+          if (m.deleted) {
+            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, m.rowid);
+            db.exec(`DELETE FROM ${pending} WHERE id = ?`, m.rowid);
+          } else {
+            live.push({ rowid: m.rowid, estBytes: estimateTextBytes(m.chars) });
+          }
+        }
+      }
+    }
+    for (const id of ids) {
+      if (!found.has(id)) {
+        db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
+        db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
+      }
+    }
+
+    // 阶段 2：按单批 <= 1 MiB 且 <= 32 条、单次调用总工作量 <= maxBytes 分批拉取正文并即时释放
+    let totalProcessedBytes = 0;
+    let idx = 0;
+    while (idx < live.length) {
+      if (totalProcessedBytes > 0 && totalProcessedBytes + live[idx].estBytes > maxBytes) break;
+      const chunkIds: number[] = [];
+      let chunkBytes = 0;
+      while (idx < live.length && chunkIds.length < BACKFILL_CHUNK_ROWS) {
+        const item = live[idx];
+        if (chunkIds.length > 0 && chunkBytes + item.estBytes > BACKFILL_CHUNK_BYTES) break;
+        if (totalProcessedBytes + chunkBytes > 0 && totalProcessedBytes + chunkBytes + item.estBytes > maxBytes) break;
+        chunkIds.push(item.rowid);
+        chunkBytes += item.estBytes;
+        idx++;
+      }
+      if (!chunkIds.length) break;
+      const ph = chunkIds.map(() => "?").join(",");
+      if (target === "notes") {
+        const rows = db
+          .exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
+            `SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN (${ph})`,
+            ...chunkIds,
+          )
+          .toArray();
         for (const r of rows) {
-          found.add(r.rowid);
           if (r.deleted || r.kind === "dir") {
             db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
             db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
@@ -272,26 +366,16 @@ export function backfillTextSearch(db: SqlStorage, target: TextSearchTarget, lim
             indexTextRow(db, "notes", r.rowid, `${r.path}\n${r.title}`, r.content ?? "");
           }
         }
-      }
-      for (const id of ids) {
-        if (!found.has(id)) {
-          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
-          db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
-        }
-      }
-    } else {
-      const found = new Set<number>();
-      for (let i = 0; i < ids.length; i += 80) {
-        const part = ids.slice(i, i + 80);
-        const ph = part.map(() => "?").join(",");
-        const rows = db.exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
-          `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
-           FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
-           WHERE i.rowid IN (${ph})`,
-          ...part,
-        ).toArray();
+      } else {
+        const rows = db
+          .exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
+            `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
+             FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+             WHERE i.rowid IN (${ph})`,
+            ...chunkIds,
+          )
+          .toArray();
         for (const r of rows) {
-          found.add(r.rowid);
           if (r.deleted) {
             db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
             db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
@@ -300,12 +384,7 @@ export function backfillTextSearch(db: SqlStorage, target: TextSearchTarget, lim
           }
         }
       }
-      for (const id of ids) {
-        if (!found.has(id)) {
-          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
-          db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
-        }
-      }
+      totalProcessedBytes += chunkBytes;
     }
     return isReady(db, target);
   } catch {

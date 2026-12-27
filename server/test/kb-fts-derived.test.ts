@@ -934,3 +934,209 @@ test("R3-P2 附件反链与正式 WikiLink AST 一致：A^B.pdf、跨行未闭�
   // 升级初始化自动失效旧派生行并按正式解析器重建
   verify(makeNotes(sql, bucket), "upgrade-from-v1");
 });
+
+test("R4-P1-01 FTS 回填字节与行数双重受限：80 篇 × 900 KiB 混合中文与非 BMP 字符逐篇回填、前台限额、故障续跑与结果一致", async () => {
+  const { backfillTextSearch } = await import("../src/rag/textSearch");
+  const raw = fakeSql();
+  let failFtsWrite = false;
+  let maxBackfillChunkRows = 0;
+  let backfillChunkCalls = 0;
+  const spiedSql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (failFtsWrite && /INSERT\s+OR\s+REPLACE\s+INTO\s+notes_fts\b/i.test(q)) {
+        throw new Error("injected backfill fts fault");
+      }
+      if (/SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN/.test(q)) {
+        backfillChunkCalls++;
+        maxBackfillChunkRows = Math.max(maxBackfillChunkRows, args.length);
+      }
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+
+  const svc = makeNotes(spiedSql);
+  const eqTail = "=".repeat(900 * 1024);
+  const baseTime = 1_700_000_000_000;
+  raw.exec("BEGIN");
+  for (let i = 0; i < 80; i++) {
+    const p = `mix/${String(i).padStart(3, "0")}.md`;
+    // 混合中文 + 非 BMP（𠮷 / 🚀）+ 900 KiB 填充，触发 V8 双字节 UTF-16 表示
+    const content = `中文 𠮷🚀 token ${i}\n${eqTail}`;
+    const sz = Buffer.byteLength(content);
+    raw.exec(
+      "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+      `MIX-${i}`, p, p, i + 1, content, sz, `h-mix-${i}`, baseTime + i, baseTime + i, `短题 ${i}`,
+    );
+  }
+  raw.exec("COMMIT");
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 80);
+
+  // 1) 首次前台搜索：受单批 <= 1 MiB 与单次前台预算 <= 4 MiB 约束，必须逐篇（maxChunkRows=1）且留有剩余 pending 并回退命中
+  maxBackfillChunkRows = 0;
+  backfillChunkCalls = 0;
+  const firstHits = svc.search("token", 20).map((h) => h.note.id);
+  const pendingAfterFirst = raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n;
+  assert.equal(firstHits.length, 20);
+  assert.equal(firstHits[0], "MIX-79");
+  assert.equal(maxBackfillChunkRows, 1, `900 KiB 混合中文笔记回填必须逐篇拉取（<= 1），实际 ${maxBackfillChunkRows}`);
+  assert.ok(pendingAfterFirst > 0 && pendingAfterFirst < 80, `首次前台回填应受 4 MiB 工作量上限分段推进，剩余 ${pendingAfterFirst}`);
+
+  // 2) 持续 FTS 写入故障期间搜索仍返回完全一致的结果，pending 不被误删
+  failFtsWrite = true;
+  const faultHits = svc.search("token", 20).map((h) => h.note.id);
+  assert.deepEqual(faultHits, firstHits);
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, pendingAfterFirst);
+
+  // 3) 解除故障后由后台分批续跑至排空，全程逐篇拉取，排空后 FTS 就绪结果与首次完全一致
+  failFtsWrite = false;
+  maxBackfillChunkRows = 0;
+  let guard = 0;
+  while (!backfillTextSearch(spiedSql, "notes", 256) && ++guard < 100) { /* 分批排空 */ }
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+  assert.equal(maxBackfillChunkRows, 1, "后台续跑 900 KiB 笔记也必须逐篇拉取");
+  const readyHits = svc.search("token", 20).map((h) => h.note.id);
+  assert.deepEqual(readyHits, firstHits);
+  assert.equal(svc.search("𠮷🚀", 20)[0]?.note.id, "MIX-79");
+});
+
+test("R4-P1-02 超长标题内存保护：200 篇 768 KiB frontmatter/一级标题在元数据与评分阶段按字节逐条核验且不截断权威原文", async () => {
+  const { noteTitle } = await import("../src/notes/paths");
+  const raw = fakeSql();
+  let maxHeadChunkRows = 0;
+  let maxBodyChunkRows = 0;
+  const spiedSql: SqlStorage = {
+    exec<T = Record<string, SqlStorageValue>>(q: string, ...args: unknown[]) {
+      if (/SELECT id, path, title FROM notes WHERE deleted = 0 AND id IN/.test(q)) {
+        maxHeadChunkRows = Math.max(maxHeadChunkRows, args.length);
+      }
+      if (/SELECT rowid AS _rid, \* FROM notes WHERE deleted = 0 AND id IN/.test(q)) {
+        maxBodyChunkRows = Math.max(maxBodyChunkRows, args.length);
+      }
+      return raw.exec<T>(q, ...args);
+    },
+  } as unknown as SqlStorage;
+
+  const svc = makeNotes(spiedSql);
+  const pad = "a".repeat(768 * 1024);
+  const baseTime = 1_700_000_000_000;
+  const expectedHashes = new Map<string, string>();
+  raw.exec("BEGIN");
+  for (let i = 0; i < 200; i++) {
+    const p = `${i}.md`;
+    // 前 100 篇用超长 frontmatter title，后 100 篇用超长一级 Markdown 标题（包含升级前已存在的旧记录形态）
+    const content = i < 100
+      ? `---\ntitle: ${i} tok ${pad}\n---\nx body-${i}`
+      : `# ${i} tok ${pad}\n\nx body-${i}`;
+    const title = noteTitle(content, p);
+    const hash = `hash-lt-${i}`;
+    expectedHashes.set(`LT-${i}`, hash);
+    raw.exec(
+      "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+      `LT-${i}`, p, p, i + 1, content, Buffer.byteLength(content), hash, baseTime + i, baseTime + i, title,
+    );
+  }
+  raw.exec("COMMIT");
+
+  // 1) 单字符回退 limit=20：元数据标题核验与正文评分均按字节预算逐条拉取（<= 1 篇/批），权威原文与哈希不变
+  maxHeadChunkRows = 0;
+  maxBodyChunkRows = 0;
+  const r20 = svc.search("x", 20);
+  assert.equal(r20.length, 20);
+  assert.equal(r20[0].note.id, "LT-199");
+  assert.equal(r20[19].note.id, "LT-180");
+  assert.ok(r20[0].snippet.includes("body-199"));
+  assert.equal(maxHeadChunkRows, 1, `768 KiB 超长标题元数据核验必须逐条拉取，实际 ${maxHeadChunkRows}`);
+  assert.equal(maxBodyChunkRows, 1, `768 KiB 超长标题正文评分必须逐条拉取，实际 ${maxBodyChunkRows}`);
+
+  // 2) 单字符回退 limit=100 与高频 FTS limit=20/100
+  const r100 = svc.search("x", 100);
+  assert.equal(r100.length, 100);
+  assert.equal(r100[0].note.id, "LT-199");
+  assert.equal(r100[99].note.id, "LT-100");
+
+  // 排空 pending 后测高频 FTS 查询（tok 在所有 200 篇超长标题中均命中）
+  const { backfillTextSearch } = await import("../src/rag/textSearch");
+  let guard = 0;
+  while (!backfillTextSearch(spiedSql, "notes", 256) && ++guard < 300) { /* drain */ }
+  assert.equal(raw.exec<{ n: number }>("SELECT count(*) n FROM notes_fts_pending").one().n, 0);
+
+  maxBodyChunkRows = 0;
+  const fts20 = svc.search("tok", 20);
+  assert.equal(fts20.length, 20);
+  assert.equal(fts20[0].note.id, "LT-199");
+  assert.equal(maxBodyChunkRows, 1);
+
+  maxBodyChunkRows = 0;
+  const fts100 = svc.search("tok", 100);
+  assert.equal(fts100.length, 100);
+  assert.equal(fts100[0].note.id, "LT-199");
+  assert.equal(fts100[99].note.id, "LT-100");
+  assert.equal(maxBodyChunkRows, 1);
+
+  // 校验权威原文哈希与长度完全未受影响
+  for (const id of ["LT-0", "LT-99", "LT-100", "LT-199"]) {
+    const row = raw.exec<{ hash: string; content: string }>("SELECT hash, content FROM notes WHERE id=?", id).one();
+    assert.equal(row.hash, expectedHashes.get(id));
+    assert.ok(row.content.length > 768 * 1024);
+  }
+});
+
+test("R4-P2-01 原子 note_derived_v=2 迁移：清理或标记写入故障均回滚并绕开旧行，故障解除后自动重试恢复反链且幂等", async () => {
+  const sql = fakeSql();
+  const bucket = makeBucket();
+  const svc0 = makeNotes(sql, bucket);
+  await svc0.saveBlob("附件/A^B.pdf", new Uint8Array([1, 2]), "application/pdf", null);
+  const saved = await svc0.saveMd({ path: "notes/ref.md", content: "开头\n引用 ![[A^B.pdf]] 完整", baseRev: 0 }, null);
+  const seqBefore = svc0.seq();
+  const revsBefore = svc0.revisions(saved.note.id).length;
+  const contentBefore = svc0.read({ id: saved.note.id }).content;
+
+  // 复现条件：保留有效 rev/hash，仅把 file_links 改回旧格式 ["A"] 并删除版本标记
+  const makeLegacyV1 = () => {
+    sql.exec("UPDATE note_derived SET file_links = '[\"A\"]' WHERE note_id = ?", saved.note.id);
+    sql.exec("DELETE FROM notes_meta WHERE k = 'note_derived_v'");
+  };
+
+  // 1) 注入 DELETE note_derived 故障：init() 失败后绝不写入 note_derived_v='2'，且故障期间仍绕开旧行正确返回反链
+  makeLegacyV1();
+  sql.exec("CREATE TRIGGER deny_clear BEFORE DELETE ON note_derived BEGIN SELECT RAISE(ABORT, 'delete fault'); END;");
+  const duringDelFault = makeNotes(sql, bucket);
+  assert.equal(sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k='note_derived_v'").toArray().length, 0);
+  assert.equal(sql.exec<{ file_links: string }>("SELECT file_links FROM note_derived WHERE note_id=?", saved.note.id).one().file_links, '["A"]');
+  const blDuringDelFault = duringDelFault.backlinks("附件/A^B.pdf");
+  assert.equal(blDuringDelFault.length, 1);
+  assert.equal(blDuringDelFault[0].note.id, saved.note.id);
+  assert.deepEqual(blDuringDelFault[0].matches, [{ line: 1, text: "引用 ![[A^B.pdf]] 完整" }]);
+  sql.exec("DROP TRIGGER deny_clear;");
+
+  // 解除故障并重启：自动重试原子迁移，原 rev/hash 未变仍恢复 A^B.pdf 反链并重写 v2 file_links
+  const afterDelRecovery = makeNotes(sql, bucket);
+  assert.equal(sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k='note_derived_v'").one().v, "2");
+  const blAfterDel = afterDelRecovery.backlinks("附件/A^B.pdf");
+  assert.equal(blAfterDel.length, 1);
+  assert.deepEqual(blAfterDel[0].matches, [{ line: 1, text: "引用 ![[A^B.pdf]] 完整" }]);
+  assert.deepEqual(
+    JSON.parse(sql.exec<{ file_links: string }>("SELECT file_links FROM note_derived WHERE note_id=?", saved.note.id).one().file_links),
+    ["A^B.pdf"],
+  );
+
+  // 2) 注入写入 notes_meta 版本标记故障：atomic() 必须连同 DELETE note_derived 一并回滚，且不宣告版本 2
+  makeLegacyV1();
+  sql.exec("CREATE TRIGGER deny_meta_v2 BEFORE INSERT ON notes_meta WHEN NEW.k='note_derived_v' BEGIN SELECT RAISE(ABORT, 'meta fault'); END;");
+  const duringMetaFault = makeNotes(sql, bucket);
+  assert.equal(sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k='note_derived_v'").toArray().length, 0);
+  // 回滚确认：旧 note_derived 行被原子事务回滚保留（未被半清理），同时服务绕开它仍正确返回反链
+  assert.equal(sql.exec<{ n: number }>("SELECT count(*) n FROM note_derived WHERE note_id=?", saved.note.id).one().n, 1);
+  assert.equal(duringMetaFault.backlinks("附件/A^B.pdf").length, 1);
+  sql.exec("DROP TRIGGER deny_meta_v2;");
+
+  // 解除故障并重启：迁移自动成功，再次启动幂等，正文/历史版本/同步序列完全不变
+  const recovered = makeNotes(sql, bucket);
+  assert.equal(sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k='note_derived_v'").one().v, "2");
+  assert.equal(recovered.backlinks("附件/A^B.pdf").length, 1);
+  const idempotent = makeNotes(sql, bucket);
+  assert.equal(idempotent.backlinks("附件/A^B.pdf").length, 1);
+  assert.equal(idempotent.seq(), seqBefore);
+  assert.equal(idempotent.revisions(saved.note.id).length, revsBefore);
+  assert.equal(idempotent.read({ id: saved.note.id }).content, contentBefore);
+});

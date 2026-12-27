@@ -229,6 +229,42 @@ const { outputFiles } = await build({
           const r3BigSingle = upgradedNotes.search("q", 20);
           const r3BigFts100 = upgradedNotes.search("r3bigtok", 100);
 
+          // 11) Round-4 P1-01 in real workerd: 80 pending notes x 900 KiB mixed CJK + non-BMP emoji
+          const r4Eq = "=".repeat(900 * 1024);
+          this.ctx.storage.transactionSync(() => {
+            for (let i = 0; i < 80; i++) {
+              const p = "r4mix/" + String(i).padStart(3, "0") + ".md";
+              const body = "中文 𠮷🚀 r4mixtok " + i + "\\n" + r4Eq;
+              sql.exec(
+                "INSERT INTO notes(id,path,path_key,kind,rev,seq,content,size,hash,mtime,created,deleted,title) VALUES(?,?,?,'md',1,?,?,?,?,?,?,0,?)",
+                "R4-MIX-" + i, p, p, 7000 + i, body, body.length, "h-r4m-" + i, r3Base + 2000 + i, r3Base + 2000 + i, "Mix " + i,
+              );
+            }
+          });
+          const r4MixPendingBefore = sql.exec("SELECT COUNT(*) n FROM notes_fts_pending").one().n;
+          const r4MixFirst = upgradedNotes.search("r4mixtok", 20).map((h) => h.note.id);
+          const r4MixPendingAfterFirst = sql.exec("SELECT COUNT(*) n FROM notes_fts_pending").one().n;
+          const r4MixEmojiTop = upgradedNotes.search("𠮷🚀", 20)[0]?.note.id;
+
+          // 12) Round-4 P1-02 in real workerd: long frontmatter + H1 titles saved through real saveMd()
+          const r4TitlePad = "b".repeat(700 * 1024);
+          const r4Lt1 = await upgradedNotes.saveMd({ path: "r4lt/fm.md", content: "---\\ntitle: fm r4lttok " + r4TitlePad + "\\n---\\nqr4 body-fm", baseRev: 0 }, null);
+          const r4Lt2 = await upgradedNotes.saveMd({ path: "r4lt/h1.md", content: "# h1 r4lttok " + r4TitlePad + "\\n\\nqr4 body-h1", baseRev: 0 }, null);
+          const r4LtHits = upgradedNotes.search("r4lttok", 20).map((h) => h.note.id);
+          const r4LtSingle = upgradedNotes.search("qr4", 20).map((h) => h.note.id);
+
+          // 13) Round-4 P2-01 in real workerd: atomic note_derived_v=2 migration rollback under DELETE trigger fault & retry
+          sql.exec("UPDATE note_derived SET file_links=? WHERE note_id=?", JSON.stringify(["A"]), caretDoc.note.id);
+          sql.exec("DELETE FROM notes_meta WHERE k='note_derived_v'");
+          sql.exec("CREATE TRIGGER r4_deny_del BEFORE DELETE ON note_derived BEGIN SELECT RAISE(ABORT, 'r4 del fault'); END;");
+          const r4FaultNotes = makeNotes(sql, bucket);
+          const r4MetaDuringFault = sql.exec("SELECT v FROM notes_meta WHERE k='note_derived_v'").toArray().length;
+          const r4BlDuringFault = r4FaultNotes.backlinks("附件/A^B.pdf").length;
+          sql.exec("DROP TRIGGER r4_deny_del;");
+          const r4RecoveredNotes = makeNotes(sql, bucket);
+          const r4MetaAfterRecovery = sql.exec("SELECT v FROM notes_meta WHERE k='note_derived_v'").one().v;
+          const r4BlAfterRecovery = r4RecoveredNotes.backlinks("附件/A^B.pdf").map((x) => ({ id: x.note.id, matches: x.matches }));
+
           return Response.json({
             ftsTableExists,
             unicodeHits,
@@ -271,6 +307,18 @@ const { outputFiles } = await build({
             r3BigFts100Count: r3BigFts100.length,
             r3BigFts100First: r3BigFts100[0]?.note.path,
             r3BigFts100Last: r3BigFts100[99]?.note.path,
+            r4MixFirstCount: r4MixFirst.length,
+            r4MixFirstTop: r4MixFirst[0],
+            r4MixEmojiTop,
+            r4MixPendingBefore,
+            r4MixPendingAfterFirst,
+            r4LtIds: [r4Lt1.note.id, r4Lt2.note.id],
+            r4LtHits,
+            r4LtSingle,
+            r4MetaDuringFault,
+            r4BlDuringFault,
+            r4MetaAfterRecovery,
+            r4BlAfterRecovery,
           });
         }
       }
@@ -367,7 +415,19 @@ try {
   assert.equal(res.r3BigFts100First, "r3big/179.md");
   assert.equal(res.r3BigFts100Last, "r3big/080.md");
 
-  console.log("✓ real workerd FTS5, Unicode parity, R2 fault isolation, atomic move/delete, 40k-task budget, default vs opt-in thinning, 138 MiB bounded search, and AST backlinks passed");
+  assert.equal(res.r4MixFirstCount, 20);
+  assert.equal(res.r4MixFirstTop, "R4-MIX-79");
+  assert.equal(res.r4MixEmojiTop, "R4-MIX-79");
+  const r4Drained = res.r4MixPendingBefore - res.r4MixPendingAfterFirst;
+  assert.ok(r4Drained >= 1 && r4Drained <= 10 && res.r4MixPendingAfterFirst > 0, `real workerd foreground backfill must respect work budget (before=${res.r4MixPendingBefore}, after=${res.r4MixPendingAfterFirst})`);
+  assert.deepEqual([...res.r4LtHits].sort(), [...res.r4LtIds].sort());
+  assert.deepEqual([...res.r4LtSingle].sort(), [...res.r4LtIds].sort());
+  assert.equal(res.r4MetaDuringFault, 0, "failed note_derived DELETE must not mark note_derived_v=2");
+  assert.equal(res.r4BlDuringFault, 1, "backlinks must bypass unmigrated note_derived during fault");
+  assert.equal(res.r4MetaAfterRecovery, "2", "restarting after fault clears must complete atomic v2 migration");
+  assert.deepEqual(res.r4BlAfterRecovery, [{ id: res.caretDocId, matches: [{ line: 1, text: "引用 ![[A^B.pdf]] 完整" }] }]);
+
+  console.log("✓ real workerd Round-4 checks (80x900KiB mixed-CJK/non-BMP backfill, long titles via saveMd, atomic v2 migration) passed");
 } finally {
   await mf.dispose();
 }
