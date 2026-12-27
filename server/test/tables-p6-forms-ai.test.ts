@@ -185,7 +185,7 @@ test("Phase 6 Automations: row_added, field_changed, date_approaching, and loop-
   });
 
   // Insert row triggers Rule 1 -> triggers Rule 3 -> triggers Rule 4 -> stops at depth 2!
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date());
   const [r1] = svc.insertRows(t.id, [{ [cProj.id]: "官网改版", [cDue.id]: todayIso }]);
   assert.equal(r1.values[cStage.id], "进行中");
   assert.ok(String(r1.values[cReview.id]).includes("官网改版"));
