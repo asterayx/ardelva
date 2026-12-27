@@ -325,22 +325,33 @@
 .dt-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: var(--card); }
 .dt { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: var(--fs-md); }
 .dt th, .dt td { border-right: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); padding: 0; height: 34px; vertical-align: middle; background: var(--card); }
-.dt thead th { position: sticky; top: 0; z-index: 2; background: var(--panel); font-weight: 500; text-align: left; }
-.dt .dt-idx { position: sticky; left: 0; z-index: 1; text-align: center; color: var(--ink-3); font-size: var(--fs-xs); }
-.dt thead .dt-idx { z-index: 3; }
-.dt .dt-first { position: sticky; left: 44px; z-index: 1; box-shadow: 1px 0 0 var(--hairline-strong); }
-.dt thead .dt-first { z-index: 3; }
-.dt .dt-frozen { position: sticky; z-index: 1; }
-.dt thead .dt-frozen { z-index: 3; }
+.dt thead th { position: sticky; top: 0; z-index: 5; background: var(--panel); font-weight: 500; text-align: left; }
+.dt .dt-idx { position: sticky; left: 0; z-index: 2; text-align: center; color: var(--ink-3); font-size: var(--fs-xs); }
+.dt thead .dt-idx { z-index: 6; }
+.dt .dt-first { position: sticky; left: 44px; z-index: 2; box-shadow: 1px 0 0 var(--hairline-strong); }
+.dt thead .dt-first { z-index: 6; }
+.dt .dt-frozen { position: sticky; z-index: 2; }
+.dt thead .dt-frozen { z-index: 6; }
 .dt .dt-frozen-edge { box-shadow: 1px 0 0 var(--hairline-strong); }
 .dt .dt-frozen:not(.dt-frozen-edge) { box-shadow: none; }
+.dt tbody td.dt-row-pinned-cell { position: sticky; z-index: 3; background: color-mix(in srgb, var(--panel) 34%, var(--card)); }
+.dt tbody td.dt-row-pinned-cell.dt-idx, .dt tbody td.dt-row-pinned-cell.dt-frozen { z-index: 4; }
+.dt tbody td.dt-row-pinned-edge { box-shadow: inset 0 -1.5px 0 var(--hairline-strong); }
+.dt tbody td.dt-row-pinned-edge.dt-frozen-edge { box-shadow: 1px 0 0 var(--hairline-strong), inset 0 -1.5px 0 var(--hairline-strong); }
 .dt tr.sel td { background: var(--accent-soft); }
 .dt th { position: relative; }
 .dt-th { display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; border: 0; background: none; padding: 0 10px; font: inherit; color: var(--ink-2); cursor: pointer; text-align: left; }
 .dt-th:hover { color: var(--ink); background: var(--fill-subtle); }
 .dt-th-icon { flex: none; color: var(--ink-3); }
+.dt-th-pin { flex: none; color: var(--accent); opacity: 0.85; }
 .dt-th-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dt-resize { position: absolute; right: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 4; }
+.dt-row-pin-mark { flex: none; color: var(--accent); margin-right: 1px; }
+.dt tbody tr:is(:hover, .sel) .dt-row-pin-mark { display: none; }
+.dt-pin-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.dt-pin-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 22px; padding: 0 7px; border: 1px solid var(--hairline); border-radius: var(--r-full); background: var(--accent-soft); color: var(--accent); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.dt-pin-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+.dt-pin-chip:hover { border-color: var(--accent); }
+.dt-resize { position: absolute; right: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 7; }
 .dt-resize:hover { background: var(--accent); opacity: 0.4; }
 .dt-add { text-align: center; }
 .dt-idx input { display: none; margin: 0; }
@@ -386,8 +397,8 @@
 .dt-new td { border-bottom: 0; height: 32px; }
 .dt-new-btn { border: 0; background: none; font: inherit; font-size: var(--fs-sm); color: var(--ink-3); padding: 0 10px; height: 32px; cursor: pointer; }
 .dt-new-btn:hover { color: var(--ink); }
-.dt tfoot td { position: sticky; bottom: 0; z-index: 2; background: var(--panel); border-top: 1px solid var(--hairline-strong); border-bottom: 0; height: 30px; }
-.dt tfoot .dt-idx, .dt tfoot .dt-frozen { z-index: 3; }
+.dt tfoot td { position: sticky; bottom: 0; z-index: 5; background: var(--panel); border-top: 1px solid var(--hairline-strong); border-bottom: 0; height: 30px; }
+.dt tfoot .dt-idx, .dt tfoot .dt-frozen { z-index: 6; }
 .dt-sum-idx { color: var(--ink-3); }
 .dt-sum-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; height: 100%; border: 0; background: none; padding: 0 8px; font: inherit; font-size: var(--fs-xs); color: var(--ink-2); cursor: pointer; overflow: hidden; }
 .dt-sum-btn:hover { background: var(--fill-hover); color: var(--ink); }
@@ -499,7 +510,6 @@ button.dt-chip { cursor: pointer; }
   .dt-search input { width: 90px; }
   .dt-form-row { grid-template-columns: 1fr; gap: 4px; }
   .dt-form-label { padding-top: 0; }
-  .dt .dt-first { position: static; box-shadow: none; }
   .dt tbody .dt-num { display: none; }
   .dt tbody .dt-expand { display: inline-flex; position: static; transform: none; }
 }
@@ -663,8 +673,9 @@ button.dt-chip { cursor: pointer; }
 .dt-layout-switch { flex: none; }
 .dt-layout-switch button { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); padding: 4px 8px; }
 
-.dt-group-row td.dt-group-cell { padding: 4px 10px; background: var(--fill-hover); border-bottom: 1px solid var(--hairline); }
-.dt-group-toggle { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; font: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); cursor: pointer; border-radius: var(--r-sm); }
+.dt-wrap .dt .dt-group-row td.dt-group-cell,
+.dt-group-row td.dt-group-cell { padding: 4px 10px; background: var(--fill-hover); border-bottom: 1px solid var(--hairline); overflow: visible; }
+.dt-group-toggle { position: sticky; left: 10px; display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; font: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); cursor: pointer; border-radius: var(--r-sm); }
 .dt-group-toggle:hover { background: var(--fill-hover); }
 .dt-group-count { font-size: var(--fs-xs); font-weight: 400; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .dt-group-sub { font-size: var(--fs-xs); font-weight: 500; color: var(--ink-2); margin-left: 6px; font-variant-numeric: tabular-nums; }

@@ -48,7 +48,7 @@ import { Link, useLocation, useSearch } from "wouter";
 import {
   Palette, Mail, Table2, Link2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2, SlidersHorizontal,
   Ellipsis, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
-  Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2, Paperclip,
+  Undo2, Redo2, WrapText, Sigma, ClipboardPaste, Eraser, Maximize2, Paperclip, Pin, PinOff,
   Kanban, Calendar as CalIcon, LayoutGrid, Layers, Highlighter, ChevronDown, ChevronRight, ClipboardList, Zap,
 } from "lucide-react";
 import { BookDirectory } from "./Directory";
@@ -69,7 +69,7 @@ import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
 import { t, lang } from "../lib/i18n";
 import {
-  DATE_FILTER_PRESETS, buildFillPlan, buildPastePlan, computeFrozenOffsets, inRange, isSingleCell, normalizeRange,
+  DATE_FILTER_PRESETS, MAX_FROZEN_COLS, MAX_FROZEN_ROWS, buildFillPlan, buildPastePlan, computeFrozenColumns, computeFrozenRows, inRange, isSingleCell, normalizeRange,
   parseClipboardTsv, rangeStats, serializeRangeTsv, summaryFnsForColumn,
   type CellRange, type RangeStats,
 } from "./tableGridHelpers";
@@ -498,7 +498,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         }
       });
     };
-    if (patch.paint || "summaries" in patch || "frozen" in patch || "wrap" in patch ||
+    if (patch.paint || "summaries" in patch || "frozen" in patch || "frozenCols" in patch || "frozenRows" in patch || "wrap" in patch ||
         "layout" in patch || "groupBy" in patch || "condFormats" in patch || "charts" in patch ||
         "filterGroups" in patch) persist();
     else saveTimer.current=setTimeout(persist,500);
@@ -827,9 +827,52 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
 
   const ordered = !view?.sorts.length && !view?.filters.length && !(view?.filterGroups?.length) && !search.trim();
+  const activeFrozenCols = useMemo(
+    () =>
+      computeFrozenColumns(columns, view?.widths, defaultWidth, {
+        frozen: view?.frozen,
+        frozenCols: view?.frozenCols,
+        narrow: density.touch || isMobile,
+        indexWidth: 44,
+      }),
+    [columns, view?.widths, view?.frozen, view?.frozenCols, density.touch, isMobile],
+  );
+  const pinnedColSet = useMemo(() => new Set(activeFrozenCols.ids), [activeFrozenCols.ids]);
+  const pinnedRowSet = useMemo(() => new Set(view?.frozenRows ?? []), [view?.frozenRows]);
+  const togglePinColumn = (colId: string) => {
+    if (!view || !meta) return;
+    const nextSet = new Set(activeFrozenCols.ids);
+    if (nextSet.has(colId)) {
+      nextSet.delete(colId);
+    } else {
+      if (nextSet.size >= MAX_FROZEN_COLS) {
+        toast(t("最多锁定 {n} 列", { n: MAX_FROZEN_COLS }));
+        return;
+      }
+      nextSet.add(colId);
+    }
+    const orderedIds = meta.columns.map((c) => c.id).filter((cid) => nextSet.has(cid));
+    if (orderedIds.length === 0) setView({ frozen: 0, frozenCols: undefined });
+    else setView({ frozen: undefined, frozenCols: orderedIds });
+  };
+  const togglePinRow = (rowId: string) => {
+    if (!view) return;
+    const cur = view.frozenRows ?? [];
+    if (cur.includes(rowId)) {
+      const next = cur.filter((id) => id !== rowId);
+      setView({ frozenRows: next.length ? next : undefined });
+      return;
+    }
+    if (cur.length >= MAX_FROZEN_ROWS) {
+      toast(t("最多锁定 {n} 行", { n: MAX_FROZEN_ROWS }));
+      return;
+    }
+    setView({ frozenRows: [...cur, rowId] });
+  };
   const arrange=useArrange({id,table:meta,columns,rows,total,selected,
     ordered,open:setRowDialog,
-    remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta});
+    remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta,
+    pinnedRows:pinnedRowSet,onTogglePinRow:togglePinRow});
   useEffect(()=>{setMerging(false);paint.setActive(false);},[view?.id,viewKey,search]);
   if (missing) {
     return <>
@@ -861,7 +904,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
   const hasWrap = columns.some((c) => !!view.wrap?.[c.id]);
   const effectiveRowHeight = hasWrap ? Math.max(density.height, 56) : density.height;
-  const frozenCount = view.frozen ?? 1;
+  const hasCustomPin = activeFrozenCols.explicit || pinnedRowSet.size > 0;
+  const frozenPresetCount = !activeFrozenCols.isContiguous
+    ? -1
+    : activeFrozenCols.ids.length;
   const switchLayout = (next: "grid" | "board" | "calendar" | "cards" | "stats") => {
     if (next === viewLayout && (!isMobile || !mobileView)) return;
     if (isMobile) {
@@ -977,7 +1023,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {merging && <button className="icon-btn dt-active" aria-label={t("合并或拆分单元格")} title={t("合并或拆分单元格")} aria-pressed={true} onClick={()=>setMerging(false)}><Combine size={16}/></button>}
           {paint.active && <button className="icon-btn dt-paint" aria-label={t("颜色与对齐")} title={t("颜色与对齐")} aria-pressed={true} onClick={()=>paint.setActive(false)}><Palette size={16}/></button>}
           <button aria-label={t("格式")} title={t("格式")} aria-expanded={pop?.kind === "format"}
-            className={`btn sm ${merging || paint.active || density.mode !== "standard" || frozenCount !== 1 || condCount > 0 ? "dt-active" : "ghost"}`}
+            className={`btn sm ${merging || paint.active || density.mode !== "standard" || hasCustomPin || condCount > 0 ? "dt-active" : "ghost"}`}
             onClick={(e) => setPop(pop?.kind === "format" ? null : { kind: "format", anchor: e.currentTarget })}>
             <SlidersHorizontal size={14} /><span className="dt-tool-label">{t("格式")}</span>
           </button>
@@ -1035,10 +1081,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
               setView({ charts: next.length ? next : undefined });
             }} />
         )}
-        {(loaded || !rowError) && layout === "grid" && <Grid density={density.mode} total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
+        {(loaded || !rowError) && layout === "grid" && <Grid density={density.mode} narrow={density.touch || isMobile} total={total} paging={paging} painting={paint.active} openPaint={paint.open} more={!paging && !rowError && rows.length>0 && rows.length<total
           ? ()=>void loadRows({rows,seq:sourceSeq}) : undefined} selecting={selecting} rowHeight={effectiveRowHeight} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           summaries={summaries} onSetSummary={setColumnSummary} ordered={ordered}
           onSave={save} onSaveBatch={saveBatch} onOpenRow={(rid) => setRowDialog(rid)} onHistory={(rid) => setHistory({ row: rid })}
+          onTogglePinRow={togglePinRow}
           onInsertRelative={async (anchorId, below) => {
             try {
               const res = await Tables.insert(id, [{}], below ? anchorId : null, below ? undefined : anchorId);
@@ -1080,6 +1127,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
                 } catch (e) { toast(errorText(e), undefined, { error: true }); }
               },
             }] : []),
+            { label: pinnedColSet.has(c.id) ? t("取消锁定这一列") : t("锁定这一列"), icon: pinnedColSet.has(c.id) ? PinOff : Pin, run: () => togglePinColumn(c.id) },
             { label:t("整列颜色与对齐"),icon:Palette,run:()=>paint.open({col:c.id,label:c.name}) },
             { label: view.wrap?.[c.id] ? t("取消自动换行") : t("自动换行"), icon: WrapText, run: () => toggleColumnWrap(c.id) },
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
@@ -1173,16 +1221,42 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             {density.picker}
           </div>
           <div className="field" style={{ margin: 0 }}>
-            <span>{t("冻结列")}</span>
-            <div className="segmented" role="group" aria-label={t("冻结列")}>
+            <span>{t("锁定列")}</span>
+            <div className="segmented" role="group" aria-label={t("锁定列")}>
               {([0, 1, 2, 3] as const).map((n) => (
-                <button key={n} type="button" className={frozenCount === n ? "on" : ""} aria-pressed={frozenCount === n}
-                  onClick={() => setView({ frozen: n === 1 ? undefined : n })}>
+                <button key={n} type="button" className={frozenPresetCount === n ? "on" : ""} aria-pressed={frozenPresetCount === n}
+                  onClick={() => {
+                    if (n === 0) setView({ frozen: 0, frozenCols: undefined });
+                    else setView({ frozen: undefined, frozenCols: columns.slice(0, n).map((c) => c.id) });
+                  }}>
                   {n === 0 ? t("无") : t("{n} 列", { n })}
                 </button>
               ))}
             </div>
+            {activeFrozenCols.ids.length > 0 && (
+              <div className="dt-pin-chips">
+                {activeFrozenCols.ids.map((cid) => {
+                  const col = columns.find((c) => c.id === cid);
+                  if (!col) return null;
+                  return (
+                    <button key={cid} type="button" className="dt-pin-chip" onClick={() => togglePinColumn(cid)} title={t("取消锁定这一列")}>
+                      <Pin size={11} aria-hidden="true" />
+                      <span>{col.name}</span>
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <small className="hint">{t("也可点表头或行号单独锁定任意列、行")}</small>
           </div>
+          {pinnedRowSet.size > 0 && (
+            <div className="dt-picker-list">
+              <button type="button" className="dt-picker-item" onClick={() => setView({ frozenRows: undefined })}>
+                <PinOff size={15} /><span>{t("取消全部锁定行（{n}）", { n: pinnedRowSet.size })}</span>
+              </button>
+            </div>
+          )}
           <div className="dt-picker-list">
             <button type="button" className="dt-picker-item" onClick={() => { setPop(null); setCondOpen(true); }}>
               <Highlighter size={15} /><span>{condCount ? t("条件格式（{n}）", { n: condCount }) : t("条件格式")}</span>
@@ -1251,7 +1325,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 // MARK: 网格
 
 type GridProps={
-  density:GridDensity;painting:boolean;openPaint:(x:PaintTarget)=>void;
+  density:GridDensity;narrow:boolean;painting:boolean;openPaint:(x:PaintTarget)=>void;
   total:number; paging:boolean; more?:()=>void; selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
@@ -1262,6 +1336,7 @@ type GridProps={
   onSaveBatch: (updates: { id: string; values: Record<string, unknown> }[], inserts?: Record<string, unknown>[], message?: string) => Promise<boolean>;
   onOpenRow: (rowId: string) => void;
   onHistory: (rowId: string) => void;
+  onTogglePinRow: (rowId: string) => void;
   onInsertRelative: (anchorId: string, below: boolean) => Promise<void>;
   onRangeInfo: (stats: RangeStats | null) => void;
   rowMenu:(el:HTMLElement,i:number)=>void;drop:Drop;onAddRow:()=>void;
@@ -1284,6 +1359,7 @@ function Grid(props:GridProps){
     onSetSummary:(colId:string,fn:SummaryFn|null)=>latest.current.onSetSummary(colId,fn),
     onOpenRow:(rid:string)=>latest.current.onOpenRow(rid),
     onHistory:(rid:string)=>latest.current.onHistory(rid),
+    onTogglePinRow:(rid:string)=>latest.current.onTogglePinRow(rid),
     onInsertRelative:(anchorId:string,below:boolean)=>latest.current.onInsertRelative(anchorId,below),
     onRangeInfo:(stats:RangeStats|null)=>latest.current.onRangeInfo(stats),
     openPaint:(x:PaintTarget)=>latest.current.openPaint(x),
@@ -1300,7 +1376,7 @@ function Grid(props:GridProps){
 type RowRangeSlice = { left: number; right: number; topEdge: boolean; bottomEdge: boolean; handleCol: number };
 type RowFillSlice = { left: number; right: number };
 
-const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, summaries, onSetSummary, ordered, onSave, onSaveBatch, onOpenRow, onHistory, onInsertRelative, onRangeInfo, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
+const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, summaries, onSetSummary, ordered, onSave, onSaveBatch, onOpenRow, onHistory, onTogglePinRow, onInsertRelative, onRangeInfo, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
   const [editing, setEditing] = useState<{ row: string; col: string; seed?: string } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
   const [range, setRange] = useState<CellRange | null>(null);
@@ -1349,6 +1425,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   const pending=useRef<{row:number;col:number;edit:boolean;origin:Element|null}|null>(null);
   const [first,setFirst]=useState(0);
   const [height,setHeight]=useState(600);
+  const [headerHeight,setHeaderHeight]=useState(36);
   // Imported per-row formulas may have hundreds of rules. Header text
   // depends on the schema and sheet names, never on the scroll offset.
   const titles=useMemo(()=>new Map(columns.filter(c=>c.formula).map(c=>[c.id,
@@ -1366,25 +1443,43 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   const [viewportWidth,setViewportWidth]=useState(1200);
   const [scrollLeft,setScrollLeft]=useState(0);
   useEffect(()=>{
+    const el=box.current;
+    if (!el) return;
+    const measureHeader=()=>{
+      const h=el.querySelector("thead")?.getBoundingClientRect().height;
+      if (h) setHeaderHeight((prev)=>Math.abs(h-prev)>=0.5?Math.round(h):prev);
+    };
     const observer=new ResizeObserver(([entry])=>{
       setHeight(entry.contentRect.height);
       setViewportWidth(entry.contentRect.width);
+      measureHeader();
     });
-    observer.observe(box.current!);
+    observer.observe(el);
+    measureHeader();
     return ()=>observer.disconnect();
   },[]);
   const frozen = useMemo(
-    () => computeFrozenOffsets(columns, view.widths, defaultWidth, view.frozen ?? 1, 44),
-    [columns, view.widths, view.frozen],
+    () =>
+      computeFrozenColumns(columns, view.widths, defaultWidth, {
+        frozen: view.frozen,
+        frozenCols: view.frozenCols,
+        narrow,
+        indexWidth: 44,
+      }),
+    [columns, view.widths, view.frozen, view.frozenCols, narrow],
+  );
+  const frozenRows = useMemo(
+    () => computeFrozenRows(displayRows, view.frozenRows, { headerHeight, rowHeight }),
+    [displayRows, view.frozenRows, headerHeight, rowHeight],
   );
   const windowSize=Math.ceil(height/rowHeight)+18;
-  const colVirtual = columns.length > 24;
+  const colVirtual = columns.length > 24 && frozen.isContiguous;
   const colMetrics = useMemo(() => {
     if (!colVirtual) return null;
     const widths = columns.map((c, i) => view.widths?.[c.id] ?? defaultWidth(c, i === 0));
     const offsets: number[] = new Array(widths.length).fill(0);
     let x = 0;
-    for (let i = frozen.count; i < widths.length; i++) {
+    for (let i = frozen.contiguousPrefix; i < widths.length; i++) {
       offsets[i] = x;
       x += widths[i];
     }
@@ -1400,25 +1495,25 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
           if (idx > hi) hi = idx;
         }
       }
-      if (lo < hi && hi >= frozen.count) {
-        if (lo < frozen.count) crossesFrozen = true;
-        mergeSpans.push([Math.max(frozen.count, lo), hi]);
+      if (lo < hi && hi >= frozen.contiguousPrefix) {
+        if (lo < frozen.contiguousPrefix) crossesFrozen = true;
+        mergeSpans.push([Math.max(frozen.contiguousPrefix, lo), hi]);
       }
     }
     return { widths, offsets, totalScrollable: x, mergeSpans, crossesFrozen };
-  }, [colVirtual, columns, view.widths, view.merges, frozen.count]);
+  }, [colVirtual, columns, view.widths, view.merges, frozen.contiguousPrefix]);
   const colWindow: ColWindow | undefined = useMemo(() => {
     if (!colMetrics) return undefined;
     const overscan = 360;
     const minX = Math.max(0, scrollLeft - overscan);
     const maxX = scrollLeft + viewportWidth + overscan;
-    let cStart = frozen.count;
+    let cStart = frozen.contiguousPrefix;
     if (!colMetrics.crossesFrozen) {
       while (cStart < columns.length && colMetrics.offsets[cStart] + colMetrics.widths[cStart] < minX) cStart++;
     }
     let cEnd = cStart;
     while (cEnd < columns.length && colMetrics.offsets[cEnd] <= maxX) cEnd++;
-    if (cEnd <= cStart && columns.length > frozen.count) cEnd = Math.min(columns.length, cStart + 1);
+    if (cEnd <= cStart && columns.length > frozen.contiguousPrefix) cEnd = Math.min(columns.length, cStart + 1);
     // Expand window so no merged cell is split across the virtual boundary
     if (colMetrics.mergeSpans.length) {
       let grew = true;
@@ -1432,10 +1527,10 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
         }
       }
     }
-    const leftWidth = cStart > frozen.count ? colMetrics.offsets[cStart] : 0;
+    const leftWidth = cStart > frozen.contiguousPrefix ? colMetrics.offsets[cStart] : 0;
     const rightWidth = cEnd < columns.length ? colMetrics.totalScrollable - colMetrics.offsets[cEnd] : 0;
     return { start: cStart, end: cEnd, leftWidth, rightWidth };
-  }, [colMetrics, scrollLeft, viewportWidth, columns.length, frozen.count]);
+  }, [colMetrics, scrollLeft, viewportWidth, columns.length, frozen.contiguousPrefix]);
   // Reconcile the real offset after a page/resize as well as on scroll.
   // WebKit can coalesce scroll events with a layout change.
   useEffect(()=>{
@@ -1446,7 +1541,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       const line=Math.floor(el.scrollTop/rowHeight);
       if (Math.abs(line-first)>=6) {
         const index=editing ? Number(el.querySelector(".editing")?.parentElement?.firstElementChild?.getAttribute("data-grid-row")) : -1;
-        if(editing && (index<line-8 || index>=line-8+windowSize) && el.contains(document.activeElement))
+        if(editing && !frozenRows.topByIndex.has(index) && (index<line-8 || index>=line-8+windowSize) && el.contains(document.activeElement))
           (document.activeElement as HTMLElement).blur();
         if(picker)setPicker(null);
         setFirst(line);
@@ -1454,7 +1549,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       if (colVirtual && Math.abs(el.scrollLeft - scrollLeft) >= 180) {
         if (editing && colMetrics && el.contains(document.activeElement)) {
           const editCol = Number(el.querySelector(".dt-cell.editing")?.getAttribute("data-grid-col") ?? -1);
-          if (editCol >= frozen.count && editCol < colMetrics.offsets.length) {
+          if (editCol >= frozen.contiguousPrefix && editCol < colMetrics.offsets.length) {
             const newMinX = Math.max(0, el.scrollLeft - 360);
             const newMaxX = el.scrollLeft + viewportWidth + 360;
             const cLeft = colMetrics.offsets[editCol];
@@ -1475,11 +1570,11 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     el.addEventListener("scroll",scroll,{passive:true});
     check();
     return ()=>{cancelAnimationFrame(frame);el.removeEventListener("scroll",scroll);};
-  },[more,rowHeight,height,first,editing,picker,rows.length,colVirtual,scrollLeft,colMetrics,frozen.count,viewportWidth]);
+  },[more,rowHeight,height,first,editing,picker,rows.length,colVirtual,scrollLeft,colMetrics,frozen.contiguousPrefix,frozenRows.topByIndex,viewportWidth]);
   const start=Math.max(0,Math.min(rows.length-windowSize,first-8));
   const end=Math.min(rows.length,start+windowSize);
   const count = colWindow
-    ? 2 + frozen.count + (colWindow.leftWidth > 0 ? 1 : 0) + (colWindow.end - colWindow.start) + (colWindow.rightWidth > 0 ? 1 : 0)
+    ? 2 + frozen.contiguousPrefix + (colWindow.leftWidth > 0 ? 1 : 0) + (colWindow.end - colWindow.start) + (colWindow.rightWidth > 0 ? 1 : 0)
     : columns.length + 2;
   // WebKit can discard empty table rows during virtual scrolling.
   const spacer=(n:number)=><tr aria-hidden="true"><td colSpan={count}
@@ -1542,7 +1637,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       else {
         el.scrollTop=row*rowHeight;
         setFirst(Math.floor(el.scrollTop/rowHeight));
-        if (colMetrics && col >= frozen.count) {
+        if (colMetrics && col >= frozen.contiguousPrefix) {
           el.scrollLeft = Math.max(0, colMetrics.offsets[col] - 40);
           setScrollLeft(el.scrollLeft);
         }
@@ -1551,7 +1646,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     }
     pending.current=null;
     cell.focus({preventScroll:true});
-    if(col < frozen.count)el.scrollLeft=0;
+    if(col < frozen.contiguousPrefix)el.scrollLeft=0;
     cell.scrollIntoView({block:"nearest",inline:"nearest"});
     if(edit && displayRows[row])setEditing({row:displayRows[row].id,col:columns[col].id});
   };
@@ -1754,6 +1849,11 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       },
       "-",
       { label: t("展开这一行"), icon: Maximize2, run: () => onOpenRow(record.id) },
+      {
+        label: frozenRows.topById.has(record.id) ? t("取消锁定这一行") : t("锁定这一行"),
+        icon: frozenRows.topById.has(record.id) ? PinOff : Pin,
+        run: () => onTogglePinRow(record.id),
+      },
       { label: t("在上方插入行"), icon: Plus, disabled: !ordered, run: () => void onInsertRelative(record.id, false) },
       { label: t("在下方插入行"), icon: Plus, disabled: !ordered, run: () => void onInsertRelative(record.id, true) },
       "-",
@@ -1769,7 +1869,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     if(merging){
       const key={row:r.id,col:c.id};
       try{
-        const result=changeMerge(corner,key,view.merges??[],displayRows,columns,frozen.count);
+        const result=changeMerge(corner,key,view.merges??[],displayRows,columns,new Set(frozen.leftByIndex.keys()));
         if(result)finishMerge(result);else setCorner(key);
       }catch(err){toast(errorText(err));setCorner(undefined)}
       return;
@@ -1998,11 +2098,12 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
   const renderSummaryCell = (c: Column, i: number) => {
     const activeFn = view.summaries?.[c.id];
     const sum = summaries[c.id];
-    const isFrozen = i < frozen.count;
-    const isEdge = isFrozen && i === frozen.count - 1;
+    const frozenLeft = frozen.leftByIndex.get(i);
+    const isFrozen = frozenLeft !== undefined;
+    const isEdge = isFrozen && !frozen.leftByIndex.has(i + 1);
     const cls = `dt-sum-cell${isFrozen ? ` dt-frozen${isEdge ? " dt-frozen-edge" : ""}` : ""}${activeFn ? " has-sum" : ""}`;
     return (
-      <td key={c.id} className={cls} style={isFrozen ? { left: frozen.lefts[i] } : undefined}>
+      <td key={c.id} className={cls} style={isFrozen ? { left: frozenLeft } : undefined}>
         <button type="button" className="dt-sum-btn" onClick={(e) => openSummaryMenu(e.currentTarget, c)}
           aria-label={t("{name} 列汇总", { name: c.name })}>
           {activeFn ? (
@@ -2023,7 +2124,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
       <td className="dt-idx dt-sum-idx" aria-hidden="true"><Sigma size={12} /></td>
       {colWindow ? (
         <>
-          {columns.slice(0, frozen.count).map((c, idx) => renderSummaryCell(c, idx))}
+          {columns.slice(0, frozen.contiguousPrefix).map((c, idx) => renderSummaryCell(c, idx))}
           {colWindow.leftWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
           {columns.slice(colWindow.start, colWindow.end).map((c, j) => renderSummaryCell(c, colWindow.start + j))}
           {colWindow.rightWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
@@ -2040,7 +2141,7 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     [columns, groupCol?.id],
   );
 
-  const renderGridRow = (r: RowOut, rowIdx: number, isFirstVisible: boolean) => {
+  const renderGridRow = (r: RowOut, rowIdx: number, isFirstVisible: boolean, pinnedTop?: number, pinnedRowEdge?: boolean) => {
     const rowRange: RowRangeSlice | undefined = normRange && rowIdx >= normRange.top && rowIdx <= normRange.bottom
       ? {
           left: normRange.left,
@@ -2053,7 +2154,8 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     const rowFill: RowFillSlice | undefined = normFill && rowIdx >= normFill.top && rowIdx <= normFill.bottom
       ? { left: normFill.left, right: normFill.right }
       : undefined;
-    return <GridRow r={r} index={rowIdx} columns={columns} allColumns={table.columns} colWindow={colWindow} frozenLefts={frozen.lefts} wrap={view.wrap}
+    return <GridRow r={r} index={rowIdx} columns={columns} allColumns={table.columns} colWindow={colWindow}
+      frozenLefts={frozen.leftByIndex} pinnedPrefix={frozen.contiguousPrefix} pinnedTop={pinnedTop} pinnedRowEdge={pinnedRowEdge} wrap={view.wrap}
       condFormats={view.condFormats} today={today}
       events={events} paint={view.paint} spans={grouped ? undefined : spans.get(rowIdx)} firstVisible={isFirstVisible} end={!grouped && spans.has(rowIdx) ? end : 0}
       corner={corner?.row===r.id?corner.col:undefined}
@@ -2091,9 +2193,13 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
             </tr>
             {!collapsed && g.rows.map((r) => {
               const rowIdx = rowIdxMap?.get(r.id) ?? 0;
+              const pinnedTop = frozenRows.topById.get(r.id);
+              const isPinned = pinnedTop !== undefined;
+              const isPinnedEdge = isPinned && (rowIdx === frozenRows.lastIndex || !frozenRows.topByIndex.has(rowIdx + 1));
+              const cls = [selected.has(r.id) ? "sel" : "", isPinned ? "dt-row-pinned" : ""].filter(Boolean).join(" ");
               return (
-                <tr key={r.id} className={selected.has(r.id) ? "sel" : ""}>
-                  {renderGridRow(r, rowIdx, false)}
+                <tr key={r.id} className={cls} data-pinned-row={isPinned ? "1" : undefined}>
+                  {renderGridRow(r, rowIdx, false, pinnedTop, isPinnedEdge)}
                 </tr>
               );
             })}
@@ -2103,27 +2209,56 @@ const GridWindow=memo(function GridWindow({ density,total,paging,painting,openPa
     </>
   ) : undefined;
 
+  const pinnedAbove = !grouped ? frozenRows.indices.filter((idx) => idx < start) : [];
+
   return (
     <>
     {merging&&<div className="dt-merge-help" role="status">
       <span>{corner?t("再点选对角的单元格完成合并"):t("点选两个对角单元格合并，或点已合并区域拆分")}</span>
       <button className="btn sm ghost" onClick={()=>finishMerge()}>{t("取消")}</button>
     </div>}
-    <div className="dt-wrap" data-density={density} data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":frozen.totalWidth+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
+    <div className="dt-wrap" data-density={density} data-merging={merging} onPointerDownCapture={e=>beginMove(e,drop)} data-painting={painting} data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":frozen.totalWidth+"px","--pinned-top":frozenRows.totalHeight+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
       >
       {/* Keep a stable scroll extent while React swaps the spacer and the
           visible rows. WebKit otherwise clamps the offset to the shorter
           intermediate table and jumps back to the top. */}
-      <div style={{minHeight: grouped ? undefined : rows.length*rowHeight+36+rowHeight+32}}>
-      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}} frozenLefts={frozen.lefts} tfoot={summaryFooter} formulaTitle={c=>titles.get(c.id)??""} rows={grouped ? [] : rows.slice(start,end)}
+      <div style={{minHeight: grouped ? undefined : rows.length*rowHeight+headerHeight+rowHeight+32}}>
+      <TableGrid {...{view,columns,onColumnMenu,onResize,colWindow,bodyProps}}
+        frozenLefts={frozen.leftByIndex}
+        showColPinBadge={frozen.explicit}
+        tfoot={summaryFooter}
+        formulaTitle={c=>titles.get(c.id)??""}
+        rows={grouped ? [] : rows.slice(start,end)}
+        rowClass={(_, ri) => (frozenRows.topByIndex.has(start + ri) ? "dt-row-pinned" : "")}
         body={groupedBody}
-        before={!grouped && start>0?spacer(start):undefined}
+        before={!grouped && (pinnedAbove.length > 0 || start > 0) ? (
+          <>
+            {pinnedAbove.map((idx) => {
+              const r = rows[idx];
+              if (!r) return null;
+              const pinnedTop = frozenRows.topByIndex.get(idx);
+              const isEdge = idx === frozenRows.lastIndex || !frozenRows.topByIndex.has(idx + 1);
+              const cls = [selected.has(r.id) ? "sel" : "", "dt-row-pinned"].filter(Boolean).join(" ");
+              return (
+                <tr key={r.id} className={cls} data-pinned-row="1">
+                  {renderGridRow(r, idx, false, pinnedTop, isEdge)}
+                </tr>
+              );
+            })}
+            {start > pinnedAbove.length && spacer(start - pinnedAbove.length)}
+          </>
+        ) : undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
               <input type="checkbox" ref={el=>{if(el)el.indeterminate=!allSelected&&selected.size>0;}} aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
-        row={(r,ri)=>renderGridRow(r, start + ri, ri === 0)}
+        row={(r,ri)=>{
+          const idx = start + ri;
+          const pinnedTop = frozenRows.topByIndex.get(idx);
+          const isEdge = pinnedTop !== undefined && (idx === frozenRows.lastIndex || !frozenRows.topByIndex.has(idx + 1));
+          return renderGridRow(r, idx, ri === 0, pinnedTop, isEdge);
+        }}
         footer={<>
           {!grouped && end<rows.length && spacer(rows.length-end)}
           {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
@@ -2177,34 +2312,46 @@ const sliceEqual = (a?: RowRangeSlice, b?: RowRangeSlice) =>
   a === b || (!!a && !!b && a.left === b.left && a.right === b.right && a.topEdge === b.topEdge && a.bottomEdge === b.bottomEdge && a.handleCol === b.handleCol);
 const fillEqual = (a?: RowFillSlice, b?: RowFillSlice) =>
   a === b || (!!a && !!b && a.left === b.left && a.right === b.right);
+const mapEqual = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>) => {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) if (b.get(k) !== v) return false;
+  return true;
+};
 
-const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozenLefts,wrap,condFormats,today,editing,editingSeed,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
-  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;frozenLefts:number[];wrap?:Record<string,boolean>;
+const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozenLefts,pinnedPrefix,pinnedTop,pinnedRowEdge,wrap,condFormats,today,editing,editingSeed,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
+  spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;frozenLefts:ReadonlyMap<number,number>;pinnedPrefix:number;pinnedTop?:number;pinnedRowEdge?:boolean;wrap?:Record<string,boolean>;
   condFormats?:CondFormatRule[];today:string;
   rowRange?:RowRangeSlice;rowFill?:RowFillSlice;
   r:RowOut;index:number;columns:Column[];allColumns:Column[];editing?:string;editingSeed?:string;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
   const cond = useMemo(() => evalCondFormats(condFormats, allColumns, r, today), [condFormats, allColumns, r, today]);
+  const isRowPinned = pinnedTop !== undefined;
+  const rowPinCls = isRowPinned ? `dt-row-pinned-cell${pinnedRowEdge ? " dt-row-pinned-edge" : ""}` : "";
+  const rowPinStyle: React.CSSProperties | undefined = isRowPinned ? { top: pinnedTop } : undefined;
   const renderCell = (c: Column, i: number) => {
     const span = spans?.get(i);
     if (span && (span.left !== i || (span.top !== index && !firstVisible))) return null;
     const isEditing = editing === c.id;
     const record = span?.anchor ?? r;
-    const isFrozen = i < frozenLefts.length;
-    const isEdge = isFrozen && i === frozenLefts.length - 1;
+    const frozenLeft = frozenLefts.get(i);
+    const isFrozen = frozenLeft !== undefined;
+    const isEdge = isFrozen && !frozenLefts.has(i + 1);
     const inSel = !!rowRange && i >= rowRange.left && i <= rowRange.right;
     const inFill = !!rowFill && i >= rowFill.left && i <= rowFill.right;
     const showHandle = !!rowRange && rowRange.handleCol === i;
     const ps = paintStyle(paint, record.id, c.id);
     const cfColor = !ps?.backgroundColor ? (cond.cellColors[c.id] ?? cond.rowColor) : undefined;
-    const cellStyle: React.CSSProperties | undefined = isFrozen
-      ? { ...ps, left: frozenLefts[i] }
-      : ps;
+    const cellStyle: React.CSSProperties | undefined =
+      isFrozen || isRowPinned
+        ? { ...ps, ...(isFrozen ? { left: frozenLeft } : {}), ...(isRowPinned ? { top: pinnedTop } : {}) }
+        : ps;
     const cls = [
       "dt-cell",
       `t-${c.type}`,
       isFrozen ? `dt-frozen${isEdge ? " dt-frozen-edge" : ""}${i === 0 ? " dt-first" : ""}` : "",
+      rowPinCls,
       wrap?.[c.id] ? "dt-wrap-cell" : "",
       cfColor ? `cf-${cfColor}` : "",
       isEditing ? "editing" : "",
@@ -2237,31 +2384,35 @@ const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozen
   };
 
   return <>
-    <td className="dt-idx" data-grid-row={index}>
+    <td className={`dt-idx${rowPinCls ? ` ${rowPinCls}` : ""}`} data-grid-row={index} data-pinned-row={isRowPinned ? "1" : undefined} style={rowPinStyle}>
       <button className="dt-num" aria-label={t("第 {n} 行操作",{n:index+1})} aria-haspopup="menu"
-        onClick={e=>events.current.rowMenu(e.currentTarget,index)} onContextMenu={e=>{e.preventDefault();events.current.rowMenu(e.currentTarget,index)}}>{index+1}</button>
+        onClick={e=>events.current.rowMenu(e.currentTarget,index)} onContextMenu={e=>{e.preventDefault();events.current.rowMenu(e.currentTarget,index)}}>
+        {isRowPinned && <Pin size={10} className="dt-row-pin-mark" aria-hidden="true" />}
+        <span>{index+1}</span>
+      </button>
       <input type="checkbox" className="dt-check" aria-label={t("选中这一行")} checked={checked}
         onChange={()=>events.current.toggle(r.id)} />
 
     </td>
     {colWindow ? (
       <>
-        {columns.slice(0, frozenLefts.length).map((c, idx) => renderCell(c, idx))}
-        {colWindow.leftWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
+        {columns.slice(0, pinnedPrefix).map((c, idx) => renderCell(c, idx))}
+        {colWindow.leftWidth > 0 && <td className={`dt-hspacer${rowPinCls ? ` ${rowPinCls}` : ""}`} style={rowPinStyle} aria-hidden="true" />}
         {columns.slice(colWindow.start, colWindow.end).map((c, j) => renderCell(c, colWindow.start + j))}
-        {colWindow.rightWidth > 0 && <td className="dt-hspacer" aria-hidden="true" />}
+        {colWindow.rightWidth > 0 && <td className={`dt-hspacer${rowPinCls ? ` ${rowPinCls}` : ""}`} style={rowPinStyle} aria-hidden="true" />}
       </>
     ) : (
       columns.map((c, i) => renderCell(c, i))
     )}
-    <td/>
+    <td className={rowPinCls || undefined} style={rowPinStyle} />
   </>;
 },(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing && a.editingSeed===b.editingSeed &&
   a.spans===b.spans && a.firstVisible===b.firstVisible && a.end===b.end && a.corner===b.corner &&
   a.paint===b.paint && a.events===b.events && a.wrap===b.wrap &&
   a.condFormats===b.condFormats && a.allColumns===b.allColumns && a.today===b.today &&
+  a.pinnedPrefix===b.pinnedPrefix && a.pinnedTop===b.pinnedTop && a.pinnedRowEdge===b.pinnedRowEdge &&
   sliceEqual(a.rowRange, b.rowRange) && fillEqual(a.rowFill, b.rowFill) &&
-  a.frozenLefts.length===b.frozenLefts.length && a.frozenLefts.every((x,i)=>x===b.frozenLefts[i]) &&
+  mapEqual(a.frozenLefts, b.frozenLefts) &&
   a.colWindow?.start===b.colWindow?.start && a.colWindow?.end===b.colWindow?.end &&
   a.colWindow?.leftWidth===b.colWindow?.leftWidth && a.colWindow?.rightWidth===b.colWindow?.rightWidth &&
   (a.columns===b.columns || (a.columns.length===b.columns.length && a.columns.every((c,i)=>c===b.columns[i]))) &&
