@@ -124,6 +124,101 @@ export function buildTextQuery(words: readonly string[]): TextSearchQuery | null
   return { all, headBoost, allWordsIndexable: perWord.length === words.length };
 }
 
+export interface SqlPrefilter {
+  clause: string;
+  args: string[];
+}
+
+/**
+ * 若单个已小写化的查询词可用 SQLite `instr(lower(...))` 构成 JS `toLowerCase().includes()` 的严格超集，
+ * 返回对应 SQL 谓词与绑定参数；否则返回 null（交由 JS 全量复核）。
+ *
+ * 穷举 Unicode 0x00..0x10FFFF 证明：
+ * 1. 非 ASCII 码点中仅 U+0130（İ -> "i\u0307"）与 U+212A（K -> "k"）会小写产生 ASCII 字符；
+ * 2. 非 ASCII 码点中仅 U+0307（来自 İ）满足自身 `ch.toUpperCase() === ch` 却可由其它码点小写产生；
+ * 3. 其余任意 > 0x7F 且 `ch.toUpperCase() === ch` 的字符（含全部 CJK 汉字/假名/谚文、数字、符号、emoji）
+ *    均无其它码点小写后包含它。
+ */
+export function sqlSubstringSuperset(cols: readonly string[], lowerWord: string): SqlPrefilter | null {
+  if (!lowerWord || !cols.length) return null;
+  for (const ch of lowerWord) {
+    const cp = ch.codePointAt(0)!;
+    if (cp > 0x7f && ch.toUpperCase() !== ch) return null;
+  }
+  const needsI = lowerWord.includes("i") || lowerWord.includes("\u0307");
+  const needsK = lowerWord.includes("k");
+  const parts: string[] = [];
+  const args: string[] = [];
+  for (const col of cols) {
+    parts.push(`instr(lower(${col}), ?) > 0`);
+    args.push(lowerWord);
+    if (needsI) parts.push(`instr(${col}, char(304)) > 0`);
+    if (needsK) parts.push(`instr(${col}, char(8490)) > 0`);
+  }
+  return { clause: `(${parts.join(" OR ")})`, args };
+}
+
+/** 多词 AND（`words.every`）的 SQL 超集预筛：任意 SQL 安全子集以 AND 连接均构成严格超集。 */
+export function sqlAllWordsPrefilter(cols: readonly string[], lowerWords: readonly string[]): SqlPrefilter | null {
+  const clauses: string[] = [];
+  const args: string[] = [];
+  for (const w of lowerWords) {
+    const f = sqlSubstringSuperset(cols, w);
+    if (!f) continue;
+    clauses.push(f.clause);
+    args.push(...f.args);
+  }
+  return clauses.length ? { clause: `(${clauses.join(" AND ")})`, args } : null;
+}
+
+/** 多词 OR（`words.some`）的 SQL 超集预筛：仅当全部词均为 SQL 安全词时以 OR 连接。 */
+export function sqlAnyWordPrefilter(cols: readonly string[], lowerWords: readonly string[]): SqlPrefilter | null {
+  if (!lowerWords.length) return null;
+  const clauses: string[] = [];
+  const args: string[] = [];
+  for (const w of lowerWords) {
+    const f = sqlSubstringSuperset(cols, w);
+    if (!f) return null;
+    clauses.push(f.clause);
+    args.push(...f.args);
+  }
+  return { clause: `(${clauses.join(" OR ")})`, args };
+}
+
+export interface TextSearchDiagnostics {
+  syncErrors: number;
+  backfillErrors: number;
+  failedRows: number;
+}
+
+type DiagState = {
+  syncErrors: number;
+  backfillErrors: number;
+  failedRows: Map<string, number>;
+};
+
+const diagnostics = new WeakMap<SqlStorage, DiagState>();
+function getDiag(db: SqlStorage): DiagState {
+  let d = diagnostics.get(db);
+  if (!d) diagnostics.set(db, d = { syncErrors: 0, backfillErrors: 0, failedRows: new Map() });
+  return d;
+}
+
+export function textSearchDiagnostics(db: SqlStorage): TextSearchDiagnostics {
+  const d = getDiag(db);
+  return { syncErrors: d.syncErrors, backfillErrors: d.backfillErrors, failedRows: d.failedRows.size };
+}
+
+function dropTextSearchTriggers(db: SqlStorage, target: TextSearchTarget): void {
+  const fts = tableName(target);
+  const names = target === "notes"
+    ? [`${fts}_ins`, `${fts}_upd_live`, `${fts}_upd_gone`, `${fts}_del`]
+    : [`${fts}_ins`, `${fts}_upd_live`, `${fts}_upd_gone`, `${fts}_del`, `${fts}_ver_ins`];
+  for (const name of names) {
+    try { db.exec(`DROP TRIGGER IF EXISTS ${name}`); } catch { /* 忽略清理错误 */ }
+  }
+}
+
 export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolean {
   let flags = initialized.get(db);
   if (!flags) initialized.set(db, flags = new Map());
@@ -136,8 +231,13 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
   try {
     db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${fts} USING fts5(
       head, body, tokenize='ascii', content='', contentless_delete=1, detail=column)`);
+    // 探测 FTS5 模块在当前运行时是否真正可用：库文件若从带 FTS5 环境迁至无 FTS5 环境（如 sql.js），
+    // CREATE IF NOT EXISTS 为空操作，但后续查询/触发器删除会报 no such module: fts5。
+    db.exec(`SELECT 1 FROM ${fts} LIMIT 0`).toArray();
   } catch (error) {
     if (!/no such module|unrecognized option|no such tokenizer/i.test(String(error))) throw error;
+    // 清理引用 FTS5 虚表的触发器，避免无 FTS5 环境下更新/删除权威记录失败
+    dropTextSearchTriggers(db, target);
     flags.set(target, false);
     return false;
   }
@@ -145,16 +245,23 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
   db.exec(`CREATE TABLE IF NOT EXISTS ${pending}(id INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS ${state}(version INTEGER PRIMARY KEY);`);
 
-  const hasState = !!db.exec(`SELECT 1 FROM ${state} WHERE version = 1`).toArray().length;
+  const hasStateV1 = !!db.exec(`SELECT 1 FROM ${state} WHERE version = 1`).toArray().length;
+  const hasTriggerV2 = !!db.exec(`SELECT 1 FROM ${state} WHERE version = 2`).toArray().length;
+  if (!hasTriggerV2) {
+    // SQLite UPSERT (INSERT ... ON CONFLICT DO UPDATE) 会覆盖触发器内的 INSERT OR IGNORE，
+    // 当该行仍在 *_fts_pending 中时再次保存会触发 UNIQUE constraint failed。
+    // 升级触发器为 WHERE NOT EXISTS 写法（仅重建触发器，不触发已有索引重建）。
+    dropTextSearchTriggers(db, target);
+  }
   if (target === "notes") {
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS ${fts}_ins AFTER INSERT ON notes
       WHEN NEW.deleted = 0 AND NEW.kind != 'dir' BEGIN
-        INSERT OR IGNORE INTO ${pending} VALUES(NEW.rowid);
+        INSERT INTO ${pending}(id) SELECT NEW.rowid WHERE NOT EXISTS (SELECT 1 FROM ${pending} WHERE id = NEW.rowid);
       END;
       CREATE TRIGGER IF NOT EXISTS ${fts}_upd_live AFTER UPDATE OF path, title, content, deleted, kind ON notes
       WHEN NEW.deleted = 0 AND NEW.kind != 'dir' BEGIN
-        INSERT OR IGNORE INTO ${pending} VALUES(NEW.rowid);
+        INSERT INTO ${pending}(id) SELECT NEW.rowid WHERE NOT EXISTS (SELECT 1 FROM ${pending} WHERE id = NEW.rowid);
       END;
       CREATE TRIGGER IF NOT EXISTS ${fts}_upd_gone AFTER UPDATE OF deleted, kind ON notes
       WHEN NEW.deleted != 0 OR NEW.kind = 'dir' BEGIN
@@ -165,7 +272,7 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
         DELETE FROM ${fts} WHERE rowid = OLD.rowid;
         DELETE FROM ${pending} WHERE id = OLD.rowid;
       END;`);
-    if (!existed || !hasState) {
+    if (!existed || !hasStateV1) {
       db.exec(`INSERT OR IGNORE INTO ${pending} SELECT rowid FROM notes WHERE deleted = 0 AND kind != 'dir'`);
       db.exec(`INSERT OR IGNORE INTO ${state} VALUES(1)`);
     }
@@ -173,11 +280,11 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS ${fts}_ins AFTER INSERT ON space_items
       WHEN NEW.deleted = 0 BEGIN
-        INSERT OR IGNORE INTO ${pending} VALUES(NEW.rowid);
+        INSERT INTO ${pending}(id) SELECT NEW.rowid WHERE NOT EXISTS (SELECT 1 FROM ${pending} WHERE id = NEW.rowid);
       END;
       CREATE TRIGGER IF NOT EXISTS ${fts}_upd_live AFTER UPDATE OF title, rev, deleted ON space_items
       WHEN NEW.deleted = 0 BEGIN
-        INSERT OR IGNORE INTO ${pending} VALUES(NEW.rowid);
+        INSERT INTO ${pending}(id) SELECT NEW.rowid WHERE NOT EXISTS (SELECT 1 FROM ${pending} WHERE id = NEW.rowid);
       END;
       CREATE TRIGGER IF NOT EXISTS ${fts}_upd_gone AFTER UPDATE OF deleted ON space_items
       WHEN NEW.deleted != 0 BEGIN
@@ -189,12 +296,16 @@ export function initTextSearch(db: SqlStorage, target: TextSearchTarget): boolea
         DELETE FROM ${pending} WHERE id = OLD.rowid;
       END;
       CREATE TRIGGER IF NOT EXISTS ${fts}_ver_ins AFTER INSERT ON space_versions BEGIN
-        INSERT OR IGNORE INTO ${pending} SELECT rowid FROM space_items WHERE id = NEW.item AND deleted = 0;
+        INSERT INTO ${pending}(id) SELECT rowid FROM space_items
+        WHERE id = NEW.item AND deleted = 0 AND NOT EXISTS (SELECT 1 FROM ${pending} WHERE id = space_items.rowid);
       END;`);
-    if (!existed || !hasState) {
+    if (!existed || !hasStateV1) {
       db.exec(`INSERT OR IGNORE INTO ${pending} SELECT rowid FROM space_items WHERE deleted = 0`);
       db.exec(`INSERT OR IGNORE INTO ${state} VALUES(1)`);
     }
+  }
+  if (!hasTriggerV2) {
+    db.exec(`INSERT OR IGNORE INTO ${state} VALUES(2)`);
   }
 
   flags.set(target, true);
@@ -212,6 +323,7 @@ export function indexTextRow(db: SqlStorage, target: TextSearchTarget, rowid: nu
     db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, rowid);
   }
   db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, rowid);
+  getDiag(db).failedRows.delete(`${target}:${rowid}`);
 }
 
 export function syncNoteTextSearch(db: SqlStorage, noteId: string): void {
@@ -226,12 +338,14 @@ export function syncNoteTextSearch(db: SqlStorage, noteId: string): void {
       const fts = tableName("notes");
       db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, row.rowid);
       db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, row.rowid);
+      getDiag(db).failedRows.delete(`notes:${row.rowid}`);
       return;
     }
     indexTextRow(db, "notes", row.rowid, `${row.path}\n${row.title}`, row.content ?? "");
-  } catch {
-    // Authoritative row is already committed and trigger-queued in *_fts_pending;
-    // search will fall back to exact scan until backfill succeeds.
+  } catch (error) {
+    getDiag(db).syncErrors++;
+    console.error("[textSearch] syncNoteTextSearch failed", noteId, error);
+    // 权威行已提交且由触发器记入 notes_fts_pending，搜索在回填成功前自动走精确回退。
   }
 }
 
@@ -249,12 +363,14 @@ export function syncSpaceItemTextSearch(db: SqlStorage, itemId: string): void {
       const fts = tableName("space_items");
       db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, row.rowid);
       db.exec(`DELETE FROM ${fts}_pending WHERE id = ?`, row.rowid);
+      getDiag(db).failedRows.delete(`space_items:${row.rowid}`);
       return;
     }
     indexTextRow(db, "space_items", row.rowid, row.title, row.text ?? "");
-  } catch {
-    // Authoritative row is already committed and trigger-queued in *_fts_pending;
-    // search will fall back to exact scan until backfill succeeds.
+  } catch (error) {
+    getDiag(db).syncErrors++;
+    console.error("[textSearch] syncSpaceItemTextSearch failed", itemId, error);
+    // 权威行已提交且由触发器记入 space_search_fts_pending，搜索在回填成功前自动走精确回退。
   }
 }
 
@@ -281,62 +397,109 @@ export function hasPendingTextSearch(db: SqlStorage, target: TextSearchTarget): 
   }
 }
 
+function fetchBackfillMeta(
+  db: SqlStorage,
+  target: TextSearchTarget,
+  part: number[],
+): { rowid: number; gone: boolean; chars: number | null }[] {
+  const ph = part.map(() => "?").join(",");
+  if (target === "notes") {
+    return db
+      .exec<{ rowid: number; deleted: number; kind: string; chars: number | null }>(
+        `SELECT rowid, deleted, kind,
+                length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
+         FROM notes WHERE rowid IN (${ph})`,
+        ...part,
+      )
+      .toArray()
+      .map((m) => ({ rowid: m.rowid, gone: Boolean(m.deleted || m.kind === "dir"), chars: m.chars }));
+  }
+  return db
+    .exec<{ rowid: number; deleted: number; chars: number | null }>(
+      `SELECT i.rowid AS rowid, i.deleted AS deleted,
+              length(coalesce(i.title,'')) + length(coalesce(v.text,'')) AS chars
+       FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+       WHERE i.rowid IN (${ph})`,
+      ...part,
+    )
+    .toArray()
+    .map((m) => ({ rowid: m.rowid, gone: Boolean(m.deleted), chars: m.chars }));
+}
+
+function fetchBackfillRows(
+  db: SqlStorage,
+  target: TextSearchTarget,
+  chunkIds: number[],
+): { rowid: number; gone: boolean; head: string; body: string }[] {
+  const ph = chunkIds.map(() => "?").join(",");
+  if (target === "notes") {
+    return db
+      .exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
+        `SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN (${ph})`,
+        ...chunkIds,
+      )
+      .toArray()
+      .map((r) => ({
+        rowid: r.rowid,
+        gone: Boolean(r.deleted || r.kind === "dir"),
+        head: `${r.path}\n${r.title}`,
+        body: r.content ?? "",
+      }));
+  }
+  return db
+    .exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
+      `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
+       FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
+       WHERE i.rowid IN (${ph})`,
+      ...chunkIds,
+    )
+    .toArray()
+    .map((r) => ({
+      rowid: r.rowid,
+      gone: Boolean(r.deleted),
+      head: r.title,
+      body: r.text ?? "",
+    }));
+}
+
 export function backfillTextSearchStatus(
   db: SqlStorage,
   target: TextSearchTarget,
   limit = 256,
   maxBytes = DEFAULT_BACKFILL_MAX_BYTES,
 ): BackfillStatus {
+  const diag = getDiag(db);
   try {
     if (!initTextSearch(db, target)) return "unsupported";
     if (isReady(db, target)) return "ready";
     const fts = tableName(target);
     const pending = fts + "_pending";
-    const ids = db.exec<{ id: number }>(`SELECT id FROM ${pending} ORDER BY id LIMIT ?`, limit).toArray().map((r) => r.id);
-    if (!ids.length) return "ready";
+    const knownFailed = [...diag.failedRows.keys()].filter((k) => k.startsWith(`${target}:`)).length;
+    const fetchLimit = Math.min(limit + knownFailed, 1024);
+    const rawIds = db.exec<{ id: number }>(`SELECT id FROM ${pending} ORDER BY id LIMIT ?`, fetchLimit).toArray().map((r) => r.id);
+    if (!rawIds.length) return "ready";
+    // 优先处理尚未失败过的健康行，防止单条坏行永远排在队首阻塞后续行
+    const ids = knownFailed
+      ? rawIds
+          .sort((a, b) => (diag.failedRows.get(`${target}:${a}`) ?? 0) - (diag.failedRows.get(`${target}:${b}`) ?? 0) || a - b)
+          .slice(0, limit)
+      : rawIds.slice(0, limit);
 
     // 阶段 1：先只拉取 rowid / 删除标记 / SQLite 字符长度（不传任何正文给 JS），清理已删/不存在项并收集活跃项估算字节数
     const live: { rowid: number; estBytes: number }[] = [];
     const found = new Set<number>();
+    let cleaned = 0;
     for (let i = 0; i < ids.length; i += 80) {
       const part = ids.slice(i, i + 80);
-      const ph = part.map(() => "?").join(",");
-      if (target === "notes") {
-        const metas = db
-          .exec<{ rowid: number; deleted: number; kind: string; chars: number | null }>(
-            `SELECT rowid, deleted, kind,
-                    length(coalesce(path,'')) + length(coalesce(title,'')) + length(coalesce(content,'')) AS chars
-             FROM notes WHERE rowid IN (${ph})`,
-            ...part,
-          )
-          .toArray();
-        for (const m of metas) {
-          found.add(m.rowid);
-          if (m.deleted || m.kind === "dir") {
-            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, m.rowid);
-            db.exec(`DELETE FROM ${pending} WHERE id = ?`, m.rowid);
-          } else {
-            live.push({ rowid: m.rowid, estBytes: estimateTextBytes(m.chars) });
-          }
-        }
-      } else {
-        const metas = db
-          .exec<{ rowid: number; deleted: number; chars: number | null }>(
-            `SELECT i.rowid AS rowid, i.deleted AS deleted,
-                    length(coalesce(i.title,'')) + length(coalesce(v.text,'')) AS chars
-             FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
-             WHERE i.rowid IN (${ph})`,
-            ...part,
-          )
-          .toArray();
-        for (const m of metas) {
-          found.add(m.rowid);
-          if (m.deleted) {
-            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, m.rowid);
-            db.exec(`DELETE FROM ${pending} WHERE id = ?`, m.rowid);
-          } else {
-            live.push({ rowid: m.rowid, estBytes: estimateTextBytes(m.chars) });
-          }
+      for (const m of fetchBackfillMeta(db, target, part)) {
+        found.add(m.rowid);
+        if (m.gone) {
+          db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, m.rowid);
+          db.exec(`DELETE FROM ${pending} WHERE id = ?`, m.rowid);
+          diag.failedRows.delete(`${target}:${m.rowid}`);
+          cleaned++;
+        } else {
+          live.push({ rowid: m.rowid, estBytes: estimateTextBytes(m.chars) });
         }
       }
     }
@@ -344,11 +507,16 @@ export function backfillTextSearchStatus(
       if (!found.has(id)) {
         db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, id);
         db.exec(`DELETE FROM ${pending} WHERE id = ?`, id);
+        diag.failedRows.delete(`${target}:${id}`);
+        cleaned++;
       }
     }
 
-    // 阶段 2：按单批 <= 1 MiB 且 <= 32 条、单次调用总工作量 <= maxBytes 分批拉取正文并即时释放
+    // 阶段 2：按单批 <= 1 MiB 且 <= 32 条、单次调用总工作量 <= maxBytes 分批拉取正文并逐行故障隔离
     let totalProcessedBytes = 0;
+    let succeeded = cleaned;
+    let failedInCall = 0;
+    let loggedInCall = false;
     let idx = 0;
     while (idx < live.length) {
       if (totalProcessedBytes > 0 && totalProcessedBytes + live[idx].estBytes > maxBytes) break;
@@ -363,45 +531,47 @@ export function backfillTextSearchStatus(
         idx++;
       }
       if (!chunkIds.length) break;
-      const ph = chunkIds.map(() => "?").join(",");
-      if (target === "notes") {
-        const rows = db
-          .exec<{ rowid: number; path: string; title: string; content: string | null; deleted: number; kind: string }>(
-            `SELECT rowid, path, title, content, deleted, kind FROM notes WHERE rowid IN (${ph})`,
-            ...chunkIds,
-          )
-          .toArray();
-        for (const r of rows) {
-          if (r.deleted || r.kind === "dir") {
+      const rows = fetchBackfillRows(db, target, chunkIds);
+      let consecutiveErrors = 0;
+      for (const r of rows) {
+        try {
+          if (r.gone) {
             db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
             db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
+            diag.failedRows.delete(`${target}:${r.rowid}`);
           } else {
-            indexTextRow(db, "notes", r.rowid, `${r.path}\n${r.title}`, r.content ?? "");
+            indexTextRow(db, target, r.rowid, r.head, r.body);
           }
-        }
-      } else {
-        const rows = db
-          .exec<{ rowid: number; title: string; text: string | null; deleted: number }>(
-            `SELECT i.rowid AS rowid, i.title AS title, v.text AS text, i.deleted AS deleted
-             FROM space_items i LEFT JOIN space_versions v ON v.item = i.id AND v.rev = i.rev
-             WHERE i.rowid IN (${ph})`,
-            ...chunkIds,
-          )
-          .toArray();
-        for (const r of rows) {
-          if (r.deleted) {
-            db.exec(`DELETE FROM ${fts} WHERE rowid = ?`, r.rowid);
-            db.exec(`DELETE FROM ${pending} WHERE id = ?`, r.rowid);
-          } else {
-            indexTextRow(db, "space_items", r.rowid, r.title, r.text ?? "");
+          succeeded++;
+          consecutiveErrors = 0;
+        } catch (error) {
+          if (/no such table/i.test(String(error))) {
+            initialized.get(db)?.delete(target);
+            diag.backfillErrors++;
+            console.error("[textSearch] backfill table missing", target, error);
+            return "error";
           }
+          failedInCall++;
+          consecutiveErrors++;
+          diag.backfillErrors++;
+          const key = `${target}:${r.rowid}`;
+          diag.failedRows.set(key, (diag.failedRows.get(key) ?? 0) + 1);
+          if (!loggedInCall) {
+            loggedInCall = true;
+            console.error("[textSearch] backfill row failed", target, r.rowid, error);
+          }
+          // 连续多条失败且本轮零成功时多半是全局写入故障，提前停止本批交由外层退避重试
+          if (succeeded === 0 && consecutiveErrors >= 3) return "error";
         }
       }
       totalProcessedBytes += chunkBytes;
     }
-    return isReady(db, target) ? "ready" : "more";
+    if (isReady(db, target)) return "ready";
+    return failedInCall > 0 && succeeded === 0 ? "error" : "more";
   } catch (error) {
+    diag.backfillErrors++;
     if (/no such table/i.test(String(error))) initialized.get(db)?.delete(target);
+    console.error("[textSearch] backfillTextSearchStatus failed", target, error);
     return "error";
   }
 }
