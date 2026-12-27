@@ -34,7 +34,7 @@ import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
-import { assertPublicResolvedHost, configureNetGuard } from "./netguard";
+import { assertMailConnectAllowed, assertPublicResolvedHost, configureNetGuard } from "./netguard";
 import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
@@ -87,8 +87,9 @@ import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
+import { parseAllowlist, parseOutboundMode } from "./mail/campaigns";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
-import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
+import { hasLocalizableMessageKey, langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
 import { publicMessage } from "./limits";
 import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
@@ -251,7 +252,7 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.localLibrary ? [] : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
-        ...(this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
+        ...(this.localLibrary || this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
       ],
       skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
       beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
@@ -446,12 +447,36 @@ export class UserAgent extends DurableObject<Env> {
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
       sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
+      outboundMode: () => parseOutboundMode(env.MAIL_OUTBOUND_MODE),
+      allowlist: () => parseAllowlist(env.MAIL_ALLOWLIST_DOMAINS),
+      requireChannelGate: true,
+      readTableRows: (tableId, rowIds, tableSeq) => {
+        if (this.localLibrary) return null;
+        if (tableSeq !== undefined && !this.tables.matchesTableRows(tableId, rowIds, tableSeq)) return null;
+        const meta = this.tables.get(tableId);
+        if (!meta) return null;
+        const queried = this.tables.query(tableId, { ids: rowIds, limit: Math.min(1000, Math.max(1, rowIds.length)) });
+        const byId = new Map(queried.rows.map((r) => [r.id, r]));
+        const ordered = rowIds.map((rid) => byId.get(rid)).filter((r): r is NonNullable<typeof r> => !!r);
+        return { rows: ordered.map((r) => ({ id: r.id, values: r.values })), seq: this.tables.seq() };
+      },
+      readNote: (noteId, noteRev) => {
+        if (this.localLibrary) return null;
+        const n = this.notes.find({ id: noteId });
+        if (!n || n.deleted || n.kind !== "md") return null;
+        if (noteRev !== undefined && n.rev !== noteRev) return null;
+        return { id: n.id, rev: n.rev, path: n.path, content: n.content ?? "" };
+      },
       outboundBox: this.box,
       atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
-      // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验主机名与 DNS 解析结果）
-      connect: async (host, port, tls) => { await assertPublicResolvedHost(host); return connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }); },
+      // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验端口与 DNS 解析结果）
+      connect: async (host, port, tls) => {
+        assertMailConnectAllowed(host, port, env);
+        await assertPublicResolvedHost(host);
+        return connect({ hostname: host, port }, { secureTransport: tls === "starttls" ? "starttls" : tls ? "on" : "off", allowHalfOpen: false });
+      },
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
@@ -1589,7 +1614,7 @@ export class UserAgent extends DurableObject<Env> {
     const lang: Lang = shown === "en" || shown === "zh" ? shown : this.lang;
     if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
     const text = await res.text();
-    if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);
+    if (!hasLocalizableMessageKey(text)) return new Response(text, res);
     let data: unknown;
     try { data = JSON.parse(text); } catch { return new Response(text, res); }
     const headers = new Headers(res.headers);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
 // Only preview synthetic data. Never approve a real provider request.
-const dev = await startDevServer(19386, "mail-tester", {}, "PERSONAL_STORAGE=server\n");
+const dev = await startDevServer(19386, "mail-tester", {}, "PERSONAL_STORAGE=server\nMAIL_OUTBOUND_MODE=live\n");
 let browser;
 try {
   browser = await launchBrowser();

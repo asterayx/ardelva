@@ -213,6 +213,32 @@ async function queryDnsGuard(guardURL: string, host: string, signal?: AbortSigna
   return data.addresses.filter((a): a is string => typeof a === "string" && a.length > 0);
 }
 
+/// 判断该主机是否已被 ALLOW_PRIVATE_HOSTS 明确放行（用于私有化部署按主机决定是否强制 DNS 守卫）
+export function isPrivateHostAllowed(hostname: string): boolean {
+  const c = canonicalizeHost(hostname);
+  return !c.invalid && allowed(c.host, c.raw);
+}
+
+/// 统一校验邮件出站端口与私有化部署 DNS 守卫：
+/// - 仅允许标准加密邮件端口（465/587/993）
+/// - 私有化部署（SELFHOSTED="1" 或 PERSONAL_STORAGE="server"）必须配置非空白 SELFHOST_DNS_GUARD（或自定义 resolver），
+///   除非当前目标主机已被 ALLOW_PRIVATE_HOSTS 明确放行；
+/// - 云端默认部署（PERSONAL_STORAGE="sync" 且非 SELFHOSTED）由平台隔离内网，保持兼容
+export function assertMailConnectAllowed(
+  host: string,
+  port: number,
+  env: { SELFHOSTED?: string; PERSONAL_STORAGE?: string; SELFHOST_DNS_GUARD?: string },
+): void {
+  if (![465, 587, 993].includes(port)) {
+    throw new Error("仅允许连接标准加密邮件端口（465/587/993）");
+  }
+  const selfhost = env.SELFHOSTED === "1" || env.PERSONAL_STORAGE === "server";
+  const hasGuard = Boolean(String(env.SELFHOST_DNS_GUARD ?? "").trim()) || Boolean(customResolver);
+  if (selfhost && !hasGuard && !isPrivateHostAllowed(host)) {
+    throw new Error("私有化部署缺少出站 DNS 安全守卫（SELFHOST_DNS_GUARD）");
+  }
+}
+
 /// 私有化部署下额外校验域名的 DNS 解析结果，防止 127.0.0.1.nip.io 或 DNS 重绑定绕过主机名检查
 export async function assertPublicResolvedHost(hostname: string, signal?: AbortSignal): Promise<void> {
   assertPublicHost(hostname);

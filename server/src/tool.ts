@@ -27,6 +27,8 @@ export interface ToolContext {
   docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
   prepareSandbox?(box:SandboxHandle): Promise<void>;
   online?(deviceId: string): boolean;
+  /// 单元格局部改写等严格离线只读上下文：禁止触发附件解析、沙盒 OCR、网络模型调用或状态写入
+  offlineReadOnly?: boolean;
   /// 分几次调用写完的长内容（create_file 的 more）：存在这一轮任务里，任务结束就清掉。
   draft?: { get(key: string): string; set(key: string, text: string | null): void };
 }

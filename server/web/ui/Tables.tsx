@@ -5,6 +5,7 @@ import {Combine} from "lucide-react";
 import {formulaRefs,rowFormulas} from "../../src/tables/formulaNames";
 import { canMakeApp, openApps } from "../lib/lightApps";
 import { MailCampaigns } from "./MailCampaigns";
+import { TableComposeDrawer } from "./TableComposeDrawer";
 import {paintStyle,useTablePaint,type PaintTarget} from "./TablePaint";
 import type {PaintMap} from "../../src/tables/paint";
 import {TablePage, TableGrid, useGridDensity, defaultWidth, type ColWindow, type GridDensity} from "./TableGrid";
@@ -316,6 +317,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [addRows, setAddRows] = useState(false);
   const [shareSource, setShareSource] = useState("");
   const [mailRows,setMailRows] = useState<RowOut[]>();
+  const [mailStep,setMailStep] = useState(1);
+  const [mailParentCampaign,setMailParentCampaign] = useState("");
+  const [composeState,setComposeState] = useState<{rows:RowOut[];step:number;parentCampaign?:string}>();
   const [chartOpen, setChartOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [autoOpen, setAutoOpen] = useState(false);
@@ -552,6 +556,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) { toast(errorText(e), undefined, { error: true }); }
   };
+  const saveStrict = async (rowId: string, colId: string, value: unknown, expectedRev?: number): Promise<{ row?: RowOut; seq?: number }> => {
+    const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value }, ...(expectedRev !== undefined ? { expectedRev } : {}) }]);
+    replaceRows(res.rows);
+    if (typeof res.seq === "number") setSourceSeq(res.seq);
+    pushUndo(res.logIds);
+    if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
+    return { row: res.rows[0], seq: res.seq };
+  };
   const saveBatch = async (
     updates: { id: string; values: Record<string, unknown> }[],
     inserts: Record<string, unknown>[] = [],
@@ -752,7 +764,16 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const openCampaign = () => {
     const snapshot = rows.filter(r=>selected.has(r.id));
     if (snapshot.length!==selected.size) { toast(t("所选行已变化，请重新选择")); return; }
+    setMailStep(1);
+    setMailParentCampaign("");
     setMailRows(snapshot);
+  };
+  const openCompose = (step = 1, ids?: string[], parentCampaign?: string) => {
+    const targetIds = ids ? new Set(ids) : selected;
+    const snapshot = rows.filter(r => targetIds.has(r.id));
+    if (!snapshot.length) { toast(t("请先勾选要撰写邮件的行")); return; }
+    setAgentOpen(false);
+    setComposeState({ rows: snapshot, step, parentCampaign });
   };
   const moreMenu = (el: HTMLElement) => {
     if (!meta || !view) return;
@@ -946,9 +967,54 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         <p className="hint">{t("用 / 分隔多级文件夹，留空移回根目录。整个工作簿会一起移动。")}</p>
       </Modal>}
       {shareSource && <ShareDialog target={{ kind: "table", source: shareSource }} close={() => setShareSource("")} />}
-      {mailRows && <MailCampaigns table={meta} rows={mailRows} close={()=>setMailRows(undefined)}/>}
-      <TablePage agent={tableHost.agent && <TableAgentPanel visible={agentOpen} onConsumed={() => setAgentReq(null)} sourceSeq={sourceSeq} table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
-        onClose={() => setAgentOpen(false)} request={agentReq} />}>
+      {mailRows && (
+        <MailCampaigns
+          table={meta}
+          rows={mailRows}
+          sourceSeq={sourceSeq}
+          initialStep={mailStep}
+          initialParentCampaign={mailParentCampaign}
+          onStartFollowup={(rowIds, step, parentCampaign) => {
+            setSelected(new Set(rowIds));
+            openCompose(step, rowIds, parentCampaign);
+          }}
+          close={() => setMailRows(undefined)}
+        />
+      )}
+      <TablePage
+        agent={
+          tableHost.agent &&
+          (composeState ? (
+            <TableComposeDrawer
+              table={meta}
+              view={view}
+              sourceSeq={sourceSeq}
+              rows={composeState.rows.map((cr) => rows.find((r) => r.id === cr.id) ?? cr)}
+              initialStep={composeState.step}
+              onSave={saveStrict}
+              onApprove={(targetRows, step) => {
+                setComposeState(undefined);
+                setMailStep(step);
+                setMailParentCampaign(composeState.parentCampaign ?? "");
+                setMailRows(targetRows);
+              }}
+              onClose={() => setComposeState(undefined)}
+            />
+          ) : (
+            <TableAgentPanel
+              visible={agentOpen}
+              onConsumed={() => setAgentReq(null)}
+              sourceSeq={sourceSeq}
+              table={meta}
+              view={view}
+              selected={[...selected]}
+              onClearSelected={() => setSelected(new Set())}
+              onClose={() => setAgentOpen(false)}
+              request={agentReq}
+            />
+          ))
+        }
+      >
         <div className="dt-controls">
         <div className="dt-views">
           <button className="btn ghost sm dt-select-mode" aria-pressed={selecting||!!selected.size}
@@ -1027,6 +1093,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             onClick={(e) => setPop(pop?.kind === "format" ? null : { kind: "format", anchor: e.currentTarget })}>
             <SlidersHorizontal size={14} /><span className="dt-tool-label">{t("格式")}</span>
           </button>
+          {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="btn sm ghost" title={t("撰写邮件")} onClick={()=>openCompose(1)}><Mail size={14}/>{t("撰写邮件")}</button>}
           {tableHost.agent && !auth.demoReader && selected.size>0 && <button className="icon-btn" title={t("邮件活动")} aria-label={t("邮件活动")} onClick={openCampaign}><Mail size={16}/></button>}
           {selected.size > 0 && <button className="btn sm ghost" onClick={() => setBulkEditOpen(true)}><Pencil size={14} />{t("批量修改")}</button>}
           {selected.size > 0 && <button className="btn sm danger" disabled={deleting} aria-busy={deleting} onClick={()=>void deleteSelected()}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}

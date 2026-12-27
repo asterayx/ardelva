@@ -41,6 +41,30 @@ import { EXECUTION_MODES, type ExecutionMode } from "./types";
 
 export { estimateTokens, shrinkOldToolResults };
 
+// P1-15: strictly offline read-only allowlist when drafting/revising a table cell (output="cell" + anchor),
+// excluding memory_search (which may call remote embedding/rerank models) and all side-effect/external tools.
+export const CELL_EDIT_READONLY_TOOLS = new Set([
+  "table_list",
+  "table_query",
+  "note_list",
+  "note_read",
+  "note_search",
+]);
+
+export function filterVisibleTools(
+  tools: AgentToolDef[],
+  opts: { planReadOnly: boolean; cellAnchorReadOnly: boolean; allowQuestionCard: boolean },
+): AgentToolDef[] {
+  return tools.filter((t) => {
+    if (!opts.allowQuestionCard && t.name === ASK_USER_QUESTION_TOOL) return false;
+    if (opts.cellAnchorReadOnly) {
+      return !t.sideEffect && !t.external && CELL_EDIT_READONLY_TOOLS.has(t.name);
+    }
+    if (opts.planReadOnly && t.sideEffect) return false;
+    return true;
+  });
+}
+
 export function normalizeExecutionMode(mode: unknown): ExecutionMode | undefined {
   if (typeof mode !== "string" || mode === "default") return undefined;
   return (EXECUTION_MODES as readonly string[]).includes(mode) ? (mode as ExecutionMode) : undefined;
@@ -686,9 +710,18 @@ export class Runner {
     });
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
-    const planReadOnly = run.executionMode === "plan";
+    if (trigger?.context?.table?.untrustedReply && !run.tainted) {
+      run.tainted = true;
+      this.store.saveRun(run);
+    }
+    const cellAnchorReadOnly = trigger?.context?.output === "cell" && !!trigger.context.anchor;
+    const planReadOnly = run.executionMode === "plan" || cellAnchorReadOnly;
     const allowQuestionCard = run.trigger !== "scheduled" && this.supportsQuestionCard(convId);
-    const visibleTools = tools.filter((t) => (!planReadOnly || !t.sideEffect) && (allowQuestionCard || t.name !== ASK_USER_QUESTION_TOOL));
+    const visibleTools = filterVisibleTools(tools, {
+      planReadOnly,
+      cellAnchorReadOnly,
+      allowQuestionCard,
+    });
     const specs = visibleTools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
     const withoutUploads = specs.filter(t => t.name !== "read_attachment");
     const canReadUploads = withoutUploads.length !== specs.length;
@@ -834,7 +867,7 @@ export class Runner {
         ...placeholder,
         text: result.text,
         isError: !!result.notice,
-        noteEditFor: run.executionMode !== "plan" && run.executionMode !== "confirm" && trig?.context && ((trig.context.output === "note" && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
+        noteEditFor: run.executionMode !== "plan" && run.executionMode !== "confirm" && trig?.context && (((trig.context.output === "note" || trig.context.output === "cell") && trig.context.anchor) || (trig.context.local && ["note", "new_note"].includes(trig.context.output ?? ""))) && trig.id === trigger?.id && !result.notice && !signal.aborted &&
           !result.toolCalls.length && ["stop", "end_turn", "stop_sequence"].includes(result.stopReason ?? "") &&
           result.text.trim() && !this.store.queued(convId).length ? trig.id : undefined,
         reasoning: result.reasoning || null,
@@ -871,7 +904,7 @@ export class Runner {
       run.results = truncatedResults(result);
       run.pending = [];
       this.store.saveRun(run);
-      await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, tools, signal));
+      await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, planReadOnly ? visibleTools : tools, signal));
       if (signal.aborted) return;
       run = this.store.run(convId);
       if (!run) return;
@@ -1171,16 +1204,21 @@ export class Runner {
   }
 
   private toolContext(convId: string, signal: AbortSignal, run?: RunRecord): ToolContext {
+    const trigger = run?.sourceMessageId
+      ? this.store.message?.(convId, run.sourceMessageId)
+      : this.store.lastUserMessage?.(convId);
+    const offlineReadOnly = trigger?.context?.output === "cell" && !!trigger.context.anchor;
     return {
       env: this.h.env, userId: this.h.userId(), convId, config: this.config,
-      prepareSandbox: this.h.prepareSandbox && (box=>this.h.prepareSandbox!(convId,box)),
+      prepareSandbox: offlineReadOnly ? undefined : this.h.prepareSandbox && (box => this.h.prepareSandbox!(convId, box)),
       secret: (k) => this.h.secret(k),
       saveFile: (b, f, m) => this.h.saveFile(b, f, m),
       signal,
       timeZone: this.timeZone(),
       readBlob: (k) => this.h.readBlob(k),
       online: id => this.h.isOnline(id),
-      docDeps: this.h.docDeps && (() => this.h.docDeps!()),
+      docDeps: offlineReadOnly ? undefined : this.h.docDeps && (() => this.h.docDeps!()),
+      offlineReadOnly,
       attachments: () => this.store.conversationAttachments(convId),
       // 存在运行记录里（executeCalls 结束时保存），任务结束随记录一起清掉
       draft: run && {

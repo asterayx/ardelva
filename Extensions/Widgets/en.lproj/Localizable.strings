@@ -872,6 +872,7 @@
 "打断" = "Interrupt";
 "执行模式" = "Execution mode";
 "执行模式：%@" = "Execution mode: %@";
+"批量补全客户资料" = "Batch enrich contacts";
 "找不到「%@」。" = "Couldn't find \"%@\".";
 "找不到声音输出设备" = "No audio output device found";
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
@@ -1155,6 +1156,7 @@
 "查看待办" = "View tasks";
 "查看忙闲" = "Check availability";
 "查看提醒事项" = "View reminders";
+"查看收件人追踪明细" = "View recipient tracking";
 "查看文件夹" = "View folder";
 "查看日程" = "View events";
 "查看时间" = "Check the time";

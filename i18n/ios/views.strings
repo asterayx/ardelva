@@ -571,8 +571,10 @@
 "搜索邮件" = "Search mail";
 "读取邮件" = "Read email";
 "查看邮件活动数据" = "View campaign stats";
+"查看收件人追踪明细" = "View recipient tracking";
 "搜索潜在客户" = "Search prospects";
 "补全客户资料" = "Enrich contact";
+"批量补全客户资料" = "Batch enrich contacts";
 "加载技能" = "Load skill";
 "深入探索资料" = "Explore sources";
 "向你确认" = "Clarification";
