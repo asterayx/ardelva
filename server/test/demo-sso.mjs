@@ -525,13 +525,12 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     const readShare = url => fetch(base+"/api/link/read",{method:"POST",body:JSON.stringify({key:new URL(url).hash.slice(1)})});
     const share = await (await publish()).json();
     assert.equal((await readShare(share.url)).status,200);
-    const anonShare = await browser.newContext({locale:"zh-CN"});
+    const anonPage = await b.newPage({locale:"zh-CN"});
     try {
-      const anonPage = await anonShare.newPage();
       await anonPage.goto(share.url);
       await anonPage.locator(".link-document").waitFor();
       assert.equal(await anonPage.getByRole("button",{name:"使用 SSO 登录"}).count(),0);
-    } finally { await anonShare.close(); }
+    } finally { await anonPage.close(); }
     const feed = await (await mac.api("POST","/notes/tasks/feed",{})).json();
     assert.match(await (await fetch(feed.url)).text(),/BEGIN:VCALENDAR/);
     assert.equal((await phone.api("DELETE","/links/"+share.link.id)).status,200);
