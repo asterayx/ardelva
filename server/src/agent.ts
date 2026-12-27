@@ -89,7 +89,7 @@ import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
 import { parseAllowlist, parseOutboundMode } from "./mail/campaigns";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
-import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
+import { hasLocalizableMessageKey, langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
 import { publicMessage } from "./limits";
 import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
@@ -471,8 +471,14 @@ export class UserAgent extends DurableObject<Env> {
       atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
-      // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验主机名与 DNS 解析结果）
+      // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验端口与 DNS 解析结果）
       connect: async (host, port, tls) => {
+        if (![465, 587, 993].includes(port)) {
+          throw new Error("仅允许连接标准加密邮件端口（465/587/993）");
+        }
+        if (env.PERSONAL_STORAGE === "server" && !env.SELFHOST_DNS_GUARD && !env.ALLOW_PRIVATE_HOSTS) {
+          throw new Error("私有化部署缺少出站 DNS 安全守卫（SELFHOST_DNS_GUARD）");
+        }
         await assertPublicResolvedHost(host);
         return connect({ hostname: host, port }, { secureTransport: tls === "starttls" ? "starttls" : tls ? "on" : "off", allowHalfOpen: false });
       },
@@ -1613,7 +1619,7 @@ export class UserAgent extends DurableObject<Env> {
     const lang: Lang = shown === "en" || shown === "zh" ? shown : this.lang;
     if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
     const text = await res.text();
-    if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);
+    if (!hasLocalizableMessageKey(text)) return new Response(text, res);
     let data: unknown;
     try { data = JSON.parse(text); } catch { return new Response(text, res); }
     const headers = new Headers(res.headers);

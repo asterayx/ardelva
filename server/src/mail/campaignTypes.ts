@@ -35,6 +35,7 @@ export interface Sender {
   webhookAt?: number | null;
   pausedReason?: string | null;
   breakerResetAt?: number | null;
+  breakerResetSeq?: number | null;
   breakerResetReason?: string | null;
 }
 

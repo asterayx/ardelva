@@ -237,6 +237,8 @@ export const campaigns: Record<string, string> = {
   "原记录已被移除，已保留助理候选内容": "Original row was removed; assistant candidate preserved below",
   "等待助理期间正文或列已变化，未自动覆盖原稿": "Body or column changed while waiting for the assistant; kept your draft",
   "另一设备或操作已更新该行，未自动覆盖原稿": "This row was updated elsewhere; kept your draft",
+  "保存期间检测到新编辑，已保留您的最新草稿": "New edits detected while saving; kept your latest draft",
+  "正文在助理修改后已有新编辑，无法直接撤销": "Body was edited after the assistant change; cannot undo directly",
   "助理未返回可用改写结果，原稿未修改，可重试。": "Assistant returned no usable revision; draft unchanged. You can retry.",
   "消息发送失败，原稿未修改，请重试。": "Failed to send message; draft unchanged. Please retry.",
   采用助理版本: "Use assistant version",

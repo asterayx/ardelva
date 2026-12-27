@@ -33,8 +33,8 @@ import { verifySmartlead, validSigningSecret, verifySes } from "./events";
 
 const id = () => crypto.randomUUID();
 const emailPattern = /^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i;
-// P1-04: catch {{...}}, 【...】, and [placeholder] tokens while ignoring Markdown links like [text](https://...).
-const placeholderPattern = /\{\{[^}\n]{1,60}\}\}|【[^】\n]{1,60}】|\[[a-zA-Z_\u4e00-\u9fff][^\[\]\n]{0,40}\](?!\()/;
+// P1-04: catch {{...}}, 【...】, and [placeholder] tokens of any length while ignoring Markdown links like [text](https://...).
+const placeholderPattern = /\{\{[^}\r\n]+\}\}|【[^】\r\n]+】|\[[a-zA-Z_\u4e00-\u9fff][^\[\]\r\n]*\](?!\()/;
 const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const optOutReplyPattern = /\b(unsubscribe|stop emailing|remove me|do not contact|opt[\s-]*out)\b|退订|不要再发|别再发|取消订阅/i;
 const negatedOptOutPattern = /\b(?:do not|don't|didn't|did not|not|never)\s+(?:want to\s+)?(?:unsubscribe|remove me|opt[\s-]*out)\b|不要退订|别退订|不是退订/i;
@@ -185,6 +185,13 @@ export class Campaigns {
         email TEXT, topic TEXT, allowed INTEGER, evidence TEXT, updated INTEGER);
       CREATE TABLE IF NOT EXISTS mail_events (
         channel TEXT, event_id TEXT, token TEXT, kind TEXT, received INTEGER, PRIMARY KEY(channel,event_id));
+      CREATE TABLE IF NOT EXISTS mail_pending_events (
+        event_id TEXT PRIMARY KEY, sender TEXT NOT NULL, revision TEXT NOT NULL, remote TEXT NOT NULL,
+        email TEXT NOT NULL, payload TEXT NOT NULL, received INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS mail_neg_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, token TEXT NOT NULL,
+        kind TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE(token,kind));
+      CREATE INDEX IF NOT EXISTS mail_neg_sender ON mail_neg_events(sender,seq);
       CREATE INDEX IF NOT EXISTS mail_permission_audit ON mail_permission_log(email,topic,allowed);
       CREATE TABLE IF NOT EXISTS mail_permissions (
         email TEXT, topic TEXT, allowed INTEGER, evidence TEXT, updated INTEGER, PRIMARY KEY(email,topic));
@@ -258,6 +265,17 @@ export class Campaigns {
       this.query("UPDATE mail_deliveries SET complained=COALESCE(claimed,sent,1) WHERE blocked='complaint' AND complained IS NULL");
       this.query("UPDATE mail_deliveries SET unsubscribed=COALESCE(claimed,sent,1) WHERE blocked='unsubscribe' AND unsubscribed IS NULL");
     }
+    // P0-07: backfill monotonic negative events table for existing bounced/complained formal deliveries.
+    this.query(
+      `INSERT OR IGNORE INTO mail_neg_events(sender,token,kind,at)
+       SELECT c.sender,d.token,'bounce',d.bounced FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
+       WHERE c.proof=0 AND d.bounced IS NOT NULL`,
+    );
+    this.query(
+      `INSERT OR IGNORE INTO mail_neg_events(sender,token,kind,at)
+       SELECT c.sender,d.token,'complaint',d.complained FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
+       WHERE c.proof=0 AND d.complained IS NOT NULL`,
+    );
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS mail_thread ON mail_deliveries(thread_id)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS mail_row ON mail_deliveries(row_id)");
   }
@@ -281,22 +299,26 @@ export class Campaigns {
   private decorateSender(s: Sender): Sender {
     return { ...s, status: this.senderStatus(s) };
   }
-  // P0-04: revision-guarded conditional update so stale async verification/proof cannot unlock a newer revision.
+  // P0-04: atomic revision-guarded conditional update so stale async verification/proof/edits cannot clobber live state.
   private updateSenderConfig(id: string, patch: Partial<Sender>, expectedRevision?: string): boolean {
-    const existing = this.sender(id);
-    if (!existing) return false;
-    if (expectedRevision !== undefined && existing.s.revision !== expectedRevision) return false;
-    const next = { ...existing.s, ...patch };
-    next.status = this.senderStatus(next);
-    this.query("UPDATE mail_senders SET config=? WHERE id=?", JSON.stringify(next), id);
-    return true;
+    let ok = false;
+    this.atomic(() => {
+      const existing = this.sender(id);
+      if (!existing) return;
+      if (expectedRevision !== undefined && existing.s.revision !== expectedRevision) return;
+      const next = { ...existing.s, ...patch };
+      next.status = this.senderStatus(next);
+      this.query("UPDATE mail_senders SET config=? WHERE id=?", JSON.stringify(next), id);
+      ok = true;
+    });
+    return ok;
   }
-  // P0-01: sandbox ONLY trusts verified connected inbox accounts and deployment-level MAIL_ALLOWLIST_DOMAINS.
-  // Arbitrary unverified sender `from` addresses are NEVER trusted to expand sandbox reach.
+  // P0-01: sandbox ONLY trusts verified OAuth inbox identities (e.g. Gmail) and deployment-level MAIL_ALLOWLIST_DOMAINS.
+  // Arbitrary custom IMAP usernames (auth !== 'google') and unverified sender `from` addresses are NEVER trusted.
   private isAllowedInSandbox(email: string): boolean {
     const target = email.toLowerCase();
     for (const acc of this.accounts()) {
-      if (acc.email.toLowerCase() === target) return true;
+      if (acc.auth === "google" && acc.email.toLowerCase() === target) return true;
     }
     for (const rule of this.allowlist()) {
       if (rule === "*") return true;
@@ -576,20 +598,27 @@ export class Campaigns {
       existing!.s.newsletter === s.newsletter;
 
     if (sameIdentity && existing) {
-      s.revision = existing.s.revision;
-      s.verifiedAt = existing.s.verifiedAt ?? null;
-      s.proofAt = existing.s.proofAt ?? null;
-      s.webhookAt = existing.s.webhookAt ?? null;
-      s.pausedReason = existing.s.pausedReason ?? null;
-      s.breakerResetAt = existing.s.breakerResetAt ?? null;
-      s.breakerResetReason = existing.s.breakerResetReason ?? null;
-      s.status = this.senderStatus(s);
       check(!account || this.accounts().some((a) => a.id === account.id && a.auth === account.auth), "账户已变化");
+      let merged!: Sender;
       this.atomic(() => {
-        check(this.sender(s.id)?.s.revision === priorRevision, "配置已并发变化，请重试");
-        this.query("UPDATE mail_senders SET config=? WHERE id=?", JSON.stringify(s), s.id);
+        const latest = this.sender(s.id);
+        check(latest && latest.s.revision === priorRevision, "配置已并发变化，请重试");
+        // P0-04 B: merge ONLY editable non-credential fields onto the latest live record
+        // so concurrent pausedReason / verifiedAt / proofAt / webhookAt / breakerReset* are never clobbered.
+        merged = {
+          ...latest.s,
+          name: s.name,
+          display: s.display,
+          signature: s.signature,
+          limit: s.limit,
+          intervalSec: s.intervalSec,
+          tracking: s.tracking,
+          plainTextOnly: s.plainTextOnly,
+        };
+        merged.status = this.senderStatus(merged);
+        this.query("UPDATE mail_senders SET config=? WHERE id=?", JSON.stringify(merged), s.id);
       });
-      return s;
+      return merged;
     }
 
     await this.preserveLegacyKey(s.id);
@@ -793,7 +822,8 @@ export class Campaigns {
         `SELECT 1 FROM mail_campaigns c JOIN mail_deliveries d ON d.campaign_id=c.id
         WHERE c.proof=1 AND c.sender=? AND c.revision=? AND c.purpose='newsletter' AND c.topic=?
         AND c.content_hash=? AND c.state='done' AND d.state IN ('accepted','imported')
-        AND d.sent IS NOT NULL AND d.sent>? LIMIT 1`,
+        AND d.sent IS NOT NULL AND d.sent>?
+        AND d.bounced IS NULL AND d.complained IS NULL AND d.blocked IS NULL LIMIT 1`,
         senderId,
         revision,
         topic,
@@ -819,7 +849,11 @@ export class Campaigns {
 
     const table = text(b.table);
     const step = Math.max(1, Math.min(20, Math.floor(Number(b.step ?? 1) || 1)));
-    const parentCampaign = this.validateParentCampaign(text(b.parentCampaign), table, sender.id);
+    const rawParent = text(b.parentCampaign);
+    if (step > 1 && purpose === "outreach" && !proof) {
+      check(rawParent, "Step 2+ 跟进必须绑定有效的父活动");
+    }
+    const parentCampaign = this.validateParentCampaign(rawParent, table, sender.id);
     let topic = purpose === "newsletter" ? text(b.topic, 100) : "outreach";
     let title = text(b.title);
     let noteSubject = text(b.subject, 250);
@@ -983,11 +1017,16 @@ export class Campaigns {
       }
       seen.add(email);
       if (!proof && row?.emailStatus?.toLowerCase() === "extrapolated") extrapolated++;
-      // P0-03: thread linkage comes EXCLUSIVELY from server-side prior deliveries — never from client input.
+      // P0-03 & P1-05: thread linkage comes EXCLUSIVELY from server-side prior deliveries — never from client input.
+      // Step 2+ outreach requires a verified successful formal delivery in parentCampaign.
       const thread =
         !proof && purpose === "outreach" && (step > 1 || parentCampaign)
           ? this.priorThread(email, table, parentCampaign || undefined, sender.id)
           : null;
+      if (!proof && purpose === "outreach" && step > 1 && !thread) {
+        review.excluded.push({ email, reason: "未在父活动中找到成功投递记录，无法发起跟进" });
+        continue;
+      }
       review.letters.push({
         email,
         subject: proof ? "[TEST] " + subject : subject,
@@ -1004,11 +1043,20 @@ export class Campaigns {
     }
     if (extrapolated > 0) warnings.push(`名单中包含 ${extrapolated} 个推测邮箱（extrapolated），退信风险较高`);
 
-    // P0-06: compute deterministic content hash on normalized (non-[TEST]) subject + body for newsletter proof binding.
-    const sample = review.letters[0];
-    if (sample && purpose === "newsletter") {
-      const baseSubject = proof ? sample.subject.replace(/^\[TEST\]\s*/, "") : sample.subject;
-      review.contentHash = await sha256Hex(`${purpose}\0${topic}\0${noteId ?? ""}\0${noteRev ?? ""}\0${baseSubject}\0${sample.body}`);
+    // P0-06 A: compute deterministic content hash over ALL unique (subject, body) pairs + renderConfig,
+    // so a single-letter proof can never unlock a >100 newsletter with mixed/different bodies or changed render mode.
+    if (review.letters.length && purpose === "newsletter") {
+      const uniqueContents = [
+        ...new Set(
+          review.letters.map((l) => {
+            const baseSubject = proof ? l.subject.replace(/^\[TEST\]\s*/, "") : l.subject;
+            return `${baseSubject}\x1f${l.body}`;
+          }),
+        ),
+      ].sort();
+      review.contentHash = await sha256Hex(
+        `${purpose}\0${topic}\0${noteId ?? ""}\0${noteRev ?? ""}\0${renderConfig.plainTextOnly ? 1 : 0}\0${renderConfig.tracking ? 1 : 0}\0${uniqueContents.join("\x1e")}`,
+      );
     }
 
     const proofRequired =
@@ -1362,14 +1410,18 @@ export class Campaigns {
           return Response.json(res);
         }
         case "reset_breaker": {
-          // P0-07: record audit timestamp & reason as new baseline for future breaker rate calculations.
+          // P0-07: record monotonic event cursor (breakerResetSeq) & timestamp so even same-ms new complaints trip immediately.
           const cfg = this.sender(key);
           check(cfg, "发件账户不存在");
+          const maxSeq =
+            this.query<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM mail_neg_events WHERE sender=?", key)[0]
+              ?.seq ?? 0;
           this.updateSenderConfig(
             key,
             {
               pausedReason: null,
               breakerResetAt: this.now(),
+              breakerResetSeq: maxSeq,
               breakerResetReason: text(b.reason, 200) || "人工排查后解除熔断",
             },
             cfg.s.revision,
@@ -1453,6 +1505,7 @@ export class Campaigns {
     this.query("DELETE FROM mail_callback_keys WHERE expires<=?", this.now());
     this.query("DELETE FROM mail_previews WHERE expires<=?", this.now());
     this.query("DELETE FROM mail_events WHERE received<=?", this.now() - 90 * 86400000);
+    this.query("DELETE FROM mail_pending_events WHERE received<=?", this.now() - 3600000);
     this.query(
       `UPDATE mail_campaigns SET state='paused' WHERE state='active' AND id IN
       (SELECT campaign_id FROM mail_deliveries WHERE state='sending' AND claimed<=?)`,
@@ -1514,13 +1567,18 @@ export class Campaigns {
       return;
     }
     // P0-05: verify authoritative note version and source row still match before claiming (never silently substitute).
+    // Legacy queued formal jobs missing required authoritative fields MUST pause for re-preview instead of bypassing checks.
     if (!j.proof && j.note_id && this.d.readNote) {
-      if (!this.d.readNote(j.note_id, j.note_rev ?? undefined)) {
-        this.control(j.campaign_id, "pause", "关联的知识库笔记已变更或删除，已暂停队列");
+      if (j.note_rev == null || !this.d.readNote(j.note_id, j.note_rev)) {
+        this.control(j.campaign_id, "pause", "关联的知识库笔记已变更或缺少版本号，已暂停队列");
         return;
       }
     }
-    if (!j.proof && this.d.readTableRows && j.source_table && j.row_id && j.email_col) {
+    if (!j.proof && this.d.readTableRows && j.source_table) {
+      if (!j.row_id || !j.email_col) {
+        this.control(j.campaign_id, "pause", "历史队列缺少权威来源字段，请重新预览并审批");
+        return;
+      }
       const current = this.d.readTableRows(j.source_table, [j.row_id]);
       const curRow = current?.rows[0];
       const curEmail = curRow ? String(curRow.values[j.email_col] ?? "").trim().toLowerCase() : "";
@@ -1642,12 +1700,26 @@ export class Campaigns {
         result.threadId ?? null,
         j.token,
       );
-      if (s.channel !== "smartlead") this.record(j.token, "sent");
+      if (s.channel === "smartlead") {
+        this.replayPendingSmartleadEvents(s.id, j.revision, s.campaign || "", j.email, j.token);
+      } else {
+        this.record(j.token, "sent");
+      }
       // P0-04: revision-bound proofAt update so a stale proof from an old revision never unlocks a new revision.
       if (j.proof) this.updateSenderConfig(s.id, { proofAt: this.now() }, j.revision);
       // P0-07: re-evaluate circuit breaker after each successful formal submission (handles 19 -> 20 threshold crossing).
       if (!j.proof) this.checkCircuitBreaker(s.id);
     } catch (e) {
+      if (s.channel === "smartlead") {
+        // P0-04 A & P1-11: discard any early stashed webhooks if import was skipped or failed.
+        this.query(
+          "DELETE FROM mail_pending_events WHERE sender=? AND revision=? AND remote=? AND email=?",
+          s.id,
+          j.revision,
+          s.campaign || "",
+          j.email.toLowerCase(),
+        );
+      }
       if (e instanceof LeadSkipped) {
         // P1-11: clear claimed when Smartlead skips a lead so skipped rows never count as historical imports or receive events.
         this.query(
@@ -1726,29 +1798,46 @@ export class Campaigns {
     if (meetingReplyPattern.test(text)) return { intent: "正向·待约", optOut: false };
     return { intent: "已回复·待处理", optOut: false };
   }
-  // P0-09: strict DSN bounce attribution — require permanent mailbox/recipient status (excluding 5.7.x policy rejects)
-  // AND strong delivery correlation (token / original Message-ID / provider_id), never guessing from bare body email alone.
-  dsnBounce(m: ParsedMail, accountId?: string): boolean {
+  // P0-09: strict 3-way DSN classification (permanent_bounce | non_permanent_dsn | not_dsn).
+  // Non-permanent DSNs (e.g. 5.7.x policy rejects, 4.x.x transient) stop before human-reply matching so they never mark `replied`.
+  dsnBounce(m: ParsedMail, accountId?: string): "permanent_bounce" | "non_permanent_dsn" | "not_dsn" {
     const from = m.from?.email?.toLowerCase() ?? "";
     const isMailerDaemon =
       /mailer-daemon|postmaster/i.test(from) ||
       /delivery status notification|undeliverable|mail delivery subsystem|退信通知/i.test(m.subject);
-    if (!m.dsn && !isMailerDaemon) return false;
+    if (!m.dsn && !isMailerDaemon) return "not_dsn";
 
     const statusStr = m.dsn?.status ?? "";
     const diagStr = `${statusStr} ${m.dsn?.diagnosticCode ?? ""} ${m.text}`;
-    // Reject policy / auth / content rejections (5.7.x) from being misclassified as permanent invalid recipient addresses.
-    if (/\b5\.7\.\d+\b/.test(statusStr || diagStr)) return false;
-    const isHardRecipientFailure = m.dsn
-      ? (m.dsn.action === "failed" || !m.dsn.action) && /^5\.(?:1\.\d+|2\.1|4\.4)\b/.test(statusStr)
-      : /\b5\.1\.[123]\b|\b5\.1\.10\b|\b550[\s-]5\.1\./i.test(diagStr) ||
-        (/mailer-daemon|postmaster/i.test(from) &&
-          /\b550\b.*(?:user unknown|does not exist|no such user|address not found|unknown user|mailbox unavailable)/i.test(
-            diagStr,
-          ));
-    if (!isHardRecipientFailure) return false;
+    let hardRecipients: Set<string> | null = null;
+    if (m.dsn?.recipients?.length) {
+      const matchedRecips = new Set<string>();
+      for (const rec of m.dsn.recipients) {
+        const rs = rec.status ?? "";
+        const rd = `${rs} ${rec.diagnosticCode ?? ""}`;
+        if (/\b5\.7\.\d+\b/.test(rs || rd)) continue;
+        if ((rec.action === "failed" || !rec.action) && /^5\.(?:1\.\d+|2\.1|4\.4)\b/.test(rs)) {
+          if (rec.finalRecipient) matchedRecips.add(rec.finalRecipient.toLowerCase());
+          else matchedRecips.add("*");
+        }
+      }
+      if (!matchedRecips.size) return "non_permanent_dsn";
+      hardRecipients = matchedRecips;
+    } else {
+      // Reject policy / auth / content rejections (5.7.x) from being misclassified as permanent invalid recipient addresses.
+      if (/\b5\.7\.\d+\b/.test(statusStr || diagStr)) return "non_permanent_dsn";
+      const isHardRecipientFailure = m.dsn
+        ? (m.dsn.action === "failed" || !m.dsn.action) && /^5\.(?:1\.\d+|2\.1|4\.4)\b/.test(statusStr)
+        : /\b5\.1\.[123]\b|\b5\.1\.10\b|\b550[\s-]5\.1\./i.test(diagStr) ||
+          (/mailer-daemon|postmaster/i.test(from) &&
+            /\b550\b.*(?:user unknown|does not exist|no such user|address not found|unknown user|mailbox unavailable)/i.test(
+              diagStr,
+            ));
+      if (!isHardRecipientFailure) return "non_permanent_dsn";
+    }
 
-    const accountClause = accountId ? "c.sender=? AND " : "";
+    // P0-09 A: exact 128-bit token / Message-ID correlates across SES and standalone SMTP channels whose replies/DSNs land in connected mailboxes.
+    const accountClause = accountId ? "(c.sender=? OR c.channel IN ('ses','smtp')) AND " : "";
     const accountArgs = accountId ? [accountId] : [];
     const lookup = `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
       FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id WHERE ${accountClause}d.claimed IS NOT NULL AND `;
@@ -1781,29 +1870,35 @@ export class Campaigns {
         if (receipt) break;
       }
     }
-    if (!receipt) return false;
-    // Cross-check Final-Recipient when present so a forwarded/unrelated DSN can never block a different contact.
-    if (m.dsn?.finalRecipient && m.dsn.finalRecipient !== receipt.email.toLowerCase()) return false;
+    if (!receipt) return "non_permanent_dsn";
+    // Cross-check Final-Recipient when present so a forwarded/multi-recipient DSN can never block an unrelated contact.
+    const targetEmail = receipt.email.toLowerCase();
+    if (hardRecipients) {
+      if (!hardRecipients.has("*") && !hardRecipients.has(targetEmail)) return "non_permanent_dsn";
+    } else if (m.dsn?.finalRecipient && m.dsn.finalRecipient.toLowerCase() !== targetEmail) {
+      return "non_permanent_dsn";
+    }
     this.atomic(() => this.block(receipt!, "bounce"));
-    return true;
+    return "permanent_bounce";
   }
   reply(m: ParsedMail, thrid?: string | null, accountId?: string) {
-    if (this.dsnBounce(m, accountId)) return;
+    if (this.dsnBounce(m, accountId) !== "not_dsn") return;
     if (!m.from) return;
-    const accountClause = accountId ? "c.sender=? AND " : "";
-    const accountArgs = accountId ? [accountId] : [];
-    const lookup = `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
-      FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id WHERE ${accountClause}d.claimed IS NOT NULL AND `;
+    // P0-09 A: exact 128-bit token match supports SES & standalone SMTP replies arriving at the user's connected mailbox,
+    // while keeping Gmail-to-Gmail accounts isolated.
+    const tokenAccountClause = accountId ? "(c.sender=? OR c.channel IN ('ses','smtp')) AND " : "";
+    const tokenAccountArgs = accountId ? [accountId] : [];
+    const tokenLookup = `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
+      FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id WHERE ${tokenAccountClause}d.claimed IS NOT NULL AND `;
     let matched: Receipt | undefined;
-    // P1-06: check exact token / references FIRST, then account-scoped thread_id / raw_thread_id (supporting all-digit hex IDs).
     for (const ref of [m.inReplyTo, ...m.references.slice(-10).reverse()]) {
       if (!ref) continue;
       const part = ref.slice(1).split("@")[0].toLowerCase();
       if (!part) continue;
       // Exact 128-bit token matches even if the prospect replied via an alias or forwarded to a colleague.
       matched = this.query<Receipt>(
-        lookup + "(d.token=? OR (d.email=? AND d.provider_id=?)) ORDER BY d.claimed DESC LIMIT 1",
-        ...accountArgs,
+        tokenLookup + "(d.token=? OR (d.email=? AND d.provider_id=?)) ORDER BY d.claimed DESC LIMIT 1",
+        ...tokenAccountArgs,
         part,
         m.from.email.toLowerCase(),
         part,
@@ -1811,18 +1906,24 @@ export class Campaigns {
       if (matched) break;
     }
     if (!matched && thrid) {
+      // P1-06: strictly normalize inbound thread ID once (decimal from Gmail/IMAP X-GM-THRID, or hex when hex letters present)
+      // and query ONLY normalized `d.thread_id` scoped to this mailbox account — never cross-matching raw_thread_id.
       const rawT = thrid.trim().toLowerCase();
-      const normDec = normalizeThreadId(rawT, "auto");
-      const normHex = normalizeThreadId(rawT, "hex");
-      const candidates = [...new Set([normDec, normHex, rawT].filter((x): x is string => !!x))];
-      for (const c of candidates) {
-        matched = this.query<Receipt>(
-          lookup + "(d.thread_id=? OR d.raw_thread_id=?) ORDER BY d.claimed DESC LIMIT 1",
-          ...accountArgs,
-          c,
-          c,
-        )[0];
-        if (matched) break;
+      const normThread = /[a-f]/.test(rawT) ? normalizeThreadId(rawT, "hex") : normalizeThreadId(rawT, "dec");
+      if (normThread) {
+        const threadAccountClause = accountId ? "c.sender=? AND " : "";
+        const threadAccountArgs = accountId ? [accountId] : [];
+        const threadMatches = this.query<Receipt>(
+          `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
+          FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
+          WHERE ${threadAccountClause}d.claimed IS NOT NULL AND d.thread_id=? ORDER BY d.claimed DESC LIMIT 5`,
+          ...threadAccountArgs,
+          normThread,
+        );
+        const distinctEmails = new Set(threadMatches.map((r) => r.email.toLowerCase()));
+        if (distinctEmails.size === 1) {
+          matched = threadMatches[0];
+        }
       }
     }
     if (!matched) return;
@@ -1852,29 +1953,33 @@ export class Campaigns {
       }
     });
   }
-  // P0-07: use successfully sent count as denominator, independent bounced/complained columns as numerator,
-  // and honor breakerResetAt as the new baseline window after manual reset.
+  // P0-07: use successfully sent count as denominator and monotonic `mail_neg_events.seq` cursor as reset baseline
+  // so even a same-millisecond complaint after `reset_breaker` triggers immediately while prior events never re-trip.
   private checkCircuitBreaker(senderId: string) {
     if (!senderId) return;
     const cfg = this.sender(senderId);
     if (!cfg || cfg.s.pausedReason) return;
-    const since = Math.max(this.now() - 86400000, cfg.s.breakerResetAt ?? 0);
-    const stats = this.query<{ total: number; bounces: number; complaints: number }>(
-      `SELECT
-        SUM(CASE WHEN d.state IN ('accepted','imported') AND d.sent IS NOT NULL AND d.sent>? THEN 1 ELSE 0 END) total,
-        SUM(CASE WHEN d.bounced IS NOT NULL AND d.bounced>? THEN 1 ELSE 0 END) bounces,
-        SUM(CASE WHEN d.complained IS NOT NULL AND d.complained>? THEN 1 ELSE 0 END) complaints
-      FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
-      WHERE c.sender=? AND c.proof=0`,
-      since,
-      since,
-      since,
+    const since24h = this.now() - 86400000;
+    const sentSince = Math.max(since24h, cfg.s.breakerResetAt ?? 0);
+    const resetSeq = cfg.s.breakerResetSeq ?? 0;
+    const sentStats = this.query<{ total: number }>(
+      `SELECT COUNT(*) total FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id
+      WHERE c.sender=? AND c.proof=0 AND d.state IN ('accepted','imported') AND d.sent IS NOT NULL AND d.sent>?`,
       senderId,
+      sentSince,
     )[0];
-    if (!stats) return;
-    const total = stats.total ?? 0;
-    const bounces = stats.bounces ?? 0;
-    const complaints = stats.complaints ?? 0;
+    const negStats = this.query<{ bounces: number; complaints: number }>(
+      `SELECT
+        SUM(CASE WHEN kind='bounce' THEN 1 ELSE 0 END) bounces,
+        SUM(CASE WHEN kind='complaint' THEN 1 ELSE 0 END) complaints
+      FROM mail_neg_events WHERE sender=? AND at>? AND seq>?`,
+      senderId,
+      since24h,
+      resetSeq,
+    )[0];
+    const total = sentStats?.total ?? 0;
+    const bounces = negStats?.bounces ?? 0;
+    const complaints = negStats?.complaints ?? 0;
     let reason = "";
     if (complaints >= 1) {
       reason = `收到垃圾邮件投诉（${complaints} 起），已自动熔断暂停`;
@@ -1909,12 +2014,30 @@ export class Campaigns {
         at,
         r.token,
       );
+      if (!r.proof && r.sender) {
+        this.query(
+          "INSERT OR IGNORE INTO mail_neg_events(sender,token,kind,at) VALUES(?,?,?,?)",
+          r.sender,
+          r.token,
+          "complaint",
+          at,
+        );
+      }
     } else if (kind === "bounce") {
       this.query(
         "UPDATE mail_deliveries SET bounced=COALESCE(bounced,?),blocked=CASE WHEN blocked='complaint' THEN 'complaint' ELSE 'bounce' END WHERE token=?",
         at,
         r.token,
       );
+      if (!r.proof && r.sender) {
+        this.query(
+          "INSERT OR IGNORE INTO mail_neg_events(sender,token,kind,at) VALUES(?,?,?,?)",
+          r.sender,
+          r.token,
+          "bounce",
+          at,
+        );
+      }
     } else {
       this.query(
         "UPDATE mail_deliveries SET unsubscribed=COALESCE(unsubscribed,?),blocked=COALESCE(blocked,'unsubscribe') WHERE token=?",
@@ -1926,88 +2049,9 @@ export class Campaigns {
       this.checkCircuitBreaker(r.sender);
     }
   }
-  async callback(req: Request, action: string, key: string) {
-    const missing = () => new Response(null, { status: 404 });
-    const lookup = `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id FROM mail_deliveries d JOIN mail_campaigns c
-      ON c.id=d.campaign_id WHERE claimed IS NOT NULL AND `;
-    if (action === "open" || action === "unsubscribe") {
-      const r = this.query<Receipt>(lookup + "token=?", key)[0];
-      if (!r) return missing();
-      const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
-      if (action === "open") {
-        this.record(key, "opened");
-        return new Response(
-          Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="), (x) => x.charCodeAt(0)),
-          { headers: { ...headers, "Content-Type": "image/gif" } },
-        );
-      }
-      if (req.method === "GET")
-        return new Response(
-          '<meta charset="utf-8"><form method="post"><button>确认退订 / Unsubscribe</button></form>',
-          {
-            headers: {
-              ...headers,
-              "Content-Type": "text/html; charset=utf-8",
-              "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-            },
-          },
-        );
-      if (r.proof) return new Response("试发邮件，未变更订阅 / Test message. Subscriptions unchanged.", { headers });
-      this.atomic(() => this.block(r, "unsubscribe"));
-      return new Response("已退订 / Unsubscribed", { headers });
-    }
-    if (req.method !== "POST" || !["ses", "smartlead"].includes(key)) return missing();
-    const raw = await req.text();
+  private applyProviderEvent(r: Receipt, key: string, event: any, e: any, type: string, eventId: string | null) {
     const smart = key === "smartlead";
-    // Decode only to find the corresponding revision. No mutations until verified.
-    const event = JSON.parse(raw);
-    const e = smart ? event : (event.detail ?? event);
-    const type = String(smart ? e.event_type : e.eventType);
-    const smartEmail = smart
-      ? String(e.sl_lead_email ?? e.to_email ?? e.lead_email ?? e.lead_data?.email ?? "").toLowerCase()
-      : "";
-    // P1-11: exclude both failed and skipped (LeadSkipped) records from callback attribution.
-    const r = smart
-      ? this.query<Receipt>(
-          lookup +
-            "c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state NOT IN ('failed','skipped') ORDER BY claimed DESC LIMIT 1",
-          String(e.campaign_id),
-          smartEmail,
-        )[0]
-      : this.query<Receipt>(lookup + "c.channel='ses' AND d.token=?", String(e.mail?.tags?.ardelva?.[0]))[0];
-    if (!r) return missing();
-    // P0-08: strictly verify against the receipt's OWN revision key ONLY.
-    // Never accept a different campaign/revision's key and never fall back to a default sender ID.
-    const active = this.sender(r.sender);
-    const hook = this.query<{ sealed: string; campaign_remote: string | null }>(
-      "SELECT sealed,campaign_remote FROM mail_callback_keys WHERE revision=? AND channel=? AND (expires IS NULL OR expires>?)",
-      r.revision,
-      key,
-      this.now(),
-    )[0];
-    if (smart && hook?.campaign_remote && r.remote && hook.campaign_remote !== r.remote) return missing();
-    const webhook = hook
-      ? await this.d.outboundBox?.open(hook.sealed)
-      : active && active.s.revision === r.revision
-        ? (await this.credentials(active.encrypted)).webhook
-        : "";
-    const verified =
-      !!webhook &&
-      (smart
-        ? await verifySmartlead(req.headers, raw, webhook, this.now())
-        : await verifySes(req.headers.get("x-ardelva-event-key"), webhook));
-    if (!verified) return missing();
-    // Gate 1 (P0-04): revision-guarded webhookAt update on the matching live sender.
-    if (active && active.s.revision === r.revision && !active.s.webhookAt) {
-      this.updateSenderConfig(active.s.id, { webhookAt: this.now() }, r.revision);
-    }
-    if (
-      !["Complaint", "Bounce", "LEAD_UNSUBSCRIBED", "EMAIL_BOUNCE"].includes(type) &&
-      !this.eventRate.take(key, this.now())
-    )
-      return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
     this.atomic(() => {
-      const eventId = smart ? req.headers.get("webhook-id") : event.id;
       if (
         typeof eventId === "string" &&
         eventId &&
@@ -2066,6 +2110,150 @@ export class Campaigns {
           break;
       }
     });
+  }
+  // P0-04 A & P1-11: replay verified early Smartlead callbacks ONLY after import is confirmed (`state='imported'`).
+  private replayPendingSmartleadEvents(senderId: string, revision: string, remote: string, email: string, token: string) {
+    const pending = this.query<{ event_id: string; payload: string }>(
+      "SELECT event_id,payload FROM mail_pending_events WHERE sender=? AND revision=? AND remote=? AND email=? ORDER BY received,rowid",
+      senderId,
+      revision,
+      remote,
+      email.toLowerCase(),
+    );
+    if (!pending.length) return;
+    this.query(
+      "DELETE FROM mail_pending_events WHERE sender=? AND revision=? AND remote=? AND email=?",
+      senderId,
+      revision,
+      remote,
+      email.toLowerCase(),
+    );
+    const r = this.query<Receipt>(
+      `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id
+      FROM mail_deliveries d JOIN mail_campaigns c ON c.id=d.campaign_id WHERE d.token=? AND d.state='imported' LIMIT 1`,
+      token,
+    )[0];
+    if (!r) return;
+    const active = this.sender(r.sender);
+    if (active && active.s.revision === r.revision && !active.s.webhookAt) {
+      this.updateSenderConfig(active.s.id, { webhookAt: this.now() }, r.revision);
+    }
+    for (const item of pending) {
+      try {
+        const parsed = JSON.parse(item.payload) as { event: any; eventId: string | null };
+        const type = String(parsed.event?.event_type ?? "");
+        this.applyProviderEvent(r, "smartlead", parsed.event, parsed.event, type, parsed.eventId);
+      } catch {
+        /* ignore malformed stashed event */
+      }
+    }
+  }
+  async callback(req: Request, action: string, key: string) {
+    const missing = () => new Response(null, { status: 404 });
+    const lookup = `SELECT d.email,d.token,c.topic,c.purpose,c.proof,c.revision,c.sender,c.remote,c.id AS campaign_id FROM mail_deliveries d JOIN mail_campaigns c
+      ON c.id=d.campaign_id WHERE claimed IS NOT NULL AND `;
+    if (action === "open" || action === "unsubscribe") {
+      const r = this.query<Receipt>(lookup + "token=?", key)[0];
+      if (!r) return missing();
+      const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+      if (action === "open") {
+        this.record(key, "opened");
+        return new Response(
+          Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="), (x) => x.charCodeAt(0)),
+          { headers: { ...headers, "Content-Type": "image/gif" } },
+        );
+      }
+      if (req.method === "GET")
+        return new Response(
+          '<meta charset="utf-8"><form method="post"><button>确认退订 / Unsubscribe</button></form>',
+          {
+            headers: {
+              ...headers,
+              "Content-Type": "text/html; charset=utf-8",
+              "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+            },
+          },
+        );
+      if (r.proof) return new Response("试发邮件，未变更订阅 / Test message. Subscriptions unchanged.", { headers });
+      this.atomic(() => this.block(r, "unsubscribe"));
+      return new Response("已退订 / Unsubscribed", { headers });
+    }
+    if (req.method !== "POST" || !["ses", "smartlead"].includes(key)) return missing();
+    const raw = await req.text();
+    const smart = key === "smartlead";
+    // Decode only to find the corresponding revision. No mutations until verified.
+    const event = JSON.parse(raw);
+    const e = smart ? event : (event.detail ?? event);
+    const type = String(smart ? e.event_type : e.eventType);
+    const smartEmail = smart
+      ? String(e.sl_lead_email ?? e.to_email ?? e.lead_email ?? e.lead_data?.email ?? "").toLowerCase()
+      : "";
+    // P0-04 A & P1-11: for Smartlead, match confirmed `imported` deliveries first;
+    // if only an in-flight `sending` delivery exists, verify signature and stash until import outcome is confirmed.
+    let inflight = false;
+    let r = smart
+      ? this.query<Receipt>(
+          lookup + "c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state='imported' ORDER BY claimed DESC LIMIT 1",
+          String(e.campaign_id),
+          smartEmail,
+        )[0]
+      : this.query<Receipt>(lookup + "c.channel='ses' AND d.token=?", String(e.mail?.tags?.ardelva?.[0]))[0];
+    if (smart && !r) {
+      r = this.query<Receipt>(
+        lookup + "c.channel='smartlead' AND c.remote=? AND d.email=? AND d.state='sending' ORDER BY claimed DESC LIMIT 1",
+        String(e.campaign_id),
+        smartEmail,
+      )[0];
+      if (r) inflight = true;
+    }
+    if (!r) return missing();
+    // P0-08: strictly verify against the receipt's OWN revision key ONLY.
+    // Never accept a different campaign/revision's key and never fall back to a default sender ID.
+    const active = this.sender(r.sender);
+    const hook = this.query<{ sealed: string; campaign_remote: string | null }>(
+      "SELECT sealed,campaign_remote FROM mail_callback_keys WHERE revision=? AND channel=? AND (expires IS NULL OR expires>?)",
+      r.revision,
+      key,
+      this.now(),
+    )[0];
+    if (smart && hook?.campaign_remote && r.remote && hook.campaign_remote !== r.remote) return missing();
+    const webhook = hook
+      ? await this.d.outboundBox?.open(hook.sealed)
+      : active && active.s.revision === r.revision
+        ? (await this.credentials(active.encrypted)).webhook
+        : "";
+    const verified =
+      !!webhook &&
+      (smart
+        ? await verifySmartlead(req.headers, raw, webhook, this.now())
+        : await verifySes(req.headers.get("x-ardelva-event-key"), webhook));
+    if (!verified) return missing();
+    if (
+      !["Complaint", "Bounce", "LEAD_UNSUBSCRIBED", "EMAIL_BOUNCE"].includes(type) &&
+      !this.eventRate.take(key, this.now())
+    )
+      return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+    const eventId = smart ? req.headers.get("webhook-id") : typeof event.id === "string" ? event.id : null;
+    if (smart && inflight) {
+      // Stash verified early callback; do NOT mutate mail_deliveries or set webhookAt until import is confirmed.
+      const stashKey = eventId || `early:${id()}`;
+      this.query(
+        "INSERT OR IGNORE INTO mail_pending_events(event_id,sender,revision,remote,email,payload,received) VALUES(?,?,?,?,?,?,?)",
+        stashKey,
+        r.sender,
+        r.revision,
+        r.remote ?? String(e.campaign_id),
+        smartEmail,
+        JSON.stringify({ event, eventId }),
+        this.now(),
+      );
+      return new Response(null, { status: 204 });
+    }
+    // Gate 1 (P0-04): revision-guarded webhookAt update on the matching live sender ONLY for confirmed deliveries.
+    if (active && active.s.revision === r.revision && !active.s.webhookAt) {
+      this.updateSenderConfig(active.s.id, { webhookAt: this.now() }, r.revision);
+    }
+    this.applyProviderEvent(r, key, event, e, type, eventId);
     return new Response(null, { status: 204 });
   }
 }

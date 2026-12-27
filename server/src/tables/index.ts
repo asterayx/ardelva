@@ -2854,8 +2854,8 @@ export class TablesService extends TableReader {
     const unique = [...new Set(rowIds.filter((x): x is string => typeof x === "string" && x.length > 0))];
     if (unique.length !== rowIds.length) return false;
     let found = 0;
-    for (let i = 0; i < unique.length; i += 100) {
-      const chunk = unique.slice(i, i + 100);
+    for (let i = 0; i < unique.length; i += 90) {
+      const chunk = unique.slice(i, i + 90);
       const params = chunk.map(() => "?").join(",");
       found += this.d.sql.exec<{ n: number }>(
         `SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0 AND id IN (${params})`,

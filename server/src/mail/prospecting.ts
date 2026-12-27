@@ -182,6 +182,7 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
         employee_ranges: { type: "array", items: { type: "string" }, description: "公司人数规模区间（例如 ['100,1000']）" },
         seniorities: { type: "array", items: { type: "string" }, description: "职级（例如 ['vp','director','c_suite','head']）" },
         email_status: { type: "array", items: { type: "string" }, description: "邮箱验证状态筛选（例如 ['verified']）" },
+        include_pagination: Schema.boolean("返回包含 total/page/per_page 的分页对象（使用多条件筛选参数时默认返回分页对象，旧版单条件默认返回数组以保持兼容）"),
         page: Schema.number("从 1 起"),
         limit: Schema.number("每页 1 至 50 人"),
       }),
@@ -229,6 +230,18 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
         if (!Array.isArray(data.people)) throw new ToolError("Apollo 未返回人员列表");
         const list = data.people.slice(0, limit).map((p) => contact(p, false));
         const total = data.pagination?.total_entries ?? data.total_entries ?? list.length;
+        const usedV2Filter =
+          args.include_pagination === true ||
+          args.titles !== undefined ||
+          args.locations !== undefined ||
+          args.domains !== undefined ||
+          args.industries !== undefined ||
+          args.employee_ranges !== undefined ||
+          args.seniorities !== undefined ||
+          args.email_status !== undefined;
+        if (args.include_pagination === false || !usedV2Filter) {
+          return { text: JSON.stringify(list) };
+        }
         return { text: JSON.stringify({ total, page, per_page: limit, people: list }) };
       },
     },

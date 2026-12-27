@@ -29,7 +29,14 @@ function cellKey(rowId: string, colId: string) {
   return `${rowId}:${colId}`;
 }
 
+interface CellDraft {
+  text: string;
+  baseRev: number;
+  dirty: boolean;
+}
+
 interface PendingEdit {
+  reqId: number;
   convId: string;
   messageId: string;
   tableId: string;
@@ -47,6 +54,7 @@ interface PendingEdit {
 interface UndoEntry {
   beforeText: string;
   appliedRev?: number;
+  editGen: number;
 }
 
 interface ConflictCandidate {
@@ -109,8 +117,12 @@ export function TableComposeDrawer({
   const row = rows[safeIndex];
   const cell = (r: RowOut | undefined, colId: string) => (r && colId ? String(r.values[colId] ?? "") : "");
 
-  const [subjectDraft, setSubjectDraft] = useState(() => cell(row, subjectCol));
-  const [bodyDraft, setBodyDraft] = useState(() => cell(row, bodyCol));
+  // P1-13 & P1-14: maintain per-cell drafts keyed by `${rowId}:${colId}` with immutable baseline `baseRev`
+  // captured when editing begins. Untouched cells auto-sync remote updates; dirty cells keep their original
+  // `baseRev` so server CAS (409) protects remote changes and column switches never drop unsaved drafts.
+  const [drafts, setDrafts] = useState<Record<string, CellDraft>>({});
+  const draftsRef = useRef<Record<string, CellDraft>>(drafts);
+  draftsRef.current = drafts;
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -118,20 +130,41 @@ export function TableComposeDrawer({
   activeRowIdRef.current = row?.id;
   const activeBodyColRef = useRef(bodyCol);
   activeBodyColRef.current = bodyCol;
-  const bodyDraftRef = useRef(bodyDraft);
-  bodyDraftRef.current = bodyDraft;
   const editGenRef = useRef<Record<string, number>>({});
   const latestSeqRef = useRef<number | undefined>(sourceSeq);
   const inflightRef = useRef<Map<string, Promise<{ row?: RowOut; seq?: number } | undefined>>>(new Map());
-  const lastSavedRef = useRef<Map<string, { value: string; rev?: number }>>(new Map());
+  const requestSeqRef = useRef(0);
+  const activeRequestIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (typeof sourceSeq === "number") latestSeqRef.current = sourceSeq;
   }, [sourceSeq]);
 
+  // Sync non-dirty cached drafts when server row values/rev advance; never clobber dirty drafts or silently bump baseRev.
   useEffect(() => {
-    setSubjectDraft(cell(row, subjectCol));
-    setBodyDraft(cell(row, bodyCol));
+    if (!row) return;
+    setDrafts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const colId of [subjectCol, bodyCol]) {
+        if (!colId) continue;
+        const k = cellKey(row.id, colId);
+        const cur = prev[k];
+        const serverVal = cell(row, colId);
+        if (!cur) {
+          next[k] = { text: serverVal, baseRev: row.rev, dirty: false };
+          changed = true;
+        } else if (!cur.dirty && (cur.text !== serverVal || cur.baseRev !== row.rev)) {
+          next[k] = { text: serverVal, baseRev: row.rev, dirty: false };
+          changed = true;
+        }
+      }
+      if (changed) draftsRef.current = next;
+      return changed ? next : prev;
+    });
+  }, [row?.id, row?.rev, row?.values, subjectCol, bodyCol]);
+
+  useEffect(() => {
     setSelRange({ start: 0, end: 0 });
     setProblem("");
   }, [row?.id, subjectCol, bodyCol]);
@@ -142,26 +175,30 @@ export function TableComposeDrawer({
       .catch(() => setTracking([]));
   }, [table.id]);
 
-  const currentRevFor = useCallback((rowId: string): number | undefined => {
-    const propRow = rowsRef.current.find((r) => r.id === rowId);
-    let rev = propRow?.rev;
-    for (const [k, v] of lastSavedRef.current.entries()) {
-      if (k.startsWith(`${rowId}:`) && typeof v.rev === "number" && (rev === undefined || v.rev > rev)) {
-        rev = v.rev;
-      }
-    }
-    return rev;
-  }, []);
+  const readDraft = useCallback(
+    (r: RowOut | undefined, colId: string): CellDraft => {
+      if (!r || !colId) return { text: "", baseRev: 0, dirty: false };
+      const k = cellKey(r.id, colId);
+      const cached = draftsRef.current[k];
+      if (cached) return cached;
+      return { text: cell(r, colId), baseRev: r.rev, dirty: false };
+    },
+    [],
+  );
 
-  const currentSavedValueFor = useCallback((rowId: string, colId: string): string => {
-    const k = cellKey(rowId, colId);
-    const cached = lastSavedRef.current.get(k);
-    const propRow = rowsRef.current.find((r) => r.id === rowId);
-    const propVal = cell(propRow, colId);
-    if (cached && (propRow?.rev === undefined || (cached.rev !== undefined && cached.rev >= propRow.rev))) {
-      return cached.value;
-    }
-    return propVal;
+  const updateLocalDraft = useCallback((r: RowOut, colId: string, nextText: string) => {
+    const k = cellKey(r.id, colId);
+    editGenRef.current[k] = (editGenRef.current[k] ?? 0) + 1;
+    setDrafts((prev) => {
+      const existing = prev[k];
+      const baseRev = existing ? existing.baseRev : r.rev;
+      const serverVal = cell(r, colId);
+      // Dirty stays true if text differs from server OR if baseRev already diverged from latest r.rev
+      const dirty = nextText !== serverVal || baseRev !== r.rev;
+      const next = { ...prev, [k]: { text: nextText, baseRev, dirty } };
+      draftsRef.current = next;
+      return next;
+    });
   }, []);
 
   const saveCell = useCallback(
@@ -181,16 +218,46 @@ export function TableComposeDrawer({
           /* allow subsequent save attempt to proceed or report error */
         }
       }
-      if (expectedRevOverride === undefined && currentSavedValueFor(rowId, colId) === value) {
+      const propRow = rowsRef.current.find((r) => r.id === rowId);
+      const currentDraft = draftsRef.current[k];
+      // P1-13 A: NEVER silently upgrade a dirty draft's baseline rev to a newer remote rev!
+      const expectedRev =
+        expectedRevOverride ??
+        (currentDraft ? currentDraft.baseRev : propRow?.rev);
+      if (
+        expectedRevOverride === undefined &&
+        currentDraft &&
+        !currentDraft.dirty &&
+        currentDraft.text === value &&
+        propRow &&
+        currentDraft.baseRev === propRow.rev
+      ) {
         return { seq: latestSeqRef.current };
       }
-      const expectedRev = expectedRevOverride ?? currentRevFor(rowId);
+      const genAtStart = editGenRef.current[k] ?? 0;
       const task = (async () => {
         setSaving(true);
         try {
           const res = await onSave(rowId, colId, value, expectedRev);
-          lastSavedRef.current.set(k, { value, rev: res.row?.rev ?? (expectedRev !== undefined ? expectedRev + 1 : undefined) });
+          const nextRev = res.row?.rev ?? (expectedRev !== undefined ? expectedRev + 1 : 0);
           if (typeof res.seq === "number") latestSeqRef.current = res.seq;
+          // Update baseline rev for ALL non-dirty drafts on the same row, and for this cell if user didn't edit mid-flight.
+          setDrafts((prev) => {
+            const copy = { ...prev };
+            const editedDuringSave = (editGenRef.current[k] ?? 0) !== genAtStart;
+            if (editedDuringSave && copy[k]) {
+              copy[k] = { ...copy[k], baseRev: nextRev, dirty: true };
+            } else {
+              copy[k] = { text: value, baseRev: nextRev, dirty: false };
+            }
+            for (const key of Object.keys(copy)) {
+              if (key !== k && key.startsWith(`${rowId}:`) && !copy[key].dirty) {
+                copy[key] = { ...copy[key], baseRev: nextRev };
+              }
+            }
+            draftsRef.current = copy;
+            return copy;
+          });
           return res;
         } finally {
           setSaving(false);
@@ -203,7 +270,7 @@ export function TableComposeDrawer({
         if (inflightRef.current.get(k) === task) inflightRef.current.delete(k);
       }
     },
-    [onSave, currentRevFor, currentSavedValueFor],
+    [onSave],
   );
 
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
@@ -213,6 +280,11 @@ export function TableComposeDrawer({
 
   useEffect(() => {
     if (!pending || pending.convId !== convId) return;
+    if (activeRequestIdRef.current !== pending.reqId) {
+      setPending(null);
+      setBusy(false);
+      return;
+    }
     if (run && !pending.sawRun) {
       setPending((prev) => (prev && prev.messageId === pending.messageId ? { ...prev, sawRun: true } : prev));
       return;
@@ -221,6 +293,7 @@ export function TableComposeDrawer({
       const p = pending;
       setPending(null);
       setBusy(false);
+      if (activeRequestIdRef.current !== p.reqId) return;
       const nextText =
         p.end > p.start
           ? p.beforeFull.slice(0, p.start) + reply.text.trim() + p.beforeFull.slice(p.end)
@@ -229,9 +302,8 @@ export function TableComposeDrawer({
             : reply.text.trim();
       const k = cellKey(p.rowId, p.colId);
       const liveRow = rowsRef.current.find((r) => r.id === p.rowId);
-      const liveRev = currentRevFor(p.rowId);
-      const isActiveCell = activeRowIdRef.current === p.rowId && activeBodyColRef.current === p.colId;
-      const liveText = isActiveCell ? bodyDraftRef.current : currentSavedValueFor(p.rowId, p.colId);
+      const liveDraft = draftsRef.current[k];
+      const liveText = liveDraft ? liveDraft.text : cell(liveRow, p.colId);
       const liveGen = editGenRef.current[k] ?? 0;
 
       if (!liveRow) {
@@ -243,7 +315,12 @@ export function TableComposeDrawer({
         });
         return;
       }
-      if (liveGen !== p.editGen || liveText !== p.beforeFull || (liveRev !== undefined && liveRev !== p.rowRev)) {
+      if (
+        liveGen !== p.editGen ||
+        liveText !== p.beforeFull ||
+        liveRow.rev !== p.rowRev ||
+        (latestSeqRef.current !== undefined && latestSeqRef.current !== p.sourceSeq)
+      ) {
         setConflict({
           rowId: p.rowId,
           colId: p.colId,
@@ -255,10 +332,21 @@ export function TableComposeDrawer({
 
       void saveCell(p.rowId, p.colId, nextText, p.rowRev)
         .then((res) => {
-          setUndoBuf((prev) => ({ ...prev, [k]: { beforeText: p.beforeFull, appliedRev: res?.row?.rev } }));
-          if (activeRowIdRef.current === p.rowId && activeBodyColRef.current === p.colId) {
-            setBodyDraft(nextText);
+          // P1-13 B & P2-04: re-verify after slow async save resolves so mid-flight user edits or cancel are NEVER clobbered!
+          if (activeRequestIdRef.current !== p.reqId) return;
+          if ((editGenRef.current[k] ?? 0) !== p.editGen) {
+            setConflict({
+              rowId: p.rowId,
+              colId: p.colId,
+              candidate: nextText,
+              reason: t("保存期间检测到新编辑，已保留您的最新草稿"),
+            });
+            return;
           }
+          setUndoBuf((prev) => ({
+            ...prev,
+            [k]: { beforeText: p.beforeFull, appliedRev: res?.row?.rev, editGen: p.editGen },
+          }));
           toast(t("已由助理更新草稿（可撤销）"));
         })
         .catch((e) => {
@@ -284,9 +372,14 @@ export function TableComposeDrawer({
           : t("助理未返回可用改写结果，原稿未修改，可重试。"),
       );
     }
-  }, [pending, convId, reply, run, failedOrNonEdit, saveCell, currentRevFor, currentSavedValueFor]);
+  }, [pending, convId, reply, run, failedOrNonEdit, saveCell]);
 
   if (!row) return null;
+
+  const subjectState = readDraft(row, subjectCol);
+  const bodyState = readDraft(row, bodyCol);
+  const subjectDraft = subjectState.text;
+  const bodyDraft = bodyState.text;
 
   const rowEmail = cell(row, emailCol).trim().toLowerCase();
   const rowTracking = tracking.find((d) => (d.row_id && d.row_id === row.id) || (rowEmail && d.email === rowEmail));
@@ -297,11 +390,13 @@ export function TableComposeDrawer({
 
   const persistDraft = async (): Promise<number | undefined> => {
     setProblem("");
-    if (subjectCol && subjectDraft !== currentSavedValueFor(row.id, subjectCol)) {
-      await saveCell(row.id, subjectCol, subjectDraft);
+    const sub = subjectCol ? draftsRef.current[cellKey(row.id, subjectCol)] : undefined;
+    if (subjectCol && sub?.dirty) {
+      await saveCell(row.id, subjectCol, sub.text, sub.baseRev);
     }
-    if (bodyCol && bodyDraft !== currentSavedValueFor(row.id, bodyCol)) {
-      await saveCell(row.id, bodyCol, bodyDraft);
+    const bod = bodyCol ? draftsRef.current[cellKey(row.id, bodyCol)] : undefined;
+    if (bodyCol && bod?.dirty) {
+      await saveCell(row.id, bodyCol, bod.text, bod.baseRev);
     }
     return latestSeqRef.current;
   };
@@ -311,6 +406,18 @@ export function TableComposeDrawer({
     try {
       await persistDraft();
       setIndex((safeIndex + delta + rows.length) % rows.length);
+    } catch (e) {
+      setProblem(errorText(e));
+    }
+  };
+
+  // P1-14: wait for draft save before switching columns; if save fails, block switch & keep unsaved draft intact.
+  const switchColumn = async (which: "subject" | "body", nextCol: string) => {
+    if (saving) return;
+    try {
+      await persistDraft();
+      if (which === "subject") setSubjectCol(nextCol);
+      else setBodyCol(nextCol);
     } catch (e) {
       setProblem(errorText(e));
     }
@@ -331,11 +438,23 @@ export function TableComposeDrawer({
     try {
       await persistDraft();
       const updatedRows = rows.map((r) => {
-        if (r.id !== row.id) return r;
         const values = { ...r.values };
-        if (subjectCol) values[subjectCol] = subjectDraft;
-        if (bodyCol) values[bodyCol] = bodyDraft;
-        return { ...r, values, rev: currentRevFor(r.id) ?? r.rev };
+        let rev = r.rev;
+        if (subjectCol) {
+          const d = draftsRef.current[cellKey(r.id, subjectCol)];
+          if (d) {
+            values[subjectCol] = d.text;
+            rev = Math.max(rev, d.baseRev);
+          }
+        }
+        if (bodyCol) {
+          const d = draftsRef.current[cellKey(r.id, bodyCol)];
+          if (d) {
+            values[bodyCol] = d.text;
+            rev = Math.max(rev, d.baseRev);
+          }
+        }
+        return { ...r, values, rev };
       });
       onApprove(updatedRows, step);
     } catch (e) {
@@ -345,20 +464,25 @@ export function TableComposeDrawer({
 
   const askAssistantAnchor = async (instruction: string, fullRewrite = false) => {
     if (busy || pending || saving || !bodyCol) return;
+    const reqId = ++requestSeqRef.current;
+    activeRequestIdRef.current = reqId;
     setBusy(true);
     setProblem("");
     setConflict(null);
     let accepted = false;
     try {
       const savedSeq = await persistDraft();
+      if (activeRequestIdRef.current !== reqId) return;
       const seq = await tableSource(table.id, view, [row.id], savedSeq ?? latestSeqRef.current);
+      if (activeRequestIdRef.current !== reqId) return;
       latestSeqRef.current = seq;
+      const curBody = readDraft(row, bodyCol);
       const start = fullRewrite ? 0 : selRange.start;
-      const end = fullRewrite ? bodyDraft.length : selRange.end;
+      const end = fullRewrite ? curBody.text.length : selRange.end;
       const selected = end > start;
       const k = cellKey(row.id, bodyCol);
       const editGen = editGenRef.current[k] ?? 0;
-      const rowRev = currentRevFor(row.id) ?? row.rev;
+      const rowRev = curBody.baseRev;
       const untrustedReply =
         step > 1 && rowTracking
           ? [
@@ -380,11 +504,11 @@ export function TableComposeDrawer({
           ...(untrustedReply ? { untrustedReply } : {}),
         },
         output: "cell",
-        selection: selected ? bodyDraft.slice(start, end) : null,
+        selection: selected ? curBody.text.slice(start, end) : null,
         anchor: {
           selected,
-          before: bodyDraft.slice(0, start),
-          after: bodyDraft.slice(end),
+          before: curBody.text.slice(0, start),
+          after: curBody.text.slice(end),
         },
       };
       await sendChat({
@@ -396,8 +520,11 @@ export function TableComposeDrawer({
         subject: { kind: "table", id: table.id, path: table.name },
         onCreated: (newId) => setConvId(newId),
         onAccepted: (cid, messageId) => {
+          // P2-04: ignore late acceptance if the user already cancelled this request!
+          if (activeRequestIdRef.current !== reqId) return;
           accepted = true;
           setPending({
+            reqId,
             convId: cid,
             messageId,
             tableId: table.id,
@@ -408,28 +535,37 @@ export function TableComposeDrawer({
             editGen,
             start,
             end,
-            beforeFull: bodyDraft,
+            beforeFull: curBody.text,
             sawRun: false,
           });
         },
       });
-      if (!accepted) {
+      if (activeRequestIdRef.current === reqId && !accepted) {
+        activeRequestIdRef.current = null;
         setBusy(false);
         setProblem(t("消息发送失败，原稿未修改，请重试。"));
       }
     } catch (e) {
-      setProblem(errorText(e));
-      setBusy(false);
+      if (activeRequestIdRef.current === reqId) {
+        activeRequestIdRef.current = null;
+        setProblem(errorText(e));
+        setBusy(false);
+      }
     }
   };
 
   const applyConflictCandidate = async () => {
     if (!activeConflict || !bodyCol) return;
     const prev = bodyDraft;
+    const k = cellKey(row.id, bodyCol);
+    const liveRow = rowsRef.current.find((r) => r.id === row.id);
+    const targetRev = liveRow?.rev ?? bodyState.baseRev;
     try {
-      const res = await saveCell(row.id, bodyCol, activeConflict.candidate, currentRevFor(row.id));
-      setBodyDraft(activeConflict.candidate);
-      setUndoBuf((m) => ({ ...m, [activeBodyKey]: { beforeText: prev, appliedRev: res?.row?.rev } }));
+      const res = await saveCell(row.id, bodyCol, activeConflict.candidate, targetRev);
+      setUndoBuf((m) => ({
+        ...m,
+        [activeBodyKey]: { beforeText: prev, appliedRev: res?.row?.rev, editGen: editGenRef.current[k] ?? 0 },
+      }));
       setConflict(null);
       toast(t("已采纳助理候选稿（可撤销）"));
     } catch (e) {
@@ -439,10 +575,14 @@ export function TableComposeDrawer({
 
   const undoLastAi = async () => {
     if (!activeUndo || !bodyCol) return;
+    const k = cellKey(row.id, bodyCol);
+    if ((editGenRef.current[k] ?? 0) !== activeUndo.editGen) {
+      setProblem(t("正文在助理修改后已有新编辑，无法直接撤销"));
+      return;
+    }
     setProblem("");
     try {
-      await saveCell(row.id, bodyCol, activeUndo.beforeText, activeUndo.appliedRev ?? currentRevFor(row.id));
-      setBodyDraft(activeUndo.beforeText);
+      await saveCell(row.id, bodyCol, activeUndo.beforeText, activeUndo.appliedRev ?? bodyState.baseRev);
       setUndoBuf((m) => {
         const copy = { ...m };
         delete copy[activeBodyKey];
@@ -514,7 +654,13 @@ export function TableComposeDrawer({
         </div>
 
         <div className="mail-actions" style={{ marginTop: 0 }}>
-          <select className="input" style={{ flex: 1 }} value={subjectCol} onChange={(e) => setSubjectCol(e.target.value)}>
+          <select
+            className="input"
+            style={{ flex: 1 }}
+            disabled={saving}
+            value={subjectCol}
+            onChange={(e) => void switchColumn("subject", e.target.value)}
+          >
             <option value="">{t("选择主题列")}</option>
             {cols.map((c) => (
               <option key={c.id} value={c.id}>
@@ -522,7 +668,13 @@ export function TableComposeDrawer({
               </option>
             ))}
           </select>
-          <select className="input" style={{ flex: 1 }} value={bodyCol} onChange={(e) => setBodyCol(e.target.value)}>
+          <select
+            className="input"
+            style={{ flex: 1 }}
+            disabled={saving}
+            value={bodyCol}
+            onChange={(e) => void switchColumn("body", e.target.value)}
+          >
             <option value="">{t("选择正文列")}</option>
             {cols.map((c) => (
               <option key={c.id} value={c.id}>
@@ -538,14 +690,13 @@ export function TableComposeDrawer({
             className="input"
             disabled={!subjectCol}
             value={subjectDraft}
-            onChange={(e) => {
-              if (subjectCol) {
-                const k = cellKey(row.id, subjectCol);
-                editGenRef.current[k] = (editGenRef.current[k] ?? 0) + 1;
+            onChange={(e) => subjectCol && updateLocalDraft(row, subjectCol, e.target.value)}
+            onBlur={() => {
+              const d = subjectCol ? draftsRef.current[cellKey(row.id, subjectCol)] : undefined;
+              if (subjectCol && d?.dirty) {
+                void saveCell(row.id, subjectCol, d.text, d.baseRev).catch((e) => setProblem(errorText(e)));
               }
-              setSubjectDraft(e.target.value);
             }}
-            onBlur={() => void (subjectCol && saveCell(row.id, subjectCol, subjectDraft).catch((e) => setProblem(errorText(e))))}
           />
         </label>
 
@@ -592,17 +743,16 @@ export function TableComposeDrawer({
             rows={8}
             disabled={!bodyCol}
             value={bodyDraft}
-            onChange={(e) => {
-              if (bodyCol) {
-                const k = cellKey(row.id, bodyCol);
-                editGenRef.current[k] = (editGenRef.current[k] ?? 0) + 1;
-              }
-              setBodyDraft(e.target.value);
-            }}
+            onChange={(e) => bodyCol && updateLocalDraft(row, bodyCol, e.target.value)}
             onSelect={(e) =>
               setSelRange({ start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })
             }
-            onBlur={() => void (bodyCol && saveCell(row.id, bodyCol, bodyDraft).catch((e) => setProblem(errorText(e))))}
+            onBlur={() => {
+              const d = bodyCol ? draftsRef.current[cellKey(row.id, bodyCol)] : undefined;
+              if (bodyCol && d?.dirty) {
+                void saveCell(row.id, bodyCol, d.text, d.baseRev).catch((e) => setProblem(errorText(e)));
+              }
+            }}
             placeholder={t("可手工起草，也可划选任意句子让下方助理局部改写（与笔记编辑同一套锚点协议）")}
           />
         )}
@@ -650,6 +800,7 @@ export function TableComposeDrawer({
               <button
                 className="btn sm ghost"
                 onClick={() => {
+                  activeRequestIdRef.current = null;
                   setPending(null);
                   setBusy(false);
                 }}

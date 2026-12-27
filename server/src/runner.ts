@@ -41,6 +41,31 @@ import { EXECUTION_MODES, type ExecutionMode } from "./types";
 
 export { estimateTokens, shrinkOldToolResults };
 
+// P1-15: explicit offline read-only allowlist when drafting/revising a table cell (output="cell" + anchor),
+// preventing external network exfiltration or side-effect tool execution even if untrustedReply is present.
+export const CELL_EDIT_READONLY_TOOLS = new Set([
+  "table_list",
+  "table_query",
+  "note_list",
+  "note_read",
+  "note_search",
+  "memory_search",
+]);
+
+export function filterVisibleTools(
+  tools: AgentToolDef[],
+  opts: { planReadOnly: boolean; cellAnchorReadOnly: boolean; allowQuestionCard: boolean },
+): AgentToolDef[] {
+  return tools.filter((t) => {
+    if (!opts.allowQuestionCard && t.name === ASK_USER_QUESTION_TOOL) return false;
+    if (opts.cellAnchorReadOnly) {
+      return !t.sideEffect && !t.external && CELL_EDIT_READONLY_TOOLS.has(t.name);
+    }
+    if (opts.planReadOnly && t.sideEffect) return false;
+    return true;
+  });
+}
+
 export function normalizeExecutionMode(mode: unknown): ExecutionMode | undefined {
   if (typeof mode !== "string" || mode === "default") return undefined;
   return (EXECUTION_MODES as readonly string[]).includes(mode) ? (mode as ExecutionMode) : undefined;
@@ -686,10 +711,18 @@ export class Runner {
     });
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
+    if (trigger?.context?.table?.untrustedReply && !run.tainted) {
+      run.tainted = true;
+      this.store.saveRun(run);
+    }
     const cellAnchorReadOnly = trigger?.context?.output === "cell" && !!trigger.context.anchor;
     const planReadOnly = run.executionMode === "plan" || cellAnchorReadOnly;
     const allowQuestionCard = run.trigger !== "scheduled" && this.supportsQuestionCard(convId);
-    const visibleTools = tools.filter((t) => (!planReadOnly || !t.sideEffect) && (allowQuestionCard || t.name !== ASK_USER_QUESTION_TOOL));
+    const visibleTools = filterVisibleTools(tools, {
+      planReadOnly,
+      cellAnchorReadOnly,
+      allowQuestionCard,
+    });
     const specs = visibleTools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
     const withoutUploads = specs.filter(t => t.name !== "read_attachment");
     const canReadUploads = withoutUploads.length !== specs.length;

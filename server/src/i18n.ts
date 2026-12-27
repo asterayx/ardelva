@@ -94,8 +94,13 @@ export function trError(lang: Lang, msg: string, depth = 0): string {
 }
 
 /// 出口翻译的字段：出错消息和服务写下的说明（不含笔记、对话等用户数据）
-const MESSAGE_KEYS = new Set(["error", "notice", "lastError", "degraded", "reason", "pausedReason", "reply_intent", "detail"]);
+const MESSAGE_KEYS = new Set(["error", "notice", "lastError", "degraded", "reason", "pausedReason", "pause_reason", "reply_intent", "detail"]);
 const MESSAGE_ARRAY_KEYS = new Set(["errors", "warnings", "blockedReasons"]);
+const LOCALIZABLE_KEY_RE = new RegExp(`"(${[...MESSAGE_KEYS, ...MESSAGE_ARRAY_KEYS].join("|")})":`);
+
+export function hasLocalizableMessageKey(jsonText: string): boolean {
+  return LOCALIZABLE_KEY_RE.test(jsonText);
+}
 
 /// HTTP 返回的 JSON 里，出错消息字段（含日历、邮箱、会议、运行记录里保存的出错原因）翻译成用户的语言；其他字段不动
 export function localizeJSON(lang: Lang, data: unknown, depth = 0): unknown {
