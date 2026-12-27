@@ -46,8 +46,17 @@ final class Recorder {
     @ObservationIgnored private var sleepObserver: NSObjectProtocol?
     @ObservationIgnored private var tapRestartTask: Task<Void, Never>?
     @ObservationIgnored private var engineRestartTask: Task<Void, Never>?
+    @ObservationIgnored private var micHealthTask: Task<Void, Never>?
     @ObservationIgnored private var captureGen = 0
+    @ObservationIgnored private var capturing = false
+    @ObservationIgnored private var engineConfigChangedDuringStart = false
     @ObservationIgnored private var voiceProcessing = false
+    @ObservationIgnored private var vpDisabledForSession = false
+    @ObservationIgnored private var micPlainRetryCount = 0
+    @ObservationIgnored private var vpRestartTimestamps: [Date] = []
+    @ObservationIgnored private var outputActiveTicks = 0
+    @ObservationIgnored private var tickCounter = 0
+    @ObservationIgnored private var outputProbeInFlight = false
     /// 引擎上一次起不来时系统给的原始错误（带错误码）
     @ObservationIgnored private var lastEngineError: Error?
 
@@ -111,6 +120,14 @@ final class Recorder {
     private func startCapture(_ m: Meeting, owner: String) async throws {
         captureGen += 1
         let gen = captureGen
+        capturing = true
+        engineConfigChangedDuringStart = false
+        vpDisabledForSession = false
+        micPlainRetryCount = 0
+        vpRestartTimestamps = []
+        outputActiveTicks = 0
+        tickCounter = 0
+        outputProbeInFlight = false
         session = String(UUID().uuidString.prefix(8)).lowercased()
         startedAt = Date()
         now = startedAt
@@ -118,26 +135,40 @@ final class Recorder {
         let dir = Uploader.shared.directory
         let start = Int64(startedAt.timeIntervalSince1970 * 1000)
         let meetingId = m.id, session = session
-        let make = { (track: String) in
-            TrackWriter(track: track, directory: dir) { seg in
+        let makeSystemWriter = {
+            TrackWriter(track: "others", directory: dir) { seg in
                 // 在写入线程上同步记下这一段（退出 App 时最后一段也能进队列），再回主线程开始上传
                 // 整段都很安静（低于约 -50 dB）或太短的不传
                 if seg.peak < 0.003 || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
-                let saved = Uploader.writeMeta(seg.url, .init(owner: owner, meetingId: meetingId, session: session, track: track, seq: seg.seq,
+                let saved = Uploader.writeMeta(seg.url, .init(owner: owner, meetingId: meetingId, session: session, track: "others", seq: seg.seq,
                                                   at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start,
                                                   duration: Int(seg.duration * 1000)))
                 Task { @MainActor in Uploader.shared.enqueued(saved: saved) }
             }
         }
 
+        // 回声消除（VoiceProcessingIO）会同时绑定默认输出设备；在无其他会议/音频播放的本地麦克风录音时不仅无益，
+        // 还会压低现场人声、触发蓝牙切换并容易与 SystemAudioTap 聚合设备互相打断导致静音。
+        // 仅在检测到有其他 App 正在播放声音或活跃会议占用麦克风时才尝试开启回声消除，无需用户手动切换模式。
+        let probe = (try? await RecorderAudioQueue.perform {
+            StartupAudioProbe(otherAppOutput: SystemAudioTap.otherAppOutputInUse(),
+                              micProcesses: SystemAudioTap.processesUsingMicrophone())
+        }) ?? StartupAudioProbe(otherAppOutput: false, micProcesses: [])
+        guard captureGen == gen else { throw CancellationError() }
+        let hasExternalAudio = probe.otherAppOutput || MeetingWatcher.activeMeetingApp(from: probe.micProcesses) != nil
+        let initialWantVP = echoCancellation && hasExternalAudio
+        if !hasExternalAudio {
+            vpDisabledForSession = true
+        }
+
         // 先启动麦克风引擎（再建 SystemAudioTap 聚合设备），避免旁路聚合设备抢先干扰 VoiceProcessingIO 配对默认输入/输出
         let slot = MicWriterSlot()
         micSlot = slot
-        try await startEngine(wantVP: echoCancellation, slot: slot, gen: gen)
+        try await startEngine(wantVP: initialWantVP, slot: slot, gen: gen)
         guard captureGen == gen else { throw CancellationError() }
 
         // 系统声音：录不了就只录麦克风
-        let sys = make("others")
+        let sys = makeSystemWriter()
         let tapRef = tap
         do {
             try await RecorderAudioQueue.perform {
@@ -155,17 +186,37 @@ final class Recorder {
             self.error = String(localized: "录不了电脑播放的声音，这次只录麦克风：\(error.localizedDescription)")
         }
 
-        let micWriter = make(withSystem ? "me" : "room")
+        // 纯本地麦克风录音（系统旁路未收到任何电脑声音）按 "room" 轨上传，服务端立即转写而不等待 60 秒回声窗口；
+        // 一旦收到电脑播放的会议声音，自动切为 "me" 轨与 "others" 分轨去回声
+        let sysForTrack: TrackWriter? = withSystem ? sys : nil
+        let micWriter = TrackWriter(track: "mic", directory: dir) { seg in
+            if seg.peak < 0.003 || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
+            let track = (sysForTrack?.heardAnything == true) ? "me" : "room"
+            let saved = Uploader.writeMeta(seg.url, .init(owner: owner, meetingId: meetingId, session: session, track: track, seq: seg.seq,
+                                              at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start,
+                                              duration: Int(seg.duration * 1000)))
+            Task { @MainActor in Uploader.shared.enqueued(saved: saved) }
+        }
         mic = micWriter
         slot.set(micWriter)
 
-        // 若系统声音没录上且开了回声消除，改回纯麦克风模式以免现场人声被抑制
-        if !withSystem && voiceProcessing {
+        // 启动 SystemAudioTap 聚合设备期间，Core Audio 可能触发 AVAudioEngineConfigurationChange 并自动停掉引擎
+        // （此时 meeting 尚未赋值、isRecording 仍为 false）；核查引擎是否仍在运行，被打断则干净重建为纯输入引擎
+        let engineBox = engine.map(EngineBox.init)
+        let engineRunning = (try? await RecorderAudioQueue.perform { engineBox?.engine.isRunning == true }) ?? false
+        guard captureGen == gen else { throw CancellationError() }
+        if (!withSystem && voiceProcessing) || engineConfigChangedDuringStart || !engineRunning {
+            if voiceProcessing && (engineConfigChangedDuringStart || !engineRunning) {
+                vpDisabledForSession = true
+                Self.log.error("mic engine interrupted during SystemAudioTap start (configChanged=\(self.engineConfigChangedDuringStart), running=\(engineRunning)); falling back to plain input")
+            }
+            engineConfigChangedDuringStart = false
             try await startEngine(wantVP: false, slot: slot, gen: gen)
             guard captureGen == gen else { throw CancellationError() }
         }
 
         meeting = m
+        scheduleMicHealthCheck(gen: gen)
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             Task { @MainActor in Recorder.shared.tick() }
         }
@@ -183,11 +234,21 @@ final class Recorder {
 
     private func stopCapture() {
         captureGen += 1
+        capturing = false
+        engineConfigChangedDuringStart = false
+        vpDisabledForSession = false
+        micPlainRetryCount = 0
+        vpRestartTimestamps = []
+        outputActiveTicks = 0
+        tickCounter = 0
+        outputProbeInFlight = false
         AppHandoff.stopped(meeting?.id)
         tapRestartTask?.cancel()
         tapRestartTask = nil
         engineRestartTask?.cancel()
         engineRestartTask = nil
+        micHealthTask?.cancel()
+        micHealthTask = nil
         timer?.invalidate(); timer = nil
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         sleepObserver = nil
@@ -223,6 +284,7 @@ final class Recorder {
         } catch where wantVP && !(error is CancellationError) {
             // 回声消除起不来（报 -10877 / -10875 之类：输入输出采样率不匹配、蓝牙耳机或会议软件占用回声消除）：
             // 用全新引擎干净回退到无回声消除模式，把错误码和设备记入日志
+            vpDisabledForSession = true
             let detail = diagnostics(error)
             Self.log.error("voice processing failed: \(detail, privacy: .public)")
             try await startEngine(voiceProcessing: false, slot: slot, gen: gen)
@@ -250,6 +312,7 @@ final class Recorder {
                     old.inputNode.removeTap(onBus: 0)
                     old.stop()
                 }
+                slot.resetStats()
                 return try Self.buildAndStartEngine(voiceProcessing: wantVP, slot: slot)
             }
         } catch {
@@ -267,9 +330,9 @@ final class Recorder {
         }
         self.engine = result.engine
         self.voiceProcessing = result.voiceProcessing
-        // 麦克风换了（插拔耳机）：防抖后重建引擎
+        // 麦克风换了（插拔耳机、或启动期间被系统音频聚合设备打断）：记录或防抖后重建引擎
         engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: result.engine, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.scheduleRestartEngine() }
+            Task { @MainActor in self?.handleEngineConfigChange() }
         }
     }
 
@@ -325,21 +388,88 @@ final class Recorder {
         return EngineBox(engine: current)
     }
 
+    private func handleEngineConfigChange() {
+        if isRecording {
+            scheduleRestartEngine()
+        } else if capturing {
+            engineConfigChangedDuringStart = true
+        }
+    }
+
     private func scheduleRestartEngine() {
         guard isRecording else { return }
+        if voiceProcessing {
+            let now = Date()
+            vpRestartTimestamps = vpRestartTimestamps.filter { now.timeIntervalSince($0) < 5 }
+            vpRestartTimestamps.append(now)
+            if vpRestartTimestamps.count >= 2 {
+                vpDisabledForSession = true
+                Self.log.error("repeated AVAudioEngineConfigurationChange while voiceProcessing enabled; disabling voice processing for session")
+            }
+        }
         let gen = captureGen
         engineRestartTask?.cancel()
         engineRestartTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, let self, self.captureGen == gen, self.isRecording, let slot = self.micSlot else { return }
             do {
-                try await self.startEngine(wantVP: self.echoCancellation && self.withSystem, slot: slot, gen: gen)
+                let wantVP = self.echoCancellation && self.withSystem && !self.vpDisabledForSession
+                try await self.startEngine(wantVP: wantVP, slot: slot, gen: gen)
+                guard self.captureGen == gen, self.isRecording else { return }
+                self.scheduleMicHealthCheck(gen: gen)
             } catch is CancellationError {
                 return
             } catch {
                 guard self.captureGen == gen, self.isRecording else { return }
                 self.error = error.localizedDescription
                 self.stop()
+            }
+        }
+    }
+
+    /// 启动或重建麦克风引擎后检查 2.5 秒内是否真的收到麦克风音频；
+    /// 若 VoiceProcessingIO 静默卡死/输出全零（或与系统音频旁路冲突），自动切回纯输入模式，无需用户干预
+    private func scheduleMicHealthCheck(gen: Int) {
+        micHealthTask?.cancel()
+        micHealthTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, let self, self.captureGen == gen, self.isRecording, let slot = self.micSlot else { return }
+            let stats = slot.stats()
+            let engineBox = self.engine.map(EngineBox.init)
+            let running = (try? await RecorderAudioQueue.perform { engineBox?.engine.isRunning == true }) ?? false
+            guard !Task.isCancelled, self.captureGen == gen, self.isRecording else { return }
+
+            if self.voiceProcessing && (!running || stats.callbacks == 0 || !stats.heardNonZero) {
+                self.vpDisabledForSession = true
+                Self.log.error("mic health check failed with voice processing (running=\(running), callbacks=\(stats.callbacks), nonZero=\(stats.heardNonZero)); restarting without voice processing; \(SystemAudioTap.deviceSummary(), privacy: .public)")
+                do {
+                    try await self.startEngine(wantVP: false, slot: slot, gen: gen)
+                    guard self.captureGen == gen, self.isRecording else { return }
+                    self.scheduleMicHealthCheck(gen: gen)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard self.captureGen == gen, self.isRecording else { return }
+                    self.error = error.localizedDescription
+                    self.stop()
+                }
+                return
+            }
+
+            if !self.voiceProcessing && (!running || stats.callbacks == 0), self.micPlainRetryCount < 1 {
+                self.micPlainRetryCount += 1
+                Self.log.error("mic health check failed without voice processing (running=\(running), callbacks=\(stats.callbacks)); retrying once; \(SystemAudioTap.deviceSummary(), privacy: .public)")
+                do {
+                    try await self.startEngine(wantVP: false, slot: slot, gen: gen)
+                    guard self.captureGen == gen, self.isRecording else { return }
+                    self.scheduleMicHealthCheck(gen: gen)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard self.captureGen == gen, self.isRecording else { return }
+                    self.error = error.localizedDescription
+                    self.stop()
+                }
             }
         }
     }
@@ -383,8 +513,27 @@ final class Recorder {
         now = Date()
         micLevel = mic?.level ?? 0
         systemLevel = system?.level ?? 0
-        // 录了 20 秒还一点系统声音都没有：多半是没给「系统录音」权限（没权限时系统只给静音，不报错）
-        if let system, now.timeIntervalSince(startedAt) > 20 { systemSilent = !system.heardAnything }
+        tickCounter += 1
+        // 仅在别的 App 确实在播放声音、却持续 20 秒仍未收到系统音频时提示去开「系统录音」权限
+        // （没权限时系统只给静音不报错；无会议纯本地录麦克风时不误报）
+        if let system {
+            if system.heardAnything {
+                systemSilent = false
+            } else if !systemSilent, tickCounter % 10 == 0, !outputProbeInFlight {
+                outputProbeInFlight = true
+                let gen = captureGen
+                Task { [weak self] in
+                    let active = (try? await RecorderAudioQueue.perform { SystemAudioTap.otherAppOutputInUse() }) ?? false
+                    guard let self else { return }
+                    self.outputProbeInFlight = false
+                    guard self.captureGen == gen, self.isRecording, let sys = self.system, !sys.heardAnything else { return }
+                    if active {
+                        self.outputActiveTicks += 1
+                        if self.outputActiveTicks >= 20 { self.systemSilent = true }
+                    }
+                }
+            }
+        }
     }
 
     static func defaultTitle(_ app: String?) -> String {
@@ -423,19 +572,98 @@ private enum RecorderAudioQueue {
     }
 }
 
-/// 线程安全的麦克风写入槽位：先启动 AVAudioEngine、待 SystemAudioTap 结果确定后再绑定 "me" / "room" 写入器
+/// 线程安全的麦克风写入槽位：先启动 AVAudioEngine、待 SystemAudioTap 结果确定后再绑定写入器，并统计回调健康状态
 private final class MicWriterSlot: @unchecked Sendable {
+    struct Stats: Sendable {
+        var callbacks: Int
+        var heardNonZero: Bool
+    }
+
     private let lock = NSLock()
     private var writer: TrackWriter?
+    private var callbacks = 0
+    private var heardNonZero = false
 
     func set(_ next: TrackWriter?) {
         lock.withLock { writer = next }
     }
 
+    func resetStats() {
+        lock.withLock {
+            callbacks = 0
+            heardNonZero = false
+        }
+    }
+
+    func stats() -> Stats {
+        lock.withLock { Stats(callbacks: callbacks, heardNonZero: heardNonZero) }
+    }
+
     func append(_ buffer: AVAudioPCMBuffer, firstChannelOnly: Bool) {
-        let current = lock.withLock { writer }
+        let (current, alreadyHeard) = lock.withLock { () -> (TrackWriter?, Bool) in
+            callbacks += 1
+            return (writer, heardNonZero)
+        }
+        if !alreadyHeard, Self.hasNonZeroSample(buffer, firstChannelOnly: firstChannelOnly) {
+            lock.withLock { heardNonZero = true }
+        }
         current?.append(buffer, firstChannelOnly: firstChannelOnly)
     }
+
+    private static func hasNonZeroSample(_ b: AVAudioPCMBuffer, firstChannelOnly: Bool) -> Bool {
+        let n = Int(b.frameLength)
+        let channels = Int(b.format.channelCount)
+        guard n > 0, channels > 0 else { return false }
+        let use = firstChannelOnly ? 1 : min(channels, 2)
+        if let data = b.floatChannelData {
+            if b.format.isInterleaved {
+                let p = data[0]
+                for i in 0..<n {
+                    for c in 0..<use where p[i * channels + c] != 0 { return true }
+                }
+            } else {
+                for c in 0..<use {
+                    let p = data[c]
+                    for i in 0..<n where p[i] != 0 { return true }
+                }
+            }
+            return false
+        }
+        if let data = b.int16ChannelData {
+            if b.format.isInterleaved {
+                let p = data[0]
+                for i in 0..<n {
+                    for c in 0..<use where p[i * channels + c] != 0 { return true }
+                }
+            } else {
+                for c in 0..<use {
+                    let p = data[c]
+                    for i in 0..<n where p[i] != 0 { return true }
+                }
+            }
+            return false
+        }
+        if let data = b.int32ChannelData {
+            if b.format.isInterleaved {
+                let p = data[0]
+                for i in 0..<n {
+                    for c in 0..<use where p[i * channels + c] != 0 { return true }
+                }
+            } else {
+                for c in 0..<use {
+                    let p = data[c]
+                    for i in 0..<n where p[i] != 0 { return true }
+                }
+            }
+            return false
+        }
+        return false
+    }
+}
+
+private struct StartupAudioProbe: Sendable {
+    let otherAppOutput: Bool
+    let micProcesses: [SystemAudioTap.AudioClientProcess]
 }
 
 private struct EngineBox: @unchecked Sendable {
