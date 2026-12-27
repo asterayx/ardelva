@@ -389,13 +389,34 @@ export function MailCampaigns({
                 </select>
               </label>
               {!common && (
-                <label className="field">
-                  <span>{t("开发步骤")}</span>
-                  <select className="input" value={step} onChange={(e) => setStep(Number(e.target.value))}>
-                    <option value={1}>{t("Step 1 · 首封开发信")}</option>
-                    <option value={2}>{t("Step 2 · 二次跟进（同线程且自动跳过已回复客户）")}</option>
-                  </select>
-                </label>
+                <>
+                  <label className="field">
+                    <span>{t("开发步骤")}</span>
+                    <select className="input" value={step} onChange={(e) => setStep(Number(e.target.value))}>
+                      <option value={1}>{t("Step 1 · 首封开发信")}</option>
+                      <option value={2}>{t("Step 2 · 二次跟进（同线程且自动跳过已回复客户）")}</option>
+                    </select>
+                  </label>
+                  {step > 1 && (
+                    <label className="field">
+                      <span>{t("关联父活动（须与首封使用同一发件渠道）")}</span>
+                      <select
+                        className="input"
+                        value={parentCampaign}
+                        onChange={(e) => setParentCampaign(e.target.value)}
+                      >
+                        <option value="">{t("请选择首封开发活动")}</option>
+                        {(setup?.campaigns ?? [])
+                          .filter((a) => a.purpose === "outreach" && !a.proof && (a.sent ?? 0) > 0)
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.title} ({a.id.slice(0, 8)})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  )}
+                </>
               )}
               {common && (
                 <>

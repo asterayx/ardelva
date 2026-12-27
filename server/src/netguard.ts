@@ -213,6 +213,12 @@ async function queryDnsGuard(guardURL: string, host: string, signal?: AbortSigna
   return data.addresses.filter((a): a is string => typeof a === "string" && a.length > 0);
 }
 
+/// 判断该主机是否已被 ALLOW_PRIVATE_HOSTS 明确放行（用于私有化部署按主机决定是否强制 DNS 守卫）
+export function isPrivateHostAllowed(hostname: string): boolean {
+  const c = canonicalizeHost(hostname);
+  return !c.invalid && allowed(c.host, c.raw);
+}
+
 /// 私有化部署下额外校验域名的 DNS 解析结果，防止 127.0.0.1.nip.io 或 DNS 重绑定绕过主机名检查
 export async function assertPublicResolvedHost(hostname: string, signal?: AbortSignal): Promise<void> {
   assertPublicHost(hostname);

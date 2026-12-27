@@ -32,6 +32,7 @@ function cellKey(rowId: string, colId: string) {
 interface CellDraft {
   text: string;
   baseRev: number;
+  serverValAtStart: string;
   dirty: boolean;
 }
 
@@ -105,6 +106,7 @@ export function TableComposeDrawer({
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const [problem, setProblem] = useState("");
   const [convId, setConvId] = useState<string | undefined>();
   const [undoBuf, setUndoBuf] = useState<Record<string, UndoEntry>>({});
@@ -117,28 +119,34 @@ export function TableComposeDrawer({
   const row = rows[safeIndex];
   const cell = (r: RowOut | undefined, colId: string) => (r && colId ? String(r.values[colId] ?? "") : "");
 
-  // P1-13 & P1-14: maintain per-cell drafts keyed by `${rowId}:${colId}` with immutable baseline `baseRev`
-  // captured when editing begins. Untouched cells auto-sync remote updates; dirty cells keep their original
-  // `baseRev` so server CAS (409) protects remote changes and column switches never drop unsaved drafts.
+  // P1-13 & P1-14: per-cell drafts with immutable baseline `baseRev` + `serverValAtStart`.
+  // Saves serialize per row so editing subject & body on the same row advances sibling baseRev
+  // ONLY when the server receipt confirms the sibling field is unchanged on the server.
   const [drafts, setDrafts] = useState<Record<string, CellDraft>>({});
   const draftsRef = useRef<Record<string, CellDraft>>(drafts);
   draftsRef.current = drafts;
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
-  const activeRowIdRef = useRef(row?.id);
-  activeRowIdRef.current = row?.id;
-  const activeBodyColRef = useRef(bodyCol);
-  activeBodyColRef.current = bodyCol;
+  const confirmedRowsRef = useRef<Map<string, RowOut>>(new Map());
+  const committingRef = useRef(false);
   const editGenRef = useRef<Record<string, number>>({});
   const latestSeqRef = useRef<number | undefined>(sourceSeq);
-  const inflightRef = useRef<Map<string, Promise<{ row?: RowOut; seq?: number } | undefined>>>(new Map());
+  const rowInflightRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const requestSeqRef = useRef(0);
   const activeRequestIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (typeof sourceSeq === "number") latestSeqRef.current = sourceSeq;
   }, [sourceSeq]);
+
+  // Keep confirmedRowsRef synchronized with fresher server rows from props.
+  useEffect(() => {
+    for (const r of rows) {
+      const prev = confirmedRowsRef.current.get(r.id);
+      if (!prev || prev.rev <= r.rev) confirmedRowsRef.current.set(r.id, r);
+    }
+  }, [rows]);
 
   // Sync non-dirty cached drafts when server row values/rev advance; never clobber dirty drafts or silently bump baseRev.
   useEffect(() => {
@@ -152,10 +160,10 @@ export function TableComposeDrawer({
         const cur = prev[k];
         const serverVal = cell(row, colId);
         if (!cur) {
-          next[k] = { text: serverVal, baseRev: row.rev, dirty: false };
+          next[k] = { text: serverVal, baseRev: row.rev, serverValAtStart: serverVal, dirty: false };
           changed = true;
         } else if (!cur.dirty && (cur.text !== serverVal || cur.baseRev !== row.rev)) {
-          next[k] = { text: serverVal, baseRev: row.rev, dirty: false };
+          next[k] = { text: serverVal, baseRev: row.rev, serverValAtStart: serverVal, dirty: false };
           changed = true;
         }
       }
@@ -177,25 +185,28 @@ export function TableComposeDrawer({
 
   const readDraft = useCallback(
     (r: RowOut | undefined, colId: string): CellDraft => {
-      if (!r || !colId) return { text: "", baseRev: 0, dirty: false };
+      if (!r || !colId) return { text: "", baseRev: 0, serverValAtStart: "", dirty: false };
       const k = cellKey(r.id, colId);
       const cached = draftsRef.current[k];
       if (cached) return cached;
-      return { text: cell(r, colId), baseRev: r.rev, dirty: false };
+      const serverVal = cell(r, colId);
+      return { text: serverVal, baseRev: r.rev, serverValAtStart: serverVal, dirty: false };
     },
     [],
   );
 
   const updateLocalDraft = useCallback((r: RowOut, colId: string, nextText: string) => {
+    // P1-14: prevent mid-commit edits while transitioning to approve / row switch / close.
+    if (committingRef.current) return;
     const k = cellKey(r.id, colId);
     editGenRef.current[k] = (editGenRef.current[k] ?? 0) + 1;
     setDrafts((prev) => {
       const existing = prev[k];
-      const baseRev = existing ? existing.baseRev : r.rev;
       const serverVal = cell(r, colId);
-      // Dirty stays true if text differs from server OR if baseRev already diverged from latest r.rev
+      const baseRev = existing ? existing.baseRev : r.rev;
+      const serverValAtStart = existing ? existing.serverValAtStart : serverVal;
       const dirty = nextText !== serverVal || baseRev !== r.rev;
-      const next = { ...prev, [k]: { text: nextText, baseRev, dirty } };
+      const next = { ...prev, [k]: { text: nextText, baseRev, serverValAtStart, dirty } };
       draftsRef.current = next;
       return next;
     });
@@ -210,17 +221,17 @@ export function TableComposeDrawer({
     ): Promise<{ row?: RowOut; seq?: number } | undefined> => {
       if (!colId) return undefined;
       const k = cellKey(rowId, colId);
-      const existing = inflightRef.current.get(k);
-      if (existing) {
+      // P1-13: serialize writes per ROW so subject & body saves on the same row coordinate revisions cleanly.
+      const prevRowTask = rowInflightRef.current.get(rowId);
+      if (prevRowTask) {
         try {
-          await existing;
+          await prevRowTask;
         } catch {
           /* allow subsequent save attempt to proceed or report error */
         }
       }
-      const propRow = rowsRef.current.find((r) => r.id === rowId);
+      const propRow = confirmedRowsRef.current.get(rowId) ?? rowsRef.current.find((r) => r.id === rowId);
       const currentDraft = draftsRef.current[k];
-      // P1-13 A: NEVER silently upgrade a dirty draft's baseline rev to a newer remote rev!
       const expectedRev =
         expectedRevOverride ??
         (currentDraft ? currentDraft.baseRev : propRow?.rev);
@@ -232,7 +243,7 @@ export function TableComposeDrawer({
         propRow &&
         currentDraft.baseRev === propRow.rev
       ) {
-        return { seq: latestSeqRef.current };
+        return { row: propRow, seq: latestSeqRef.current };
       }
       const genAtStart = editGenRef.current[k] ?? 0;
       const task = (async () => {
@@ -240,19 +251,39 @@ export function TableComposeDrawer({
         try {
           const res = await onSave(rowId, colId, value, expectedRev);
           const nextRev = res.row?.rev ?? (expectedRev !== undefined ? expectedRev + 1 : 0);
+          if (res.row) {
+            confirmedRowsRef.current.set(rowId, res.row);
+          } else if (propRow) {
+            confirmedRowsRef.current.set(rowId, {
+              ...propRow,
+              rev: nextRev,
+              values: { ...propRow.values, [colId]: value },
+            });
+          }
           if (typeof res.seq === "number") latestSeqRef.current = res.seq;
-          // Update baseline rev for ALL non-dirty drafts on the same row, and for this cell if user didn't edit mid-flight.
+          // Coordinate sibling columns on the same row:
+          // - Non-dirty siblings safely advance to nextRev.
+          // - Dirty siblings advance to nextRev ONLY when the server receipt confirms the sibling column
+          //   still equals `serverValAtStart` (meaning ONLY our own write to `colId` bumped the row rev).
           setDrafts((prev) => {
             const copy = { ...prev };
             const editedDuringSave = (editGenRef.current[k] ?? 0) !== genAtStart;
             if (editedDuringSave && copy[k]) {
-              copy[k] = { ...copy[k], baseRev: nextRev, dirty: true };
+              copy[k] = { ...copy[k], baseRev: nextRev, serverValAtStart: value, dirty: true };
             } else {
-              copy[k] = { text: value, baseRev: nextRev, dirty: false };
+              copy[k] = { text: value, baseRev: nextRev, serverValAtStart: value, dirty: false };
             }
+            const confirmed = res.row ?? confirmedRowsRef.current.get(rowId);
             for (const key of Object.keys(copy)) {
-              if (key !== k && key.startsWith(`${rowId}:`) && !copy[key].dirty) {
-                copy[key] = { ...copy[key], baseRev: nextRev };
+              if (key === k || !key.startsWith(`${rowId}:`)) continue;
+              const siblingCol = key.slice(rowId.length + 1);
+              const sib = copy[key];
+              const confirmedSibVal = confirmed ? String(confirmed.values[siblingCol] ?? "") : undefined;
+              if (!sib.dirty) {
+                const synced = confirmedSibVal ?? sib.text;
+                copy[key] = { text: synced, baseRev: nextRev, serverValAtStart: synced, dirty: false };
+              } else if (confirmedSibVal !== undefined && confirmedSibVal === sib.serverValAtStart) {
+                copy[key] = { ...sib, baseRev: nextRev };
               }
             }
             draftsRef.current = copy;
@@ -263,11 +294,11 @@ export function TableComposeDrawer({
           setSaving(false);
         }
       })();
-      inflightRef.current.set(k, task);
+      rowInflightRef.current.set(rowId, task);
       try {
         return await task;
       } finally {
-        if (inflightRef.current.get(k) === task) inflightRef.current.delete(k);
+        if (rowInflightRef.current.get(rowId) === task) rowInflightRef.current.delete(rowId);
       }
     },
     [onSave],
@@ -301,7 +332,7 @@ export function TableComposeDrawer({
             ? p.beforeFull.slice(0, p.start) + reply.text.trim() + p.beforeFull.slice(p.end)
             : reply.text.trim();
       const k = cellKey(p.rowId, p.colId);
-      const liveRow = rowsRef.current.find((r) => r.id === p.rowId);
+      const liveRow = confirmedRowsRef.current.get(p.rowId) ?? rowsRef.current.find((r) => r.id === p.rowId);
       const liveDraft = draftsRef.current[k];
       const liveText = liveDraft ? liveDraft.text : cell(liveRow, p.colId);
       const liveGen = editGenRef.current[k] ?? 0;
@@ -388,82 +419,75 @@ export function TableComposeDrawer({
   const activeUndo = activeBodyKey ? undoBuf[activeBodyKey] : undefined;
   const activeConflict = conflict && conflict.rowId === row.id && conflict.colId === bodyCol ? conflict : null;
 
+  // P1-14: drain all dirty drafts for the active row until completely persisted (and await any inflight row save).
   const persistDraft = async (): Promise<number | undefined> => {
     setProblem("");
-    const sub = subjectCol ? draftsRef.current[cellKey(row.id, subjectCol)] : undefined;
-    if (subjectCol && sub?.dirty) {
-      await saveCell(row.id, subjectCol, sub.text, sub.baseRev);
-    }
-    const bod = bodyCol ? draftsRef.current[cellKey(row.id, bodyCol)] : undefined;
-    if (bodyCol && bod?.dirty) {
-      await saveCell(row.id, bodyCol, bod.text, bod.baseRev);
+    for (let pass = 0; pass < 4; pass++) {
+      const inflight = rowInflightRef.current.get(row.id);
+      if (inflight) await inflight;
+      const sub = subjectCol ? draftsRef.current[cellKey(row.id, subjectCol)] : undefined;
+      const bod = bodyCol ? draftsRef.current[cellKey(row.id, bodyCol)] : undefined;
+      if (!sub?.dirty && !bod?.dirty) break;
+      if (subjectCol && sub?.dirty) {
+        await saveCell(row.id, subjectCol, sub.text);
+      }
+      const bodAfter = bodyCol ? draftsRef.current[cellKey(row.id, bodyCol)] : undefined;
+      if (bodyCol && bodAfter?.dirty) {
+        await saveCell(row.id, bodyCol, bodAfter.text);
+      }
     }
     return latestSeqRef.current;
   };
 
-  const navigateRow = async (delta: number) => {
-    if (saving || rows.length <= 1) return;
+  const withCommitLock = async (fn: () => Promise<void>) => {
+    if (saving || committingRef.current) return;
+    committingRef.current = true;
+    setCommitting(true);
     try {
-      await persistDraft();
-      setIndex((safeIndex + delta + rows.length) % rows.length);
+      await fn();
     } catch (e) {
       setProblem(errorText(e));
+    } finally {
+      committingRef.current = false;
+      setCommitting(false);
     }
+  };
+
+  const navigateRow = async (delta: number) => {
+    if (rows.length <= 1) return;
+    await withCommitLock(async () => {
+      await persistDraft();
+      setIndex((safeIndex + delta + rows.length) % rows.length);
+    });
   };
 
   // P1-14: wait for draft save before switching columns; if save fails, block switch & keep unsaved draft intact.
   const switchColumn = async (which: "subject" | "body", nextCol: string) => {
-    if (saving) return;
-    try {
+    await withCommitLock(async () => {
       await persistDraft();
       if (which === "subject") setSubjectCol(nextCol);
       else setBodyCol(nextCol);
-    } catch (e) {
-      setProblem(errorText(e));
-    }
+    });
   };
 
   const handleClose = async () => {
-    if (saving) return;
-    try {
+    await withCommitLock(async () => {
       await persistDraft();
       onClose();
-    } catch (e) {
-      setProblem(errorText(e));
-    }
+    });
   };
 
   const handleApprove = async () => {
-    if (saving) return;
-    try {
+    await withCommitLock(async () => {
       await persistDraft();
-      const updatedRows = rows.map((r) => {
-        const values = { ...r.values };
-        let rev = r.rev;
-        if (subjectCol) {
-          const d = draftsRef.current[cellKey(r.id, subjectCol)];
-          if (d) {
-            values[subjectCol] = d.text;
-            rev = Math.max(rev, d.baseRev);
-          }
-        }
-        if (bodyCol) {
-          const d = draftsRef.current[cellKey(r.id, bodyCol)];
-          if (d) {
-            values[bodyCol] = d.text;
-            rev = Math.max(rev, d.baseRev);
-          }
-        }
-        return { ...r, values, rev };
-      });
-      onApprove(updatedRows, step);
-    } catch (e) {
-      setProblem(errorText(e));
-    }
+      // P1-14: pass ONLY server-confirmed row snapshots into approval — never unpersisted local drafts.
+      const confirmedRows = rows.map((r) => confirmedRowsRef.current.get(r.id) ?? r);
+      onApprove(confirmedRows, step);
+    });
   };
 
   const askAssistantAnchor = async (instruction: string, fullRewrite = false) => {
-    if (busy || pending || saving || !bodyCol) return;
+    if (busy || pending || saving || committingRef.current || !bodyCol) return;
     const reqId = ++requestSeqRef.current;
     activeRequestIdRef.current = reqId;
     setBusy(true);
@@ -558,7 +582,7 @@ export function TableComposeDrawer({
     if (!activeConflict || !bodyCol) return;
     const prev = bodyDraft;
     const k = cellKey(row.id, bodyCol);
-    const liveRow = rowsRef.current.find((r) => r.id === row.id);
+    const liveRow = confirmedRowsRef.current.get(row.id) ?? rowsRef.current.find((r) => r.id === row.id);
     const targetRev = liveRow?.rev ?? bodyState.baseRev;
     try {
       const res = await saveCell(row.id, bodyCol, activeConflict.candidate, targetRev);
@@ -593,6 +617,8 @@ export function TableComposeDrawer({
     }
   };
 
+  const locked = saving || committing;
+
   return (
     <aside className="agent-panel compose-drawer">
       <div className="agent-head">
@@ -603,7 +629,7 @@ export function TableComposeDrawer({
             {safeIndex + 1} / {rows.length}
           </small>
         </span>
-        <button className="icon-btn sm" disabled={saving} onClick={() => void handleClose()} title={t("关闭")} aria-label={t("关闭")}>
+        <button className="icon-btn sm" disabled={locked} onClick={() => void handleClose()} title={t("关闭")} aria-label={t("关闭")}>
           <X size={15} />
         </button>
       </div>
@@ -613,7 +639,7 @@ export function TableComposeDrawer({
           <div className="mail-actions" style={{ marginTop: 0 }}>
             <button
               className="btn sm ghost"
-              disabled={rows.length <= 1 || saving}
+              disabled={rows.length <= 1 || locked}
               onClick={() => void navigateRow(-1)}
             >
               <ChevronLeft size={14} />
@@ -621,14 +647,14 @@ export function TableComposeDrawer({
             </button>
             <button
               className="btn sm ghost"
-              disabled={rows.length <= 1 || saving}
+              disabled={rows.length <= 1 || locked}
               onClick={() => void navigateRow(1)}
             >
               {t("下一位")}
               <ChevronRight size={14} />
             </button>
           </div>
-          <select className="input" style={{ width: "auto" }} value={step} onChange={(e) => setStep(Number(e.target.value))}>
+          <select className="input" style={{ width: "auto" }} disabled={locked} value={step} onChange={(e) => setStep(Number(e.target.value))}>
             <option value={1}>Step 1</option>
             <option value={2}>Step 2 ({t("同线程跟进")})</option>
           </select>
@@ -657,7 +683,7 @@ export function TableComposeDrawer({
           <select
             className="input"
             style={{ flex: 1 }}
-            disabled={saving}
+            disabled={locked}
             value={subjectCol}
             onChange={(e) => void switchColumn("subject", e.target.value)}
           >
@@ -671,7 +697,7 @@ export function TableComposeDrawer({
           <select
             className="input"
             style={{ flex: 1 }}
-            disabled={saving}
+            disabled={locked}
             value={bodyCol}
             onChange={(e) => void switchColumn("body", e.target.value)}
           >
@@ -688,13 +714,14 @@ export function TableComposeDrawer({
           <span>{t("邮件主题")}</span>
           <input
             className="input"
-            disabled={!subjectCol}
+            disabled={!subjectCol || committing}
+            readOnly={committing}
             value={subjectDraft}
             onChange={(e) => subjectCol && updateLocalDraft(row, subjectCol, e.target.value)}
             onBlur={() => {
               const d = subjectCol ? draftsRef.current[cellKey(row.id, subjectCol)] : undefined;
-              if (subjectCol && d?.dirty) {
-                void saveCell(row.id, subjectCol, d.text, d.baseRev).catch((e) => setProblem(errorText(e)));
+              if (subjectCol && d?.dirty && !committingRef.current) {
+                void saveCell(row.id, subjectCol, d.text).catch((e) => setProblem(errorText(e)));
               }
             }}
           />
@@ -704,7 +731,7 @@ export function TableComposeDrawer({
           <span>{t("邮件正文")}</span>
           <div className="mail-actions" style={{ marginTop: 0 }}>
             {activeUndo !== undefined && (
-              <button className="btn sm ghost" disabled={saving} onClick={() => void undoLastAi()}>
+              <button className="btn sm ghost" disabled={locked} onClick={() => void undoLastAi()}>
                 <Undo2 size={13} />
                 {t("撤销 AI 修改")}
               </button>
@@ -720,7 +747,7 @@ export function TableComposeDrawer({
             <div className="campaign-gate-warn">{activeConflict.reason}</div>
             <div className="compose-preview-box">{activeConflict.candidate}</div>
             <div className="mail-actions" style={{ marginTop: 0 }}>
-              <button className="btn sm primary" disabled={saving} onClick={() => void applyConflictCandidate()}>
+              <button className="btn sm primary" disabled={locked} onClick={() => void applyConflictCandidate()}>
                 {t("采用助理版本")}
               </button>
               <button className="btn sm ghost" onClick={() => setConflict(null)}>
@@ -741,7 +768,8 @@ export function TableComposeDrawer({
             ref={bodyRef}
             className="textarea"
             rows={8}
-            disabled={!bodyCol}
+            disabled={!bodyCol || committing}
+            readOnly={committing}
             value={bodyDraft}
             onChange={(e) => bodyCol && updateLocalDraft(row, bodyCol, e.target.value)}
             onSelect={(e) =>
@@ -749,8 +777,8 @@ export function TableComposeDrawer({
             }
             onBlur={() => {
               const d = bodyCol ? draftsRef.current[cellKey(row.id, bodyCol)] : undefined;
-              if (bodyCol && d?.dirty) {
-                void saveCell(row.id, bodyCol, d.text, d.baseRev).catch((e) => setProblem(errorText(e)));
+              if (bodyCol && d?.dirty && !committingRef.current) {
+                void saveCell(row.id, bodyCol, d.text).catch((e) => setProblem(errorText(e)));
               }
             }}
             placeholder={t("可手工起草，也可划选任意句子让下方助理局部改写（与笔记编辑同一套锚点协议）")}
@@ -770,7 +798,7 @@ export function TableComposeDrawer({
           <div className="mail-actions" style={{ marginTop: 0 }}>
             <button
               className="btn sm ghost"
-              disabled={busy || saving || !bodyCol}
+              disabled={busy || locked || !bodyCol}
               onClick={() =>
                 void askAssistantAnchor(
                   step > 1
@@ -784,7 +812,7 @@ export function TableComposeDrawer({
             </button>
             <button
               className="btn sm ghost"
-              disabled={busy || saving || !bodyCol || !bodyDraft.trim()}
+              disabled={busy || locked || !bodyCol || !bodyDraft.trim()}
               onClick={() =>
                 void askAssistantAnchor(
                   selectedLen > 0
@@ -814,7 +842,7 @@ export function TableComposeDrawer({
               className="input"
               style={{ flex: 1 }}
               value={prompt}
-              disabled={busy || saving || !bodyCol}
+              disabled={busy || locked || !bodyCol}
               placeholder={t("输入修改指令，如：语气更克制，末尾邀请 15 分钟演示")}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => {
@@ -827,7 +855,7 @@ export function TableComposeDrawer({
             />
             <button
               className="btn sm primary"
-              disabled={busy || saving || !bodyCol || !prompt.trim()}
+              disabled={busy || locked || !bodyCol || !prompt.trim()}
               onClick={() => {
                 const q = prompt.trim();
                 setPrompt("");
@@ -844,18 +872,19 @@ export function TableComposeDrawer({
         <div className="mail-actions" style={{ justifyContent: "space-between" }}>
           <button
             className="btn sm"
-            disabled={saving}
+            disabled={locked}
             onClick={() =>
-              void persistDraft()
-                .then(() => toast(t("草稿已保存")))
-                .catch((e) => setProblem(errorText(e)))
+              void withCommitLock(async () => {
+                await persistDraft();
+                toast(t("草稿已保存"));
+              })
             }
           >
             {t("保存草稿")}
           </button>
           <button
             className="btn sm primary"
-            disabled={saving}
+            disabled={locked}
             onClick={() => void handleApprove()}
           >
             {t("进入审批预览")}

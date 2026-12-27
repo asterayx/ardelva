@@ -246,17 +246,18 @@ function parseDsnFields(raw: string, out: DeliveryStatusInfo) {
   }
 }
 
-function walk(raw: string, w: Walk, depth = 0) {
+function walk(raw: string, w: Walk, depth = 0, inReport = false) {
   const { headers, body } = splitHeaders(raw);
   const ct = parseParams(h1(headers, "content-type") ?? "text/plain");
   const disp = parseParams(h1(headers, "content-disposition"));
   const name = disp.params.filename ?? ct.params.name;
   if (ct.value.startsWith("multipart/") && ct.params.boundary && depth < 8) {
+    const isReport = inReport || ct.value === "multipart/report";
     const b = "--" + ct.params.boundary;
     const segs = body.split(new RegExp(`(?:^|\\r?\\n)${b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:--)?[ \\t]*(?=\\r?\\n|$)`));
     for (const s of segs.slice(1)) {
       const part = s.replace(/^\r?\n/, "");
-      if (part.trim()) walk(part, w, depth + 1);
+      if (part.trim()) walk(part, w, depth + 1, isReport);
     }
     return;
   }
@@ -268,13 +269,17 @@ function walk(raw: string, w: Walk, depth = 0) {
   }
   if (ct.value === "text/rfc822-headers" || (ct.value === "message/rfc822" && depth < 8)) {
     const decoded = decodeBytes(partBytes(body, h1(headers, "content-transfer-encoding")), ct.params.charset);
-    const inner = splitHeaders(decoded);
-    const innerId = msgIds(h1(inner.headers, "message-id"))[0];
-    if (innerId) {
-      w.dsn = w.dsn ?? {};
-      if (!w.dsn.originalMessageId) w.dsn.originalMessageId = innerId;
+    if (inReport || ct.value === "text/rfc822-headers") {
+      const inner = splitHeaders(decoded);
+      const innerId = msgIds(h1(inner.headers, "message-id"))[0];
+      if (innerId) {
+        w.dsn = w.dsn ?? {};
+        if (!w.dsn.originalMessageId) w.dsn.originalMessageId = innerId;
+      }
+      if (ct.value === "message/rfc822") walk(decoded, w, depth + 1, inReport);
+    } else if (name) {
+      w.attachments.push(name);
     }
-    if (ct.value === "message/rfc822") walk(decoded, w, depth + 1);
     return;
   }
   if (disp.value === "attachment" || (name && !ct.value.startsWith("text/"))) {
@@ -296,6 +301,7 @@ export function parseMail(raw: string): ParsedMail {
   const text = w.plain.join("\n\n").trim() || htmlToText(w.html.join("\n"));
   const date = g("date") ? Date.parse(g("date")!.replace(/\s*\([^)]*\)\s*$/, "")) : NaN;
   const prec = (g("precedence") ?? "").toLowerCase();
+  const hasDsnStatus = !!(w.dsn && (w.dsn.action || w.dsn.status || w.dsn.finalRecipient || w.dsn.recipients?.length));
   return {
     messageId: msgIds(g("message-id"))[0] ?? null,
     inReplyTo: msgIds(g("in-reply-to"))[0] ?? null,
@@ -312,7 +318,7 @@ export function parseMail(raw: string): ParsedMail {
     text: cleanText(text, /^(fwd?|fw|转发)\s*[:：]/i.test(subject)),
     attachments: w.attachments,
     headers,
-    ...(w.dsn && (w.dsn.action || w.dsn.status || w.dsn.finalRecipient || w.dsn.originalMessageId) ? { dsn: w.dsn } : {}),
+    ...(hasDsnStatus ? { dsn: w.dsn } : {}),
   };
 }
 

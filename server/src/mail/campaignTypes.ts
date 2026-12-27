@@ -36,6 +36,7 @@ export interface Sender {
   pausedReason?: string | null;
   breakerResetAt?: number | null;
   breakerResetSeq?: number | null;
+  breakerResetSentSeq?: number | null;
   breakerResetReason?: string | null;
 }
 
@@ -149,6 +150,7 @@ export interface Activity {
   id: string;
   title: string;
   purpose: Purpose;
+  proof?: number;
   start: number;
   state: "active" | "paused" | "cancelled" | "done";
   channel: Channel;

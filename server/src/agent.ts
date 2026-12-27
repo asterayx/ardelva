@@ -34,7 +34,7 @@ import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
-import { assertPublicResolvedHost, configureNetGuard } from "./netguard";
+import { assertPublicResolvedHost, configureNetGuard, isPrivateHostAllowed } from "./netguard";
 import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
@@ -476,7 +476,8 @@ export class UserAgent extends DurableObject<Env> {
         if (![465, 587, 993].includes(port)) {
           throw new Error("仅允许连接标准加密邮件端口（465/587/993）");
         }
-        if (env.PERSONAL_STORAGE === "server" && !env.SELFHOST_DNS_GUARD && !env.ALLOW_PRIVATE_HOSTS) {
+        const selfhost = env.PERSONAL_STORAGE === "server" || env.PERSONAL_STORAGE === "sync";
+        if (selfhost && !env.SELFHOST_DNS_GUARD && !isPrivateHostAllowed(host)) {
           throw new Error("私有化部署缺少出站 DNS 安全守卫（SELFHOST_DNS_GUARD）");
         }
         await assertPublicResolvedHost(host);

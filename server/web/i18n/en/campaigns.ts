@@ -244,4 +244,6 @@ export const campaigns: Record<string, string> = {
   采用助理版本: "Use assistant version",
   丢弃候选: "Discard candidate",
   取消等待: "Cancel waiting",
+  "关联父活动（须与首封使用同一发件渠道）": "Parent campaign (must use the same sending channel as Step 1)",
+  请选择首封开发活动: "Select Step 1 outreach campaign",
 };

@@ -2465,3 +2465,364 @@ test("R2 P1-01 & P1-04 & P1-05 & P1-15 & P2-05 & P2-07 回归：1000 行真实�
   assert.equal(pagedRes.total, 9);
   assert.equal(pagedRes.people[0].id, "p9");
 });
+
+test("R3 P0-04 & P1-11 回归：Smartlead 验签期间导入完成不丢退订，LeadSkipped 迟到回调绝不污染下次导入", async () => {
+  const { c, call, approve, deps, now } = fixture();
+  deps.requireChannelGate = true;
+  deps.allowlist = () => ["qa@internal.test"];
+  const secRaw = "r3-race!".repeat(4);
+  const sec = "whsec_" + btoa(secRaw);
+  await call("configure", { ...smart, id: "smartlead:r3", campaign: "888", webhook: sec, limit: 20 });
+  await call("configure", { ...sender, limit: 20 });
+
+  let releaseImport!: () => void;
+  let importResp: object = { ok: true, upload_count: 1 };
+  deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.includes("/webhooks")) {
+      return Response.json([
+        {
+          email_campaign_id: 888,
+          webhook_url: base + "/events/smartlead",
+          event_types: ["EMAIL_SENT", "EMAIL_OPEN", "EMAIL_LINK_CLICK", "EMAIL_REPLY", "EMAIL_BOUNCE", "LEAD_UNSUBSCRIBED"],
+          secret_key: sec,
+          is_active: true,
+        },
+      ]);
+    }
+    if (req.url.endsWith("/campaigns/888")) return Response.json({ id: 888, status: "PAUSED" });
+    if (req.url.includes("smartlead")) {
+      await new Promise<void>((res) => {
+        releaseImport = res;
+      });
+      return Response.json(importResp);
+    }
+    return Response.json({ id: "gm-1" });
+  };
+
+  await call("test_sender", { id: "smartlead:r3" });
+  await call("test_sender", { id: "own" });
+
+  // 解锁 Gmail 以便验证全局停发
+  const gmProof = await call("preview", { ...draft, proof: true });
+  await approve(gmProof.id);
+  await c.tick(5);
+
+  const postSigned = async (eventId: string, payload: object) => {
+    const body = JSON.stringify(payload);
+    const ts = String(Math.floor(now() / 1000));
+    const sig = "v1," + createHmac("sha256", Buffer.from(secRaw)).update(`${eventId}.${ts}.${body}`).digest("base64");
+    return c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+        body,
+      }),
+      "events",
+      "smartlead",
+    );
+  };
+
+  // 场景 B：1st 导入返回 LeadSkipped 发生在回调异步验签期间 -> 迟到回调被丢弃，2nd 导入不得继承其打开事件或解锁 live_ready
+  importResp = { ok: true, upload_count: 0, duplicate_count: 1 };
+  const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
+  let holdOpenOnce: (() => void) | null = null;
+  let openGate: Promise<void> | null = null;
+  deps.outboundBox!.open = async (sealed: string) => {
+    const plain = await origOpen(sealed);
+    if (openGate) {
+      const g = openGate;
+      openGate = null;
+      await g;
+    }
+    return plain;
+  };
+
+  const pSkip = await call("preview", { ...draft, sender: "smartlead:r3", proof: true, proofEmail: "qa@internal.test" });
+  await approve(pSkip.id);
+  const tickSkip = c.tick(5);
+  await new Promise((r) => setTimeout(r, 5));
+  // 回调开始验签并挂起在 outboundBox.open
+  openGate = new Promise<void>((res) => {
+    holdOpenOnce = res;
+  });
+  const cbLateSkip = postSigned("ev-late-skip", { event_type: "EMAIL_OPEN", campaign_id: "888", sl_lead_email: "qa@internal.test" });
+  await new Promise((r) => setTimeout(r, 5));
+  // 在回调验签期间，1st 导入以 LeadSkipped 结束
+  releaseImport();
+  await tickSkip;
+  // 释放迟到回调验签 -> 必须检测到原 token 已 skipped 并丢弃（404），pending 表为 0
+  holdOpenOnce!();
+  assert.equal((await cbLateSkip).status, 404);
+  assert.equal(deps.sql.exec("SELECT COUNT(*) n FROM mail_pending_events").one().n, 0);
+
+  // 2nd 导入成功（无自身回调） -> 不得继承 1st 的打开事件或进入 live_ready
+  importResp = { ok: true, upload_count: 1 };
+  const pOk = await call("preview", { ...draft, sender: "smartlead:r3", proof: true, proofEmail: "qa@internal.test" });
+  await approve(pOk.id);
+  const tickOk = c.tick(5);
+  await new Promise((r) => setTimeout(r, 5));
+  releaseImport();
+  await tickOk;
+  assert.equal(c.details(pOk.id)[0].open_count, 0);
+  const statusBeforeOwnCb = ((await (await c.handle(new Request(base), base)).json()) as any).senders.find((x: any) => x.id === "smartlead:r3").status;
+  assert.equal(statusBeforeOwnCb, "proof_only");
+
+  // 用有效回调正常解锁 smartlead:r3 后测试场景 A（验签期间导入完成，退订绝不丢失）
+  assert.equal((await postSigned("ev-unlock", { event_type: "EMAIL_OPEN", campaign_id: "888", sl_lead_email: "qa@internal.test" })).status, 204);
+  const liveSl = await call("preview", { ...draft, sender: "smartlead:r3", letters: [{ email: "unsub-race@example.org", subject: "Hi", body: "Body" }] });
+  await approve(liveSl.id);
+  const tickLive = c.tick(5);
+  await new Promise((r) => setTimeout(r, 5));
+  openGate = new Promise<void>((res) => {
+    holdOpenOnce = res;
+  });
+  const cbUnsub = postSigned("ev-unsub-race", { event_type: "LEAD_UNSUBSCRIBED", campaign_id: "888", sl_lead_email: "unsub-race@example.org" });
+  await new Promise((r) => setTimeout(r, 5));
+  // 验签期间导入完成（state -> imported）
+  releaseImport();
+  await tickLive;
+  // 释放退订回调验签 -> 必须立即落库并全局停发（0 残留 pending），Gmail 无法再发送
+  holdOpenOnce!();
+  assert.equal((await cbUnsub).status, 204);
+  assert.equal(deps.sql.exec("SELECT COUNT(*) n FROM mail_pending_events").one().n, 0);
+  assert.equal(c.details(liveSl.id)[0].blocked, "unsubscribe");
+  assert.equal((await call("preview", { ...draft, letters: [{ email: "unsub-race@example.org", subject: "Cold", body: "Hi" }] })).letters.length, 0);
+});
+
+test("R3 P0-06 & P0-07 回归：审批后校样硬退信阻断执行、reset_breaker 同毫秒首封计入 20 封熔断分母", async () => {
+  // 1) P0-06: 101 人 Newsletter 审批通过并排期未来发送，发送前校样收到 5.1.1 硬退信 -> 首次 tick 必须暂停，0 外发
+  const fx = fixture();
+  fx.deps.requireChannelGate = true;
+  await fx.call("configure", { ...sender, limit: 300 });
+  await fx.call("test_sender", { id: "own" });
+  const emails101 = Array.from({ length: 101 }, (_, i) => `sched${i}@example.org`);
+  await fx.call("permission", { emails: [ses.from, ...emails101], topic: "product", allow: true, evidence: "opt-in" });
+  const proof = await fx.call("preview", {
+    sender: "own",
+    title: "Proof",
+    purpose: "newsletter",
+    topic: "product",
+    table: "customers",
+    proof: true,
+    letters: [{ email: ses.from, subject: "月报", body: "正式正文" }],
+  });
+  await fx.approve(proof.id);
+  await fx.c.tick(5);
+  const startAt = fx.now() + 60000;
+  const nl = await fx.call("preview", {
+    sender: "own",
+    title: "Scheduled NL",
+    purpose: "newsletter",
+    topic: "product",
+    table: "customers",
+    start: startAt,
+    letters: emails101.map((email) => ({ email, subject: "月报", body: "正式正文" })),
+  });
+  assert.equal(nl.gates.proofRequired, false);
+  await fx.approve(nl.id);
+  const proofTok = String(fx.deps.sql.exec("SELECT token FROM mail_deliveries WHERE campaign_id=?", proof.id).toArray()[0].token);
+  fx.c.reply(
+    parseMail(
+      `From: mailer-daemon@googlemail.com\r\nSubject: Delivery Status Notification (Failure)\r\n\r\n550 5.1.1 User unknown.\r\nFinal-Recipient: rfc822; ${ses.from}\r\nOriginal-Message-ID: <${proofTok}@example.org>\r\n`,
+    ),
+    undefined,
+    "own",
+  );
+  fx.advance(60000);
+  const reqsBefore = fx.requests.length;
+  await fx.c.tick(5);
+  assert.equal(fx.requests.length, reqsBefore);
+  assert.equal(fx.c.activities().find((a) => a.id === nl.id)?.state, "paused");
+
+  // 2) P0-07: reset_breaker 后同一毫秒发出第 1 封，含 1 起硬退信，第 20 封（而非第 21 封）立即触发熔断
+  const fx2 = fixture();
+  await fx2.call("configure", { ...ses, limit: 100 });
+  const list = Array.from({ length: 23 }, (_, i) => `b${i}@example.org`);
+  await fx2.call("permission", { emails: list, topic: "news", allow: true, evidence: "opt-in" });
+  const c1 = await fx2.call("preview", {
+    sender: "ses",
+    title: "ResetDenom",
+    purpose: "newsletter",
+    topic: "news",
+    table: "customers",
+    letters: list.map((email) => ({ email, subject: "N", body: "B" })),
+  });
+  await fx2.approve(c1.id);
+  await fx2.c.tick(1);
+  const tok0 = String(fx2.deps.sql.exec("SELECT token FROM mail_deliveries WHERE email='b0@example.org'").toArray()[0].token);
+  const sendSes = (eventType: string, tok: string) =>
+    fx2.c.callback(
+      new Request(base, {
+        method: "POST",
+        headers: { "x-ardelva-event-key": ses.webhook },
+        body: JSON.stringify({ detail: { eventType, mail: { tags: { ardelva: [tok] } }, bounce: { bounceType: "Permanent" } } }),
+      }),
+      "events",
+      "ses",
+    );
+  await sendSes("Complaint", tok0);
+  assert.equal(fx2.c.activities().find((a) => a.id === c1.id)?.state, "paused");
+  // 解除熔断并立即在同一毫秒发送第 1 封（b1）及后续 18 封（共 19 封），且 b1 硬退信
+  await fx2.call("reset_breaker", { id: "ses" });
+  await fx2.call("resume", { id: c1.id });
+  await fx2.c.tick(1); // same-ms 1st post-reset send (b1)
+  const tok1 = String(fx2.deps.sql.exec("SELECT token FROM mail_deliveries WHERE email='b1@example.org'").toArray()[0].token);
+  await sendSes("Bounce", tok1);
+  fx2.advance(1000);
+  await fx2.c.tick(10); // 11 total post-reset
+  await fx2.c.tick(8); // 19 total post-reset
+  assert.equal(fx2.requests.length, 20); // 1 before reset + 19 after reset
+  assert.equal(fx2.c.activities().find((a) => a.id === c1.id)?.state, "active");
+  // 第 20 封 post-reset 发送后达到 1/20 = 5% > 3%，必须立即暂停（第 21 封不得发出）
+  await fx2.c.tick(5);
+  assert.equal(fx2.requests.length, 21); // 1 before reset + 20 after reset
+  assert.equal(fx2.c.activities().find((a) => a.id === c1.id)?.state, "paused");
+});
+
+test("R3 P0-09 & P1-05 & P1-06 & P1-15 & P2-05 回归：带 .eml 附件真人退订、5.1.8 不拉黑、多联系人>5条线程隔离、Step 2 行绑定、离线白名单与动态英文翻译", async () => {
+  const { c, call, approve, deps } = fixture();
+  let seq = 0;
+  deps.dispatch = async () => Response.json({ id: `gm-${++seq}`, threadId: "18abc" });
+  await call("configure", { ...sender, limit: 50 });
+
+  const camp = await call("preview", {
+    ...draft,
+    letters: [
+      { email: "eml-user@example.org", subject: "Hi", body: "Body", row: "R1" },
+      { email: "sender-err@example.org", subject: "Hi", body: "Body", row: "R2" },
+    ],
+  });
+  await approve(camp.id);
+  await c.tick(5);
+  const tokEml = String(deps.sql.exec("SELECT token FROM mail_deliveries WHERE email='eml-user@example.org'").toArray()[0].token);
+  const tok518 = String(deps.sql.exec("SELECT token FROM mail_deliveries WHERE email='sender-err@example.org'").toArray()[0].token);
+
+  // 1) P0-09 A: 真人退订回复附带普通 .eml (message/rfc822) 附件 -> 不得误判为 DSN，必须全局退订
+  const emlReplyRaw = [
+    "From: eml-user@example.org",
+    `In-Reply-To: <${tokEml}@example.org>`,
+    "Subject: Re: Hi",
+    'Content-Type: multipart/mixed; boundary="eml-b"',
+    "",
+    "--eml-b",
+    "Content-Type: text/plain; charset=UTF-8",
+    "",
+    "Please unsubscribe me from all emails.",
+    "--eml-b",
+    'Content-Type: message/rfc822; name="forwarded.eml"',
+    'Content-Disposition: attachment; filename="forwarded.eml"',
+    "",
+    "From: someone@other.org",
+    "Message-ID: <prior@other.org>",
+    "Subject: Old thread",
+    "",
+    "Attached email body",
+    "--eml-b--",
+  ].join("\r\n");
+  const parsedEml = parseMail(emlReplyRaw);
+  assert.equal(parsedEml.dsn, undefined);
+  c.reply(parsedEml, undefined, "own");
+  assert.equal(c.details(camp.id).find((x) => x.email === "eml-user@example.org")?.blocked, "unsubscribe");
+  assert.equal((await call("preview", { ...draft, letters: [{ email: "eml-user@example.org", subject: "Next", body: "Hi" }] })).letters.length, 0);
+
+  // 2) P0-09 B: 5.1.8 Bad sender domain 是发件人配置错误，绝不得永久拉黑收件人，也不得标真人回复
+  const dsn518 = [
+    "From: mailer-daemon@googlemail.com",
+    "Subject: Delivery Status Notification (Failure)",
+    'Content-Type: multipart/report; report-type=delivery-status; boundary="b518"',
+    "",
+    "--b518",
+    "Content-Type: message/delivery-status",
+    "",
+    "Final-Recipient: rfc822; sender-err@example.org",
+    "Action: failed",
+    "Status: 5.1.8",
+    "Diagnostic-Code: smtp; 550 5.1.8 Bad sender domain",
+    "--b518",
+    "Content-Type: text/rfc822-headers",
+    "",
+    `Message-ID: <${tok518}@example.org>`,
+    "--b518--",
+  ].join("\r\n");
+  assert.equal(c.dsnBounce(parseMail(dsn518), "own"), "non_permanent_dsn");
+  c.reply(parseMail(dsn518), undefined, "own");
+  const d518 = c.details(camp.id).find((x) => x.email === "sender-err@example.org")!;
+  assert.equal(d518.blocked, null);
+  assert.equal(d518.replied, null);
+
+  // 3) P1-06: 同线程存在 6 条历史投递（1 条属于 A + 5 条属于 B）-> A 发无 Token 退订回复不得误拉黑 B
+  const normMulti = normalizeThreadId("18f0a0", "hex")!;
+  for (let i = 0; i < 6; i++) {
+    const email = i === 0 ? "first@multi.test" : "other@multi.test";
+    const cid = `multi-c-${i}`;
+    deps.sql.exec(
+      `INSERT INTO mail_campaigns(id,title,source_table,sender,revision,channel,purpose,topic,start,approved,state,base,remote,proof)
+       VALUES(?,'M','customers','own','r','gmail','outreach','outreach',1,1,'done',?,'',0)`,
+      cid,
+      base,
+    );
+    deps.sql.exec(
+      `INSERT INTO mail_deliveries(token,campaign_id,email,row_id,subject,body,state,due,claimed,sent,thread_id,raw_thread_id)
+       VALUES(?,?,?,'','S','B','accepted',1,?,?,?,?)`,
+      `tok-multi-${i}`,
+      cid,
+      email,
+      1000 + i,
+      1000 + i,
+      normMulti,
+      "18f0a0",
+    );
+  }
+  c.reply(parseMail("From: first@multi.test\r\nSubject: Re: S\r\n\r\nPlease unsubscribe me"), normMulti, "own");
+  const otherBlocked = deps.sql.exec("SELECT blocked FROM mail_deliveries WHERE email='other@multi.test' AND blocked IS NOT NULL").toArray();
+  assert.equal(otherBlocked.length, 0);
+
+  // 4) P1-05: 父活动发给 R2 (sender-err@example.org)，另一行 R99 同邮箱发起 Step 2 必须被排除
+  const s2DiffRow = await call("preview", {
+    ...draft,
+    step: 2,
+    parentCampaign: camp.id,
+    letters: [
+      { email: "sender-err@example.org", subject: "Re: Hi", body: "Same row ok", row: "R2" },
+      { email: "sender-err@example.org", subject: "Re: Hi", body: "Diff row", row: "R99" },
+    ],
+  });
+  assert.equal(s2DiffRow.letters.length, 1);
+  assert.equal(s2DiffRow.letters[0].row, "R2");
+  const s2OnlyWrongRow = await call("preview", {
+    ...draft,
+    step: 2,
+    parentCampaign: camp.id,
+    letters: [{ email: "sender-err@example.org", subject: "Re: Hi", body: "Diff row", row: "R99" }],
+  });
+  assert.equal(s2OnlyWrongRow.letters.length, 0);
+
+  // 5) P1-15: 单元格改写白名单必须剥离可能联网调用 embedding/rerank 的 memory_search
+  const strictFiltered = filterVisibleTools(
+    [
+      { name: "table_query", where: "server" },
+      { name: "note_read", where: "server" },
+      { name: "memory_search", where: "server" },
+      { name: "table_update", where: "server", sideEffect: true },
+    ] as any[],
+    { planReadOnly: true, cellAnchorReadOnly: true, allowQuestionCard: false },
+  );
+  assert.deepEqual(
+    strictFiltered.map((t) => t.name),
+    ["table_query", "note_read"],
+  );
+
+  // 6) P2-05: 动态带参数告警、熔断文案与 SMTP 登录详情全部翻译为英文，无中文残留
+  const dynPayload = {
+    warnings: ["名单中包含 2 个推测邮箱（extrapolated），退信风险较高"],
+    blockedReasons: ["该发件渠道已熔断暂停：收到垃圾邮件投诉（1 起），已自动熔断暂停"],
+    pausedReason: "24 小时硬退信率达 5%（1/20），超过 3% 安全线已自动熔断",
+    detail: "SMTP mx.example.org:465（TLS）登录成功",
+  };
+  assert.equal(hasLocalizableMessageKey(JSON.stringify(dynPayload)), true);
+  const enOut = localizeJSON("en", dynPayload) as typeof dynPayload;
+  for (const s of [enOut.warnings[0], enOut.blockedReasons[0], enOut.pausedReason, enOut.detail]) {
+    assert.doesNotMatch(s, /[\u4e00-\u9fff]/, `should have no Chinese characters left: ${s}`);
+  }
+});

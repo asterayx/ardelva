@@ -41,15 +41,14 @@ import { EXECUTION_MODES, type ExecutionMode } from "./types";
 
 export { estimateTokens, shrinkOldToolResults };
 
-// P1-15: explicit offline read-only allowlist when drafting/revising a table cell (output="cell" + anchor),
-// preventing external network exfiltration or side-effect tool execution even if untrustedReply is present.
+// P1-15: strictly offline read-only allowlist when drafting/revising a table cell (output="cell" + anchor),
+// excluding memory_search (which may call remote embedding/rerank models) and all side-effect/external tools.
 export const CELL_EDIT_READONLY_TOOLS = new Set([
   "table_list",
   "table_query",
   "note_list",
   "note_read",
   "note_search",
-  "memory_search",
 ]);
 
 export function filterVisibleTools(
