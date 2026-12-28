@@ -543,6 +543,38 @@ try {
   });
   console.log("✓ 场景 I：R10-P2-04 首次加载期间回复/编辑按钮禁用，加载完成后恢复可用");
 
+  // 场景 J：Slack 风格原生给自己发消息（Self-DM）+ 连续消息折叠合并 + 日期分割线 + 空框按 ↑ 快捷编辑
+  const selfRow = page.locator(".team-side .team-ch-row", { hasText: "我" }).first();
+  await selfRow.waitFor();
+  await selfRow.click();
+  await page.locator(".team-channel-hero").getByText("这是只属于你的空间").waitFor();
+  assert.equal(await page.locator('button[title="语音通话"]').count(), 0, "自聊空间不应显示语音通话按钮");
+  assert.equal(await page.locator('button[title="视频通话"]').count(), 0, "自聊空间不应显示视频通话按钮");
+
+  const selfTextarea = page.locator(".team-composer textarea");
+  await selfTextarea.waitFor();
+  await page.waitForFunction(() => {
+    const ta = document.querySelector(".team-composer textarea");
+    return !!ta && !ta.hasAttribute("disabled");
+  });
+  await selfTextarea.fill("第一条自聊备忘");
+  await selfTextarea.press("Enter");
+  await page.locator(".team-feed").getByText("第一条自聊备忘").waitFor();
+  await selfTextarea.fill("第二条连续备忘");
+  await selfTextarea.press("Enter");
+  await page.locator(".team-feed").getByText("第二条连续备忘").waitFor();
+  assert.ok(await page.locator(".team-date-divider").count() >= 1, "应展示日期分割线");
+  assert.ok(await page.locator(".team-msg.grouped").count() >= 1, "同人短时间内连续发送的消息应折叠合并头像与姓名");
+
+  // Slack 经典快捷键：空输入框按 ArrowUp 快速编辑自己最近一条消息，修改后 Enter 保存
+  await selfTextarea.press("ArrowUp");
+  assert.equal(await selfTextarea.inputValue(), "第二条连续备忘", "空输入框按 ↑ 应进入最近一条自己消息的编辑态");
+  await selfTextarea.fill("第二条连续备忘（已修订）");
+  await selfTextarea.press("Enter");
+  await page.locator(".team-feed").getByText("第二条连续备忘（已修订）").waitFor();
+  await page.locator(".team-feed").getByText("(已编辑)").waitFor();
+  console.log("✓ 场景 J：原生自聊空间（Self-DM）、日期分割线、连续消息合并与 ↑ 快捷编辑验证通过");
+
   assert.deepEqual(pageErrors, [], `页面出现未捕获错误: ${pageErrors.join("; ")}`);
   console.log("ALL IM WEB PAGE-LEVEL E2E PASSED");
 } finally {
