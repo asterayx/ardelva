@@ -33,6 +33,21 @@ export function canStartScreenShare(): boolean {
   return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 }
 
+/** P1-12：向 iOS 原生 CallKit 桥回传真实接听/连接结果（非 iOS WKWebView 时静默忽略） */
+export function reportNativeCallResult(meetingId: string, ok: boolean, error?: string): void {
+  if (typeof window === "undefined" || !meetingId) return;
+  try {
+    const webkit = (window as unknown as {
+      webkit?: { messageHandlers?: { ardelvaCallResult?: { postMessage(msg: unknown): void } } };
+    }).webkit;
+    webkit?.messageHandlers?.ardelvaCallResult?.postMessage({
+      meetingId,
+      ok,
+      ...(error ? { error } : {}),
+    });
+  } catch { /* 非原生容器忽略 */ }
+}
+
 export const HuddleAPI = {
   rtcStatus: (orgId: string) =>
     api<{ configured: boolean; provider: string | null; source: string | null }>("GET", base(orgId, "/rtc-status")),
@@ -43,9 +58,10 @@ export const HuddleAPI = {
       kind,
       platform: detectRtcPlatform(),
     }),
-  join: (orgId: string, chId: string, meetingId: string) =>
+  join: (orgId: string, chId: string, meetingId: string, answerTicket?: string) =>
     api<ImMeetingJoinResponse>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/join`), {
       platform: detectRtcPlatform(),
+      ...(answerTicket ? { answerTicket } : {}),
     }),
   decline: (orgId: string, chId: string, meetingId: string) =>
     api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/decline`), {}),
@@ -96,7 +112,7 @@ interface HuddleState {
   setChannelMeeting(chId: string, meeting: ImMeetingSummary | null): void;
   setIncomingCalls(calls: ImIncomingCall[]): void;
   startCall(orgId: string, chId: string, channelName: string, kind: ImMeetingKind): Promise<void>;
-  joinCall(orgId: string, chId: string, channelName: string, meetingId: string, initialVideo?: boolean): Promise<void>;
+  joinCall(orgId: string, chId: string, channelName: string, meetingId: string, initialVideo?: boolean, answerTicket?: string): Promise<void>;
   acceptIncoming(withVideo?: boolean): Promise<void>;
   declineIncoming(): Promise<void>;
   leaveCall(): Promise<void>;
@@ -136,8 +152,12 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
       set({ activeCall: { ...prev, minimized: false } });
       return;
     }
-    if (prev) await get().leaveCall();
+    // NEW-P0-02：先向服务端校验并创建新通话，成功后再离开旧通话，防止失败请求误断当前进行中的通话
     const res = await HuddleAPI.start(orgId, chId, kind);
+    const currentPrev = get().activeCall;
+    if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
+      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id).catch(() => undefined);
+    }
     shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
     set((s) => ({
       incomingCall: s.incomingCall?.meetingId === res.meeting.id ? null : s.incomingCall,
@@ -154,14 +174,18 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
     }));
   },
 
-  async joinCall(orgId, chId, channelName, meetingId, initialVideo = false) {
+  async joinCall(orgId, chId, channelName, meetingId, initialVideo = false, answerTicket) {
     const prev = get().activeCall;
     if (prev && prev.meeting.id === meetingId) {
       set({ activeCall: { ...prev, minimized: false } });
       return;
     }
-    if (prev) await get().leaveCall();
-    const res = await HuddleAPI.join(orgId, chId, meetingId);
+    // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
+    const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
+    const currentPrev = get().activeCall;
+    if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
+      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id).catch(() => undefined);
+    }
     shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
     set((s) => ({
       incomingCall: s.incomingCall?.meetingId === meetingId ? null : s.incomingCall,

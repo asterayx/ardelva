@@ -169,7 +169,9 @@ export default {
             eventId: event.eventId ?? null,
             event: event.event,
             meetingId,
+            roomSid: event.roomSid ?? null,
             participantIdentity: event.participantIdentity ?? null,
+            participantSid: event.participantSid ?? null,
             createdAt: event.createdAt ?? null,
           });
         } catch (e) {
@@ -196,6 +198,8 @@ export default {
     }
     const headers = new Headers(req.headers);
     headers.delete("x-demo-read");
+    headers.delete("x-ardelva-session-platform");
+    headers.delete("x-ardelva-session-family");
     headers.delete("authorization");
     headers.delete("cookie");
     headers.set("x-user-id", auth.userId);
@@ -210,7 +214,13 @@ export default {
       if (!imEnabled(env)) return Response.json({ error: "团队通信未启用" }, { status: 404 });
       const orgId = decodeURIComponent((imWs ?? imApi)![1]);
       if (!ORG_ID.test(orgId)) return Response.json({ error: "组织不存在" }, { status: 404 });
-      const verified = await call<{ ok: boolean; caller: Caller; demoVisitor?: boolean }>(
+      const verified = await call<{
+        ok: boolean;
+        caller: Caller;
+        demoVisitor?: boolean;
+        sessionPlatform?: "mobile" | "desktop" | "web";
+        sessionFamilyId?: string;
+      }>(
         userStub(env, auth.userId),
         "/internal/verify-session",
         { userId: auth.userId, sessionId: auth.sessionId, secret: auth.secret }
@@ -225,6 +235,8 @@ export default {
       }
       const fwd = new Headers(headers);
       for (const [k, v] of Object.entries(callerHeaders(verified.caller))) fwd.set(k, v);
+      fwd.set("x-ardelva-session-platform", verified.sessionPlatform ?? "mobile");
+      if (verified.sessionFamilyId) fwd.set("x-ardelva-session-family", verified.sessionFamilyId);
       if (imWs) {
         return orgHubStub(env, orgId).fetch(new Request(url.toString(), { method: req.method, headers: fwd }));
       }

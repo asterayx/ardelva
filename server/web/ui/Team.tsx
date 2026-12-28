@@ -9,7 +9,7 @@ import {
   MessageSquare, Paperclip, Phone, Pin, Plus, Reply, RotateCcw, Search, Send, Settings,
   Shield, Smile, Square, Trash2, UserPlus, Users, Video, X,
 } from "lucide-react";
-import { auth } from "../lib/api";
+import { APIError, auth } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { isAdmin } from "../../src/org/model";
@@ -20,7 +20,7 @@ import {
   type OrgAssistantsState, type OrgBotInfo, type OrgGroup, type OrgMember,
 } from "../lib/orgs";
 import { ImAPI, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMember, type ImMessage } from "../lib/im";
-import { useHuddleStore } from "../lib/huddle";
+import { reportNativeCallResult, useHuddleStore } from "../lib/huddle";
 import { orgSync } from "../lib/orgSync";
 import { Modal, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
 import { MemberTree } from "./MemberTree";
@@ -41,9 +41,15 @@ interface ChannelComposerDraft {
   pendingFiles: ImAttachment[];
   pickedMentions: string[];
   pendingClientMsgId: string | null;
+  pendingPayloadKey: string | null;
+  version: number;
 }
 
 const channelDrafts = new Map<string, ChannelComposerDraft>();
+
+function composerPayloadKey(content: string, replyToId: string | null, files: ImAttachment[]): string {
+  return JSON.stringify([content, replyToId ?? "", [...files.map(f => f.id)].sort()]);
+}
 
 function isBotChannel(ch: ImChannelSummary): boolean {
   return ch.kind === "dm" && !!ch.peerActorId && isBotActor(ch.peerActorId);
@@ -937,7 +943,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 }) {
   const [, navigate] = useLocation();
   const search = useSearch();
-  const channelKey = `${orgId}:${channelId}`;
+  const channelKey = `${auth.userId || "anon"}:${orgId}:${channelId}`;
   const channel = useImStore(s => s.channels.find(c => c.id === channelId));
   const messages = useImStore(s => s.messages[channelId] ?? EMPTY_MESSAGES);
   const members = useImStore(s => s.members[channelId] ?? EMPTY_MEMBERS);
@@ -962,17 +968,22 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [pickedMentions, setPickedMentions] = useState<string[]>(savedInit?.pickedMentions ?? []);
+  const [pendingCallPrompt, setPendingCallPrompt] = useState<{ meetingId: string; withVideo: boolean } | null>(null);
 
   const feedRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeKeyRef = useRef(channelKey);
   const pendingClientMsgIdRef = useRef<string | null>(savedInit?.pendingClientMsgId ?? null);
+  const pendingPayloadKeyRef = useRef<string | null>(savedInit?.pendingPayloadKey ?? null);
+  const draftVersionRef = useRef<number>(savedInit?.version ?? 0);
+  const syncingChannelKeyRef = useRef(channelKey);
   const acceptedMeetingRef = useRef<string | null>(null);
   const meActor = auth.userId ? userActor(auth.userId) : "";
 
-  // P2-02：按 (orgId, channelId) 持久化/恢复草稿、附件、引用、提及与稳定重试 clientMsgId，防快速切群串稿
+  // P2-02：按 (userId, orgId, channelId) 持久化/恢复草稿、附件、引用、提及、版本号与 payload 绑定重试 ID，防切号/切群串稿
   useEffect(() => {
     activeKeyRef.current = channelKey;
+    syncingChannelKeyRef.current = channelKey;
     const saved = channelDrafts.get(channelKey);
     setDraft(saved?.draft ?? "");
     setReplyTo(saved?.replyTo ?? null);
@@ -980,12 +991,25 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     setPendingFiles(saved?.pendingFiles ?? []);
     setPickedMentions(saved?.pickedMentions ?? []);
     pendingClientMsgIdRef.current = saved?.pendingClientMsgId ?? null;
+    pendingPayloadKeyRef.current = saved?.pendingPayloadKey ?? null;
+    draftVersionRef.current = saved?.version ?? 0;
     setMentionQuery(null);
+    setPendingCallPrompt(null);
     setSending(false);
     setUploading(false);
   }, [channelKey]);
 
   useEffect(() => {
+    const isSwitch = syncingChannelKeyRef.current !== channelKey;
+    syncingChannelKeyRef.current = channelKey;
+    const curPayloadKey = composerPayloadKey(draft.trim(), replyTo?.id ?? null, pendingFiles);
+    if (pendingPayloadKeyRef.current && pendingPayloadKeyRef.current !== curPayloadKey) {
+      pendingClientMsgIdRef.current = null;
+      pendingPayloadKeyRef.current = null;
+    }
+    if (!isSwitch) {
+      draftVersionRef.current += 1;
+    }
     channelDrafts.set(channelKey, {
       draft,
       replyTo,
@@ -993,6 +1017,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       pendingFiles,
       pickedMentions,
       pendingClientMsgId: pendingClientMsgIdRef.current,
+      pendingPayloadKey: pendingPayloadKeyRef.current,
+      version: draftVersionRef.current,
     });
   }, [channelKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
 
@@ -1007,9 +1033,12 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     useImStore.getState().openChannel(orgId, channelId)
       .then(res => {
         if (cancelled || activeKeyRef.current !== reqKey) return;
+        const st = useImStore.getState();
         const latest = res.messages[res.messages.length - 1]?.seq ?? res.channel.lastSeq;
-        if (latest > res.channel.readSeq) {
-          void ImAPI.markRead(orgId, channelId, latest).catch(() => undefined);
+        // P1-01：openChannel 若检测到历史断层则禁止越过连续水位标已读
+        const safeSeq = st.syncGap[channelId] ? (st.contiguousSeq[channelId] ?? 0) : latest;
+        if (safeSeq > res.channel.readSeq) {
+          void ImAPI.markRead(orgId, channelId, safeSeq).catch(() => undefined);
         }
       })
       .catch(e => { if (!cancelled && activeKeyRef.current === reqKey) setError(errorText(e)); })
@@ -1022,20 +1051,34 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     };
   }, [orgId, channelId, channelKey]);
 
-  // P1-12：支持 iOS CallKit / 推送通知带入 ?acceptMeeting=<meetingId> 精准接听目标通话
+  // NEW-P0-02 / P1-12：仅携带服务端签发一次性 answerTicket 的原生接听才自动 join，普通链接只弹显式确认横幅且绝不中断当前通话
   useEffect(() => {
     const qs = new URLSearchParams(search);
     const acceptMeetingId = qs.get("acceptMeeting");
-    if (!acceptMeetingId || acceptedMeetingRef.current === acceptMeetingId || !channel) return;
-    acceptedMeetingRef.current = acceptMeetingId;
+    if (!acceptMeetingId || !channel) return;
+    const answerTicket = qs.get("answerTicket")?.trim() || "";
+    const dedupKey = `${acceptMeetingId}:${answerTicket}`;
+    if (acceptedMeetingRef.current === dedupKey) return;
+    acceptedMeetingRef.current = dedupKey;
     const withVideo = qs.get("video") === "1";
-    const cur = useHuddleStore.getState().activeCall;
-    if (cur?.meeting.id !== acceptMeetingId) {
-      void useHuddleStore.getState()
-        .joinCall(orgId, channelId, channel.name, acceptMeetingId, withVideo)
-        .catch(e => toast(errorText(e)));
-    }
     navigate(`/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channelId)}`, { replace: true });
+    const cur = useHuddleStore.getState().activeCall;
+    if (cur?.meeting.id === acceptMeetingId) {
+      useHuddleStore.getState().setMinimized(false);
+      if (answerTicket) reportNativeCallResult(acceptMeetingId, true);
+      return;
+    }
+    if (answerTicket) {
+      void useHuddleStore.getState()
+        .joinCall(orgId, channelId, channel.name, acceptMeetingId, withVideo, answerTicket)
+        .catch(e => {
+          const msg = errorText(e);
+          reportNativeCallResult(acceptMeetingId, false, msg);
+          toast(msg);
+        });
+    } else {
+      setPendingCallPrompt({ meetingId: acceptMeetingId, withVideo });
+    }
   }, [search, orgId, channelId, channel, navigate]);
 
   const lastSeq = messages[messages.length - 1]?.seq ?? 0;
@@ -1054,6 +1097,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 
   const onDraftChange = (val: string) => {
     pendingClientMsgIdRef.current = null;
+    pendingPayloadKeyRef.current = null;
     setDraft(val);
     const m = /(?:^|\s)@([^\s@]{0,20})$/.exec(val);
     setMentionQuery(m ? m[1] : null);
@@ -1061,6 +1105,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 
   const insertMention = (actorId: string, label: string) => {
     pendingClientMsgIdRef.current = null;
+    pendingPayloadKeyRef.current = null;
     setDraft(d => d.replace(/(^|\s)@[^\s@]{0,20}$/, `$1@${label} `));
     setPickedMentions(prev => [...new Set([...prev, actorId])]);
     setMentionQuery(null);
@@ -1070,18 +1115,21 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     const content = draft.trim();
     if (sending || demoReader) return;
     const reqKey = channelKey;
+    const sentVersion = draftVersionRef.current;
     if (editing) {
       if (!content) return;
       const editId = editing.id;
       setSending(true);
       try {
         await ImAPI.edit(orgId, channelId, editId, content);
-        if (activeKeyRef.current === reqKey) {
-          setEditing(null);
-          setDraft("");
-        } else {
-          const prev = channelDrafts.get(reqKey);
-          if (prev) channelDrafts.set(reqKey, { ...prev, editing: null, draft: "" });
+        const curSaved = channelDrafts.get(reqKey);
+        if (!curSaved || curSaved.version === sentVersion) {
+          if (activeKeyRef.current === reqKey && draftVersionRef.current === sentVersion) {
+            setEditing(null);
+            setDraft("");
+          } else if (curSaved) {
+            channelDrafts.set(reqKey, { ...curSaved, editing: null, draft: "", version: curSaved.version + 1 });
+          }
         }
       } catch (e) { toast(errorText(e)); }
       finally { if (activeKeyRef.current === reqKey) setSending(false); }
@@ -1089,11 +1137,17 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     }
     if (!content && !pendingFiles.length) return;
     setSending(true);
-    // P1-02：对同一条待发送消息复用稳定 clientMsgId，网络丢回包后重试不会产生重复消息
-    const clientMsgId = pendingClientMsgIdRef.current ?? crypto.randomUUID();
+    // P1-02：clientMsgId 绑定到规范化载荷指纹，载荷未变时安全重试，载荷变化或服务端返回 409 时自动更换新 ID
+    const payloadKey = composerPayloadKey(content, replyTo?.id ?? null, pendingFiles);
+    const clientMsgId = (pendingClientMsgIdRef.current && pendingPayloadKeyRef.current === payloadKey)
+      ? pendingClientMsgIdRef.current
+      : crypto.randomUUID();
     pendingClientMsgIdRef.current = clientMsgId;
+    pendingPayloadKeyRef.current = payloadKey;
     const curDraft = channelDrafts.get(reqKey);
-    if (curDraft) channelDrafts.set(reqKey, { ...curDraft, pendingClientMsgId: clientMsgId });
+    if (curDraft) {
+      channelDrafts.set(reqKey, { ...curDraft, pendingClientMsgId: clientMsgId, pendingPayloadKey: payloadKey });
+    }
     try {
       const { message } = await ImAPI.send(orgId, channelId, {
         content,
@@ -1103,18 +1157,40 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         attachmentIds: pendingFiles.map(f => f.id),
       });
       useImStore.getState().applyEvent(orgId, { type: "message_new", channelId, message });
-      channelDrafts.delete(reqKey);
-      if (activeKeyRef.current === reqKey) {
-        pendingClientMsgIdRef.current = null;
-        setDraft("");
-        setReplyTo(null);
-        setPendingFiles([]);
-        setPickedMentions([]);
-        requestAnimationFrame(() => {
-          if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
-        });
+      // P2-02：仅当发送期间草稿版本未发生变化时清空草稿，避免用户在发送途中继续输入的新内容被误清
+      const latestSaved = channelDrafts.get(reqKey);
+      const unchanged = !latestSaved || latestSaved.version === sentVersion;
+      if (unchanged) {
+        channelDrafts.delete(reqKey);
+        if (activeKeyRef.current === reqKey && draftVersionRef.current === sentVersion) {
+          pendingClientMsgIdRef.current = null;
+          pendingPayloadKeyRef.current = null;
+          setDraft("");
+          setReplyTo(null);
+          setPendingFiles([]);
+          setPickedMentions([]);
+          requestAnimationFrame(() => {
+            if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
+          });
+        }
+      } else if (latestSaved && latestSaved.pendingClientMsgId === clientMsgId) {
+        channelDrafts.set(reqKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
+        if (activeKeyRef.current === reqKey && pendingClientMsgIdRef.current === clientMsgId) {
+          pendingClientMsgIdRef.current = null;
+          pendingPayloadKeyRef.current = null;
+        }
       }
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) {
+      if (e instanceof APIError && e.status === 409) {
+        pendingClientMsgIdRef.current = null;
+        pendingPayloadKeyRef.current = null;
+        const latestSaved = channelDrafts.get(reqKey);
+        if (latestSaved) {
+          channelDrafts.set(reqKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
+        }
+      }
+      toast(errorText(e));
+    }
     finally { if (activeKeyRef.current === reqKey) setSending(false); }
   };
 
@@ -1138,6 +1214,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         const uploaded = await ImAPI.uploadFile(orgId, channelId, f);
         if (activeKeyRef.current === reqKey) {
           pendingClientMsgIdRef.current = null;
+          pendingPayloadKeyRef.current = null;
           setPendingFiles(prev => [...prev, uploaded]);
         } else {
           const prev = channelDrafts.get(reqKey);
@@ -1146,6 +1223,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
               ...prev,
               pendingFiles: [...prev.pendingFiles, uploaded],
               pendingClientMsgId: null,
+              pendingPayloadKey: null,
+              version: prev.version + 1,
             });
           }
         }
@@ -1248,6 +1327,35 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           </button>
         )}
       </TopBar>
+
+      {pendingCallPrompt && channel && (
+        <div className="team-huddle-banner" role="region" aria-label={t("收到通话邀请")}>
+          <span className="team-huddle-banner-info">
+            {pendingCallPrompt.withVideo ? <Video size={14} /> : <Phone size={14} />}
+            <span>{t("收到通话邀请")}</span>
+          </span>
+          <span style={{ display: "inline-flex", gap: 6 }}>
+            <button
+              className="btn sm ghost"
+              onClick={() => setPendingCallPrompt(null)}
+            >
+              {t("取消")}
+            </button>
+            <button
+              className="btn sm primary"
+              onClick={() => {
+                const target = pendingCallPrompt;
+                setPendingCallPrompt(null);
+                void useHuddleStore.getState()
+                  .joinCall(orgId, channelId, channel.name, target.meetingId, target.withVideo)
+                  .catch(e => toast(errorText(e)));
+              }}
+            >
+              {t("加入通话")}
+            </button>
+          </span>
+        </div>
+      )}
 
       {liveMeetingId && (
         <div className="team-huddle-banner">

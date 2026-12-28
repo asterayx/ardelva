@@ -232,6 +232,19 @@ public class ShellPlugin extends Plugin {
 
     private static final String KEY_FCM_TOKEN = "fcmToken";
     private static final String KEY_SELFHOST_INSTALL_ID = "selfhostInstallId";
+    private static volatile ShellPlugin activeInstance;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeInstance == this) activeInstance = null;
+        super.handleOnDestroy();
+    }
 
     /** Play 构建写入 FCM 令牌后自动返回 fcm 通道；非 GMS / 国产机返回持久化 selfhost 安装 ID */
     static JSObject resolvePushInfo(Context context) {
@@ -255,10 +268,22 @@ public class ShellPlugin extends Plugin {
         return info;
     }
 
-    /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onNewToken 写入刷新后的 FCM 令牌 */
+    /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onNewToken 写入刷新后的 FCM 令牌并即时通知前台页面同步登记 */
     public static void saveFcmToken(Context context, String token) {
         if (context == null || token == null || token.trim().isEmpty()) return;
         MainActivity.prefs(context).edit().putString(KEY_FCM_TOKEN, token.trim()).apply();
+        ShellPlugin plugin = activeInstance;
+        if (plugin != null && plugin.getBridge() != null) {
+            plugin.getBridge().executeOnMainThread(() -> {
+                MainActivity act = plugin.activity();
+                WebView wv = plugin.getBridge() == null ? null : plugin.getBridge().getWebView();
+                if (act == null || wv == null) return;
+                String server = act.server();
+                if (server != null && server.equals(Shell.originOf(wv.getUrl()))) {
+                    wv.evaluateJavascript("window.dispatchEvent(new CustomEvent('ardelva-app-active'))", null);
+                }
+            });
+        }
     }
 
     /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃与团队消息 */

@@ -135,9 +135,9 @@ describe("RTC LiveKit adapter & grants", () => {
     const body = JSON.stringify({
       id: "EV_12345",
       event: "participant_left",
-      room: { name: "o-123:mt-9", metadata: JSON.stringify({ channelId: "ch-9" }) },
-      participant: { identity: "u:bob" },
-      createdAt: nowSec,
+      room: { sid: "RM_999", name: "o-123:mt-9", metadata: JSON.stringify({ channelId: "ch-9" }) },
+      participant: { sid: "PA_777", identity: "u:bob" },
+      createdAt: String(nowSec),
     });
     const sha = createHash("sha256").update(body).digest("base64");
     const jwt = await signHs256Jwt({ iss: apiKey, nbf: nowSec - 5, exp: nowSec + 60, sha256: sha }, apiSecret);
@@ -147,8 +147,10 @@ describe("RTC LiveKit adapter & grants", () => {
       eventId: "EV_12345",
       event: "participant_left",
       roomName: "o-123:mt-9",
+      roomSid: "RM_999",
       roomMetadata: JSON.stringify({ channelId: "ch-9" }),
       participantIdentity: "u:bob",
+      participantSid: "PA_777",
       createdAt: nowSec * 1000,
     });
 
@@ -174,5 +176,66 @@ describe("RTC LiveKit adapter & grants", () => {
     const oldSha = createHash("sha256").update(oldBody).digest("base64");
     const oldJwt = await signHs256Jwt({ iss: apiKey, nbf: nowSec - 5, exp: nowSec + 60, sha256: oldSha }, apiSecret);
     assert.equal(await adapter.verifyWebhook(oldBody, `Bearer ${oldJwt}`), null);
+  });
+
+  it("NEW-P0-01 / P1-10: UpdateParticipant uses UPPERCASE protojson TrackSource enums, refuses empty sources, enforces 404 on grant, and defaults TTL to 600s", async () => {
+    const adapter = new LiveKitAdapter({
+      provider: "livekit",
+      url: "wss://lk.example.com",
+      httpUrl: "https://lk.example.com",
+      apiKey: "API-test-key",
+      apiSecret: "super-secret-livekit-key-123456",
+      source: "org",
+    });
+
+    // 默认 TTL 为 600 秒（P1-10）
+    const before = Math.floor(Date.now() / 1000);
+    const tok = await adapter.issueToken({
+      roomName: "o-1:mt-1",
+      identity: "u:alice",
+      name: "Alice",
+      platform: "desktop",
+    });
+    const claims = await verifyHs256Jwt(tok.token, "super-secret-livekit-key-123456");
+    assert.ok(claims);
+    const ttl = Number(claims.exp) - Number(claims.nbf ?? before);
+    assert.ok(ttl >= 595 && ttl <= 605, `default TTL should be ~600s, got ${ttl}`);
+
+    // UpdateParticipant 校验：拦截 globalThis.fetch 验证真实发送载荷
+    const origFetch = globalThis.fetch;
+    const sent: Array<{ url: string; body: any }> = [];
+    let nextStatus = 200;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) });
+      return new Response(nextStatus === 200 ? "{}" : JSON.stringify({ code: "not_found" }), { status: nextStatus });
+    }) as typeof fetch;
+    try {
+      await adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone", "screen_share"]);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].url, "https://lk.example.com/twirp/livekit.RoomService/UpdateParticipant");
+      assert.deepEqual(sent[0].body.permission, {
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: true,
+        canPublishSources: ["CAMERA", "MICROPHONE", "SCREEN_SHARE"],
+      });
+      assert.ok(!sent[0].body.permission.canPublishSources.includes("SCREEN_SHARE_AUDIO"));
+
+      // 空列表必须直接拒绝（防止 LiveKit 把空列表当成放开全部源）
+      await assert.rejects(
+        () => adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", []),
+        /canPublishSources cannot be empty/,
+      );
+
+      // 授予权限时遇到 404 必须失败（不可吞掉），撤销时 allowNotFound: true 才可忽略 404
+      nextStatus = 404;
+      await assert.rejects(
+        () => adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone", "screen_share"]),
+        /404/,
+      );
+      await adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone"], { allowNotFound: true });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

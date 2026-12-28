@@ -151,6 +151,14 @@ export class Org extends DurableObject<Env> {
         allow_inbox_capture INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS im_hub_outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_retry_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", this.thinEnabled);
@@ -300,8 +308,72 @@ export class Org extends DurableObject<Env> {
   private ftsBackoffMs = 15_000;
   private get thinEnabled() { return /^(1|on|true)$/i.test((this.env.ORG_VERSION_THIN ?? "").trim()); }
 
+  /** NEW-P0-03：组织级单调递增部门名单版本，供 OrgHub 与 ImRoom 拒绝过期同步 */
+  private imDeptRosterVersion(): number {
+    return Number(this.kv("im.dept_roster_version") || "0") || 0;
+  }
+
+  private bumpImDeptRosterVersion(): number {
+    const next = this.imDeptRosterVersion() + 1;
+    this.setKV("im.dept_roster_version", String(next));
+    return next;
+  }
+
+  /** P1-06：在权威写入事务内持久化跨 DO 撤权/同步任务，杜绝首次通知失败导致权限漂移 */
+  private enqueueImHubOp(path: string, payload: Record<string, unknown>) {
+    if (!this.env.ORG_HUB || !this.id) return;
+    const now = Date.now();
+    this.sql.exec(
+      "INSERT INTO im_hub_outbox(path, payload_json, attempts, next_retry_at, created_at) VALUES(?, ?, 0, ?, ?)",
+      path,
+      JSON.stringify({ orgId: this.id, ...payload }),
+      now,
+      now,
+    );
+  }
+
+  private async flushImHubOutbox() {
+    if (!this.env.ORG_HUB || !this.id) return;
+    const now = Date.now();
+    const rows = this.sql.exec<{
+      seq: number;
+      path: string;
+      payload_json: string;
+      attempts: number;
+    }>(
+      "SELECT seq, path, payload_json, attempts FROM im_hub_outbox WHERE next_retry_at <= ? ORDER BY seq ASC LIMIT 20",
+      now,
+    ).toArray();
+    if (!rows.length) return;
+    const hub = orgHubStub(this.env, this.id);
+    for (const row of rows) {
+      try {
+        await call(hub, row.path, JSON.parse(row.payload_json));
+        this.sql.exec("DELETE FROM im_hub_outbox WHERE seq = ?", row.seq);
+      } catch (e) {
+        console.error("[org] im_hub_outbox delivery failed", row.path, e);
+        const attempts = row.attempts + 1;
+        if (attempts >= 16) {
+          this.sql.exec("DELETE FROM im_hub_outbox WHERE seq = ?", row.seq);
+        } else {
+          const delay = Math.min(300_000, 3_000 * Math.pow(2, Math.min(attempts, 6)));
+          this.sql.exec(
+            "UPDATE im_hub_outbox SET attempts = ?, next_retry_at = ? WHERE seq = ?",
+            attempts,
+            Date.now() + delay,
+            row.seq,
+          );
+        }
+      }
+    }
+    const stillPending = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM im_hub_outbox").one().t;
+    if (stillPending !== null) await this.scheduleMaintenance();
+  }
+
   private pending() {
-    return !!this.sql.exec("SELECT 1 FROM directory_queue UNION ALL SELECT 1 FROM notifications LIMIT 1").toArray().length;
+    return !!this.sql.exec(
+      "SELECT 1 FROM directory_queue UNION ALL SELECT 1 FROM notifications UNION ALL SELECT 1 FROM im_hub_outbox LIMIT 1",
+    ).toArray().length;
   }
   private async scheduleMaintenance() {
     const now=Date.now();
@@ -309,6 +381,7 @@ export class Org extends DurableObject<Env> {
     const directory=this.index && this.kv("directory.dirty")==="1" &&
       this.sql.exec("SELECT 1 FROM space_categories WHERE category='common' LIMIT 1").toArray().length;
     const ftsPending = hasPendingTextSearch(this.sql, "space_items");
+    const imOutboxDue = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM im_hub_outbox").one().t;
     const sweep=Number(this.kv("maintenance.at"));
     const at=Math.min(
       sweep>now?sweep:Infinity,
@@ -316,6 +389,7 @@ export class Org extends DurableObject<Env> {
       directory?now+1000:Infinity,
       due==null?Infinity:Math.max(now+750,due),
       ftsPending?now+this.ftsBackoffMs:Infinity,
+      imOutboxDue==null?Infinity:Math.max(now+500,imOutboxDue),
     );
     const current = await this.ctx.storage.getAlarm();
     if (current == null || at < current) await this.ctx.storage.setAlarm(at);
@@ -350,6 +424,7 @@ export class Org extends DurableObject<Env> {
 
   async alarm() {
     try {
+      await this.flushImHubOutbox();
       // 独立推进企业库 FTS 后台回填（每批 <= 4 MiB），不依赖每日维护周期即可连续排空
       const ftsStatus = backfillTextSearchStatus(this.sql, "space_items", 256);
       if (ftsStatus === "more") this.ftsBackoffMs = 15_000;
@@ -958,10 +1033,12 @@ export class Org extends DurableObject<Env> {
               inputTokens: Number(b.inputTokens ?? 0) || 0,
               outputTokens: Number(b.outputTokens ?? 0) || 0,
             });
-            // D8：严禁在组织级审计日志中暴露 DM 频道 ID
-            const auditTarget = botActorId || (channelScope === "dm" ? "dm" : channelId) || null;
-            const auditDetail = channelScope === "dm"
-              ? `dm · ${String(b.status ?? "done")}`.slice(0, 200)
+            // P0-04 / D8：严禁在组织级审计日志中暴露 DM 或私密群组 ID（仅部门群为组织公共结构）
+            const isPrivateScope = channelScope === "dm" || channelScope === "group";
+            const scopeLabel = channelScope === "dm" ? "dm" : "private-group";
+            const auditTarget = botActorId || (isPrivateScope ? scopeLabel : channelId) || null;
+            const auditDetail = isPrivateScope
+              ? `${scopeLabel} · ${String(b.status ?? "done")}`.slice(0, 200)
               : `${channelId} · ${String(b.status ?? "done")}`.slice(0, 200);
             this.audit(uid, "im.bot.run", auditTarget, auditDetail);
           });
@@ -978,7 +1055,7 @@ export class Org extends DurableObject<Env> {
         const departments = this.sql.exec<{ id: string; name: string }>(
           "SELECT id, name FROM groups ORDER BY name"
         ).toArray().map(g => ({ id: g.id, name: g.name, members: mem.get(g.id) ?? [] }));
-        return json({ departments });
+        return json({ departments, rosterVersion: this.imDeptRosterVersion() });
       }
       case "/internal/im-audit": {
         const actor = String(b.actor ?? "");
@@ -1711,20 +1788,23 @@ export class Org extends DurableObject<Env> {
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);
           this.sql.exec("UPDATE member_assistants SET enabled = 0, updated_at = ? WHERE user_id = ?", Date.now(), uid);
+          const rosterVer = this.bumpImDeptRosterVersion();
+          this.enqueueImHubOp("/internal/member-revoked", { userId: uid, rosterVersion: rosterVer });
+          this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
           this.queue.add({ kind: "member", userId: uid, role: null });
           this.notify([uid]);
         });
-        if (this.env.ORG_HUB && this.id) {
-          await call(orgHubStub(this.env, this.id), "/internal/member-revoked", { orgId: this.id, userId: uid })
-            .catch(e => console.error("org hub member-revoked", e));
-        }
+        await this.flushImHubOutbox();
         return json({ ok: true });
       }
       if (seg.length === 3 && seg[2] === "restore" && m === "POST") {
         needAdmin();
         if (!target || target.status !== "removed") return fail("成员不存在", 404);
-        this.ctx.storage.transactionSync(() => this.addMember({ userId: uid, email: target.email, emailVerified: false, name: target.name }, "member", "restore", actor));
+        this.ctx.storage.transactionSync(() => {
+          this.addMember({ userId: uid, email: target.email, emailVerified: false, name: target.name }, "member", "restore", actor);
+          this.bumpImDeptRosterVersion();
+        });
         return json({ ok: true });
       }
     }
@@ -1781,6 +1861,12 @@ export class Org extends DurableObject<Env> {
             allowInboxCapture ? 1 : 0,
             now,
           );
+          if (prev.enabled && !enabled) {
+            this.enqueueImHubOp("/internal/bot-revoked", {
+              botActorId: userAssistantActor(actor),
+              removeFromRooms: true,
+            });
+          }
           this.audit(
             actor,
             "assistant.self.update",
@@ -1788,12 +1874,8 @@ export class Org extends DurableObject<Env> {
             `enabled=${enabled ? 1 : 0} freebusy=${allowFreeBusy ? 1 : 0} inbox=${allowInboxCapture ? 1 : 0}`,
           );
         });
-        if (prev.enabled && !enabled && this.env.ORG_HUB && this.id) {
-          await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
-            orgId: this.id,
-            botActorId: userAssistantActor(actor),
-            removeFromRooms: true,
-          }).catch((e) => console.error("org hub bot-revoked", e));
+        if (prev.enabled && !enabled) {
+          await this.flushImHubOutbox();
         }
         return json({ myAssistant: this.myMemberAssistant(me) });
       }
@@ -1881,14 +1963,16 @@ export class Org extends DurableObject<Env> {
               now,
               botId,
             );
+            if (existing.enabled && !enabled) {
+              this.enqueueImHubOp("/internal/bot-revoked", {
+                botActorId: orgBotActor(botId),
+                removeFromRooms: true,
+              });
+            }
             this.audit(actor, "bot.update", orgBotActor(botId), `${name} · enabled=${enabled ? 1 : 0} spaces=${spaceIds.length}`);
           });
-          if (existing.enabled && !enabled && this.env.ORG_HUB && this.id) {
-            await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
-              orgId: this.id,
-              botActorId: orgBotActor(botId),
-              removeFromRooms: true,
-            }).catch((e) => console.error("org hub bot-revoked", e));
+          if (existing.enabled && !enabled) {
+            await this.flushImHubOutbox();
           }
           const updated = this.sql.exec<OrgBotRow>("SELECT * FROM org_bots WHERE id = ?", botId).one();
           return json({ bot: this.toOrgBotInfo(updated) });
@@ -1896,15 +1980,13 @@ export class Org extends DurableObject<Env> {
         if (seg.length === 3 && m === "DELETE") {
           this.ctx.storage.transactionSync(() => {
             this.sql.exec("DELETE FROM org_bots WHERE id = ?", botId);
-            this.audit(actor, "bot.delete", orgBotActor(botId), existing.name);
-          });
-          if (this.env.ORG_HUB && this.id) {
-            await call(orgHubStub(this.env, this.id), "/internal/bot-revoked", {
-              orgId: this.id,
+            this.enqueueImHubOp("/internal/bot-revoked", {
               botActorId: orgBotActor(botId),
               removeFromRooms: true,
-            }).catch((e) => console.error("org hub bot-revoked", e));
-          }
+            });
+            this.audit(actor, "bot.delete", orgBotActor(botId), existing.name);
+          });
+          await this.flushImHubOutbox();
           return json({ ok: true });
         }
       }
@@ -1926,8 +2008,11 @@ export class Org extends DurableObject<Env> {
         if (!name) return fail("请填写组名");
         if (this.sql.exec("SELECT 1 FROM groups WHERE name = ?", name).toArray().length) return fail("已经有同名的组", 409);
         const id = randomId("g-", 12);
-        this.sql.exec("INSERT INTO groups (id, name, created) VALUES (?, ?, ?)", id, name, Date.now());
-        this.audit(actor, "group.create", id, name);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("INSERT INTO groups (id, name, created) VALUES (?, ?, ?)", id, name, Date.now());
+          this.bumpImDeptRosterVersion();
+          this.audit(actor, "group.create", id, name);
+        });
         return json(list().find((g) => g.id === id));
       }
       const g = this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM groups WHERE id = ?", seg[1] ?? "").toArray()[0];
@@ -1936,8 +2021,13 @@ export class Org extends DurableObject<Env> {
         const name = String((body<{ name?: string }>()).name ?? "").trim().slice(0, 60);
         if (!name) return fail("请填写组名");
         if (this.sql.exec("SELECT 1 FROM groups WHERE name = ? AND id != ?", name, g.id).toArray().length) return fail("已经有同名的组", 409);
-        this.sql.exec("UPDATE groups SET name = ? WHERE id = ?", name, g.id);
-        this.audit(actor, "group.rename", g.id, `${g.name} → ${name}`);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("UPDATE groups SET name = ? WHERE id = ?", name, g.id);
+          const rosterVer = this.bumpImDeptRosterVersion();
+          this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
+          this.audit(actor, "group.rename", g.id, `${g.name} → ${name}`);
+        });
+        await this.flushImHubOutbox();
         return json({ ok: true });
       }
       if (seg.length === 2 && m === "DELETE") {
@@ -1945,8 +2035,11 @@ export class Org extends DurableObject<Env> {
         if(blocked)return fail(blocked,409);
         this.ctx.storage.transactionSync(()=>{
           removeGroup(this.sql,g.id);
+          const rosterVer = this.bumpImDeptRosterVersion();
+          this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor,"group.delete",g.id,g.name);
         });
+        await this.flushImHubOutbox();
         return json({ ok: true });
       }
       if (seg.length === 3 && seg[2] === "members" && m === "PUT") {
@@ -1955,9 +2048,14 @@ export class Org extends DurableObject<Env> {
         const roster = new Set(this.sql.exec<{user_id:string}>(
           "SELECT user_id FROM members WHERE status IN ('active','sample')").toArray().map(r=>r.user_id));
         const valid = [...new Set(ids.map(String))].filter((u) => roster.has(u));
-        this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
-        for (const u of valid) this.sql.exec("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", g.id, u);
-        this.audit(actor, "group.members", g.id, `${g.name}：${valid.length}`);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
+          for (const u of valid) this.sql.exec("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", g.id, u);
+          const rosterVer = this.bumpImDeptRosterVersion();
+          this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
+          this.audit(actor, "group.members", g.id, `${g.name}：${valid.length}`);
+        });
+        await this.flushImHubOutbox();
         return json({ ok: true });
       }
     }
@@ -2238,7 +2336,7 @@ export class Org extends DurableObject<Env> {
   }
 
   private auditRows(before: number, limit: number, since = Date.now() - AUDIT_KEEP): AuditEntry[] {
-    return this.sql.exec<{ [K in keyof AuditEntry]: AuditEntry[K] }>(
+    const rows = this.sql.exec<{ [K in keyof AuditEntry]: AuditEntry[K] }>(
       // 对象名在读的时候查：成员用名字或邮箱；空间用空间名；空间里的内容只给所在空间名，
       // 不给标题（有的内容对管理员也隐藏），审计日志本身仍然只记编号。
       `SELECT a.*, COALESCE(m.name, m.email) AS actorName,
@@ -2248,6 +2346,20 @@ export class Org extends DurableObject<Env> {
          LEFT JOIN space_items it ON it.id = a.target LEFT JOIN spaces ip ON ip.id = it.space
        WHERE a.seq < ? AND a.at >= ? ORDER BY a.seq DESC LIMIT ?`, before, since, limit,
     ).toArray();
+    // P0-04 / D8：列表与 CSV 导出均对私密群（ch-*）与私聊（dm-*）ID 脱敏，防止组织管理员通过审计日志枚举未加入的私密会话
+    return rows.map((r) => {
+      if (!r.action.startsWith("im.")) return r;
+      let target = r.target;
+      let detail = r.detail;
+      if (target && /^dm-[a-zA-Z0-9_-]+$/.test(target)) target = "dm";
+      else if (target && /^ch-[a-zA-Z0-9_-]+$/.test(target)) target = "private-group";
+      if (detail) {
+        detail = detail
+          .replace(/\bdm-[a-zA-Z0-9_-]+\b/g, "dm")
+          .replace(/\bch-[a-zA-Z0-9_-]+\b/g, "private-group");
+      }
+      return target === r.target && detail === r.detail ? r : { ...r, target, detail };
+    });
   }
 
   private usage(days: number,viewer=false): UsageReport {

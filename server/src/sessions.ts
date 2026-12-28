@@ -53,10 +53,25 @@ export class Sessions {
     addMissingColumns(this.sql, "sessions", ["parent TEXT", "expires INTEGER", "capabilities TEXT"]);
   }
 
+  private deleteSessionsAndDevices(ids: string[]) {
+    if (!ids.length) return;
+    for (const id of ids) {
+      this.cache.delete(id);
+      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+      try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
+    }
+  }
+
   async create(platform: string, name: string, parent: string | null = null) {
     const secret = randomToken(32);
     const digest = await sha256(secret);
-    if (Number.isFinite(this.idleMs)) this.sql.exec("DELETE FROM sessions WHERE expires IS NULL AND last_seen < ?", Date.now() - this.idleMs);
+    if (Number.isFinite(this.idleMs)) {
+      const stale = this.sql.exec<{ id: string }>(
+        "SELECT id FROM sessions WHERE expires IS NULL AND last_seen < ?",
+        Date.now() - this.idleMs,
+      ).toArray().map((r) => r.id);
+      this.deleteSessionsAndDevices(stale);
+    }
     return this.insert(platform,name,parent,secret,digest,null);
   }
 
@@ -110,15 +125,11 @@ export class Sessions {
     if (d !== 0) return false;
     const now = Date.now();
     if (c.expires != null && now >= c.expires) {
-      this.cache.delete(id);
-      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
-      try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
+      this.deleteSessionsAndDevices([id, ...this.children(id)]);
       return false;
     }
     if (c.expires == null && now - c.lastSeen > this.idleMs) {
-      this.cache.delete(id);
-      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
-      try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
+      this.deleteSessionsAndDevices([id, ...this.children(id)]);
       return false;
     }
     if (now - c.lastSeen > SEEN_WRITE_INTERVAL || (c.expires != null && first)) {
@@ -133,6 +144,39 @@ export class Sessions {
     return r ? toInfo(r) : null;
   }
 
+  /** P0-06：基于服务端持久化的会话（及父级 App 会话）平台返回可信设备类别，移动端会话永不可伪造为桌面端 */
+  effectiveClientPlatform(id: string): "mobile" | "desktop" | "web" {
+    if (!id) return "mobile";
+    const row = this.sql.exec<{ platform: string; parent: string | null }>(
+      "SELECT platform, parent FROM sessions WHERE id = ?",
+      id,
+    ).toArray()[0];
+    if (!row) return "mobile";
+    const p = row.platform.toLowerCase();
+    if (p === "ios" || p === "android") return "mobile";
+    if (p === "mac" || p === "windows") return "desktop";
+    if (row.parent) {
+      const parentRow = this.sql.exec<{ platform: string }>(
+        "SELECT platform FROM sessions WHERE id = ?",
+        row.parent,
+      ).toArray()[0];
+      const pp = parentRow?.platform?.toLowerCase() ?? "";
+      if (pp === "ios" || pp === "android") return "mobile";
+      if (pp === "mac" || pp === "windows") return "desktop";
+    }
+    return "web";
+  }
+
+  /** NEW-P0-02：同一设备原生 App 会话与其派生的 WebView 会话共享同一个 sessionFamilyId，供原生来电一次性接听票据绑定校验 */
+  sessionFamilyId(id: string): string {
+    if (!id) return "";
+    const row = this.sql.exec<{ parent: string | null }>(
+      "SELECT parent FROM sessions WHERE id = ?",
+      id,
+    ).toArray()[0];
+    return row?.parent || id;
+  }
+
   list(): SessionInfo[] {
     return this.sql.exec<Row>("SELECT * FROM sessions WHERE expires IS NULL OR expires>? ORDER BY last_seen DESC", Date.now()).toArray().map(toInfo);
   }
@@ -140,6 +184,7 @@ export class Sessions {
   revoke(id: string): boolean {
     this.cache.delete(id);
     const n = this.sql.exec("DELETE FROM sessions WHERE id = ?", id).rowsWritten;
+    try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
     return n > 0;
   }
 

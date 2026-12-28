@@ -127,7 +127,7 @@ interface RecorderState {
   start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean }) => Promise<void>;
   /// 录音中途打开、关掉实时字幕
   setCaptions: (on: boolean) => void;
-  stop: () => Promise<void>;
+  stop: (targetMeetingId?: string) => Promise<void>;
 }
 
 /// 一路声音：取 PCM、每帧看音量决定在哪里切（SpeechCutter），切下的一段交给 emit
@@ -201,6 +201,8 @@ function concat(a: Int16Array, b: Int16Array): Int16Array {
 let streams: MediaStream[] = [];
 let tracks: TrackRecorder[] = [];
 let starting = false;
+let startingMeetingId: string | null = null;
+let captureGeneration = 0;
 let ctx: AudioContext | null = null;
 let captions: LiveCaptions | null = null;
 /// 字幕旁听的声音（两轨时是混在一起的）
@@ -238,11 +240,14 @@ export const useRecorder = create<RecorderState>((set, get) => ({
 
   start: async (m, withSystem, opts) => {
     if (ending || get().meetingId || starting) return;
+    const gen = ++captureGeneration;
     starting = true;
+    startingMeetingId = m.id;
     try {
-      await startRecording(m, withSystem, opts?.captions ?? false);
+      await startRecording(m, withSystem, opts?.captions ?? false, gen);
     } finally {
       starting = false;
+      if (startingMeetingId === m.id) startingMeetingId = null;
     }
   },
 
@@ -251,8 +256,17 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     if (on) startCaptions(); else stopCaptions();
   },
 
-  stop: async () => {
-    if (!get().meetingId) return;
+  stop: async (targetMeetingId?: string) => {
+    if (targetMeetingId) {
+      // P0-08：若目标会议仍在异步申请麦克风权限阶段，立即递增代数取消尚未落地的采集，且绝不误停其他会议的录音
+      if (starting && startingMeetingId === targetMeetingId) {
+        captureGeneration++;
+      }
+      if (get().meetingId !== targetMeetingId) return;
+    } else {
+      captureGeneration++;
+      if (!get().meetingId) return;
+    }
     // 停止采集会同步登记尾段，排队中的编码和重传继续使用原会话。
     stopCapture();
     set({ meetingId: null, level: 0, mixed: false, caption: "", captionLive: "", captionsOn: false, captionError: null });
@@ -293,7 +307,7 @@ function stopCapture() {
   if (ctx) { void ctx.close(); ctx = null; }
 }
 
-async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean) {
+async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean, gen: number) {
   const set = useRecorder.setState;
   set({ error: null });
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
@@ -305,6 +319,10 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
     if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
     if (name === "NotFoundError") throw new Error(t("没有找到麦克风"));
     throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
+  }
+  if (ending || gen !== captureGeneration) {
+    mic.getTracks().forEach((t) => t.stop());
+    return;
   }
   let sys: MediaStream | null = null;
   let warning: string | null = null;
@@ -322,7 +340,7 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
     }
   }
-  if (ending) {
+  if (ending || gen !== captureGeneration) {
     for (const track of [...mic.getTracks(), ...(sys?.getTracks() ?? [])]) track.stop();
     return;
   }

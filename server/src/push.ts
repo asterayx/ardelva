@@ -197,6 +197,8 @@ async function getFcmAccessToken(
   return data.access_token;
 }
 
+export type PushSendOutcome = "delivered" | "invalid_token" | "retryable_error";
+
 // MARK: APNs Alert & VoIP
 
 async function sendApnsAlert(
@@ -204,8 +206,8 @@ async function sendApnsAlert(
   device: PushDevice,
   msg: PushMessage,
   fetchFn: typeof fetch,
-): Promise<boolean> {
-  if (!apnsConfigured(cfg)) return true;
+): Promise<PushSendOutcome> {
+  if (!apnsConfigured(cfg)) return "retryable_error";
   const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
   const body = JSON.stringify({
     aps: {
@@ -233,17 +235,18 @@ async function sendApnsAlert(
       headers,
       body,
     });
+    if (resp.ok) return "delivered";
     if ((resp.status === 401 || resp.status === 403) && attempt === 0) {
       apnsJwtCache = undefined;
       continue;
     }
     if (resp.status === 410 || resp.status === 400) {
       const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
-      if (resp.status === 410 || reason === "BadDeviceToken") return false;
+      if (resp.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") return "invalid_token";
     }
-    return true;
+    return "retryable_error";
   }
-  return true;
+  return "retryable_error";
 }
 
 async function sendApnsVoip(
@@ -251,10 +254,10 @@ async function sendApnsVoip(
   device: PushDevice,
   msg: PushMessage,
   fetchFn: typeof fetch,
-): Promise<boolean> {
-  if (!apnsConfigured(cfg)) return true;
+): Promise<PushSendOutcome> {
+  if (!apnsConfigured(cfg)) return "retryable_error";
   // Apple PushKit 政策：VoIP 推送通道严禁发送非通话消息
-  if (msg.kind !== "call_invite" && msg.kind !== "call_handled") return true;
+  if (msg.kind !== "call_invite" && msg.kind !== "call_handled") return "retryable_error";
   const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
   const voipTopic = cfg.voipTopic?.trim() || `${cfg.topic}.voip`;
   const ttl = msg.ttlSec ?? (msg.kind === "call_invite" ? 45 : 15);
@@ -279,17 +282,18 @@ async function sendApnsVoip(
       },
       body,
     });
+    if (resp.ok) return "delivered";
     if ((resp.status === 401 || resp.status === 403) && attempt === 0) {
       apnsJwtCache = undefined;
       continue;
     }
     if (resp.status === 410 || resp.status === 400) {
       const reason = ((await resp.json().catch(() => ({}))) as { reason?: string }).reason;
-      if (resp.status === 410 || reason === "BadDeviceToken") return false;
+      if (resp.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") return "invalid_token";
     }
-    return true;
+    return "retryable_error";
   }
-  return true;
+  return "retryable_error";
 }
 
 // MARK: FCM HTTP v1
@@ -308,8 +312,8 @@ async function sendFcmPush(
   device: PushDevice,
   msg: PushMessage,
   fetchFn: typeof fetch,
-): Promise<boolean> {
-  if (!fcmConfigured(cfg)) return true;
+): Promise<PushSendOutcome> {
+  if (!fcmConfigured(cfg)) return "retryable_error";
   const isCallSignal = msg.kind === "call_invite" || msg.kind === "call_handled";
   const data = stringifyData({
     kind: msg.kind,
@@ -355,6 +359,7 @@ async function sendFcmPush(
         body: payload,
       },
     );
+    if (resp.ok) return "delivered";
     if ((resp.status === 401 || resp.status === 403) && attempt === 0) {
       fcmAccessCache = undefined;
       continue;
@@ -365,11 +370,11 @@ async function sendFcmPush(
       };
       const fcmCode = errBody.error?.details?.find((d) => d.errorCode)?.errorCode;
       // P1-13：仅当 FCM 明确返回 UNREGISTERED（设备令牌已注销）时删令牌，避免项目配置错误导致的普通 404 误删全体设备
-      if (fcmCode === "UNREGISTERED") return false;
+      if (fcmCode === "UNREGISTERED") return "invalid_token";
     }
-    return true;
+    return "retryable_error";
   }
-  return true;
+  return "retryable_error";
 }
 
 // MARK: 统一多通道路由
@@ -397,55 +402,69 @@ export async function dispatchPushBatch(
   if (!devices.length || !anyPushConfigured(cfg)) return [];
   const invalidTokens: string[] = [];
 
-  // P2-04：先尝试推送 VoIP 通道；同一 Session 下若 VoIP 令牌失效（410/BadDeviceToken），回退到同 Session 的 APNs Alert 兜底
+  // NEW-P1-03 / P2-04：FCM 与 APNs 独立并发投递（FCM 不等待 VoIP 批次）；
+  // APNs 侧严格区分 delivered / invalid_token / retryable_error，仅确认 VoIP delivered 后才抑制同 Session 普通 APNs Alert
   const voipDevices: PushDevice[] = [];
-  const otherDevices: PushDevice[] = [];
+  const apnsAlertDevices: PushDevice[] = [];
+  const fcmDevices: PushDevice[] = [];
   for (const d of devices) {
-    if ((d.channel ?? "apns") === "apns_voip") voipDevices.push(d);
-    else otherDevices.push(d);
-  }
-
-  const succeededVoipSessions = new Set<string>();
-  let anyVoipSucceeded = false;
-
-  if (voipDevices.length && (msg.kind === "call_invite" || msg.kind === "call_handled")) {
-    await runBounded(voipDevices, PUSH_CONCURRENCY, async (d) => {
-      try {
-        const ok = await sendApnsVoip(cfg.apns ?? {}, d, msg, fetchFn);
-        if (!ok) {
-          invalidTokens.push(d.token);
-        } else {
-          anyVoipSucceeded = true;
-          if (d.sessionId) succeededVoipSessions.add(d.sessionId);
-        }
-      } catch (e) {
-        console.error(`push failed (apns_voip/${msg.kind})`, e);
-      }
-    });
-  }
-
-  await runBounded(otherDevices, PUSH_CONCURRENCY, async (d) => {
     const channel: PushChannel = d.channel ?? "apns";
-    try {
-      let ok = true;
-      if (channel === "selfhost") {
-        // 非 GMS / 国产 Android 自建保活：依赖 OrgHub WS 与客户端前景保活服务，不走 APNs/FCM
-        return;
-      } else if (channel === "fcm") {
-        ok = await sendFcmPush(cfg.fcm ?? {}, d, msg, fetchFn);
-      } else {
-        // 标准 APNs Alert
-        if (msg.kind === "call_handled") return;
+    if (channel === "selfhost") continue;
+    if (channel === "apns_voip") voipDevices.push(d);
+    else if (channel === "fcm") fcmDevices.push(d);
+    else apnsAlertDevices.push(d);
+  }
+
+  const runApnsPipeline = async () => {
+    const deliveredVoipSessions = new Set<string>();
+    let unboundVoipDelivered = false;
+
+    if (voipDevices.length && (msg.kind === "call_invite" || msg.kind === "call_handled")) {
+      await runBounded(voipDevices, PUSH_CONCURRENCY, async (d) => {
+        try {
+          const outcome = await sendApnsVoip(cfg.apns ?? {}, d, msg, fetchFn);
+          if (outcome === "invalid_token") {
+            invalidTokens.push(d.token);
+          } else if (outcome === "delivered") {
+            if (d.sessionId) deliveredVoipSessions.add(d.sessionId);
+            else unboundVoipDelivered = true;
+          }
+        } catch (e) {
+          console.error(`push failed (apns_voip/${msg.kind})`, e);
+        }
+      });
+    }
+
+    if (apnsAlertDevices.length && msg.kind !== "call_handled") {
+      await runBounded(apnsAlertDevices, PUSH_CONCURRENCY, async (d) => {
         if (msg.kind === "call_invite") {
-          const coveredByVoip = d.sessionId ? succeededVoipSessions.has(d.sessionId) : anyVoipSucceeded;
+          const coveredByVoip = d.sessionId
+            ? deliveredVoipSessions.has(d.sessionId)
+            : unboundVoipDelivered;
           if (coveredByVoip) return;
         }
-        ok = await sendApnsAlert(cfg.apns ?? {}, d, msg, fetchFn);
-      }
-      if (!ok) invalidTokens.push(d.token);
-    } catch (e) {
-      console.error(`push failed (${channel}/${msg.kind})`, e);
+        try {
+          const outcome = await sendApnsAlert(cfg.apns ?? {}, d, msg, fetchFn);
+          if (outcome === "invalid_token") invalidTokens.push(d.token);
+        } catch (e) {
+          console.error(`push failed (apns/${msg.kind})`, e);
+        }
+      });
     }
-  });
+  };
+
+  const runFcmPipeline = async () => {
+    if (!fcmDevices.length) return;
+    await runBounded(fcmDevices, PUSH_CONCURRENCY, async (d) => {
+      try {
+        const outcome = await sendFcmPush(cfg.fcm ?? {}, d, msg, fetchFn);
+        if (outcome === "invalid_token") invalidTokens.push(d.token);
+      } catch (e) {
+        console.error(`push failed (fcm/${msg.kind})`, e);
+      }
+    });
+  };
+
+  await Promise.all([runApnsPipeline(), runFcmPipeline()]);
   return invalidTokens;
 }

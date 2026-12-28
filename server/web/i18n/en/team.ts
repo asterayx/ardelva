@@ -503,6 +503,7 @@ export const team: Record<string, string> = {
   "共享桌面/窗口": "Share screen/window",
   "停止并发送纪要": "Stop & share notes",
   "记录纪要": "Record notes",
+  "独立采集本机麦克风生成纪要，不受通话静音键影响，通话结束或断线时自动停止": "Captures your local microphone independently of call mute and stops automatically when the call ends or disconnects",
   "结束全员通话": "End for all",
   "收到通话邀请": "Incoming call",
   "邀请你进行视频通话": "Invited you to a video call",

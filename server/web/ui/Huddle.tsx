@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { APIError } from "../lib/api";
 import { t } from "../lib/i18n";
-import { HuddleAPI, canStartScreenShare, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
+import { HuddleAPI, canStartScreenShare, reportNativeCallResult, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
@@ -256,11 +256,10 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
 
   const stopBoundNoteRecorder = useCallback(() => {
     const boundId = noteMeetingIdRef.current;
-    if (!boundId) return;
     noteMeetingIdRef.current = null;
     setNoteMeetingId(null);
-    if (useRecorder.getState().meetingId === boundId) {
-      void useRecorder.getState().stop().catch(() => undefined);
+    if (boundId) {
+      void useRecorder.getState().stop(boundId).catch(() => undefined);
     }
   }, []);
 
@@ -357,7 +356,8 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       .on(RoomEvent.Reconnecting, () => { if (alive) setConnState("reconnecting"); })
       .on(RoomEvent.Reconnected, () => { if (alive) { setConnState("connected"); refresh(); } })
       .on(RoomEvent.Disconnected, () => {
-        // P1-11 / P0-08：永久断线时立即停止心跳续租，并终止绑定到当前通话的纪要麦克风采集
+        // P1-11 / P0-08：永久断线时同步标记通话失效，停止心跳续租，并取消绑定到当前通话的纪要麦克风采集
+        callAliveRef.current = false;
         stopHeartbeat();
         stopBoundNoteRecorder();
         if (alive) setConnState("error");
@@ -369,6 +369,8 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
         if (!alive) { void room.disconnect(); return; }
         setConnState("connected");
         setConnError(null);
+        // P1-12：通知 iOS 原生 CallKit 媒体连接已就绪，此时才真正 fulfill CXAnswerCallAction
+        reportNativeCallResult(call.meeting.id, true);
         // 仅在真正连接成功后启动 30 秒续租心跳
         hb = window.setInterval(() => {
           void HuddleAPI.heartbeat(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
@@ -389,8 +391,10 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
         }
         refresh();
       } catch (e) {
+        callAliveRef.current = false;
         stopHeartbeat();
         stopBoundNoteRecorder();
+        reportNativeCallResult(call.meeting.id, false, errorText(e));
         if (!alive) return;
         setConnState("error");
         setConnError(errorText(e));
@@ -407,7 +411,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     };
   }, [call.orgId, call.channelId, call.channelName, call.meeting.id, call.rtc.url, call.rtc.token, call.initialVideo, rebuildTracks, stopBoundNoteRecorder]);
 
-  // P0-08：若服务端将当前会议置为结束或将自己踢出，立刻停止对应纪要录制
+  // P0-08：若服务端将当前会议置为结束或将自己踢出，立刻标记通话失效并停止对应纪要录制
   useEffect(() => {
     const mePart = call.meeting.participants.find((p) => p.actorId === call.rtc.identity);
     if (
@@ -416,6 +420,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       || call.meeting.status === "declined"
       || mePart?.state === "kicked"
     ) {
+      callAliveRef.current = false;
       stopBoundNoteRecorder();
     }
   }, [call.meeting.status, call.meeting.participants, call.rtc.identity, stopBoundNoteRecorder]);
@@ -498,9 +503,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       if (noteRecording && noteMeetingId && noteId) {
         const targetNoteMeetingId = noteMeetingId;
         noteMeetingIdRef.current = null;
-        if (useRecorder.getState().meetingId === targetNoteMeetingId) {
-          await useRecorder.getState().stop();
-        }
+        await useRecorder.getState().stop(targetNoteMeetingId);
         const title = `${call.channelName} · ${t("通话纪要")}`;
         await HuddleAPI.publishSummary(call.orgId, call.channelId, call.meeting.id, {
           title,
@@ -526,14 +529,14 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
         await useRecorder.getState().start(opened.meeting, false);
         // P0-08：若启动录音的异步窗口内通话已远端结束/被踢/卸载，立刻停止刚启动的采集，且绝不误停其他录音
         if (!callAliveRef.current || useHuddleStore.getState().activeCall?.meeting.id !== boundCallId) {
-          if (useRecorder.getState().meetingId === opened.meeting.id) {
-            await useRecorder.getState().stop().catch(() => undefined);
-          }
+          await useRecorder.getState().stop(opened.meeting.id).catch(() => undefined);
           noteMeetingIdRef.current = null;
           setNoteMeetingId(null);
           return;
         }
-        toast(t("已开启通话纪要录制"));
+        if (useRecorder.getState().meetingId === opened.meeting.id) {
+          toast(t("已开启通话纪要录制"));
+        }
       }
     } catch (e) {
       toast(errorText(e));
@@ -543,12 +546,14 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   };
 
   const handleLeave = async () => {
+    callAliveRef.current = false;
     stopBoundNoteRecorder();
     await leaveCall();
   };
 
   const handleEndAll = async () => {
     if (!await ask(t("结束全员通话？所有参与者将被移出房间。"), { confirm: t("结束通话"), danger: true })) return;
+    callAliveRef.current = false;
     stopBoundNoteRecorder();
     await endCall();
   };
@@ -651,7 +656,13 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
                 <span>{screenOn ? t("停止共享") : t("共享桌面/窗口")}</span>
               </button>
             )}
-            <button type="button" className={`huddle-ctrl-btn ${noteRecording ? "rec" : ""}`} disabled={noteBusy} onClick={() => void toggleMeetingNotes()}>
+            <button
+              type="button"
+              className={`huddle-ctrl-btn ${noteRecording ? "rec" : ""}`}
+              disabled={noteBusy}
+              title={t("独立采集本机麦克风生成纪要，不受通话静音键影响，通话结束或断线时自动停止")}
+              onClick={() => void toggleMeetingNotes()}
+            >
               <FileText size={16} />
               <span>{noteRecording ? t("停止并发送纪要") : t("记录纪要")}</span>
             </button>

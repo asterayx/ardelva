@@ -529,13 +529,19 @@ export class OrgHub extends DurableObject<Env> {
       this.rememberOrg(orgId);
       if (!channelId || !events.length) return json({ ok: true });
 
-      let accessOk = false;
-      const access: OrgAccessResult = orgId
-        ? await call<OrgAccessResult>(orgStub(this.env, orgId), "/internal/im-access", { userId: "" })
-            .then((r) => { accessOk = true; return r; })
-            .catch(() => ({ active: false, role: null, rosterVersion: "0", members: {} }))
-        : { active: false, role: null, rosterVersion: "0", members: {} };
-      const isActiveOrgUser = (uid: string) => accessOk && access.members[uid]?.status === "active";
+      // NEW-P1-01：组织成员权限查询失败时绝不降级为空名单或推进事件水位——必须返回 503 让 Room outbox 保留并在恢复后幂等重投
+      let access: OrgAccessResult;
+      if (orgId) {
+        try {
+          access = await call<OrgAccessResult>(orgStub(this.env, orgId), "/internal/im-access", { userId: "" });
+        } catch (e) {
+          console.error("[org-hub] im-access lookup failed during room-event, deferring retry", e);
+          return fail("组织权限服务暂不可用，请重试", 503);
+        }
+      } else {
+        access = { active: false, role: null, rosterVersion: "0", members: {} };
+      }
+      const isActiveOrgUser = (uid: string) => access.members[uid]?.status === "active";
 
       const offlinePushes: {
         userId: string;
@@ -548,6 +554,7 @@ export class OrgHub extends DurableObject<Env> {
         callerName?: string;
         reason?: string;
         expiresAt?: number;
+        excludeSessionId?: string;
       }[] = [];
 
       const redactMessageFor = (msg: ImMessage, visibleFromSeq: number, replyToSeq?: number): ImMessage => {
@@ -679,20 +686,22 @@ export class OrgHub extends DurableObject<Env> {
             if (uid) this.broadcastToUsers([uid], { type: "channel_removed", channelId });
           }
           if (chRow) {
-            for (const m of memberRows) {
+            for (const m of activeMemberRows) {
               const uid = actorUserId(m.actor_id);
               if (uid) this.broadcastToUsers([uid], { type: "channel_upsert", channel: this.buildSummaryFor(chRow, m, access) });
             }
           }
           this.broadcastToUsers(userIds, { type: "members_updated", channelId });
         } else if (ev.kind === "sync_channel" && chRow) {
-          for (const m of memberRows) {
+          for (const m of activeMemberRows) {
             const uid = actorUserId(m.actor_id);
             if (uid) this.broadcastToUsers([uid], { type: "channel_upsert", channel: this.buildSummaryFor(chRow, m, access) });
           }
         } else if (ev.kind === "call_invite" && ev.call && ev.calleeUserId) {
           const callInfo = ev.call as ImIncomingCall;
           const calleeUid = String(ev.calleeUserId);
+          // NEW-P1-01：恢复重投时过滤已过期的来电邀请，避免迟到响铃
+          if (typeof callInfo.expiresAt === "number" && callInfo.expiresAt <= Date.now()) continue;
           if (!isActiveOrgUser(calleeUid)) continue;
           this.sql.exec(
             `INSERT INTO hub_ringing(meeting_id, channel_id, channel_name, caller_actor_id, caller_user_id, caller_name, callee_user_id, kind, expires_at)
@@ -722,6 +731,7 @@ export class OrgHub extends DurableObject<Env> {
           ).toArray()[0];
           this.sql.exec("DELETE FROM hub_ringing WHERE meeting_id = ?", mid);
           const reason = (ev.reason ?? "ended") as "accepted" | "declined" | "missed" | "ended";
+          const handledBySessionId = typeof ev.handledBySessionId === "string" && ev.handledBySessionId ? ev.handledBySessionId : undefined;
           const targetUsers = new Set<string>(userIds);
           const calleeUid = ev.calleeUserId ? String(ev.calleeUserId) : ringRow?.callee_user_id;
           if (calleeUid && isActiveOrgUser(calleeUid)) targetUsers.add(calleeUid);
@@ -730,8 +740,9 @@ export class OrgHub extends DurableObject<Env> {
             meetingId: mid,
             channelId,
             reason,
+            ...(handledBySessionId ? { handledBySessionId } : {}),
           });
-          // 同步向被叫端 VoIP / FCM 发停铃信号（停铃不含敏感消息内容，允许触达正在响铃的旧设备）
+          // P1-12：停铃信号仅发往其他终端会话，避免误停刚刚接听成功的本机 CallKit
           if (calleeUid) {
             offlinePushes.push({
               userId: calleeUid,
@@ -741,6 +752,7 @@ export class OrgHub extends DurableObject<Env> {
               channelId,
               meetingId: mid,
               reason,
+              ...(handledBySessionId ? { excludeSessionId: handledBySessionId } : {}),
             });
           }
         } else if (ev.kind === "meeting_updated" && ev.meeting) {
@@ -811,6 +823,7 @@ export class OrgHub extends DurableObject<Env> {
             ...(p.callerName ? { callerName: p.callerName } : {}),
             ...(p.reason ? { reason: p.reason } : {}),
             ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
+            ...(p.excludeSessionId ? { excludeSessionId: p.excludeSessionId } : {}),
           }, { "x-user-id": p.userId })
         )));
       }
@@ -903,15 +916,20 @@ export class OrgHub extends DurableObject<Env> {
         this.sendToSocket(ws, { type: "revoked", reason: "会话已退出" });
         try { ws.close(4001, "session_revoked"); } catch {}
       }
-      // P1-06：若退出会话的用户无其他活跃连接，同时从进行中的 Huddle 踢出其 RTC 参会态
-      if (affectedUser && this.orgId && this.ctx.getWebSockets(`u:${affectedUser}`).length === 0) {
+      // P1-06：按被撤销的 sessionId 精准清理其参会态（若该会话正在参会则踢出；不影响其他设备上已独立入会的会话）
+      if (affectedUser && this.orgId) {
+        const noOtherSockets = this.ctx.getWebSockets(`u:${affectedUser}`).length === 0;
         const activeRooms = this.sql.exec<{ channel_id: string }>(
           `SELECT DISTINCT c.channel_id FROM hub_members m JOIN hub_channels c ON c.channel_id = m.channel_id
            WHERE m.actor_id = ? AND c.active_meeting_id IS NOT NULL`,
           userActor(affectedUser),
         ).toArray();
         for (const r of activeRooms) {
-          await this.deliverRoomOp(this.orgId, r.channel_id, "/internal/evict-meeting-user", { userId: affectedUser });
+          await this.deliverRoomOp(this.orgId, r.channel_id, "/internal/evict-meeting-user", {
+            userId: affectedUser,
+            sessionId,
+            evictIfUnbound: noOtherSockets,
+          });
         }
       }
       return json({ ok: true });
@@ -921,11 +939,14 @@ export class OrgHub extends DurableObject<Env> {
       const orgId = String(b.orgId ?? this.orgId);
       if (!orgId) return json({ ok: true });
       this.rememberOrg(orgId);
-      let deptsOk = false;
-      const depts = await call<{ departments: DeptInfo[] }>(orgStub(this.env, orgId), "/internal/im-depts", {})
-        .then(r => { deptsOk = true; return r.departments; })
-        .catch(() => [] as DeptInfo[]);
-      if (!deptsOk) return json({ ok: false, synced: 0 }, 503);
+      let deptsRes: { departments: DeptInfo[]; rosterVersion?: number } | null = null;
+      try {
+        deptsRes = await call<{ departments: DeptInfo[]; rosterVersion?: number }>(orgStub(this.env, orgId), "/internal/im-depts", {});
+      } catch {
+        return json({ ok: false, synced: 0 }, 503);
+      }
+      const depts = deptsRes.departments ?? [];
+      const deptRosterVersion = Number(deptsRes.rosterVersion ?? b.rosterVersion ?? 0) || 0;
       const byId = new Map(depts.map(d => [d.id, d]));
       const bound = this.sql.exec<{ channel_id: string; dept_id: string; archived_at: number | null }>(
         "SELECT channel_id, dept_id, archived_at FROM hub_channels WHERE kind = 'dept' AND dept_id IS NOT NULL"
@@ -936,31 +957,41 @@ export class OrgHub extends DurableObject<Env> {
           // P1-06：部门被删除时归档并清空绑定部门群，避免幽灵群继续收发消息
           if (!row.archived_at) {
             await this.deliverRoomOp(orgId, row.channel_id, "/internal/sync-dept", {
+              deptId: row.dept_id,
               memberIds: [],
               deptDeleted: true,
+              deptRosterVersion,
             });
           }
           continue;
         }
         await this.deliverRoomOp(orgId, row.channel_id, "/internal/sync-dept", {
+          deptId: row.dept_id,
           memberIds: dept.members,
           deptName: dept.name,
+          deptRosterVersion,
         });
       }
-      return json({ ok: true, synced: bound.length });
+      return json({ ok: true, synced: bound.length, rosterVersion: deptRosterVersion });
     }
 
     return fail("内部接口不存在", 404);
   }
 
-  /** P1-06：跨 DO 撤权与同步调用持久化重试，避免瞬时失败导致权限漂移 */
+  /** P1-06 / NEW-P0-03：跨 DO 撤权与同步调用持久化重试；部门同步按 channelId 合并覆盖，重试时重新读取 Org 当前权威名单 */
   private async deliverRoomOp(orgId: string, channelId: string, path: string, body: Record<string, unknown>) {
+    const opId = path === "/internal/sync-dept"
+      ? `${channelId}:${path}`
+      : `${channelId}:${path}:${JSON.stringify(body)}`.slice(0, 180);
     try {
       await call(imRoomStub(this.env, orgId, channelId), path, body);
+      // 若本次权威同步已成功，淘汰同 channel 的过期 pending sync-dept 任务
+      if (path === "/internal/sync-dept") {
+        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ?", opId);
+      }
     } catch (e) {
       console.error(`[org-hub] defer ${path} -> ${channelId}`, e);
       const now = Date.now();
-      const opId = `${channelId}:${path}:${JSON.stringify(body)}`.slice(0, 180);
       this.sql.exec(
         `INSERT INTO hub_pending_ops(id, org_id, channel_id, path, body_json, attempts, next_retry_at, created_at)
          VALUES(?, ?, ?, ?, ?, 1, ?, ?)
@@ -982,7 +1013,28 @@ export class OrgHub extends DurableObject<Env> {
     ).toArray();
     for (const op of ops) {
       try {
-        await call(imRoomStub(this.env, op.org_id, op.channel_id), op.path, JSON.parse(op.body_json));
+        let payload = JSON.parse(op.body_json) as Record<string, unknown>;
+        // NEW-P0-03：部门名单同步重试时绝不重放旧缓存名单，必须重新向 Org 读取最新权威名单与版本号
+        if (op.path === "/internal/sync-dept") {
+          const chMeta = this.sql.exec<{ dept_id: string | null }>(
+            "SELECT dept_id FROM hub_channels WHERE channel_id = ?",
+            op.channel_id,
+          ).toArray()[0];
+          const deptId = String(payload.deptId ?? chMeta?.dept_id ?? "");
+          if (deptId) {
+            const fresh = await call<{ departments: DeptInfo[]; rosterVersion?: number }>(
+              orgStub(this.env, op.org_id),
+              "/internal/im-depts",
+              {},
+            );
+            const dept = (fresh.departments ?? []).find((d) => d.id === deptId);
+            const freshVer = Number(fresh.rosterVersion ?? 0) || 0;
+            payload = dept
+              ? { deptId, memberIds: dept.members, deptName: dept.name, deptRosterVersion: freshVer }
+              : { deptId, memberIds: [], deptDeleted: true, deptRosterVersion: freshVer };
+          }
+        }
+        await call(imRoomStub(this.env, op.org_id, op.channel_id), op.path, payload);
         this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ?", op.id);
       } catch {
         const nextAttempts = op.attempts + 1;
@@ -1083,7 +1135,7 @@ export class OrgHub extends DurableObject<Env> {
         }
         // P1-03：确定性频道 ID，避免并发建 DM 产生孤立 DO 或撞唯一约束
         const chId = await deterministicChannelId("dm-", `${orgId}:${dmKey}`);
-        const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
+        const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean; initEventSeq?: number }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
           orgId,
           channelId: chId,
           kind: "dm",
@@ -1095,8 +1147,19 @@ export class OrgHub extends DurableObject<Env> {
             { actorId: peerActor, actorType: peerType, role: isBotActor(peerActor) ? "bot" : "member" },
           ],
         });
-        this.applySnapshot(initRes.snapshot);
+        const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
+        this.applySnapshot(initRes.snapshot, initSeq);
         const chRow = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", chId).one();
+        if (!initRes.existed) {
+          // NEW-P1-02：创建后即时向所有在线活跃成员（含受邀者）广播一次 channel_upsert，并由 initEventSeq 与 Room outbox 去重
+          const mRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", chId).toArray();
+          for (const m of mRows) {
+            const uid = actorUserId(m.actor_id);
+            if (uid && access.members[uid]?.status === "active") {
+              this.broadcastToUsers([uid], { type: "channel_upsert", channel: this.buildSummaryFor(chRow, m, access) });
+            }
+          }
+        }
         const meRow = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ? AND actor_id = ?", chId, meActor).one();
         return json({ channel: this.buildSummaryFor(chRow, meRow, access), existed: !!initRes.existed }, initRes.existed ? 200 : 201);
       }
@@ -1104,8 +1167,9 @@ export class OrgHub extends DurableObject<Env> {
       if (kind === "dept") {
         const deptId = String(b.deptId ?? "").trim();
         if (!deptId) return fail("缺少部门 ID");
-        const depts = await call<{ departments: DeptInfo[] }>(orgStub(this.env, orgId), "/internal/im-depts", {})
-          .then(r => r.departments);
+        const deptsRes = await call<{ departments: DeptInfo[]; rosterVersion?: number }>(orgStub(this.env, orgId), "/internal/im-depts", {});
+        const depts = deptsRes.departments ?? [];
+        const deptRosterVersion = Number(deptsRes.rosterVersion ?? 0) || 0;
         const dept = depts.find(d => d.id === deptId);
         if (!dept) return fail("部门不存在", 404);
         const inDept = dept.members.includes(caller.userId);
@@ -1114,8 +1178,10 @@ export class OrgHub extends DurableObject<Env> {
         const existing = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE dept_id = ?", deptId).toArray()[0];
         if (existing) {
           await call(imRoomStub(this.env, orgId, existing.channel_id), "/internal/sync-dept", {
+            deptId,
             memberIds: dept.members,
             deptName: dept.name,
+            deptRosterVersion,
           });
           const refreshed = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", existing.channel_id).one();
           const meRow = this.sql.exec<HubMemberRow>(
@@ -1129,11 +1195,12 @@ export class OrgHub extends DurableObject<Env> {
         if (!uniqueUsers.length) return fail("该部门暂无活跃成员", 400);
         // P1-03：部门群使用确定性频道 ID，并发建群自动收敛到同一个 ImRoom DO
         const chId = await deterministicChannelId("dept-", `${orgId}:${deptId}`);
-        const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
+        const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean; initEventSeq?: number }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
           orgId,
           channelId: chId,
           kind: "dept",
           deptId,
+          deptRosterVersion,
           name: dept.name,
           createdBy: caller.userId,
           members: uniqueUsers.map(u => ({
@@ -1142,9 +1209,19 @@ export class OrgHub extends DurableObject<Env> {
             role: u === caller.userId ? "owner" : "member",
           })),
         });
-        this.applySnapshot(initRes.snapshot);
+        const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
+        this.applySnapshot(initRes.snapshot, initSeq);
         if (!initRes.existed) this.audit(orgId, caller.userId, "im.dept_group.create", chId, dept.name);
         const chRow = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", chId).one();
+        if (!initRes.existed) {
+          const mRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", chId).toArray();
+          for (const m of mRows) {
+            const uid = actorUserId(m.actor_id);
+            if (uid && access.members[uid]?.status === "active") {
+              this.broadcastToUsers([uid], { type: "channel_upsert", channel: this.buildSummaryFor(chRow, m, access) });
+            }
+          }
+        }
         const meRow = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ? AND actor_id = ?", chId, meActor).toArray()[0];
         if (!meRow) return json({ ok: true, id: chId }, initRes.existed ? 200 : 201);
         return json({ channel: this.buildSummaryFor(chRow, meRow, access), existed: !!initRes.existed }, initRes.existed ? 200 : 201);
@@ -1174,7 +1251,7 @@ export class OrgHub extends DurableObject<Env> {
         }
         if (initMembers.length > IM_MAX_GROUP_MEMBERS) return fail(`群成员不能超过 ${IM_MAX_GROUP_MEMBERS} 人`);
         const chId = randomId("ch-", 16);
-        const initRes = await call<{ snapshot: RoomSnapshot }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
+        const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean; initEventSeq?: number }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
           orgId,
           channelId: chId,
           kind: "group",
@@ -1182,8 +1259,18 @@ export class OrgHub extends DurableObject<Env> {
           createdBy: caller.userId,
           members: initMembers,
         });
-        this.applySnapshot(initRes.snapshot);
+        const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
+        this.applySnapshot(initRes.snapshot, initSeq);
         const chRow = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", chId).one();
+        if (!initRes.existed) {
+          const mRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", chId).toArray();
+          for (const m of mRows) {
+            const uid = actorUserId(m.actor_id);
+            if (uid && access.members[uid]?.status === "active") {
+              this.broadcastToUsers([uid], { type: "channel_upsert", channel: this.buildSummaryFor(chRow, m, access) });
+            }
+          }
+        }
         const meRow = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ? AND actor_id = ?", chId, meActor).one();
         return json({ channel: this.buildSummaryFor(chRow, meRow, access), existed: false }, 201);
       }
@@ -1233,7 +1320,13 @@ export class OrgHub extends DurableObject<Env> {
         "/internal/admin-archive",
         { actor: caller.userId }
       );
-      this.audit(orgId, caller.userId, "im.group.archive", chId, ch.name);
+      this.audit(
+        orgId,
+        caller.userId,
+        "im.group.archive",
+        ch.kind === "dept" ? chId : "private-group",
+        ch.kind === "dept" ? ch.name : "private-group",
+      );
       return json(res);
     }
 

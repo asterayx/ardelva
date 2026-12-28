@@ -48,6 +48,14 @@ private final class SameOriginNoRedirectDelegate: NSObject, URLSessionTaskDelega
     }
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 private struct TeamLiveWebView: UIViewRepresentable {
     let base: String
     let token: String
@@ -62,6 +70,7 @@ private struct TeamLiveWebView: UIViewRepresentable {
         cfg.websiteDataStore = .nonPersistent()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: "ardelvaCallResult")
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.isOpaque = false
         wv.backgroundColor = .clear
@@ -70,6 +79,10 @@ private struct TeamLiveWebView: UIViewRepresentable {
         context.coordinator.webView = wv
         context.coordinator.bootstrap()
         return wv
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ardelvaCallResult")
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
@@ -83,7 +96,7 @@ private struct TeamLiveWebView: UIViewRepresentable {
         }
     }
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: TeamLiveWebView
         weak var webView: WKWebView?
         private var bootstrapped = false
@@ -96,6 +109,22 @@ private struct TeamLiveWebView: UIViewRepresentable {
 
         deinit {
             bootstrapTask?.cancel()
+        }
+
+        nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "ardelvaCallResult" else { return }
+            let isMainFrame = message.frameInfo.isMainFrame
+            let frameURL = message.frameInfo.request.url
+            let body = message.body as? [String: Any]
+            let meetingId = body?["meetingId"] as? String ?? ""
+            let ok = body?["ok"] as? Bool ?? false
+            Task { @MainActor [weak self] in
+                guard let self, isMainFrame, !meetingId.isEmpty,
+                      let expectedOrigin = self.serverOrigin,
+                      Self.originOf(frameURL) == expectedOrigin,
+                      Self.originOf(self.webView?.url) == expectedOrigin else { return }
+                CallManager.shared.completeAnswer(meetingId: meetingId, ok: ok)
+            }
         }
 
         private static func originOf(_ url: URL?) -> String? {

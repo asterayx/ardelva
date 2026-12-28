@@ -38,6 +38,11 @@ final class CallManager: NSObject {
         var answered: Bool = false
     }
 
+    private struct AnswerTicketResponse: Decodable {
+        let ticket: String
+        let expiresAt: Int64
+    }
+
     private var activeCalls: [UUID: CallRecord] = [:]
     private var meetingToUUID: [String: UUID] = [:]
     private var handledMeetings: Set<String> = []
@@ -46,10 +51,29 @@ final class CallManager: NSObject {
     private var registry: PKPushRegistry?
     private var provider: CXProvider?
     private let callController = CXCallController()
+    private var pendingAnswerActions: [String: CXAnswerCallAction] = [:]
+    private var pendingAnswerTasks: [String: Task<Void, Never>] = [:]
     #endif
 
     func attach(cloud: CloudSession) {
         self.cloud = cloud
+    }
+
+    /// P1-12：由 TeamWebView 在真实完成 Huddle join/connect（或失败）后回调，决定 CallKit 接听成功或失败
+    func completeAnswer(meetingId: String, ok: Bool) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        pendingAnswerTasks.removeValue(forKey: meetingId)?.cancel()
+        let action = pendingAnswerActions.removeValue(forKey: meetingId)
+        if ok {
+            action?.fulfill()
+            return
+        }
+        action?.fail()
+        if let uuid = meetingToUUID[meetingId] {
+            provider?.reportCall(with: uuid, endedAt: Date(), reason: .failed)
+            _ = cleanupRecord(uuid)
+        }
+        #endif
     }
 
     /// 登录后启动 PushKit VoIP 注册与 CallKit Provider（Mac Catalyst 自动跳过）
@@ -114,6 +138,10 @@ final class CallManager: NSObject {
         if meetingToUUID[rec.meetingId] == uuid {
             meetingToUUID.removeValue(forKey: rec.meetingId)
         }
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        pendingAnswerTasks.removeValue(forKey: rec.meetingId)?.cancel()
+        pendingAnswerActions.removeValue(forKey: rec.meetingId)?.fail()
+        #endif
         return rec
     }
 
@@ -134,11 +162,12 @@ final class CallManager: NSObject {
         }
     }
 
-    private func acceptDeepLink(for rec: CallRecord) -> String {
+    private func acceptDeepLink(for rec: CallRecord, ticket: String) -> String {
         let base = rec.path.hasPrefix("/") ? rec.path : "/team"
         let sep = base.contains("?") ? "&" : "?"
         let encodedId = rec.meetingId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rec.meetingId
-        return "\(base)\(sep)acceptMeeting=\(encodedId)&video=\(rec.isVideo ? "1" : "0")"
+        let encodedTicket = ticket.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ticket
+        return "\(base)\(sep)acceptMeeting=\(encodedId)&answerTicket=\(encodedTicket)&video=\(rec.isVideo ? "1" : "0")"
     }
 }
 
@@ -209,7 +238,12 @@ extension CallManager: PKPushRegistryDelegate {
 
         if kind == "call_handled" {
             rememberHandled(meetingId)
-            if let uuid = meetingToUUID[meetingId] {
+            if let uuid = meetingToUUID[meetingId], let rec = activeCalls[uuid] {
+                // P1-12：本机已接听该通话时，收到 accepted 停铃广播绝不能误挂断本机通话
+                if rec.answered && reason == "accepted" {
+                    completion()
+                    return
+                }
                 provider.reportCall(with: uuid, endedAt: Date(), reason: cxReason)
                 _ = cleanupRecord(uuid)
                 completion()
@@ -279,6 +313,10 @@ extension CallManager: PKPushRegistryDelegate {
 extension CallManager: CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
         MainActor.assumeIsolated {
+            for task in self.pendingAnswerTasks.values { task.cancel() }
+            for action in self.pendingAnswerActions.values { action.fail() }
+            self.pendingAnswerTasks.removeAll()
+            self.pendingAnswerActions.removeAll()
             self.activeCalls.removeAll()
             self.meetingToUUID.removeAll()
         }
@@ -286,15 +324,47 @@ extension CallManager: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         MainActor.assumeIsolated {
-            guard var rec = self.activeCalls[action.callUUID] else {
+            guard var rec = self.activeCalls[action.callUUID],
+                  let api = self.cloud?.api,
+                  !rec.orgId.isEmpty,
+                  !rec.channelId.isEmpty,
+                  !rec.meetingId.isEmpty else {
                 action.fail()
                 return
             }
             rec.answered = true
             self.activeCalls[action.callUUID] = rec
-            self.configureAudioSession(isVideo: rec.isVideo)
-            CloudPush.shared.openTeam(self.acceptDeepLink(for: rec))
-            action.fulfill()
+            self.pendingAnswerActions[rec.meetingId] = action
+            let orgSeg = CloudAPI.segment(rec.orgId)
+            let chSeg = CloudAPI.segment(rec.channelId)
+            let mSeg = CloudAPI.segment(rec.meetingId)
+            let meetingId = rec.meetingId
+            // NEW-P0-02 / P1-12：先申请一次性绑定票据，再打开 TeamWebView，等待 Web 真实完成 join/connect 后才 fulfill
+            self.pendingAnswerTasks[meetingId]?.cancel()
+            self.pendingAnswerTasks[meetingId] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let ticketRes = try await api.request(
+                        "POST",
+                        "/o/\(orgSeg)/im/channels/\(chSeg)/meetings/\(mSeg)/answer-ticket",
+                        body: [String: String](),
+                        as: AnswerTicketResponse.self,
+                        timeout: 10
+                    )
+                    guard !Task.isCancelled, let latest = self.activeCalls[action.callUUID] else { return }
+                    self.configureAudioSession(isVideo: latest.isVideo)
+                    CloudPush.shared.openTeam(self.acceptDeepLink(for: latest, ticket: ticketRes.ticket))
+                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    if self.pendingAnswerActions[meetingId] != nil {
+                        Self.log.error("CallKit answer handoff timed out for meeting \(meetingId, privacy: .public)")
+                        self.completeAnswer(meetingId: meetingId, ok: false)
+                    }
+                } catch {
+                    Self.log.error("Failed to obtain answer ticket: \(error.localizedDescription, privacy: .public)")
+                    self.completeAnswer(meetingId: meetingId, ok: false)
+                }
+            }
         }
     }
 

@@ -221,3 +221,75 @@ test("dispatchPushBatch ignores generic FCM 404, refreshes on 401, and falls bac
   assert.equal(fcmAttempts, 2);
   assert.ok(hitUrls.some((u) => u.endsWith("a".repeat(64))), "同 Session VoIP 失效后应回退投递 APNs Alert");
 });
+
+test("NEW-P1-03: transient VoIP 429/503/network errors do NOT suppress APNs alert fallback and do NOT delete token", async () => {
+  resetPushTokenCachesForTest();
+  const { apnsPem } = await generateTestKeys();
+  const cfg: MultiPushConfig = {
+    apns: { key: apnsPem, keyId: "KEY123", teamId: "TEAM456", topic: "ai.ardelva.app" },
+  };
+  for (const mode of ["429", "503", "throw"] as const) {
+    const hitUrls: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      hitUrls.push(url);
+      if (url.endsWith("b".repeat(64))) {
+        if (mode === "throw") throw new Error("network timeout");
+        return new Response(JSON.stringify({ reason: "ServiceUnavailable" }), { status: Number(mode) });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const invalid = await dispatchPushBatch(
+      cfg,
+      [
+        { token: "a".repeat(64), environment: "production", sessionId: "ios-1", channel: "apns", platform: "ios" },
+        { token: "b".repeat(64), environment: "production", sessionId: "ios-1", channel: "apns_voip", platform: "ios" },
+      ],
+      { kind: "call_invite", title: "Alice", body: "来电", extra: { kind: "call_invite", meetingId: `m-${mode}` } },
+      fakeFetch,
+    );
+    assert.deepEqual(invalid, [], `mode=${mode}: 临时错误不得删除 VoIP 令牌`);
+    assert.ok(hitUrls.some((u) => u.endsWith("a".repeat(64))), `mode=${mode}: VoIP 未确认送达时必须回退投递同 Session APNs Alert`);
+  }
+});
+
+test("P2-04: FCM pipeline executes concurrently without waiting for slow APNs VoIP", async () => {
+  resetPushTokenCachesForTest();
+  const { apnsPem, fcmPem } = await generateTestKeys();
+  const cfg: MultiPushConfig = {
+    apns: { key: apnsPem, keyId: "KEY123", teamId: "TEAM456", topic: "ai.ardelva.app" },
+    fcm: { projectId: "ardelva-prod", clientEmail: "push@ardelva-prod.iam.gserviceaccount.com", privateKey: fcmPem },
+  };
+  const order: string[] = [];
+  let releaseVoip!: () => void;
+  const voipGate = new Promise<void>((r) => { releaseVoip = r; });
+
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("oauth2.googleapis.com")) {
+      return new Response(JSON.stringify({ access_token: "ya29.par", expires_in: 3600 }), { status: 200 });
+    }
+    if (url.includes("fcm.googleapis.com")) {
+      order.push("fcm_done");
+      releaseVoip();
+      return new Response(JSON.stringify({ name: "ok" }), { status: 200 });
+    }
+    if (url.endsWith("b".repeat(64))) {
+      await voipGate;
+      order.push("voip_done");
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  await dispatchPushBatch(
+    cfg,
+    [
+      { token: "b".repeat(64), environment: "production", sessionId: "ios-1", channel: "apns_voip", platform: "ios" },
+      { token: "fcmParallelToken_1234567890123456789012345", environment: "production", sessionId: "and-1", channel: "fcm", platform: "android" },
+    ],
+    { kind: "call_invite", title: "Alice", body: "来电", extra: { kind: "call_invite", meetingId: "m-par" } },
+    fakeFetch,
+  );
+  assert.deepEqual(order, ["fcm_done", "voip_done"], "FCM 必须独立并发执行，不被慢 VoIP 阻塞");
+});

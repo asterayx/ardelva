@@ -202,6 +202,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        if (server != null && bridge != null && bridge.getWebView() != null) {
+            WebView wv = bridge.getWebView();
+            if (server.equals(Shell.originOf(wv.getUrl()))) {
+                wv.evaluateJavascript("window.dispatchEvent(new CustomEvent('ardelva-app-active'))", null);
+            }
+        }
+    }
+
+    @Override
     public void onDestroy() {
         if (isFinishing()) {
             RecordingService.stop(this);

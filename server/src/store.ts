@@ -48,7 +48,8 @@ export class Store {
         updated INTEGER NOT NULL,
         session_id TEXT,
         channel TEXT NOT NULL DEFAULT 'apns',
-        platform TEXT NOT NULL DEFAULT 'ios'
+        platform TEXT NOT NULL DEFAULT 'ios',
+        reg_version INTEGER NOT NULL DEFAULT 1
       );
       CREATE TABLE IF NOT EXISTS run_log (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, started INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_log_started ON run_log(started);
@@ -60,6 +61,7 @@ export class Store {
       "session_id TEXT",
       "channel TEXT NOT NULL DEFAULT 'apns'",
       "platform TEXT NOT NULL DEFAULT 'ios'",
+      "reg_version INTEGER NOT NULL DEFAULT 1",
     ]);
     addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER", "imported INTEGER"]);
     this.sql.exec("CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(trashed, updated DESC, id DESC)");
@@ -552,14 +554,15 @@ export class Store {
     platform: "ios" | "android" | "windows" | "web" = "ios",
   ) {
     this.sql.exec(
-      `INSERT INTO devices (token, environment, updated, session_id, channel, platform)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO devices (token, environment, updated, session_id, channel, platform, reg_version)
+       VALUES (?, ?, ?, ?, ?, ?, 1)
        ON CONFLICT(token) DO UPDATE SET
          environment = excluded.environment,
          updated = excluded.updated,
          session_id = excluded.session_id,
          channel = excluded.channel,
-         platform = excluded.platform`,
+         platform = excluded.platform,
+         reg_version = COALESCE(devices.reg_version, 1) + 1`,
       token, environment, Date.now(), sessionId, channel, platform,
     );
   }
@@ -573,14 +576,15 @@ export class Store {
     channel: "apns" | "apns_voip" | "fcm" | "selfhost";
     platform: "ios" | "android" | "windows" | "web";
     updated: number;
+    regVersion: number;
   }[] {
     return this.sql.exec<any>(
-      "SELECT token, environment, session_id AS sessionId, COALESCE(channel, 'apns') AS channel, COALESCE(platform, 'ios') AS platform, updated FROM devices",
+      "SELECT token, environment, session_id AS sessionId, COALESCE(channel, 'apns') AS channel, COALESCE(platform, 'ios') AS platform, updated, COALESCE(reg_version, 1) AS regVersion FROM devices",
     ).toArray();
   }
   removeDevice(
     token: string,
-    opts?: { sessionId?: string | null; channel?: string; maxUpdated?: number },
+    opts?: { sessionId?: string | null; channel?: string; maxUpdated?: number; regVersion?: number },
   ) {
     const conds = ["token = ?"];
     const args: unknown[] = [token];
@@ -588,13 +592,18 @@ export class Store {
       if (opts.sessionId === null) {
         conds.push("session_id IS NULL");
       } else {
-        conds.push("(session_id = ? OR session_id IS NULL)");
+        // P1-13：严格限定当前 session_id，禁止非空会话误删其他会话或遗留空会话记录
+        conds.push("session_id = ?");
         args.push(opts.sessionId);
       }
     }
     if (opts?.channel) {
       conds.push("COALESCE(channel, 'apns') = ?");
       args.push(opts.channel);
+    }
+    if (opts?.regVersion !== undefined) {
+      conds.push("COALESCE(reg_version, 1) = ?");
+      args.push(opts.regVersion);
     }
     if (opts?.maxUpdated !== undefined) {
       conds.push("updated <= ?");

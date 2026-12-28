@@ -1364,6 +1364,36 @@ export class NotesService {
     return this.appendTasks(line, device);
   }
 
+  /** P1-08：按幂等标记查找是否已在任意未删除笔记中落盘该待办 */
+  findNoteIdByMarker(marker: string): string | null {
+    if (!marker) return null;
+    const escaped = marker.replace(/[%_\\]/g, "\\$&");
+    const row = this.d.sql.exec<{ id: string }>(
+      "SELECT id FROM notes WHERE deleted = 0 AND kind = 'md' AND content LIKE ? ESCAPE '\\' ORDER BY mtime DESC LIMIT 1",
+      `%${escaped}%`,
+    ).toArray()[0];
+    return row?.id ?? null;
+  }
+
+  /** P1-08：按 inbox ID 幂等写入待办（以不可见 HTML 注释锚定，崩溃重启重试绝不重复追加） */
+  async addTaskIdempotent(
+    idempotencyId: string,
+    text: string,
+    due: string | null,
+    device: string | null,
+  ): Promise<{ noteId: string; deduplicated: boolean }> {
+    const marker = `<!-- im-inbox:${idempotencyId} -->`;
+    const existing = this.findNoteIdByMarker(marker);
+    if (existing) return { noteId: existing, deduplicated: true };
+    let t = text.replace(/\s+/g, " ").trim();
+    if (due != null && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new NoteError("日期格式应为 YYYY-MM-DD");
+    if (!t) throw new NoteError("内容是空的");
+    if (t.length > 1900) t = t.slice(0, 1900);
+    const line = `- [ ] ${t}${due ? ` 📅 ${due}` : ""} ${marker}`;
+    const saved = await this.appendTasks(line, device);
+    return { noteId: saved.note.id, deduplicated: false };
+  }
+
   async addPlannedTasks(items: unknown, device: string | null) {
     const line = plannedTaskLines(items);
     if (!line) throw new NoteError("未识别到明确的日程或待办");

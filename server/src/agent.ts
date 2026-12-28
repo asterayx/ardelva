@@ -221,6 +221,7 @@ export class UserAgent extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS assistant_inbox_status_created ON assistant_inbox(status, created_at DESC);
     `);
     try { this.ctx.storage.sql.exec("ALTER TABLE assistant_inbox ADD COLUMN dedup_key TEXT"); } catch {}
+    try { this.ctx.storage.sql.exec("ALTER TABLE assistant_inbox ADD COLUMN processing_at INTEGER"); } catch {}
     this.ctx.storage.sql.exec(
       "CREATE UNIQUE INDEX IF NOT EXISTS assistant_inbox_dedup ON assistant_inbox(dedup_key) WHERE dedup_key IS NOT NULL",
     );
@@ -1149,7 +1150,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async dispatchToDevices(
-    targets: (PushDevice & { updated?: number })[],
+    targets: (PushDevice & { updated?: number; regVersion?: number })[],
     kind: PushKind,
     title: string,
     body: string,
@@ -1164,6 +1165,7 @@ export class UserAgent extends DurableObject<Env> {
       this.store.removeDevice(token, {
         sessionId: match?.sessionId,
         channel: match?.channel,
+        regVersion: match?.regVersion,
         maxUpdated: match?.updated,
       });
     }
@@ -1190,7 +1192,7 @@ export class UserAgent extends DurableObject<Env> {
     await this.dispatchToDevices(targets, "note", title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
   }
 
-  /// 团队 IM / Huddle 离线推送：按设备通道路由到 APNs Alert / APNs PushKit VoIP / FCM HTTP v1
+  /// 团队 IM / Huddle 离线推送：投递前复核组织与频道成员资格（P0-03 查询失败一律 fail-closed 不发正文），按设备通道路由
   private async pushIm(
     orgId: string,
     channelId: string,
@@ -1203,9 +1205,39 @@ export class UserAgent extends DurableObject<Env> {
       callerName?: string;
       reason?: string;
       expiresAt?: number;
+      excludeSessionId?: string;
     },
   ) {
     const kind = opts?.kind ?? "im";
+    // P0-03：异步投递含消息正文或来电邀请前，必须向权威 Org / ImRoom 复核收件人仍具访问权；查询失败绝不发送正文
+    if (kind !== "call_handled") {
+      if (!this.userId || !this.env.ORG) return;
+      if (kind === "call_invite" && typeof opts?.expiresAt === "number" && opts.expiresAt <= Date.now()) return;
+      try {
+        const access = await call<{ active?: boolean; members?: Record<string, { status?: string }> }>(
+          orgStub(this.env, orgId),
+          "/internal/im-access",
+          { userId: this.userId },
+        );
+        if (!access?.active || access.members?.[this.userId]?.status !== "active") return;
+      } catch (e) {
+        console.error("[agent] pushIm org auth recheck failed, suppressing push", e);
+        return;
+      }
+      if (this.env.IM_ROOM) {
+        try {
+          const check = await call<{ member?: boolean }>(
+            imRoomStub(this.env, orgId, channelId),
+            "/internal/check-member",
+            { userId: this.userId },
+          );
+          if (!check?.member) return;
+        } catch (e) {
+          console.error("[agent] pushIm room membership recheck failed, suppressing push", e);
+          return;
+        }
+      }
+    }
     const path = `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channelId)}`;
     const extra: Record<string, unknown> = {
       kind,
@@ -1221,7 +1253,15 @@ export class UserAgent extends DurableObject<Env> {
     const ttlSec = kind === "call_invite"
       ? (opts?.expiresAt ? Math.max(10, Math.min(60, Math.ceil((opts.expiresAt - Date.now()) / 1000))) : 45)
       : kind === "call_handled" ? 15 : undefined;
-    await this.dispatchToDevices(this.store.devices(), kind, title, body, extra, ttlSec);
+    const excludeFamily = opts?.excludeSessionId ? this.sessions.sessionFamilyId(opts.excludeSessionId) : "";
+    const devices = opts?.excludeSessionId
+      ? this.store.devices().filter((d) => {
+          if (!d.sessionId) return true;
+          return d.sessionId !== opts.excludeSessionId
+            && (!excludeFamily || this.sessions.sessionFamilyId(d.sessionId) !== excludeFamily);
+        })
+      : this.store.devices();
+    await this.dispatchToDevices(devices, kind, title, body, extra, ttlSec);
   }
 
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
@@ -1804,11 +1844,23 @@ export class UserAgent extends DurableObject<Env> {
             this.confirmAccount();
           }
           if (!this.userId) return fail("登录已失效，请重新登录", 401);
-          return json({ ok: true, caller: this.caller(), demoVisitor: this.demoVisitor });
+          return json({
+            ok: true,
+            caller: this.caller(),
+            demoVisitor: this.demoVisitor,
+            sessionPlatform: "web" as const,
+            sessionFamilyId: "legacy",
+          });
         }
         if (!this.userId || (isTestSession(sid) && !this.demoVisitor)) return fail("登录已失效，请重新登录", 401);
         if (!(await this.sessions.verify(sid, secret))) return fail("登录已失效，请重新登录", 401);
-        return json({ ok: true, caller: this.caller(), demoVisitor: this.demoVisitor });
+        return json({
+          ok: true,
+          caller: this.caller(),
+          demoVisitor: this.demoVisitor,
+          sessionPlatform: this.sessions.effectiveClientPlatform(sid),
+          sessionFamilyId: this.sessions.sessionFamilyId(sid),
+        });
       }
       case "/internal/im-push": {
         if (!this.accountConfirmed()) return json({ ok: true });
@@ -1827,6 +1879,7 @@ export class UserAgent extends DurableObject<Env> {
             callerName: b.callerName ? String(b.callerName) : undefined,
             reason: b.reason ? String(b.reason) : undefined,
             expiresAt: typeof b.expiresAt === "number" ? b.expiresAt : undefined,
+            excludeSessionId: typeof b.excludeSessionId === "string" && b.excludeSessionId ? b.excludeSessionId : undefined,
           }));
         }
         return json({ ok: true });
@@ -2050,7 +2103,7 @@ export class UserAgent extends DurableObject<Env> {
         title: string;
         detail: string;
         due: string | null;
-        status: "pending" | "approved" | "rejected";
+        status: "pending" | "processing" | "approved" | "rejected";
         note_id: string | null;
         created_at: number;
         resolved_at: number | null;
@@ -2065,11 +2118,37 @@ export class UserAgent extends DurableObject<Env> {
         title: r.title,
         detail: r.detail,
         due: r.due,
-        status: r.status,
+        status: r.status === "processing" ? "pending" : r.status,
         noteId: r.note_id,
         createdAt: r.created_at,
         resolvedAt: r.resolved_at,
       });
+      const recoverStaleInbox = () => {
+        const cutoff = Date.now() - 30_000;
+        const stuck = this.ctx.storage.sql
+          .exec<InboxRow & { processing_at?: number | null }>(
+            "SELECT * FROM assistant_inbox WHERE status = 'processing' AND COALESCE(processing_at, created_at) <= ?",
+            cutoff,
+          )
+          .toArray();
+        for (const s of stuck) {
+          const existingNoteId = s.kind === "todo"
+            ? this.notes.findNoteIdByMarker(`<!-- im-inbox:${s.id} -->`)
+            : null;
+          if (existingNoteId) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              existingNoteId, Date.now(), s.id,
+            );
+          } else {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL WHERE id = ? AND status = 'processing'",
+              s.id,
+            );
+          }
+        }
+      };
+      recoverStaleInbox();
       if (seg.length === 1 && m === "GET") {
         const orgId = url.searchParams.get("orgId")?.trim() || "";
         const status = url.searchParams.get("status")?.trim() || "all";
@@ -2106,17 +2185,32 @@ export class UserAgent extends DurableObject<Env> {
           .exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", seg[1])
           .toArray()[0];
         if (!row) return fail("收件箱条目不存在", 404);
+        if (row.status === "processing") {
+          // P1-08：若因写入成功但 approved 更新前崩溃导致残留 processing，检查幂等标记后直接收敛为 approved
+          const alreadyNoteId = row.kind === "todo" ? this.notes.findNoteIdByMarker(`<!-- im-inbox:${row.id} -->`) : null;
+          if (alreadyNoteId) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              alreadyNoteId, Date.now(), row.id,
+            );
+            const recovered = toItem(
+              this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
+            );
+            return json({ item: recovered, recovered: true });
+          }
+          return fail("该条目正在处理中，请稍后重试", 409);
+        }
         if (row.status !== "pending") return fail("该条目已处理", 409);
         // P1-08：本机个人库服务端无法代写待办，拒绝假成功
         if (action === "approve" && row.kind === "todo" && this.localLibrary) {
           return fail("当前账号使用本机个人库，服务端无法代写待办，请在设备端手动添加", 409);
         }
 
-        // P1-08：原子占用 pending 状态，确保双端并发批准不会写入重复待办
+        // P1-08：原子占用 pending 状态并记录 processing_at，确保双端并发批准不会写入重复待办
         const claimed = this.ctx.storage.transactionSync(() => {
           this.ctx.storage.sql.exec(
-            "UPDATE assistant_inbox SET status = 'processing' WHERE id = ? AND status = 'pending'",
-            row.id,
+            "UPDATE assistant_inbox SET status = 'processing', processing_at = ? WHERE id = ? AND status = 'pending'",
+            Date.now(), row.id,
           );
           return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
         });
@@ -2127,11 +2221,11 @@ export class UserAgent extends DurableObject<Env> {
           try {
             const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
             const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
-            const saved = await this.notes.addTask(taskText, validDue, null);
-            noteId = saved.note.id;
+            const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null);
+            noteId = saved.noteId;
           } catch (e) {
             this.ctx.storage.sql.exec(
-              "UPDATE assistant_inbox SET status = 'pending' WHERE id = ? AND status = 'processing'",
+              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL WHERE id = ? AND status = 'processing'",
               row.id,
             );
             throw e;
@@ -2140,7 +2234,7 @@ export class UserAgent extends DurableObject<Env> {
         const now = Date.now();
         const nextStatus = action === "approve" ? "approved" : "rejected";
         this.ctx.storage.sql.exec(
-          "UPDATE assistant_inbox SET status = ?, note_id = ?, resolved_at = ? WHERE id = ? AND status = 'processing'",
+          "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, resolved_at = ? WHERE id = ? AND status = 'processing'",
           nextStatus, noteId, now, row.id,
         );
         const updated = toItem(
@@ -2564,6 +2658,9 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/devices" && m === "POST") {
+      // P1-13：限制空 Session 绑定，真实会话必须存在且有效，确保会话退出/过期时设备令牌必定随会话清理
+      if (!sid) return fail("缺少有效会话，无法登记推送设备", 401);
+      if (sid !== "legacy" && !this.sessions.get(sid)) return fail("会话已失效，请重新登录", 401);
       const b = await req.json<{ token?: string; environment?: string; channel?: string; platform?: string }>();
       const channel = normalizePushChannel(b.channel);
       if (!channel) return fail("channel 无效");
@@ -2575,6 +2672,7 @@ export class UserAgent extends DurableObject<Env> {
       return json({ ok: true, channel, platform });
     }
     if (path === "/devices" && m === "DELETE") {
+      if (!sid) return fail("缺少有效会话", 401);
       const b = await req.json<{ token?: string; channel?: string }>().catch(() => ({} as { token?: string; channel?: string }));
       const raw = typeof b.token === "string" ? b.token.trim() : "";
       if (!raw) return fail("token 无效");

@@ -96,8 +96,8 @@ export class LiveKitAdapter implements RtcAdapter {
 
   async issueToken(params: RtcTokenParams): Promise<RtcTokenResult> {
     const nowSec = Math.floor(Date.now() / 1000);
-    // P1-10：缩短令牌有效期（默认 15 分钟，上限 30 分钟），缩小撤权后残留窗口
-    const ttl = Math.max(60, Math.min(1800, params.ttlSec ?? 900));
+    // P1-10：保持短 TTL（默认 600 秒 / 10 分钟，上限 900 秒），缩小撤权后残留窗口
+    const ttl = Math.max(60, Math.min(900, params.ttlSec ?? 600));
     const sources = canPublishSourcesFor(params.platform, !!params.grantScreenShare);
     const payload: Record<string, unknown> = {
       iss: this.apiKey,
@@ -159,9 +159,33 @@ export class LiveKitAdapter implements RtcAdapter {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
-  /** P0-06：由服务端直接通过 LiveKit UpdateParticipant 授予或收回 screen_share 推流权限，永不授予 screen_share_audio */
-  async updateParticipantPermissions(roomName: string, identity: string, canPublishSources: string[]): Promise<void> {
-    const safeSources = canPublishSources.filter((s) => s === "camera" || s === "microphone" || s === "screen_share");
+  /**
+   * NEW-P0-01 / P0-06：由服务端通过 LiveKit Twirp UpdateParticipant 授予或收回屏幕共享权限。
+   * 必须传递 protobuf 枚举名（CAMERA / MICROPHONE / SCREEN_SHARE），禁止传小写（protojson DiscardUnknown 会将其丢弃为空数组，导致 LiveKit 放开全部来源含 SCREEN_SHARE_AUDIO）。
+   */
+  async updateParticipantPermissions(
+    roomName: string,
+    identity: string,
+    canPublishSources: string[],
+    opts?: { allowNotFound?: boolean },
+  ): Promise<void> {
+    const map: Record<string, "CAMERA" | "MICROPHONE" | "SCREEN_SHARE"> = {
+      camera: "CAMERA",
+      CAMERA: "CAMERA",
+      microphone: "MICROPHONE",
+      MICROPHONE: "MICROPHONE",
+      screen_share: "SCREEN_SHARE",
+      SCREEN_SHARE: "SCREEN_SHARE",
+    };
+    const protoSources: ("CAMERA" | "MICROPHONE" | "SCREEN_SHARE")[] = [];
+    for (const s of canPublishSources) {
+      const mapped = map[s];
+      if (mapped && !protoSources.includes(mapped)) protoSources.push(mapped);
+    }
+    if (protoSources.length === 0) {
+      throw new Error("LiveKit UpdateParticipant: canPublishSources cannot be empty");
+    }
+    const allowNotFound = opts?.allowNotFound ?? !protoSources.includes("SCREEN_SHARE");
     try {
       await this.twirp(
         "UpdateParticipant",
@@ -169,17 +193,17 @@ export class LiveKitAdapter implements RtcAdapter {
           room: roomName,
           identity,
           permission: {
-            can_publish: true,
-            can_subscribe: true,
-            can_publish_data: true,
-            can_publish_sources: safeSources,
+            canPublish: true,
+            canSubscribe: true,
+            canPublishData: true,
+            canPublishSources: protoSources,
           },
         },
         { roomAdmin: true, room: roomName },
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes("404") || msg.includes("not_found") || msg.includes("not found")) return;
+      if (allowNotFound && (msg.includes("404") || msg.includes("not_found") || msg.includes("not found"))) return;
       throw e;
     }
   }
@@ -220,23 +244,30 @@ export class LiveKitAdapter implements RtcAdapter {
     if (!token) return null;
     const claims = await verifyHs256Jwt(token, this.apiSecret);
     if (!claims || claims.iss !== this.apiKey) return null;
-    // P1-11：强制要求 Webhook JWT 具备有效时间窗（exp 必填且未过期，iat/nbf 不可大幅偏离当前时间）
+    // P1-11：按 LiveKit Webhook JWT 规范要求有效时间窗（exp 必填，nbf/iat 不可偏离当前时间）
     const nowSec = Math.floor(Date.now() / 1000);
     if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return null;
     if (claims.exp < nowSec - 30 || claims.exp > nowSec + 3600) return null;
-    if (typeof claims.nbf === "number" && claims.nbf > nowSec + 60) return null;
-    if (typeof claims.iat === "number" && (claims.iat > nowSec + 60 || claims.iat < nowSec - 600)) return null;
+    if (typeof claims.nbf === "number") {
+      if (!Number.isFinite(claims.nbf) || claims.nbf > nowSec + 60 || claims.nbf < nowSec - 3600) return null;
+    }
+    if (typeof claims.iat === "number") {
+      if (!Number.isFinite(claims.iat) || claims.iat > nowSec + 60 || claims.iat < nowSec - 600) return null;
+    }
     const claimedSha = typeof claims.sha256 === "string" ? claims.sha256.trim() : "";
     if (!claimedSha) return null;
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(rawBody)));
     const expectedB64 = b64Encode(digest);
     const expectedB64Url = b64urlEncode(digest);
-    if (claimedSha !== expectedB64 && claimedSha !== expectedB64Url) return null;
+    const claimedBytes = encoder.encode(claimedSha);
+    const matchB64 = constantTimeEqual(claimedBytes, encoder.encode(expectedB64));
+    const matchB64Url = constantTimeEqual(claimedBytes, encoder.encode(expectedB64Url));
+    if (!matchB64 && !matchB64Url) return null;
     let parsed: {
       id?: string;
       event?: string;
-      room?: { name?: string; metadata?: string };
-      participant?: { identity?: string };
+      room?: { name?: string; sid?: string; metadata?: string };
+      participant?: { identity?: string; sid?: string };
       createdAt?: number | string;
     };
     try {
@@ -247,17 +278,29 @@ export class LiveKitAdapter implements RtcAdapter {
     const event = String(parsed.event ?? "");
     const roomName = String(parsed.room?.name ?? "");
     if (!event || !roomName) return null;
-    const createdAtRaw = parsed.createdAt !== undefined ? Number(parsed.createdAt) : undefined;
+    const createdAtRaw = parsed.createdAt !== undefined && parsed.createdAt !== null && String(parsed.createdAt).trim() !== ""
+      ? Number(parsed.createdAt)
+      : undefined;
     const createdAt = createdAtRaw !== undefined && Number.isFinite(createdAtRaw)
       ? (createdAtRaw > 1e12 ? createdAtRaw : createdAtRaw * 1000)
       : undefined;
     if (createdAt !== undefined && Math.abs(Date.now() - createdAt) > 10 * 60_000) return null;
+    const participantSid = typeof parsed.participant?.sid === "string" && parsed.participant.sid.trim()
+      ? parsed.participant.sid.trim()
+      : undefined;
+    const roomSid = typeof parsed.room?.sid === "string" && parsed.room.sid.trim()
+      ? parsed.room.sid.trim()
+      : undefined;
     return {
-      eventId: typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : `${event}:${roomName}:${parsed.participant?.identity ?? ""}:${claimedSha.slice(0, 16)}`,
+      eventId: typeof parsed.id === "string" && parsed.id.trim()
+        ? parsed.id.trim()
+        : `${event}:${roomName}:${parsed.participant?.identity ?? ""}:${participantSid ?? ""}:${createdAt ?? ""}:${claimedSha.slice(0, 16)}`,
       event,
       roomName,
+      ...(roomSid ? { roomSid } : {}),
       roomMetadata: typeof parsed.room?.metadata === "string" ? parsed.room.metadata : undefined,
       participantIdentity: typeof parsed.participant?.identity === "string" ? parsed.participant.identity : undefined,
+      ...(participantSid ? { participantSid } : {}),
       createdAt,
     };
   }

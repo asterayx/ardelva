@@ -39,12 +39,25 @@ class OrgSync {
   private onVisibility = () => {
     this.sendFocus();
     if (!document.hidden && this.orgId && !this.stopped) {
+      void this.syncShellPush();
       if (!this.ws || this.ws.readyState > WebSocket.OPEN) this.open();
       else {
         void useImStore.getState().loadChannels(this.orgId).catch(() => undefined);
         const active = useImStore.getState().activeChannelId;
         if (active) void useImStore.getState().syncMissed(this.orgId, active).catch(() => undefined);
       }
+    }
+  };
+
+  private onAppActive = () => {
+    if (!this.orgId || this.stopped) return;
+    // P1-14：Android 回到前台或 FCM 令牌刷新时重新检查推送通道并恢复非 GMS 保活/长连同步
+    void this.syncShellPush();
+    if (!this.ws || this.ws.readyState > WebSocket.OPEN) this.open();
+    else {
+      void useImStore.getState().loadChannels(this.orgId).catch(() => undefined);
+      const active = useImStore.getState().activeChannelId;
+      if (active) void useImStore.getState().syncMissed(this.orgId, active).catch(() => undefined);
     }
   };
 
@@ -63,6 +76,7 @@ class OrgSync {
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("focus", this.onFocus);
     window.addEventListener("blur", this.onBlur);
+    window.addEventListener("ardelva-app-active", this.onAppActive);
     this.open();
   }
 
@@ -75,6 +89,7 @@ class OrgSync {
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("focus", this.onFocus);
     window.removeEventListener("blur", this.onBlur);
+    window.removeEventListener("ardelva-app-active", this.onAppActive);
     const ws = this.ws;
     this.ws = undefined;
     if (ws) {

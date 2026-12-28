@@ -60,12 +60,13 @@ export const ImAPI = {
 
   state: (orgId: string, chId: string, limit = 50, signal?: AbortSignal) =>
     api<ImChannelStateResponse>("GET", base(orgId, `/channels/${encodeURIComponent(chId)}/state?limit=${limit}`), undefined, { signal }),
-  messages: (orgId: string, chId: string, params: { sinceSeq?: number; beforeSeq?: number; limit?: number }) => {
+  messages: (orgId: string, chId: string, params: { sinceSeq?: number; beforeSeq?: number; limit?: number; mutatedSince?: number }) => {
     const q = new URLSearchParams();
     if (params.sinceSeq !== undefined) q.set("sinceSeq", String(params.sinceSeq));
     if (params.beforeSeq !== undefined) q.set("beforeSeq", String(params.beforeSeq));
     if (params.limit !== undefined) q.set("limit", String(params.limit));
-    return api<{ messages: ImMessage[]; hasMore: boolean; lastSeq: number }>(
+    if (params.mutatedSince !== undefined && params.mutatedSince > 0) q.set("mutatedSince", String(params.mutatedSince));
+    return api<{ messages: ImMessage[]; mutatedMessages?: ImMessage[]; hasMore: boolean; lastSeq: number; serverNow?: number }>(
       "GET", base(orgId, `/channels/${encodeURIComponent(chId)}/messages?${q}`)
     );
   },
@@ -127,16 +128,16 @@ function calcUnread(list: ImChannelSummary[]): number {
   return list.reduce((sum, c) => sum + (c.muted ? 0 : c.unreadCount), 0);
 }
 
-function preferMessage(prev: ImMessage | undefined, next: ImMessage): ImMessage {
+export function preferMessage(prev: ImMessage | undefined, next: ImMessage): ImMessage {
   if (!prev) return next;
-  // P1-02：以服务端版本（撤回优先，其次较新的编辑时间与更大反应集合）裁决旧快照，避免乱序响应覆盖新状态
+  // P1-02：以服务端版本（撤回优先，其次较新的编辑时间）裁决旧快照，避免乱序响应覆盖新状态
   if (prev.recalledAt && !next.recalledAt) return prev;
   if (next.recalledAt && !prev.recalledAt) return next;
   if ((prev.editedAt ?? 0) > (next.editedAt ?? 0)) return prev;
   return next;
 }
 
-function mergeMessages(existing: ImMessage[], incoming: ImMessage[]): ImMessage[] {
+export function mergeMessages(existing: ImMessage[], incoming: ImMessage[]): ImMessage[] {
   const byId = new Map<string, ImMessage>();
   for (const m of existing) byId.set(m.id, m);
   for (const m of incoming) {
@@ -149,6 +150,13 @@ function mergeMessages(existing: ImMessage[], incoming: ImMessage[]): ImMessage[
     byId.set(m.id, preferMessage(byId.get(m.id), m));
   }
   return [...byId.values()].sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
+}
+
+function omitKey<T>(rec: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in rec)) return rec;
+  const next = { ...rec };
+  delete next[key];
+  return next;
 }
 
 interface ImState {
@@ -164,6 +172,7 @@ interface ImState {
   hasMore: Record<string, boolean>;
   contiguousSeq: Record<string, number>;
   syncGap: Record<string, boolean>;
+  lastSyncedAt: Record<string, number>;
   botStreams: Record<string, ImBotStreamPreview | null>;
 
   setOrg(orgId: string | null): void;
@@ -191,6 +200,7 @@ export const useImStore = create<ImState>((set, get) => ({
   hasMore: {},
   contiguousSeq: {},
   syncGap: {},
+  lastSyncedAt: {},
   botStreams: {},
 
   setOrg(orgId) {
@@ -207,6 +217,7 @@ export const useImStore = create<ImState>((set, get) => ({
       hasMore: {},
       contiguousSeq: {},
       syncGap: {},
+      lastSyncedAt: {},
       botStreams: {},
     });
   },
@@ -231,6 +242,7 @@ export const useImStore = create<ImState>((set, get) => ({
     set({ activeChannelId: chId });
     const res = await ImAPI.state(orgId, chId, 50);
     if (get().orgId !== orgId) return res;
+    const now = Date.now();
     set(s => {
       const nextChannels = sortChannels([
         ...s.channels.filter(c => c.id !== res.channel.id),
@@ -246,16 +258,22 @@ export const useImStore = create<ImState>((set, get) => ({
             status: res.activeBotRun.status,
           }
         : null;
-      const merged = mergeMessages(s.messages[chId] ?? [], res.messages);
+      const existing = s.messages[chId] ?? [];
+      const prevContig = s.contiguousSeq[chId] ?? 0;
+      const firstSnapSeq = res.messages[0]?.seq ?? 0;
       const latestLoaded = res.messages[res.messages.length - 1]?.seq ?? res.channel.lastSeq;
+      // P1-01：若本地已有更早的连续消息且本次快照头部与 prevContig 之间仍有断层，必须保留 syncGap 与原连续水位
+      const hasMiddleGap = existing.length > 0 && prevContig > 0 && firstSnapSeq > prevContig + 1;
+      const merged = mergeMessages(existing, res.messages);
       return {
         channels: nextChannels,
         totalUnread: calcUnread(nextChannels),
         messages: { ...s.messages, [chId]: merged },
         members: { ...s.members, [chId]: res.members },
         hasMore: { ...s.hasMore, [chId]: res.hasMore },
-        contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, latestLoaded) },
-        syncGap: { ...s.syncGap, [chId]: false },
+        contiguousSeq: { ...s.contiguousSeq, [chId]: hasMiddleGap ? prevContig : Math.max(prevContig, latestLoaded) },
+        syncGap: { ...s.syncGap, [chId]: hasMiddleGap },
+        lastSyncedAt: { ...s.lastSyncedAt, [chId]: Math.max(s.lastSyncedAt[chId] ?? 0, now) },
         botStreams: { ...s.botStreams, [chId]: nextStream },
       };
     });
@@ -282,16 +300,33 @@ export const useImStore = create<ImState>((set, get) => ({
       await get().openChannel(orgId, chId);
       return;
     }
-    // P1-01：从连续水位出发循环分页拉取（最多 10 页 = 1000 条），超过上限回退到权威快照，杜绝永久消息缺口
+    // P1-01：从连续水位出发逐页增量合并（最多 50 页 × 200 条 = 10,000 条），同时携带 mutatedSince 拉取历史编辑/撤回/反应更新；
+    // 若超过页数上限仍未追平，保留已合并消息与 syncGap=true，绝不丢弃页面或伪造已追平越过缺口标已读。
     let cursor = startSeq;
-    const collected: ImMessage[] = [];
     let exhausted = false;
-    for (let page = 0; page < 10; page++) {
-      const res = await ImAPI.messages(orgId, chId, { sinceSeq: cursor, limit: 100 });
+    const mutatedSince = get().lastSyncedAt[chId] ?? 0;
+    for (let page = 0; page < 50; page++) {
+      const res = await ImAPI.messages(orgId, chId, {
+        sinceSeq: cursor,
+        limit: 200,
+        ...(page === 0 && mutatedSince > 0 ? { mutatedSince } : {}),
+      });
       if (get().orgId !== orgId) return;
+      const incoming = [...res.messages, ...(res.mutatedMessages ?? [])];
       if (res.messages.length) {
-        collected.push(...res.messages);
         cursor = res.messages[res.messages.length - 1].seq;
+      }
+      const nextServerNow = res.serverNow ?? 0;
+      if (incoming.length || nextServerNow > 0) {
+        set(s => ({
+          messages: incoming.length
+            ? { ...s.messages, [chId]: mergeMessages(s.messages[chId] ?? [], incoming) }
+            : s.messages,
+          contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
+          ...(nextServerNow > 0
+            ? { lastSyncedAt: { ...s.lastSyncedAt, [chId]: Math.max(s.lastSyncedAt[chId] ?? 0, nextServerNow) } }
+            : {}),
+        }));
       }
       if (!res.hasMore) {
         exhausted = true;
@@ -299,32 +334,34 @@ export const useImStore = create<ImState>((set, get) => ({
       }
     }
     if (!exhausted) {
-      await get().openChannel(orgId, chId);
+      set(s => ({
+        contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
+        syncGap: { ...s.syncGap, [chId]: true },
+      }));
       return;
     }
-    if (collected.length) {
-      set(s => ({
-        messages: { ...s.messages, [chId]: mergeMessages(s.messages[chId] ?? [], collected) },
-        contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
-        syncGap: { ...s.syncGap, [chId]: false },
-      }));
-    } else {
-      set(s => ({ syncGap: { ...s.syncGap, [chId]: false } }));
-    }
-    // 同步刷新最近 50 条权威状态，补齐断线期间可能漏收的编辑/撤回/表情更新
+    set(s => ({
+      contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
+      syncGap: { ...s.syncGap, [chId]: false },
+    }));
+    // 追平后刷新频道元信息与最近 50 条状态，但保留缺口保护判断
     const snap = await ImAPI.state(orgId, chId, 50).catch(() => null);
     if (!snap || get().orgId !== orgId) return;
     set(s => {
+      const prevContig = Math.max(s.contiguousSeq[chId] ?? 0, cursor);
+      const firstSnapSeq = snap.messages[0]?.seq ?? 0;
+      const snapLast = snap.messages[snap.messages.length - 1]?.seq ?? prevContig;
+      const hasMiddleGap = prevContig > 0 && firstSnapSeq > prevContig + 1;
       const merged = mergeMessages(s.messages[chId] ?? [], snap.messages);
-      const snapLast = snap.messages[snap.messages.length - 1]?.seq ?? cursor;
       const nextChannels = sortChannels([...s.channels.filter(c => c.id !== snap.channel.id), snap.channel]);
       return {
         channels: nextChannels,
         totalUnread: calcUnread(nextChannels),
         messages: { ...s.messages, [chId]: merged },
         members: { ...s.members, [chId]: snap.members },
-        contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor, snapLast) },
-        syncGap: { ...s.syncGap, [chId]: false },
+        contiguousSeq: { ...s.contiguousSeq, [chId]: hasMiddleGap ? prevContig : Math.max(prevContig, snapLast) },
+        syncGap: { ...s.syncGap, [chId]: hasMiddleGap },
+        lastSyncedAt: { ...s.lastSyncedAt, [chId]: Math.max(s.lastSyncedAt[chId] ?? 0, Date.now()) },
       };
     });
   },
@@ -354,12 +391,21 @@ export const useImStore = create<ImState>((set, get) => ({
         get().upsertChannel(ev.channel);
         break;
       case "channel_removed":
+        // P1-01 / P1-06：被移出或归档移除会话时，立即清理该会话本地消息、成员、水位与会议缓存
+        useHuddleStore.getState().setChannelMeeting(ev.channelId, null);
         set(s => {
           const next = s.channels.filter(c => c.id !== ev.channelId);
           return {
             channels: next,
             totalUnread: calcUnread(next),
             activeChannelId: s.activeChannelId === ev.channelId ? null : s.activeChannelId,
+            messages: omitKey(s.messages, ev.channelId),
+            members: omitKey(s.members, ev.channelId),
+            hasMore: omitKey(s.hasMore, ev.channelId),
+            contiguousSeq: omitKey(s.contiguousSeq, ev.channelId),
+            syncGap: omitKey(s.syncGap, ev.channelId),
+            lastSyncedAt: omitKey(s.lastSyncedAt, ev.channelId),
+            botStreams: omitKey(s.botStreams, ev.channelId),
           };
         });
         break;
@@ -474,6 +520,7 @@ export const useImStore = create<ImState>((set, get) => ({
       hasMore: {},
       contiguousSeq: {},
       syncGap: {},
+      lastSyncedAt: {},
       botStreams: {},
     });
   },

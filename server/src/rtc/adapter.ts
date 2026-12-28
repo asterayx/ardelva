@@ -39,8 +39,10 @@ export interface RtcWebhookEvent {
   eventId?: string;
   event: string;
   roomName: string;
+  roomSid?: string;
   roomMetadata?: string;
   participantIdentity?: string;
+  participantSid?: string;
   createdAt?: number;
 }
 
@@ -48,7 +50,12 @@ export interface RtcAdapter {
   readonly providerKind: RtcProviderKind;
   readonly clientUrl: string;
   issueToken(params: RtcTokenParams): Promise<RtcTokenResult>;
-  updateParticipantPermissions(roomName: string, identity: string, canPublishSources: string[]): Promise<void>;
+  updateParticipantPermissions(
+    roomName: string,
+    identity: string,
+    canPublishSources: string[],
+    opts?: { allowNotFound?: boolean },
+  ): Promise<void>;
   removeParticipant(roomName: string, identity: string): Promise<void>;
   deleteRoom(roomName: string): Promise<void>;
   testConnection(): Promise<{ ok: boolean; rooms?: number; error?: string }>;
