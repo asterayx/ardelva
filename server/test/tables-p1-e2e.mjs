@@ -49,8 +49,12 @@ try {
   await page.locator(".dt-range-stats", { hasText: "合计 300" }).waitFor();
   // 选中格子（没选中文字）按 ⌘C / Ctrl+C：直接写剪贴板（Safari 和 App 的 WebKit 这时不发 copy 事件）
   await page.keyboard.press("ControlOrMeta+c");
-  await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes("\t"));
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "A\t100\nB\t200");
+  let copied = "";
+  for (let i = 0; i < 50 && !copied.includes("\t"); i++) {
+    copied = await page.evaluate(() => navigator.clipboard.readText());
+    if (!copied.includes("\t")) await page.waitForTimeout(100);
+  }
+  assert.equal(copied, "A\t100\nB\t200");
 
   // 3. Multi-cell TSV Paste (updates existing 2 rows + appends 1 row)
   await page.keyboard.press("Escape");

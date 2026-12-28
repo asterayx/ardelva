@@ -842,8 +842,9 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       }
       const pc = source ? undefined : takePendingCursor(note.id);
       if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(Math.max(pc, bodyStart(view.state.doc.toString())), view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
-      // 新建的空笔记直接进入编辑
-      if (!source && (!saved.current || saved.current.length < 40)) view.focus();
+      // 新建的空笔记直接进入编辑；内容到之前已经点了别处（例如打开了「更多」菜单）就不抢焦点，免得把菜单关掉
+      const idle = !document.activeElement || document.activeElement === document.body || view.dom.contains(document.activeElement);
+      if (!source && idle && (!saved.current || saved.current.length < 40)) view.focus();
       cb.current.onState(restored ? "dirty" : "saved");
       if (restored) timer.current = window.setTimeout(() => void save(), 800);
       });
