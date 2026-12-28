@@ -89,7 +89,7 @@ struct TeamUnreadBadge: View {
     var body: some View {
         if host.unread > 0 {
             Text(verbatim: host.unread > 99 ? "99+" : "\(host.unread)")
-                .appFont(.caption2, weight: .bold).monospacedDigit()
+                .appFont(.caption2, weight: .semibold).monospacedDigit()
                 .foregroundStyle(.white)
                 .padding(.horizontal, 4)
                 .frame(minWidth: 16, minHeight: 16)
