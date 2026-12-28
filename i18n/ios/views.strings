@@ -608,3 +608,10 @@
 // 团队实时网页视图
 "尚未连接云端服务器" = "Not connected to cloud server";
 "登录后即可使用团队消息与音视频通话" = "Sign in to use team messaging and calls";
+"打不开团队" = "Can't open Team";
+"服务器没有接受登录，请稍后重试" = "The server didn't accept the sign-in. Try again later.";
+"%@ 来电" = "%@ is calling";
+"正在通话：%@" = "In a call: %@";
+"%lld 条未读" = "%lld unread";
+"返回" = "Back";
+"查看" = "View";

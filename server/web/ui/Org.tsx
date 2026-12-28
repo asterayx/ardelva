@@ -626,6 +626,11 @@ const ACTIONS: Record<string, string> = {
   "assistant.knowledge": "助理检索组织知识", "space.knowledge": "检索空间知识",
   "space.export.pdf": "导出 PDF", "space.admin.read": "管理员查看内容", "space.parent": "移动空间",
   "space.handover": "移交空间", "space.copyTable": "复制表格",
+
+  "im.meeting.start": "发起通话", "im.meeting.end": "结束通话", "im.meeting.kick": "移出通话",
+  "im.member.add": "邀请入群", "im.member.leave": "退出群聊", "im.member.remove": "移出群聊", "im.group.archive": "归档群组",
+  "im.bot.run": "助手回复", "im.bot.rag": "助手检索资料", "assistant.self.update": "修改对外助理",
+  "bot.create": "新建组织助手", "bot.update": "修改组织助手", "bot.delete": "删除组织助手",
 };
 
 // 动作名表里没有的空间操作显示成「修改内容」，不把内部代码名给用户看

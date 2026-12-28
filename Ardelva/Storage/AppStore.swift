@@ -39,7 +39,9 @@ final class AppStore {
     /// 当前选中的 Tab
     var selectedTab: AppTab = .chats
     /// 团队模块当前目标路径（APNs 推送 / CallKit 接听直达对应会话）
-    var teamPath: String = "/team"
+    var teamPath: String = "/team" { didSet { teamPathSerial += 1 } }
+    /// 每次请求打开都加一：重复打开同一个会话时团队页也知道要跳过去
+    private(set) var teamPathSerial = 0
     /// 设置后对话页回到对话列表（iPad 侧栏的「全部对话…」）
     var showConversationList = false
     /// 正在显示的对话（聊天页出现时设置），用来决定刷新哪个对话、是否需要跳转去确认

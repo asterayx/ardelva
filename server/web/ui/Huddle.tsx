@@ -24,6 +24,7 @@ import { HuddleAPI, canStartScreenShare, isCallCancelled, reportNativeCallResult
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
+import { avatarLetter, avatarTone } from "./TeamPeople";
 import "./huddle.css";
 
 interface TrackSlot {
@@ -614,13 +615,13 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
 
           <div className="huddle-stage">
             {screenSlot && <ScreenShareStage screen={screenSlot} />}
-            <div className={`huddle-grid ${screenSlot ? "strip" : ""}`}>
+            <div className={`huddle-grid ${screenSlot ? "strip" : slots.length === 1 ? "one" : ""}`}>
               {slots.map((slot) => (
                 <div key={slot.id} className={`huddle-tile ${slot.speaking ? "speaking" : ""}`}>
                   {slot.videoTrack ? (
                     <VideoTrackView track={slot.videoTrack} muted={slot.isLocal} />
                   ) : (
-                    <span className="huddle-tile-avatar">{Array.from(slot.name || "?")[0]}</span>
+                    <span className={`huddle-tile-avatar ${avatarTone(slot.identity.split("#")[0])}`}>{avatarLetter(slot.name)}</span>
                   )}
                   <span className="huddle-tile-label">
                     {slot.micMuted && <MicOff size={12} />}
@@ -630,7 +631,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
               ))}
               {!slots.length && (
                 <div className="huddle-tile">
-                  <span className="huddle-tile-avatar">{Array.from(call.channelName || "?")[0]}</span>
+                  <span className="huddle-tile-avatar">{avatarLetter(call.channelName)}</span>
                   <span className="huddle-tile-label">{t("正在连接媒体房间…")}</span>
                 </div>
               )}
@@ -703,7 +704,7 @@ export function HuddleOverlay() {
       {incomingCall && !activeCall && (
         <div className="huddle-ring" role="alertdialog" aria-label={t("收到通话邀请")}>
           <div className="huddle-ring-head">
-            <span className="huddle-ring-avatar">{Array.from(incomingCall.callerName || "?")[0]}</span>
+            <span className="huddle-ring-avatar">{avatarLetter(incomingCall.callerName)}</span>
             <div className="huddle-ring-meta">
               <strong>{incomingCall.callerName}</strong>
               <span>{incomingCall.kind === "direct_video" ? t("邀请你进行视频通话") : t("邀请你进行语音通话")}</span>

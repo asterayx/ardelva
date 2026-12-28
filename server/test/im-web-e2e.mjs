@@ -420,6 +420,8 @@ try {
   await r11Composer.fill("刚好十个附件");
   await r11Composer.press("Enter");
   await page.locator(".team-feed").getByText("刚好十个附件").waitFor();
+  // 消息先上屏、后确认：等服务器收下（不再是「正在发送」）再取后面的已读基准
+  await page.waitForFunction(() => !document.querySelector(".team-msg.outgoing"));
   assert.equal(sentBodies.length, 1);
   assert.equal(sentBodies[0].attachmentIds?.length, 10, "R11-P2-01：10 个附件分批添加应完整发出");
   console.log("✓ 场景 G：R11-P1-01 上传期 Enter 禁用（单附件/多附件部分完成）与 R11-P2-01 10 附件上限验证通过");
@@ -566,6 +568,7 @@ try {
   assert.ok(await page.locator(".team-date-divider").count() >= 1, "应展示日期分割线");
   assert.ok(await page.locator(".team-msg.grouped").count() >= 1, "同人短时间内连续发送的消息应折叠合并头像与姓名");
 
+  await page.waitForFunction(() => !document.querySelector(".team-msg.outgoing"));
   // Slack 经典快捷键：空输入框按 ArrowUp 快速编辑自己最近一条消息，修改后 Enter 保存
   await selfTextarea.press("ArrowUp");
   assert.equal(await selfTextarea.inputValue(), "第二条连续备忘", "空输入框按 ↑ 应进入最近一条自己消息的编辑态");

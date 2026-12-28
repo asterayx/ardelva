@@ -823,8 +823,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [{ id: "f-old", name: "secret.pdf", mime: "application/pdf", size: 10 }],
         pickedMentions: [],
-        pendingClientMsgId: null,
-        pendingPayloadKey: null,
         version: 1,
       });
       ImAPI.state = (async () => ({
@@ -851,8 +849,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [],
         pickedMentions: [],
-        pendingClientMsgId: null,
-        pendingPayloadKey: null,
         version: 1,
       });
       ImAPI.channels = (async () => ({ channels: [makeCh("ch-B", 10)], onlineUserIds: [], totalUnread: 0 })) as typeof ImAPI.channels;
@@ -868,8 +864,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [{ id: "f-keep", name: "keep.txt", mime: "text/plain", size: 5 }],
         pickedMentions: [],
-        pendingClientMsgId: "cm-keep-1",
-        pendingPayloadKey: "pk-1",
         version: 3,
       });
       const authEpochBeforeSwitch = useImStore.getState().channelAuthEpoch["o-A:ch-B"] ?? 0;
@@ -1095,8 +1089,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [{ id: "f-norm", name: "norm.txt", mime: "text/plain", size: 4 }],
         pickedMentions: [],
-        pendingClientMsgId: "cm-norm",
-        pendingPayloadKey: "pk-norm",
         version: 1,
         membershipJoinedAt: 1000,
         memberEpoch: 1,
@@ -1108,8 +1100,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [{ id: "f-old", name: "old.pdf", mime: "application/pdf", size: 99 }],
         pickedMentions: ["u:b"],
-        pendingClientMsgId: "cm-old",
-        pendingPayloadKey: "pk-old",
         version: 2,
         membershipJoinedAt: 1000,
         memberEpoch: 1,
@@ -1247,8 +1237,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [],
         pickedMentions: [],
-        pendingClientMsgId: null,
-        pendingPayloadKey: null,
         version: 1,
       });
       let resolveStaleList!: (v: any) => void;
@@ -1264,8 +1252,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [],
         pickedMentions: [],
-        pendingClientMsgId: null,
-        pendingPayloadKey: null,
         version: 1,
       });
       // 较早的空列表随后返回
@@ -1362,8 +1348,6 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         editing: null,
         pendingFiles: [],
         pickedMentions: [],
-        pendingClientMsgId: null,
-        pendingPayloadKey: null,
         version: 1,
         membershipJoinedAt: 1,
         memberEpoch: 1,
@@ -1457,7 +1441,7 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       useImStore.getState().upsertChannel(makeCh("ch-adv", 100));
       useImStore.getState().upsertChannel(makeCh("ch-gone", 5));
       const dkGone = imDrafts.keyFor("u1", "o-A", "ch-gone");
-      imDrafts.set(dkGone, { draft: "gone", replyTo: null, editing: null, pendingFiles: [], pickedMentions: [], pendingClientMsgId: null, pendingPayloadKey: null, version: 1 });
+      imDrafts.set(dkGone, { draft: "gone", replyTo: null, editing: null, pendingFiles: [], pickedMentions: [], version: 1 });
       let resolveListRace!: (v: any) => void;
       ImAPI.channels = (() => new Promise((r) => { resolveListRace = r; })) as typeof ImAPI.channels;
       const pListRace = useImStore.getState().loadChannels("o-A");
@@ -1466,7 +1450,7 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       useImStore.getState().upsertChannel(makeCh("ch-same", 25, { name: "Rejoined Same" }));
       useImStore.getState().applyEvent("o-A", { type: "message_new", channelId: "ch-same", message: makeMsg(25) });
       const dkSame = imDrafts.keyFor("u1", "o-A", "ch-same");
-      imDrafts.set(dkSame, { draft: "rejoined-draft", replyTo: null, editing: null, pendingFiles: [], pickedMentions: [], pendingClientMsgId: null, pendingPayloadKey: null, version: 1 });
+      imDrafts.set(dkSame, { draft: "rejoined-draft", replyTo: null, editing: null, pendingFiles: [], pickedMentions: [], version: 1 });
       // (b) ch-adv 在途期间收到第 104 条新消息，摘要推进到 104
       useImStore.getState().applyEvent("o-A", { type: "message_new", channelId: "ch-adv", message: makeMsg(104) });
       // 较早的列表响应随后到达（含旧 ch-same 和旧 lastSeq=100 的 ch-adv，且不含已移除的 ch-gone）

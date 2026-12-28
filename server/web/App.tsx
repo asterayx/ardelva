@@ -26,7 +26,9 @@ import { useStore } from "./lib/store";
 import { bindAccount } from "./lib/account";
 import { restoreRecent } from "./lib/recent";
 import { restorePins } from "./lib/pins";
-import { restoreSidebar, useSidebar } from "./lib/sidebar";
+import { modeOf, restoreSidebar, useSidebar } from "./lib/sidebar";
+import { postTeamEmbed, teamEmbed } from "./lib/teamEmbed";
+import { ChevronLeft } from "lucide-react";
 import { onShellOpen } from "./lib/shell";
 import { warmOfflineShell } from "./lib/offlineShell";
 import symbol from "./symbol.svg";
@@ -153,6 +155,9 @@ export function App() {
   const [loginFailure, setLoginFailure] = useState<string | null>(null);
   const [offlineError, setOfflineError] = useState<string | null>(null);
   const [authAttempt, setAuthAttempt] = useState(0);
+  // App 里的团队页：个人资料由 App 自己同步，点进笔记等页面才在这里同步
+  const [place] = useLocation();
+  const needsLibrary = !teamEmbed || modeOf(place) !== "team";
   const [state, setState] = useState<AuthState | "offline">("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
@@ -231,7 +236,7 @@ export function App() {
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示，并预热离线壳缓存
   useEffect(() => {
-    if (readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    if (readingLink || teamEmbed || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
     const connection = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
     if (connection?.effectiveType?.includes("2g")) return;
     const run = () => {
@@ -245,10 +250,10 @@ export function App() {
   }, [state,demoOrg]);
 
   useEffect(() => {
-    if (readingLink || state !== "in") return;
+    if (readingLink || state !== "in" || !needsLibrary) return;
     sync.start();
     return () => sync.stop();
-  }, [state,demoOrg]);
+  }, [state,demoOrg,needsLibrary]);
 
   if (state === "checking") return <div className="login" />;
 
@@ -361,7 +366,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
       openApps({kind:"library",id});
     }
   },[]);
-  const [location] = useLocation();
+  const [location, navigate] = useLocation();
   // 浏览器标签页、历史记录里显示在哪一块（以前所有页面都叫 Ardelva，开几个标签分不清）
   useEffect(() => {
     const first = location.split("/")[1] ?? "";
@@ -378,7 +383,6 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   useEffect(()=>listenForAlerts(showPlanReminder),[demoOrg]);
   useEffect(() => { return watchRuns(); }, [demoOrg]);
   // App 壳：点系统通知打开对应页面
-  const [, navigate] = useLocation();
   useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
@@ -393,8 +397,17 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
     orgSync.connect(primaryOrgId);
     return () => orgSync.stop();
   }, [primaryOrgId]);
-  const menu = (
-    <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
+  const inTeam = modeOf(location) === "team";
+  const teamUnread = useImStore(s => s.totalUnread);
+  const callName = useHuddleStore(s => s.activeCall?.channelName ?? null);
+  const ringing = useHuddleStore(s => s.activeCall ? null : s.incomingCall?.callerName ?? null);
+  useEffect(() => { postTeamEmbed({ type: "state", unread: teamUnread, call: callName, ring: ringing }); }, [teamUnread, callName, ringing]);
+  useEffect(() => { postTeamEmbed({ type: "ready" }); }, []);
+  // App 里（只显示团队这一块）：左上角打开 App 的主菜单；从团队点进笔记等页面时是返回
+  const menu = teamEmbed && !inTeam ? (
+    <button className="icon-btn" onClick={() => navigate("/team")} aria-label={t("返回")}><ChevronLeft size={18} /></button>
+  ) : teamEmbed && !teamEmbed.menu ? null : (
+    <button className="icon-btn mobile-only menu-btn" onClick={() => teamEmbed ? postTeamEmbed({ type: "menu" }) : setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
   // 打开时往左拖页面关上
   const [drag, setDrag] = useState(0);
@@ -422,7 +435,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
 
   return (
     <LibraryDirectory mine={mine}>
-    <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
+    <div className={`shell ${teamEmbed ? "team-embed" : ""} ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
       {appStart && <Suspense fallback={null}><LightApps start={appStart}/></Suspense>}
       <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} mine={mine} />

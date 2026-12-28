@@ -83,8 +83,9 @@
 :root[lang="en"] .mode-switch button svg { width: 14px; height: 14px; }
 .mode-switch button { height: 37px; padding-inline: 4px; position: relative; }
 .mode-switch button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mode-switch .mode-icon { position: relative; display: inline-flex; flex: none; overflow: visible; }
 .mode-switch .team-tab-badge {
-  position: absolute; top: 3px; right: 3px; min-width: 16px; height: 16px; padding: 0 4px;
+  position: absolute; bottom: calc(100% - 9px); left: calc(100% - 9px); min-width: 15px; height: 15px; padding: 0 4px;
   border-radius: var(--r-full); background: var(--danger); color: var(--card); font-size: var(--fs-2xs); font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center;
 }
@@ -637,3 +638,7 @@
 .memory-search .input,.memory-search > button.btn {height:var(--control-h);border-radius:var(--field-radius)}
 .section-head h2 { color:var(--ink-2); font-weight:550; }
 .input::placeholder,.textarea::placeholder,input::placeholder,textarea::placeholder {color:var(--ink-3);opacity:1}
+
+/* 团队页放在 App 里：主菜单、账号由 App 提供，侧栏只留团队的会话列表 */
+.shell.team-embed .sidebar-head, .shell.team-embed .mode-switch, .shell.team-embed .sidebar-nav, .shell.team-embed .sidebar > .conn { display: none; }
+.shell.team-embed .sidebar { padding-top: 8px; }

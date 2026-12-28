@@ -249,8 +249,6 @@ export interface ImChannelComposerDraft {
   editing: ImMessage | null;
   pendingFiles: ImAttachment[];
   pickedMentions: string[];
-  pendingClientMsgId: string | null;
-  pendingPayloadKey: string | null;
   version: number;
   membershipJoinedAt?: number;
   memberEpoch?: number;
