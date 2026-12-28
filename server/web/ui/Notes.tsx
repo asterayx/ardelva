@@ -743,10 +743,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               </button>
             )}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
-            {mobileHome ? <RowMenu icon={Plus} label={t("新建")} items={[
-              { label: t("新建页面"), icon: FilePlus, run: () => setNewPage({ name: "", dir: "" }) },
-              { label: t("新建表格"), icon: Table2, run: () => newPersonalTable(navigate) },
-            ]} /> : !id && <>
+            {mobileHome ? <>
+              <button className="icon-btn" title={t("今日手帐")} aria-label={t("今日手帐")} onClick={() => void openDaily()}><CalendarDays size={18} /></button>
+              <RowMenu icon={Plus} label={t("新建")} items={[
+                { label: t("新建页面"), icon: FilePlus, run: () => setNewPage({ name: "", dir: "" }) },
+                { label: t("新建表格"), icon: Table2, run: () => newPersonalTable(navigate) },
+              ]} />
+            </> : !id && <>
               <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>
               <button className="icon-btn" title={t("新建表格")} aria-label={t("新建表格")} onClick={() => newPersonalTable(navigate)}><Table2 size={16} /></button>
             </>}

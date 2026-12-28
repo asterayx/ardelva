@@ -616,7 +616,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .history-btns { display: inline-flex; gap: 2px; }
 .history-btns .icon-btn { width: 28px; height: 28px; color: var(--ink-2); }
 .history-btns .icon-btn:disabled { opacity: 0.35; cursor: default; background: none; }
-.mode-switch { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 10px 6px; }
+.mode-switch { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0 10px 6px; }
 .mode-switch button { position: relative; }
 .mode-switch .live-dot { position: absolute; top: 6px; right: calc(50% - 15px); }
 .sidebar-main > button.nav-item, .nav-row > button.nav-item { border: 0; background: none; font: inherit; font-size: var(--fs-md); cursor: pointer; text-align: left; width: 100%; }

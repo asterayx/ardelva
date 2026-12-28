@@ -105,9 +105,32 @@ public class MainActivity extends BridgeActivity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setGeolocationEnabled(false);
+        // 团队 Huddle 音视频通话需要自动播放远端音轨，无需额外手势
+        settings.setMediaPlaybackRequiresUserGesture(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
+
+        // 严格限定只有当前配置的同源服务器可申请 WebRTC 麦克风/摄像头权限，移动端禁止屏幕采集（D13）
+        webView.setWebChromeClient(
+            new com.getcapacitor.BridgeWebChromeClient(bridge) {
+                @Override
+                public void onPermissionRequest(android.webkit.PermissionRequest request) {
+                    if (request == null) return;
+                    String reqOrigin = request.getOrigin() == null ? null : Shell.originOf(request.getOrigin().toString());
+                    if (server == null || !server.equals(reqOrigin)) {
+                        request.deny();
+                        return;
+                    }
+                    String[] allowed = Shell.filterHuddleResources(request.getResources());
+                    if (allowed.length == 0 || allowed.length != request.getResources().length) {
+                        request.deny();
+                        return;
+                    }
+                    super.onPermissionRequest(request);
+                }
+            }
+        );
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             bridgeToken = Shell.randomVerifier();
@@ -179,8 +202,23 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        if (server != null && bridge != null && bridge.getWebView() != null) {
+            WebView wv = bridge.getWebView();
+            if (server.equals(Shell.originOf(wv.getUrl()))) {
+                wv.evaluateJavascript("window.dispatchEvent(new CustomEvent('ardelva-app-active'))", null);
+            }
+        }
+    }
+
+    @Override
     public void onDestroy() {
-        if (isFinishing()) RecordingService.stop(this);
+        if (isFinishing()) {
+            RecordingService.stop(this);
+            HuddleCallService.stop(this);
+            ImKeepAliveService.stop(this);
+        }
         super.onDestroy();
     }
 
@@ -192,6 +230,15 @@ public class MainActivity extends BridgeActivity {
         if (p.getBoolean(KEY_ASKED_NOTIFICATIONS, false)) return;
         p.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply();
         requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        // P1-14：首次 WebRTC 授出 RECORD_AUDIO 权限后，补启此前因未授权跳过的通话前台服务
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            HuddleCallService.retryPendingStart(this);
+        }
     }
 
     @Override

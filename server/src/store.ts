@@ -42,14 +42,27 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
+      CREATE TABLE IF NOT EXISTS devices (
+        token TEXT PRIMARY KEY,
+        environment TEXT NOT NULL,
+        updated INTEGER NOT NULL,
+        session_id TEXT,
+        channel TEXT NOT NULL DEFAULT 'apns',
+        platform TEXT NOT NULL DEFAULT 'ios',
+        reg_version INTEGER NOT NULL DEFAULT 1
+      );
       CREATE TABLE IF NOT EXISTS run_log (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, started INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_log_started ON run_log(started);
       CREATE INDEX IF NOT EXISTS run_log_conversation ON run_log(conv_id, started);
       CREATE TABLE IF NOT EXISTS queued (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
     `);
-    addMissingColumns(this.sql, "devices", ["session_id TEXT"]);
+    addMissingColumns(this.sql, "devices", [
+      "session_id TEXT",
+      "channel TEXT NOT NULL DEFAULT 'apns'",
+      "platform TEXT NOT NULL DEFAULT 'ios'",
+      "reg_version INTEGER NOT NULL DEFAULT 1",
+    ]);
     addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER", "imported INTEGER"]);
     this.sql.exec("CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(trashed, updated DESC, id DESC)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS queued_conv ON queued(conv_id, created)");
@@ -533,18 +546,70 @@ export class Store {
 
   // MARK: 设备
 
-  saveDevice(token: string, environment: string, sessionId: string | null = null) {
-    this.sql.exec("INSERT INTO devices (token, environment, updated, session_id) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET environment = excluded.environment, updated = excluded.updated, session_id = excluded.session_id",
-      token, environment, Date.now(), sessionId);
+  saveDevice(
+    token: string,
+    environment: string,
+    sessionId: string | null = null,
+    channel: "apns" | "apns_voip" | "fcm" | "selfhost" = "apns",
+    platform: "ios" | "android" | "windows" | "web" = "ios",
+  ) {
+    this.sql.exec(
+      `INSERT INTO devices (token, environment, updated, session_id, channel, platform, reg_version)
+       VALUES (?, ?, ?, ?, ?, ?, 1)
+       ON CONFLICT(token) DO UPDATE SET
+         environment = excluded.environment,
+         updated = excluded.updated,
+         session_id = excluded.session_id,
+         channel = excluded.channel,
+         platform = excluded.platform,
+         reg_version = COALESCE(devices.reg_version, 1) + 1`,
+      token, environment, Date.now(), sessionId, channel, platform,
+    );
   }
   removeDevicesOfSession(sessionId: string) {
     this.sql.exec("DELETE FROM devices WHERE session_id = ?", sessionId);
   }
-  devices(): { token: string; environment: string; sessionId: string | null }[] {
-    return this.sql.exec<any>("SELECT token, environment, session_id AS sessionId FROM devices").toArray();
+  devices(): {
+    token: string;
+    environment: string;
+    sessionId: string | null;
+    channel: "apns" | "apns_voip" | "fcm" | "selfhost";
+    platform: "ios" | "android" | "windows" | "web";
+    updated: number;
+    regVersion: number;
+  }[] {
+    return this.sql.exec<any>(
+      "SELECT token, environment, session_id AS sessionId, COALESCE(channel, 'apns') AS channel, COALESCE(platform, 'ios') AS platform, updated, COALESCE(reg_version, 1) AS regVersion FROM devices",
+    ).toArray();
   }
-  removeDevice(token: string) {
-    this.sql.exec("DELETE FROM devices WHERE token = ?", token);
+  removeDevice(
+    token: string,
+    opts?: { sessionId?: string | null; channel?: string; maxUpdated?: number; regVersion?: number },
+  ) {
+    const conds = ["token = ?"];
+    const args: unknown[] = [token];
+    if (opts?.sessionId !== undefined) {
+      if (opts.sessionId === null) {
+        conds.push("session_id IS NULL");
+      } else {
+        // P1-13：严格限定当前 session_id，禁止非空会话误删其他会话或遗留空会话记录
+        conds.push("session_id = ?");
+        args.push(opts.sessionId);
+      }
+    }
+    if (opts?.channel) {
+      conds.push("COALESCE(channel, 'apns') = ?");
+      args.push(opts.channel);
+    }
+    if (opts?.regVersion !== undefined) {
+      conds.push("COALESCE(reg_version, 1) = ?");
+      args.push(opts.regVersion);
+    }
+    if (opts?.maxUpdated !== undefined) {
+      conds.push("updated <= ?");
+      args.push(opts.maxUpdated);
+    }
+    this.sql.exec(`DELETE FROM devices WHERE ${conds.join(" AND ")}`, ...args);
   }
 
   // MARK: 运行记录

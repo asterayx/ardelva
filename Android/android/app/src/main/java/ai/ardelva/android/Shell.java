@@ -69,6 +69,67 @@ public final class Shell {
         return path;
     }
 
+    /** URL 路径单段编码（仅保留 RFC 3986 unreserved 字符） */
+    public static String encodePathSegment(String s) {
+        if (s == null || s.isEmpty()) return "";
+        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(bytes.length);
+        for (byte b : bytes) {
+            int c = b & 0xff;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+                out.append((char) c);
+            } else {
+                out.append(String.format(Locale.ROOT, "%%%02X", c));
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * R3-P1-03 / R5-P1-06：把 Android 本地/FCM 通知点击带入的 Intent 参数安全归一化为站内路径。
+     * - assistant_inbox 永远落到 /team/<orgId>/contacts?inbox=<inboxId>（或显式合法审批路径），绝不跳转到原 DM 频道。
+     * - 无任何推送跳转参数时返回 null。
+     */
+    public static String intentOpenPath(String openPath, String kind, String rawPath, String orgId, String channelId) {
+        return intentOpenPath(openPath, kind, rawPath, orgId, channelId, null);
+    }
+
+    public static String intentOpenPath(String openPath, String kind, String rawPath, String orgId, String channelId, String inboxId) {
+        if (openPath != null && !openPath.trim().isEmpty()) {
+            return sitePath(openPath.trim(), "/");
+        }
+        String k = kind == null ? "" : kind.trim();
+        String trimmedRaw = rawPath == null ? null : rawPath.trim();
+        if ("assistant_inbox".equals(k)) {
+            String cleanInbox = inboxId == null ? "" : inboxId.trim();
+            String fallback = "/team";
+            if (orgId != null && !orgId.trim().isEmpty()) {
+                fallback = "/team/" + encodePathSegment(orgId.trim()) + "/contacts";
+                if (!cleanInbox.isEmpty()) {
+                    fallback += "?inbox=" + encodePathSegment(cleanInbox);
+                }
+            }
+            if (trimmedRaw != null && trimmedRaw.startsWith("/team/") && !trimmedRaw.contains("/c/")) {
+                String safe = sitePath(trimmedRaw, fallback);
+                if (!cleanInbox.isEmpty() && !safe.contains("inbox=")) {
+                    safe += (safe.contains("?") ? "&" : "?") + "inbox=" + encodePathSegment(cleanInbox);
+                }
+                return safe;
+            }
+            return fallback;
+        }
+        if ("im".equals(k) || "call_invite".equals(k)) {
+            String fallback = (orgId != null && !orgId.trim().isEmpty() && channelId != null && !channelId.trim().isEmpty())
+                ? "/team/" + encodePathSegment(orgId.trim()) + "/c/" + encodePathSegment(channelId.trim())
+                : "/team";
+            return sitePath(trimmedRaw, fallback);
+        }
+        if (trimmedRaw != null && !trimmedRaw.isEmpty()) {
+            return sitePath(trimmedRaw, "/");
+        }
+        return null;
+    }
+
     public static String randomVerifier() {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
@@ -190,5 +251,27 @@ public final class Shell {
         if (t.isEmpty()) return u;
         if (u.isEmpty()) return t;
         return t + "\n" + u;
+    }
+
+    /** 规范化 Android 通话音频输出路由（speaker / earpiece / bluetooth） */
+    public static String normalizeAudioRoute(String raw) {
+        if (raw == null) return "speaker";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (s) {
+            case "earpiece", "bluetooth", "speaker" -> s;
+            default -> "speaker";
+        };
+    }
+
+    /** 过滤 WebView 媒体权限请求：移动端严格只允许音频/视频采集，禁止屏幕采集（D13） */
+    public static String[] filterHuddleResources(String[] resources) {
+        if (resources == null || resources.length == 0) return new String[0];
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(2);
+        for (String r : resources) {
+            if ("android.webkit.resource.AUDIO_CAPTURE".equals(r) || "android.webkit.resource.VIDEO_CAPTURE".equals(r)) {
+                out.add(r);
+            }
+        }
+        return out.toArray(new String[0]);
     }
 }

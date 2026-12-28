@@ -169,7 +169,7 @@ try {
   await page.locator(".todo-add-input").first().waitFor();
   console.log("✓ 新增、勾选待办与日历切换");
   await page.setViewportSize({ width: 1366, height: 768 });
-  await page.locator(".sidebar").getByRole("tab", { name: "知识库" }).click();
+  await page.locator(".sidebar").getByRole("tab", { name: "资料" }).click();
   const row = page.locator(".side-tree .tree-row").first();
   await row.waitFor();
   // 键盘焦点和展开状态在名字上（行里还有菜单按钮，按钮不能嵌套）

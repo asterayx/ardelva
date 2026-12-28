@@ -30,6 +30,7 @@ export const providerPresets: ProviderPreset[] = [
 export const categories: { id: ServiceCategory; title: string }[] = [
   { id: "speech", title: t("语音识别") }, { id: "search", title: t("网页搜索") }, { id: "extract", title: t("网页提取") },
   { id: "maps", title: t("地图与位置") }, { id: "embedding", title: t("向量化") }, { id: "rerank", title: t("重排") }, { id: "tts", title: t("朗读") },
+  { id: "rtc", title: t("音视频会议") },
 ];
 
 interface KindInfo { label: string; hint: string }
@@ -55,6 +56,7 @@ export const kinds: Record<ServiceKind, KindInfo> = {
   rerankAPI: { label: t("/rerank 接口（vLLM、TEI、Jina 格式）"), hint: t("对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板。") },
   appleTTS: { label: t("Apple 系统朗读（免费）"), hint: t("用 iOS 自带的声音朗读，只在 iPhone 上生效。语言填 zh-CN、en-US 等，留空时按内容自动选择。") },
   openaiTTS: { label: t("OpenAI 兼容 /audio/speech"), hint: t("兼容 POST {Base URL}/audio/speech 的服务，返回 mp3。「声音」填 alloy、nova、shimmer 等。") },
+  livekit: { label: "LiveKit", hint: t("用于团队 1:1 与群组音视频通话及桌面共享。填写 LiveKit 服务地址（wss:// 或 https://）、API Key 与加密存储的 API Secret；私有化内网部署需在 ALLOW_PRIVATE_HOSTS 放行对应主机。") },
 };
 
 export const kindCategory: Record<ServiceKind, ServiceCategory> = {
@@ -63,16 +65,18 @@ export const kindCategory: Record<ServiceKind, ServiceCategory> = {
   parallelExtract: "extract", localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank", appleTTS: "tts", openaiTTS: "tts",
+  livekit: "rtc",
 };
 
 const has = (list: ServiceKind[]) => (k: ServiceKind) => list.includes(k);
 export const kindFlags = {
   needsKey: (k: ServiceKind) => !["appleSpeech", "openaiTranscription", "searxng", "parallelSearch", "parallelExtract", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
   acceptsKey: (k: ServiceKind) => !["appleSpeech", "localExtract", "appleMaps", "appleTTS"].includes(k),
-  usesBaseURL: has(["openaiTranscription", "searxng", "jinaReader", "firecrawl", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
+  usesBaseURL: has(["openaiTranscription", "searxng", "jinaReader", "firecrawl", "openaiEmbedding", "rerankAPI", "openaiTTS", "livekit"]),
   usesModel: has(["openaiTranscription", "deepgram", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
   usesLanguage: (k: ServiceKind) => kindCategory[k] === "speech" || k === "appleTTS",
   usesVoice: has(["openaiTTS"]),
+  usesApiKeyId: has(["livekit"]),
 };
 
 type ServicePreset = Omit<ServiceConfig, "id">;
@@ -115,6 +119,10 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
     svc(t("Apple 系统朗读"), "appleTTS"),
     svc("OpenAI TTS", "openaiTTS", { baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy" }),
     svc(t("自定义 OpenAI 兼容朗读"), "openaiTTS", { baseURL: "https://", voice: "" }),
+  ],
+  rtc: [
+    svc("LiveKit Cloud", "livekit", { baseURL: "wss://your-project.livekit.cloud", apiKey: "" }),
+    svc(t("自建 LiveKit"), "livekit", { baseURL: "wss://livekit.example.com", apiKey: "" }),
   ],
 };
 

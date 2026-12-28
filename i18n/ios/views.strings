@@ -598,3 +598,7 @@
 "跳过" = "Skip";
 "提交" = "Submit";
 
+
+// 团队实时网页视图
+"尚未连接云端服务器" = "Not connected to cloud server";
+"登录后即可使用团队消息与音视频通话" = "Sign in to use team messaging and calls";

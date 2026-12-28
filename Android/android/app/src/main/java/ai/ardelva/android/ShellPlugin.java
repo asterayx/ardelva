@@ -74,7 +74,10 @@ public class ShellPlugin extends Plugin {
                 String server = act.server();
                 String expectedToken = act.bridgeToken();
                 String providedToken = call.getString("__shellToken", "");
-                boolean tokenOk = expectedToken == null || expectedToken.equals(providedToken);
+                // P1-15：旧 WebView 不支持 DOCUMENT_START_SCRIPT（expectedToken == null）时，服务端敏感桥接命令必须 fail-closed 拒绝，绝不静默放行
+                boolean tokenOk = serverPage
+                    ? (expectedToken != null && !expectedToken.isEmpty() && expectedToken.equals(providedToken))
+                    : (expectedToken == null || expectedToken.equals(providedToken));
                 boolean originOk = serverPage ? server != null && server.equals(origin) : server == null && LOCAL_ORIGIN.equals(origin);
                 if (!originOk || !tokenOk) {
                     call.reject("这个页面不能调用壳的命令");
@@ -185,9 +188,156 @@ public class ShellPlugin extends Plugin {
                     else RecordingService.stop(getContext());
                     call.resolve();
                 }
+                case "shell_call_alert" -> {
+                    String path = args.optString("path", "/team");
+                    DeviceTools.notifyCall(
+                        getContext(),
+                        args.optString("title", "Ardelva"),
+                        args.optString("body", "收到团队通话邀请"),
+                        path.isEmpty() ? "/team" : path
+                    );
+                    call.resolve();
+                }
+                case "shell_huddle" -> {
+                    boolean active = args.optBoolean("active", false);
+                    if (active) {
+                        HuddleCallService.start(getContext(), args.optString("title", ""), args.optString("path", "/team"));
+                    } else {
+                        HuddleCallService.stop(getContext());
+                    }
+                    call.resolve();
+                }
+                case "shell_audio_route" -> {
+                    String applied = HuddleCallService.setAudioRoute(getContext(), args.optString("route", "speaker"));
+                    JSObject r = new JSObject();
+                    r.put("value", applied);
+                    call.resolve(r);
+                }
+                case "shell_keepalive" -> {
+                    boolean active = args.optBoolean("active", false);
+                    if (active) ImKeepAliveService.start(getContext(), args.optString("title", ""));
+                    else ImKeepAliveService.stop(getContext());
+                    call.resolve();
+                }
+                case "shell_push_info" -> {
+                    JSObject info = resolvePushInfo(getContext());
+                    JSObject r = new JSObject();
+                    r.put("value", info);
+                    call.resolve(r);
+                }
                 default -> call.reject("壳没有命令 " + cmd);
             }
         });
+    }
+
+    private static final String KEY_FCM_TOKEN = "fcmToken";
+    private static final String KEY_SELFHOST_INSTALL_ID = "selfhostInstallId";
+    private static volatile ShellPlugin activeInstance;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+        // R3-P1-03：冷启动点击系统通知（含 FCM 后台/杀死态派发的 assistant_inbox / im / call_invite）直达目标站内路径
+        Intent launch = getActivity() == null ? null : getActivity().getIntent();
+        String initialPath = consumeIntentOpenPath(launch);
+        if (initialPath != null) openInPage(initialPath);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeInstance == this) activeInstance = null;
+        super.handleOnDestroy();
+    }
+
+    private static String consumeIntentOpenPath(Intent intent) {
+        if (intent == null) return null;
+        String resolved = Shell.intentOpenPath(
+            intent.getStringExtra(MainActivity.EXTRA_OPEN_PATH),
+            intent.getStringExtra("kind"),
+            intent.getStringExtra("path"),
+            intent.getStringExtra("orgId"),
+            intent.getStringExtra("channelId"),
+            intent.getStringExtra("inboxId")
+        );
+        if (resolved != null) {
+            intent.removeExtra(MainActivity.EXTRA_OPEN_PATH);
+            intent.removeExtra("kind");
+            intent.removeExtra("path");
+            intent.removeExtra("orgId");
+            intent.removeExtra("channelId");
+            intent.removeExtra("inboxId");
+        }
+        return resolved;
+    }
+
+    /** Play 构建写入 FCM 令牌后自动返回 fcm 通道；非 GMS / 国产机返回持久化 selfhost 安装 ID */
+    static JSObject resolvePushInfo(Context context) {
+        SharedPreferences p = MainActivity.prefs(context);
+        String fcm = p.getString(KEY_FCM_TOKEN, null);
+        JSObject info = new JSObject();
+        if (fcm != null && !fcm.trim().isEmpty()) {
+            info.put("channel", "fcm");
+            info.put("token", fcm.trim());
+            info.put("environment", "production");
+            return info;
+        }
+        String installId = p.getString(KEY_SELFHOST_INSTALL_ID, null);
+        if (installId == null || installId.trim().isEmpty()) {
+            installId = "selfhost_" + java.util.UUID.randomUUID().toString().replace("-", "");
+            p.edit().putString(KEY_SELFHOST_INSTALL_ID, installId).apply();
+        }
+        info.put("channel", "selfhost");
+        info.put("token", installId);
+        info.put("environment", "production");
+        return info;
+    }
+
+    /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onNewToken 写入刷新后的 FCM 令牌并即时通知前台页面同步登记 */
+    public static void saveFcmToken(Context context, String token) {
+        if (context == null || token == null || token.trim().isEmpty()) return;
+        MainActivity.prefs(context).edit().putString(KEY_FCM_TOKEN, token.trim()).apply();
+        ShellPlugin plugin = activeInstance;
+        if (plugin != null && plugin.getBridge() != null) {
+            plugin.getBridge().executeOnMainThread(() -> {
+                MainActivity act = plugin.activity();
+                WebView wv = plugin.getBridge() == null ? null : plugin.getBridge().getWebView();
+                if (act == null || wv == null) return;
+                String server = act.server();
+                if (server != null && server.equals(Shell.originOf(wv.getUrl()))) {
+                    wv.evaluateJavascript("window.dispatchEvent(new CustomEvent('ardelva-app-active'))", null);
+                }
+            });
+        }
+    }
+
+    /** P1-14 / R3-P1-03 / R5-P1-06：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃（含乱序防复响）、审批箱与团队消息 */
+    public static void handleRemotePushData(Context context, java.util.Map<String, String> data) {
+        if (context == null || data == null || data.isEmpty()) return;
+        String kind = data.getOrDefault("kind", "im");
+        String meetingId = data.get("meetingId");
+        String title = data.getOrDefault("title", "Ardelva");
+        String body = data.getOrDefault("body", "");
+        String path = Shell.intentOpenPath(null, kind, data.get("path"), data.get("orgId"), data.get("channelId"), data.get("inboxId"));
+        if (path == null) path = "/team";
+        if ("call_handled".equals(kind)) {
+            DeviceTools.cancelCallNotification(context, meetingId);
+            return;
+        }
+        if ("call_invite".equals(kind)) {
+            if (DeviceTools.isCallHandled(meetingId)) {
+                return;
+            }
+            String target = path;
+            if (meetingId != null && !meetingId.isEmpty()) {
+                String sep = path.contains("?") ? "&" : "?";
+                String video = "direct_video".equals(data.get("callKind")) ? "1" : "0";
+                target = path + sep + "acceptMeeting=" + Uri.encode(meetingId) + "&video=" + video;
+            }
+            DeviceTools.notifyCallSilently(context, title, body.isEmpty() ? "收到团队通话邀请" : body, target, meetingId);
+            return;
+        }
+        DeviceTools.notifySilently(context, title, body, path);
     }
 
     // MARK: 登录
@@ -269,8 +419,8 @@ public class ShellPlugin extends Plugin {
             if (code != null && !code.isEmpty()) io.execute(() -> redeem(code));
             return;
         }
-        String path = intent.getStringExtra(MainActivity.EXTRA_OPEN_PATH);
-        if (path != null) openInPage(Shell.sitePath(path, "/"));
+        String path = consumeIntentOpenPath(intent);
+        if (path != null) openInPage(path);
     }
 
     private void redeem(String code) {

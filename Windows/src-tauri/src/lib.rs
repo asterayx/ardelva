@@ -126,6 +126,7 @@ fn allow_server(app: &AppHandle, origin: &str) {
         .window(MAIN)
         .permission("allow-shell-login")
         .permission("allow-shell-notify")
+        .permission("allow-shell-call-alert")
         .permission("allow-shell-device-tool");
     // 已经添加过（例如切换回之前的服务器）时忽略
     let _ = app.add_capability(cap);
@@ -164,6 +165,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // 网页的 Ctrl+P（命令面板）、Ctrl+O、Ctrl+L、Ctrl+J 等不被浏览器快捷键抢走；缩放快捷键保留
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(true)
+        // 允许团队 Huddle 音视频通话自动播放远端音轨（Windows WebView2 仍由系统弹窗确认麦克风/摄像头/屏幕共享权限）
+        .additional_browser_args("--autoplay-policy=no-user-gesture-required")
         .initialization_script(init_script(&app.package_info().version.to_string()))
         // 缩到托盘时网页照常运行：WebSocket 保持连接，任务完成能弹通知、设备工具能执行
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
@@ -331,6 +334,17 @@ fn shell_notify(app: AppHandle, webview: tauri::Webview, title: String, body: St
     device::notify(&app, &title, &body, safe_path)
 }
 
+/// 团队 Huddle 来电高优先级提醒：任务栏闪烁提醒并弹出长驻来电 Toast，点了直达对应会话
+#[tauri::command]
+fn shell_call_alert(app: AppHandle, webview: tauri::Webview, title: String, body: String, path: Option<String>) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    let safe_path = site_path(path.as_deref()).map(str::to_string);
+    if let Some(w) = main_window(&app) {
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    }
+    device::notify_call(&app, &title, &body, safe_path)
+}
+
 /// 服务器交给这台设备的工具调用，返回给模型的结果文字
 #[tauri::command]
 async fn shell_device_tool(app: AppHandle, webview: tauri::Webview, name: String, arguments: String) -> Result<String, String> {
@@ -458,6 +472,7 @@ pub fn run() {
             shell_get_server,
             shell_set_server,
             shell_notify,
+            shell_call_alert,
             shell_device_tool
         ])
         .setup(|app| {

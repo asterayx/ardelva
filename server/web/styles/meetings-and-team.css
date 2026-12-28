@@ -76,13 +76,23 @@
   --lake: #8bcde7; --leaf: #7ed6b4; --clay: #f2b28b;
   --depth: 0 3px 14px #0002;
 }
-.shell .mode-switch { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-/* 英文三个词长短差很多（Knowledge / Assistant / Plan）：按内容分宽度，三等分会把前两个截断 */
-:root[lang="en"] .shell .mode-switch { grid-template-columns: repeat(3, minmax(0, auto)); }
-:root[lang="en"] .mode-switch button { gap: 3px; padding-inline: 3px; font-size: var(--fs-xs); letter-spacing: -0.01em; }
-:root[lang="en"] .mode-switch button svg { width: 15px; height: 15px; }
-.mode-switch button { height: 37px; padding-inline: 4px; }
+.shell .mode-switch { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+/* 英文四个词（Library / Assistant / Team / Plan）：紧凑间距避免截断 */
+:root[lang="en"] .shell .mode-switch { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:root[lang="en"] .mode-switch button { gap: 2px; padding-inline: 2px; font-size: var(--fs-2xs); letter-spacing: -0.02em; }
+:root[lang="en"] .mode-switch button svg { width: 14px; height: 14px; }
+.mode-switch button { height: 37px; padding-inline: 4px; position: relative; }
 .mode-switch button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mode-switch .team-tab-badge {
+  position: absolute; top: 3px; right: 3px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: var(--r-full); background: var(--danger); color: var(--card); font-size: var(--fs-2xs); font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mtabs-icon .team-tab-badge {
+  position: absolute; top: -2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: var(--r-full); background: var(--danger); color: var(--card); font-size: var(--fs-2xs); font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 .mode-switch button svg { flex: none; }
 .mode-switch .live-dot { right: 4px; }
 .shell .nav-item.active, .shell .mtabs button.on { color: var(--action); font-weight: 600; }

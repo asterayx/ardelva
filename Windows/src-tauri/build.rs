@@ -7,6 +7,7 @@ fn main() {
             "shell_get_server",
             "shell_set_server",
             "shell_notify",
+            "shell_call_alert",
             "shell_device_tool",
         ]),
     ))

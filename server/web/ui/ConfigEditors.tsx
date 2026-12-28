@@ -72,7 +72,7 @@ export function OrgConfigSections({ state, apply, orgId }: { state: ConfigState;
     <>
       {state.internalAI?.length === 0 && <p className="notice">{t("请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。")}</p>}
       <ProvidersSection state={state} apply={apply} orgId={orgId} />
-      <ServicesSection state={state} apply={apply} organization />
+      <ServicesSection state={state} apply={apply} organization orgId={orgId} />
       <ToolsSection state={state} apply={apply} />
       <MCPSection state={state} apply={apply} />
     </>
@@ -425,7 +425,7 @@ function orgServicePresets(cat: ServiceCategory, urls: string[]) {
   })];
 }
 
-function ServicesSection({ state, apply, organization, initialCategory }: { initialCategory?: ServiceCategory; state: ConfigState; apply: Apply; organization?: boolean }) {
+function ServicesSection({ state, apply, organization, orgId, initialCategory }: { initialCategory?: ServiceCategory; state: ConfigState; apply: Apply; organization?: boolean; orgId?: string }) {
   const { config, secretKeys } = state;
   const [cat, setCat] = useState<ServiceCategory>(initialCategory ?? "search");
   const [editing, setEditing] = useState<ServiceConfig | null>(null);
@@ -442,9 +442,13 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
     <div className="section">
       <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !(organization && ((cat === "tts" && !state.managedPersonal) || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
-        {categories.filter(c => !organization || state.managedPersonal || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts")).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
+        {categories.filter(c => {
+          if (c.id === "rtc") return !!organization;
+          return !organization || state.managedPersonal || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts");
+        }).map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
       {organization && state.managedPersonal && cat === "tts" && <p className="hint">{t("组织提供的朗读服务仅供成员在个人库使用。")}</p>}
+      {organization && cat === "rtc" && <p className="hint">{t("不单独配置时将回退使用部署级默认音视频服务；配置组织自有 LiveKit 后优先使用组织实例。")}</p>}
       <div className="list">
         {cat === "search" && list.length > 0 && <div className="row">
           <button className={`radio${!active ? " on" : ""}`} aria-label={t("恢复自动选择")}
@@ -475,6 +479,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
                 {s.kind === "appleMaps" && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
+                {s.kind === "livekit" && s.baseURL && <span className="mono">{s.baseURL}</span>}
                 <ManagedChip by={s.managedBy} />
                 {state.blocked?.includes("services."+s.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
                 <KeyStatus state={state} item={s} />
@@ -494,7 +499,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
         <PersonalConnections key={cat} state={state} apply={apply} category={cat} />}
       {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && state.internalAI && ["speech","embedding","rerank"].includes(cat) ? orgServicePresets(cat, state.internalAI ?? []) : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
-      {editing && <ServiceModal rev={state.rev} organization={organization} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} configState={state} onClose={() => setEditing(null)}
+      {editing && <ServiceModal rev={state.rev} organization={organization} orgId={orgId} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} configState={state} onClose={() => setEditing(null)}
         onSave={async (s, key) => {
           const id = s.id || newID();
           const ops: Op[] = [{ op: "put", coll: "services", item: { ...s, id } }];
@@ -504,6 +509,28 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
           await apply(ops, secretsOf(`service.${id}`, key));
         }} />}
       {node}
+    </div>
+  );
+}
+
+function TestRtcService({ orgId, serviceId }: { orgId: string; serviceId: string }) {
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  const test = async () => {
+    setBusy(true);
+    try {
+      const data = await api<{ ok: boolean; rooms?: number; error?: string }>("POST", `/o/${encodeURIComponent(orgId)}/config/rtc-test`, { serviceId });
+      setResult(data.ok ? t("连接正常（当前在线房间：{n}）", { n: data.rooms ?? 0 }) : (data.error || t("连接失败")));
+    } catch (e) {
+      setResult(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <button type="button" className="btn sm" onClick={test} disabled={busy}>{busy ? t("测试中…") : t("测试连接")}</button>
+      {result && <p className="hint" style={{ margin: 0 }}>{result}</p>}
     </div>
   );
 }
@@ -527,7 +554,7 @@ function TestService({service, rev}: {service: ServiceConfig; rev: number}) {
   </>;
 }
 
-function ServiceModal({ rev, organization, service, hasKey, configState, onClose, onSave }: { rev: number; organization?: boolean; service: ServiceConfig; hasKey: boolean; configState: ConfigState; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
+function ServiceModal({ rev, organization, orgId, service, hasKey, configState, onClose, onSave }: { rev: number; organization?: boolean; orgId?: string; service: ServiceConfig; hasKey: boolean; configState: ConfigState; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
   const [s, setS] = useState(service);
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof ServiceConfig>(k: K, v: ServiceConfig[K]) => setS((x) => ({ ...x, [k]: v }));
@@ -542,14 +569,17 @@ function ServiceModal({ rev, organization, service, hasKey, configState, onClose
     <EditModal title={service.id ? t("编辑服务") : t("添加服务")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || (retrieval && !confirmed)}>
       {!organization && service.id && (cat === "extract" || (cat === "maps" && k !== "appleMaps")) &&
         <TestService service={service} rev={rev}/>}
+      {organization && orgId && service.id && k === "livekit" &&
+        <TestRtcService orgId={orgId} serviceId={service.id} />}
       {retrieval && <Switch label={t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。")} checked={confirmed} onChange={confirm}/>}
       <p className="hint" style={{ marginTop: 0 }}>{kinds[k]?.hint}</p>
       <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />
-      {kindFlags.usesBaseURL(k) && <Text label="Base URL" mono value={s.baseURL} onChange={(v) => set("baseURL", v)} />}
+      {kindFlags.usesBaseURL(k) && <Text label={k === "livekit" ? "LiveKit URL" : "Base URL"} mono value={s.baseURL} onChange={(v) => set("baseURL", v)} placeholder={k === "livekit" ? "wss://livekit.example.com" : undefined} />}
+      {kindFlags.usesApiKeyId(k) && <Text label="API Key" mono value={s.apiKey ?? ""} onChange={(v) => set("apiKey", v)} placeholder="APIxxxxxxxxxxxx" />}
       {kindFlags.usesModel(k) && <Text label={t("模型")} mono value={s.model} onChange={(v) => set("model", v)} />}
       {kindFlags.usesVoice(k) && <Text label={t("声音")} mono value={s.voice ?? ""} onChange={(v) => set("voice", v)} placeholder="alloy" />}
       {kindFlags.usesLanguage(k) && <Text label={t("语言")} mono value={s.language} onChange={(v) => set("language", v)} placeholder={t("留空自动")} />}
-      {kindFlags.acceptsKey(k) && <SecretField label={kindFlags.needsKey(k) ? "API Key" : t("API Key（可选）")} saved={hasKey} shared={sharesKey(configState, s)} value={key} onChange={setKey} />}
+      {kindFlags.acceptsKey(k) && <SecretField label={k === "livekit" ? "API Secret" : kindFlags.needsKey(k) ? "API Key" : t("API Key（可选）")} saved={hasKey} shared={sharesKey(configState, s)} value={key} onChange={setKey} />}
       {cat === "embedding" && <Text label={t("截断维度")} type="number" value={s.dimensions ?? ""} onChange={(v) => set("dimensions", Number(v) || null)} placeholder={t("不截断")} hint={t("Qwen3-Embedding 支持 MRL 截断，例如 1024")} />}
       {k === "openaiTranscription" && <Switch label={t("实时识别")} checked={s.realtime !== false} onChange={(v) => set("realtime", v)}
         hint={t("听写时边说边出灰字，需要识别服务有实时接口（例如 vLLM 部署的 Qwen3-ASR）。关掉后灰字改用整段识别的回显")} />}
@@ -563,7 +593,7 @@ function ServiceModal({ rev, organization, service, hasKey, configState, onClose
         </label>
       )}
       {(cat === "embedding" || cat === "rerank") && <Switch label={t("套用 Qwen3 检索指令模板")} checked={!!s.qwenTemplate} onChange={(v) => set("qwenTemplate", v)} />}
-      {kindFlags.usesBaseURL(k) && <Area label={t("额外请求头")} rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} hint={headerWarning(s.extraHeaders)} />}
+      {kindFlags.usesBaseURL(k) && k !== "livekit" && <Area label={t("额外请求头")} rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} hint={headerWarning(s.extraHeaders)} />}
     </EditModal>
   );
 }

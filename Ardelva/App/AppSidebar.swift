@@ -11,13 +11,14 @@ import UniformTypeIdentifiers
 
 /// 侧栏里的去处（详情栏显示哪个页面）
 enum SidebarItem: String, Hashable {
-    case chats, notes, plan, tables, templates, skills, memory, tasks, stats, tools, settings
+    case chats, notes, team, plan, tables, templates, skills, memory, tasks, stats, tools, settings
 
     /// 对应的标签页（「更多」里的几项都算 .more；表格、模板、技能在知识库下面）
     var tab: AppTab {
         switch self {
         case .chats: return .chats
         case .notes, .tables, .templates, .skills: return .notes
+        case .team: return .team
         case .plan: return .plan
         case .memory, .tasks, .stats, .tools, .settings: return .more
         }
@@ -30,20 +31,22 @@ enum SidebarItem: String, Hashable {
         switch tab {
         case .chats: self = .chats
         case .notes: self = .notes
+        case .team: self = .team
         case .plan: self = .plan
         case .more: self = .settings
         }
     }
 }
 
-/// 侧栏顶上的三块（同 Claude 桌面版左上角的几个图标）
+/// 侧栏顶上的四块（与网页端 资料 / 助理 / 团队 / 计划 一致）
 enum SidebarMode: String, CaseIterable {
-    case notes, chats, plan
+    case notes, chats, team, plan
 
     var title: String {
         switch self {
         case .notes: return String(localized: "知识库")
         case .chats: return String(localized: "助理")
+        case .team: return String(localized: "团队")
         case .plan: return String(localized: "计划")
         }
     }
@@ -53,6 +56,7 @@ enum SidebarMode: String, CaseIterable {
         // 和手机底部的图标一样（PhoneTabBar）
         case .notes: return "rectangle.stack.fill"
         case .chats: return "bubble.left.and.bubble.right.fill"
+        case .team: return "person.3.fill"
         case .plan: return "list.bullet.clipboard.fill"
         }
     }
@@ -62,6 +66,7 @@ enum SidebarMode: String, CaseIterable {
         switch item.tab {
         case .notes: self = .notes
         case .chats: self = .chats
+        case .team: self = .team
         case .plan: self = .plan
         default: return nil
         }
@@ -460,6 +465,7 @@ struct SidebarDetail: View {
         switch item {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
+        case .team: TeamWebView()
         case .plan: PlanView()
         case .tables: NavigationStack { TablesView(start: tablesPath, onLeave: { navigate(.notes) }).mainMenuButton(title: String(localized: "表格")) }
         case .templates:
@@ -510,6 +516,7 @@ struct AppSidebar: View {
             switch mode {
             case .notes: notesList
             case .chats: chatsList
+            case .team: teamList
             case .plan: planList
             }
             Section {
@@ -715,6 +722,15 @@ struct AppSidebar: View {
         Button("删除", systemImage: "trash", role: .destructive) { deletingConversations = [id] }
     }
 
+    @ViewBuilder private var teamList: some View {
+        Section {
+            SidebarNavRow(String(localized: "消息"), icon: "bubble.left.and.text.bubble.right", active: selection == .team) {
+                store.teamPath = "/team"
+                navigate(.team)
+            }
+        }
+    }
+
     // MARK: 动作
 
     /// 顶部「知识库」始终打开当前库的文件根目录。
@@ -726,6 +742,8 @@ struct AppSidebar: View {
         case .chats:
             // 对话页打开时会进上次的对话
             if selection != .chats { navigate(.chats) }
+        case .team:
+            navigate(.team)
         case .plan:
             navigate(.plan)
         }
@@ -1866,6 +1884,7 @@ private struct PhoneTabBar: View {
             tab("助理", icon: "bubble.left.and.bubble.right.fill", active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
                 if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
             }
+            tab("团队", icon: "person.3.fill", active: selection == .team) { navigate(.team) }
             tab("计划", icon: "list.bullet.clipboard.fill", active: selection == .plan) { navigate(.plan) }
             tab("今日手帐", icon: nil, active: onToday, action: openDaily)
         }
