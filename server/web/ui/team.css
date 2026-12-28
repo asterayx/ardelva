@@ -553,7 +553,7 @@ button.team-reply-quote:disabled { cursor: default; }
 /* 选人框 */
 .team-pick-note { margin: 0 0 8px; }
 .team-pick-box {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 10px; max-height: 118px; overflow-y: auto; flex: none;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px; max-height: 118px; overflow-y: auto; flex: none;
   border: 1px solid var(--hairline-strong); border-radius: var(--r-lg); background: var(--card); color: var(--ink-3); cursor: text;
 }
 .team-pick-box:focus-within { border-color: color-mix(in srgb, var(--action) 55%, var(--hairline-strong)); box-shadow: 0 0 0 3px var(--focus-ring); }
