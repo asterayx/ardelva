@@ -44,6 +44,7 @@ class OrgSync {
       void this.syncShellPush();
       if (!this.ws || this.ws.readyState > WebSocket.OPEN) this.open();
       else {
+        useImStore.getState().markAllCachedDirty(this.orgId);
         void useImStore.getState().loadChannels(this.orgId).catch(() => undefined);
         const active = useImStore.getState().activeChannelId;
         if (active) void useImStore.getState().syncMissed(this.orgId, active).catch(() => undefined);

@@ -574,4 +574,6 @@ export const team: Record<string, string> = {
   "新消息": "New message",
   "通话接听已超时取消": "Call answer timed out and was cancelled",
   "该审批条目已不存在或不属于当前账号与组织": "This approval item no longer exists or does not belong to the current account and organization",
+  "你已不在该会话中或无权访问": "You are no longer in this conversation or do not have access",
+  "返回消息列表": "Back to messages",
 };

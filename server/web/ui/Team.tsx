@@ -962,10 +962,13 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const orgEpoch = useImStore(s => s.orgEpoch);
   const chEpoch = useImStore(s => s.channelEpoch[channelId] ?? 0);
   const authEpoch = useImStore(s => s.channelAuthEpoch[`${orgId}:${channelId}`] ?? 0);
-  // R6-P1-03：草稿键按 (userId, orgId, channelId) 稳定保存，支持多组织 A→B→A 切回恢复；
-  // 真实移除/撤权/隐藏历史重入由 im.ts 清空草稿并递增 authEpoch；在途异步回调仍用 orgEpoch + chEpoch + authEpoch 隔离
+  const deniedInfo = useImStore(s => s.accessDenied[channelId]);
+  const channelHydrated = useImStore(s => s.lastMutationSeq[channelId] !== undefined);
+  // R6-P1-03 / R7-P1-01 / R7-P1-04：草稿键按 (userId, orgId, channelId) 稳定保存；
+  // channelKey 仅用于草稿重置与在途异步回调隔离，不作为首次加载 /state 的依赖，避免 403/404 淘汰递增代次引发无限重拉
   const draftKey = imDrafts.keyFor(auth.userId, orgId, channelId);
   const channelKey = `${draftKey}#${orgEpoch}:${chEpoch}:${authEpoch}`;
+  const draftRestoreKey = `${channelKey}:${channelHydrated ? "1" : "0"}`;
   const channel = useImStore(s => s.channels.find(c => c.id === channelId));
   const messages = useImStore(s => s.messages[channelId] ?? EMPTY_MESSAGES);
   const members = useImStore(s => s.members[channelId] ?? EMPTY_MEMBERS);
@@ -975,9 +978,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const onlineUserIds = useImStore(s => s.onlineUserIds);
   const onlineSet = useMemo(() => new Set(onlineUserIds), [onlineUserIds]);
 
-  const savedInit = imDrafts.get(draftKey);
+  const savedInit = channelHydrated ? imDrafts.get(draftKey) : undefined;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retryNonce, setRetryNonce] = useState(0);
   const [draft, setDraft] = useState(savedInit?.draft ?? "");
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<ImMessage | null>(savedInit?.replyTo ?? null);
@@ -992,21 +996,53 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const [pickedMentions, setPickedMentions] = useState<string[]>(savedInit?.pickedMentions ?? []);
   const [pendingCallPrompt, setPendingCallPrompt] = useState<{ meetingId: string; withVideo: boolean } | null>(null);
 
-  const [restoredKey, setRestoredKey] = useState(channelKey);
+  const [restoredKey, setRestoredKey] = useState(channelHydrated ? draftRestoreKey : "");
   const feedRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeKeyRef = useRef(channelKey);
+  const loadSeqRef = useRef(0);
+  const wasDeniedRef = useRef(false);
   const pendingClientMsgIdRef = useRef<string | null>(savedInit?.pendingClientMsgId ?? null);
   const pendingPayloadKeyRef = useRef<string | null>(savedInit?.pendingPayloadKey ?? null);
   const draftVersionRef = useRef<number>(savedInit?.version ?? 0);
-  const lastSavedKeyRef = useRef(channelKey);
+  const lastSavedKeyRef = useRef(channelHydrated ? draftRestoreKey : "");
   const acceptedMeetingRef = useRef<string | null>(null);
   const meActor = auth.userId ? userActor(auth.userId) : "";
 
-  // P2-02 / R6-P1-03：按 (userId, orgId, channelId) 持久化/恢复草稿、附件、引用、提及、版本号与 payload 绑定重试 ID，
-  // 并在 authEpoch 递增（移群/撤权/隐藏历史重入）时强制重读已清空状态
+  // R7-P1-01：频道进入无权/被移出状态后停止加载；仅当重新获权（频道重新出现在权威列表且无权标记清除）时自动重新拉取一次
+  useEffect(() => {
+    if (deniedInfo) {
+      wasDeniedRef.current = true;
+      setLoading(false);
+      return;
+    }
+    if (wasDeniedRef.current && channel) {
+      wasDeniedRef.current = false;
+      setError("");
+      setRetryNonce(n => n + 1);
+    }
+  }, [deniedInfo, channel]);
+
+  // P2-02 / R6-P1-03 / R7-P1-04：在权威 /state 确认当前成员授权（channelHydrated）后再恢复草稿，
+  // 并在 authEpoch 递增（移群/撤权/隐藏历史重入）时强制重读已清空状态，确保失效引用与附件一帧都不外露
   useEffect(() => {
     activeKeyRef.current = channelKey;
+    if (!channelHydrated) {
+      setDraft("");
+      setReplyTo(null);
+      setEditing(null);
+      setPendingFiles([]);
+      setPickedMentions([]);
+      pendingClientMsgIdRef.current = null;
+      pendingPayloadKeyRef.current = null;
+      draftVersionRef.current = 0;
+      setMentionQuery(null);
+      setPendingCallPrompt(null);
+      setSending(false);
+      setUploading(false);
+      setRestoredKey("");
+      return;
+    }
     const saved = imDrafts.get(draftKey);
     setDraft(saved?.draft ?? "");
     setReplyTo(saved?.replyTo ?? null);
@@ -1020,14 +1056,14 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     setPendingCallPrompt(null);
     setSending(false);
     setUploading(false);
-    setRestoredKey(channelKey);
-  }, [channelKey, draftKey]);
+    setRestoredKey(draftRestoreKey);
+  }, [channelKey, draftRestoreKey, draftKey, channelHydrated]);
 
   useEffect(() => {
-    // P2-02：切频道首帧在 React 尚未提交恢复的新状态前严禁回写，避免将上一频道草稿写入新 draftKey
-    if (restoredKey !== channelKey) return;
-    const isSwitchCommit = lastSavedKeyRef.current !== channelKey;
-    lastSavedKeyRef.current = channelKey;
+    // P2-02 / R7-P1-04：未水化或切频道首帧在 React 尚未提交恢复的新状态前严禁回写，避免覆盖尚未校验的跨组织草稿
+    if (!channelHydrated || restoredKey !== draftRestoreKey) return;
+    const isSwitchCommit = lastSavedKeyRef.current !== draftRestoreKey;
+    lastSavedKeyRef.current = draftRestoreKey;
     const curPayloadKey = composerPayloadKey(draft.trim(), replyTo?.id ?? null, pendingFiles, pickedMentions);
     if (pendingPayloadKeyRef.current && pendingPayloadKeyRef.current !== curPayloadKey) {
       pendingClientMsgIdRef.current = null;
@@ -1036,6 +1072,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (!isSwitchCommit) {
       draftVersionRef.current += 1;
     }
+    const st = useImStore.getState();
     imDrafts.set(draftKey, {
       draft,
       replyTo,
@@ -1045,11 +1082,15 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       pendingClientMsgId: pendingClientMsgIdRef.current,
       pendingPayloadKey: pendingPayloadKeyRef.current,
       version: draftVersionRef.current,
+      membershipJoinedAt: st.membershipJoinedAt[channelId] ?? 0,
+      memberEpoch: st.memberEpoch[channelId] ?? 0,
+      visibleFromSeq: st.visibleFromSeq[channelId] ?? 0,
     });
-  }, [channelKey, draftKey, restoredKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
+  }, [channelKey, draftRestoreKey, draftKey, restoredKey, channelHydrated, channelId, draft, replyTo, editing, pendingFiles, pickedMentions]);
 
   useEffect(() => {
-    const reqKey = channelKey;
+    // R7-P1-01：加载 Effect 仅依赖 orgId/orgEpoch/channelId/retryNonce，与 channelEpoch/authEpoch 解耦，杜绝 403/404 自动循环请求
+    const reqId = ++loadSeqRef.current;
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -1058,27 +1099,24 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     setSearchHits(null);
     useImStore.getState().openChannel(orgId, channelId)
       .then(res => {
-        if (cancelled || activeKeyRef.current !== reqKey) return;
+        if (cancelled || loadSeqRef.current !== reqId) return;
         const st = useImStore.getState();
-        const latest = Math.max(
-          res.messages[res.messages.length - 1]?.seq ?? res.channel.lastSeq,
-          st.contiguousSeq[channelId] ?? 0,
-        );
-        // P1-01 / R6-P1-01：openChannel 若仍在追平缺口（syncGap=true）则禁止越过连续水位标已读
-        const safeSeq = st.syncGap[channelId] ? (st.contiguousSeq[channelId] ?? 0) : latest;
+        if (st.accessDenied[channelId] || st.orgId !== orgId || st.orgEpoch !== orgEpoch) return;
+        // P1-01 / R6-P1-01 / R8-P1-01：已读水位始终以可信连续序号 contiguousSeq 为上限
+        const safeSeq = st.contiguousSeq[channelId] ?? 0;
         if (safeSeq > res.channel.readSeq) {
           void ImAPI.markRead(orgId, channelId, safeSeq).catch(() => undefined);
         }
       })
-      .catch(e => { if (!cancelled && activeKeyRef.current === reqKey) setError(errorText(e)); })
-      .finally(() => { if (!cancelled && activeKeyRef.current === reqKey) setLoading(false); });
+      .catch(e => { if (!cancelled && loadSeqRef.current === reqId) setError(errorText(e)); })
+      .finally(() => { if (!cancelled && loadSeqRef.current === reqId) setLoading(false); });
     return () => {
       cancelled = true;
       if (useImStore.getState().activeChannelId === channelId) {
         useImStore.getState().setActiveChannel(null);
       }
     };
-  }, [orgId, channelId, channelKey]);
+  }, [orgId, orgEpoch, channelId, retryNonce]);
 
   // NEW-P0-02 / P1-12：仅携带服务端签发一次性 answerTicket 的原生接听才自动 join，普通链接只弹显式确认横幅且绝不中断当前通话
   useEffect(() => {
@@ -1112,9 +1150,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 
   const lastSeq = messages[messages.length - 1]?.seq ?? 0;
   useEffect(() => {
-    // P1-01：存在断线追平缺口时绝不越过连续水位标记已读
-    const safeReadSeq = syncGap ? contiguousSeq : lastSeq;
-    if (!safeReadSeq || !channel) return;
+    // P1-01 / R8-P1-01：已读请求始终以可信连续序号 contiguousSeq 为上限，缺失消息补齐前绝不越界推进
+    const safeReadSeq = Math.min(lastSeq, contiguousSeq);
+    if (!safeReadSeq || !channel || deniedInfo) return;
     if (safeReadSeq > channel.readSeq) {
       void ImAPI.markRead(orgId, channelId, safeReadSeq).catch(() => undefined);
     }
@@ -1122,7 +1160,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [lastSeq, contiguousSeq, syncGap, channel, orgId, channelId]);
+  }, [lastSeq, contiguousSeq, syncGap, channel, deniedInfo, orgId, channelId]);
 
   const onDraftChange = (val: string) => {
     pendingClientMsgIdRef.current = null;
@@ -1360,6 +1398,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     }
   };
 
+  const displayError = error || (deniedInfo ? (deniedInfo.message || t("你已不在该会话中或无权访问")) : "");
+
   return (
     <div className="team-page">
       <TopBar
@@ -1475,8 +1515,18 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       )}
 
       <div className="team-chat-wrap">
-        {error ? (
-          <div className="empty"><p role="alert">{error}</p></div>
+        {displayError ? (
+          <div className="empty">
+            <p role="alert">{displayError}</p>
+            <div style={{ display: "inline-flex", gap: 8, marginTop: 12 }}>
+              <button className="btn sm" onClick={() => navigate(`/team/${encodeURIComponent(orgId)}`, { replace: true })}>
+                {t("返回消息列表")}
+              </button>
+              <button className="btn sm ghost" onClick={() => { setError(""); setRetryNonce(n => n + 1); }}>
+                {t("重试")}
+              </button>
+            </div>
+          </div>
         ) : loading && !messages.length ? (
           <div className="empty">{t("正在加载…")}</div>
         ) : (
@@ -1628,7 +1678,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           </div>
         )}
 
-        {channel?.archivedAt ? (
+        {displayError ? null : channel?.archivedAt ? (
           <div className="team-composer"><small className="hint">{t("该群组已归档，无法发送新消息。")}</small></div>
         ) : (
           <div className="team-composer">
