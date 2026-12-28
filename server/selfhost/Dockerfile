@@ -13,6 +13,8 @@ RUN --mount=type=secret,id=extra_ca \
     if [ -s /run/secrets/extra_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/extra_ca npm_config_cafile=/run/secrets/extra_ca; fi; \
     npm ci --no-audit --no-fund --loglevel=error
 COPY . .
+# 版本号（侧栏「服务器」版本、/version.json）：镜像里没有 .git，由构建参数传入（npm run selfhost:image 自动填当前提交）
+ARG BUILD_HASH=""
 RUN npm run build
 # 运行时只需要 wrangler 和 miniflare（启动 workerd）；沿用 package-lock.json 里锁定的版本
 RUN --mount=type=secret,id=extra_ca \

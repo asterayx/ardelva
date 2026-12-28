@@ -14,6 +14,9 @@ services:
     build:
       context: ..
       dockerfile: selfhost/Dockerfile
+      args:
+        # 版本号：BUILD_HASH=$(git rev-parse HEAD) docker compose build
+        BUILD_HASH: ${BUILD_HASH:-}
     image: ${ARDELVA_IMAGE:-ardelva-server}
     network_mode: host
     environment:
