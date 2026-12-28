@@ -1,6 +1,7 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
 
+import { isDemoVisitor } from "./demoRead";
 import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
 import { DurableObject } from "cloudflare:workers";
@@ -55,6 +56,31 @@ export class Directory extends DurableObject<Env> {
           if(this.env.DEMO_SSO!=="on" || this.env.ORG_SINGLE!=="on")return json({},404);
           const rows=this.sql.exec("SELECT id,name FROM orgs LIMIT 2").toArray();
           return rows.length===1 ? json(rows[0]) : json({error:"演示组织尚未就绪"},503);
+        }
+        case "/internal/ensure-demo-member": {
+          if (this.env.DEMO_SSO !== "on" || this.env.ORG_SINGLE !== "on") return json({}, 404);
+          const rawUser = b.user as DirectoryUser | undefined;
+          if (!rawUser?.userId || !isDemoVisitor(this.env, rawUser.userId)) return json({ error: "无效请求" }, 403);
+          const rows = this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM orgs LIMIT 2").toArray();
+          if (rows.length !== 1) return json({ error: "演示组织尚未就绪" }, 503);
+          const org = rows[0];
+          const prev = this.sql.exec<{ email: string | null; name: string | null }>(
+            "SELECT email, name FROM users WHERE user_id = ?", rawUser.userId,
+          ).toArray()[0];
+          const u = this.saveUser(rawUser);
+          const existing = this.sql.exec<{ role: OrgRole }>(
+            "SELECT role FROM user_orgs WHERE user_id = ? AND org_id = ?", u.userId, org.id,
+          ).toArray()[0];
+          const profileChanged = !prev || prev.name !== u.name || prev.email !== u.email;
+          if (existing && !profileChanged) {
+            return json({ id: org.id, name: org.name, role: existing.role, joined: true });
+          }
+          const res = await call<{ joined: boolean; role: OrgRole | null }>(
+            orgStub(this.env, org.id),
+            "/internal/join-demo-member",
+            { user: u },
+          );
+          return json({ id: org.id, name: org.name, role: res.role, joined: res.joined });
         }
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);

@@ -8,7 +8,7 @@ import { LegacyTokens } from "./legacyTokens";
 import { isDemoVisitor } from "./org/demoRead";
 import { DEMO_ORG_ID } from "./org/demoRoster";
 import { ORG_ID } from "./org/model";
-import { call, callerHeaders, orgStub, type Caller } from "./org/stubs";
+import { call, callerHeaders, directoryStub, orgStub, type Caller } from "./org/stubs";
 import { imEnabled, imRoomStub, orgHubStub } from "./im/stubs";
 import type { ResolvedRtcConfig } from "./rtc/adapter";
 import { createRtcAdapter } from "./rtc/livekit";
@@ -229,9 +229,14 @@ export default {
         return Response.json({ error: "登录已失效，请重新登录" }, { status: 401 });
       }
       if (verified.demoVisitor) {
-        if (imWs || req.method !== "GET") return Response.json({ error: "演示组织仅供查看" }, { status: 403 });
-        if ((imApi?.[2] ?? "") === "rtc-status") return Response.json({ configured: false, provider: null, source: null });
-        return Response.json({ channels: [], onlineUserIds: [], totalUnread: 0, ringing: [] });
+        const ensured = await call<{ id: string; joined: boolean }>(
+          directoryStub(env),
+          "/internal/ensure-demo-member",
+          { user: verified.caller },
+        ).catch(() => null);
+        if (!ensured?.joined || ensured.id !== orgId) {
+          return Response.json({ error: "组织不存在或无权访问" }, { status: 403 });
+        }
       }
       const fwd = new Headers(headers);
       for (const [k, v] of Object.entries(callerHeaders(verified.caller))) fwd.set(k, v);

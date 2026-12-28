@@ -1213,8 +1213,8 @@ export class ImRoom extends DurableObject<Env> {
     return this.sql.exec<{ n: number }>(
       `SELECT COUNT(*) n FROM room_messages
        WHERE seq > ? AND seq >= ? AND recalled_at IS NULL AND sender_id != ?
-         AND (mentions_json LIKE ? OR mentions_json LIKE '%"@all"%')`,
-      effectiveRead, me.visible_from_seq, me.actor_id, `%"${me.actor_id}"%`,
+         AND (instr(mentions_json, ?) > 0 OR instr(mentions_json, '"@all"') > 0)`,
+      effectiveRead, me.visible_from_seq, me.actor_id, JSON.stringify(me.actor_id),
     ).one().n;
   }
 
@@ -3406,12 +3406,11 @@ export class ImRoom extends DurableObject<Env> {
         }
       }
       if (!rows.length) {
-        const escaped = q.replace(/[%_\\]/g, "\\$&");
         rows = this.sql.exec<MessageRow>(
           `SELECT * FROM room_messages
-           WHERE seq >= ? AND recalled_at IS NULL AND content LIKE ? ESCAPE '\\'
+           WHERE seq >= ? AND recalled_at IS NULL AND instr(lower(content), lower(?)) > 0
            ORDER BY seq DESC LIMIT 50`,
-          me.visible_from_seq, `%${escaped}%`
+          me.visible_from_seq, q,
         ).toArray();
       }
       return json({ messages: this.hydrateMessages(rows, me.visible_from_seq, access.members) });
