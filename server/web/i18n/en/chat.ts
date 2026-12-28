@@ -461,4 +461,6 @@ export const chat: Record<string, string> = {
   "正在撰写内容（已写 {size}）…": "Writing ({size} so far)…",
   "连接中断，正在重试（{n}/{total}）…": "Connection interrupted, retrying ({n}/{total})…",
   "发现上次未完成的听写": "Unfinished dictation found",
+  "正在打开今日手帐…": "Opening today's journal…",
+  "第一次在这台设备上使用时要先同步个人知识库，文件多时需要一会儿。": "The first time you use this device, your personal library syncs first. With many files this takes a little while.",
 };

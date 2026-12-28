@@ -3,6 +3,7 @@ import { api, auth } from "./api";
 import { t } from "./i18n";
 import { imDrafts, useImStore, type ImWsEvent } from "./im";
 import { useHuddleStore } from "./huddle";
+import { isTeamPageActive } from "./teamEmbed";
 import { shellKeepAlive, shellNotifyIfAway, shellPushInfo } from "./shell";
 
 class OrgSync {
@@ -79,6 +80,7 @@ class OrgSync {
     void this.syncShellPush();
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("focus", this.onFocus);
+    window.addEventListener("ardelva-team-visible", this.onFocus);
     window.addEventListener("blur", this.onBlur);
     window.addEventListener("ardelva-app-active", this.onAppActive);
     this.open();
@@ -93,6 +95,7 @@ class OrgSync {
     clearInterval(this.pingTimer);
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("focus", this.onFocus);
+    window.removeEventListener("ardelva-team-visible", this.onFocus);
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("ardelva-app-active", this.onAppActive);
     const ws = this.ws;
@@ -107,7 +110,7 @@ class OrgSync {
 
   private sendFocus() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const active = document.visibilityState === "visible" && document.hasFocus();
+    const active = isTeamPageActive();
     try { this.ws.send(JSON.stringify({ type: "focus", active })); } catch {}
   }
 
@@ -139,7 +142,7 @@ class OrgSync {
           try { ws.close(); } catch {}
           return;
         }
-        const active = document.visibilityState === "visible" && document.hasFocus();
+        const active = isTeamPageActive();
         try { ws.send(JSON.stringify({ type: "ping", active })); } catch {}
       }, 25_000);
       // R6-P1-01：重连后将本组织内全部已缓存非活跃频道标为待追平，同时刷新频道列表并立即补齐已完成首次水化的当前打开会话

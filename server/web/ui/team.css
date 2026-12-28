@@ -82,14 +82,6 @@
 .team-badge.mention { background: var(--danger); }
 .team-badge.muted { background: var(--ink-3); opacity: .75; }
 
-/* 成员头像柔和色板（与暖灰/暗色主题协调） */
-.av-0 { background: color-mix(in srgb, var(--action) 14%, var(--card)); color: var(--action); }
-.av-1 { background: color-mix(in srgb, var(--leaf) 15%, var(--card)); color: var(--leaf); }
-.av-2 { background: color-mix(in srgb, var(--clay) 16%, var(--card)); color: var(--clay); }
-.av-3 { background: color-mix(in srgb, var(--lake) 16%, var(--card)); color: var(--lake); }
-.av-4 { background: color-mix(in srgb, var(--syn-kw) 14%, var(--card)); color: var(--syn-kw); }
-.av-5 { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color: var(--warn); }
-
 /* 主内容区 */
 .team-page { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--bg); position: relative; }
 .team-chat-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; position: relative; }
@@ -118,8 +110,10 @@
 }
 .team-search-hit {
   padding: 8px 10px; border-radius: var(--r-md); border: 1px solid var(--hairline);
-  background: var(--bg); font-size: var(--fs-sm); transition: border-color .12s;
+  background: var(--bg); color: var(--ink); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;
+  flex: none; transition: border-color .12s;
 }
+.team-search-hit span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-search-hit:hover { border-color: var(--hairline-strong); }
 .team-search-hit small { color: var(--ink-3); display: block; margin-bottom: 2px; font-size: var(--fs-xs); }
 
@@ -219,6 +213,15 @@
   font-size: var(--fs-md); font-weight: 700; color: var(--ink);
 }
 .team-msg-avatar[class*="av-"] { border-color: transparent; }
+button.team-msg-avatar { padding: 0; cursor: pointer; }
+button.team-msg-avatar:disabled { cursor: default; }
+/* 成员头像柔和色板（与暖灰/暗色主题协调） */
+.av-0 { background: color-mix(in srgb, var(--action) 14%, var(--card)); color: var(--action); }
+.av-1 { background: color-mix(in srgb, var(--leaf) 15%, var(--card)); color: var(--leaf); }
+.av-2 { background: color-mix(in srgb, var(--clay) 16%, var(--card)); color: var(--clay); }
+.av-3 { background: color-mix(in srgb, var(--lake) 16%, var(--card)); color: var(--lake); }
+.av-4 { background: color-mix(in srgb, var(--syn-kw) 14%, var(--card)); color: var(--syn-kw); }
+.av-5 { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color: var(--warn); }
 .team-msg-content { flex: 1; min-width: 0; max-width: 860px; display: flex; flex-direction: column; gap: 4px; }
 .team-msg-meta { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-xs); color: var(--ink-3); line-height: var(--lh-tight); }
 .team-msg-meta strong { color: var(--ink); font-size: var(--fs-md); font-weight: 700; }
@@ -259,6 +262,9 @@
   padding: 4px 10px; margin-bottom: 4px; background: var(--fill-subtle);
   border-radius: 0 var(--r-sm) var(--r-sm) 0;
 }
+button.team-reply-quote { border-width: 0 0 0 3px; font-family: inherit; text-align: left; cursor: pointer; }
+button.team-reply-quote:not(:disabled):hover { background: var(--fill-hover); }
+button.team-reply-quote:disabled { cursor: default; }
 .team-reply-quote strong { color: var(--ink); font-weight: 600; flex: none; }
 .team-reply-quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -511,6 +517,82 @@
   .team-composer-hint, .team-composer-fmt { display: none; }
   .team-jump-bottom { right: 12px; }
   .team-scroll { padding: 12px 14px 20px; }
-  .team-msg-actions { opacity: 1; pointer-events: auto; position: static; flex-wrap: wrap; margin-top: 4px; box-shadow: none; align-self: flex-start; }
+  .team-add-people { display: none; }
+  .team-bar-btn { width: 36px; padding: 0; justify-content: center; }
+  .team-bar-btn span { display: none; }
+  .team-desktop-only { display: none !important; }
+  .team-org-select.mobile-only { display: block; max-width: 46vw; }
+  .team-home .team-section-card.team-home-list { padding: 12px 6px 6px; }
+  .team-home-list .team-section-head { padding-inline: 8px; margin-bottom: 6px; }
+  .team-home .team-ch-row { padding: 10px 8px; gap: 12px; }
+  .team-home .team-ch-avatar, .team-pick-list .team-ch-avatar { width: 40px; height: 40px; border-radius: var(--r-md); font-size: var(--fs-md); }
+  .team-home .team-ch-name { font-size: var(--fs-md); }
+  .team-finder input, .team-pick-box input { font-size: var(--fs-xl); }
   .team-inbox-item { flex-direction: column; }
 }
+
+/* 触屏没有悬停：长按消息出操作菜单，不在每条消息旁边摆一排按钮 */
+@media (hover: none) {
+  .team-msg-actions { display: none; }
+  .team-msg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+}
+
+/* 从搜索结果、引用跳过来时闪一下 */
+.team-msg.flash { animation: team-flash 1.8s ease-out; }
+@keyframes team-flash { 0%, 45% { background: var(--action-bg); } 100% { background: transparent; } }
+
+/* 还没确认发出去的消息 */
+.team-msg.outgoing.sending .team-msg-bubble { opacity: .62; }
+.team-send-failed { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--danger); font-size: var(--fs-xs); }
+
+/* 找人：侧栏和首页的搜索结果 */
+.team-side-label { padding: 6px 8px 2px; color: var(--ink-3); font-size: var(--fs-xs); font-weight: 600; }
+.team-home .team-finder, .team-home > .team-side-sections { max-width: 860px; margin: 0 auto 12px; width: 100%; }
+.team-person:disabled { opacity: .6; cursor: default; }
+
+/* 选人框 */
+.team-pick-note { margin: 0 0 8px; }
+.team-pick-box {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px; max-height: 118px; overflow-y: auto; flex: none;
+  border: 1px solid var(--hairline-strong); border-radius: var(--r-lg); background: var(--card); color: var(--ink-3); cursor: text;
+}
+.team-pick-box:focus-within { border-color: color-mix(in srgb, var(--action) 55%, var(--hairline-strong)); box-shadow: 0 0 0 3px var(--focus-ring); }
+.team-pick-box input { flex: 1; min-width: 120px; height: 24px; padding: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: var(--fs-md); }
+.team-pick-chip {
+  display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 4px 0 8px; border-radius: var(--r-full);
+  background: var(--action-bg); color: var(--action); font-size: var(--fs-sm); font-weight: 500;
+}
+.team-pick-chip:not(:has(button)) { padding-right: 8px; }
+.team-pick-chip button { display: inline-flex; padding: 3px; border: 0; border-radius: var(--r-full); background: none; color: inherit; cursor: pointer; }
+.team-pick-chip button:hover { background: color-mix(in srgb, var(--action) 18%, transparent); }
+.team-pick-list { height: min(320px, 42vh); overflow-y: auto; margin: 8px 0; display: flex; flex-direction: column; gap: 2px; }
+.team-pick-list .team-ch-row { flex: none; }
+.team-pick-list .team-ch-row.cursor { background: var(--fill-hover); color: var(--ink); }
+.team-pick-empty { text-align: center; padding: 24px 0; }
+.team-pick-check {
+  width: 18px; height: 18px; flex: none; border-radius: var(--r-full); border: 1.5px solid var(--hairline-strong);
+  display: inline-flex; align-items: center; justify-content: center; color: var(--card);
+}
+.team-pick-check.on { background: var(--action); border-color: var(--action); }
+.team-pick-name { margin-bottom: 4px; }
+.team-field-btn { justify-self: start; width: auto; margin-top: 4px; }
+
+/* 成员名片 */
+.team-card { display: flex; align-items: center; gap: 14px; margin: 8px 0 18px; }
+.team-card-avatar { width: 56px; height: 56px; border-radius: var(--r-xl); flex: none; display: flex; align-items: center; justify-content: center; font-size: var(--fs-2xl); font-weight: 700; }
+.team-card-avatar.ai { background: var(--action-bg); color: var(--action); }
+.team-card-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--ink-2); font-size: var(--fs-sm); }
+.team-card-info span { display: flex; align-items: center; gap: 6px; }
+.team-card-info i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+.team-card-info .on i { background: var(--ok); }
+.team-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.team-card-actions .btn { flex: 1; justify-content: center; white-space: nowrap; }
+
+/* 长按消息的操作菜单 */
+.team-sheet-emoji { display: flex; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid var(--hairline); }
+.team-sheet-emoji .icon-btn { flex: 1; min-width: 0; width: auto; height: 44px; font-size: var(--fs-2xl); }
+.team-sheet-list { display: flex; flex-direction: column; padding-top: 6px; }
+.team-sheet-list button { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 8px; border: 0; border-radius: var(--r-md); background: none; color: var(--ink); font: inherit; font-size: var(--fs-md); text-align: left; cursor: pointer; }
+.team-sheet-list button:hover { background: var(--fill-hover); }
+.team-sheet-list button.danger { color: var(--danger); }
+.team-sheet.held { pointer-events: none; }

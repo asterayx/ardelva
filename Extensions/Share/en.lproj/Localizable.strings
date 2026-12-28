@@ -11,6 +11,7 @@
 "%@ · Google 账号授权" = "%@ · Google account";
 "%@ · 点按打开" = "%@ · Tap to open";
 "%@ 会议 %@" = "%1$@ meeting %2$@";
+"%@ 来电" = "%@ is calling";
 "%@ 次" = "%@ times";
 "%@ 次 · 平均等待 %@" = "%1$@ times · avg. wait %2$@";
 "%@ 秒" = "%@ s";
@@ -33,6 +34,7 @@
 "%lld 小时 %lld 分钟" = "%lld h %lld min";
 "%lld 条" = "%lld items";
 "%lld 条待同步" = "%lld waiting to sync";
+"%lld 条未读" = "%lld unread";
 "%lld 条记忆建议" = "%lld memory suggestions";
 "%lld 步" = "%lld steps";
 "%lld 段 · %@" = "%lld passages · %@";
@@ -246,6 +248,7 @@
 "今天还没有新邮件。" = "No new mail today.";
 "今天：%lld 封新邮件，%lld 封变成待办，%lld 封群发 / 通知直接跳过。" = "Today: %lld new emails, %lld became tasks, %lld bulk mail / notifications skipped.";
 "今日手帐" = "Today's journal";
+"仍然保存" = "Save anyway";
 "从 GitHub 导入" = "Import from GitHub";
 "从品牌规范页导入" = "Import from the Brand Guidelines page";
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
@@ -293,6 +296,7 @@
 "例如：用户住在上海浦东，在一家咨询公司做产品经理" = "e.g. The user lives in Pudong, Shanghai, and is a product manager at a consulting firm";
 "俄语" = "Russian";
 "保存" = "Save";
+"保存后助理用不了它的工具，直到它能连上。" = "If you save it, the assistant can't use its tools until it connects.";
 "保存在「%@」，也会进入助理的知识库。" = "Saved in \"%@\" and added to the assistant's knowledge base.";
 "保存失败：%@" = "Couldn't save: %@";
 "保存方式" = "Saving";
@@ -852,6 +856,7 @@
 "手动添加" = "Added manually";
 "手机" = "Phone";
 "打不开" = "Couldn't open";
+"打不开团队" = "Can't open Team";
 "打不开网页设置" = "Couldn't open web settings";
 "打开" = "Open";
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
@@ -1106,6 +1111,7 @@
 "服务器向模型服务商、向量/重排、搜索、网页提取、地图、MCP、自定义工具等发出的每一次请求，以及每次运行 Python 的 Cloudflare 沙盒（分冷启动 / 热启动，首字节 = 容器准备好的时间）。首字节 = 收到响应头的时间；P95 = 95% 的调用快于这个时间。手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。" = "Every request the server makes to model providers, embeddings/rerank, search, web extract, maps, MCP, custom tools and so on, plus each Python run in the Cloudflare sandbox (split into cold / warm starts; first byte = when the container was ready). First byte = time until response headers arrived; P95 = 95% of calls are faster than this. Services the phone calls directly (on-device mode, speech recognition, read-aloud) aren't listed here.";
 "服务器地址" = "Server address";
 "服务器地址，例如 https://example.com/mcp" = "Server URL, e.g. https://example.com/mcp";
+"服务器没有接受登录，请稍后重试" = "The server didn't accept the sign-in. Try again later.";
 "服务器返回 HTTP %lld" = "Server returned HTTP %lld";
 "服务器返回了空的音频" = "The server returned empty audio";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
@@ -1154,6 +1160,7 @@
 "查找或新建笔记…" = "Find or create a note…";
 "查找空档" = "Find open slots";
 "查找记忆" = "Search memory";
+"查看" = "View";
 "查看定时任务" = "View scheduled tasks";
 "查看待办" = "View tasks";
 "查看忙闲" = "Check availability";
@@ -1238,6 +1245,8 @@
 "正在运行" = "Running";
 "正在进行" = "Happening now";
 "正在进行 · %@" = "Now · %@";
+"正在连接…" = "Connecting…";
+"正在通话：%@" = "In a call: %@";
 "正在重建工作知识…" = "Rebuilding work knowledge…";
 "正在重建索引…" = "Rebuilding index…";
 "正文颜色" = "Body text";
@@ -1707,6 +1716,7 @@
 "运行统计需要开启云端模式。" = "Stats require cloud mode.";
 "运行详情" = "Run details";
 "近期状态" = "Current status";
+"返回" = "Back";
 "返回 Google 搜索结果。" = "Returns Google search results.";
 "还剩 %lld 天" = "%lld days left";
 "还有 %lld 段在上传" = "Still uploading: %lld";
@@ -1764,6 +1774,7 @@
 "这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
+"连不上「%@」" = "Can't connect to %@";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";
 "连接" = "Connect";
 "连接 Gmail" = "Connect Gmail";

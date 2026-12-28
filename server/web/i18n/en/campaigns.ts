@@ -122,7 +122,6 @@ export const campaigns: Record<string, string> = {
   "添加 Smartlead 活动": "Add Smartlead campaign",
   "添加独立商业 SMTP": "Add standalone commercial SMTP",
   "独立商业 SMTP": "Standalone commercial SMTP",
-  "Gate 1 渠道验活状态": "Gate 1 channel readiness",
   连通已通过: "Connection verified",
   待测试连接: "Connection not tested",
   已收到真实签名回调: "Signed webhook verified",
@@ -152,9 +151,6 @@ export const campaigns: Record<string, string> = {
   "授权助理免费搜索商务联系人，批量补全工作邮箱时合并为单张确认卡（不请求私人邮箱或电话）。":
     "Allow the assistant to search business contacts for free and batch-enrich work emails with a single approval card (no personal emails or phones).",
   "Apollo 连接测试通过（mixed_people/api_search 正常）。": "Apollo connection verified (mixed_people/api_search OK).",
-  "Gate 0 全局外发已关闭（MAIL_OUTBOUND_MODE=off）": "Gate 0 outbound mail is disabled (MAIL_OUTBOUND_MODE=off)",
-  "Gate 0 当前为沙盒模式（MAIL_OUTBOUND_MODE=sandbox）：仅发件人本人和白名单地址可投递":
-    "Gate 0 is in sandbox mode (MAIL_OUTBOUND_MODE=sandbox): only sender and allowlisted addresses can be delivered",
   硬退信: "Hard bounce",
   已退订: "Unsubscribed",
   垃圾投诉: "Complaint",
@@ -166,9 +162,6 @@ export const campaigns: Record<string, string> = {
   "关联知识库 Markdown 笔记（可选，直接作为本期正文）": "Link a Markdown note from Knowledge Base (optional)",
   手动填写主题与正文: "Enter subject and body manually",
   "纯文本优先发送（关闭打开追踪时去除群发头与 HTML 包装）": "Plain-text priority (omit bulk headers and HTML when tracking is off)",
-  "试发仅取第一封，收件人为发件地址。首次试发成功后将解锁渠道 Gate 1；Newsletter 试发也需登记该地址的主题许可。":
-    "Sends only the first message to the sender address. Succeeding unlocks Gate 1; newsletters still require topic consent for the sender address.",
-  渠道验活状态: "Channel readiness",
   同线程回复: "In-thread reply",
   "系统会附上退订链接（纯文本优先除外）。投递结果不明时请先核对，避免重发。":
     "Includes an unsubscribe link (except plain-text-only outreach). Verify uncertain results before retrying.",
@@ -247,4 +240,10 @@ export const campaigns: Record<string, string> = {
   "关联父活动（须与首封使用同一发件渠道）": "Parent campaign (must use the same sending channel as Step 1)",
   请选择首封开发活动: "Select Step 1 outreach campaign",
   请先选择发件渠道: "Select a sending channel first",
+  "这台服务器关闭了对外发信，邮件不会发出": "This server has outbound mail turned off. Nothing will be sent",
+  "这台服务器处于发信测试模式：只发给你自己和允许名单里的地址": "This server is in mail test mode: mail goes only to you and addresses on the allowlist",
+  "这台服务器可以对外发信": "This server can send mail",
+  "发信渠道": "Sending channel",
+  "试发仅取第一封，收件人为发件地址。首次试发成功后发信渠道才算就绪；Newsletter 试发也需登记该地址的主题许可。":
+    "Sends only the first message to the sender address. The channel is ready after the first successful test send; newsletters still require topic consent for the sender address.",
 };

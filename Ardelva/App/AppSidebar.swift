@@ -366,6 +366,7 @@ struct SidebarRootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(workspace)
+        .teamWebLifecycle(cloud.api)
         // 菜单栏的命令由最前面的窗口执行
         .focusedSceneValue(\.appCommands, AppCommandHandler(run: run))
         .sheet(isPresented: $quickOpen) {
@@ -542,9 +543,12 @@ struct AppSidebar: View {
         }
         // 账号和设置固定在左下角，不随列表滚动
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarAccountBar(active: selection == .settings) { pane in
-                UserDefaults.standard.set(pane.rawValue, forKey: SettingsPane.storageKey)
-                navigate(.settings)
+            VStack(spacing: 0) {
+                TeamCallBar(selection: selection) { navigate(.team) }
+                SidebarAccountBar(active: selection == .settings) { pane in
+                    UserDefaults.standard.set(pane.rawValue, forKey: SettingsPane.storageKey)
+                    navigate(.settings)
+                }
             }
         }
         .environment(\.defaultMinListRowHeight, 28)
@@ -819,6 +823,7 @@ private struct SidebarModeSwitch: View {
                             if m == .chats, running > 0 {
                                 Circle().fill(Theme.ok).frame(width: 6, height: 6).offset(x: 5, y: -3)
                             }
+                            if m == .team { TeamUnreadBadge().offset(x: 9, y: -7) }
                         }
                         .frame(maxWidth: .infinity, minHeight: height)
                         .background {
@@ -1739,6 +1744,7 @@ extension EnvironmentValues {
 /// 手机的根：页面在上面，主菜单在下面；点左上角的 Ardelva 图标，页面整体右移露出主菜单（和 Claude iOS 一样）
 struct PhoneMenuRoot: View {
     @Environment(AppStore.self) private var store
+    @Environment(CloudSession.self) private var cloud
     @Environment(NotesStore.self) private var notesStore
     @State private var selection: SidebarItem
     @State private var open = false
@@ -1789,6 +1795,7 @@ struct PhoneMenuRoot: View {
                             if let e = search.entry {
                                 PhoneSearchField(text: e.text, prompt: e.prompt).id(e.id)
                             }
+                            TeamCallBar(selection: selection) { navigate(.team) }
                             if !keyboard {
                                 PhoneTabBar(selection: selection, navigate: navigate)
                             }
@@ -1838,6 +1845,7 @@ struct PhoneMenuRoot: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
         .modifier(LastPlaceTracking(selection: selection))
         .modifier(PinErrorAlert())
+        .teamWebLifecycle(cloud.api)
         .onAppear { StartPage.open(store: store, notes: notesStore, navigate: navigate) }
     }
 
@@ -1884,7 +1892,11 @@ private struct PhoneTabBar: View {
             tab("助理", icon: "bubble.left.and.bubble.right.fill", active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
                 if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
             }
-            tab("团队", icon: "person.3.fill", active: selection == .team) { navigate(.team) }
+            tab("团队", icon: "person.3.fill", active: selection == .team) {
+                // 已经在团队：回到消息列表
+                if selection == .team { store.teamPath = "/team" } else { navigate(.team) }
+            }
+            .overlay(alignment: .top) { TeamUnreadBadge().offset(x: 15, y: 1).allowsHitTesting(false) }
             tab("计划", icon: "list.bullet.clipboard.fill", active: selection == .plan) { navigate(.plan) }
             tab("今日手帐", icon: nil, active: onToday, action: openDaily)
         }

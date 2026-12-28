@@ -726,7 +726,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                 return index === parts.length ? note.id : dir ? "dir/"+dir.toLowerCase() : "library";
               }} />
           </span> : mobileHome ? <LibraryChoice /> : <span className="hide-mobile">{t("知识库")}</span>} bordered>
-            {note && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
+            {/* 附件页面不能编辑内容，保存状态没有意义（大附件在网页上甚至只在服务器上） */}
+            {note && note.kind !== "file" && <SaveBadge state={saveState} local={auth.localLibrary || auth.syncedLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {inspiration && <InspirationTask key={"plan-" + note.id} editor={editor} />}
             {inspiration && <TranslateNote key={"translate-" + note.id} note={note} editor={editor} open={open} />}

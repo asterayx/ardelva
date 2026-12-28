@@ -473,7 +473,9 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 
 .topbar:has(.dt-crumb) {height:42px}
 .dt-controls {display:flex; gap:8px; align-items:center; flex:none; min-width:0; padding:2px 0 6px}
-.dt-controls .dt-views {max-width:24%;padding:0}
+/* 视图栏和工具栏同一行：布局切换只显示图标（有 title），保证五种布局都看得见；视图多时视图栏最多占一半宽度，超出再横向滚动 */
+.dt-controls .dt-views {max-width:50%;flex:0 1 auto;padding:0}
+.dt-controls .dt-layout-switch button span {display:none}
 .dt-controls .dt-toolbar {min-width:0; flex:1; padding:0;gap:4px}
 .dt-controls .dt-toolbar .btn {padding-inline:8px}
 .dt-controls .dt-views .dt-view {padding-block:2px}

@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Minus, Plus, Search, S
 import { isInboxDir } from "../../../src/notes/documentBrief";
 import { autoArchive, archive, briefKey, currentInbox, loadBrief, recent, useBriefs } from "../../lib/documentImports";
 import { openReader, type Reader } from "../../lib/documentReader";
+import { watchRemoteProgress, type RemoteProgress } from "../../lib/remoteProgress";
 import { t } from "../../lib/i18n";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
 import { errorText, formatSize, formatTime, toast, useEscape } from "../common";
@@ -19,6 +20,9 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
   const [scanned,setScanned]=useState(0);
   const [hits,setHits]=useState<number[]>();
   const [attempt,retry]=useState(0);
+  // 网页上只在服务器上的大附件：打开时要先下载，显示进度
+  const [download,setDownload]=useState<RemoteProgress>();
+  useEffect(()=>reader ? undefined : watchRemoteProgress(note.id,p=>setDownload(p.done?undefined:p)),[note.id,reader]);
   const stage=useRef<HTMLDivElement>(null);
   const start=useRef(0);
   useEffect(()=>{
@@ -86,7 +90,10 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
         if(zoom===1 && reader && Math.abs(dx)>65)go(Math.max(1,Math.min(reader.count,page+(dx>0?-1:1))));
       }} />
     {failed ? <div role="alert">{t("无法预览，请下载原件查看")} <button onClick={()=>{setReader(undefined);retry(attempt+1);}}>{t("重试")}</button></div>
-      : !reader && <small>{t("正在打开文档…")}</small>}
+      : !reader && <small className="doc-opening" role="status">{download
+        ? download.total ? t("正在从服务器下载 {loaded} / {total}",{loaded:formatSize(download.loaded),total:formatSize(download.total)})
+          : t("正在从服务器下载 {loaded}",{loaded:formatSize(download.loaded)})
+        : t("正在打开文档…")}</small>}
     <div className="doc-bar">
       {button(t("上一页"),<ChevronLeft/>,()=>go(page-1),page<=1)}
       <span aria-live="polite">{`${page} / ${reader?.count ?? "…"}`}</span>

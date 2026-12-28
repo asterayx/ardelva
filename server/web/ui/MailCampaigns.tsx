@@ -274,8 +274,8 @@ export function MailCampaigns({
               <div className="campaign-gate-row campaign-gate-warn">
                 <strong>
                   {setup.mode === "off"
-                    ? t("Gate 0 全局外发已关闭（MAIL_OUTBOUND_MODE=off）")
-                    : t("Gate 0 当前为沙盒模式（MAIL_OUTBOUND_MODE=sandbox）：仅发件人本人和白名单地址可投递")}
+                    ? t("这台服务器关闭了对外发信，邮件不会发出")
+                    : t("这台服务器处于发信测试模式：只发给你自己和允许名单里的地址")}
                 </strong>
               </div>
             </div>
@@ -560,7 +560,7 @@ export function MailCampaigns({
               </div>
               {selectedSender && selectedSender.channel !== "smartlead" && (
                 <p className="hint">
-                  {t("试发仅取第一封，收件人为发件地址。首次试发成功后将解锁渠道 Gate 1；Newsletter 试发也需登记该地址的主题许可。")}
+                  {t("试发仅取第一封，收件人为发件地址。首次试发成功后发信渠道才算就绪；Newsletter 试发也需登记该地址的主题许可。")}
                 </p>
               )}
             </>
@@ -580,12 +580,12 @@ export function MailCampaigns({
                 <div className="campaign-gates">
                   <div className={"campaign-gate-row " + (review.gates.mode === "off" ? "campaign-gate-err" : review.gates.mode === "sandbox" ? "campaign-gate-warn" : "campaign-gate-ok")}>
                     <span>{review.gates.mode === "off" ? "✕" : "✓"}</span>
-                    <span>Gate 0：MAIL_OUTBOUND_MODE={review.gates.mode}</span>
+                    <span>{review.gates.mode === "off" ? t("这台服务器关闭了对外发信，邮件不会发出") : review.gates.mode === "sandbox" ? t("这台服务器处于发信测试模式：只发给你自己和允许名单里的地址") : t("这台服务器可以对外发信")}</span>
                   </div>
                   <div className={"campaign-gate-row " + (review.proof || review.gates.channelReady ? "campaign-gate-ok" : "campaign-gate-err")}>
                     <span>{review.proof || review.gates.channelReady ? "✓" : "✕"}</span>
                     <span>
-                      Gate 1：{t("渠道验活状态")} = {review.gates.channelStatus}
+                      {t("发信渠道")}：{review.gates.channelStatus === "live_ready" ? t("已就绪") : review.gates.channelStatus === "proof_only" ? t("待验活") : t("未验活")}
                     </span>
                   </div>
                   {review.gates.blockedReasons.map((r, i) => (

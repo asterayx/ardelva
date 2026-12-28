@@ -3,10 +3,22 @@ import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
 import { coordinateSync, UnloadingAbort, isNavigationAbort } from "./syncLease";
 import { syncTables } from "./deviceService";
-import { syncDocuments } from "./replicaNotes";
+import { syncDocuments, isRemoteKey } from "./replicaNotes";
 import { warmOfflineShell } from "./offlineShell";
 import type { SyncState } from "../../core/sync";
 import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
+
+const LATER_BATCH=4*1024*1024;
+/// 网页不下载超过这个大小的附件：只在本机登记，内容留在服务器，打开时再取（浏览器存储有限，首次同步也不用等它）
+const REMOTE_OVER=8*1024*1024;
+/// 只在服务器上的附件（blob_key 为 remote/<id>/<hash>）：按记下的那一版向服务器要
+async function serverBlob(key:string){
+  const [,id,hash]=key.split("/");
+  const headers=new Headers(); auth.headers(headers);
+  const res=await fetch("/api/notes/raw?"+new URLSearchParams({id,hash,v:hash,download:"1"}),{headers});
+  if (!res.ok) throw Error(res.status===409?"附件已更新，稍后同步完再试":"读取服务器上的附件失败");
+  return res.blob();
+}
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
@@ -92,14 +104,18 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     const sql=sqlAdapter(db);
     const writes=new Map<string,unknown>();
     const readBlob=async(key:string)=>{
+      if (isRemoteKey(key)) return serverBlob(key);
       const data=await withLibrary(user,store=>store.read(key));
       if (!(data instanceof Blob)) throw Error("本机附件缺失");
       return data;
     };
     const initial=state??{seq:0,entries:{}};
+    // 第一次同步先不下载附件：笔记、表格提交到本机后页面就能打开，附件在紧接着的下一轮下载
+    const filesLater=snapshot.synced==null;
+    // 之后每轮最多下这么多附件就提交一次，再拉一次：附件下载期间别处新写的笔记也能很快出现
     const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
       if (valid()) useReplica.setState(s=>({received:s.received+1}));
-    });
+    },filesLater,LATER_BATCH,REMOTE_OVER);
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
     const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {
@@ -153,6 +169,11 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         return true;
       },check);
       if (!committed) return true;
+      if (writes.has("replica.local")) localCommitted(user);
+      // 删掉或换了版本的服务器附件：浏览器缓存里那一份也清掉（打开时缓存的，见 deviceCore cachedRemoteBlob）
+      const dropped=[...writes].filter(([k,v])=>v===null && isRemoteKey(k)).map(([k])=>k);
+      if (dropped.length && typeof caches!=="undefined") void caches.open("ardelva.library."+user+".remote")
+        .then(c=>Promise.all(dropped.map(k=>c.delete("/remote-cache/"+k)))).catch(()=>{});
       if (notes.changed) signalChange("notes");
       for(const id of tables?.touched??[]) signalChange("tables",id);
     }
@@ -160,8 +181,23 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     check();
     useReplica.setState({conflicts,recovery,pendingItems:tableError?snapshot.pending:0});
     if (tableError) throw tableError;
-    return false;
+    // 还有先没下载的附件：接着再同步一轮
+    return !!notes.state.later;
   } finally {db.close();}
+}
+
+// 本机副本第一次提交（replica.local 写好）时通知等着的页面请求：不必等后面的附件下载
+let firstCommit:{user:string;promise:Promise<void>;resolve:()=>void}|undefined;
+function committedOnce(user:string):Promise<void> {
+  if (firstCommit?.user!==user) {
+    let resolve=()=>{};
+    const promise=new Promise<void>(r=>{resolve=r;});
+    firstCommit={user,promise,resolve};
+  }
+  return firstCommit.promise;
+}
+function localCommitted(user:string) {
+  if (firstCommit?.user===user) firstCommit.resolve();
 }
 
 type SyncOutcome = { ok: true } | { ok: false; error: unknown };
@@ -170,6 +206,7 @@ let timer:number|undefined;
 let again=false, ready=false, failures=0;
 export function stopPersonal() {
   window.clearTimeout(timer);
+  firstCommit=undefined;
   ready=false;
   again=false;
   failures=0;
@@ -278,7 +315,7 @@ export async function backupDevice(recoveryOnly=false) {
       zip.add("library.sqlite",bytes);
       for(const r of sql.exec("SELECT path,content,blob_key FROM notes WHERE deleted=0 AND kind!='dir'").toArray()){
         if (r.blob_key) {
-          const blob=await store.read(String(r.blob_key));
+          const blob=isRemoteKey(r.blob_key) ? await serverBlob(String(r.blob_key)) : await store.read(String(r.blob_key));
           if (!(blob instanceof Blob)) throw Error("附件缺失，备份未完成");
           zip.add("files/"+String(r.path),new Uint8Array(await blob.arrayBuffer()));
         } else zip.add("files/"+String(r.path),String(r.content??""));
@@ -408,11 +445,13 @@ export async function personalRequest(path:string,init:RequestInit) {
     // replica.id alone exists before the first download. Local edits still go
     // through localRequest and invalidate an older in-flight snapshot.
     const syncing = startSync();
+    // 先登记再读：读的时候刚好提交了也不会漏掉通知
+    const committed = committedOnce(user);
     const cached = (await readReplica(user,["replica.local"])).get("replica.local");
     check();
     if (cached != null) ready = true;
     else {
-      const outcome = await syncing;
+      const outcome = await Promise.race([syncing, committed.then((): SyncOutcome => ({ok:true}))]);
       if (!outcome.ok && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw outcome.error;
     }
   }

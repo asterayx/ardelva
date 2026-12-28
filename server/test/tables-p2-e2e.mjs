@@ -65,6 +65,15 @@ try {
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.locator("td.dt-cell.cf-yellow").waitFor();
 
+  // 宽屏下五种布局都要直接看得见，不能藏在视图栏的横向滚动里
+  const hidden = await page.evaluate(() => {
+    const bar = document.querySelector(".dt-views").getBoundingClientRect();
+    return [...document.querySelectorAll(".dt-layout-switch button")]
+      .filter((b) => { const r = b.getBoundingClientRect(); return r.left < bar.left - 1 || r.right > bar.right + 1; })
+      .map((b) => b.dataset.layout);
+  });
+  assert.deepEqual(hidden, []);
+
   // 3. Board (Kanban) view: lanes + create card in lane
   await page.locator(".dt-layout-switch button[data-layout='board']").click();
   await page.locator(".dt-lane[data-lane='待办']").waitFor();

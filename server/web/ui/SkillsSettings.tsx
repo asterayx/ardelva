@@ -98,7 +98,11 @@ function PersonalSkillsSection() {
         {!data ? <p className="cal-hint">{t("正在加载…")}</p> : (
           <div className="cal-settings">
             {data.skills.length === 0 && <p className="cal-hint">{t("还没有技能。")}</p>}
-            {data.skills.map((s) => (
+            {data.skills.map((raw) => {
+              // 内置技能的 SKILL.md 多是英文（name: docx）：列表里用内置清单的中文名和说明，和「添加」前看到的一致
+              const known = raw.source?.startsWith("builtin:") ? data.builtin?.find((b) => b.id === raw.source!.slice(8)) : undefined;
+              const s = known ? { ...raw, name: known.name, description: known.description } : raw;
+              return (
               <div key={s.folder} className="skill-row">
                 <div className="skill-main">
                   <div className="skill-name">{s.name}{s.name !== s.folder && <small>{data.dir}/{s.folder}</small>}</div>
@@ -124,7 +128,8 @@ function PersonalSkillsSection() {
                   }}><Trash2 size={15} /></button>
                 </div>
               </div>
-            ))}
+              );
+            })}
             {data.builtin && data.builtin.some((b) => !b.installed) && (
               <div className="skill-builtin">
                 <div className="skill-builtin-head">{t("内置技能")}</div>

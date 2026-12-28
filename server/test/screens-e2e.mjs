@@ -225,7 +225,12 @@ try {
     await e.page.getByText("还没有技能。").waitFor();
     await e.page.getByRole("button", { name: "添加" }).first().click();
     await waitFor(async () => (await dev.api("GET", "/skills")).skills.length === 1, "技能没有加到服务器");
-    const skill = (await dev.api("GET", "/skills")).skills[0];
+    const list = await dev.api("GET", "/skills");
+    const skill = list.skills[0];
+    // 内置技能的 SKILL.md 是英文名（如 pptx）：列表里显示内置清单的中文名，和添加前一样
+    const builtin = list.builtin.find((b) => b.installed);
+    assert.notEqual(skill.name, builtin.name);
+    await e.page.locator(".skill-row .skill-name", { hasText: builtin.name }).first().waitFor();
     const from = e.messages.length;
     await e.page.getByTitle("打开 SKILL.md").first().click();
     const nav = await e.wait("nav", () => true, { from });

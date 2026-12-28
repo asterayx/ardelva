@@ -135,7 +135,9 @@ final class WalkthroughTests: XCTestCase {
         case "tap":
             let e = element(s.label ?? "", index: s.index ?? 0)
             guard e.waitForExistence(timeout: s.seconds ?? 8) else { return missing(s) }
-            if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            // 开关：点右侧的开关本身。iOS 26 起点整行的中间不会切换
+            if e.elementType == .switch { e.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            else if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         case "tapAt":
             surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
         case "press", "doubleTap":

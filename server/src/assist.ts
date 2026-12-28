@@ -57,7 +57,51 @@ export function translatePrompt(target: string): string {
 - 只输出译文，不要解释、不要加引号或前后缀。
 - 准确、通顺、符合目标语言习惯；专有名词、代码、网址、数字保持原样。
 - 保留原有的 Markdown 格式（标题、列表、表格、粗体、链接）和段落结构。
-- 如果内容已经是${target}，润色后原样输出。`;
+- 如果内容已经是${target}，润色后原样输出。
+- 形如 ⟦T1⟧ 的占位符原样保留在原来的位置，不要翻译、改动或删除。`;
+}
+
+// 标签（#灵感、#项目/甲）不能被译掉：译了就不再属于原来的标签。翻译前换成占位符，译完换回原文。
+// 规则和 parseTags 的正文标签一致（行首或空白、括号、逗号、句号后的 #，排除标题和颜色值）
+const TAG_IN_TEXT = /(^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu;
+
+export function maskTags(text: string): { text: string; tags: string[] } {
+  const tags: string[] = [];
+  const masked = text.replace(TAG_IN_TEXT, (_m, lead: string, tag: string) => {
+    if (/^\d+$/.test(tag)) return `${lead}#${tag}`;
+    tags.push(`#${tag}`);
+    return `${lead}⟦T${tags.length}⟧`;
+  });
+  return { text: masked, tags };
+}
+
+/// 换回标签原文；模型漏掉的占位符对应的标签补在最后一行，标签不会丢
+export function unmaskTags(text: string, tags: string[]): string {
+  const seen = new Set<number>();
+  const out = text.replace(/⟦T(\d+)⟧/g, (m, n: string) => {
+    const i = Number(n) - 1;
+    if (!tags[i]) return m;
+    seen.add(i);
+    return tags[i];
+  });
+  const lost = tags.filter((_, i) => !seen.has(i));
+  return lost.length ? `${out.trimEnd()}\n\n${[...new Set(lost)].join(" ")}` : out;
+}
+
+/// 流式输出里换回占位符：一个占位符可能分在两段里，没收完的部分先留着
+export function tagUnmasker(tags: string[]) {
+  let pending = "";
+  const swap = (s: string) => s.replace(/⟦T(\d+)⟧/g, (m, n: string) => tags[Number(n) - 1] ?? m);
+  return {
+    push(delta: string): string {
+      const s = pending + delta;
+      const open = s.lastIndexOf("⟦");
+      if (open >= 0 && !s.includes("⟧", open) && s.length - open < 12) { pending = s.slice(open); return swap(s.slice(0, open)); }
+      pending = "";
+      return swap(s);
+    },
+    flush(): string { const s = swap(pending); pending = ""; return s; },
+  };
 }
 
 const CHUNK_CHARS = 3000;
@@ -113,23 +157,27 @@ export async function translate(
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), "翻译");
   // 整篇统一判断目标语言，避免「自动」模式下各块方向不一致
   const target = resolvedTarget(body.target ?? cfg.settings.translateTarget ?? "auto", text);
-  const chunks = body.document ? splitForTranslation(text) : [text];
+  const masked = maskTags(text);
+  const chunks = body.document ? splitForTranslation(masked.text) : [masked.text];
   const out: string[] = [];
   for (const [i, c] of chunks.entries()) {
     signal.throwIfAborted();
     if (body.document) emit({ progress: [i, chunks.length] });
+    const live = tagUnmasker(masked.tags);
     const r = await client.complete({
       system: translatePrompt(target), messages: [userMessage(c)], tools: [], signal,
       // 翻译不需要推理：自动模式下用 low，译得更快
       effort: autoEffort(p) ? "low" : undefined,
-      onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+      onDelta: (d) => { if (d.kind === "text") { const t = live.push(d.text); if (t) emit({ delta: t }); } },
     });
+    const rest = live.flush();
+    if (rest) emit({ delta: rest });
     if (r.notice) throw new AssistError(r.notice, 502);
     out.push(r.text.trim());
     if (body.document && i < chunks.length - 1) emit({ delta: "\n\n" });
   }
   if (body.document) emit({ progress: [chunks.length, chunks.length] });
-  return out.join("\n\n");
+  return unmaskTags(out.join("\n\n"), masked.tags);
 }
 
 // MARK: 快捷问答（不用工具）

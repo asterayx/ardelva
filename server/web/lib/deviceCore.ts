@@ -3,6 +3,7 @@ import type { TableMeta } from "../../src/tables/types";
 import { changedPages, joinPages, pageSize } from "./sqlitePages";
 import type { Database, SqlJsStatic, SqlValue } from "sql.js";
 import { deviceRequest, syncTables } from "./deviceServiceCore";
+import { reportRemoteProgress } from "./remoteProgress";
 
 let configuredEngine: Promise<SqlJsStatic> | null = null;
 
@@ -336,9 +337,14 @@ export async function executeLocalCore(
   const writes = new Map<string, unknown>();
   const bucket = {
     async get(key: string, opts?: { range?: { offset: number; length: number } }) {
-      let blob = (writes.has(key) ? writes.get(key) : await store.read(key)) as Blob | undefined;
       const range = opts?.range;
-      if (blob && range) blob = blob.slice(range.offset, range.offset + range.length, blob.type);
+      let blob: Blob | null | undefined;
+      if (key.startsWith("remote/") && !writes.has(key)) {
+        blob = await cachedRemoteBlob(vaultName, key, init, range);
+      } else {
+        blob = (writes.has(key) ? writes.get(key) : await store.read(key)) as Blob | undefined;
+        if (blob && range) blob = blob.slice(range.offset, range.offset + range.length, blob.type);
+      }
       return blob ? { httpMetadata: { contentType: blob.type }, body: blob.stream(), arrayBuffer: () => blob.arrayBuffer(), text: () => blob.text() } : null;
     },
     async put(key: string, data: BlobPart, meta?: { httpMetadata?: { contentType: string } }) {
@@ -488,6 +494,65 @@ export async function withLibrary<T>(user: string, work: (store: Store) => Promi
       catch (e) { if (!(e instanceof StaleSnapshot)) throw e; }
     }
   } finally { db.close(); }
+}
+
+/// 只登记在本机、内容留在服务器的大附件（同步时超过大小的不下载，blob_key 为 remote/<id>/<hash>）：
+/// 读的时候带着这次请求的登录信息向服务器要那一版（hash 不符时服务器答 409，不会拿到别的版本）。
+/// 地址带 v=hash：服务器给长期缓存，浏览器存在自己的 HTTP 缓存里，再打开不用重新下载
+async function remoteBlob(key: string, init: RequestInit, range?: { offset: number; length: number }): Promise<Blob | null> {
+  const [, id, hash] = key.split("/");
+  const headers = new Headers();
+  for (const [k, v] of new Headers(init.headers)) if (/^(authorization|x-ardelva(-.*)?)$/i.test(k)) headers.set(k, v);
+  if (range) headers.set("range", `bytes=${range.offset}-${range.offset + range.length - 1}`);
+  let res: Response;
+  try {
+    res = await fetch("/api/notes/raw?" + new URLSearchParams({ id, hash, v: hash, download: "1" }), { headers, signal: init.signal });
+  } catch (e) {
+    if (init.signal?.aborted) throw e;
+    throw new Error("这个附件只在服务器上，联网后才能打开");
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(res.status === 409 ? "附件已更新，稍后同步完再打开" : "读取服务器上的附件失败");
+  if (range) {
+    const blob = await res.blob();
+    return res.status !== 206 ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
+  }
+  // 整份下载：边收边报告进度（界面显示「正在从服务器下载 x / y」）
+  const total = Number(res.headers.get("content-length")) || null;
+  const type = res.headers.get("content-type") || "";
+  if (!res.body) return res.blob();
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let loaded = 0, last = 0;
+  reportRemoteProgress({ id, loaded, total });
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    loaded += value.byteLength;
+    if (Date.now() - last > 250) { last = Date.now(); reportRemoteProgress({ id, loaded, total }); }
+  }
+  reportRemoteProgress({ id, loaded, total, done: true });
+  return new Blob(parts as BlobPart[], { type });
+}
+
+/// 整份取过的服务器附件存进浏览器的 Cache Storage（按知识库分开，键里有 hash，新版本不会读到旧的）：
+/// 演示文稿这类要整份读的文件，第二次打开不用再下载。浏览器空间不够时会自己清掉，清掉了就再向服务器要
+async function cachedRemoteBlob(vault: string | undefined, key: string, init: RequestInit, range?: { offset: number; length: number }) {
+  const cache = vault && typeof caches !== "undefined" ? await caches.open(vault + ".remote").catch(() => null) : null;
+  const url = "/remote-cache/" + key;
+  const hit = await cache?.match(url).catch(() => undefined);
+  if (hit) {
+    const blob = await hit.blob();
+    return range ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
+  }
+  const blob = await remoteBlob(key, init, range);
+  if (blob && cache && !range) {
+    const id = key.split("/")[1];
+    for (const old of await cache.keys().catch(() => [])) if (new URL(old.url).pathname.startsWith("/remote-cache/remote/" + id + "/")) await cache.delete(old);
+    await cache.put(url, new Response(blob, { headers: { "content-type": blob.type || "application/octet-stream" } })).catch(() => {});
+  }
+  return blob;
 }
 
 export async function localRequestCore(user: string, path: string, init: RequestInit, timeZone: string) {

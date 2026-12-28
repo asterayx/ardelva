@@ -67,3 +67,16 @@ test("Deepgram 使用前 50 个服务端提示，按模型选参数，关闭提�
   assert.equal(await recognize(), "青岚");
   assert.equal(calls[2].searchParams.has("keywords"), false);
 });
+
+test("翻译保留标签原文：占位符换回，漏掉的补在最后，流式分段也能换回", async () => {
+  const { maskTags, unmaskTags, tagUnmasker } = await import("../src/assist");
+  const m = maskTags("# 想法\n\n每个项目结束后复盘。（#项目/甲）\n\n#灵感 #2026 颜色 #a1b2c3");
+  assert.deepEqual(m.tags, ["#项目/甲", "#灵感"]);
+  assert.equal(m.text, "# 想法\n\n每个项目结束后复盘。（⟦T1⟧）\n\n⟦T2⟧ #2026 颜色 #a1b2c3");
+  assert.equal(unmaskTags("Retro. (⟦T1⟧)\n\n⟦T2⟧ #2026", m.tags), "Retro. (#项目/甲)\n\n#灵感 #2026");
+  // 模型把第二个占位符丢了：标签补在最后一行
+  assert.equal(unmaskTags("Retro. (⟦T1⟧)", m.tags), "Retro. (#项目/甲)\n\n#灵感");
+  const live = tagUnmasker(m.tags);
+  const parts = ["Retro ⟦", "T1", "⟧ and ⟦T2⟧", " done ⟦"].map((d) => live.push(d)).join("") + live.flush();
+  assert.equal(parts, "Retro #项目/甲 and #灵感 done ⟦");
+});

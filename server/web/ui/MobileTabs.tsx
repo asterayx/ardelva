@@ -11,6 +11,7 @@ import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { lastConversationHref } from "./Conversations";
 import { errorText } from "./common";
+import { teamEmbed } from "../lib/teamEmbed";
 import { floatTip } from "../lib/pdfExports";
 
 const TODAY = "ardelva.todayJournal";
@@ -74,7 +75,8 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   useEffect(() => {
     if (here === "notes" && location !== "/spaces" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
   }, [here, onToday, location]);
-  if (keyboard) return null;
+  // App 里用 App 自己的底部图标
+  if (keyboard || teamEmbed) return null;
 
   const home: Record<Mode, () => string> = {
     notes: () => "/notes",

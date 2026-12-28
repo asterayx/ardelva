@@ -599,6 +599,19 @@
 "提交" = "Submit";
 
 
+/* MCP 服务器：保存前试连 */
+"正在连接…" = "Connecting…";
+"仍然保存" = "Save anyway";
+"连不上「%@」" = "Can't connect to %@";
+"保存后助理用不了它的工具，直到它能连上。" = "If you save it, the assistant can't use its tools until it connects.";
+
 // 团队实时网页视图
 "尚未连接云端服务器" = "Not connected to cloud server";
 "登录后即可使用团队消息与音视频通话" = "Sign in to use team messaging and calls";
+"打不开团队" = "Can't open Team";
+"服务器没有接受登录，请稍后重试" = "The server didn't accept the sign-in. Try again later.";
+"%@ 来电" = "%@ is calling";
+"正在通话：%@" = "In a call: %@";
+"%lld 条未读" = "%lld unread";
+"返回" = "Back";
+"查看" = "View";

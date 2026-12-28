@@ -247,9 +247,13 @@ struct CustomToolEditView: View {
 
 struct MCPServerEditView: View {
     @Environment(AppStore.self) private var store
+    @Environment(CloudSession.self) private var cloud
     @Environment(\.dismiss) private var dismiss
     @State private var draft: MCPServer
     @State private var token: String?
+    @State private var checking = false
+    /// 试连失败的原因：弹窗问要不要仍然保存
+    @State private var problem: String?
     init(original: MCPServer) {
         _draft = State(initialValue: original)
     }
@@ -305,12 +309,39 @@ struct MCPServerEditView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
-                    store.upsertMCPServer(draft, token: token?.trimmingCharacters(in: .whitespacesAndNewlines))
-                    dismiss()
-                }
-                .disabled(draft.url.isEmpty)
+                Button(checking ? "正在连接…" : "保存") { Task { await save() } }
+                    .disabled(draft.url.isEmpty || checking)
             }
         }
+        .alert(String(localized: "连不上「\(draft.name)」"), isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("仍然保存") { commit() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text((problem ?? "") + "\n\n" + String(localized: "保存后助理用不了它的工具，直到它能连上。"))
+        }
+    }
+
+    /// 和网页一样：保存前先让服务器试连（列一次工具），连不上说明原因，用户确认后才保存
+    private func save() async {
+        guard !draft.isDefaultSearch, let api = cloud.api else { return commit() }
+        struct Body: Encodable { var id: UUID; var url: String; var headers: String; var key: String? }
+        checking = true
+        defer { checking = false }
+        do {
+            try await api.perform("POST", "/config/mcp-test", body: Body(id: draft.id, url: draft.url.trimmingCharacters(in: .whitespaces),
+                                                                         headers: draft.headers, key: token?.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                  timeout: 25)
+            commit()
+        } catch CloudError.http(404, _) {
+            // 旧版服务器没有试连接口：照旧直接保存
+            commit()
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func commit() {
+        store.upsertMCPServer(draft, token: token?.trimmingCharacters(in: .whitespacesAndNewlines))
+        dismiss()
     }
 }
