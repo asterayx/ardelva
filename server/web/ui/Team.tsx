@@ -2004,7 +2004,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         {channel && channel.kind !== "dm" && !displayError && !deniedInfo && (
           <button
             type="button"
-            className="team-header-pill"
+            className="team-header-pill team-header-members"
             title={t("查看群成员与设置")}
             onClick={() => setSettingsOpen(true)}
           >
@@ -2030,7 +2030,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
               onClick={() => void launchHuddle("group_meeting")}
             >
               <Phone size={13} />
-              <span>{liveMeetingId ? t("加入通话") : t("Huddle")}</span>
+              <span className="team-header-pill-label">{liveMeetingId ? t("加入通话") : t("Huddle")}</span>
             </button>
           )
         )}

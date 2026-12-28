@@ -1,4 +1,4 @@
-/* 团队一级模块（对标 Slack 信息密度与交互质感，遵循 Ardelva 暖灰 + 青色调色板） */
+/* 团队一级模块（对标 Slack 信息密度与交互质感，遵循 Ardelva 暖灰 + 青色调色板与设计刻度） */
 .team-side { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 12px; }
 .team-side-head { display: flex; align-items: center; gap: 6px; padding: 2px 2px 4px; }
 .team-org-select { flex: 1; min-width: 0; height: var(--compact-h); font-size: var(--fs-sm); font-weight: 600; }
@@ -7,10 +7,10 @@
 
 /* 侧栏分组（置顶 / 群组 / 私聊） */
 .team-side-sections { display: flex; flex-direction: column; gap: 8px; }
-.team-side-sec { display: flex; flex-direction: column; gap: 1px; }
+.team-side-sec { display: flex; flex-direction: column; gap: 2px; }
 .team-side-sec-head {
   display: flex; align-items: center; justify-content: space-between; gap: 4px;
-  padding: 4px 6px 3px 4px;
+  padding: 4px 6px 2px 4px;
 }
 .team-side-sec-toggle {
   display: inline-flex; align-items: center; gap: 4px; flex: 1; min-width: 0;
@@ -23,9 +23,9 @@
 .team-side-sec-add { opacity: .7; }
 .team-side-sec-add:hover { opacity: 1; }
 
-.team-ch-list { display: flex; flex-direction: column; gap: 1px; }
+.team-ch-list { display: flex; flex-direction: column; gap: 2px; }
 .team-ch-row {
-  display: flex; align-items: center; gap: 9px;
+  display: flex; align-items: center; gap: 8px;
   padding: 6px 8px; border-radius: var(--r-md);
   color: var(--ink-2); text-decoration: none; cursor: pointer;
   border: 0; background: transparent; width: 100%; text-align: left;
@@ -56,11 +56,11 @@
   border-radius: 50%; background: var(--ok); border: 2px solid var(--panel);
 }
 .team-ch-row.active .team-online-dot { border-color: var(--action-bg); }
-.team-ch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.team-ch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .team-ch-top { display: flex; align-items: center; gap: 4px; }
 .team-ch-name {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--fs-sm); font-weight: 500; line-height: 1.3;
+  font-size: var(--fs-sm); font-weight: 500; line-height: var(--lh-tight);
 }
 .team-self-tag {
   font-size: var(--fs-2xs); font-weight: 500; color: var(--ink-3); flex: none;
@@ -68,13 +68,13 @@
 }
 .team-ch-row.active .team-self-tag { color: var(--action); background: color-mix(in srgb, var(--action) 12%, transparent); }
 .team-ch-time { font-size: var(--fs-2xs); color: var(--ink-3); flex: none; font-variant-numeric: tabular-nums; }
-.team-ch-sub { display: flex; align-items: center; gap: 5px; }
+.team-ch-sub { display: flex; align-items: center; gap: 6px; }
 .team-ch-preview {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: var(--fs-xs); color: var(--ink-3); line-height: 1.35;
+  font-size: var(--fs-xs); color: var(--ink-3); line-height: var(--lh-snug);
 }
 .team-badge {
-  min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-full);
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--r-full);
   background: var(--action); color: var(--card); font-size: var(--fs-2xs); font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   font-variant-numeric: tabular-nums;
@@ -91,19 +91,19 @@
 .av-5 { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color: var(--warn); }
 
 /* 主内容区 */
-.team-page { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); position: relative; }
-.team-chat-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
+.team-page { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--bg); position: relative; }
+.team-chat-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; position: relative; }
 .team-header-pill {
-  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px;
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
   border-radius: var(--r-md); border: 1px solid var(--hairline); background: var(--card);
-  color: var(--ink-2); font-size: var(--fs-xs); font-weight: 500; cursor: pointer;
+  color: var(--ink-2); font-size: var(--fs-xs); font-weight: 500; cursor: pointer; flex: none;
   transition: background .12s, border-color .12s, color .12s;
 }
 .team-header-pill:hover { background: var(--fill-hover); border-color: var(--hairline-strong); color: var(--ink); }
 .team-header-pill.live { border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, var(--card)); }
 
 .team-announcement {
-  padding: 7px 20px; background: color-mix(in srgb, var(--action) 7%, var(--card)); color: var(--ink-2);
+  padding: 8px 20px; background: color-mix(in srgb, var(--action) 7%, var(--card)); color: var(--ink-2);
   font-size: var(--fs-xs); border-bottom: 1px solid var(--hairline);
   display: flex; align-items: center; gap: 6px;
 }
@@ -111,7 +111,7 @@
   display: flex; align-items: center; gap: 8px; padding: 8px 20px;
   border-bottom: 1px solid var(--hairline); background: var(--card);
 }
-.team-search-bar input { flex: 1; }
+.team-search-bar input { flex: 1; min-width: 0; }
 .team-search-results {
   max-height: 240px; overflow-y: auto; border-bottom: 1px solid var(--hairline);
   background: var(--card); padding: 8px 20px; display: flex; flex-direction: column; gap: 6px;
@@ -125,7 +125,7 @@
 
 /* Slack 风格全宽左对齐消息流 */
 .team-feed {
-  flex: 1; min-height: 0; overflow-y: auto; padding: 14px 0 22px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 14px 0 22px;
   display: flex; flex-direction: column; gap: 0;
   overscroll-behavior-y: contain;
 }
@@ -155,7 +155,7 @@
 }
 .team-channel-hero-title {
   margin: 0; font-size: var(--fs-2xl); font-weight: 700; color: var(--ink);
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; line-height: 1.3;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; line-height: var(--lh-tight);
 }
 .team-channel-hero-desc {
   margin: 0; font-size: var(--fs-sm); color: var(--ink-2); line-height: var(--lh-normal); max-width: 680px;
@@ -164,7 +164,7 @@
   display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px;
 }
 .team-channel-hero-tip {
-  display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px;
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px;
   border-radius: var(--r-full); background: var(--card); border: 1px solid var(--hairline);
   font-size: var(--fs-xs); color: var(--ink-2);
 }
@@ -192,23 +192,23 @@
 
 .team-sys-msg {
   align-self: center; font-size: var(--fs-xs); color: var(--ink-3); margin: 6px 20px;
-  background: var(--fill-subtle); padding: 3px 12px; border-radius: var(--r-full);
+  background: var(--fill-subtle); padding: 4px 12px; border-radius: var(--r-full);
 }
 
 /* 消息行（Slack 左对齐紧凑流式排布） */
 .team-msg {
-  display: flex; align-items: flex-start; gap: 11px; position: relative;
-  padding: 7px 24px 6px; width: 100%;
+  display: flex; align-items: flex-start; gap: 12px; position: relative;
+  padding: 8px 24px 6px; width: 100%;
   transition: background .1s;
 }
-.team-msg.grouped { padding-top: 2px; padding-bottom: 3px; }
+.team-msg.grouped { padding-top: 2px; padding-bottom: 4px; }
 .team-msg:hover { background: var(--fill-subtle); }
 .team-msg-gutter {
   width: 36px; flex: none; display: flex; align-items: flex-start; justify-content: center;
-  padding-top: 1px;
+  padding-top: 2px;
 }
 .team-msg-gutter-time {
-  opacity: 0; font-size: 10.5px; color: var(--ink-3); line-height: 22px;
+  opacity: 0; font-size: var(--fs-2xs); color: var(--ink-3); line-height: 22px;
   font-variant-numeric: tabular-nums; user-select: none; transition: opacity .1s;
 }
 .team-msg:hover .team-msg-gutter-time, .team-msg:focus-within .team-msg-gutter-time { opacity: 1; }
@@ -219,8 +219,8 @@
   font-size: var(--fs-md); font-weight: 700; color: var(--ink);
 }
 .team-msg-avatar[class*="av-"] { border-color: transparent; }
-.team-msg-content { flex: 1; min-width: 0; max-width: 860px; display: flex; flex-direction: column; gap: 3px; }
-.team-msg-meta { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-xs); color: var(--ink-3); line-height: 1.3; }
+.team-msg-content { flex: 1; min-width: 0; max-width: 860px; display: flex; flex-direction: column; gap: 4px; }
+.team-msg-meta { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-xs); color: var(--ink-3); line-height: var(--lh-tight); }
 .team-msg-meta strong { color: var(--ink); font-size: var(--fs-md); font-weight: 700; }
 .team-msg-time { font-size: var(--fs-2xs); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .team-msg-edited { font-size: var(--fs-2xs); color: var(--ink-3); }
@@ -228,21 +228,21 @@
 /* 保留 .team-msg-bubble 类名，但采用 Slack 扁平正文排版（无臃肿气泡框） */
 .team-msg-bubble {
   padding: 0; border-radius: 0; background: transparent; border: 0;
-  color: var(--ink); font-size: var(--fs-md); line-height: 1.55; word-break: break-word;
+  color: var(--ink); font-size: var(--fs-md); line-height: var(--lh-normal); word-break: break-word;
 }
-.team-msg-bubble p { margin: 0 0 5px; }
+.team-msg-bubble p { margin: 0 0 6px; }
 .team-msg-bubble p:last-child { margin-bottom: 0; }
 .team-msg-bubble a { color: var(--link); text-decoration: none; }
 .team-msg-bubble a:hover { text-decoration: underline; }
 .team-msg-bubble code {
-  font-family: var(--mono); font-size: 0.88em; padding: 1px 5px;
+  font-family: var(--mono); font-size: var(--fs-xs); padding: 2px 6px;
   border-radius: var(--r-xs); background: var(--inline-code-bg);
   border: 1px solid color-mix(in srgb, var(--hairline) 80%, transparent);
 }
 .team-msg-bubble pre {
   overflow-x: auto; padding: 10px 12px; margin: 6px 0;
   border-radius: var(--r-md); background: var(--code-bg);
-  border: 1px solid var(--hairline); font-size: var(--fs-xs); line-height: 1.5;
+  border: 1px solid var(--hairline); font-size: var(--fs-xs); line-height: var(--lh-snug);
 }
 .team-msg-bubble pre code { padding: 0; border: 0; background: transparent; }
 .team-msg-bubble blockquote {
@@ -251,12 +251,12 @@
 }
 .team-msg-bubble ul, .team-msg-bubble ol { margin: 4px 0; padding-left: 20px; }
 .team-msg-bubble li { margin: 2px 0; }
-.team-msg-recalled { font-style: italic; color: var(--ink-3); font-size: var(--fs-sm); padding: 1px 0; }
+.team-msg-recalled { font-style: italic; color: var(--ink-3); font-size: var(--fs-sm); padding: 2px 0; }
 
 .team-reply-quote {
   display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%;
   font-size: var(--fs-xs); color: var(--ink-2); border-left: 3px solid var(--action);
-  padding: 3px 10px; margin-bottom: 4px; background: var(--fill-subtle);
+  padding: 4px 10px; margin-bottom: 4px; background: var(--fill-subtle);
   border-radius: 0 var(--r-sm) var(--r-sm) 0;
 }
 .team-reply-quote strong { color: var(--ink); font-weight: 600; flex: none; }
@@ -264,13 +264,13 @@
 
 .team-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .team-att-img {
-  max-width: 320px; max-height: 240px; border-radius: var(--r-lg);
+  max-width: min(320px, 100%); max-height: 240px; border-radius: var(--r-lg);
   border: 1px solid var(--hairline); display: block; object-fit: cover;
   box-shadow: var(--shadow-1); transition: transform .15s, box-shadow .15s;
 }
 .team-att-img:hover { box-shadow: var(--shadow-2); }
 .team-att-file {
-  display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; max-width: 100%;
   border-radius: var(--r-md); border: 1px solid var(--hairline); background: var(--card);
   color: var(--ink); font-size: var(--fs-xs); text-decoration: none;
   transition: border-color .12s, background .12s;
@@ -279,7 +279,7 @@
 .team-att-file small { color: var(--ink-3); }
 
 /* 表情回应胶囊（Slack Reactions） */
-.team-reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 5px; }
+.team-reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .team-react-pill {
   display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px;
   border-radius: var(--r-full); border: 1px solid var(--hairline); background: var(--card);
@@ -292,7 +292,7 @@
 /* 悬浮快捷操作条（Slack Hover Action Pill） */
 .team-msg-actions {
   opacity: 0; pointer-events: none; transition: opacity .1s;
-  display: flex; align-items: center; gap: 1px;
+  display: flex; align-items: center; gap: 2px;
   position: absolute; top: -14px; right: 24px; z-index: 5;
   background: var(--card); border: 1px solid var(--hairline);
   border-radius: var(--r-md); padding: 2px 4px; box-shadow: var(--shadow-2);
@@ -303,7 +303,7 @@
 /* 跳回底部浮动提示胶囊 */
 .team-jump-bottom {
   position: absolute; right: 24px; bottom: 12px; z-index: 10;
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 12px; border-radius: var(--r-full);
   background: var(--card); border: 1px solid var(--hairline-strong);
   color: var(--ink); font-size: var(--fs-xs); font-weight: 600;
@@ -315,11 +315,11 @@
 /* Slack 风格一体式富输入框 */
 .team-composer {
   padding: 8px 20px 14px; background: var(--bg);
-  display: flex; flex-direction: column; gap: 6px; position: relative;
+  display: flex; flex-direction: column; gap: 6px; position: relative; min-width: 0;
 }
 .team-composer-box {
   border: 1px solid var(--hairline-strong); border-radius: var(--r-xl);
-  background: var(--card); display: flex; flex-direction: column;
+  background: var(--card); display: flex; flex-direction: column; min-width: 0;
   transition: border-color .15s, box-shadow .15s;
   box-shadow: var(--shadow-1);
 }
@@ -339,20 +339,20 @@
 }
 .team-composer-input-wrap { padding: 8px 12px 4px; display: flex; }
 .team-composer textarea {
-  flex: 1; width: 100%; min-height: 24px; max-height: 180px; resize: none;
+  flex: 1; width: 100%; min-width: 0; min-height: 24px; max-height: 180px; resize: none;
   padding: 2px 0; border: 0; outline: none;
-  background: transparent; color: var(--ink); font: inherit; font-size: var(--fs-md); line-height: 1.5;
+  background: transparent; color: var(--ink); font: inherit; font-size: var(--fs-md); line-height: var(--lh-snug);
 }
 .team-composer textarea::placeholder { color: var(--ink-3); }
 .team-composer-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 4px 8px 7px 8px;
+  padding: 4px 8px 8px 8px;
 }
 .team-composer-tools { display: flex; align-items: center; gap: 2px; position: relative; }
 .team-composer-tools .icon-btn.sm { width: 30px; height: 30px; border-radius: var(--r-sm); color: var(--ink-2); }
 .team-composer-tools .icon-btn.sm:hover { color: var(--ink); background: var(--fill-hover); }
 .team-composer-sep { width: 1px; height: 16px; background: var(--hairline); margin: 0 4px; }
-.team-composer-right { display: flex; align-items: center; gap: 10px; }
+.team-composer-right { display: flex; align-items: center; gap: 10px; flex: none; }
 .team-composer-hint { font-size: var(--fs-2xs); color: var(--ink-3); user-select: none; }
 .team-emoji-pop {
   position: absolute; bottom: calc(100% + 6px); left: 0;
@@ -367,7 +367,7 @@
 }
 .team-mention-item {
   display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none;
-  padding: 7px 9px; border-radius: var(--r-sm); text-align: left; cursor: pointer;
+  padding: 6px 10px; border-radius: var(--r-sm); text-align: left; cursor: pointer;
   color: var(--ink); font-size: var(--fs-sm);
 }
 .team-mention-item:hover, .team-mention-item.selected { background: var(--action-bg); color: var(--action); }
@@ -421,7 +421,7 @@
 }
 .team-admin-row:first-of-type { border-top: 0; }
 .team-modal-list { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; margin: 8px 0; }
-.team-modal-check { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: var(--r-sm); cursor: pointer; }
+.team-modal-check { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: var(--r-sm); cursor: pointer; }
 .team-modal-check:hover { background: var(--fill-hover); }
 
 .team-ch-live {
@@ -497,18 +497,20 @@
 }
 
 @media (max-width: 820px) {
+  .team-header-members, .team-header-pill-label { display: none; }
+  .team-header-pill { padding: 0 8px; }
   .team-feed { padding: 10px 0 14px; }
-  .team-msg { padding: 6px 12px 5px; gap: 9px; }
+  .team-msg { padding: 6px 12px 6px; gap: 8px; }
   .team-msg-gutter { width: 32px; }
   .team-msg-avatar { width: 32px; height: 32px; font-size: var(--fs-sm); }
   .team-channel-hero { padding: 14px 14px 12px; }
   .team-date-divider, .team-unread-divider { margin-inline: 12px; }
   .team-call-card, .team-ai-card { margin-inline: 12px; }
   .team-composer { padding: 6px 10px 10px; }
-  .team-composer textarea { font-size: 16px; }
+  .team-composer textarea { font-size: var(--fs-xl); }
   .team-composer-hint, .team-composer-fmt { display: none; }
   .team-jump-bottom { right: 12px; }
   .team-scroll { padding: 12px 14px 20px; }
-  .team-msg-actions { opacity: 1; pointer-events: auto; position: static; margin-top: 4px; box-shadow: none; align-self: flex-start; }
+  .team-msg-actions { opacity: 1; pointer-events: auto; position: static; flex-wrap: wrap; margin-top: 4px; box-shadow: none; align-self: flex-start; }
   .team-inbox-item { flex-direction: column; }
 }
