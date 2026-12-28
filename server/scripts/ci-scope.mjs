@@ -66,7 +66,7 @@ const byPath = [
   [/^server\/test\/upgrade\.mjs$/, ['upgrade']],
   [/^server\/test\/web-session\.mjs$/, ['session']],
   [/^server\/test\/library-startup\.mjs$/, ['library','web']],
-  [/^server\/test\/(folder-ui-e2e|first-sync-files-later|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
+  [/^server\/test\/(folder-ui-e2e|first-sync-files-later|large-attachment-remote|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
   [/^server\/test\/web-(meeting|concurrency|workflows)\.mjs$/, ['workflows']],
   [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],

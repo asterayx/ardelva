@@ -3,12 +3,22 @@ import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
 import { coordinateSync, UnloadingAbort, isNavigationAbort } from "./syncLease";
 import { syncTables } from "./deviceService";
-import { syncDocuments } from "./replicaNotes";
+import { syncDocuments, isRemoteKey } from "./replicaNotes";
 import { warmOfflineShell } from "./offlineShell";
 import type { SyncState } from "../../core/sync";
 import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
 
 const LATER_BATCH=4*1024*1024;
+/// 网页不下载超过这个大小的附件：只在本机登记，内容留在服务器，打开时再取（浏览器存储有限，首次同步也不用等它）
+const REMOTE_OVER=8*1024*1024;
+/// 只在服务器上的附件（blob_key 为 remote/<id>/<hash>）：按记下的那一版向服务器要
+async function serverBlob(key:string){
+  const [,id,hash]=key.split("/");
+  const headers=new Headers(); auth.headers(headers);
+  const res=await fetch("/api/notes/raw?"+new URLSearchParams({id,hash,download:"1"}),{headers,cache:"no-store"});
+  if (!res.ok) throw Error(res.status===409?"附件已更新，稍后同步完再试":"读取服务器上的附件失败（"+res.status+"）");
+  return res.blob();
+}
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
@@ -94,6 +104,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     const sql=sqlAdapter(db);
     const writes=new Map<string,unknown>();
     const readBlob=async(key:string)=>{
+      if (isRemoteKey(key)) return serverBlob(key);
       const data=await withLibrary(user,store=>store.read(key));
       if (!(data instanceof Blob)) throw Error("本机附件缺失");
       return data;
@@ -104,7 +115,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     // 之后每轮最多下这么多附件就提交一次，再拉一次：附件下载期间别处新写的笔记也能很快出现
     const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
       if (valid()) useReplica.setState(s=>({received:s.received+1}));
-    },filesLater,LATER_BATCH);
+    },filesLater,LATER_BATCH,REMOTE_OVER);
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
     const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {
@@ -300,7 +311,7 @@ export async function backupDevice(recoveryOnly=false) {
       zip.add("library.sqlite",bytes);
       for(const r of sql.exec("SELECT path,content,blob_key FROM notes WHERE deleted=0 AND kind!='dir'").toArray()){
         if (r.blob_key) {
-          const blob=await store.read(String(r.blob_key));
+          const blob=isRemoteKey(r.blob_key) ? await serverBlob(String(r.blob_key)) : await store.read(String(r.blob_key));
           if (!(blob instanceof Blob)) throw Error("附件缺失，备份未完成");
           zip.add("files/"+String(r.path),new Uint8Array(await blob.arrayBuffer()));
         } else zip.add("files/"+String(r.path),String(r.content??""));

@@ -1,0 +1,90 @@
+// 网页个人知识库不下载大附件（personalSync 的 REMOTE_OVER，8 MB）：只在本机登记，内容留在服务器。
+// 文件列表里照样有它；打开时带着那一版的 hash 向服务器要；断网时说明原因；改名照常同步，不会被当成本机删了。
+import assert from "node:assert/strict";
+import { startDevServer, launchBrowser } from "./embed/host.mjs";
+
+const dev = await startDevServer(19256, "large-remote", {}, "PERSONAL_STORAGE=sync\n");
+const browser = await launchBrowser();
+const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1280, height: 800 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+const big = new Uint8Array(9 * 1024 * 1024).map((_, i) => i % 251);
+const put = async (path, body, type) => {
+  const res = await fetch(`${dev.base}/api/notes/blob?path=${encodeURIComponent(path)}&baseRev=0`, {
+    method: "PUT", headers: { authorization: `Bearer ${dev.token}`, "content-type": type }, body,
+  });
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  return JSON.parse(text).note;
+};
+try {
+  await dev.api("PUT", "/notes/file", { path: "资料/说明.md", baseRev: 0, content: "# 说明\n\n[录屏](录屏.mp4)\n" });
+  await put("资料/图.png", new Uint8Array([137, 80, 78, 71, 1, 2, 3]), "image/png");
+  const video = await put("资料/录屏.mp4", big, "video/mp4");
+
+  const raw = [];
+  let offline = false;
+  await page.route(/\/api\/notes\/raw\?/, (route) => {
+    raw.push(new URL(route.request().url()).searchParams.get("id"));
+    return offline ? route.abort("internetdisconnected") : route.continue();
+  });
+  await page.goto(dev.base + "/notes");
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await page.getByRole("button", { name: "进入", exact: true }).click();
+  await page.locator(".notes-home").getByText("资料", { exact: true }).waitFor({ timeout: 30000 });
+
+  const local = (expr, arg) => page.evaluate(async ([expr, arg]) => {
+    const { api, libraryFetch, auth } = await import("/web/lib/api.ts");
+    return new Function("api", "libraryFetch", "auth", "arg", `return (async () => { ${expr} })()`)(api, libraryFetch, auth, arg);
+  }, [expr, arg]);
+  const listed = () => local(`return JSON.stringify(await api("GET", "/notes"));`);
+  let list;
+  for (let i = 0; i < 60; i++) {
+    list = await listed();
+    if (list.includes("资料/图.png") && list.includes("资料/录屏.mp4")) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  assert.ok(list.includes("资料/录屏.mp4"), "大附件在本机列表里");
+  assert.ok(list.includes("资料/图.png"), "小附件照常下载");
+  assert.ok(!raw.includes(video.id), "同步时没有下载大附件");
+
+  // 打开：向服务器要那一版
+  const read = (range) => local(`
+    const h = new Headers(); auth.headers(h);
+    if (arg.range) h.set("range", arg.range);
+    const res = await libraryFetch("/notes/raw?id=" + encodeURIComponent(arg.id), { headers: h });
+    const buf = new Uint8Array(await res.arrayBuffer());
+    return { status: res.status, size: buf.length, head: [...buf.slice(0, 4)], text: buf.length < 500 ? new TextDecoder().decode(buf) : "" };
+  `, { id: video.id, range });
+  const whole = await read();
+  assert.equal(whole.status, 200, whole.text);
+  assert.equal(whole.size, big.length);
+  assert.deepEqual(whole.head, [0, 1, 2, 3]);
+  assert.ok(raw.includes(video.id), "打开时才向服务器要");
+  const part = await read("bytes=251-254");
+  assert.equal(part.status, 206);
+  assert.deepEqual(part.head, [0, 1, 2, 3], "按范围读");
+
+  // 断网：说明要联网
+  offline = true;
+  await assert.rejects(read(), /联网后才能打开/, "断网时说明要联网");
+  offline = false;
+
+  // 改名：照常同步，服务器上的文件还在、内容不变
+  const meta = JSON.parse(list).notes?.find?.((n) => n.path === "资料/录屏.mp4") ?? video;
+  await local(`await api("POST", "/notes/move", { id: arg.id, from: "资料/录屏.mp4", baseRev: arg.rev, to: "资料/录屏-改名.mp4" });`, { id: meta.id, rev: meta.rev });
+  let server;
+  for (let i = 0; i < 60; i++) {
+    server = await dev.api("GET", "/notes/file?id=" + encodeURIComponent(video.id)).catch(() => null);
+    if (server?.note?.path === "资料/录屏-改名.mp4") break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  assert.equal(server?.note?.path, "资料/录屏-改名.mp4", "改名同步到服务器");
+  assert.equal(server.note.hash, video.hash, "服务器上的内容没变");
+  assert.equal((await read()).size, big.length, "改名后照样能打开");
+  assert.deepEqual(errors, []);
+  console.log("large-attachment-remote: 大附件只登记不下载、打开时向服务器要、断网说明原因、改名照常同步 OK");
+} finally {
+  await browser.close();
+  dev.stop();
+}

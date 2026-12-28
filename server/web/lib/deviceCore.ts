@@ -336,9 +336,14 @@ export async function executeLocalCore(
   const writes = new Map<string, unknown>();
   const bucket = {
     async get(key: string, opts?: { range?: { offset: number; length: number } }) {
-      let blob = (writes.has(key) ? writes.get(key) : await store.read(key)) as Blob | undefined;
       const range = opts?.range;
-      if (blob && range) blob = blob.slice(range.offset, range.offset + range.length, blob.type);
+      let blob: Blob | null | undefined;
+      if (key.startsWith("remote/") && !writes.has(key)) {
+        blob = await remoteBlob(key, init, range);
+      } else {
+        blob = (writes.has(key) ? writes.get(key) : await store.read(key)) as Blob | undefined;
+        if (blob && range) blob = blob.slice(range.offset, range.offset + range.length, blob.type);
+      }
       return blob ? { httpMetadata: { contentType: blob.type }, body: blob.stream(), arrayBuffer: () => blob.arrayBuffer(), text: () => blob.text() } : null;
     },
     async put(key: string, data: BlobPart, meta?: { httpMetadata?: { contentType: string } }) {
@@ -479,6 +484,26 @@ export async function withLibrary<T>(user: string, work: (store: Store) => Promi
       catch (e) { if (!(e instanceof StaleSnapshot)) throw e; }
     }
   } finally { db.close(); }
+}
+
+/// 只登记在本机、内容留在服务器的大附件（同步时超过大小的不下载，blob_key 为 remote/<id>/<hash>）：
+/// 读的时候带着这次请求的登录信息向服务器要那一版（hash 不符时服务器答 409，不会拿到别的版本）
+async function remoteBlob(key: string, init: RequestInit, range?: { offset: number; length: number }): Promise<Blob | null> {
+  const [, id, hash] = key.split("/");
+  const headers = new Headers();
+  for (const [k, v] of new Headers(init.headers)) if (/^(authorization|x-ardelva(-.*)?)$/i.test(k)) headers.set(k, v);
+  if (range) headers.set("range", `bytes=${range.offset}-${range.offset + range.length - 1}`);
+  let res: Response;
+  try {
+    res = await fetch("/api/notes/raw?" + new URLSearchParams({ id, hash, download: "1" }), { headers, signal: init.signal });
+  } catch (e) {
+    if (init.signal?.aborted) throw e;
+    throw new Error("这个附件只在服务器上，联网后才能打开");
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(res.status === 409 ? "附件已更新，稍后同步完再打开" : "读取服务器上的附件失败（" + res.status + "）");
+  const blob = await res.blob();
+  return range && res.status !== 206 ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
 }
 
 export async function localRequestCore(user: string, path: string, init: RequestInit, timeZone: string) {

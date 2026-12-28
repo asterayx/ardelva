@@ -58,6 +58,7 @@ case "${1:-}" in
   library)
     node test/library-startup.mjs
     node test/first-sync-files-later.mjs
+    node test/large-attachment-remote.mjs
     ONLY_SYNC=1 node test/personal-storage-audit.mjs
     node test/dav-web.mjs
     npm run test:folder-ui

@@ -8,11 +8,13 @@ import type { NoteMeta } from "../../src/notes/types";
 import { sqlAdapter } from "./device";
 
 type Row = { id:string; path:string; kind:string; size:number; hash:string; rev:number; blob_key:string|null; icon:string|null };
-type File = { source?:Row; body?:string; blob?:Blob; hash:string; dir:boolean };
+/// remote：大附件只登记、不下载，内容留在服务器（blob_key 用 remote/ 开头，读的时候向服务器要）
+type File = { source?:Row; body?:string; blob?:Blob; remote?:true; hash:string; dir:boolean };
+export const isRemoteKey=(key:unknown)=>typeof key==="string" && key.startsWith("remote/");
 type Remote = (path:string,init:RequestInit)=>Promise<Response>;
 
 export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
-  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void,filesLater=false,laterBudget?:number) {
+  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void,filesLater=false,laterBudget?:number,remoteOver=Infinity) {
   const sql = sqlAdapter(db);
   const before = sql.exec("SELECT id,path,kind,hash,size,rev,blob_key,icon FROM notes WHERE deleted=0").toArray() as Row[];
   const files = new Map<string,File>(before.map(r => [r.path,{source:r,hash:r.hash,dir:r.kind==="dir"}]));
@@ -54,6 +56,13 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
       const body = await blob(files.get(req.from)!);
       response = await remote(req.path,{method:"PUT",body,headers:{"content-type":body.type||req.contentType}});
     } else if (req.kind==="download") {
+      const m=meta.get(req.to);
+      if (m && (m.size??0)>remoteOver) {
+        // 大附件不下载：登记成服务器上的文件，打开时再取
+        files.set(req.to,{dir:false,remote:true,hash:m.hash});
+        received();
+        return {status:200,written:true};
+      }
       response = await remote(req.path,{method:"GET"});
       if (response.ok) {
         const body = await response.blob();
@@ -157,8 +166,9 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     const text=e.kind==="md"?content(f):null;
     if (text!==null && await sha256Hex(text)!==e.hash) throw Error("笔记内容校验失败");
     const info=meta.get(e.path);
-    const key=e.kind==="file"?"device/"+e.id+"/"+e.hash:null;
-    if (key && old?.blob_key!==key) writes.set(key,await blob(f));
+    const remoteFile=f.remote || !f.blob && isRemoteKey(f.source?.blob_key);
+    const key=e.kind!=="file"?null:(remoteFile?"remote/":"device/")+e.id+"/"+e.hash;
+    if (key && old?.blob_key!==key && !remoteFile) writes.set(key,await blob(f));
     if (old?.blob_key && old.blob_key!==key) writes.set(old.blob_key,null);
     const now=info?.mtime ?? Date.now();
     const rev=Math.max(e.rev,Number(sql.exec("SELECT rev FROM notes WHERE id=?",e.id).toArray()[0]?.rev??0)+1);
