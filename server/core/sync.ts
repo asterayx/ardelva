@@ -82,6 +82,9 @@ export interface SyncStart {
   allowMassDelete?: boolean;
   /// 本机还没有、服务器上新来的附件先不下载，记进 state.later（笔记先能用）。下一轮不带这一项时再下载
   filesLater?: boolean;
+  /// 这一轮最多下载多少字节先前没下载的附件（state.later），至少一个；没给时全部下载。
+  /// 分批下载、每批提交一次，别处新写的笔记不必等全部附件下完才看得到
+  laterBudget?: number;
 }
 
 export interface SyncDone {
@@ -514,18 +517,28 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   function* fetchLater(): Run<void> {
     const local = scan();
     const byId = new Map([...local.values()].filter(f=>f.id).map(f=>[f.id,f]));
-    const files = Object.values(state.later ?? {});
+    const all = Object.values(state.later ?? {});
+    const budget = start.laterBudget ?? Infinity;
+    const files: LaterFile[] = [];
+    let total = 0;
+    for (const f of all) {
+      if (files.length && total + (f.size ?? 0) > budget) break;
+      files.push(f);
+      total += f.size ?? 0;
+    }
     // applyPage 只用到这几个字段（deleted 为假）
     yield* applyPage(files.map((f) => ({ ...f, deleted: false }) as NoteMeta), local, byId);
     // 下载时本机同路径刚好出现了文件（没写进去）：留到下次
     for (const f of files) if (deferred.has(f.path) && !state.entries[f.id]) (state.later ??= {})[f.id] = f;
   }
 
+  let fetched = false;
   try {
     do {
       again = false;
       yield* pull();
-      if (!filesLater && state.later && !deferred.size) yield* fetchLater();
+      // 每次同步只下一批，剩下的留给下一轮（调用方在 state.later 还有时接着同步）
+      if (!filesLater && !fetched && state.later && !deferred.size) { fetched = true; yield* fetchLater(); }
       yield* push();
     } while (again && !deferred.size);
   } catch (e) {

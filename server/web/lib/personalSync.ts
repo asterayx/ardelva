@@ -8,6 +8,8 @@ import { warmOfflineShell } from "./offlineShell";
 import type { SyncState } from "../../core/sync";
 import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
 
+const LATER_BATCH=4*1024*1024;
+
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
 type Stage = "lock" | "engine" | "local" | "manifest" | "file" | "tables" | "writer" | "commit";
@@ -99,9 +101,10 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     const initial=state??{seq:0,entries:{}};
     // 第一次同步先不下载附件：笔记、表格提交到本机后页面就能打开，附件在紧接着的下一轮下载
     const filesLater=snapshot.synced==null;
+    // 之后每轮最多下这么多附件就提交一次，再拉一次：附件下载期间别处新写的笔记也能很快出现
     const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
       if (valid()) useReplica.setState(s=>({received:s.received+1}));
-    },filesLater);
+    },filesLater,LATER_BATCH);
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
     const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {

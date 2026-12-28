@@ -77,7 +77,7 @@ function device(sv: Server, name: string) {
   let state: SyncState = { seq: 0, entries: {} };
   let allow = false;
   /// 同步一次。hook：每个请求发出、服务器答完之后调用（模拟「上传期间本机又改了」「断网」）
-  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>, opts: { filesLater?: boolean } = {}): Promise<SyncDone & { requests: SyncRequest[] }> => {
+  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>, opts: { filesLater?: boolean; laterBudget?: number } = {}): Promise<SyncDone & { requests: SyncRequest[] }> => {
     const run = runSync(fs, { state: structuredClone(state), allowMassDelete: allow, ...opts });
     const requests: SyncRequest[] = [];
     let step = run.next();
@@ -741,6 +741,37 @@ test("filesLater：下载前本机同路径出现了不同的文件，另存冲�
   assert.equal(b.paths().length, 2);
   await b.sync();
   assert.equal(live(sv).length, 2, "本机那份作为副本传上去");
+});
+
+test("先前没下载的附件按 laterBudget 分批下载：每轮一批，期间别处新写的笔记下一轮就到", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  for (let i = 0; i < 5; i++) a.put(`附件/${i}.bin`, new Uint8Array(10).fill(i));
+  a.put("附件/大.bin", new Uint8Array(100).fill(9));
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal((await b.sync(undefined, { filesLater: true })).error, undefined);
+  assert.equal(Object.keys(b.state.later ?? {}).length, 6);
+
+  const downloads = (r: { requests: SyncRequest[] }) => r.requests.filter((q) => q.kind === "download").length;
+  const r1 = await b.sync(undefined, { laterBudget: 25 });
+  assert.equal(r1.error, undefined);
+  assert.ok(downloads(r1) >= 1 && downloads(r1) <= 2, "一轮只下一批：" + downloads(r1));
+  const left1 = Object.keys(b.state.later ?? {}).length;
+  assert.equal(left1, 6 - downloads(r1));
+
+  // 下载期间别的设备写了一篇笔记：下一轮先拉到它
+  a.put("笔记/新.md", "# 新\n");
+  assert.equal((await a.sync()).error, undefined);
+  const r2 = await b.sync(undefined, { laterBudget: 25 });
+  assert.equal(b.text("笔记/新.md"), "# 新\n");
+  assert.ok(downloads(r2) >= 1);
+
+  // 超过预算的大文件单独成一批，不会卡住
+  let rounds = 2;
+  while (b.state.later && rounds < 20) { assert.equal((await b.sync(undefined, { laterBudget: 25 })).error, undefined); rounds++; }
+  assert.equal(b.state.later, undefined);
+  assert.equal(b.paths().length, 7);
+  assert.deepEqual([...b.files.get("附件/大.bin")!], new Array(100).fill(9));
+  assert.deepEqual(b.state.entries, a.state.entries);
 });
 
 test("清单正文每页合计不超过 2 MB，超出的逐篇请求", async () => {

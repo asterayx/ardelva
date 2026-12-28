@@ -12,7 +12,7 @@ type File = { source?:Row; body?:string; blob?:Blob; hash:string; dir:boolean };
 type Remote = (path:string,init:RequestInit)=>Promise<Response>;
 
 export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
-  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void,filesLater=false) {
+  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void,filesLater=false,laterBudget?:number) {
   const sql = sqlAdapter(db);
   const before = sql.exec("SELECT id,path,kind,hash,size,rev,blob_key,icon FROM notes WHERE deleted=0").toArray() as Row[];
   const files = new Map<string,File>(before.map(r => [r.path,{source:r,hash:r.hash,dir:r.kind==="dir"}]));
@@ -96,7 +96,7 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     }
     return {status:response.status,body};
   }
-  const sync = runSync(disk,{state:restoreMissing?forgetMissing(disk,state):state,allowMassDelete,filesLater});
+  const sync = runSync(disk,{state:restoreMissing?forgetMissing(disk,state):state,allowMassDelete,filesLater,laterBudget});
   let step = sync.next();
   while (!step.done) step=sync.next(await request(step.value));
   const done=step.value;
