@@ -298,7 +298,7 @@ async function gallery(photos: string[], ctx: ToolContext, text: string, post: U
     try {
       const url = photoSource(raw);
       if (!url) throw new Error();
-      const res = await doFetch(url, { redirect: "error", signal: fetchSignal(ctx.signal, 15_000) });
+      const res = await doFetch(url, { redirect: "manual", signal: fetchSignal(ctx.signal, 15_000) });
       if (!res.ok) throw new Error();
       const data = await readCapped(res, 8 * 1024 * 1024);
       const mime = imageMime(data, res.headers.get("Content-Type") ?? "");

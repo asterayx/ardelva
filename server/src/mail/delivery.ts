@@ -322,10 +322,10 @@ export async function testSesConnection(sender: Sender, secretAccessKey: string,
   });
   const req = await aws.sign("https://email." + sender.region + ".amazonaws.com/v2/email/account", {
     method: "GET",
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(30000),
   });
-  const res = await send(req, { redirect: "error", signal: AbortSignal.timeout(30000) });
+  const res = await send(req, { redirect: "manual", signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error("SES 账号检查失败，HTTP " + res.status);
   const body = (await res.json().catch(() => ({}))) as {
     ProductionAccessEnabled?: boolean;
@@ -368,7 +368,7 @@ export async function deliver(
 ): Promise<DeliveryResult> {
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(30000),
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
@@ -469,7 +469,7 @@ export async function deliver(
       EmailTags: [{ Name: "ardelva", Value: m.token }],
     }),
   );
-  const { MessageId } = await read(await send(request, { redirect: "error", signal: AbortSignal.timeout(30000) }));
+  const { MessageId } = await read(await send(request, { redirect: "manual", signal: AbortSignal.timeout(30000) }));
   if (!MessageId) throw Error("Uncertain send");
   return { providerId: MessageId };
 }

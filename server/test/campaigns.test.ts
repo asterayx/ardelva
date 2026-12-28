@@ -170,7 +170,7 @@ test("Smartlead 导入区别于已发送，回调须验签并绑定活动与地�
   const r = requests[0];
   assert.equal(r.method, "POST");
   assert.equal(r.url, "https://server.smartlead.ai/api/v1/campaigns/241/leads");
-  assert.equal(r.redirect, "error");
+  assert.equal(r.redirect, "manual");
   assert.equal(r.headers.get("X-API-Key"), smart.password);
   assert.match((await r.json()).lead_list[0].custom_fields.ardelva_body, /&lt;script&gt;/);
   const event = (campaign_id: number, valid = true) => {
