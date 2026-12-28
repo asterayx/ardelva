@@ -170,6 +170,10 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       },check);
       if (!committed) return true;
       if (writes.has("replica.local")) localCommitted(user);
+      // 删掉或换了版本的服务器附件：浏览器缓存里那一份也清掉（打开时缓存的，见 deviceCore cachedRemoteBlob）
+      const dropped=[...writes].filter(([k,v])=>v===null && isRemoteKey(k)).map(([k])=>k);
+      if (dropped.length && typeof caches!=="undefined") void caches.open("ardelva.library."+user+".remote")
+        .then(c=>Promise.all(dropped.map(k=>c.delete("/remote-cache/"+k)))).catch(()=>{});
       if (notes.changed) signalChange("notes");
       for(const id of tables?.touched??[]) signalChange("tables",id);
     }

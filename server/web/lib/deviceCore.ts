@@ -339,7 +339,7 @@ export async function executeLocalCore(
       const range = opts?.range;
       let blob: Blob | null | undefined;
       if (key.startsWith("remote/") && !writes.has(key)) {
-        blob = await remoteBlob(key, init, range);
+        blob = await cachedRemoteBlob(vaultName, key, init, range);
       } else {
         blob = (writes.has(key) ? writes.get(key) : await store.read(key)) as Blob | undefined;
         if (blob && range) blob = blob.slice(range.offset, range.offset + range.length, blob.type);
@@ -505,6 +505,25 @@ async function remoteBlob(key: string, init: RequestInit, range?: { offset: numb
   if (!res.ok) throw new Error(res.status === 409 ? "附件已更新，稍后同步完再打开" : "读取服务器上的附件失败（" + res.status + "）");
   const blob = await res.blob();
   return range && res.status !== 206 ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
+}
+
+/// 整份取过的服务器附件存进浏览器的 Cache Storage（按知识库分开，键里有 hash，新版本不会读到旧的）：
+/// 演示文稿这类要整份读的文件，第二次打开不用再下载。浏览器空间不够时会自己清掉，清掉了就再向服务器要
+async function cachedRemoteBlob(vault: string | undefined, key: string, init: RequestInit, range?: { offset: number; length: number }) {
+  const cache = vault && typeof caches !== "undefined" ? await caches.open(vault + ".remote").catch(() => null) : null;
+  const url = "/remote-cache/" + key;
+  const hit = await cache?.match(url).catch(() => undefined);
+  if (hit) {
+    const blob = await hit.blob();
+    return range ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
+  }
+  const blob = await remoteBlob(key, init, range);
+  if (blob && cache && !range) {
+    const id = key.split("/")[1];
+    for (const old of await cache.keys().catch(() => [])) if (new URL(old.url).pathname.startsWith("/remote-cache/remote/" + id + "/")) await cache.delete(old);
+    await cache.put(url, new Response(blob, { headers: { "content-type": blob.type || "application/octet-stream" } })).catch(() => {});
+  }
+  return blob;
 }
 
 export async function localRequestCore(user: string, path: string, init: RequestInit, timeZone: string) {

@@ -67,6 +67,11 @@ try {
   assert.equal(lastURL.searchParams.get("v"), video.hash);
   const cached = await fetch(dev.base + "/api" + lastURL.pathname.replace(/^\/api/, "") + lastURL.search, { headers: { authorization: `Bearer ${dev.token}`, range: "bytes=0-3" } });
   assert.match(cached.headers.get("cache-control") ?? "", /immutable/);
+  // 整份取过一次就进了缓存：再读（整份、按范围）不再向服务器要
+  const count = () => raw.filter((id) => id === video.id).length;
+  const fetched = count();
+  assert.equal((await read()).size, big.length);
+  assert.equal(count(), fetched, "第二次打开来自缓存");
   const part = await read("bytes=251-254");
   assert.equal(part.status, 206);
   assert.deepEqual(part.head, [0, 1, 2, 3], "按范围读");
@@ -78,7 +83,9 @@ try {
 
   // 断网：说明要联网
   offline = true;
-  await assert.rejects(read(), /联网后才能打开/, "断网时说明要联网");
+  assert.equal((await read()).size, big.length, "缓存过的断网也能打开");
+  await page.evaluate(async () => { for (const k of await caches.keys()) await caches.delete(k); });
+  await assert.rejects(read(), /联网后才能打开/, "没缓存、断网时说明要联网");
   offline = false;
 
   // 改名：照常同步，服务器上的文件还在、内容不变
@@ -93,8 +100,26 @@ try {
   assert.equal(server?.note?.path, "资料/录屏-改名.mp4", "改名同步到服务器");
   assert.equal(server.note.hash, video.hash, "服务器上的内容没变");
   assert.equal((await read()).size, big.length, "改名后照样能打开");
+
+  // 服务器上删了：同步后浏览器缓存里那一份也清掉
+  const cachedKeys = () => page.evaluate(async () => {
+    const out = [];
+    for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) out.push(new URL(r.url).pathname);
+    return out;
+  });
+  assert.ok((await cachedKeys()).some((k) => k.includes(video.id)), "打开过的在缓存里");
+  const latest = (await dev.api("GET", "/notes/file?id=" + encodeURIComponent(video.id))).note;
+  await dev.api("DELETE", "/notes/file?id=" + encodeURIComponent(video.id) + "&baseRev=" + latest.rev);
+  await page.goto(dev.base + "/notes");
+  let left;
+  for (let i = 0; i < 60; i++) {
+    left = (await cachedKeys()).filter((k) => k.includes(video.id));
+    if (!left.length) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  assert.deepEqual(left, [], "删除后缓存清掉");
   assert.deepEqual(errors, []);
-  console.log("large-attachment-remote: 大附件只登记不下载、打开时向服务器要、断网说明原因、改名照常同步 OK");
+  console.log("large-attachment-remote: 大附件只登记不下载、打开时向服务器要并缓存、断网说明原因、改名照常同步 OK");
 } finally {
   await browser.close();
   dev.stop();
