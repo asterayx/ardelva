@@ -1816,6 +1816,19 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
       if(search){e.preventDefault();e.stopPropagation();search.focus();search.select();}
       return;
     }
+    // 选中格子（没在编辑）按 ⌘C：Safari 和 App 里的 WebKit 没有选中文字时不发 copy 事件，这里直接写剪贴板
+    // 选了多格时页面上常顺带有一段零散的文字选区（Shift 点选），一律拷贝格子
+    const multi = !!range && !isSingleCell(range);
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "c" && navigator.clipboard?.writeText && (multi || window.getSelection()?.isCollapsed !== false)) {
+      const c = columns[col], r = displayRows[row];
+      if (!c || !r) return;
+      e.preventDefault();
+      const text = range && multi
+        ? serializeRangeTsv(range, displayRows, columns, formatCellPlain)
+        : c.type === "relation" ? cell.innerText : formatCellPlain(c, r);
+      void navigator.clipboard.writeText(text).catch((err) => toast(errorText(err)));
+      return;
+    }
     if (e.key === "Escape" && range && !isSingleCell(range)) {
       e.preventDefault();
       setRange({ start: { row, col }, end: { row, col } });
@@ -2131,9 +2144,10 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
     },
     onCopy: (e) => {
       const hit = resolveCell(e.target);
-      if (!hit || (e.target as Node) !== hit.cell || !window.getSelection()?.isCollapsed) return;
+      const multi = !!range && !isSingleCell(range);
+      if (!hit || (e.target as Node) !== hit.cell || (!multi && !window.getSelection()?.isCollapsed)) return;
       e.preventDefault();
-      if (range && !isSingleCell(range)) {
+      if (range && multi) {
         e.clipboardData.setData("text/plain", serializeRangeTsv(range, displayRows, columns, formatCellPlain));
         return;
       }

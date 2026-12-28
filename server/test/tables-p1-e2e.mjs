@@ -21,7 +21,7 @@ try {
   });
 
   browser = await launchBrowser();
-  const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1280, height: 800 } });
+  const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1280, height: 800 }, permissions: ["clipboard-read", "clipboard-write"] });
   page.setDefaultTimeout(12000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -47,6 +47,10 @@ try {
   await r1c1.click({ modifiers: ["Shift"] });
   await page.locator(".dt-range-stats", { hasText: "已选 4 格" }).waitFor();
   await page.locator(".dt-range-stats", { hasText: "合计 300" }).waitFor();
+  // 选中格子（没选中文字）按 ⌘C / Ctrl+C：直接写剪贴板（Safari 和 App 的 WebKit 这时不发 copy 事件）
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes("\t"));
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "A\t100\nB\t200");
 
   // 3. Multi-cell TSV Paste (updates existing 2 rows + appends 1 row)
   await page.keyboard.press("Escape");
@@ -103,7 +107,7 @@ try {
   await page.locator(".dt-filter-date select").waitFor();
 
   assert.deepEqual(errors, []);
-  console.log("Phase 1 Table Grid UX E2E passed (8/8 checks)");
+  console.log("Phase 1 Table Grid UX E2E passed (9/9 checks)");
 } finally {
   await browser?.close();
   dev.stop();

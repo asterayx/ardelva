@@ -171,10 +171,36 @@ private final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
 /// 内置网页用的 WKWebView：可以往系统的选中菜单（拷贝、粘贴那一排）里加东西（笔记编辑器加加粗、斜体……）
 final class EmbedWebView: WKWebView {
     var editMenu: ((UIMenuBuilder) -> Void)?
+    /// 没选中文字时的「拷贝」（⌘C）、不在输入框里的「粘贴」（⌘V）：WebKit 这时不接，系统也不把按键交给网页；
+    /// 表格页用它拷贝、粘贴选中的格子
+    var copyWithoutSelection: (() -> Void)?
+    var pasteWithoutEditing: (() -> Void)?
 
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         editMenu?(builder)
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(copy(_:)), copyWithoutSelection != nil { return true }
+        if action == #selector(paste(_:)), pasteWithoutEditing != nil, UIPasteboard.general.hasStrings { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if let pasteWithoutEditing, !super.canPerformAction(#selector(paste(_:)), withSender: sender) {
+            pasteWithoutEditing()
+        } else {
+            super.paste(sender)
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        if let copyWithoutSelection, !super.canPerformAction(#selector(copy(_:)), withSender: sender) {
+            copyWithoutSelection()
+        } else {
+            super.copy(sender)
+        }
     }
 }
 

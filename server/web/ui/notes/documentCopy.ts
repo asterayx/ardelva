@@ -57,6 +57,19 @@ export function copySelection(e:ClipboardEvent, view:EditorView, source:Source, 
   return true;
 }
 
+/// App 里（iOS、Mac）拷贝、剪切一般的选区：交给原生写系统剪贴板，不用 clipboardData.setData。
+/// Mac 版的 WKWebView 把网页写的 text/plain 只存成 WebKit 自己的数据（com.apple.WebKit.custom-pasteboard-data），
+/// 别的 App、别的输入框都粘不出来。没选中东西（拷贝整行）时照旧交给编辑器自己处理。
+export function nativeSelectionCopy(e:ClipboardEvent, view:EditorView, nativeCopy:((text:string)=>void)|undefined, cut=false) {
+  if (!nativeCopy) return false;
+  const ranges=view.state.selection.ranges.filter(r=>!r.empty);
+  if (!ranges.length) return false;
+  e.preventDefault();
+  nativeCopy(ranges.map(r=>view.state.sliceDoc(r.from,r.to)).join(view.state.lineBreak));
+  if (cut && !view.state.readOnly) view.dispatch(view.state.replaceSelection(""),{userEvent:"delete.cut",scrollIntoView:true});
+  return true;
+}
+
 async function filesOf({id,base,owners=[id]}:Source):Promise<CopyFile[]> {
   if (!base) {
     const notes=useNotes.getState().notes;

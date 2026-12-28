@@ -7,7 +7,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting, HighlightStyle, indentUnit, syntaxTree } from "@codemirror/language";
-import { copySelection, pasteDocument } from "./documentCopy";
+import { copySelection, nativeSelectionCopy, pasteDocument } from "./documentCopy";
 import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
@@ -714,7 +714,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             cb.current.onTag(t);
             return true;
           },
-          copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
+          copy: (e,view) => (!!copySource && copySelection(e,view,copySource,nativeDocumentCopy)) || nativeSelectionCopy(e,view,nativeCopy),
+          cut: (e,view) => nativeSelectionCopy(e,view,nativeCopy,true),
           paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteUrlOverSelection(e.clipboardData, view, e) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),

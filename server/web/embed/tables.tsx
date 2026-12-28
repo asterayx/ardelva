@@ -13,8 +13,10 @@ import { ConfirmHost, ToastHost } from "../ui/common";
 import { tableHost, useTablesVersion } from "../lib/tables";
 import { applyLook, post, type Look } from "./bridge";
 import { apiReply, deviceOnlyTables, installFetchShim, saveTable } from "./apiBridge";
+import { installClipboardShim, speechHooks } from "./nativeSpeech";
 
 installFetchShim();
+installClipboardShim();
 
 const mem = memoryLocation({ path: "/tables", record:true });
 
@@ -96,6 +98,16 @@ Object.assign(window, {
     /// 服务器上的表格变了（App 收到 tables_changed）
     changed: refresh,
     apiReply,
+    /// 剪贴板里的文字（回答 paste）
+    clipboardText: speechHooks.clipboardText,
+    /// App 菜单的「拷贝」（⌘C），没选中文字时：交给表格按 ⌘C 的处理（拷贝选中的格子，见 ui/Tables.tsx 的 keyDown）
+    copyCells: () => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "c", metaKey: true, bubbles: true, cancelable: true })),
+    /// App 菜单的「粘贴」（⌘V），不在输入框里时：当作粘贴到选中的格子（多行多列按 TSV 填，见 ui/Tables.tsx 的 onPaste）
+    pasteCells: (text: string) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      document.activeElement?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    },
   },
 });
 post("ready");
