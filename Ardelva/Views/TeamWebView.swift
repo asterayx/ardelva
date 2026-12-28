@@ -263,6 +263,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         cfg.websiteDataStore = .nonPersistent()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.preferences.isElementFullscreenEnabled = true // 看对方共享的屏幕时可以全屏
         cfg.userContentController.add(WeakScriptMessageHandler(self), name: "ardelvaCallResult")
         cfg.userContentController.add(WeakScriptMessageHandler(self), name: "ardelvaTeam")
         // 告诉网页它在 App 里：不画自己的底部图标和主菜单（server/web/lib/teamEmbed.ts）

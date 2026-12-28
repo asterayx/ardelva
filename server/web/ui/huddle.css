@@ -38,6 +38,8 @@
 .huddle-overlay {
   position: fixed; inset: 0; z-index: var(--z-modal);
   background: var(--bg); display: flex; flex-direction: column;
+  /* 让开手机的状态栏和底部横条，不然「收起小窗」被盖住点不到 */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 .huddle-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

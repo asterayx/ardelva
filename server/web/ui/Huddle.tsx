@@ -205,7 +205,8 @@ function ScreenShareStage({ screen }: { screen: ScreenSlot }) {
               <RotateCcw size={13} />
             </button>
           )}
-          <button
+          {/* iPhone 的浏览器不支持网页元素全屏，不放一个点了没反应的按钮 */}
+          {document.fullscreenEnabled && <button
             type="button"
             className="icon-btn xs"
             onClick={() => void toggleFullscreen()}
@@ -213,7 +214,7 @@ function ScreenShareStage({ screen }: { screen: ScreenSlot }) {
             aria-label={isFullscreen ? t("退出全屏") : t("全屏横屏")}
           >
             {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          </button>
+          </button>}
         </span>
       </div>
     </div>
