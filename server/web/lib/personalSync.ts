@@ -16,7 +16,7 @@ async function serverBlob(key:string){
   const [,id,hash]=key.split("/");
   const headers=new Headers(); auth.headers(headers);
   const res=await fetch("/api/notes/raw?"+new URLSearchParams({id,hash,v:hash,download:"1"}),{headers});
-  if (!res.ok) throw Error(res.status===409?"附件已更新，稍后同步完再试":"读取服务器上的附件失败（"+res.status+"）");
+  if (!res.ok) throw Error(res.status===409?"附件已更新，稍后同步完再试":"读取服务器上的附件失败");
   return res.blob();
 }
 

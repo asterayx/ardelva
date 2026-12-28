@@ -21,6 +21,7 @@ try {
   await dev.api("PUT", "/notes/file", { path: "资料/说明.md", baseRev: 0, content: "# 说明\n\n[录屏](录屏.mp4)\n" });
   await put("资料/图.png", new Uint8Array([137, 80, 78, 71, 1, 2, 3]), "image/png");
   const video = await put("资料/录屏.mp4", big, "video/mp4");
+  const deck = await put("资料/演示.pptx", big, "application/vnd.openxmlformats-officedocument.presentationml.presentation");
 
   const raw = [];
   let offline = false, lastURL;
@@ -75,6 +76,22 @@ try {
   const part = await read("bytes=251-254");
   assert.equal(part.status, 206);
   assert.deepEqual(part.head, [0, 1, 2, 3], "按范围读");
+
+  // 文档预览要整份下载：限速后打开，看得到「正在从服务器下载 x / 9.0 MB」
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: 1024 * 1024, uploadThroughput: -1 });
+  await page.goto(dev.base + "/notes/" + deck.id);
+  const status = page.locator(".doc-opening");
+  await status.filter({ hasText: /正在从服务器下载 .+ \/ 9\.0 MB/ }).waitFor({ timeout: 30000 });
+  const seen = [];
+  for (let i = 0; i < 40; i++) {
+    const t = await status.innerText().catch(() => "");
+    if (!t.includes("从服务器下载")) break;
+    seen.push(t);
+    await page.waitForTimeout(250);
+  }
+  await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  assert.ok(new Set(seen).size >= 2, "进度在变：" + JSON.stringify([...new Set(seen)].slice(0, 5)));
 
   // 附件页面：能打开，不显示「已存至本机」这类保存状态（内容只在服务器上）
   await page.goto(dev.base + "/notes/" + video.id);

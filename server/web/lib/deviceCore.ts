@@ -3,6 +3,7 @@ import type { TableMeta } from "../../src/tables/types";
 import { changedPages, joinPages, pageSize } from "./sqlitePages";
 import type { Database, SqlJsStatic, SqlValue } from "sql.js";
 import { deviceRequest, syncTables } from "./deviceServiceCore";
+import { reportRemoteProgress } from "./remoteProgress";
 
 let configuredEngine: Promise<SqlJsStatic> | null = null;
 
@@ -502,9 +503,28 @@ async function remoteBlob(key: string, init: RequestInit, range?: { offset: numb
     throw new Error("这个附件只在服务器上，联网后才能打开");
   }
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(res.status === 409 ? "附件已更新，稍后同步完再打开" : "读取服务器上的附件失败（" + res.status + "）");
-  const blob = await res.blob();
-  return range && res.status !== 206 ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
+  if (!res.ok) throw new Error(res.status === 409 ? "附件已更新，稍后同步完再打开" : "读取服务器上的附件失败");
+  if (range) {
+    const blob = await res.blob();
+    return res.status !== 206 ? blob.slice(range.offset, range.offset + range.length, blob.type) : blob;
+  }
+  // 整份下载：边收边报告进度（界面显示「正在从服务器下载 x / y」）
+  const total = Number(res.headers.get("content-length")) || null;
+  const type = res.headers.get("content-type") || "";
+  if (!res.body) return res.blob();
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let loaded = 0, last = 0;
+  reportRemoteProgress({ id, loaded, total });
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    loaded += value.byteLength;
+    if (Date.now() - last > 250) { last = Date.now(); reportRemoteProgress({ id, loaded, total }); }
+  }
+  reportRemoteProgress({ id, loaded, total, done: true });
+  return new Blob(parts as BlobPart[], { type });
 }
 
 /// 整份取过的服务器附件存进浏览器的 Cache Storage（按知识库分开，键里有 hash，新版本不会读到旧的）：
