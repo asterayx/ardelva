@@ -371,6 +371,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let unread = (body?["unread"] as? NSNumber)?.intValue ?? 0
         let call = body?["call"] as? String
         let ring = body?["ring"] as? String
+        let path = body?["path"] as? String ?? ""
         Task { @MainActor [weak self] in
             guard let self, isMainFrame,
                   let expectedOrigin = self.serverOrigin,
@@ -380,6 +381,9 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                 CallManager.shared.completeAnswer(meetingId: meetingId, ok: ok)
             } else if name == "ardelvaTeam", type == "menu" {
                 self.openMenu?()
+            } else if name == "ardelvaTeam", type == "browser" {
+                // Mac 版的网页组件没有 WebRTC，通话在系统浏览器里进行
+                if path.hasPrefix("/team/"), let url = URL(string: self.base + self.safePath(path)) { UIApplication.shared.open(url) }
             } else if name == "ardelvaTeam", type == "state" {
                 self.unread = unread
                 self.call = call

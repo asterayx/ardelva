@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "./api";
 import { t } from "./i18n";
 import { shellCallAlert, shellHuddle } from "./shell";
+import { postTeamEmbed, teamEmbed } from "./teamEmbed";
 import type {
   ImClientPlatform,
   ImIncomingCall,
@@ -25,6 +26,19 @@ export function detectRtcPlatform(): ImClientPlatform {
     return "mobile";
   }
   return "desktop";
+}
+
+/** 这里能不能通话。Mac App（Catalyst）的 WKWebView 没有 WebRTC：RTCPeerConnection、mediaDevices 都不存在，权限配置改变不了 */
+export function canCall(): boolean {
+  return typeof window === "undefined" || typeof window.RTCPeerConnection === "function";
+}
+
+/** 不能通话时在呼叫、接听之前拦下：不通知服务器，来电继续响。App 里改用系统浏览器打开这个会话 */
+function requireCalls(orgId: string, chId: string): void {
+  if (canCall()) return;
+  if (!teamEmbed) throw new Error(t("这个浏览器不支持通话，请换用新版的 Chrome、Edge 或 Safari"));
+  postTeamEmbed({ type: "browser", path: channelPath(orgId, chId) });
+  throw new Error(t("Mac App 里暂时不能通话，已在浏览器里打开这个会话，请在那里接听或呼叫"));
 }
 
 /** 仅桌面端支持发起纯画面屏幕/窗口共享（D4/D13） */
@@ -237,6 +251,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
         set({ activeCall: { ...prev, minimized: false } });
         return;
       }
+      requireCalls(orgId, chId);
       // NEW-P0-02：先向服务端校验并创建新通话，成功后再离开旧通话，防止失败请求误断当前进行中的通话
       const res = await HuddleAPI.start(orgId, chId, kind);
       const currentPrev = get().activeCall;
@@ -275,6 +290,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
         set({ activeCall: { ...prev, minimized: false } });
         return;
       }
+      requireCalls(orgId, chId);
       // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
       const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
       if (answerTicket && isCallCancelled(meetingId)) {
@@ -310,6 +326,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
     async acceptIncoming(withVideo) {
       const call = get().incomingCall;
       if (!call) return;
+      requireCalls(call.orgId, call.channelId);
       markCallHandled(call.meetingId);
       clearIncomingExpireTimer();
       set((s) => ({ incomingCall: null, ringingVersion: s.ringingVersion + 1 }));

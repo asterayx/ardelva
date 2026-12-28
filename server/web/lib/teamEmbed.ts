@@ -5,6 +5,8 @@ export type TeamEmbedMessage =
   | { type: "ready" }
   /** 手机上点左上角图标：打开 App 的主菜单 */
   | { type: "menu" }
+  /** 在系统浏览器里打开这个会话（Mac App 的网页组件没有 WebRTC，通话要在浏览器里进行） */
+  | { type: "browser"; path: string }
   /** 未读数、正在进行的通话、来电的人：App 画在自己的图标和提示条上 */
   | { type: "state"; unread: number; call: string | null; ring: string | null };
 

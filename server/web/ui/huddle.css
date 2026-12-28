@@ -145,6 +145,7 @@
   .huddle-mini {
     right: 12px; left: 12px; bottom: auto; top: calc(58px + env(safe-area-inset-top)); justify-content: space-between;
   }
+  .huddle-mini-info { flex: 1; }
   .huddle-mini-info strong { max-width: 45vw; }
   .huddle-ring { right: 12px; left: 12px; bottom: auto; top: calc(12px + env(safe-area-inset-top)); width: auto; }
   .huddle-stage { padding: 10px; }

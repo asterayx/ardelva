@@ -159,6 +159,15 @@ try {
   await app.getByRole("button", { name: "返回" }).click();
   await app.getByRole("button", { name: "主菜单" }).click();
   assert.equal(await app.evaluate(() => window.appMessages.at(-1).type), "menu");
+
+  // Mac App 的网页组件没有 WebRTC：呼叫时不通知服务器，请 App 在浏览器里打开这个会话
+  const started = []; app.on("request", r => { if (r.method() === "POST" && r.url().includes("/meetings")) started.push(r.url()); });
+  await app.goto(`${app.url().split("/team")[0]}/team/${org.id}/c/${dm.id}`);
+  await app.evaluate(() => { window.RTCPeerConnection = undefined; });
+  await app.getByRole("button", { name: "语音通话" }).first().click();
+  await app.getByText("已在浏览器里打开这个会话").waitFor();
+  assert.deepEqual(await app.evaluate(() => window.appMessages.filter(m => m.type === "browser")), [{ type: "browser", path: `/team/${org.id}/c/${dm.id}` }]);
+  assert.deepEqual(started, []);
   console.log("✓ 手机长按菜单、App 内嵌：底部图标、未读数、切走不标已读、主菜单");
 } finally {
   await browser?.close();

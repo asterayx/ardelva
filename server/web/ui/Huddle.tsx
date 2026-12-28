@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { APIError } from "../lib/api";
 import { t } from "../lib/i18n";
-import { HuddleAPI, canStartScreenShare, isCallCancelled, reportNativeCallResult, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
+import { canCall, HuddleAPI, canStartScreenShare, isCallCancelled, reportNativeCallResult, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
@@ -734,7 +734,7 @@ export function HuddleOverlay() {
               }}
             >
               {incomingCall.kind === "direct_video" ? <Video size={14} /> : <Phone size={14} />}
-              {t("接听")}
+              {canCall() ? t("接听") : t("在浏览器里接听")}
             </button>
           </div>
         </div>
