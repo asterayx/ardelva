@@ -57,6 +57,7 @@ case "${1:-}" in
     ;;
   library)
     node test/library-startup.mjs
+    node test/first-sync-files-later.mjs
     ONLY_SYNC=1 node test/personal-storage-audit.mjs
     node test/dav-web.mjs
     npm run test:folder-ui
@@ -113,6 +114,7 @@ case "${1:-}" in
     node test/light-apps-e2e.mjs
     node test/app-cases-e2e.mjs
     node test/table-activity-e2e.mjs
+    node test/mcp-settings-e2e.mjs
     node test/tables-p1-e2e.mjs
     node test/tables-pin-e2e.mjs
     node test/tables-p2-e2e.mjs

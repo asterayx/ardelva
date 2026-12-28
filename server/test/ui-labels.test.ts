@@ -1,4 +1,4 @@
-// 组织审计日志：服务器记下的每个动作，网页都要有中文名称，不能把内部代码名给管理员看
+// 界面文字：审计日志动作都有名称；邮件界面不露出内部名称
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -28,4 +28,11 @@ test("服务器记的审计动作在网页都有名称", () => {
   const table = page.slice(page.indexOf("const ACTIONS"), page.indexOf("};", page.indexOf("const ACTIONS")));
   const missing = fixed.filter((a) => !a.startsWith("space.create.") && !table.includes(`"${a}":`));
   assert.deepEqual(missing, []);
+});
+
+test("邮件界面不显示内部名称（Gate N、MAIL_OUTBOUND_MODE）", () => {
+  for (const file of ["web/ui/MailSettings.tsx", "web/ui/MailCampaigns.tsx", "web/ui/MailSenders.tsx", "web/i18n/en/campaigns.ts"]) {
+    const visible = readFileSync(join(root, file), "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*)/.test(l)).join("\n");
+    assert.doesNotMatch(visible, /Gate \d|MAIL_OUTBOUND_MODE/, file);
+  }
 });

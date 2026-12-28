@@ -56,7 +56,8 @@ import { Sessions, isTestSession, type Profile } from "./sessions";
 import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
-import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
+import type { ApprovalBody, DeviceInfo, HelloAck, MCPServer, SandboxStats, ToolResultBody } from "./protocol";
+import { MCPClient } from "./tools/mcp";
 import { chatDocumentKey, processChatAttachment } from "./attach/chat";
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
@@ -1868,6 +1869,22 @@ export class UserAgent extends DurableObject<Env> {
         await this.saveSecrets(body.secrets);
         this.configChanged();
         return json({ ok: true });
+      }
+    }
+    // 添加、修改 MCP 服务器前先试连：列一次工具（和对话里用的同一个客户端、同一套出站检查），连不上把原因告诉用户
+    if (path === "/config/mcp-test" && m === "POST") {
+      const b = await req.json<{ id?: string; url?: string; headers?: string; key?: string | null }>();
+      if (restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (typeof b.url !== "string" || !/^https?:\/\/.+/.test(b.url.trim()) || b.url.length > 2048) return fail("MCP 地址无效");
+      const saved = b.id ? this.store.config().mcpServers.find((x) => x.id === b.id && !x.managedBy) : undefined;
+      // 没改令牌时用已保存的（只在编辑已有条目时）；新填的令牌只用这一次，不保存
+      const token = typeof b.key === "string" ? b.key : saved ? (await this.secret(`mcp.${saved.id}`)) ?? "" : "";
+      const server: MCPServer = { id: "test", name: "test", url: b.url.trim(), headers: typeof b.headers === "string" ? b.headers : "", enabled: true, requiresApproval: false };
+      try {
+        const tools = await new MCPClient(server, token).listTools(AbortSignal.any([req.signal, AbortSignal.timeout(15000)]));
+        return json({ ok: true, tools: tools.length });
+      } catch (e) {
+        return fail(e instanceof Error ? e.message : String(e), 502);
       }
     }
     if (path === "/config/service-test" && m === "POST") {

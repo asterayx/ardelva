@@ -77,8 +77,8 @@ function device(sv: Server, name: string) {
   let state: SyncState = { seq: 0, entries: {} };
   let allow = false;
   /// 同步一次。hook：每个请求发出、服务器答完之后调用（模拟「上传期间本机又改了」「断网」）
-  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>): Promise<SyncDone & { requests: SyncRequest[] }> => {
-    const run = runSync(fs, { state: structuredClone(state), allowMassDelete: allow });
+  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>, opts: { filesLater?: boolean } = {}): Promise<SyncDone & { requests: SyncRequest[] }> => {
+    const run = runSync(fs, { state: structuredClone(state), allowMassDelete: allow, ...opts });
     const requests: SyncRequest[] = [];
     let step = run.next();
     while (!step.done) {
@@ -688,6 +688,59 @@ test("首次同步：小篇笔记的正文随清单返回，不逐篇请求；�
   assert.deepEqual(b.state.entries, a.state.entries, "两台设备记下的版本一样");
   // 正文不进同步状态
   assert.ok(!JSON.stringify(b.state).includes("正文 7"));
+});
+
+test("首次同步可以先不下载附件（filesLater）：笔记先到，下一轮再下载附件；期间服务器改了、删了、移动了附件都按最新的", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("笔记/一.md", "# 一\n\n![](../附件/图.png)\n");
+  a.put("附件/图.png", new Uint8Array([1, 2, 3]));
+  a.put("附件/删.png", new Uint8Array([4]));
+  a.put("附件/改.png", new Uint8Array([5]));
+  a.put("附件/移.png", new Uint8Array([6]));
+  assert.equal((await a.sync()).error, undefined);
+
+  const first = await b.sync(undefined, { filesLater: true });
+  assert.equal(first.error, undefined);
+  assert.equal(first.requests.filter((q) => q.kind === "download").length, 0, "第一轮一个附件都不下载");
+  assert.deepEqual(b.paths(), ["笔记/一.md"]);
+  assert.deepEqual(Object.keys(b.state.later ?? {}).length, 4);
+  assert.ok(!Object.values(b.state.entries).some((e) => e.kind === "file"), "没下载的附件不记进 entries（上传时不会当成本机删了）");
+  assert.equal(b.state.seq, sv.s.changes(0).seq, "清单已经确认到最新");
+
+  // 期间别的设备删了、改了、移动了附件
+  a.files.delete("附件/删.png");
+  a.put("附件/改.png", new Uint8Array([7, 7]));
+  a.fs.move("附件/移.png", "附件/新/移.png");
+  assert.equal((await a.sync()).error, undefined);
+
+  // 第一轮之后什么都不传；再带 filesLater 也不下载
+  const idle = await b.sync(undefined, { filesLater: true });
+  assert.equal(idle.requests.filter((q) => q.kind !== "json" || q.method !== "GET").length, 0);
+  assert.equal(live(sv).length, 4, "服务器上的附件没有因为本机没有而被删除");
+
+  const second = await b.sync();
+  assert.equal(second.error, undefined);
+  assert.deepEqual(b.paths(), ["笔记/一.md", "附件/图.png", "附件/改.png", "附件/新/移.png"]);
+  assert.deepEqual([...b.files.get("附件/改.png")!], [7, 7], "下载的是改过的那一版");
+  assert.equal(b.state.later, undefined);
+  assert.deepEqual(b.state.entries, a.state.entries);
+  const again = await b.sync();
+  assert.deepEqual(again.requests.map((q) => q.kind === "json" ? q.method : q.kind), ["GET"]);
+});
+
+test("filesLater：下载前本机同路径出现了不同的文件，另存冲突副本，两份都在", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("附件/图.png", new Uint8Array([1]));
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal((await b.sync(undefined, { filesLater: true })).error, undefined);
+  b.put("附件/图.png", new Uint8Array([2]));
+  const r = await b.sync();
+  assert.equal(r.error, undefined);
+  assert.equal(r.notices.filter((n) => n.kind === "conflict").length, 1);
+  assert.deepEqual([...b.files.get("附件/图.png")!], [1]);
+  assert.equal(b.paths().length, 2);
+  await b.sync();
+  assert.equal(live(sv).length, 2, "本机那份作为副本传上去");
 });
 
 test("清单正文每页合计不超过 2 MB，超出的逐篇请求", async () => {

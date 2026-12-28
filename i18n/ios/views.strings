@@ -598,3 +598,9 @@
 "跳过" = "Skip";
 "提交" = "Submit";
 
+
+/* MCP 服务器：保存前试连 */
+"正在连接…" = "Connecting…";
+"仍然保存" = "Save anyway";
+"连不上「%@」" = "Can't connect to %@";
+"保存后助理用不了它的工具，直到它能连上。" = "If you save it, the assistant can't use its tools until it connects.";

@@ -691,6 +691,13 @@ function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
       {error && <p className="error-text">{error}</p>}
       {editing && <MCPModal server={editing} hasKey={secretKeys.includes(`mcp.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (s, key) => {
+          // 先试连（列一次工具）：连不上说明原因，用户确认后才保存，不再悄悄存下一个用不了的服务器
+          if (!isDefaultSearchMCP(s)) {
+            const problem = await api<{ ok: true; tools: number }>("POST", "/config/mcp-test", { id: s.id || undefined, url: s.url, headers: s.headers, key })
+              .then(() => null, (e) => errorText(e));
+            if (problem && !(await ask(t("连不上「{name}」", { name: s.name }), { body: <><p style={{ wordBreak: "break-word" }}>{problem}</p><p>{t("保存后助理用不了它的工具，直到它能连上。")}</p></>, confirm: t("仍然保存") })))
+              throw new Error(t("没有保存：连不上这个 MCP 服务器"));
+          }
           const id = s.id || newID();
           await apply([{ op: "put", coll: "mcpServers", item: { ...s, id } }], secretsOf(`mcp.${id}`, key));
         }} />}

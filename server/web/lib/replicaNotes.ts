@@ -12,13 +12,15 @@ type File = { source?:Row; body?:string; blob?:Blob; hash:string; dir:boolean };
 type Remote = (path:string,init:RequestInit)=>Promise<Response>;
 
 export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
-  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void) {
+  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void,filesLater=false) {
   const sql = sqlAdapter(db);
   const before = sql.exec("SELECT id,path,kind,hash,size,rev,blob_key,icon FROM notes WHERE deleted=0").toArray() as Row[];
   const files = new Map<string,File>(before.map(r => [r.path,{source:r,hash:r.hash,dir:r.kind==="dir"}]));
   const deleted = new Set<string>();
   let prefsChanged=false;
   const meta = new Map<string,NoteMeta>();
+  // 上一轮先没下载的附件：清单里已经确认过的那一版，下载时按它核对
+  for (const f of Object.values(state.later??{})) meta.set(f.path,f as NoteMeta);
   const content = (f:File) => f.body ?? (f.source ? sql.exec("SELECT content FROM notes WHERE id=?",f.source.id).one().content as string : null);
   const blob = async (f:File) => f.blob ?? await readBlob(f.source!.blob_key!);
   const disk:SyncFiles = {
@@ -94,7 +96,7 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     }
     return {status:response.status,body};
   }
-  const sync = runSync(disk,{state:restoreMissing?forgetMissing(disk,state):state,allowMassDelete});
+  const sync = runSync(disk,{state:restoreMissing?forgetMissing(disk,state):state,allowMassDelete,filesLater});
   let step = sync.next();
   while (!step.done) step=sync.next(await request(step.value));
   const done=step.value;

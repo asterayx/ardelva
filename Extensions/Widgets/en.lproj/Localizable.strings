@@ -246,6 +246,7 @@
 "今天还没有新邮件。" = "No new mail today.";
 "今天：%lld 封新邮件，%lld 封变成待办，%lld 封群发 / 通知直接跳过。" = "Today: %lld new emails, %lld became tasks, %lld bulk mail / notifications skipped.";
 "今日手帐" = "Today's journal";
+"仍然保存" = "Save anyway";
 "从 GitHub 导入" = "Import from GitHub";
 "从品牌规范页导入" = "Import from the Brand Guidelines page";
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
@@ -293,6 +294,7 @@
 "例如：用户住在上海浦东，在一家咨询公司做产品经理" = "e.g. The user lives in Pudong, Shanghai, and is a product manager at a consulting firm";
 "俄语" = "Russian";
 "保存" = "Save";
+"保存后助理用不了它的工具，直到它能连上。" = "If you save it, the assistant can't use its tools until it connects.";
 "保存在「%@」，也会进入助理的知识库。" = "Saved in \"%@\" and added to the assistant's knowledge base.";
 "保存失败：%@" = "Couldn't save: %@";
 "保存方式" = "Saving";
@@ -1236,6 +1238,7 @@
 "正在运行" = "Running";
 "正在进行" = "Happening now";
 "正在进行 · %@" = "Now · %@";
+"正在连接…" = "Connecting…";
 "正在重建工作知识…" = "Rebuilding work knowledge…";
 "正在重建索引…" = "Rebuilding index…";
 "正文颜色" = "Body text";
@@ -1760,6 +1763,7 @@
 "这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
+"连不上「%@」" = "Can't connect to %@";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";
 "连接" = "Connect";
 "连接 Gmail" = "Connect Gmail";

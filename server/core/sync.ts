@@ -17,7 +17,14 @@ import { host } from "./host";
 
 /// 同步状态里的一项：上次和服务器一致时的样子
 export interface SyncEntry { id: string; path: string; kind: string; rev: number; hash: string; icon?: string | null }
-export interface SyncState { identities?: Record<string,string>; seq: number; entries: Record<string, SyncEntry> }
+export interface SyncState {
+  identities?: Record<string,string>; seq: number; entries: Record<string, SyncEntry>;
+  /// 拉取时先没下载的新附件（filesLater）：清单已经确认过，下一轮再下载。id → 服务器上的那一版
+  later?: Record<string, LaterFile>;
+}
+
+/// 先没下载的附件：下载、核对、记入 entries 要用的字段
+export type LaterFile = Pick<NoteMeta, "id" | "path" | "kind" | "rev" | "hash" | "size" | "mtime">;
 
 export interface SyncFile { id?: string; icon?: string | null; path: string; dir: boolean; size: number }
 
@@ -73,6 +80,8 @@ export interface SyncStart {
   state: SyncState;
   /// 用户确认过：本机少了的那一大批文件确实要从服务器上删除
   allowMassDelete?: boolean;
+  /// 本机还没有、服务器上新来的附件先不下载，记进 state.later（笔记先能用）。下一轮不带这一项时再下载
+  filesLater?: boolean;
 }
 
 export interface SyncDone {
@@ -137,7 +146,9 @@ function checked(r: SyncReply): SyncReply {
 
 /// 同步一次（拉取、上传；过程中又有变化就再来一轮）。每次 yield 一个请求，next(回答) 接着走
 export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
-  const state: SyncState = { seq: start.state.seq || 0, entries: { ...(start.state.entries ?? {}) } };
+  const state: SyncState = { seq: start.state.seq || 0, entries: { ...(start.state.entries ?? {}) },
+    ...(start.state.later && Object.keys(start.state.later).length ? { later: { ...start.state.later } } : {}) };
+  let filesLater = !!start.filesLater;
   const out: SyncDone = { state, notices: [], moved: {}, written: [], allowMassDelete: !!start.allowMassDelete };
   let again = false;
   const deferred = new Set<string>();
@@ -215,6 +226,11 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
 
   function* applyPage(changes: (NoteMeta & { content?: string })[], local: Map<string, SyncFile>, byId: Map<string|undefined,SyncFile>): Run<void> {
     for (const m of changes) {
+      // 清单又带来这个文件（改了、移动了、删了）：按新的这一版处理，不再按先前记下的那一版下载
+      if (state.later?.[m.id]) {
+        delete state.later[m.id];
+        if (!Object.keys(state.later).length) delete state.later;
+      }
       const e = state.entries[m.id];
       if (m.deleted) {
         if (!e) continue;
@@ -312,6 +328,10 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       const localHash = it ? files.hash(m.path) : null;
       const unchanged = !it || localHash === m.hash || (!!cur && localHash === cur.hash);
       if (unchanged) {
+        if (filesLater && m.kind === "file" && !it && !cur) {
+          (state.later ??= {})[m.id] = { id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash, size: m.size, mtime: m.mtime };
+          continue;
+        }
         if (localHash !== m.hash) {
           // 下载期间本机又改了（或新建了）这个文件：不覆盖，留给上传时三方合并
           if (!(yield* download(m, localHash))) {
@@ -489,10 +509,23 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     }
   }
 
+  /// 先前没下载的附件：拉取已经跟上了服务器，按记下的那一版下载（和拉取时同一套规则，本机同路径有别的文件时一样另存副本）。
+  /// 在上传之前做，本机同路径新建的文件才会被认成冲突，而不是当成新文件传上去
+  function* fetchLater(): Run<void> {
+    const local = scan();
+    const byId = new Map([...local.values()].filter(f=>f.id).map(f=>[f.id,f]));
+    const files = Object.values(state.later ?? {});
+    // applyPage 只用到这几个字段（deleted 为假）
+    yield* applyPage(files.map((f) => ({ ...f, deleted: false }) as NoteMeta), local, byId);
+    // 下载时本机同路径刚好出现了文件（没写进去）：留到下次
+    for (const f of files) if (deferred.has(f.path) && !state.entries[f.id]) (state.later ??= {})[f.id] = f;
+  }
+
   try {
     do {
       again = false;
       yield* pull();
+      if (!filesLater && state.later && !deferred.size) yield* fetchLater();
       yield* push();
     } while (again && !deferred.size);
   } catch (e) {

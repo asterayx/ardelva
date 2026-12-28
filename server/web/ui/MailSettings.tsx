@@ -120,8 +120,8 @@ export function MailSection() {
                   <div className="campaign-gate-row campaign-gate-warn">
                     <strong>
                       {senders.mode === "off"
-                        ? t("Gate 0 全局外发已关闭（MAIL_OUTBOUND_MODE=off）")
-                        : t("Gate 0 当前为沙盒模式（MAIL_OUTBOUND_MODE=sandbox）：仅发件人本人和白名单地址可投递")}
+                        ? t("这台服务器关闭了对外发信，邮件不会发出")
+                        : t("这台服务器处于发信测试模式：只发给你自己和允许名单里的地址")}
                     </strong>
                   </div>
                 </div>

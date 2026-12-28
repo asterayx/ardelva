@@ -97,9 +97,11 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       return data;
     };
     const initial=state??{seq:0,entries:{}};
+    // 第一次同步先不下载附件：笔记、表格提交到本机后页面就能打开，附件在紧接着的下一轮下载
+    const filesLater=snapshot.synced==null;
     const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
       if (valid()) useReplica.setState(s=>({received:s.received+1}));
-    });
+    },filesLater);
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
     const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {
@@ -153,6 +155,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
         return true;
       },check);
       if (!committed) return true;
+      if (writes.has("replica.local")) localCommitted(user);
       if (notes.changed) signalChange("notes");
       for(const id of tables?.touched??[]) signalChange("tables",id);
     }
@@ -160,8 +163,23 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     check();
     useReplica.setState({conflicts,recovery,pendingItems:tableError?snapshot.pending:0});
     if (tableError) throw tableError;
-    return false;
+    // 还有先没下载的附件：接着再同步一轮
+    return !!notes.state.later;
   } finally {db.close();}
+}
+
+// 本机副本第一次提交（replica.local 写好）时通知等着的页面请求：不必等后面的附件下载
+let firstCommit:{user:string;promise:Promise<void>;resolve:()=>void}|undefined;
+function committedOnce(user:string):Promise<void> {
+  if (firstCommit?.user!==user) {
+    let resolve=()=>{};
+    const promise=new Promise<void>(r=>{resolve=r;});
+    firstCommit={user,promise,resolve};
+  }
+  return firstCommit.promise;
+}
+function localCommitted(user:string) {
+  if (firstCommit?.user===user) firstCommit.resolve();
 }
 
 type SyncOutcome = { ok: true } | { ok: false; error: unknown };
@@ -170,6 +188,7 @@ let timer:number|undefined;
 let again=false, ready=false, failures=0;
 export function stopPersonal() {
   window.clearTimeout(timer);
+  firstCommit=undefined;
   ready=false;
   again=false;
   failures=0;
@@ -408,11 +427,13 @@ export async function personalRequest(path:string,init:RequestInit) {
     // replica.id alone exists before the first download. Local edits still go
     // through localRequest and invalidate an older in-flight snapshot.
     const syncing = startSync();
+    // 先登记再读：读的时候刚好提交了也不会漏掉通知
+    const committed = committedOnce(user);
     const cached = (await readReplica(user,["replica.local"])).get("replica.local");
     check();
     if (cached != null) ready = true;
     else {
-      const outcome = await syncing;
+      const outcome = await Promise.race([syncing, committed.then((): SyncOutcome => ({ok:true}))]);
       if (!outcome.ok && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw outcome.error;
     }
   }

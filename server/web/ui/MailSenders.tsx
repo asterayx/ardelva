@@ -145,7 +145,7 @@ function EditSender({ account, service, setup, reload, saved, close }: Props & {
               {saved && (
                 <div className="campaign-gates">
                   <div className="campaign-gate-row">
-                    <strong>{t("Gate 1 渠道验活状态")}：</strong>
+                    <strong>{t("发信渠道")}：</strong>
                     <span className={saved.status === "live_ready" ? "campaign-gate-ok" : "campaign-gate-warn"}>
                       {statusLabel(saved)}
                     </span>
