@@ -2959,7 +2959,7 @@ export class NotesService {
     for (const m of withFiles) for (const f of m.files ?? []) {
       if (!f.remoteKey || embeds.has(f.remoteKey)) continue;
       const name = await this.copyChatFile(f.remoteKey, f.filename, device).catch(() => null);
-      if (name) embeds.set(f.remoteKey, name);
+      if (name) embeds.set(f.remoteKey, this.embedTarget(name));
     }
     const body = whole
       ? withFiles.map((m) => `## ${m.role === "user" ? (en ? "Me" : "我") : en ? "Assistant" : "助理"}\n\n${messageMarkdown(m, embeds, this.lang())}`).join("\n\n")
@@ -2981,36 +2981,67 @@ export class NotesService {
     return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
   }
 
-  /// 把对话里生成的文件（R2）存进笔记库的「附件」文件夹，返回文件名（用来写 ![[文件名]]）。
-  /// 同样内容的附件已经有了就直接用那个；文件名和已有的重了就加后缀（链接按文件名找）。
-  async copyChatFile(key: string, filename: string, device: string | null): Promise<string | null> {
+  private async chatFile(key: string) {
     if (!key.startsWith(this.d.blobPrefix().replace(/notes\/$/, ""))) return null; // 只复制本用户的文件（u/<uid>/…）
     const obj = await this.d.bucket.get(key);
-    if (!obj || obj.size > MAX_ATTACHMENT_BYTES) return null;
+    return !obj || obj.size > MAX_ATTACHMENT_BYTES ? null : obj;
+  }
+
+  private async chatMarkdown(key: string): Promise<string> {
+    const obj = await this.chatFile(key);
+    if (!obj) throw new NoteError("文件不存在", 404);
+    if (obj.size > MAX_NOTE_BYTES) throw new NoteError("笔记超过 1 MB，请拆成几篇");
+    return obj.text();
+  }
+
+  /// 把对话里生成的文件（R2）存进笔记库的「附件」文件夹，返回文件名。
+  async copyChatFile(key: string, filename: string, device: string | null): Promise<string | null> {
+    const obj = await this.chatFile(key);
+    if (!obj) return null;
     return this.storeAttachment(new Uint8Array(await obj.arrayBuffer()), filename, obj.httpMetadata?.contentType ?? "application/octet-stream", device);
   }
 
-  /// 存一个附件到「附件」文件夹，返回文件名。同样内容的附件已经有了就用那个；和已有的文件名重了就加后缀（链接按文件名找）
+  /// 新建的对话笔记可能与译文同名，嵌入 Markdown 用完整路径，避免链接指回自己。
+  private embedTarget(name: string): string {
+    return isMarkdown(name) ? `${this.folder("attachments")}/${name}` : name;
+  }
+
+  /// 同样内容复用、重名加序号。Markdown 在「附件」里也是可编辑、可同步的笔记。
   async storeAttachment(data: Uint8Array, filename: string, contentType: string, device: string | null): Promise<string> {
     if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 50 MiB");
-    const hash = await sha256Hex(data);
-    const same = this.liveMeta().find((r) => r.kind === "file" && r.hash === hash);
-    if (same) return baseName(same.path);
-    let clean = safeFileName(filename) || "文件";
-    if (isMarkdown(clean)) clean = clean.replace(/\.md$/i, ".md.txt"); // .md 会变成笔记
+    const md = isMarkdown(filename.trim());
+    if (md && data.byteLength > MAX_NOTE_BYTES) throw new NoteError("笔记超过 1 MB，请拆成几篇");
+    const content = md ? new TextDecoder().decode(data) : null;
+    const hash = await sha256Hex(content ?? data);
+    const folder = this.folder("attachments");
+    const live = this.liveMeta();
+    const same = live.find((r) => r.hash === hash && (md
+      ? r.kind === "md" && parentDir(r.path) === folder
+      : r.kind === "file"));
+    if (same) return same.path.split("/").pop()!;
+    // 先取出 Markdown 扩展名，避免长标题被截断后丢掉 .md。
+    const clean = md ? `${safeFileName(baseName(filename.trim()))}.md` : safeFileName(filename);
     const m = /^(.*?)(\.[^.]*)?$/.exec(clean)!;
-    const taken = new Set(this.liveMeta().map((r) => baseName(r.path).toLowerCase()));
-    let name = `${m[1]}${m[2] ?? ""}`;
-    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
-    await this.saveBlob(`${this.folder("attachments")}/${name}`, data, contentType, device);
+    const taken = new Set(live.map((r) => linkKey(r.path)));
+    let name = clean;
+    for (let i = 2; taken.has(linkKey(name)); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
+    const path = `${folder}/${name}`;
+    if (content !== null) {
+      const result = await this.saveMd({ path, content, baseRev: 0 }, device);
+      this.notify();
+      return (result.conflict ?? result.note).path.split("/").pop()!;
+    }
+    await this.saveBlob(path, data, contentType, device);
     return name;
   }
 
-  /// 把对话里单独的一段内容（一个代码块、一个文件和它的预览截图，附件已经先存好）存成新笔记或追加到已有笔记
-  async clip(input: { convId?: string; markdown: string; title?: string; folder?: string; appendTo?: string }, device: string | null): Promise<SaveResult> {
+  /// 单独保存生成的 Markdown 文件时直接读取原文，其他剪藏内容（代码块、截图等）已经先存好附件。
+  async clip(input: { convId?: string; markdown?: string; markdownKey?: string; verbatim?: boolean; title?: string; folder?: string; appendTo?: string }, device: string | null): Promise<SaveResult> {
     const c = input.convId ? this.d.conversation(String(input.convId).toUpperCase()) : null;
-    const body = String(input.markdown ?? "").trim();
-    if (!body) throw new NoteError("没有内容");
+    const raw = input.markdownKey ? await this.chatMarkdown(String(input.markdownKey)) : String(input.markdown ?? "");
+    const verbatim = !!input.markdownKey || input.verbatim === true;
+    const body = verbatim ? raw : raw.trim();
+    if (!body.trim()) throw new NoteError("没有内容");
     const date = fmtDate(Date.now(), this.d.timeZone());
     const en = this.lang() === "en";
     const source = en ? (c ? `Conversation “${c.conv.title}”` : "Conversation") : c ? `对话「${c.conv.title}」` : "对话";
@@ -3023,6 +3054,7 @@ export class NotesService {
     }
     const title = (input.title?.trim() || (en ? "From a conversation" : "对话里的内容")).slice(0, 80);
     const path = this.freePath(normalizePath(input.folder ?? "") ?? this.folder("aiChats"), title);
+    if (verbatim) return this.saveMd({ path, baseRev: 0, content: body }, device);
     const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(source)}\n${c ? `conversation: ${c.conv.id}\n` : ""}tags: [${en ? "ai-chat" : "AI对话"}]\n---\n\n`;
     return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
   }
@@ -3044,14 +3076,15 @@ export class NotesService {
 
   /// 助理写进笔记的内容里，![[文件名]] / ![说明](文件名) 指向这个对话里生成的文件（图表图片、网页、SVG…）时，
   /// 把文件复制进「附件」，写成 ![[附件里的名字]]（重名时改了名也跟着改）。不是生成的文件原样不动
-  async embedChatFiles(content: string, ctx?: { convId?: string }): Promise<string> {
+  async embedChatFiles(content: string, ctx?: { convId?: string }, newNote = false): Promise<string> {
     if (!ctx?.convId || !content.includes("![")) return content;
     const c = this.d.conversation(ctx.convId.toUpperCase());
     const files = (c?.messages ?? []).flatMap((m) => m.files ?? []).filter((f) => f.remoteKey).reverse(); // 新的在前
     if (!files.length) return content;
     const find = (raw: string) => {
       if (/^[a-z][a-z0-9+.-]*:/i.test(raw.trim().replace(/^</, ""))) return undefined; // 网址、data: 不管
-      const name = baseName(decodeURIComponentSafe(raw.trim()).replace(/^<|>$/g, "")).toLowerCase();
+      // 和生成文件的全名匹配，baseName 会去掉 .md，反而匹配不到译文。
+      const name = decodeURIComponentSafe(raw.trim()).replace(/^<|>$/g, "").split("/").pop()!.toLowerCase();
       return files.find((f) => f.filename.toLowerCase() === name);
     };
     const saved = new Map<string, string | null>();
@@ -3063,9 +3096,12 @@ export class NotesService {
     let last = 0;
     for (const m of content.matchAll(/!\[\[([^\[\]\n|#]+?)((?:#[^\[\]\n|]*)?(?:\|[^\[\]\n]*)?)\]\]|!\[([^\]\n]*)\]\(([^)\n]+)\)/g)) {
       const f = find(m[1] ?? m[4] ?? "");
-      const name = f ? await copy(f) : null;
+      if (!f) continue;
+      // 新建笔记只嵌入一份完整的 Markdown 时，直接用它作正文，保留原有 frontmatter。
+      if (newNote && isMarkdown(f.filename) && !m[2] && content.trim() === m[0]) return this.chatMarkdown(f.remoteKey!);
+      const name = await copy(f);
       if (!name) continue;
-      out += content.slice(last, m.index) + (m[1] !== undefined ? `![[${name}${m[2] ?? ""}]]` : `![[${name}]]`);
+      out += content.slice(last, m.index) + `![[${this.embedTarget(name)}${m[2] ?? ""}]]`;
       last = (m.index ?? 0) + m[0].length;
     }
     return out + content.slice(last);

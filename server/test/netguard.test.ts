@@ -148,3 +148,36 @@ test("重定向每一跳都检查；跨站去掉 Authorization", async () => {
     globalThis.fetch = orig;
   }
 });
+
+// workerd（兼容日期早于 2026-12-22、且没开 fetch_redirect_error 时，以及本地开发用的旧版）不接受 redirect: "error"，
+// 会直接抛 TypeError；Node 里的测试测不出来。服务器代码一律用 redirect: "manual" 再检查状态码。
+test("服务器代码不用 redirect: \"error\"", async () => {
+  const { readFileSync, readdirSync, statSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const src = new URL("../src", import.meta.url).pathname;
+  const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
+    const p = join(d, n);
+    return statSync(p).isDirectory() ? walk(p) : /\.tsx?$/.test(n) ? [p] : [];
+  });
+  const bad = walk(src).filter((p) => /redirect:\s*["']error["']/.test(readFileSync(p, "utf8")));
+  assert.deepEqual(bad.map((p) => p.slice(src.length + 1)), []);
+});
+
+test("DNS 守卫返回跳转时按失败处理，不跟随", async () => {
+  const http = await import("node:http");
+  let hits = 0;
+  const srv = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(302, { location: "/elsewhere" }).end();
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    configureNetGuard({ SELFHOST_DNS_GUARD: `http://127.0.0.1:${port}/token` }, null);
+    await assert.rejects(assertPublicResolvedHost("api.example.com"), /HTTP 302/);
+    assert.equal(hits, 1);
+  } finally {
+    configureNetGuard({}, null);
+    srv.close();
+  }
+});

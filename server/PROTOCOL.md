@@ -281,10 +281,10 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/trash/file?id=` | 回收站里一篇笔记删除前的内容 `{path, content}` |
 | `POST /api/notes/trash/restore` `{ids}` | 恢复（`ids` 是回收站条目的 id）→ `{restored: [NoteMeta]}`；用原来的 id 复活，原位置被占时改名「名字 (恢复).md」 |
 | `POST /api/notes/trash/purge` `{ids}` / `DELETE /api/notes/trash` | 彻底删除选中的 / 清空回收站 |
-| `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾。那一轮生成的文件（挂在工具结果消息上）复制进「附件」，写成 `![[文件名]]` |
+| `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾。那一轮生成的文件（挂在工具结果消息上）复制进「附件」，写成 `![[文件名]]`。Markdown 保存为笔记，按完整路径嵌入，例如 `![[附件/译文.md]]` |
 | `POST /api/notes/chat-files` | `{ convId, messageId }` → `{ names }`：把这条回答那一轮生成的文件复制进「附件」（同样内容不重复存），返回附件名，网页「插入到笔记」用 |
-| `POST /api/notes/attach` | 存一个附件：JSON `{ key, filename }`（对话生成的文件，`key` 必须是自己的文件）或原始内容 + `?filename=` → `{ name }`。按内容去重（同样内容返回已有的名字），重名自动加序号，`.md` 存成 `.md.txt` |
-| `POST /api/notes/clip` | `{ convId?, markdown, title?, folder?, appendTo? }` → `SaveResult`：对话里单独一段内容（附件先用 attach 存好）存成新笔记（带来源对话属性）或追加到 `appendTo` |
+| `POST /api/notes/attach` | 存一个附件：JSON `{ key, filename }`（对话生成的文件，`key` 必须是自己的文件）或原始内容 + `?filename=` → `{ name }`。按内容去重，重名自动加序号。`.md` 和 `.markdown` 在「附件」文件夹里存为可编辑的 `.md` 笔记（上限 1 MB），仅复用该文件夹中内容相同的笔记 |
+| `POST /api/notes/clip` | `{ convId?, markdown?, markdownKey?, verbatim?, title?, folder?, appendTo? }` → `SaveResult`。传 `markdown` 保存剪藏内容（附件先用 attach 存好，带来源对话属性），或传 `markdownKey` 将本人生成的 Markdown 文件原样存为新笔记（保留 frontmatter）。仅本机存储时先下载原文，再传 `markdown` 和 `verbatim: true` 保留原文。两种方式都可用 `appendTo` 追加到已有笔记 |
 
 保存（`PUT /api/notes/file`）：
 - 客户端带上 `baseRev`（改之前的版本，新建为 0）。和服务器一致就直接保存，`rev + 1`。

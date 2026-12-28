@@ -399,7 +399,7 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
       headers.delete("authorization");
       headers.set("xi-api-key", key);
       const result = await sendJSON(ELEVEN + "/speech-to-text", {
-        method: "POST", redirect: "error", headers, body: form, signal: timeout,
+        method: "POST", redirect: "manual", headers, body: form, signal: timeout,
       });
       return String(result.text ?? "");
     }
@@ -419,11 +419,11 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
       return form;
     };
     try {
-      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "error", headers, body: buildForm(!!prompt), signal: timeout });
+      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "manual", headers, body: buildForm(!!prompt), signal: timeout });
       return String(obj.text ?? "");
     } catch (e) {
       if (!prompt || !isPromptUnsupportedError(e)) throw e;
-      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "error", headers, body: buildForm(false), signal: timeout });
+      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "manual", headers, body: buildForm(false), signal: timeout });
       rememberPromptUnsupported(promptKey);
       return String(obj.text ?? "");
     }
@@ -501,7 +501,7 @@ export async function speak(deps: AssistDeps, body: { text?: string; serviceId?:
       headers.set("xi-api-key", key);
     }
     const resp = await doFetch(eleven ? ELEVEN+"/text-to-speech/"+encodeURIComponent(voice) : `${base}/audio/speech`, {
-      method: "POST", redirect:"error", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+      method: "POST", redirect: "manual", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
       body: JSON.stringify(eleven ? {text,model_id:cfg.model || "eleven_v4_turbo"} : { model: cfg.model || "gpt-4o-mini-tts", input: text, voice, response_format: "mp3" }),
     });
     if (!resp.ok) throw new AssistError(`「${cfg.name}」朗读失败：HTTP ${resp.status}：${extractMessage(await resp.text())}`, 502);

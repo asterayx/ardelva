@@ -74,7 +74,7 @@ export async function testApolloConnection(secret: string, dispatch: typeof fetc
   if (!secret) throw new Error("请先配置 Apollo API Key");
   const res = await dispatch("https://api.apollo.io/api/v1/mixed_people/api_search", {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(20000),
     headers: { "Content-Type": "application/json", "X-Api-Key": secret, Accept: "application/json" },
     body: JSON.stringify({ person_titles: ["CEO"], page: 1, per_page: 1 }),
@@ -156,7 +156,7 @@ export function prospectingTools(key: () => Promise<string>, dispatch = fetch): 
     const res = await dispatch("https://api.apollo.io/api/v1/" + path, {
       method: "POST",
       signal: combined,
-      redirect: "error",
+      redirect: "manual",
       headers: { "Content-Type": "application/json", "X-Api-Key": secret, Accept: "application/json" },
       body: JSON.stringify(body),
     });

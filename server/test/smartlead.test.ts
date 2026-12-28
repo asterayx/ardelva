@@ -56,7 +56,7 @@ test("Smartlead 验收只访问两个固定 GET 接口，密钥不出现在 URL 
   for (const r of requests) {
     assert.equal(r.method, "GET");
     assert.equal(r.body, null);
-    assert.equal(r.redirect, "error");
+    assert.equal(r.redirect, "manual");
     assert.equal(r.headers.get("X-API-Key"), env.SMARTLEAD_API_KEY);
   }
 });

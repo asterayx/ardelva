@@ -705,7 +705,9 @@ function FileCard({ f }: { f: OutputFile }) {
   ) : null;
   const clipModal = clipping && convId ? (
     <SaveToNote convId={convId} defaultTitle={f.filename.replace(/\.[^.]+$/, "")} onClose={() => setClipping(false)}
-      clip={{ note: clipLabel(clipKind), build: () => clipFile(f) }} />
+      clip={/\.(md|markdown)$/i.test(f.filename) && f.remoteKey
+        ? { markdownKey: f.remoteKey }
+        : { note: clipLabel(clipKind), build: () => clipFile(f) }} />
   ) : null;
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
