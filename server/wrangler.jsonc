@@ -4,8 +4,11 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-01",
 	// @cloudflare/sandbox 的 Files 通过 node:os 解析 Linux 错误码，需要 nodejs_compat
+	// fetch_redirect_error：服务器多处用 fetch(…, { redirect: "error" })（私有化部署的 DNS 守卫、网页抓取、邮件等），
+	// 兼容日期早于 2026-12-22 时不开这个标志 workerd 会直接抛错（私有化部署的助理报「无法解析主机地址」）
 	"compatibility_flags": [
-		"nodejs_compat"
+		"nodejs_compat",
+		"fetch_redirect_error"
 	],
 	"observability": {
 		"enabled": true
