@@ -166,6 +166,7 @@ const fromServer = Annotation.define<boolean>();
 
 export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   key:string;
+  version?:string|number;
   copyBase?:string;
   table:import("./ViewSource").EmbedSource;
   list():NoteMeta[];
@@ -298,10 +299,12 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     setLightboxUrl(null);
     setSpeechFix(null);
   }, [note.id, hidden]);
+  const sourceKey = source?.key;
+  const sourceVersion = source?.version;
   useEffect(() => {
     const v = viewRef.current;
     if (v && v.dom.isConnected) v.dispatch({ effects: refreshPreview.of(null) });
-  }, [notesVersion, hostPath, source]);
+  }, [notesVersion, hostPath, sourceKey, sourceVersion]);
   const [speechFix, setSpeechFix] = useState<{ from: number; to: number; wrong: string; lead: string; trail: string; left: number; top: number } | null>(null);
   const openSpeechFix = (view: EditorView) => {
     const r = view.state.selection.main;
