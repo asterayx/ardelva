@@ -227,10 +227,19 @@ export const NotesAPI = {
     (await api<{ name: string }>("POST", `/notes/attach?${q({ filename })}`, file, { headers: { "content-type": file.type || "application/octet-stream" } })).name,
   /// 对话里生成的文件复制进「附件」，返回文件名
   attachFile: async (key: string, filename: string) => (await api<{ name: string }>("POST", "/notes/attach", { key, filename })).name,
-  /// 对话里单独的一段内容（附件已经存好）存成新笔记，或追加到 appendTo
-  clip: async (body: { convId?: string; markdown: string; title?: string; folder?: string; appendTo?: string }) => {
-    const r = await api<SaveResult>("POST", "/notes/clip", body);
-    useNotes.getState().apply([r.note]);
+  /// 对话里生成的 Markdown 文件或剪藏内容存成新笔记，或追加到 appendTo
+  clip: async (body: { convId?: string; title?: string; folder?: string; appendTo?: string } & ({ markdown: string } | { markdownKey: string })) => {
+    // 仅本机的库读不到对话存储，先下载原文，再交给本机的同一保存接口。
+    let source: typeof body | { markdown: string; verbatim: boolean } = body;
+    if (auth.localLibrary && "markdownKey" in body) {
+      const { markdownKey, ...destination } = body;
+      const owner = auth.userId;
+      const markdown = await (await API.blob(markdownKey)).text();
+      if (!auth.localLibrary || auth.changed() || auth.userId !== owner) throw new APIError(t("请重新登录"), 401);
+      source = { ...destination, markdown, verbatim: true };
+    }
+    const r = await api<SaveResult>("POST", "/notes/clip", source);
+    if (!auth.syncedLibrary || !("markdownKey" in body)) useNotes.getState().apply([r.note]);
     return r;
   },
   /// 一条回答那一轮生成的文件复制进「附件」，返回文件名

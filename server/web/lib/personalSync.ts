@@ -377,6 +377,7 @@ export async function personalRequest(path:string,init:RequestInit) {
     return fetch("/api"+path,init);
   }
   const job=/^\/notes\/(brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
+    || path==="/notes/clip" && typeof init.body==="string" && !!JSON.parse(init.body).markdownKey
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
     || (/^\/tables\/.*\/(?:suggest|suggestions|history|forms|automations|ai-fill)(?:[/?]|$)/.test(path) && !/^\/tables\/[^/]+\/history\/restore-batch$/.test(path))
     || path.startsWith("/tables/import/suggest");
