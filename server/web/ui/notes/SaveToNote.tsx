@@ -6,13 +6,14 @@ import { Link } from "wouter";
 import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
 
-/// clip：单独存一段内容（一个代码块 / 一个文件）。build 先存附件（和预览截图），返回要写进笔记的 Markdown
-export interface ClipSource { build: (name: string) => Promise<string>; note: string }
+/// Markdown 文件直接存为正文。其他文件和代码块由 build 先存附件（和预览截图）。
+export type ClipSource = { markdownKey: string } | { build: (name: string) => Promise<string>; note: string };
 
 export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: {
   convId: string; messageIds?: string[]; defaultTitle: string; onClose: () => void; clip?: ClipSource;
 }) {
   const notesMap = useNotes((s) => s.notes);
+  const attachment = clip && "build" in clip ? clip : null;
   const [mode, setMode] = useState<"new" | "append">("new");
   const [title, setTitle] = useState(defaultTitle);
   // 默认文件夹：AI 对话（英文账号 AI chats，已有「AI 对话」时接着用它）
@@ -43,10 +44,9 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
     setError(null);
     try {
       if (clip) {
-        const markdown = await clip.build(title.trim());
-        const r = mode === "append"
-          ? await NotesAPI.clip({ convId, markdown, appendTo: target!.path })
-          : await NotesAPI.clip({ convId, markdown, title: title.trim(), folder: folder.trim() });
+        const source = "markdownKey" in clip ? clip : { markdown: await clip.build(title.trim()) };
+        const destination = mode === "append" ? { appendTo: target!.path } : { title: title.trim(), folder: folder.trim() };
+        const r = await NotesAPI.clip({ convId, ...source, ...destination });
         setDone(r.note);
         return;
       }
@@ -71,9 +71,9 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
   return (
     <Modal title={clip ? t("存到笔记") : messageIds ? t("存为笔记") : t("整段对话存为笔记")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={busy || (mode === "new" || clip ? !title.trim() : !target) || (mode === "append" && !target)} onClick={submit}>{busy ? (clip ? t("正在存附件和截图…") : t("正在保存…")) : t("保存")}</button>
+      <button className="btn primary" disabled={busy || ((mode === "new" || !!attachment) && !title.trim()) || (mode === "append" && !target)} onClick={submit}>{busy ? (attachment ? t("正在存附件和截图…") : t("正在保存…")) : t("保存")}</button>
     </>}>
-      {clip && <p className="muted" style={{ marginTop: 0 }}>{clip.note}</p>}
+      {attachment && <p className="muted" style={{ marginTop: 0 }}>{attachment.note}</p>}
       <div className="seg" role="tablist" style={{ marginBottom: 14 }}>
         <button className={mode === "new" ? "on" : ""} onClick={() => setMode("new")}>{t("新建笔记")}</button>
         <button className={mode === "append" ? "on" : ""} onClick={() => setMode("append")} disabled={!mds.length}>{t("追加到已有笔记")}</button>
@@ -81,7 +81,7 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
       {error && <p className="error-text">{error}</p>}
       {mode === "new" ? (
         <>
-          <label className="field-label">{clip ? t("标题（也是附件的名称）") : t("标题")}</label>
+          <label className="field-label">{attachment ? t("标题（也是附件的名称）") : t("标题")}</label>
           <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
           <label className="field-label" style={{ marginTop: 12 }}>{t("文件夹")}</label>
           <input className="input" list="note-folders" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={t("留空放在最外层")} />
@@ -89,7 +89,7 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
         </>
       ) : (
         <>
-          {clip && <>
+          {attachment && <>
             <label className="field-label">{t("附件名称")}</label>
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} style={{ marginBottom: 12 }} />
           </>}

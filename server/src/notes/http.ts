@@ -268,8 +268,9 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       return json({ name: await notes.storeAttachment(new Uint8Array(await req.arrayBuffer()), q.get("filename") ?? "文件", type, device) });
     }
     if (sub === "clip" && m === "POST") {
-      const b = await req.json<{ convId?: string; markdown?: string; title?: string; folder?: string; appendTo?: string }>();
-      return json(await notes.clip({ ...b, markdown: String(b.markdown ?? "") }, device));
+      const res = await notes.clip(await req.json(), device);
+      notes.notify();
+      return json(res);
     }
     if (sub === "chat-files" && m === "POST") {
       const b = await req.json<{ convId?: string; messageId?: string }>();
