@@ -25,6 +25,7 @@ import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
 import { avatarLetter, avatarTone } from "./TeamPeople";
+import "./team.css"; // 头像颜色：不在团队页时接听也要有
 import "./huddle.css";
 
 interface TrackSlot {
