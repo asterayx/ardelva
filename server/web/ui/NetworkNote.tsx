@@ -155,7 +155,15 @@ export function NetworkNote({
         base + "/presence/" + item.id,
         { client: TAB_CLIENT, editing: !!editing && !restoring, leave, epoch },
       ).then((r) => {
-        if (alive && !leave && epoch === presenceEpoch.current && Array.isArray(r?.others)) setPresence(r.others);
+        if (alive && !leave && epoch === presenceEpoch.current && Array.isArray(r?.others)) {
+          const next = r.others;
+          setPresence((prev) =>
+            prev.length === next.length &&
+            prev.every((p, i) => p.actor === next[i].actor && p.name === next[i].name && p.editing === next[i].editing)
+              ? prev
+              : next,
+          );
+        }
       }).catch(() => undefined);
     };
     ping(false);
@@ -191,6 +199,10 @@ export function NetworkNote({
     index.current = undefined;
     for (const fn of subscribers.current) fn();
   }, [s.items, s.role, base]);
+  const sourceVersion = useMemo(
+    () => `${s.version}:${s.role}:${s.items.map((x) => `${x.id}:${x.rev}:${x.title}:${x.deleted ? 1 : 0}`).join("\n")}`,
+    [s.version, s.role, s.items],
+  );
   const endpoint = (op: string, ref: string) => {
     const target = s.items.find(
       (x) =>
@@ -201,6 +213,7 @@ export function NetworkNote({
   };
   const io: NoteSource = {
     key: roomKey(s, base),
+    version: sourceVersion,
     copyBase: change || restoring ? undefined : base,
     list,
     mentions: () => s.people.filter(p => p.canEdit).map(p => ({ label: "@" + p.name, apply: memberMention(p, s.people), detail: p.id })),

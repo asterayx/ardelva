@@ -2483,6 +2483,17 @@ test("R3 P0-04 & P1-11 回归：Smartlead 验签期间导入完成不丢退订�
   await call("configure", { ...sender, limit: 20 });
 
   let releaseImport!: () => void;
+  let importStarted!: () => void;
+  let importWait: Promise<void> = Promise.resolve();
+  let importReady: Promise<void> = Promise.resolve();
+  const armImportGate = () => {
+    importWait = new Promise<void>((res) => {
+      releaseImport = res;
+    });
+    importReady = new Promise<void>((res) => {
+      importStarted = res;
+    });
+  };
   let importResp: object = { ok: true, upload_count: 1 };
   deps.dispatch = async (input: RequestInfo, init: RequestInit) => {
     const req = new Request(input, init);
@@ -2499,9 +2510,8 @@ test("R3 P0-04 & P1-11 回归：Smartlead 验签期间导入完成不丢退订�
     }
     if (req.url.endsWith("/campaigns/888")) return Response.json({ id: 888, status: "PAUSED" });
     if (req.url.includes("smartlead")) {
-      await new Promise<void>((res) => {
-        releaseImport = res;
-      });
+      importStarted?.();
+      await importWait;
       return Response.json(importResp);
     }
     return Response.json({ id: "gm-1" });
@@ -2535,26 +2545,38 @@ test("R3 P0-04 & P1-11 回归：Smartlead 验签期间导入完成不丢退订�
   const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
   let holdOpenOnce: (() => void) | null = null;
   let openGate: Promise<void> | null = null;
+  let onOpenBlocked: (() => void) | null = null;
   deps.outboundBox!.open = async (sealed: string) => {
     const plain = await origOpen(sealed);
     if (openGate) {
       const g = openGate;
+      const notify = onOpenBlocked;
       openGate = null;
+      onOpenBlocked = null;
+      notify?.();
       await g;
     }
     return plain;
   };
+  const armOpenGate = () => {
+    const entered = new Promise<void>((res) => {
+      onOpenBlocked = res;
+    });
+    openGate = new Promise<void>((res) => {
+      holdOpenOnce = res;
+    });
+    return entered;
+  };
 
+  armImportGate();
   const pSkip = await call("preview", { ...draft, sender: "smartlead:r3", proof: true, proofEmail: "qa@internal.test" });
   await approve(pSkip.id);
   const tickSkip = c.tick(5);
-  await new Promise((r) => setTimeout(r, 5));
+  await importReady;
   // 回调开始验签并挂起在 outboundBox.open
-  openGate = new Promise<void>((res) => {
-    holdOpenOnce = res;
-  });
+  const lateOpenReady = armOpenGate();
   const cbLateSkip = postSigned("ev-late-skip", { event_type: "EMAIL_OPEN", campaign_id: "888", sl_lead_email: "qa@internal.test" });
-  await new Promise((r) => setTimeout(r, 5));
+  await lateOpenReady;
   // 在回调验签期间，1st 导入以 LeadSkipped 结束
   releaseImport();
   await tickSkip;
@@ -2565,10 +2587,11 @@ test("R3 P0-04 & P1-11 回归：Smartlead 验签期间导入完成不丢退订�
 
   // 2nd 导入成功（无自身回调） -> 不得继承 1st 的打开事件或进入 live_ready
   importResp = { ok: true, upload_count: 1 };
+  armImportGate();
   const pOk = await call("preview", { ...draft, sender: "smartlead:r3", proof: true, proofEmail: "qa@internal.test" });
   await approve(pOk.id);
   const tickOk = c.tick(5);
-  await new Promise((r) => setTimeout(r, 5));
+  await importReady;
   releaseImport();
   await tickOk;
   assert.equal(c.details(pOk.id)[0].open_count, 0);
@@ -2577,15 +2600,14 @@ test("R3 P0-04 & P1-11 回归：Smartlead 验签期间导入完成不丢退订�
 
   // 用有效回调正常解锁 smartlead:r3 后测试场景 A（验签期间导入完成，退订绝不丢失）
   assert.equal((await postSigned("ev-unlock", { event_type: "EMAIL_OPEN", campaign_id: "888", sl_lead_email: "qa@internal.test" })).status, 204);
+  armImportGate();
   const liveSl = await call("preview", { ...draft, sender: "smartlead:r3", letters: [{ email: "unsub-race@example.org", subject: "Hi", body: "Body" }] });
   await approve(liveSl.id);
   const tickLive = c.tick(5);
-  await new Promise((r) => setTimeout(r, 5));
-  openGate = new Promise<void>((res) => {
-    holdOpenOnce = res;
-  });
+  await importReady;
+  const unsubOpenReady = armOpenGate();
   const cbUnsub = postSigned("ev-unsub-race", { event_type: "LEAD_UNSUBSCRIBED", campaign_id: "888", sl_lead_email: "unsub-race@example.org" });
-  await new Promise((r) => setTimeout(r, 5));
+  await unsubOpenReady;
   // 验签期间导入完成（state -> imported）
   releaseImport();
   await tickLive;
@@ -2938,11 +2960,15 @@ test("R4 P0-R4-01 回归：Smartlead LeadSkipped 后重投同事件不解锁新�
   const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
   let releaseOpen: (() => void) | null = null;
   let openGate: Promise<void> | null = null;
+  let onOpenBlocked: (() => void) | null = null;
   deps.outboundBox!.open = async (sealed: string) => {
     const plain = await origOpen(sealed);
     if (openGate) {
       const g = openGate;
+      const notify = onOpenBlocked;
       openGate = null;
+      onOpenBlocked = null;
+      notify?.();
       await g;
     }
     return plain;
@@ -2965,9 +2991,10 @@ test("R4 P0-R4-01 回归：Smartlead LeadSkipped 后重投同事件不解锁新�
   const tick3a = c.tick(1);
   await importReady;
 
+  const openReady = new Promise<void>((r) => (onOpenBlocked = r));
   openGate = new Promise<void>((r) => (releaseOpen = r));
   const slowCallback = postSigned("evt-r4-429-stale", openPayload);
-  await new Promise((r) => setTimeout(r, 15));
+  await openReady;
 
   releaseImport();
   await tick3a;
@@ -3425,7 +3452,7 @@ test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解
 
   const getStatus = async () =>
     ((await (await c.handle(new Request(base), base)).json()) as any).senders.find((x: any) => x.id === "smartlead:r5c")?.status;
-  const postSigned = (eventId: string, payload: object, secretOverride?: string) => {
+  const postSigned = (eventId: string, payload: object, secretOverride?: string, onBodyRead?: () => void) => {
     const body = JSON.stringify(payload);
     const ts = String(Math.floor(now() / 1000));
     const sig =
@@ -3433,15 +3460,20 @@ test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解
       createHmac("sha256", Buffer.from(secretOverride ?? secRaw))
         .update(`${eventId}.${ts}.${body}`)
         .digest("base64");
-    return c.callback(
-      new Request(base, {
-        method: "POST",
-        headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
-        body,
-      }),
-      "events",
-      "smartlead",
-    );
+    const req = new Request(base, {
+      method: "POST",
+      headers: { "webhook-id": eventId, "webhook-timestamp": ts, "webhook-signature": sig },
+      body,
+    });
+    if (onBodyRead) {
+      const origText = req.text.bind(req);
+      req.text = async () => {
+        const text = await origText();
+        onBodyRead();
+        return text;
+      };
+    }
+    return c.callback(req, "events", "smartlead");
   };
 
   const origOpen = deps.outboundBox!.open.bind(deps.outboundBox!);
@@ -3452,8 +3484,10 @@ test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解
     const plain = await origOpen(sealed);
     if (openGate) {
       const g = openGate;
+      const notify = onOpenBlocked;
       openGate = null;
-      onOpenBlocked?.();
+      onOpenBlocked = null;
+      notify?.();
       await g;
     }
     return plain;
@@ -3503,8 +3537,11 @@ test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解
   assert.equal(c.details(p2.id)[0].state, "imported");
 
   // 首次验签尚未结束时并发重投同一个 webhook-id -> 必须串行等待首次验签完成并全部返回 404
-  const cbRedeliv = postSigned("evt-r5-conc-skip", openPayload);
-  await new Promise((r) => setTimeout(r, 15));
+  let redelivBodyDone!: () => void;
+  const redelivBodyRead = new Promise<void>((r) => (redelivBodyDone = r));
+  const cbRedeliv = postSigned("evt-r5-conc-skip", openPayload, undefined, redelivBodyDone);
+  await redelivBodyRead;
+  await new Promise<void>((r) => setImmediate(r));
   releaseOpen!();
   const [rFirst, rRedeliv] = await Promise.all([cbFirst, cbRedeliv]);
   assert.equal(rFirst.status, 404);
@@ -3549,8 +3586,11 @@ test("R5 P0-R5-02 & P1-R5-01 回归：并发重投同一 webhook-id 不抢跑解
   await c.tick(1);
   assert.equal(c.details(p3.id)[0].state, "imported");
 
-  const cb429Redeliv = postSigned("evt-r5-conc-429", openPayload2);
-  await new Promise((r) => setTimeout(r, 15));
+  let redeliv429BodyDone!: () => void;
+  const redeliv429BodyRead = new Promise<void>((r) => (redeliv429BodyDone = r));
+  const cb429Redeliv = postSigned("evt-r5-conc-429", openPayload2, undefined, redeliv429BodyDone);
+  await redeliv429BodyRead;
+  await new Promise<void>((r) => setImmediate(r));
   releaseOpen!();
   const [r429a, r429b] = await Promise.all([cb429First, cb429Redeliv]);
   assert.equal(r429a.status, 404);
@@ -3778,8 +3818,10 @@ test("R6 P0-R6-01 回归：LeadSkipped/429 间隙迟到事件重投、及排在�
     const plain = await origOpen(sealed);
     if (openGate) {
       const g = openGate;
+      const notify = onOpenBlocked;
       openGate = null;
-      onOpenBlocked?.();
+      onOpenBlocked = null;
+      notify?.();
       await g;
     }
     return plain;
@@ -3811,8 +3853,18 @@ test("R6 P0-R6-01 回归：LeadSkipped/429 间隙迟到事件重投、及排在�
   await forgedReady;
 
   // 合法旧请求在 p4 仍处于 sending 时抵达并排在伪造请求之后
-  const cbLegitQueued = c.callback(makeSigned("evt-r6-forged-q", payloadC), "events", "smartlead");
-  await new Promise((r) => setTimeout(r, 15));
+  const legitReq = makeSigned("evt-r6-forged-q", payloadC);
+  let legitBodyDone!: () => void;
+  const legitBodyRead = new Promise<void>((r) => (legitBodyDone = r));
+  const origLegitText = legitReq.text.bind(legitReq);
+  legitReq.text = async () => {
+    const text = await origLegitText();
+    legitBodyDone();
+    return text;
+  };
+  const cbLegitQueued = c.callback(legitReq, "events", "smartlead");
+  await legitBodyRead;
+  await new Promise<void>((r) => setImmediate(r));
 
   // 此时第 1 次导入被跳过，第 2 次导入成功
   releaseImport();
