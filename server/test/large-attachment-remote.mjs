@@ -65,6 +65,11 @@ try {
   assert.equal(part.status, 206);
   assert.deepEqual(part.head, [0, 1, 2, 3], "按范围读");
 
+  // 附件页面：能打开，不显示「已存至本机」这类保存状态（内容只在服务器上）
+  await page.goto(dev.base + "/notes/" + video.id);
+  await page.getByText("录屏.mp4").first().waitFor();
+  assert.equal(await page.locator(".save-badge").count(), 0, "附件页面不显示保存状态");
+
   // 断网：说明要联网
   offline = true;
   await assert.rejects(read(), /联网后才能打开/, "断网时说明要联网");
