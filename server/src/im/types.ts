@@ -296,6 +296,9 @@ export interface ImChannelStateResponse {
   messages: ImMessage[];
   hasMore: boolean;
   lastMutationSeq?: number;
+  visibleFromSeq?: number;
+  membershipJoinedAt?: number;
+  memberEpoch?: number;
   activeMeeting?: ImMeetingSummary | null;
   activeBotRun?: { runId: string; botActorId: string; botName: string; status: ImBotRunStatus } | null;
 }

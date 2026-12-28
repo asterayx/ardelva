@@ -188,7 +188,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
     const res = await HuddleAPI.start(orgId, chId, kind);
     const currentPrev = get().activeCall;
     if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
-      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id).catch(() => undefined);
+      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
     }
     shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
     set((s) => ({

@@ -343,18 +343,16 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
           }
         },
       });
-      if (res.usage && ((res.usage.input ?? 0) > 0 || (res.usage.output ?? 0) > 0)) {
-        inputTokens += res.usage.input ?? 0;
-        outputTokens += res.usage.output ?? 0;
-      } else {
-        // R5-P1-05：上游未返回 usage 时按保守估算记账，防止绕过总预算上限
-        inputTokens += estimatedInput;
-        const toolOutEst = (res.toolCalls ?? []).reduce(
-          (acc, tc) => acc + 16 + estimateTextTokens(tc.name) + estimateTextTokens(tc.arguments || ""),
-          0,
-        );
-        outputTokens += Math.max(1, estimateTextTokens(res.text || roundText) + toolOutEst);
-      }
+      const toolOutEst = (res.toolCalls ?? []).reduce(
+        (acc, tc) => acc + 16 + estimateTextTokens(tc.name) + estimateTextTokens(tc.arguments || ""),
+        0,
+      );
+      const estimatedOutput = Math.max(1, estimateTextTokens(res.text || roundText) + toolOutEst);
+      // R5-P1-05 / R6-P2-07：上游缺失或仅返回部分 usage 时，对缺失侧独立采用保守估算记账，防止绕过总预算上限
+      const reportedIn = typeof res.usage?.input === "number" && res.usage.input > 0 ? res.usage.input : 0;
+      const reportedOut = typeof res.usage?.output === "number" && res.usage.output > 0 ? res.usage.output : 0;
+      inputTokens += reportedIn > 0 ? reportedIn : estimatedInput;
+      outputTokens += reportedOut > 0 ? reportedOut : estimatedOutput;
       if (timeoutCtrl.signal.aborted) {
         return { text: res.text || roundText || finalText, mentions: [], inputTokens, outputTokens, aborted: true };
       }

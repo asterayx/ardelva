@@ -462,6 +462,30 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       });
       assert.equal(noUsageCalls, 1, "R5-P1-05：缺少 usage 时必须保守扣减输入+输出，使第二轮因剩余预算不足于预估输入而被拦截");
       assert.ok(noUsageRes.inputTokens > 0 && noUsageRes.outputTokens > 0, "R5-P1-05：缺少 usage 时仍需保守记账");
+
+      // R6-P2-07：上游仅返回部分 usage（例如有 prompt_tokens 但 completion_tokens=0）时，缺失侧仍独立保守记账
+      globalThis.fetch = (async () => new Response(JSON.stringify({
+        id: "c-partial-usage",
+        object: "chat.completion",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "部分 usage 回答内容" },
+          finish_reason: "stop",
+        }],
+        usage: { prompt_tokens: 320, completion_tokens: 0 },
+      }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+      const partialRes = await runImBotTurn({
+        provider: { id: "p1", name: "Mock", format: "openai", baseURL: "https://mock-llm.example.com/v1", apiKey: "k", model: "m", maxTokens: 4096 },
+        apiKey: "k",
+        meta: baseMeta,
+        history: [{ seq: 1, senderId: "u:bob", senderType: "user", senderName: "Bob", content: "hi", createdAt: 1000 }],
+        triggerText: "hi",
+        triggerSenderName: "Bob",
+        maxTotalTokens: 2000,
+        execTool: async () => '{"sources":[]}',
+      });
+      assert.equal(partialRes.inputTokens, 320);
+      assert.ok(partialRes.outputTokens > 0, "R6-P2-07：仅返回 prompt_tokens 时，outputTokens 必须启用保守估算记账");
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -627,6 +651,219 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       ImAPI.state = origState;
       ImAPI.messages = origMessages;
       ImAPI.channels = origChannels;
+      useImStore.getState().reset();
+      useHuddleStore.getState().setIncomingCalls([]);
+    }
+  });
+
+  it("R6-P1-01 / R6-P1-02 / R6-P1-03: auto-catches up inactive channels on reopen (backlog + mutation-only), purges offline-removed/rejoined cache, and restores drafts across A->B->A org switches", async () => {
+    const { useImStore, ImAPI, imDrafts } = await import("../web/lib/im");
+    const { useHuddleStore } = await import("../web/lib/huddle");
+    const origState = ImAPI.state;
+    const origMessages = ImAPI.messages;
+    const origChannels = ImAPI.channels;
+    const makeMsg = (seq: number, opts?: { content?: string; mutationSeq?: number; recalledAt?: number | null; reactions?: { emoji: string; actors: string[] }[] }) => ({
+      id: `m-${seq}`,
+      seq,
+      senderId: "u:a",
+      senderType: "user" as const,
+      senderName: "A",
+      kind: "text" as const,
+      content: opts?.recalledAt ? "" : (opts?.content ?? `msg-${seq}`),
+      mentions: [],
+      attachments: [],
+      reactions: opts?.reactions ?? [],
+      createdAt: 1000 + seq,
+      recalledAt: opts?.recalledAt ?? null,
+      mutationSeq: opts?.mutationSeq ?? 0,
+    });
+    const makeCh = (id: string, lastSeq: number) => ({
+      id, kind: "group" as const, name: id, deptId: null, announcement: "",
+      peerUserId: null, peerActorId: null, peerActorType: null, archivedAt: null,
+      lastSeq, lastMsgAt: 2000 + lastSeq, lastPreview: "", unreadCount: 0, mentionCount: 0,
+      readSeq: lastSeq, pinned: false, muted: false, memberCount: 2, myRole: "member" as const,
+    });
+    try {
+      useImStore.getState().reset();
+      imDrafts.clearAll();
+      useHuddleStore.getState().setIncomingCalls([]);
+      useImStore.getState().setOrg("o-A");
+
+      // 1. R6-P1-01 复现场景：频道 A 已缓存 51..100（lastMutationSeq=10），切走后断网，
+      // 期间 A 新增 101..180 且第 60 条被撤回（mutationSeq=15）。重连后重新打开 A 必须自动补齐且无需手动 syncMissed
+      const msgs51to100 = Array.from({ length: 50 }, (_, i) => makeMsg(51 + i));
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-A", 100),
+        members: [],
+        messages: msgs51to100,
+        hasMore: true,
+        lastMutationSeq: 10,
+        visibleFromSeq: 0,
+        membershipJoinedAt: 1000,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().openChannel("o-A", "ch-A");
+      assert.equal(useImStore.getState().messages["ch-A"].length, 50);
+      assert.equal(useImStore.getState().contiguousSeq["ch-A"], 100);
+
+      // 模拟断线重连标记非活跃已缓存频道待追平
+      useImStore.getState().setActiveChannel("ch-B");
+      useImStore.getState().markAllCachedDirty("o-A");
+
+      let incCalls = 0;
+      const msgs101to180 = Array.from({ length: 80 }, (_, i) => makeMsg(101 + i));
+      const msgs131to180 = msgs101to180.slice(30);
+      const recalled60 = makeMsg(60, { recalledAt: 9999, mutationSeq: 15 });
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-A", 180),
+        members: [],
+        messages: msgs131to180,
+        hasMore: true,
+        lastMutationSeq: 15,
+        visibleFromSeq: 0,
+        membershipJoinedAt: 1000,
+      })) as typeof ImAPI.state;
+      ImAPI.messages = (async (_org: string, _ch: string, q: any) => {
+        incCalls++;
+        if (q.sinceSeq !== undefined) {
+          assert.equal(q.sinceSeq, 100);
+          return { messages: msgs101to180, hasMore: false, lastSeq: 180 };
+        }
+        if (q.mutatedAfterSeq !== undefined) {
+          assert.equal(q.mutatedAfterSeq, 10);
+          return { messages: [], mutatedMessages: [recalled60], hasMore: false, hasMoreMutations: false, lastSeq: 180, lastMutationSeq: 15 };
+        }
+        return { messages: [], hasMore: false, lastSeq: 180 };
+      }) as typeof ImAPI.messages;
+
+      await useImStore.getState().openChannel("o-A", "ch-A");
+      const stAfterReopen = useImStore.getState();
+      assert.equal(stAfterReopen.messages["ch-A"].length, 130, "R6-P1-01：重新打开 A 后应自动补齐至 130 条（51..180）");
+      assert.equal(stAfterReopen.contiguousSeq["ch-A"], 180, "R6-P1-01：连续水位必须推进到 180");
+      assert.ok(stAfterReopen.messages["ch-A"].some((m) => m.seq === 110), "R6-P1-01：断层中的第 110 条必须自动补齐");
+      const msg60 = stAfterReopen.messages["ch-A"].find((m) => m.seq === 60)!;
+      assert.equal(msg60.content, "", "R6-P1-01：第 60 条已撤回正文必须自动清除");
+      assert.ok(msg60.recalledAt, "R6-P1-01：第 60 条必须标记已撤回");
+      assert.equal(stAfterReopen.syncGap["ch-A"], false, "R6-P1-01：自动追平完成后 syncGap 应为 false");
+      assert.equal(incCalls, 2, "R6-P1-01：仅发起 2 次精确增量请求（sinceSeq + mutatedAfterSeq）");
+
+      // 2. R6-P1-01 纯历史变更场景（无新消息缺口，仅旧消息 61 编辑/加表情，lastMutationSeq 15 -> 17）
+      let mutOnlyCalls = 0;
+      const edited61 = makeMsg(61, { content: "edited-61", mutationSeq: 17, reactions: [{ emoji: "🎉", actors: ["u:b"] }] });
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-A", 180),
+        members: [],
+        messages: msgs131to180,
+        hasMore: true,
+        lastMutationSeq: 17,
+        visibleFromSeq: 0,
+        membershipJoinedAt: 1000,
+      })) as typeof ImAPI.state;
+      ImAPI.messages = (async (_org: string, _ch: string, q: any) => {
+        mutOnlyCalls++;
+        if (q.mutatedAfterSeq !== undefined) {
+          assert.equal(q.mutatedAfterSeq, 15);
+          return { messages: [], mutatedMessages: [edited61], hasMore: false, hasMoreMutations: false, lastSeq: 180, lastMutationSeq: 17 };
+        }
+        return { messages: [], hasMore: false, lastSeq: 180 };
+      }) as typeof ImAPI.messages;
+      await useImStore.getState().openChannel("o-A", "ch-A");
+      const msg61 = useImStore.getState().messages["ch-A"].find((m) => m.seq === 61)!;
+      assert.equal(msg61.content, "edited-61", "R6-P1-01：无新消息缺口时，旧消息编辑也必须在重开频道时自动追平");
+      assert.equal(msg61.reactions[0]?.emoji, "🎉", "R6-P1-01：旧消息表情回应必须自动追平");
+      assert.equal(useImStore.getState().lastMutationSeq["ch-A"], 17);
+      assert.ok(mutOnlyCalls >= 1);
+
+      // 3. R6-P1-01 并发补拉去重：同一频道并发触发两次 syncMissed 只应发出 1 次 sinceSeq 请求
+      let concurrentSinceCalls = 0;
+      let releaseSince!: () => void;
+      const sinceGate = new Promise<void>((r) => { releaseSince = r; });
+      ImAPI.messages = (async (_org: string, _ch: string, q: any) => {
+        if (q.sinceSeq !== undefined) {
+          concurrentSinceCalls++;
+          await sinceGate;
+          return { messages: [], hasMore: false, lastSeq: 180 };
+        }
+        return { messages: [], mutatedMessages: [], hasMore: false, hasMoreMutations: false, lastSeq: 180, lastMutationSeq: 17 };
+      }) as typeof ImAPI.messages;
+      const p1 = useImStore.getState().syncMissed("o-A", "ch-A", { skipStateRefresh: true });
+      const p2 = useImStore.getState().syncMissed("o-A", "ch-A", { skipStateRefresh: true });
+      releaseSince();
+      await Promise.all([p1, p2]);
+      assert.equal(concurrentSinceCalls, 1, "R6-P1-01：同一频道并发 syncMissed 必须严格去重");
+
+      // 4. R6-P1-02 离线移群 + showHistory=false 重入（即便未先触发 loadChannels，openChannel 收到 visibleFromSeq=181 / membershipJoinedAt=2000 也必须先淘汰旧缓存与旧草稿）
+      const draftKeyA = imDrafts.keyFor("u1", "o-A", "ch-A");
+      imDrafts.set(draftKeyA, {
+        draft: "old-draft-before-removal",
+        replyTo: null,
+        editing: null,
+        pendingFiles: [{ id: "f-old", name: "secret.pdf", mime: "application/pdf", size: 10 }],
+        pickedMentions: [],
+        pendingClientMsgId: null,
+        pendingPayloadKey: null,
+        version: 1,
+      });
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-A", 183),
+        members: [],
+        messages: [makeMsg(181), makeMsg(182), makeMsg(183)],
+        hasMore: false,
+        lastMutationSeq: 17,
+        visibleFromSeq: 181,
+        membershipJoinedAt: 2000,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().openChannel("o-A", "ch-A");
+      assert.deepEqual(
+        useImStore.getState().messages["ch-A"].map((m) => m.seq),
+        [181, 182, 183],
+        "R6-P1-02：隐藏历史重入后绝不能将旧缓存 51..180 与新授权消息 181..183 合并显示",
+      );
+      assert.equal(imDrafts.get(draftKeyA), undefined, "R6-P1-02 / R6-P1-03：隐藏历史重入后旧草稿与旧待发附件必须清空");
+
+      // 权威列表确认移群（离线错过 WS channel_removed）-> 立刻清理消息缓存与草稿并递增代次
+      imDrafts.set(draftKeyA, {
+        draft: "draft-before-offline-kick",
+        replyTo: null,
+        editing: null,
+        pendingFiles: [],
+        pickedMentions: [],
+        pendingClientMsgId: null,
+        pendingPayloadKey: null,
+        version: 1,
+      });
+      ImAPI.channels = (async () => ({ channels: [makeCh("ch-B", 10)], onlineUserIds: [], totalUnread: 0 })) as typeof ImAPI.channels;
+      await useImStore.getState().loadChannels("o-A");
+      assert.equal(useImStore.getState().messages["ch-A"], undefined, "R6-P1-02：权威列表确认移除后必须清理旧消息缓存");
+      assert.equal(imDrafts.get(draftKeyA), undefined, "R6-P1-02 / R6-P1-03：权威列表确认移除后必须清理旧草稿");
+
+      // 5. R6-P1-03 多组织 A -> B -> A 正常切换必须完整恢复原草稿与待发附件，不因 orgEpoch 递增丢失；切换账号则清理旧账号草稿
+      const draftKeyB = imDrafts.keyFor("u1", "o-A", "ch-B");
+      imDrafts.set(draftKeyB, {
+        draft: "cross-org-preserved-draft",
+        replyTo: null,
+        editing: null,
+        pendingFiles: [{ id: "f-keep", name: "keep.txt", mime: "text/plain", size: 5 }],
+        pickedMentions: [],
+        pendingClientMsgId: "cm-keep-1",
+        pendingPayloadKey: "pk-1",
+        version: 3,
+      });
+      const authEpochBeforeSwitch = useImStore.getState().channelAuthEpoch["o-A:ch-B"] ?? 0;
+      useImStore.getState().setOrg("o-B");
+      useImStore.getState().setOrg("o-A");
+      assert.equal(useImStore.getState().channelAuthEpoch["o-A:ch-B"] ?? 0, authEpochBeforeSwitch, "R6-P1-03：普通多组织切换不得破坏成员授权代次");
+      const restoredDraft = imDrafts.get(imDrafts.keyFor("u1", "o-A", "ch-B"));
+      assert.equal(restoredDraft?.draft, "cross-org-preserved-draft", "R6-P1-03：A->B->A 切回后必须恢复原草稿");
+      assert.equal(restoredDraft?.pendingFiles[0]?.id, "f-keep", "R6-P1-03：A->B->A 切回后必须恢复原待发附件");
+
+      // 切换账号后必须清理旧账号草稿
+      imDrafts.clearOtherUsers("u2");
+      assert.equal(imDrafts.get(draftKeyB), undefined, "R6-P1-03：切换登录账号后旧账号草稿必须清理");
+    } finally {
+      ImAPI.state = origState;
+      ImAPI.messages = origMessages;
+      ImAPI.channels = origChannels;
+      imDrafts.clearAll();
       useImStore.getState().reset();
       useHuddleStore.getState().setIncomingCalls([]);
     }

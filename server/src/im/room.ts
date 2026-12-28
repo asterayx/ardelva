@@ -128,6 +128,7 @@ type MeetingParticipantRow = {
   join_platform: ImClientPlatform | null;
   rtc_identity: string | null;
   join_gen: number | null;
+  revoked_join_gen?: number | null;
   member_epoch?: number | null;
 };
 
@@ -155,6 +156,8 @@ type BotRunRow = {
   lease_until: number | null;
   auth_epoch: string | null;
   member_epoch?: number | null;
+  trigger_member_epoch?: number | null;
+  bot_owner_member_epoch?: number | null;
   created_at: number;
   started_at: number | null;
   finished_at: number | null;
@@ -168,6 +171,7 @@ type RtcCleanupRow = {
   meeting_id: string | null;
   share_version: number | null;
   attempts: number;
+  dead_letter?: number;
   next_retry_at: number;
   created_at: number;
 };
@@ -406,6 +410,10 @@ export class ImRoom extends DurableObject<Env> {
       "ALTER TABLE room_call_tickets ADD COLUMN consumed_at INTEGER",
       "ALTER TABLE room_call_tickets ADD COLUMN consumed_rtc_identity TEXT",
       "ALTER TABLE room_call_tickets ADD COLUMN consumed_join_gen INTEGER",
+      "ALTER TABLE room_meeting_participants ADD COLUMN revoked_join_gen INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE room_bot_runs ADD COLUMN trigger_member_epoch INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE room_bot_runs ADD COLUMN bot_owner_member_epoch INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE room_rtc_cleanup ADD COLUMN dead_letter INTEGER NOT NULL DEFAULT 0",
     ]) {
       try { this.sql.exec(col); } catch {}
     }
@@ -554,7 +562,7 @@ export class ImRoom extends DurableObject<Env> {
   private async flushRtcCleanup() {
     const now = Date.now();
     const due = this.sql.exec<RtcCleanupRow>(
-      "SELECT * FROM room_rtc_cleanup WHERE next_retry_at <= ? ORDER BY created_at ASC LIMIT 20",
+      "SELECT * FROM room_rtc_cleanup WHERE COALESCE(dead_letter, 0) = 0 AND next_retry_at <= ? ORDER BY created_at ASC LIMIT 20",
       now,
     ).toArray();
     if (!due.length) return;
@@ -566,11 +574,15 @@ export class ImRoom extends DurableObject<Env> {
       return;
     }
     if (!cfg) {
-      // P1-11：RTC 配置暂时为空时绝不视作远端删除/撤权已成功，记录告警并延后补偿重试（24 小时封顶避免无限空转）
+      // P1-11 / R6-P2-08：RTC 配置暂时为空时绝不视作远端删除/撤权已成功；超过 24 小时后移入 dead_letter 并记录结构化告警保留人工恢复依据
       console.warn("[im-room] flushRtcCleanup skipped: RTC config unavailable, keeping cleanup items queued", due.length);
       for (const row of due) {
         if (now - row.created_at > 86_400_000) {
-          this.sql.exec("DELETE FROM room_rtc_cleanup WHERE id = ?", row.id);
+          console.error(
+            "[im-room] ALERT rtc cleanup moved to dead_letter after 24h without RTC config",
+            JSON.stringify({ id: row.id, action: row.action, roomName: row.room_name, identity: row.identity, meetingId: row.meeting_id, createdAt: row.created_at }),
+          );
+          this.sql.exec("UPDATE room_rtc_cleanup SET dead_letter = 1 WHERE id = ?", row.id);
         } else {
           this.sql.exec("UPDATE room_rtc_cleanup SET next_retry_at = ? WHERE id = ?", now + 60_000, row.id);
         }
@@ -918,7 +930,7 @@ export class ImRoom extends DurableObject<Env> {
     };
     const outboxCount = this.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM room_hub_outbox").one().n;
     if (outboxCount > 0) consider(now + 5_000);
-    const nextCleanup = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM room_rtc_cleanup").one().t;
+    const nextCleanup = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM room_rtc_cleanup WHERE COALESCE(dead_letter, 0) = 0").one().t;
     if (nextCleanup !== null) consider(nextCleanup);
     const nextBotLease = this.sql.exec<{ t: number | null }>(
       "SELECT MIN(COALESCE(lease_until, COALESCE(started_at, created_at) + ?)) t FROM room_bot_runs WHERE status = 'running'",
@@ -1081,13 +1093,16 @@ export class ImRoom extends DurableObject<Env> {
         return;
       }
       evictedRtcIdentity = part.rtc_identity || actorId;
+      const shouldRecordRevokedGen = !markKicked && (typeof opts?.expectedJoinGen === "number" || !!opts?.expectedRtcIdentity);
       this.sql.exec(
         `UPDATE room_meeting_participants
-         SET state = ?, left_at = ?, last_event_ts = MAX(COALESCE(last_event_ts, 0), ?)
+         SET state = ?, left_at = ?, last_event_ts = MAX(COALESCE(last_event_ts, 0), ?),
+             revoked_join_gen = CASE WHEN ? THEN MAX(COALESCE(revoked_join_gen, 0), COALESCE(join_gen, 0)) ELSE COALESCE(revoked_join_gen, 0) END
          WHERE meeting_id = ? AND actor_id = ? AND COALESCE(join_gen, 0) = ?`,
         markKicked ? "kicked" : "left",
         now,
         now,
+        shouldRecordRevokedGen ? 1 : 0,
         cur.id,
         actorId,
         part.join_gen ?? 0,
@@ -1517,17 +1532,33 @@ export class ImRoom extends DurableObject<Env> {
     const now = Date.now();
     const conds = ["status IN ('queued', 'running')"];
     const params: unknown[] = [];
+    const hasMaxEpoch = typeof opts?.maxMemberEpoch === "number";
+    // R6-P2-03：分别比对触发人与助理所属成员的各自任期，避免两人恢复次数不同时因取 MAX 漏掉原任期任务
     if (filterBotActorId && opts?.triggerUserId) {
-      conds.push("(bot_actor_id = ? OR trigger_user_id = ?)");
-      params.push(filterBotActorId, opts.triggerUserId);
+      if (hasMaxEpoch) {
+        conds.push(
+          "((bot_actor_id = ? AND COALESCE(NULLIF(bot_owner_member_epoch, 0), member_epoch, 0) <= ?) OR (trigger_user_id = ? AND COALESCE(NULLIF(trigger_member_epoch, 0), member_epoch, 0) <= ?))",
+        );
+        params.push(filterBotActorId, opts.maxMemberEpoch, opts.triggerUserId, opts.maxMemberEpoch);
+      } else {
+        conds.push("(bot_actor_id = ? OR trigger_user_id = ?)");
+        params.push(filterBotActorId, opts.triggerUserId);
+      }
     } else if (filterBotActorId) {
       conds.push("bot_actor_id = ?");
       params.push(filterBotActorId);
+      if (hasMaxEpoch) {
+        conds.push("COALESCE(NULLIF(bot_owner_member_epoch, 0), member_epoch, 0) <= ?");
+        params.push(opts.maxMemberEpoch);
+      }
     } else if (opts?.triggerUserId) {
       conds.push("trigger_user_id = ?");
       params.push(opts.triggerUserId);
-    }
-    if (typeof opts?.maxMemberEpoch === "number") {
+      if (hasMaxEpoch) {
+        conds.push("COALESCE(NULLIF(trigger_member_epoch, 0), member_epoch, 0) <= ?");
+        params.push(opts.maxMemberEpoch);
+      }
+    } else if (hasMaxEpoch) {
       conds.push("COALESCE(member_epoch, 0) <= ?");
       params.push(opts.maxMemberEpoch);
     }
@@ -1557,7 +1588,7 @@ export class ImRoom extends DurableObject<Env> {
     return active.length;
   }
 
-  /** P1-05 / P1-09 / R5-P0-03：与消息落库在同一事务内持久化触发记录（含 member_epoch 任期），并强限队长、根消息总扇出和每分钟速率 */
+  /** P1-05 / P1-09 / R5-P0-03 / R6-P2-03：与消息落库在同一事务内持久化触发记录（分别保存触发人与助理主人任期），并强限队长、根消息总扇出和每分钟速率 */
   private enqueueBotRunsInTx(msg: MessageRow, triggerUserId: string, mentions: string[], rootMsgId?: string): boolean {
     if (this.meta("archived_at")) return false;
     const allM = this.allMembers();
@@ -1601,9 +1632,9 @@ export class ImRoom extends DurableObject<Env> {
       const botMemberEpoch = memberByActor.get(t.botActorId)?.member_epoch ?? 0;
       const runEpoch = Math.max(botMemberEpoch, triggerMemberEpoch);
       this.sql.exec(
-        `INSERT INTO room_bot_runs(id, trigger_msg_id, root_msg_id, trigger_user_id, bot_actor_id, bot_hop, status, member_epoch, created_at)
-         VALUES(?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-        runId, msg.id, rootId, triggerUserId, t.botActorId, t.nextHop, runEpoch, now,
+        `INSERT INTO room_bot_runs(id, trigger_msg_id, root_msg_id, trigger_user_id, bot_actor_id, bot_hop, status, member_epoch, trigger_member_epoch, bot_owner_member_epoch, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+        runId, msg.id, rootId, triggerUserId, t.botActorId, t.nextHop, runEpoch, triggerMemberEpoch, botMemberEpoch, now,
       );
       queuedCount++;
       rootCount++;
@@ -2620,7 +2651,8 @@ export class ImRoom extends DurableObject<Env> {
           const uid = actorUserId(actorId);
           const orgActive = uid ? access.members[uid]?.status === "active" : false;
           const staleGeneration = !!(existingPart?.rtc_identity && rawIdentity !== existingPart.rtc_identity);
-          if (existingPart?.state === "kicked" || !this.getMember(actorId) || !orgActive || staleGeneration) {
+          const revokedGen = !!(existingPart && (existingPart.revoked_join_gen ?? 0) > 0 && (existingPart.join_gen ?? 0) <= (existingPart.revoked_join_gen ?? 0));
+          if (existingPart?.state === "kicked" || !this.getMember(actorId) || !orgActive || staleGeneration || revokedGen) {
             const roomName = this.roomNameFor(meeting.id);
             let evictedRemote = false;
             try {
@@ -2698,8 +2730,9 @@ export class ImRoom extends DurableObject<Env> {
             if (!cur || (cur.status !== "ringing" && cur.status !== "active")) return;
             const curPart = this.meetingParticipants(cur.id).find((p) => p.actor_id === actorId);
             if (curPart?.state === "kicked") return;
-            // R5-P1-02：在事务内复核连接代次、RTC identity、SID 与事件水位，阻断等待 GetParticipant 期间的 leave/rejoin/切端被旧裁决覆写
+            // R5-P1-02 / R6-P2-05：在事务内复核连接代次、已撤销代次、RTC identity、SID 与事件水位
             if (curPart) {
+              if ((curPart.revoked_join_gen ?? 0) > 0 && (curPart.join_gen ?? 0) <= (curPart.revoked_join_gen ?? 0)) return;
               if (curPart.rtc_identity && rawIdentity !== curPart.rtc_identity) return;
               const curSeenLeft = parseSeenLeftSids(curPart.seen_left_sids);
               if (participantSid && curSeenLeft.includes(participantSid)) return;
@@ -2893,6 +2926,9 @@ export class ImRoom extends DurableObject<Env> {
         messages: this.hydrateMessages(slice, me.visible_from_seq, access),
         hasMore,
         lastMutationSeq: this.lastMutationSeq(),
+        visibleFromSeq: me.visible_from_seq,
+        membershipJoinedAt: me.joined_at,
+        memberEpoch: me.member_epoch ?? 0,
         activeMeeting: active ? this.serializeMeeting(active, access.members) : null,
         activeBotRun: this.activeBotRunSummary(access),
       });
@@ -3043,13 +3079,13 @@ export class ImRoom extends DurableObject<Env> {
           if (storedHash && storedHash.startsWith("v3:")) {
             payloadMatches = storedHash === payloadHash;
           } else if (storedHash && storedHash.startsWith("v2:")) {
-            // 兼容 v2：若原始请求包含的 mentions 过滤后（或按已存 mentions 核对）一致则视为同一请求
+            // 兼容 v2（R6-P2-01）：双向核验，既允许被提及者离群后的原样重试，也拦截新增有效提及复用旧 ID
             if (storedHash === `v2:${payloadHashV2Raw}`) {
               payloadMatches = true;
             } else {
               const dupMentions = parseDupMentions();
               const dupHashAsV2 = `v2:${await shaHex(JSON.stringify({ c: content, r: rawReplyToId ?? "", a: sortedAtts, m: dupMentions }))}`;
-              if (storedHash === dupHashAsV2 && dupMentions.every((m) => rawMentionSet.has(m))) {
+              if (storedHash === dupHashAsV2 && dupMentions.every((m) => rawMentionSet.has(m)) && mentions.every((m) => dupMentions.includes(m))) {
                 payloadMatches = true;
               }
             }
@@ -3060,7 +3096,7 @@ export class ImRoom extends DurableObject<Env> {
             } else {
               const dupMentions = parseDupMentions();
               const dupHashAsV2Raw = await shaHex(JSON.stringify({ c: content, r: rawReplyToId ?? "", a: sortedAtts, m: dupMentions }));
-              if (storedHash === dupHashAsV2Raw && dupMentions.every((m) => rawMentionSet.has(m))) {
+              if (storedHash === dupHashAsV2Raw && dupMentions.every((m) => rawMentionSet.has(m)) && mentions.every((m) => dupMentions.includes(m))) {
                 payloadMatches = true;
               } else {
                 const payloadHashV1 = await shaHex(JSON.stringify({ c: content, r: rawReplyToId ?? "", a: sortedAtts }));
@@ -3529,10 +3565,12 @@ export class ImRoom extends DurableObject<Env> {
           const isStaleTenure = existingRow && (existingRow.member_epoch ?? 0) > 0 && item.memberEpoch > (existingRow.member_epoch ?? 0);
           if (existingRow && !isStaleTenure) continue;
           if (isStaleTenure) {
+            // R6-P2-04：旧任期恢复成员重新受邀时明确重置角色与置顶/免打扰偏好，严禁继承历史管理权限
             this.sql.exec(
               `UPDATE room_members
-               SET visible_from_seq = ?, read_seq = ?, joined_at = ?, member_epoch = ?
+               SET role = ?, visible_from_seq = ?, read_seq = ?, pinned = 0, muted = 0, joined_at = ?, member_epoch = ?
                WHERE actor_id = ?`,
+              item.role,
               item.actorType === "user" ? visibleFrom : 0,
               item.actorType === "user" ? (showHistory ? 0 : nextSeq - 1) : 0,
               now,

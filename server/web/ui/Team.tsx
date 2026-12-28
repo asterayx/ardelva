@@ -19,7 +19,7 @@ import {
   type AssistantInboxItem, type MemberAssistantInfo, type MyOrgs,
   type OrgAssistantsState, type OrgBotInfo, type OrgGroup, type OrgMember,
 } from "../lib/orgs";
-import { ImAPI, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMember, type ImMessage } from "../lib/im";
+import { ImAPI, imDrafts, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMember, type ImMessage } from "../lib/im";
 import { reportNativeCallResult, useHuddleStore } from "../lib/huddle";
 import { orgSync } from "../lib/orgSync";
 import { Modal, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
@@ -33,19 +33,6 @@ const INLINE_IMG_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "imag
 // P2-01：Zustand 5 selector 必须返回稳定引用，禁止内联 `?? []`
 const EMPTY_MESSAGES: ImMessage[] = [];
 const EMPTY_MEMBERS: ImMember[] = [];
-
-interface ChannelComposerDraft {
-  draft: string;
-  replyTo: ImMessage | null;
-  editing: ImMessage | null;
-  pendingFiles: ImAttachment[];
-  pickedMentions: string[];
-  pendingClientMsgId: string | null;
-  pendingPayloadKey: string | null;
-  version: number;
-}
-
-const channelDrafts = new Map<string, ChannelComposerDraft>();
 
 function composerPayloadKey(content: string, replyToId: string | null, files: ImAttachment[], mentions: string[] = []): string {
   return JSON.stringify([content, replyToId ?? "", [...files.map(f => f.id)].sort(), [...new Set(mentions)].sort()]);
@@ -974,7 +961,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const search = useSearch();
   const orgEpoch = useImStore(s => s.orgEpoch);
   const chEpoch = useImStore(s => s.channelEpoch[channelId] ?? 0);
-  const channelKey = `${auth.userId || "anon"}:${orgId}#${orgEpoch}:${channelId}#${chEpoch}`;
+  const authEpoch = useImStore(s => s.channelAuthEpoch[`${orgId}:${channelId}`] ?? 0);
+  // R6-P1-03：草稿键按 (userId, orgId, channelId) 稳定保存，支持多组织 A→B→A 切回恢复；
+  // 真实移除/撤权/隐藏历史重入由 im.ts 清空草稿并递增 authEpoch；在途异步回调仍用 orgEpoch + chEpoch + authEpoch 隔离
+  const draftKey = imDrafts.keyFor(auth.userId, orgId, channelId);
+  const channelKey = `${draftKey}#${orgEpoch}:${chEpoch}:${authEpoch}`;
   const channel = useImStore(s => s.channels.find(c => c.id === channelId));
   const messages = useImStore(s => s.messages[channelId] ?? EMPTY_MESSAGES);
   const members = useImStore(s => s.members[channelId] ?? EMPTY_MEMBERS);
@@ -984,7 +975,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const onlineUserIds = useImStore(s => s.onlineUserIds);
   const onlineSet = useMemo(() => new Set(onlineUserIds), [onlineUserIds]);
 
-  const savedInit = channelDrafts.get(channelKey);
+  const savedInit = imDrafts.get(draftKey);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState(savedInit?.draft ?? "");
@@ -1012,10 +1003,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const acceptedMeetingRef = useRef<string | null>(null);
   const meActor = auth.userId ? userActor(auth.userId) : "";
 
-  // P2-02：按 (userId, orgId, channelId) 持久化/恢复草稿、附件、引用、提及、版本号与 payload 绑定重试 ID，防切号/切群串稿
+  // P2-02 / R6-P1-03：按 (userId, orgId, channelId) 持久化/恢复草稿、附件、引用、提及、版本号与 payload 绑定重试 ID，
+  // 并在 authEpoch 递增（移群/撤权/隐藏历史重入）时强制重读已清空状态
   useEffect(() => {
     activeKeyRef.current = channelKey;
-    const saved = channelDrafts.get(channelKey);
+    const saved = imDrafts.get(draftKey);
     setDraft(saved?.draft ?? "");
     setReplyTo(saved?.replyTo ?? null);
     setEditing(saved?.editing ?? null);
@@ -1029,10 +1021,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     setSending(false);
     setUploading(false);
     setRestoredKey(channelKey);
-  }, [channelKey]);
+  }, [channelKey, draftKey]);
 
   useEffect(() => {
-    // P2-02：切频道首帧在 React 尚未提交恢复的新状态前严禁回写，避免将上一频道草稿写入新 channelKey
+    // P2-02：切频道首帧在 React 尚未提交恢复的新状态前严禁回写，避免将上一频道草稿写入新 draftKey
     if (restoredKey !== channelKey) return;
     const isSwitchCommit = lastSavedKeyRef.current !== channelKey;
     lastSavedKeyRef.current = channelKey;
@@ -1044,7 +1036,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (!isSwitchCommit) {
       draftVersionRef.current += 1;
     }
-    channelDrafts.set(channelKey, {
+    imDrafts.set(draftKey, {
       draft,
       replyTo,
       editing,
@@ -1054,7 +1046,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       pendingPayloadKey: pendingPayloadKeyRef.current,
       version: draftVersionRef.current,
     });
-  }, [channelKey, restoredKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
+  }, [channelKey, draftKey, restoredKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
 
   useEffect(() => {
     const reqKey = channelKey;
@@ -1068,8 +1060,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       .then(res => {
         if (cancelled || activeKeyRef.current !== reqKey) return;
         const st = useImStore.getState();
-        const latest = res.messages[res.messages.length - 1]?.seq ?? res.channel.lastSeq;
-        // P1-01：openChannel 若检测到历史断层则禁止越过连续水位标已读
+        const latest = Math.max(
+          res.messages[res.messages.length - 1]?.seq ?? res.channel.lastSeq,
+          st.contiguousSeq[channelId] ?? 0,
+        );
+        // P1-01 / R6-P1-01：openChannel 若仍在追平缺口（syncGap=true）则禁止越过连续水位标已读
         const safeSeq = st.syncGap[channelId] ? (st.contiguousSeq[channelId] ?? 0) : latest;
         if (safeSeq > res.channel.readSeq) {
           void ImAPI.markRead(orgId, channelId, safeSeq).catch(() => undefined);
@@ -1149,13 +1144,24 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     const content = draft.trim();
     if (sending || demoReader) return;
     const reqKey = channelKey;
+    const reqDraftKey = draftKey;
+    const reqUserId = auth.userId || "anon";
     const sentVersion = draftVersionRef.current;
     const reqOrgEpoch = useImStore.getState().orgEpoch;
     const reqChEpoch = useImStore.getState().channelEpoch[channelId] ?? 0;
+    const authMapKey = `${orgId}:${channelId}`;
+    const reqAuthEpoch = useImStore.getState().channelAuthEpoch[authMapKey] ?? 0;
     const isSameEpoch = () => {
       const s = useImStore.getState();
-      return s.orgId === orgId && s.orgEpoch === reqOrgEpoch && (s.channelEpoch[channelId] ?? 0) === reqChEpoch;
+      return (auth.userId || "anon") === reqUserId
+        && s.orgId === orgId
+        && s.orgEpoch === reqOrgEpoch
+        && (s.channelEpoch[channelId] ?? 0) === reqChEpoch
+        && (s.channelAuthEpoch[authMapKey] ?? 0) === reqAuthEpoch;
     };
+    const isSameAuth = () =>
+      (auth.userId || "anon") === reqUserId
+      && (useImStore.getState().channelAuthEpoch[authMapKey] ?? 0) === reqAuthEpoch;
     if (editing) {
       if (!content) return;
       const editId = editing.id;
@@ -1163,13 +1169,13 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       try {
         await ImAPI.edit(orgId, channelId, editId, content);
         if (!isSameEpoch()) return;
-        const curSaved = channelDrafts.get(reqKey);
+        const curSaved = imDrafts.get(reqDraftKey);
         if (!curSaved || curSaved.version === sentVersion) {
           if (activeKeyRef.current === reqKey && draftVersionRef.current === sentVersion) {
             setEditing(null);
             setDraft("");
           } else if (curSaved) {
-            channelDrafts.set(reqKey, { ...curSaved, editing: null, draft: "", version: curSaved.version + 1 });
+            imDrafts.set(reqDraftKey, { ...curSaved, editing: null, draft: "", version: curSaved.version + 1 });
           }
         }
       } catch (e) { if (isSameEpoch()) toast(errorText(e)); }
@@ -1185,9 +1191,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       : crypto.randomUUID();
     pendingClientMsgIdRef.current = clientMsgId;
     pendingPayloadKeyRef.current = payloadKey;
-    const curDraft = channelDrafts.get(reqKey);
+    const curDraft = imDrafts.get(reqDraftKey);
     if (curDraft) {
-      channelDrafts.set(reqKey, { ...curDraft, pendingClientMsgId: clientMsgId, pendingPayloadKey: payloadKey });
+      imDrafts.set(reqDraftKey, { ...curDraft, pendingClientMsgId: clientMsgId, pendingPayloadKey: payloadKey });
     }
     try {
       const { message } = await ImAPI.send(orgId, channelId, {
@@ -1198,15 +1204,19 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         attachmentIds: pendingFiles.map(f => f.id),
       });
       if (!isSameEpoch()) {
-        channelDrafts.delete(reqKey);
+        // R6-P1-03：发送期间若仅普通切换了组织（账号与成员授权代次均未变），且原草稿版本未变则安全清理已发草稿；绝不污染新组织或重入后草稿
+        if (isSameAuth()) {
+          const saved = imDrafts.get(reqDraftKey);
+          if (saved && saved.version === sentVersion) imDrafts.delete(reqDraftKey);
+        }
         return;
       }
       useImStore.getState().applyEvent(orgId, { type: "message_new", channelId, message });
       // P2-02：仅当组织/频道代次与草稿版本均未发生变化时清空草稿，避免用户在发送途中或重入后输入的新内容被误清
-      const latestSaved = channelDrafts.get(reqKey);
+      const latestSaved = imDrafts.get(reqDraftKey);
       const unchanged = !latestSaved || latestSaved.version === sentVersion;
       if (unchanged) {
-        channelDrafts.delete(reqKey);
+        imDrafts.delete(reqDraftKey);
         if (activeKeyRef.current === reqKey && draftVersionRef.current === sentVersion) {
           pendingClientMsgIdRef.current = null;
           pendingPayloadKeyRef.current = null;
@@ -1219,7 +1229,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           });
         }
       } else if (latestSaved && latestSaved.pendingClientMsgId === clientMsgId) {
-        channelDrafts.set(reqKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
+        imDrafts.set(reqDraftKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
         if (activeKeyRef.current === reqKey && pendingClientMsgIdRef.current === clientMsgId) {
           pendingClientMsgIdRef.current = null;
           pendingPayloadKeyRef.current = null;
@@ -1229,9 +1239,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       if (isSameEpoch() && e instanceof APIError && e.status === 409) {
         pendingClientMsgIdRef.current = null;
         pendingPayloadKeyRef.current = null;
-        const latestSaved = channelDrafts.get(reqKey);
+        const latestSaved = imDrafts.get(reqDraftKey);
         if (latestSaved) {
-          channelDrafts.set(reqKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
+          imDrafts.set(reqDraftKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
         }
       }
       if (isSameEpoch()) toast(errorText(e));
@@ -1249,11 +1259,19 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const onPickFiles = async (files: FileList | null) => {
     if (!files?.length) return;
     const reqKey = channelKey;
+    const reqDraftKey = draftKey;
+    const reqUserId = auth.userId || "anon";
     const reqOrgEpoch = useImStore.getState().orgEpoch;
     const reqChEpoch = useImStore.getState().channelEpoch[channelId] ?? 0;
+    const authMapKey = `${orgId}:${channelId}`;
+    const reqAuthEpoch = useImStore.getState().channelAuthEpoch[authMapKey] ?? 0;
     const isSameEpoch = () => {
       const s = useImStore.getState();
-      return s.orgId === orgId && s.orgEpoch === reqOrgEpoch && (s.channelEpoch[channelId] ?? 0) === reqChEpoch;
+      return (auth.userId || "anon") === reqUserId
+        && s.orgId === orgId
+        && s.orgEpoch === reqOrgEpoch
+        && (s.channelEpoch[channelId] ?? 0) === reqChEpoch
+        && (s.channelAuthEpoch[authMapKey] ?? 0) === reqAuthEpoch;
     };
     setUploading(true);
     try {
@@ -1263,18 +1281,16 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           continue;
         }
         const uploaded = await ImAPI.uploadFile(orgId, channelId, f);
-        if (!isSameEpoch()) {
-          channelDrafts.delete(reqKey);
-          return;
-        }
+        // R6-P1-03：上传返回时若组织/频道代次已变化，直接丢弃迟到附件且绝不误删或污染其他组织/新草稿
+        if (!isSameEpoch()) return;
         if (activeKeyRef.current === reqKey) {
           pendingClientMsgIdRef.current = null;
           pendingPayloadKeyRef.current = null;
           setPendingFiles(prev => [...prev, uploaded]);
         } else {
-          const prev = channelDrafts.get(reqKey);
+          const prev = imDrafts.get(reqDraftKey);
           if (prev) {
-            channelDrafts.set(reqKey, {
+            imDrafts.set(reqDraftKey, {
               ...prev,
               pendingFiles: [...prev.pendingFiles, uploaded],
               pendingClientMsgId: null,

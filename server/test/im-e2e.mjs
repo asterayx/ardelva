@@ -503,6 +503,8 @@ try {
   });
   // 拉 Carol 入群但取消勾选历史可见
   await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/members`, { userIds: [carol.userId], showHistory: false });
+  const carolState = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/state?limit=50`);
+  assert.ok(carolState.visibleFromSeq > 0 && carolState.membershipJoinedAt > 0, "R6-P1-02：GET /state 必须返回服务端权威 visibleFromSeq 与 membershipJoinedAt");
   const carolBefore = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/messages`);
   assert.equal(carolBefore.messages.some(m => m.content.includes("alphaKeyword")), false, "showHistory=false 不得看到入群前历史");
   const carolSearchBefore = await carol.ok("GET", `/o/${orgId}/im/channels/${grpId}/search?q=alphaKeyword`);
@@ -1003,7 +1005,8 @@ try {
     answerTicket: carolTicket.ticket,
   });
   assert.equal(replayTicketRes.status, 403, "NEW-P0-02：一次性接听票据重放必须返回 403");
-  // R4-P1-05：票据已被 join 消费后，CallKit 12s 超时触发 answer-ticket/revoke -> 必须精准撤回该消费代次连接
+  // R4-P1-05 / R6-P2-05：票据已被 join 消费后，CallKit 12s 超时触发 answer-ticket/revoke -> 必须精准撤回该消费代次连接，
+  // 且该已失效代次即便随后收到迟到的 LiveKit participant_joined 也不得复活参会态
   const lkBeforeConsumedRevoke = lkCalls.length;
   const consumedRevokeRes = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/answer-ticket/revoke`, {
     ticket: carolTicket.ticket,
@@ -1012,6 +1015,36 @@ try {
   assert.ok(
     lkCalls.slice(lkBeforeConsumedRevoke).some((c) => c.path.endsWith("/RemoveParticipant") && c.body.identity === carolConsumedRtcId),
     "R4-P1-05：撤回已消费票据必须向 LiveKit 驱逐该代次连接",
+  );
+  // R6-P2-05：向已撤回的 carolConsumedRtcId 注入迟到的 participant_joined Webhook -> 必须立即踢出，绝不复活为 joined
+  const revokeWhNow = Math.floor(Date.now() / 1000);
+  const revokeLateBody = JSON.stringify({
+    id: `ev-late-revoked-gen-${revokeWhNow}`,
+    event: "participant_joined",
+    createdAt: revokeWhNow,
+    room: { sid: "RM_GRP_1", name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
+    participant: { sid: "PA_CAROL_LATE_REVOKED", identity: carolConsumedRtcId },
+  });
+  const revokeLateJwt = signHs256(
+    { iss: LK_ORG_KEY, nbf: revokeWhNow - 5, exp: revokeWhNow + 60, sha256: createHash("sha256").update(revokeLateBody).digest("base64") },
+    LK_ORG_SECRET,
+  );
+  const lkBeforeLateRevoked = lkCalls.length;
+  const lateRevokedWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${revokeLateJwt}` },
+    body: revokeLateBody,
+  });
+  assert.equal(lateRevokedWh.status, 200);
+  assert.ok(
+    lkCalls.slice(lkBeforeLateRevoked).some((c) => c.path.endsWith("/RemoveParticipant") && c.body.identity === carolConsumedRtcId),
+    "R6-P2-05：已失效连接代次的迟到 participant_joined 必须触发 LiveKit RemoveParticipant",
+  );
+  const activeAfterLateRevoked = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+  assert.equal(
+    activeAfterLateRevoked.meeting?.participants.find((p) => p.userId === carol.userId)?.state,
+    "left",
+    "R6-P2-05：已失效连接代次的迟到 participant_joined 绝不得恢复 joined 参会态",
   );
   // Carol 随后重新正常入会获得新代次，再次对旧票据调用 revoke 绝不得误踢新连接！
   const carolFreshJoin = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, {

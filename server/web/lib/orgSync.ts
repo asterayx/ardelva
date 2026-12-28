@@ -1,7 +1,7 @@
 // 组织级 OrgHub WebSocket 实时同步：自动重连、焦点击活上报（用于桌面活跃抑制手机推送）、断线增量追平、壳推送注册与离屏提醒
 import { api, auth } from "./api";
 import { t } from "./i18n";
-import { useImStore, type ImWsEvent } from "./im";
+import { imDrafts, useImStore, type ImWsEvent } from "./im";
 import { useHuddleStore } from "./huddle";
 import { shellKeepAlive, shellNotifyIfAway, shellPushInfo } from "./shell";
 
@@ -57,6 +57,7 @@ class OrgSync {
     void this.syncShellPush();
     if (!this.ws || this.ws.readyState > WebSocket.OPEN) this.open();
     else {
+      useImStore.getState().markAllCachedDirty(this.orgId);
       void useImStore.getState().loadChannels(this.orgId).catch(() => undefined);
       const active = useImStore.getState().activeChannelId;
       if (active) void useImStore.getState().syncMissed(this.orgId, active).catch(() => undefined);
@@ -139,7 +140,8 @@ class OrgSync {
         }
         try { ws.send(JSON.stringify({ type: "ping" })); } catch {}
       }, 25_000);
-      // 重连后按 SSOT 补齐频道列表与当前打开会话的漏收消息
+      // R6-P1-01：重连后将本组织内全部已缓存非活跃频道标为待追平，同时刷新频道列表并立即补齐当前打开会话
+      useImStore.getState().markAllCachedDirty(orgId);
       void useImStore.getState().loadChannels(orgId).catch(() => undefined);
       const active = useImStore.getState().activeChannelId;
       if (active) void useImStore.getState().syncMissed(orgId, active).catch(() => undefined);
@@ -175,13 +177,15 @@ class OrgSync {
       clearInterval(this.pingTimer);
       clearTimeout(this.retryTimer);
       useImStore.getState().setConnection("offline");
-      // P1-06 / R5-P1-06：4001 会话退出 / 4003 被移出组织：清空客户端缓存、设备绑定缓存与通话状态，停止重连与保活
+      // P1-06 / R5-P1-06 / R6-P1-03：4001 会话退出 / 4003 被移出组织：清空客户端缓存、草稿、设备绑定缓存与通话状态，停止重连与保活
       if (e.code === 4001 || e.code === 4003) {
         this.stopped = true;
         this.orgId = null;
         this.retry = 0;
         this.registeredPushToken = null;
         shellKeepAlive(false);
+        if (e.code === 4001) imDrafts.clearAll();
+        else imDrafts.clearOrg(orgId);
         useImStore.getState().reset();
         useHuddleStore.getState().reset();
         return;

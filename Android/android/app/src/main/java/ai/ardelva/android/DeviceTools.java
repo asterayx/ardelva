@@ -268,28 +268,67 @@ public final class DeviceTools {
         );
     }
 
-    /** R5-P1-06：短期已处理通话记录（5 分钟 TTL），防止停铃先到、来电邀请后到时再次响铃 */
+    /** R5-P1-06 / R6-P2-06：短期已处理通话记录（5 分钟 TTL + SharedPreferences 持久化），防止停铃后进程被杀、旧来电邀请迟到时再次响铃 */
     private static final long HANDLED_CALL_TTL_MS = 5 * 60_000L;
+    private static final String HANDLED_CALLS_PREFS = "ardelva_handled_calls";
     private static final java.util.concurrent.ConcurrentHashMap<String, Long> handledMeetings =
         new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void markCallHandled(String meetingId) {
+        markCallHandled(null, meetingId);
+    }
+
+    public static void markCallHandled(Context c, String meetingId) {
         if (meetingId == null || meetingId.trim().isEmpty()) return;
+        String key = meetingId.trim();
         long now = System.currentTimeMillis();
+        long exp = now + HANDLED_CALL_TTL_MS;
         pruneHandledMeetings(now);
-        handledMeetings.put(meetingId.trim(), now + HANDLED_CALL_TTL_MS);
+        handledMeetings.put(key, exp);
+        if (c != null) {
+            try {
+                android.content.SharedPreferences prefs = c.getApplicationContext().getSharedPreferences(HANDLED_CALLS_PREFS, Context.MODE_PRIVATE);
+                android.content.SharedPreferences.Editor ed = prefs.edit();
+                java.util.Map<String, ?> all = prefs.getAll();
+                if (all.size() >= 64) {
+                    for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
+                        if (e.getValue() instanceof Long && (Long) e.getValue() <= now) ed.remove(e.getKey());
+                    }
+                }
+                ed.putLong(key, exp).apply();
+            } catch (Exception ignored) {
+                // 受限环境安全降级为内存去重
+            }
+        }
     }
 
     public static boolean isCallHandled(String meetingId) {
+        return isCallHandled(null, meetingId);
+    }
+
+    public static boolean isCallHandled(Context c, String meetingId) {
         if (meetingId == null || meetingId.trim().isEmpty()) return false;
+        String key = meetingId.trim();
         long now = System.currentTimeMillis();
-        Long exp = handledMeetings.get(meetingId.trim());
-        if (exp == null) return false;
-        if (exp <= now) {
-            handledMeetings.remove(meetingId.trim(), exp);
-            return false;
+        Long exp = handledMeetings.get(key);
+        if (exp != null) {
+            if (exp > now) return true;
+            handledMeetings.remove(key, exp);
         }
-        return true;
+        if (c != null) {
+            try {
+                android.content.SharedPreferences prefs = c.getApplicationContext().getSharedPreferences(HANDLED_CALLS_PREFS, Context.MODE_PRIVATE);
+                long saved = prefs.getLong(key, 0L);
+                if (saved > now) {
+                    handledMeetings.put(key, saved);
+                    return true;
+                }
+                if (saved > 0L) prefs.edit().remove(key).apply();
+            } catch (Exception ignored) {
+                // 安全降级
+            }
+        }
+        return false;
     }
 
     static void clearHandledMeetingsForTest() {
@@ -319,20 +358,20 @@ public final class DeviceTools {
     }
 
     public static void notifyCall(Context c, String title, String body, String path, String meetingId) {
-        if (isCallHandled(meetingId)) return;
+        if (isCallHandled(c, meetingId)) return;
         int id = (meetingId != null && !meetingId.isEmpty()) ? callNotificationId(meetingId) : ids.incrementAndGet();
         post(c, CHANNEL_CALLS, id, title, body, path, true, true);
     }
 
     public static boolean notifyCallSilently(Context c, String title, String body, String path, String meetingId) {
-        if (isCallHandled(meetingId)) return false;
+        if (isCallHandled(c, meetingId)) return false;
         int id = (meetingId != null && !meetingId.isEmpty()) ? callNotificationId(meetingId) : ids.incrementAndGet();
         return post(c, CHANNEL_CALLS, id, title, body, path, true, false);
     }
 
     public static void cancelCallNotification(Context c, String meetingId) {
         if (meetingId == null || meetingId.isEmpty()) return;
-        markCallHandled(meetingId);
+        markCallHandled(c, meetingId);
         try {
             NotificationManagerCompat.from(c).cancel(callNotificationId(meetingId));
         } catch (SecurityException ignored) {
@@ -400,7 +439,7 @@ public final class DeviceTools {
         @Override
         public void onReceive(Context c, Intent i) {
             try {
-                post(c, CHANNEL_REMINDERS, i.getIntExtra("id", ids.incrementAndGet()), i.getStringExtra("title"), i.getStringExtra("body"), null, false, true);
+                post(c, CHANNEL_REMINDERS, i.getIntExtra("id", ids.incrementAndGet()), i.getStringExtra("title"), i.getStringExtra("body"), null, false, false);
             } catch (Exception ignored) {
                 // 没有通知权限时什么也做不了
             }
