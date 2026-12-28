@@ -1871,6 +1871,38 @@ try {
   );
   log("13. Round 11 regressions (R11-P2-01 10-attachment 400, R11-P2-03 contiguous send read_seq, R11-P1-02 active ping) passed");
 
+  // 14. 原生给自己发消息（Slack 风格 Self-DM）：单人幂等创建、跨设备 WS 实时同步、禁止自拨通话、他人 403 隐私隔离
+  const selfDm1 = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: alice.userId });
+  assert.equal(selfDm1.channel.kind, "dm");
+  assert.equal(selfDm1.channel.memberCount, 1);
+  assert.equal(selfDm1.channel.peerUserId, alice.userId);
+  const selfDmId = selfDm1.channel.id;
+  const selfDm2 = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: alice.userId });
+  assert.equal(selfDm2.channel.id, selfDmId, "Self-DM 重复创建必须幂等返回同一频道");
+  assert.equal(selfDm2.existed, true);
+
+  const selfSend = await alice.ok("POST", `/o/${orgId}/im/channels/${selfDmId}/messages`, {
+    content: "给自己留条备忘：下午三点同步进度",
+  });
+  await waitFor("self-DM message syncs to second device WS", () =>
+    wsAlice2.events.some((e) => e.type === "message_new" && e.channelId === selfDmId && e.message?.id === selfSend.message.id),
+  );
+  const selfState = await alice.ok("GET", `/o/${orgId}/im/channels/${selfDmId}/state`);
+  assert.equal(selfState.channel.peerUserId, alice.userId);
+  assert.equal(selfState.channel.memberCount, 1);
+  assert.ok(selfState.messages.some((m) => m.id === selfSend.message.id));
+
+  // 自聊频道禁止发起音视频通话
+  const selfCallRes = await alice.no("POST", `/o/${orgId}/im/channels/${selfDmId}/meetings`, { kind: "direct_audio" });
+  assert.equal(selfCallRes.status, 400, "Self-DM 不得发起音视频通话");
+
+  // 组织内其他成员（Carol）绝不能访问或写入 Alice 的自聊频道
+  const carolPeekSelf = await carol.no("GET", `/o/${orgId}/im/channels/${selfDmId}/state`);
+  assert.equal(carolPeekSelf.status, 403, "其他成员不得读取他人的 Self-DM");
+  const carolPostSelf = await carol.no("POST", `/o/${orgId}/im/channels/${selfDmId}/messages`, { content: "intrude" });
+  assert.equal(carolPostSelf.status, 403, "其他成员不得向他人的 Self-DM 发送消息");
+  log("14. Native Self-DM (idempotent create, multi-device WS sync, 400 call block, 403 privacy isolation) passed");
+
   wsAlice1.ws.close();
   wsAlice2.ws.close();
   wsBob.ws.close();

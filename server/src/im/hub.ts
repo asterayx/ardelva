@@ -404,13 +404,11 @@ export class OrgHub extends DurableObject<Env> {
       const peer = this.sql.exec<{ actor_id: string; actor_type: string }>(
         "SELECT actor_id, actor_type FROM hub_members WHERE channel_id = ? AND actor_id != ? LIMIT 1",
         ch.channel_id, me.actor_id
-      ).toArray()[0];
-      if (peer) {
-        peerActorId = peer.actor_id;
-        peerActorType = (peer.actor_type as ImActorType) || actorTypeOf(peer.actor_id);
-        peerUserId = actorUserId(peer.actor_id);
-        name = this.resolveActorName(peer.actor_id, access);
-      }
+      ).toArray()[0] ?? { actor_id: me.actor_id, actor_type: me.actor_type };
+      peerActorId = peer.actor_id;
+      peerActorType = (peer.actor_type as ImActorType) || actorTypeOf(peer.actor_id);
+      peerUserId = actorUserId(peer.actor_id);
+      name = this.resolveActorName(peer.actor_id, access);
     }
     return {
       id: ch.channel_id,
@@ -1265,12 +1263,13 @@ export class OrgHub extends DurableObject<Env> {
           peerType = "user_assistant";
         } else {
           const peerId = rawPeerActor.startsWith("u:") ? rawPeerActor.slice(2) : rawPeerUser;
-          if (!peerId || peerId === caller.userId) return fail("请选择要私聊的同事");
+          if (!peerId) return fail("请选择要私聊的成员");
           if (access.members[peerId]?.status !== "active") return fail("对方不是组织活跃成员", 404);
           peerActor = userActor(peerId);
           peerType = "user";
         }
 
+        const isSelfDm = peerType === "user" && peerActor === meActor;
         const dmKey = dmKeyFor(meActor, peerActor);
         const existing = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE dm_key = ?", dmKey).toArray()[0];
         if (existing) {
@@ -1285,6 +1284,12 @@ export class OrgHub extends DurableObject<Env> {
           const uid = actorUserId(actorId) ?? actorAssistantOwnerId(actorId);
           return uid ? (access.members[uid]?.memberEpoch ?? 1) : 0;
         };
+        const initMembers = isSelfDm
+          ? [{ actorId: meActor, actorType: "user" as ImActorType, role: "member" as ImMemberRole, memberEpoch: epochOf(meActor) }]
+          : [
+              { actorId: meActor, actorType: "user" as ImActorType, role: "member" as ImMemberRole, memberEpoch: epochOf(meActor) },
+              { actorId: peerActor, actorType: peerType, role: (isBotActor(peerActor) ? "bot" : "member") as ImMemberRole, memberEpoch: epochOf(peerActor) },
+            ];
         const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean; initEventSeq?: number }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
           orgId,
           channelId: chId,
@@ -1292,10 +1297,7 @@ export class OrgHub extends DurableObject<Env> {
           dmKey,
           name: "",
           createdBy: caller.userId,
-          members: [
-            { actorId: meActor, actorType: "user", role: "member", memberEpoch: epochOf(meActor) },
-            { actorId: peerActor, actorType: peerType, role: isBotActor(peerActor) ? "bot" : "member", memberEpoch: epochOf(peerActor) },
-          ],
+          members: initMembers,
         });
         const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
         const applied = this.ctx.storage.transactionSync(() => this.applySnapshot(initRes.snapshot, initSeq));

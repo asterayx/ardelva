@@ -1341,7 +1341,7 @@ export class ImRoom extends DurableObject<Env> {
     const { activeMeetingId, activeMeetingCount, activeMeetingKind } = this.activeMeetingBrief();
     const effectiveRead = Math.max(me.read_seq, me.visible_from_seq > 0 ? me.visible_from_seq - 1 : 0);
     const unreadCount = Math.max(0, lastSeq - effectiveRead);
-    const peer = this.kind === "dm" ? members.find(m => m.actor_id !== me.actor_id) : null;
+    const peer = this.kind === "dm" ? (members.find(m => m.actor_id !== me.actor_id) ?? me) : null;
     const peerUserId = peer ? actorUserId(peer.actor_id) : null;
     const peerActorId = peer ? peer.actor_id : null;
     const peerActorType = peer ? peer.actor_type : null;
@@ -3797,7 +3797,8 @@ export class ImRoom extends DurableObject<Env> {
       if (this.meta("archived_at")) return fail("该群已归档，无法发起通话", 403);
       if (this.kind === "dm") {
         const peer = this.allMembers().find((x) => x.actor_id !== meActor);
-        if (peer && isBotActor(peer.actor_id)) return fail("不支持与助手发起音视频通话", 400);
+        if (!peer) return fail("不能与自己发起音视频通话", 400);
+        if (isBotActor(peer.actor_id)) return fail("不支持与助手发起音视频通话", 400);
       }
       const b = await req.json<any>().catch(() => ({}));
       const platform = detectClientPlatform(req, b.platform);
