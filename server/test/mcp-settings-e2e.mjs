@@ -24,7 +24,7 @@ try {
   const ok = await dev.api("POST", "/config/mcp-test", { url: good, headers: "" });
   assert.deepEqual(ok, { ok: true, tools: 1 });
   await assert.rejects(dev.api("POST", "/config/mcp-test", { url: "ftp://x" }), /400.*MCP 地址无效/);
-  await assert.rejects(dev.api("POST", "/config/mcp-test", { url: "http://127.0.0.1:9/mcp" }), /502/);
+  await assert.rejects(dev.api("POST", "/config/mcp-test", { url: "http://127.0.0.1:9/mcp" }), /422 .*MCP/);
 
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
@@ -47,6 +47,8 @@ try {
   await fill("坏的", "http://127.0.0.1:9/mcp");
   const warn = page.getByRole("dialog").filter({ hasText: "连不上「坏的」" });
   await warn.waitFor();
+  // 弹窗里是连不上的原因（MCP 客户端的错误文字），不只是状态码
+  assert.match(await warn.innerText(), /MCP .{4,}/);
   await warn.getByRole("button", { name: "取消" }).click();
   await form.getByText("没有保存：连不上这个 MCP 服务器").waitFor();
   assert.equal((await dev.api("GET", "/config")).config.mcpServers.length, 0);

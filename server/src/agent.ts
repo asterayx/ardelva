@@ -1884,7 +1884,8 @@ export class UserAgent extends DurableObject<Env> {
         const tools = await new MCPClient(server, token).listTools(AbortSignal.any([req.signal, AbortSignal.timeout(15000)]));
         return json({ ok: true, tools: tools.length });
       } catch (e) {
-        return fail(e instanceof Error ? e.message : String(e), 502);
+        // 不用 502：经 Cloudflare 隧道时源站的 502 会被换成 Cloudflare 自己的错误页，原因传不到界面
+        return fail(e instanceof Error ? e.message : String(e), 422);
       }
     }
     if (path === "/config/service-test" && m === "POST") {
