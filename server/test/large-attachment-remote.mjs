@@ -23,9 +23,11 @@ try {
   const video = await put("资料/录屏.mp4", big, "video/mp4");
 
   const raw = [];
-  let offline = false;
+  let offline = false, lastURL;
   await page.route(/\/api\/notes\/raw\?/, (route) => {
-    raw.push(new URL(route.request().url()).searchParams.get("id"));
+    const u = new URL(route.request().url());
+    raw.push(u.searchParams.get("id"));
+    if (u.searchParams.get("id") === video.id) lastURL = u;
     return offline ? route.abort("internetdisconnected") : route.continue();
   });
   await page.goto(dev.base + "/notes");
@@ -61,6 +63,10 @@ try {
   assert.equal(whole.size, big.length);
   assert.deepEqual(whole.head, [0, 1, 2, 3]);
   assert.ok(raw.includes(video.id), "打开时才向服务器要");
+  // 地址带 v=那一版的 hash：服务器给长期缓存，浏览器再打开不用重新下载
+  assert.equal(lastURL.searchParams.get("v"), video.hash);
+  const cached = await fetch(dev.base + "/api" + lastURL.pathname.replace(/^\/api/, "") + lastURL.search, { headers: { authorization: `Bearer ${dev.token}`, range: "bytes=0-3" } });
+  assert.match(cached.headers.get("cache-control") ?? "", /immutable/);
   const part = await read("bytes=251-254");
   assert.equal(part.status, 206);
   assert.deepEqual(part.head, [0, 1, 2, 3], "按范围读");

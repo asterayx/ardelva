@@ -487,7 +487,8 @@ export async function withLibrary<T>(user: string, work: (store: Store) => Promi
 }
 
 /// 只登记在本机、内容留在服务器的大附件（同步时超过大小的不下载，blob_key 为 remote/<id>/<hash>）：
-/// 读的时候带着这次请求的登录信息向服务器要那一版（hash 不符时服务器答 409，不会拿到别的版本）
+/// 读的时候带着这次请求的登录信息向服务器要那一版（hash 不符时服务器答 409，不会拿到别的版本）。
+/// 地址带 v=hash：服务器给长期缓存，浏览器存在自己的 HTTP 缓存里，再打开不用重新下载
 async function remoteBlob(key: string, init: RequestInit, range?: { offset: number; length: number }): Promise<Blob | null> {
   const [, id, hash] = key.split("/");
   const headers = new Headers();
@@ -495,7 +496,7 @@ async function remoteBlob(key: string, init: RequestInit, range?: { offset: numb
   if (range) headers.set("range", `bytes=${range.offset}-${range.offset + range.length - 1}`);
   let res: Response;
   try {
-    res = await fetch("/api/notes/raw?" + new URLSearchParams({ id, hash, download: "1" }), { headers, signal: init.signal });
+    res = await fetch("/api/notes/raw?" + new URLSearchParams({ id, hash, v: hash, download: "1" }), { headers, signal: init.signal });
   } catch (e) {
     if (init.signal?.aborted) throw e;
     throw new Error("这个附件只在服务器上，联网后才能打开");
