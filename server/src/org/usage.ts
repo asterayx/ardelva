@@ -20,6 +20,7 @@ export class UsageQueue {
     for (const [org, sum] of totals) {
       this.sql.exec("INSERT OR IGNORE INTO org_usage_queue VALUES (?, ?, ?, ?, ?)", log.id, org, day, sum.input, sum.output);
     }
+    if (totals.size > 0 && this.sending) this.rerun = true;
     return totals.size;
   }
 
@@ -27,6 +28,7 @@ export class UsageQueue {
   enqueueTeam(orgId: string, input: number, output: number) {
     this.sql.exec("INSERT INTO org_usage_queue VALUES (?, ?, ?, ?, ?)",
       crypto.randomUUID(), orgId, new Date().toISOString().slice(0, 10), input, output);
+    if (this.sending) this.rerun = true;
   }
 
   pending() {
@@ -34,9 +36,19 @@ export class UsageQueue {
   }
 
   private sending?: Promise<void>;
+  private rerun = false;
 
   flush(send: (usage: Usage) => Promise<void>) {
-    return this.sending ??= this.sendBatch(send).finally(() => { this.sending = undefined; });
+    if (this.sending) return this.sending;
+    this.rerun = false;
+    return this.sending = this.drain(send).finally(() => { this.sending = undefined; });
+  }
+
+  private async drain(send: (usage: Usage) => Promise<void>) {
+    do {
+      this.rerun = false;
+      await this.sendBatch(send);
+    } while (this.rerun);
   }
 
   private async sendBatch(send: (usage: Usage) => Promise<void>) {

@@ -43,6 +43,7 @@ case "${1:-}" in
   api)
     bash test/backup.sh
     npm run test:e2e
+    npm run test:im
     node --import tsx test/fact-clock.mjs
     node --import tsx test/rag-index-workerd.mjs
     node --import tsx test/kb-fts-workerd.mjs
@@ -90,6 +91,7 @@ case "${1:-}" in
     WEB_ENGINES=webkit node test/library-startup.mjs
     npm run test:web
     node test/mobile-navigation.mjs
+    node test/im-web-e2e.mjs
     npm run test:app-settings
     node test/browser-fullscreen.mjs
     node test/chat-e2e.mjs

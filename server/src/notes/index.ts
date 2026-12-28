@@ -1364,20 +1364,84 @@ export class NotesService {
     return this.appendTasks(line, device);
   }
 
+  /** P1-08：按幂等标记查找是否已在任意未删除笔记中落盘该待办 */
+  findNoteIdByMarker(marker: string): string | null {
+    if (!marker) return null;
+    const escaped = marker.replace(/[%_\\]/g, "\\$&");
+    const row = this.d.sql.exec<{ id: string }>(
+      "SELECT id FROM notes WHERE deleted = 0 AND kind = 'md' AND content LIKE ? ESCAPE '\\' ORDER BY mtime DESC LIMIT 1",
+      `%${escaped}%`,
+    ).toArray()[0];
+    return row?.id ?? null;
+  }
+
+  /** P1-08 / R4-P1-04：按 inbox ID 幂等写入待办；支持在权威笔记提交前核对 claim 代次并在写库同微任务同步登记唯一表与审批结果 */
+  async addTaskIdempotent(
+    idempotencyId: string,
+    text: string,
+    due: string | null,
+    device: string | null,
+    hooks?: { beforeCommit?: () => void; afterWrite?: (noteId: string) => void },
+  ): Promise<{ noteId: string; deduplicated: boolean }> {
+    const marker = `<!-- im-inbox:${idempotencyId} -->`;
+    const existing = this.findNoteIdByMarker(marker);
+    if (existing) {
+      if (hooks?.beforeCommit || hooks?.afterWrite) {
+        this.atomic(() => {
+          hooks.beforeCommit?.();
+          hooks.afterWrite?.(existing);
+        });
+      }
+      return { noteId: existing, deduplicated: true };
+    }
+    let t = text.replace(/\s+/g, " ").trim();
+    if (due != null && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new NoteError("日期格式应为 YYYY-MM-DD");
+    if (!t) throw new NoteError("内容是空的");
+    if (t.length > 1900) t = t.slice(0, 1900);
+    const line = `- [ ] ${t}${due ? ` 📅 ${due}` : ""}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const saved = await this.appendTasks(line, device, hooks);
+        return { noteId: saved.note.id, deduplicated: false };
+      } catch (e) {
+        if (attempt === 0 && e instanceof NoteError && e.status === 409 && e.message === "笔记已修改，请刷新后确认") {
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw new NoteError("笔记已修改，请刷新后确认", 409);
+  }
+
   async addPlannedTasks(items: unknown, device: string | null) {
     const line = plannedTaskLines(items);
     if (!line) throw new NoteError("未识别到明确的日程或待办");
     return this.appendTasks(line, device);
   }
 
-  private async appendTasks(line: string, device: string | null) {
+  private async appendTasks(
+    line: string,
+    device: string | null,
+    hooks?: { beforeCommit?: () => void; afterWrite?: (noteId: string) => void },
+  ) {
     const p = this.dailyNotePath();
     if (!p) throw new NoteError("日记的文件夹或文件名格式设置不合法");
     const r = this.byPath(p);
     if (!r || r.deleted) await this.upgradeDailyTemplate(device);
-    const res = r && !r.deleted && r.kind === "md"
-      ? await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJotItem(r.content ?? "", line, JOT_HEADING, this.lang()) }, device)
-      : await this.saveMd({ path: p, baseRev: 0, content: appendJotItem(this.withTodayChats(this.renderDaily(p)), line, JOT_HEADING, this.lang()) }, device);
+    const cur = this.byPath(p);
+    const res = cur && !cur.deleted && cur.kind === "md"
+      ? await this.saveMd(
+          { id: cur.id, path: cur.path, baseRev: cur.rev, content: appendJotItem(cur.content ?? "", line, JOT_HEADING, this.lang()) },
+          device,
+          hooks?.beforeCommit,
+          hooks?.afterWrite,
+        )
+      : await this.saveMd(
+          { path: p, baseRev: 0, content: appendJotItem(this.withTodayChats(this.renderDaily(p)), line, JOT_HEADING, this.lang()) },
+          device,
+          hooks?.beforeCommit,
+          hooks?.afterWrite,
+        );
     return { ...res, line };
   }
 
@@ -1621,10 +1685,22 @@ export class NotesService {
     }
   }
 
-  private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number, by?: Writer): Row {
+  private writeMd(
+    id: string,
+    path: string,
+    content: string,
+    hash: string,
+    rev: number,
+    mtime: number,
+    device: string | null,
+    created?: number,
+    by?: Writer,
+    hooks?: { beforeCommit?: () => void; afterWrite?: (noteId: string) => void },
+  ): Row {
     const now = Date.now();
     const links = [...new Set(parseLinks(content).map((l) => linkKey(l.target)).filter(Boolean))];
     const row = this.atomic(() => {
+      hooks?.beforeCommit?.();
       const seq = this.nextSeq();
       this.d.sql.exec(
         `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, derived)
@@ -1636,7 +1712,9 @@ export class NotesService {
         noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links), JSON.stringify(derivedFields(content)),
       );
       this.saveRev(id, rev, content, hash, mtime, device, by);
-      return this.byId(id)!;
+      const written = this.byId(id)!;
+      hooks?.afterWrite?.(written.id);
+      return written;
     });
     this.persistDerivedFromContent(id, rev, hash, content);
     if (content.length <= 64 * 1024) syncNoteTextSearch(this.d.sql, id);
@@ -1647,9 +1725,9 @@ export class NotesService {
 
   /// 保存 Markdown。id 为空按路径找；baseRev = 客户端改之前的版本（新建为 0）
   /// client：客户端标识（HTTP 上传时是登录会话，网页再加上标签页）。同一个客户端接连上传的各版是一条线上的，
-  /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为合并基准，
+  /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为基准，
   /// 不会把自己上一版当成别处的修改（上传被打断、没来得及记下新版本号时）
-  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string; strictRev?: boolean }, device: string | null, beforeCommit?: () => void): Promise<SaveResult> {
+  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string; strictRev?: boolean }, device: string | null, beforeCommit?: () => void, afterWrite?: (noteId: string) => void): Promise<SaveResult> {
     const path = this.requirePath(input.path);
     if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
     if (typeof input.content !== "string") throw new NoteError("缺少 content");
@@ -1688,15 +1766,20 @@ export class NotesService {
       const today = pathKey(path) === pathKey(this.dailyNotePath() ?? "");
       const full = today ? this.withTodayChats(content) : content;
       const fullHash = full === content ? hash : await sha256Hex(full);
-      beforeCommit?.();
-      if (full !== content && (this.byId(id) || this.occupied(path))) return this.saveMd(input, device, beforeCommit);
-      const r = this.writeMd(id, path, full, fullHash, 1, mtime, device, undefined, full === content ? by : { ...by, sent: content });
+      if (full !== content && (this.byId(id) || this.occupied(path))) return this.saveMd(input, device, beforeCommit, afterWrite);
+      const r = this.writeMd(id, path, full, fullHash, 1, mtime, device, undefined, full === content ? by : { ...by, sent: content }, { beforeCommit, afterWrite });
       return full === content ? { note: this.meta(r) } : { note: this.meta(r), content: full, merged: true };
     }
 
     const target = cur.path;
     if ((beforeCommit || input.strictRev) && baseRev !== cur.rev) throw new NoteError("笔记已修改，请刷新后确认",409);
-    if (cur.hash === hash) return { note: this.meta(cur) };
+    if (cur.hash === hash) {
+      this.atomic(() => {
+        beforeCommit?.();
+        afterWrite?.(cur!.id);
+      });
+      return { note: this.meta(cur) };
+    }
     if (reqId && pathKey(path) !== pathKey(target)) throw new NoteError("笔记已移动，请先同步", 409);
     if (baseRev > cur.rev) throw new NoteError("笔记版本不一致，请先同步", 409);
     // Stable across a lost response, a process restart and another edit of the original.
@@ -1712,7 +1795,7 @@ export class NotesService {
       return { note:this.meta(cur), content:cur.content ?? "", conflict:this.meta(copy) };
     }
     if (baseRev === cur.rev) {
-      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by);
+      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by, { beforeCommit, afterWrite });
       await this.relinkHeading(r.path, cur.content ?? "", content, device);
       return { note: this.meta(this.byId(cur.id)!) };
     }

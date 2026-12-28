@@ -307,13 +307,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.ok(calls.every(c=>c.key==="Bearer demo-model-secret"));
     assert.equal((await api("/calendar/accounts")).status(),200);
     await p.goto(base+"/settings#org");
-    await p.locator(".settings-admin").getByRole("link",{name:"组织管理中心"}).click();
-    await p.waitForURL(base+"/org/"+org.id);
-    await p.locator(".demo-bar").getByText("只读管理员").waitFor();
-    await p.getByText("组织运行概览").waitFor();
-    await shot("sso-center");
-    assert.equal(await button("更新额度").count(),0);
-    assert.equal(await button("重建知识索引").count(),0);
+    assert.equal(await p.locator(".settings-admin").getByRole("link",{name:"组织管理中心"}).count(),0,"Demo SSO 标准成员不应看到组织管理中心入口");
     const me=await (await api("/me")).json();
     assert.match(me.userId,/^visit-/);
     assert.equal(me.demoOrg,org.id);
@@ -329,24 +323,39 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.equal(me.personalStorage,"local");
     assert.equal((await (await api("/links")).json()).publicAllowed,false);
     assert.equal((await phone.api("POST","/notes/tasks/feed",{})).status,403);
-    assert.equal((await (await api(o)).json()).role,"admin");
+    assert.equal((await (await api(o)).json()).role,"member");
     for(const room of rooms){
       const s=await (await api(o+"/spaces/"+room.id)).json();
       assert.equal(s.role,"reader");
       assert.equal(s.manager,false);
     }
     for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
+      [o+"/dashboard","GET"],[o+"/usage","GET"],[o+"/index-status","GET"],
+      [o+"/im/admin/channels","GET"],
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
-      [root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
+      [o+"/spaces","POST"],[root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
       ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
       ["/orgs","POST"],[root+"/retrieve/"+common.id,"POST"],[root+"/verify/"+common.id,"POST"],[root+"/ask/"+common.id,"POST"]]){
       assert.equal((await api(path,method,method==="GET"?undefined:{})).status(),403,path);
     }
-    await p.locator(".demo-bar a[href='/members']").click();
-    await p.locator(".demo-member").first().waitFor();
-    await p.locator(".demo-bar a[href='/usage']").click();
-    await p.locator(".section .list").first().waitFor();
-    await p.locator(".demo-bar a[href^='/spaces']").click();
+    // Demo SSO 标准成员可以在「团队」中发起私聊并实时互发消息，同时保留只读知识库边界
+    const membersNow=await owner(o+"/members");
+    const visitorRow=membersNow.find(m=>m.userId===me.userId);
+    assert.equal(visitorRow?.role,"member","Demo SSO 账号应以标准成员身份加入演示组织");
+    await p.goto(base+"/team/"+encodeURIComponent(org.id)+"/contacts");
+    await p.getByRole("button",{name:"发消息",exact:true}).first().click();
+    const imComposer=p.locator(".team-composer textarea");
+    await imComposer.waitFor();
+    await imComposer.fill("Demo SSO 成员发送的实时消息");
+    await imComposer.press("Enter");
+    await p.locator(".team-feed").getByText("Demo SSO 成员发送的实时消息").waitFor();
+    const dmChId=decodeURIComponent(new URL(p.url()).pathname.split("/c/")[1]);
+    const ownerReply=await fetch(base+"/api"+o+"/im/channels/"+dmChId+"/messages",{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify({content:"组织所有者回复给 SSO 成员"})});
+    assert.equal(ownerReply.status,201,"组织所有者回复 IM 消息应返回 201");
+    await p.locator(".team-feed").getByText("组织所有者回复给 SSO 成员").waitFor();
+    assert.equal(await p.locator("a[href='/team/"+encodeURIComponent(org.id)+"/admin']").count(),0,"标准成员不应看到组织管理入口");
+
+    await p.goto(base+"/spaces?org="+org.id);
     await button(common.name+" · 空间概览").click();
     await p.locator(".ent-home").first().waitFor();
     await shot("sso-room");
@@ -357,7 +366,8 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.ok(!/"error"/.test(await knowledge.text()),await knowledge.text());
     assert.equal((await (await api(root+"/knowledge-history")).json()).turns.length,1);
     await button("成员").click();
-    await p.getByText("访问权限",{exact:true}).waitFor();
+    await p.getByText(/成员 · \d+/).waitFor();
+    assert.equal(await p.getByText("访问权限",{exact:true}).count(),0,"标准成员在只读知识库中不应看到管理员授权表");
     assert.equal(await button("新建内容").count(),0);
     await p.setViewportSize({width:1366,height:840});
     await p.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+dept.id);
@@ -365,7 +375,6 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await shot("sso-table");
     assert.equal(await p.locator(".roster-edit").count(),0);
     assert.equal(await button("新增部门").count(),0);
-    assert.deepEqual(await owner(o+"/members"),before);
     assert.deepEqual(failures,[]);
     await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
     await p.getByRole("tab",{name:"账号",exact:true}).click();
@@ -391,6 +400,11 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await p.waitForURL(base+"/");
     assert.notEqual((await (await api("/me")).json()).userId,me.userId);
     await p.locator(".sidebar .demo-account-email").filter({hasText:"second@example.com"}).waitFor({state:"attached"});
+    // 另一位 SSO 成员在成员列表中可以看到第一位成员，但绝不能泄露对方私人邮箱
+    const secondViewMembers=await (await api(o+"/members")).json();
+    const firstFromSecond=secondViewMembers.find(m=>m.userId===me.userId);
+    assert.ok(firstFromSecond,"另一位 SSO 成员应在通讯录看到同组织成员");
+    assert.equal(firstFromSecond.email,null,"不得向其他演示 SSO 成员泄露私人邮箱");
     assert.deepEqual(await (await api("/conversations")).json(),[]);
     assert.equal((await api("/conversations/"+conversation.id)).status(),404);
     assert.equal(await p.evaluate(async()=>{
@@ -400,8 +414,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.deepEqual((await (await api(root+"/knowledge-history")).json()).turns,[]);
     await testVisitorApps(b,base,root,setUser);
     await testPersonalSync(b, base, root, setUser, loginPhone);
-    assert.deepEqual(await owner(o+"/members"),before);
-    console.log("Demo administrator token login/write, SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
+    const finalMembers=await owner(o+"/members");
+    assert.ok(finalMembers.every(m=>before.some(x=>x.userId===m.userId) || (/^visit-/.test(m.userId) && m.role==="member")),"演示组织只允许初始成员与标准成员角色的 SSO 访客");
+    console.log("Demo administrator token login/write, SSO standard member IM, read-only library, assistant, plan, managed model and account isolation passed");
   }catch(e){
     console.error(failures,(await p.locator("body").innerText()).slice(0,500));
     throw e;
@@ -693,6 +708,7 @@ async function testVisitorApps(browser,base,root,setUser){
       const modal=p.getByRole("dialog");
       const button=(name,scope=modal)=>scope.getByRole("button",{name,exact:true}).last();
       await p.goto(base+"/tables/"+quote.bindings[0].id);
+      await p.getByText("私人型号",{exact:true}).waitFor();
       await p.locator(".dt-toolbar button[aria-label=更多]:visible").last().click();
       await p.getByText("做成小应用",{exact:true}).click();
       await modal.locator("textarea").last().fill("提炼产品摘要");

@@ -38,6 +38,8 @@ final class AppStore {
     var openConversationID: UUID?
     /// 当前选中的 Tab
     var selectedTab: AppTab = .chats
+    /// 团队模块当前目标路径（APNs 推送 / CallKit 接听直达对应会话）
+    var teamPath: String = "/team"
     /// 设置后对话页回到对话列表（iPad 侧栏的「全部对话…」）
     var showConversationList = false
     /// 正在显示的对话（聊天页出现时设置），用来决定刷新哪个对话、是否需要跳转去确认
@@ -398,5 +400,5 @@ final class AppStore {
 }
 
 enum AppTab: Hashable {
-    case chats, notes, plan, more
+    case chats, notes, team, plan, more
 }

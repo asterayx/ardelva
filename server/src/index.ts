@@ -7,7 +7,11 @@ import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
 import { isDemoVisitor } from "./org/demoRead";
 import { DEMO_ORG_ID } from "./org/demoRoster";
-import { call, orgStub } from "./org/stubs";
+import { ORG_ID } from "./org/model";
+import { call, callerHeaders, directoryStub, orgStub, type Caller } from "./org/stubs";
+import { imEnabled, imRoomStub, orgHubStub } from "./im/stubs";
+import type { ResolvedRtcConfig } from "./rtc/adapter";
+import { createRtcAdapter } from "./rtc/livekit";
 import { demoProbe } from "./demoProbe";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
@@ -18,6 +22,8 @@ export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
 export { Directory } from "./org/directory";
 export { Org } from "./org/org";
+export { OrgHub } from "./im/hub";
+export { ImRoom } from "./im/room";
 export { RetrievalShard } from "./rag/retrievalShard";
 
 /// 入口：
@@ -119,6 +125,63 @@ export default {
       return stub.fetch("https://do/internal/dav/" + dav[2], { method: req.method, headers, body });
     }
 
+    // LiveKit Webhook 回调（签名 + SHA-256 摘要校验，不走用户 Cookie）
+    const rtcWebhook = /^\/api\/rtc\/webhook\/([^/]+)$/.exec(url.pathname);
+    if (rtcWebhook && req.method === "POST") {
+      if (!imEnabled(env)) return Response.json({ error: "团队通信未启用" }, { status: 404 });
+      const orgId = decodeURIComponent(rtcWebhook[1]);
+      if (!ORG_ID.test(orgId)) return Response.json({ error: "组织不存在" }, { status: 404 });
+      const bytes = await limitedBody(req, 256 * 1024);
+      if (!bytes) return new Response(null, { status: 413 });
+      const rawBody = new TextDecoder().decode(bytes);
+      const { config } = await call<{ config: ResolvedRtcConfig | null }>(orgStub(env, orgId), "/internal/rtc-config", {})
+        .catch(() => ({ config: null }));
+      if (!config) return Response.json({ error: "未配置音视频服务" }, { status: 404 });
+      const event = await createRtcAdapter(config).verifyWebhook(rawBody, req.headers.get("authorization"));
+      if (!event) return Response.json({ error: "Webhook 验签失败" }, { status: 401 });
+      const colon = event.roomName.indexOf(":");
+      const eventOrg = colon > 0 ? event.roomName.slice(0, colon) : "";
+      const meetingId = colon > 0 ? event.roomName.slice(colon + 1) : "";
+      if (eventOrg !== orgId || !meetingId) return Response.json({ error: "房间归属不匹配" }, { status: 403 });
+      let channelId = "";
+      if (event.roomMetadata) {
+        try {
+          const parsed = JSON.parse(event.roomMetadata) as { channelId?: unknown };
+          if (typeof parsed.channelId === "string") channelId = parsed.channelId;
+        } catch { /* 忽略非 JSON 元数据 */ }
+      }
+      if (!channelId) {
+        try {
+          const resolved = await call<{ channelId: string | null }>(
+            orgHubStub(env, orgId),
+            "/internal/resolve-meeting-channel",
+            { meetingId },
+          );
+          channelId = resolved.channelId ?? "";
+        } catch (e) {
+          console.error("[rtc-webhook] resolve-meeting-channel failed", e);
+          return Response.json({ error: "会议频道解析暂不可用" }, { status: 503 });
+        }
+      }
+      if (channelId) {
+        try {
+          await call(imRoomStub(env, orgId, channelId), "/internal/rtc-webhook", {
+            eventId: event.eventId ?? null,
+            event: event.event,
+            meetingId,
+            roomSid: event.roomSid ?? null,
+            participantIdentity: event.participantIdentity ?? null,
+            participantSid: event.participantSid ?? null,
+            createdAt: event.createdAt ?? null,
+          });
+        } catch (e) {
+          console.error("[rtc-webhook] forward to ImRoom failed", e);
+          return Response.json({ error: "会议状态同步暂不可用" }, { status: 503 });
+        }
+      }
+      return Response.json({ ok: true });
+    }
+
     const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";
     if (exchange && (!req.headers.get("authorization")?.startsWith("Bearer ") ||
         (req.headers.has("origin") && req.headers.get("origin") !== url.origin) ||
@@ -135,12 +198,61 @@ export default {
     }
     const headers = new Headers(req.headers);
     headers.delete("x-demo-read");
+    headers.delete("x-ardelva-session-platform");
+    headers.delete("x-ardelva-session-family");
     headers.delete("authorization");
     headers.delete("cookie");
     headers.set("x-user-id", auth.userId);
     headers.set("x-session-id", auth.sessionId);
     headers.set("x-session-secret", auth.secret);
     url.searchParams.delete("token");
+    // 团队 IM：/api/o/<orgId>/ws（统一长连）和 /api/o/<orgId>/im/*（会话目录/消息/附件/管理）
+    // 先向 UserAgent 校验会话未被撤销并取回可信 Caller 资料，再直连 OrgHub 或 ImRoom（WS 不经 UserAgent 代理）。
+    const imWs = /^\/api\/o\/([^/]+)\/ws$/.exec(url.pathname);
+    const imApi = /^\/api\/o\/([^/]+)\/im(?:\/(.*))?$/.exec(url.pathname);
+    if (imWs || imApi) {
+      if (!imEnabled(env)) return Response.json({ error: "团队通信未启用" }, { status: 404 });
+      const orgId = decodeURIComponent((imWs ?? imApi)![1]);
+      if (!ORG_ID.test(orgId)) return Response.json({ error: "组织不存在" }, { status: 404 });
+      const verified = await call<{
+        ok: boolean;
+        caller: Caller;
+        demoVisitor?: boolean;
+        sessionPlatform?: "mobile" | "desktop" | "web";
+        sessionFamilyId?: string;
+      }>(
+        userStub(env, auth.userId),
+        "/internal/verify-session",
+        { userId: auth.userId, sessionId: auth.sessionId, secret: auth.secret }
+      ).catch(() => null);
+      if (!verified?.ok || !verified.caller?.userId) {
+        return Response.json({ error: "登录已失效，请重新登录" }, { status: 401 });
+      }
+      if (verified.demoVisitor) {
+        const ensured = await call<{ id: string; joined: boolean }>(
+          directoryStub(env),
+          "/internal/ensure-demo-member",
+          { user: verified.caller },
+        ).catch(() => null);
+        if (!ensured?.joined || ensured.id !== orgId) {
+          return Response.json({ error: "组织不存在或无权访问" }, { status: 403 });
+        }
+      }
+      const fwd = new Headers(headers);
+      for (const [k, v] of Object.entries(callerHeaders(verified.caller))) fwd.set(k, v);
+      fwd.set("x-ardelva-session-platform", verified.sessionPlatform ?? "mobile");
+      if (verified.sessionFamilyId) fwd.set("x-ardelva-session-family", verified.sessionFamilyId);
+      if (imWs) {
+        return orgHubStub(env, orgId).fetch(new Request(url.toString(), { method: req.method, headers: fwd }));
+      }
+      const imRest = (imApi![2] ?? "").split("/").filter(Boolean).map(decodeURIComponent);
+      // /api/o/:orgId/im/channels/:chId/... -> 路由到指定 ImRoom；其余（/channels 列表与创建、/admin/...）-> OrgHub
+      if (imRest[0] === "channels" && imRest.length >= 2) {
+        const chId = imRest[1];
+        return imRoomStub(env, orgId, chId).fetch(new Request(url.toString(), { method: req.method, headers: fwd, body: req.body, redirect: "manual" }));
+      }
+      return orgHubStub(env, orgId).fetch(new Request(url.toString(), { method: req.method, headers: fwd, body: req.body, redirect: "manual" }));
+    }
     // During a rolling deployment an active user object can still serve the old
     // build. Enforce the storage boundary before forwarding any private body.
     const local = env.PERSONAL_STORAGE === "local";
@@ -361,6 +473,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const d = await discover(env);
     const c = url.searchParams.get("client");
     const client = isAppClient(c) ? c : "web";
+    const uaLogin = req.headers.get("user-agent") ?? "";
+    const chMobileLogin = (req.headers.get("sec-ch-ua-mobile") ?? "").trim();
+    const isMobileReq = chMobileLogin === "?1" || /iPhone|iPad|iPod|Android|Mobile|HarmonyOS|Ardelva-Android/i.test(uaLogin);
+    if ((client === "mac" || client === "windows") && isMobileReq) {
+      return authError("客户端平台与当前移动设备不匹配");
+    }
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
@@ -409,10 +527,11 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 
     if (st.client !== "web") {
-      // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话
+      // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话；
+      // R3-P0-04 / R4-P0-03：登录发起时服务端已签名的 st.client 绑定进 auth_code，兑换阶段不可篡改平台。
       const r = await stub.fetch("https://do/internal/auth-code", {
         method: "POST", headers: { "x-user-id": userId },
-        body: JSON.stringify({ challenge: st.challenge, name: st.name, profile }),
+        body: JSON.stringify({ challenge: st.challenge, name: st.name, platform: st.client, profile }),
       });
       if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
       const { code } = await r.json<{ code: string }>();
@@ -421,9 +540,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
       return new Response(null, { status: 302, headers });
     }
 
+    const ua = req.headers.get("user-agent") ?? "";
+    const chMobile = (req.headers.get("sec-ch-ua-mobile") ?? "").trim();
+    const isMobileWeb = chMobile === "?1" || /iPhone|iPad|iPod|Android|Mobile|HarmonyOS|Ardelva-Android/i.test(ua);
     const r = await stub.fetch("https://do/internal/session", {
       method: "POST", headers: { "x-user-id": userId },
-      body: JSON.stringify({ platform: "web", name: browserName(req.headers.get("user-agent") ?? ""), profile }),
+      body: JSON.stringify({ platform: isMobileWeb ? "web_mobile" : "web", name: browserName(ua), profile }),
     });
     if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
     const { token } = await r.json<{ token: string }>();
@@ -433,15 +555,24 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     return new Response(null, { status: 302, headers });
   }
 
-  // App（iOS / Mac / Windows）：用兑换码 + PKCE verifier 换会话令牌
+  // App（iOS / Mac / Windows / Android）：用兑换码 + PKCE verifier 换会话令牌
   if (path === "/auth/redeem" && req.method === "POST") {
     type Redeem = { code?: string; verifier?: string; name?: string; platform?: string };
     const b = await req.json<Redeem>().catch(() => ({} as Redeem));
     const t = parseToken(b.code ?? "");
     if (!t || !b.verifier) return Response.json({ error: "兑换码无效" }, { status: 400 });
+    if (b.platform !== undefined && !isAppClient(b.platform)) {
+      return Response.json({ error: "不支持的设备平台" }, { status: 400 });
+    }
     const r = await userStub(env, t.userId).fetch("https://do/internal/redeem", {
       method: "POST", headers: { "x-user-id": t.userId },
-      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name, platform: isAppClient(b.platform) ? b.platform : "ios" }),
+      body: JSON.stringify({
+        codeId: t.sessionId,
+        secret: t.secret,
+        challenge: await sha256(b.verifier).then((x) => x),
+        name: b.name,
+        ...(b.platform ? { platform: b.platform } : {}),
+      }),
     });
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
   }

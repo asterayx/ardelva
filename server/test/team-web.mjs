@@ -32,8 +32,8 @@ try {
     await click("进入");
     await p.locator(".team-scope").getByText("云杉工作室", {exact:true}).waitFor();
     await btn("新建空间").waitFor();
-    await p.locator(".mtabs [aria-label=知识库][aria-current=page]").waitFor();
-    assert.equal(await p.locator(".mtabs [aria-label=团队]").count(),0);
+    await p.locator(".mtabs [aria-label=资料][aria-current=page]").waitFor();
+    assert.equal(await p.locator(".mtabs [aria-label=团队]").count(),1);
     assert.equal(await p.locator(".mtabs [aria-current=page]").count(),1);
     await fit();
     await shot("mobile-spaces");

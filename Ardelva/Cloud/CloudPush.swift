@@ -15,6 +15,7 @@ final class CloudPush {
     /// 冷启动时点开的推送，等 store 就绪后再打开
     private var pendingOpen: UUID?
     private var pendingNote: String?
+    private var pendingTeamPath: String?
     /// 还在等同步的笔记链接：又点了别的链接就不再跳到这一篇
     private var linkWait: Task<Void, Never>?
 
@@ -29,6 +30,10 @@ final class CloudPush {
         if let p = pendingNote {
             pendingNote = nil
             openNote(p)
+        }
+        if let t = pendingTeamPath {
+            pendingTeamPath = nil
+            openTeam(t)
         }
     }
 
@@ -114,5 +119,16 @@ final class CloudPush {
         notes.scheduleSync(after: 0)
         notes.openPath = path
         store.selectedTab = .notes
+    }
+
+    /// 点团队 IM / Huddle 来电推送或 CallKit 接听：切到「团队」并直达对应组织会话
+    func openTeam(_ path: String) {
+        let safe = path.hasPrefix("/") && !path.hasPrefix("//") && !path.hasPrefix("/\\") ? path : "/team"
+        guard let store else {
+            pendingTeamPath = safe
+            return
+        }
+        store.teamPath = safe
+        store.selectedTab = .team
     }
 }

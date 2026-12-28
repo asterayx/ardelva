@@ -209,13 +209,26 @@ fn parse_local_time(s: &str) -> Option<DateTime<Local>> {
 /// 系统通知；path 不为空时点通知打开服务器网页上的这个页面
 #[cfg(windows)]
 pub fn notify(app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
-    use tauri_winrt_notification::Toast;
+    show_toast(app, title, body, path, false)
+}
+
+/// 团队 Huddle 来电高优先级通知（IncomingCall 场景 + 长驻），点击拉起主窗口并直达对应会话
+#[cfg(windows)]
+pub fn notify_call(app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
+    show_toast(app, title, body, path, true)
+}
+
+#[cfg(windows)]
+fn show_toast(app: &AppHandle, title: &str, body: &str, path: Option<String>, incoming_call: bool) -> Result<(), String> {
+    use tauri_winrt_notification::{Duration as ToastDuration, Scenario, Toast};
     // 安装后开始菜单快捷方式带着应用标识（AUMID）；开发时借用 PowerShell 的标识，否则通知不显示
     let app_id = if tauri::is_dev() { Toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
     let handle = app.clone();
-    Toast::new(&app_id)
-        .title(title)
-        .text1(body)
+    let mut toast = Toast::new(&app_id).title(title).text1(body);
+    if incoming_call {
+        toast = toast.scenario(Scenario::IncomingCall).duration(ToastDuration::Long);
+    }
+    toast
         .on_activated(move |_| {
             let h = handle.clone();
             let p = path.clone();
@@ -234,6 +247,12 @@ pub fn notify(app: &AppHandle, title: &str, body: &str, path: Option<String>) ->
 #[cfg(not(windows))]
 pub fn notify(_app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
     eprintln!("[通知] {title}：{body} {}", path.unwrap_or_default());
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn notify_call(_app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
+    eprintln!("[来电通知] {title}：{body} {}", path.unwrap_or_default());
     Ok(())
 }
 

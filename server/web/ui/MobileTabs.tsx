@@ -3,9 +3,10 @@ import { accountKey } from "../lib/account";
 // 放在页面最下面（和页面一起被主菜单推开），键盘弹出时收起。桌面上不显示（用左侧栏）。
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
-import { CalendarCheck, MessagesSquare, NotebookPen, type LucideIcon, type LucideProps } from "lucide-react";
+import { CalendarCheck, MessagesSquare, NotebookPen, Users, type LucideIcon, type LucideProps } from "lucide-react";
 import { NotesAPI } from "../lib/notes";
 import { useStore } from "../lib/store";
+import { useImStore } from "../lib/im";
 import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { lastConversationHref } from "./Conversations";
@@ -13,7 +14,7 @@ import { errorText } from "./common";
 import { floatTip } from "../lib/pdfExports";
 
 const TODAY = "ardelva.todayJournal";
-/// 知识库上次停的页面（不算今日手帐：从今日手帐点「知识库」要回到别处）
+/// 资料库上次停的页面（不算今日手帐：从今日手帐点「资料」要回到别处）
 const LAST_NOTES = "ardelva.mobileTabs.lastNotes";
 const dayKey = () => new Date().toDateString();
 
@@ -33,7 +34,7 @@ export function openTodayJournal(navigate: (to: string) => void) {
   }).catch((e) => floatTip(errorText(e), undefined, true));
 }
 
-/// 记下今天手帐的 id（底部「今日手帐」据此高亮）
+/// 记下今天手帐的 id
 export function rememberTodayJournal(id: string) {
   try { localStorage.setItem(accountKey(TODAY), JSON.stringify({ day: dayKey(), id })); } catch { /* 存储已满 */ }
 }
@@ -64,11 +65,12 @@ function useKeyboardOpen() {
 export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   const [location, navigate] = useLocation();
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
+  const teamUnread = useImStore((s) => s.totalUnread);
   const keyboard = useKeyboardOpen();
   const here = modeOf(location);
   const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
-  // 记下知识库停在哪（今日手帐不算）
+  // 记下资料库停在哪（今日手帐不算）
   useEffect(() => {
     if (here === "notes" && location !== "/spaces" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
   }, [here, onToday, location]);
@@ -77,25 +79,29 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   const home: Record<Mode, () => string> = {
     notes: () => "/notes",
     chats: () => "/chats",
+    team: () => "/team",
     plan: () => "/plan",
   };
   const go = (m: Mode) => {
     const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
-    // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
     else navigate(last && modeOf(last) === m ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
-  const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
-    { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
+  const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean; badge?: number }[] = [
+    { key: "notes", label: t("资料"), icon: NotebookPen, active: here === "notes", run: () => go("notes") },
     { key: "chats", label: t("助理"), icon: MessagesSquare, active: here === "chats", run: () => go("chats"), dot: running > 0 },
+    { key: "team", label: t("团队"), icon: Users, active: here === "team", run: () => go("team"), badge: teamUnread },
     { key: "plan", label: t("计划"), icon: CalendarCheck, active: here === "plan", run: () => go("plan") },
-    { key: "today", label: t("今日手帐"), icon: TodayIcon, active: onToday, run: () => openTodayJournal(navigate) },
   ];
   return (
     <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
-      {tabs.filter(tab => !libraryOnly || tab.key === "notes" || tab.key === "today").map(({ key, label, icon: Icon, active, run, dot }) => (
+      {tabs.filter(tab => !libraryOnly || tab.key === "notes").map(({ key, label, icon: Icon, active, run, dot, badge }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
-          <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
+          <span className="mtabs-icon">
+            <Icon size={22} strokeWidth={active ? 1.8 : 1.5} />
+            {dot && <i className="live-dot" />}
+            {!!badge && <span className="team-tab-badge">{badge > 99 ? "99+" : badge}</span>}
+          </span>
         </button>
       ))}
     </nav>

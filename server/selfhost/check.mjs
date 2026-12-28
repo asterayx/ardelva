@@ -15,14 +15,14 @@ const userID = /^[A-Za-z0-9_.-]{1,64}$/;
 export function checkBuild(c, cloud) {
   check(c.name === "ardelva-agent", "Worker 名称与原部署不一致");
   const bindings = c.durable_objects?.bindings ?? [];
-  const required = { USER: "UserAgent", DIRECTORY: "Directory", ORG: "Org" };
+  const required = { USER: "UserAgent", DIRECTORY: "Directory", ORG: "Org", ORG_HUB: "OrgHub", IM_ROOM: "ImRoom" };
   if (cloud || c.dev?.enable_containers) required.SANDBOX = "Sandbox";
   for (const [name, cls] of Object.entries(required))
     check(
       bindings.some((b) => b.name === name && b.class_name === cls && !b.script_name),
       "对象绑定不正确 " + name,
     );
-  for (const [i, classes] of [["UserAgent"], ["Sandbox"], ["Directory", "Org"]].entries()) {
+  for (const [i, classes] of [["UserAgent"], ["Sandbox"], ["Directory", "Org"], ["OrgHub", "ImRoom"]].entries()) {
     const step = c.migrations?.[i];
     check(
       step?.tag === "v" + (i + 1) &&
@@ -31,7 +31,7 @@ export function checkBuild(c, cloud) {
       "不兼容的对象迁移 v" + (i + 1),
     );
   }
-  check(c.migrations.length === 3, "新增迁移必须先经过升级与回退验证");
+  check(c.migrations.length === 4, "新增迁移必须先经过升级与回退验证");
   check(
     c.r2_buckets?.some((b) => b.binding === "FILES" && b.bucket_name === "ardelva-files" && !b.remote),
     "文件存储绑定不正确",
@@ -127,6 +127,12 @@ export function checkEnv(v) {
   if (v.ALLOW_PRIVATE_HOSTS === "*") notes.push("已允许访问所有内网地址，建议按域名或网段限制");
   if (!v.DEFAULT_LLM_BASE_URL) notes.push("新个人账号需自行配置模型 API");
   if (v.DEFAULT_SEARCH_MCP !== "off") notes.push("新个人账号默认启用外部搜索，请确认符合本单位数据政策");
+  const rtcFields = [v.DEFAULT_RTC_URL, v.DEFAULT_RTC_API_KEY, v.DEFAULT_RTC_API_SECRET].map((x) => (x ?? "").trim());
+  if (rtcFields.some(Boolean)) {
+    if (v.DEFAULT_RTC_PROVIDER) check(v.DEFAULT_RTC_PROVIDER.trim().toLowerCase() === "livekit", "DEFAULT_RTC_PROVIDER 仅支持 livekit");
+    check(rtcFields.every(Boolean), "DEFAULT_RTC_URL、DEFAULT_RTC_API_KEY 和 DEFAULT_RTC_API_SECRET 需要同时填写");
+    check(/^(wss?|https?):\/\/\S+$/i.test(rtcFields[0]), "DEFAULT_RTC_URL 需以 wss://、ws://、https:// 或 http:// 开头");
+  }
   return notes;
 }
 

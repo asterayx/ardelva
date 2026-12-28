@@ -604,3 +604,7 @@
 "仍然保存" = "Save anyway";
 "连不上「%@」" = "Can't connect to %@";
 "保存后助理用不了它的工具，直到它能连上。" = "If you save it, the assistant can't use its tools until it connects.";
+
+// 团队实时网页视图
+"尚未连接云端服务器" = "Not connected to cloud server";
+"登录后即可使用团队消息与音视频通话" = "Sign in to use team messaging and calls";

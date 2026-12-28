@@ -41,6 +41,11 @@ jobs:
       - name: 打调试版 APK
         run: ./gradlew --no-daemon assembleDebug
         working-directory: Android/android
+      - name: 验证 Google Play FCM 接入与清单合并
+        run: |
+          ./gradlew --no-daemon -PenableFcm=true processDebugMainManifest compileDebugJavaWithJavac
+          grep -q "ai.ardelva.android.ArdelvaFirebaseMessagingService" app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml
+        working-directory: Android/android
       - uses: actions/upload-artifact@v4
         with:
           name: ardelva-android-${{ github.sha }}

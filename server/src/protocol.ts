@@ -30,14 +30,15 @@ export interface Provider {
   managedBy?: { id: string; name: string } | null;
 }
 
-export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts";
+export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts" | "rtc";
 export type ServiceKind =
   | "appleSpeech" | "openaiTranscription" | "deepgram"
   | "parallelSearch" | "tavily" | "brave" | "serper" | "exa" | "searxng"
   | "parallelExtract" | "localExtract" | "jinaReader" | "firecrawl" | "tavilyExtract"
   | "appleMaps" | "amap" | "googleMaps"
   | "openaiEmbedding" | "rerankAPI"
-  | "appleTTS" | "openaiTTS";
+  | "appleTTS" | "openaiTTS"
+  | "livekit";
 
 export interface ServiceConfig {
   credentialOwner?: string | null;
@@ -48,6 +49,8 @@ export interface ServiceConfig {
   model: string;
   language: string;
   extraHeaders: string;
+  /// 非密钥标识（如 LiveKit API Key；对应 API Secret 加密存于 secrets 表的 service.<id>）
+  apiKey?: string | null;
   dimensions?: number | null;
   qwenTemplate?: boolean | null;
   /// 朗读（OpenAI 兼容）：声音名称
@@ -67,6 +70,7 @@ export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank",
   appleTTS: "tts", openaiTTS: "tts",
+  livekit: "rtc",
 };
 
 // Resolve only known service categories in embedded settings.

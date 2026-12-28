@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {sha256} from "../src/oidc";
-import {demoPersonalSync,isDemoVisitor,demoAIRequest,demoAIPreparation,demoReadAllowed} from "../src/org/demoRead";
+import {demoPersonalSync,isDemoVisitor,demoAIRequest,demoAIPreparation,demoReadAllowed,demoMemberAllowed} from "../src/org/demoRead";
 import type {Env} from "../src/types";
 
 test("demo visitor identity matches OIDC and never promotes ordinary accounts",async()=>{
@@ -55,4 +55,24 @@ test("Demo brand allowlist permits only metadata and exact hashed logo GETs", ()
   }
   for (const path of ["/brand/","/brand/logo","/brand/logo/light","/brand/logo/abc","/brand/logo/%61","/brand/../config"])
     assert.equal(demoReadAllowed("GET",path),false);
+});
+
+test("demoMemberAllowed permits standard member + read-only library endpoints and denies admin & library writes", () => {
+  for (const [m, p] of [
+    ["GET", "/"], ["GET", "/members"], ["GET", "/groups"], ["GET", "/brand"],
+    ["GET", "/assistants"], ["PUT", "/assistants/me"],
+    ["GET", "/spaces"], ["GET", "/spaces/abcd"], ["POST", "/spaces/search"],
+    ["POST", "/spaces/abcd/renderView/ef01"],
+  ]) {
+    assert.equal(demoMemberAllowed(m, p), true, `${m} ${p} should be allowed`);
+  }
+  for (const [m, p] of [
+    ["GET", "/dashboard"], ["GET", "/usage"], ["GET", "/index-status"],
+    ["GET", "/config"], ["GET", "/audit"], ["GET", "/invite-links"],
+    ["PATCH", "/"], ["DELETE", "/members/tester"], ["PUT", "/brand"],
+    ["POST", "/spaces"], ["POST", "/spaces/abcd/create"], ["POST", "/spaces/abcd/save/ef01"],
+    ["POST", "/spaces/abcd/delete/ef01"], ["POST", "/spaces/directory"], ["POST", "/assistants/bots"],
+  ]) {
+    assert.equal(demoMemberAllowed(m, p), false, `${m} ${p} should be denied`);
+  }
 });

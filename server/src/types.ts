@@ -23,11 +23,16 @@ export interface Env {
   USER_ALIASES?: string;
   /// 可选：加密保存 API Key 的主密钥（任意长字符串）
   MASTER_KEY?: string;
-  /// 可选：APNs 推送
+  /// 可选：APNs 推送（含可选 VoIP PushKit Topic，不填默认 <APNS_TOPIC>.voip）
   APNS_KEY?: string;
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
   APNS_TOPIC?: string;
+  APNS_VOIP_TOPIC?: string;
+  /// 可选：Google Play Android FCM HTTP v1 推送（Firebase 服务账号）
+  FCM_PROJECT_ID?: string;
+  FCM_CLIENT_EMAIL?: string;
+  FCM_PRIVATE_KEY?: string;
   /// 可选：连接 Google 日历用的 OAuth 应用（Google Cloud 里建的 Web 应用，回调地址 <PUBLIC_URL>/auth/google/callback）
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -57,6 +62,9 @@ export interface Env {
   /// 组织（docs/architecture/organizations.md）：全局目录和每个组织一个的 Durable Object。没有这两个绑定时不提供组织功能
   DIRECTORY?: DurableObjectNamespace;
   ORG?: DurableObjectNamespace;
+  /// 团队 IM：每组织一个实时中枢（OrgHub），每会话一个消息与会议容器（ImRoom）
+  ORG_HUB?: DurableObjectNamespace;
+  IM_ROOM?: DurableObjectNamespace;
   /// 可选：私有化部署的默认组织名称。设置后所有能登录的人自动成为这个组织的成员
   DEFAULT_ORG?: string;
   /// 可选：默认组织的所有者（用户 ID）；不设置时第一个加入的人是所有者
@@ -95,4 +103,9 @@ export interface Env {
   MAIL_OUTBOUND_MODE?: string;
   /// sandbox 模式下允许投递的内部测试邮箱或域名（逗号分隔，例如 @example.com,qa@partner.test）
   MAIL_ALLOWLIST_DOMAINS?: string;
+  /// 可选：部署级默认 WebRTC（LiveKit）服务；组织未覆盖时回退使用。私有化内网地址需加进 ALLOW_PRIVATE_HOSTS
+  DEFAULT_RTC_PROVIDER?: string;
+  DEFAULT_RTC_URL?: string;
+  DEFAULT_RTC_API_KEY?: string;
+  DEFAULT_RTC_API_SECRET?: string;
 }

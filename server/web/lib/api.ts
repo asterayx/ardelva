@@ -13,7 +13,7 @@ export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/pr
 
 const OWNER_KEY = "ardelva.activeAccount";
 const OFFLINE_PROFILE_KEY = "ardelva.offlineProfile";
-let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean; pushConfigured?:boolean } | undefined;
+let identity: { userId: string; token: string; local:boolean; synced:boolean; demo:boolean; pushConfigured?:boolean; displayName?:string|null } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
 /// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
@@ -29,6 +29,7 @@ export async function finishSession() { await beforeReset?.(); }
 export const auth = {
   // 已加载的页面始终使用登录时的身份，不能在旧任务里读到另一标签页的新令牌。
   get userId(): string { return identity?.userId ?? ""; },
+  get displayName(): string { return identity?.displayName ?? ""; },
   get token(): string { return identity?.token ?? storedToken(); },
   get pushConfigured(): boolean { return identity?.pushConfigured !== false; },
   socketQuery() {
@@ -99,8 +100,8 @@ export const auth = {
     localStorage.setItem(key, fresh);
     return fresh;
   },
-  signedIn(userId: string, storage?:string, demo = false, email?: string | null, pushConfigured?: boolean) {
-    identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo, pushConfigured };
+  signedIn(userId: string, storage?:string, demo = false, email?: string | null, pushConfigured?: boolean, name?: string | null) {
+    identity = { userId, token: storedToken(),local:storage==="local" || (demo && storage!=="sync"), synced:storage==="sync", demo, pushConfigured, displayName: name?.trim() || email?.trim() || null };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
     try {

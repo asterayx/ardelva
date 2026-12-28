@@ -27,6 +27,7 @@ const titles: Record<string, string> = {
   mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据", mail_campaign_recipients: "查看收件人追踪明细",
   apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", apollo_enrich_people: "批量补全客户资料", skill_load: "加载技能",
   explore: "深入探索资料", ask_user_question: "向你确认",
+  search_company_knowledge: "查找企业资料", check_owner_freebusy: "查看忙闲", submit_owner_inbox_item: "提交待办确认",
 };
 
 export function toolTitle(name: string): string {
@@ -36,14 +37,14 @@ export function toolTitle(name: string): string {
 }
 
 export function toolIcon(name: string): LucideIcon {
-  if (name === "search_web" || name === "company_search" || name === "explore") return Search;
+  if (name === "search_web" || name === "company_search" || name === "search_company_knowledge" || name === "explore") return Search;
   if (name === "ask_user_question") return HelpCircle;
   if (name === "fetch_webpage" || name === "open_url") return Globe;
   if (name === "get_current_datetime") return Clock;
   if (["get_current_location", "search_places", "geocode", "travel_time"].includes(name)) return MapPin;
-  if (name.startsWith("calendar_")) return Calendar;
+  if (name.startsWith("calendar_") || name === "check_owner_freebusy") return Calendar;
   if (name === "schedule_notification") return Bell;
-  if (name.startsWith("reminders_")) return ListChecks;
+  if (name.startsWith("reminders_") || name === "submit_owner_inbox_item") return ListChecks;
   if (name.startsWith("clipboard_")) return ClipboardCopy;
   if (name === "create_file" || name === "read_attachment") return FileText;
   if (name === "http_request") return ArrowUpDown;

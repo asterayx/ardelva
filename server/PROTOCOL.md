@@ -71,6 +71,11 @@ Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）
   - `shell_print({ title })`（Android）：拉起系统 `PrintManager`（支持「另存为 PDF」），替代 Android WebView 不响应的 `window.print()`。
   - `shell_share({ title, text, url })`（Android）：拉起系统分享面板（`Intent.ACTION_SEND`），替代 Android WebView 缺失的 `navigator.share`。
   - `shell_recording({ active, title })`（Android）：会议录音开始/结束时启停 `FOREGROUND_SERVICE_MICROPHONE` 前台服务，防止锁屏或切后台时麦克风采集被系统中断。
+  - `shell_call_alert({ title, body, path })`（Windows、Android）：团队 Huddle 来电高优先级系统提醒（Windows 弹出 `IncomingCall` 长驻 Toast 并闪烁任务栏，Android 走高优先级来电通知通道），点击拉起窗口并直达 `path`。
+  - `shell_huddle({ active, title, path })`（Android）：启停 `HuddleCallService`（`FOREGROUND_SERVICE_MICROPHONE`）前台服务，切后台/锁屏时保活 WebRTC 通话音频。
+  - `shell_audio_route({ route })` → 实际生效路由（Android）：切换通话音频输出（`speaker` / `earpiece` / `bluetooth`）。
+  - `shell_keepalive({ active, title })`（Android）：非 GMS / 国产机启停 `ImKeepAliveService`（`FOREGROUND_SERVICE_DATA_SYNC`）后台保活服务，维持 OrgHub WebSocket 在线。
+  - `shell_push_info()` → `{ channel: "fcm" | "selfhost", token, environment }`（Android）：返回当前推送通道与令牌，由网页登记至 `/api/devices`。
 - 退出登录和浏览器一样调用 `POST /auth/logout`，让服务器清除 Cookie 并撤销设备会话。固定令牌换得的加密 Cookie 有效期为 12 小时，每次请求重新核对令牌配置。退出只清除浏览器里的 Cookie，要统一撤销固定凭据需轮换配置。
 
 用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。
@@ -230,8 +235,13 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 ## 设备与推送
 
-- `POST /api/devices` `{ "token": "<APNs device token 十六进制>", "environment": "sandbox" | "production" }`
-- 推送时机：任务完成、需要手机执行工具或确认，而当时没有 WebSocket 连接。推送内容 `aps.alert` + 自定义字段 `{ "convId": "...", "kind": "done" | "client_call" }`。
+- `POST /api/devices` `{ "token": "<设备令牌或安装 ID>", "environment": "sandbox" | "production", "channel"?: "apns" | "apns_voip" | "fcm" | "selfhost", "platform"?: "ios" | "android" | "windows" | "web" }`
+  - `apns`（默认）：iOS 标准 APNs Alert，用于离线任务、笔记提醒、团队 IM 消息，以及无 VoIP 令牌时的来电降级提醒。
+  - `apns_voip`：iOS PushKit VoIP 令牌，**仅**路由 `call_invite`（来电响铃）与 `call_handled`（多端停铃），绝不推送普通文本通知。
+  - `fcm`：Google Play Android FCM HTTP v1 令牌（服务端用服务账号 RS256 JWT 直连），普通消息带通知栏，来电与停铃走高优 `data-only` 消息。
+  - `selfhost`：非 GMS / 国产 Android 自建保活登记，不走外部推送网关，依赖 OrgHub 持久 WebSocket 与前台保活服务。
+- `DELETE /api/devices` `{ "token": "<设备令牌>" }`：主动注销失效或轮换前的令牌。
+- 推送时机：任务完成、需要手机执行工具或确认、团队 IM 离线/@提醒、以及 Huddle 1:1 来电（不受桌面焦点抑制）与多端停铃。
 
 ## 记忆
 

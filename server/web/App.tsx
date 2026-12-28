@@ -8,6 +8,9 @@ import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent,
 import { Link, Redirect, Route, Switch, useLocation } from "wouter";
 import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
+import { orgSync } from "./lib/orgSync";
+import { useImStore } from "./lib/im";
+import { useHuddleStore } from "./lib/huddle";
 import { Sidebar } from "./ui/Sidebar";
 import { LibraryDirectory, useLibraryMemberships } from "./ui/Enterprise";
 import { MobileMenu } from "./ui/MobileMenu";
@@ -40,7 +43,6 @@ function reloadForNewVersion(): boolean {
   return true;
 }
 window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
-const DemoWorkspace = lazy(()=>import("./ui/DemoWorkspace"));
 const loadNotes = () => import("./ui/Notes");
 const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage })).catch((e) => {
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
@@ -60,6 +62,8 @@ const MemoryPage = lazy(() => import("./ui/Memory").then(m => ({ default: m.Memo
 const StatsPage = lazy(() => import("./ui/Stats").then(m => ({ default: m.StatsPage })));
 const JoinPage = lazy(() => import("./ui/Org").then(m => ({ default: m.JoinPage })));
 const OrgPage = lazy(() => import("./ui/Org").then(m => ({ default: m.OrgPage })));
+const TeamPage = lazy(() => import("./ui/Team").then(m => ({ default: m.TeamPage })));
+const HuddleOverlay = lazy(() => import("./ui/Huddle").then(m => ({ default: m.HuddleOverlay })));
 const TasksPage = lazy(() => import("./ui/Tasks").then(m => ({ default: m.TasksPage })));
 const PlanPage = lazy(() => import("./ui/Plan").then(m => ({ default: m.PlanPage })));
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
@@ -155,12 +159,12 @@ export function App() {
   const [demoOrg,setDemoOrg]=useState("");
   const [userEmail,setUserEmail]=useState<string|null>(null);
   const [demoLogin,setDemoLogin]=useState(location.hostname==="demo.ardelva.com");
-  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null, pushConfigured?: boolean) {
+  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null, pushConfigured?: boolean, name?: string | null) {
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
-    auth.signedIn(userId,personalStorage,!!demo,email,pushConfigured);
+    auth.signedIn(userId,personalStorage,!!demo,email,pushConfigured,name);
     setDemoOrg(demo ?? "");
     setUserEmail(email??null);
     bindAccount(userId);
@@ -184,6 +188,8 @@ export function App() {
       if (resetting) return;
       resetting = true;
       sync.stop();
+      orgSync.stop();
+      useImStore.getState().reset();
       setDraftAccount("");
       setState("checking");
       void finishSession().finally(() => location.replace("/"));
@@ -193,7 +199,7 @@ export function App() {
     window.addEventListener("pageshow", resume);
     const token = auth.token;
     setOfflineError(null);
-    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email,me.pushConfigured) : reset()).catch(async e => {
+    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email,me.pushConfigured,me.name) : reset()).catch(async e => {
       if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
       const isAuthOut = e instanceof APIError && (e.status === 401 || e.status === 403 || e.status === 409);
@@ -262,7 +268,7 @@ export function App() {
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">
       <img src={symbol} alt=""/><h1>Ardelva</h1>
-      <p>{t("登录后，以只读管理员身份查看演示企业的知识库、成员和运行概览。")}</p>
+      <p>{t("登录后，以标准成员身份体验演示企业的团队通信与只读知识库。")}</p>
       {mode==="oidc"?<button className="btn primary" onClick={()=>auth.login(location.pathname+location.search)}>{t("使用 SSO 登录")}</button>:
         <p role="status">{t("企业登录暂未开放")}</p>}
       <a className="btn ghost sm" href="/?login=token">{t("使用令牌登录")}</a>
@@ -277,6 +283,8 @@ export function App() {
     await finishSession();
     await auth.logout();
     sync.stop();
+    orgSync.stop();
+    useImStore.getState().reset();
     // 整页重新载入：清掉内存里上一个账号的对话、配置、记忆和图片缓存
     location.replace("/");
   }} />;
@@ -358,9 +366,9 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   useEffect(() => {
     const first = location.split("/")[1] ?? "";
     const name = ({
-      notes: t("知识库"), tables: t("表格"), templates: t("模板"), skills: t("技能"), spaces: t("团队空间"),
+      notes: t("资料"), tables: t("表格"), templates: t("模板"), skills: t("技能"), spaces: t("团队空间"),
       plan: t("计划"), calendar: t("计划"), memory: t("记忆"), tasks: t("定时任务"), stats: t("运行统计"),
-      settings: t("设置"), members: t("成员"), usage: t("用量"), org: t("组织"), join: t("组织"),
+      settings: t("设置"), members: t("成员"), usage: t("用量"), team: t("团队"), org: t("团队"), join: t("团队"),
       c: t("助理"), chat: t("助理"), chats: t("全部对话"), "": t("助理"),
     } as Record<string, string>)[first];
     document.title = name ? `${name} · Ardelva` : "Ardelva";
@@ -378,6 +386,13 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   const mine = useLibraryMemberships(configVersion);
   const first = mine?.single && mine.orgs[0];
   const adminOrg = first && isAdmin(first.role) ? first.id : undefined;
+  const primaryOrgId = useMemoOrgId(mine);
+  const hasHuddle = useHuddleStore((s) => !!(s.incomingCall || s.activeCall));
+  useEffect(() => {
+    if (!primaryOrgId) { orgSync.stop(); useHuddleStore.getState().reset(); return; }
+    orgSync.connect(primaryOrgId);
+    return () => orgSync.stop();
+  }, [primaryOrgId]);
   const menu = (
     <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
@@ -410,7 +425,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
       {appStart && <Suspense fallback={null}><LightApps start={appStart}/></Suspense>}
-      <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} />
+      <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} mine={mine} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} />
       <main className="main">
@@ -418,9 +433,12 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
-          {demoOrg && <Route path="/members"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
-          {demoOrg && <Route path="/usage"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
-          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/team">{() => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} /></PageBoundary>}</Route>
+          <Route path="/team/:orgId/contacts">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} section="contacts" /></PageBoundary>}</Route>
+          <Route path="/team/:orgId/admin">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} section="admin" /></PageBoundary>}</Route>
+          <Route path="/team/:orgId/c/:chId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} channelId={decodeURIComponent(p.chId)} /></PageBoundary>}</Route>
+          <Route path="/team/:orgId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} /></PageBoundary>}</Route>
+          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("资料")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/spaces"><PageBoundary label={t("团队空间")} resetKey={location}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
           <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")} resetKey={location}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/templates"><PageBoundary label={t("模板")} resetKey={location}><TemplatesPage menu={menu} /></PageBoundary></Route>
@@ -437,7 +455,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/tasks"><PageBoundary label={t("定时任务")} resetKey={location}><TasksPage menu={menu} /></PageBoundary></Route>
           <Route path="/stats"><PageBoundary label={t("运行统计")} resetKey={location}><StatsPage menu={menu} /></PageBoundary></Route>
           <Route path="/settings"><PageBoundary label={t("设置")} resetKey={location}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
-          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
+          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")} resetKey={location}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="home" menu={menu} /></PageBoundary></Route>
@@ -446,11 +464,19 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
         </Switch>
         <MobileTabs />
       </main>
+      {hasHuddle && <Suspense fallback={null}><HuddleOverlay /></Suspense>}
       <RunNotices />
       <ToastHost />
     </div>
     </LibraryDirectory>
   );
+}
+
+function useMemoOrgId(mine: ReturnType<typeof useLibraryMemberships>): string | null {
+  if (!mine?.orgs.length) return null;
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem("ardelva.team.org") : null;
+  if (saved && mine.orgs.some((o) => o.id === saved)) return saved;
+  return mine.orgs[0].id;
 }
 
 /// 手机上侧栏收起，看不到底部的连接状态。连不上超过 5 秒就在页面上提示（桌面侧栏里本来就有），

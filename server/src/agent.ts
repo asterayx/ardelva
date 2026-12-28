@@ -46,7 +46,17 @@ import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
 import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
-import { SecretBox, sendPush, pushConfigured } from "./secure";
+import { SecretBox } from "./secure";
+import {
+  anyPushConfigured,
+  dispatchPushBatch,
+  normalizePushChannel,
+  normalizePushPlatform,
+  validateDeviceToken,
+  type MultiPushConfig,
+  type PushDevice,
+  type PushKind,
+} from "./push";
 import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { runStats, summarySince } from "./runStats";
@@ -98,6 +108,8 @@ import { Membership } from "./org/membership";
 import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
+import { imRoomStub, orgHubStub } from "./im/stubs";
+import type { AssistantInboxItem, FreeBusySlot } from "./im/types";
 
 const createOpusDecoder = opusFactory(opusModule);
 
@@ -190,6 +202,52 @@ export class UserAgent extends DurableObject<Env> {
     this.freshAccount = !this.userId;
     this.sessions = new Sessions(ctx.storage.sql, () => this.userId, sessionIdleDays(env));
     this.sessions.init();
+    ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_inbox (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        from_user_id TEXT NOT NULL,
+        from_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        due TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        note_id TEXT,
+        dedup_key TEXT,
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS assistant_inbox_status_created ON assistant_inbox(status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS assistant_inbox_todos (
+        inbox_id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_revoke_outbox (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        org_id TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_revoke_outbox_next ON session_revoke_outbox(next_at);
+    `);
+    for (const col of [
+      "ALTER TABLE assistant_inbox ADD COLUMN dedup_key TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN processing_at INTEGER",
+      "ALTER TABLE assistant_inbox ADD COLUMN claim_token TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN source_msg_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN source_run_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN bot_actor_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN audience_json TEXT",
+    ]) {
+      try { this.ctx.storage.sql.exec(col); } catch {}
+    }
+    this.ctx.storage.sql.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS assistant_inbox_dedup ON assistant_inbox(dedup_key) WHERE dedup_key IS NOT NULL",
+    );
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
       experimentalQwenIndex: env.MRAG_QWEN_INDEX === "on",
@@ -442,9 +500,7 @@ export class UserAgent extends DurableObject<Env> {
       },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
       lang: () => this.lang,
-      pushReachable: () => pushConfigured({
-        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
-      }) && this.store.devices().length > 0,
+      pushReachable: () => anyPushConfigured(this.pushConfig()) && this.store.devices().some((d) => d.channel !== "selfhost"),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
       sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
@@ -1099,44 +1155,162 @@ export class UserAgent extends DurableObject<Env> {
     return pickDevice(cands, tool, origin, (id) => this.ctx.getWebSockets(`s:${id}`).length > 0);
   }
 
+  private pushConfig(): MultiPushConfig {
+    return {
+      apns: {
+        key: this.env.APNS_KEY,
+        keyId: this.env.APNS_KEY_ID,
+        teamId: this.env.APNS_TEAM_ID,
+        topic: this.env.APNS_TOPIC,
+        voipTopic: this.env.APNS_VOIP_TOPIC,
+      },
+      fcm: {
+        projectId: this.env.FCM_PROJECT_ID,
+        clientEmail: this.env.FCM_CLIENT_EMAIL,
+        privateKey: this.env.FCM_PRIVATE_KEY,
+      },
+    };
+  }
+
+  private async dispatchToDevices(
+    targets: (PushDevice & { updated?: number; regVersion?: number })[],
+    kind: PushKind,
+    title: string,
+    body: string,
+    extra: Record<string, unknown>,
+    ttlSec?: number,
+  ) {
+    const cfg = this.pushConfig();
+    if (!targets.length || !anyPushConfigured(cfg)) return;
+    const invalid = await dispatchPushBatch(cfg, targets, { kind, title, body, extra, ttlSec });
+    for (const token of invalid) {
+      const match = targets.find((d) => d.token === token);
+      this.store.removeDevice(token, {
+        sessionId: match?.sessionId,
+        channel: match?.channel,
+        regVersion: match?.regVersion,
+        maxUpdated: match?.updated,
+      });
+    }
+  }
+
   private async push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key) return;
     const all = this.store.devices();
     // 指定了设备：只推给它；它没有登记推送时推给所有设备
     const targets = deviceId && all.some((d) => d.sessionId === deviceId) ? all.filter((d) => d.sessionId === deviceId) : all;
-    for (const d of targets) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { convId, kind });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    await this.dispatchToDevices(targets, kind, title, body, { convId, kind });
   }
 
   /// 推送一条和笔记有关的通知（紧急邮件）：所有登记了推送的设备，点开打开那篇笔记
   private async pushNote(title: string, body: string, notePath: string) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key) return;
-    for (const d of this.store.devices()) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    await this.dispatchToDevices(this.store.devices(), "note", title, body, { kind: "note", notePath });
   }
 
   /// 导出 PDF 完成或失败：发起导出的设备不在线（App 在后台、网页关了）时推送给它，点开打开那篇笔记
   private async pushPdf(job: PdfExport, sid: string | null) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key || !sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
+    if (!sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
     const title = this.trError(job.status === "done" ? "PDF 已生成" : "PDF 没有生成");
     const body = job.status === "done" ? job.title : `${job.title}：${this.trError(job.error ?? "")}`;
-    for (const d of this.store.devices().filter((x) => x.sessionId === sid)) {
+    const targets = this.store.devices().filter((x) => x.sessionId === sid);
+    await this.dispatchToDevices(targets, "note", title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
+  }
+
+  /// 团队 IM / Huddle 离线推送：投递前复核组织与频道成员资格（P0-03 查询失败一律 fail-closed 不发正文），按设备通道路由
+  private async pushIm(
+    orgId: string,
+    channelId: string,
+    title: string,
+    body: string,
+    opts?: {
+      kind?: "im" | "call_invite" | "call_handled";
+      meetingId?: string;
+      callKind?: string;
+      callerName?: string;
+      reason?: string;
+      expiresAt?: number;
+      excludeSessionId?: string;
+    },
+  ) {
+    const kind = opts?.kind ?? "im";
+    // P0-03：异步投递含消息正文或来电邀请前，必须向权威 Org / ImRoom 复核收件人仍具访问权；查询失败绝不发送正文
+    if (kind !== "call_handled") {
+      if (!this.userId || !this.env.ORG) return;
+      if (kind === "call_invite" && typeof opts?.expiresAt === "number" && opts.expiresAt <= Date.now()) return;
       try {
-        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
+        const access = await call<{ active?: boolean; members?: Record<string, { status?: string }> }>(
+          orgStub(this.env, orgId),
+          "/internal/im-access",
+          { userId: this.userId },
+        );
+        if (!access?.active || access.members?.[this.userId]?.status !== "active") return;
+      } catch (e) {
+        console.error("[agent] pushIm org auth recheck failed, suppressing push", e);
+        return;
+      }
+      if (this.env.IM_ROOM) {
+        try {
+          const check = await call<{ member?: boolean }>(
+            imRoomStub(this.env, orgId, channelId),
+            "/internal/check-member",
+            { userId: this.userId },
+          );
+          if (!check?.member) return;
+        } catch (e) {
+          console.error("[agent] pushIm room membership recheck failed, suppressing push", e);
+          return;
+        }
+      }
     }
+    const path = `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channelId)}`;
+    const extra: Record<string, unknown> = {
+      kind,
+      orgId,
+      channelId,
+      convId: `im:${channelId}`,
+      path,
+      ...(opts?.meetingId ? { meetingId: opts.meetingId } : {}),
+      ...(opts?.callKind ? { callKind: opts.callKind } : {}),
+      ...(opts?.callerName ? { callerName: opts.callerName } : {}),
+      ...(opts?.reason ? { reason: opts.reason } : {}),
+    };
+    const ttlSec = kind === "call_invite"
+      ? (opts?.expiresAt ? Math.max(10, Math.min(60, Math.ceil((opts.expiresAt - Date.now()) / 1000))) : 45)
+      : kind === "call_handled" ? 15 : undefined;
+    const excludeFamily = opts?.excludeSessionId ? this.sessions.sessionFamilyId(opts.excludeSessionId) : "";
+    const devices = opts?.excludeSessionId
+      ? this.store.devices().filter((d) => {
+          if (!d.sessionId) return true;
+          return d.sessionId !== opts.excludeSessionId
+            && (!excludeFamily || this.sessions.sessionFamilyId(d.sessionId) !== excludeFamily);
+        })
+      : this.store.devices();
+    await this.dispatchToDevices(devices, kind, title, body, extra, ttlSec);
+  }
+
+  /** R3-P1-03：助理待确认审批箱专用离线推送——按审批条目所有权与组织在职资格校验，不要求主人本人是原私聊房间成员，落地直达审批箱 */
+  private async pushAssistantInbox(orgId: string, inboxId: string, title: string, body: string) {
+    if (!this.accountConfirmed() || !orgId || !inboxId || !this.userId) return;
+    if (!this.store.devices().length) return;
+    const exists = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM assistant_inbox WHERE id = ? AND org_id = ?", inboxId, orgId)
+      .toArray()[0];
+    if (!exists) return;
+    if (this.env.ORG) {
+      const orgAccess = await call<{ active?: boolean }>(
+        orgStub(this.env, orgId),
+        "/internal/im-access",
+        { userId: this.userId },
+      ).catch(() => null);
+      if (!orgAccess?.active) return;
+    }
+    const path = `/team/${encodeURIComponent(orgId)}/contacts?inbox=${encodeURIComponent(inboxId)}`;
+    const extra: Record<string, string> = {
+      kind: "assistant_inbox",
+      orgId,
+      inboxId,
+      path,
+    };
+    await this.dispatchToDevices(this.store.devices(), "im", title, body, extra);
   }
 
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
@@ -1292,7 +1466,8 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
-    if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
+    this.revokeExpiredSessions();
+    await this.flushSessionRevokeOutbox().catch((e) => console.error("session revoke outbox", e));
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
     // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
     try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
@@ -1362,8 +1537,9 @@ export class UserAgent extends DurableObject<Env> {
       const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
+      const nextSessionRevoke = this.nextSessionRevokeAt();
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.sessions.nextAnyExpiry() ?? Infinity, nextSessionRevoke ?? Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1528,6 +1704,7 @@ export class UserAgent extends DurableObject<Env> {
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
       if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
+        if (this.sessions.isExpired(sid)) this.revokeSession(sid);
         return fail("登录已失效，请重新登录", 401);
       }
       verified = true;
@@ -1535,9 +1712,9 @@ export class UserAgent extends DurableObject<Env> {
       maintain();
       this.chooseLanguage(req);
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
-        // Require a primary SSO browser session. A token cannot mint a successor.
+        // Require a primary SSO browser session (desktop or mobile web). A token cannot mint a successor.
         const issuer = this.sessions.get(sid);
-        if (!this.demoVisitor || issuer?.platform !== "web" || issuer.expires != null)
+        if (!this.demoVisitor || (issuer?.platform !== "web" && issuer?.platform !== "web_mobile") || issuer.expires != null)
           return fail("请使用 Demo 网页单点登录",403);
         const bytes = await limitedBody(req,1024);
         const body = bytes && await new Response(bytes).json<{name?:string;hours?:number}>().catch(() => null);
@@ -1550,12 +1727,12 @@ export class UserAgent extends DurableObject<Env> {
       if (this.demoVisitor) {
         const org = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(url.pathname);
         if (org && demoAIRequest(req.method,org[2] ?? "")) {
-          const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
-          if (org[1] !== company.id) return fail("演示组织仅供查看",403);
+          const company = await call<{id:string;joined:boolean}>(directoryStub(this.env),"/internal/ensure-demo-member",{user:this.caller()});
+          if (!company.joined || org[1] !== company.id) return fail("演示组织仅供查看",403);
           return await this.localized(await this.orgProxy(req,org[1],url), req);
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
-          return await demoRead(this.env,req,url,sid,this.userId,this.caller());
+          return await demoRead(this.env,req,url,sid,this.userId,this.caller(),anyPushConfigured(this.pushConfig()));
         // These endpoints require a server-authoritative personal library.
         if (/^\/api\/shares(?:\/|$)/.test(url.pathname) ||
             (this.localLibrary && /^\/api\/(personal|notes|tables)(?:\/|$)/.test(url.pathname)))
@@ -1668,15 +1845,21 @@ export class UserAgent extends DurableObject<Env> {
       }
       case "/internal/session": {
         saveProfile(b.profile);
+        this.revokeExpiredSessions();
         const { token } = await this.sessions.create(String(b.platform ?? "web"), String(b.name ?? ""));
         return json({ token });
       }
       case "/internal/auth-code": {
         saveProfile(b.profile);
-        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone")) });
+        const boundPlatform = ["ios", "mac", "windows", "android"].includes(String(b.platform ?? ""))
+          ? String(b.platform)
+          : "ios";
+        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone"), boundPlatform) });
       }
       case "/internal/redeem": {
-        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, ["mac", "windows", "android"].includes(b.platform) ? String(b.platform) : "ios");
+        this.revokeExpiredSessions();
+        const reqPlatform = b.platform !== undefined ? String(b.platform) : undefined;
+        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, reqPlatform);
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
@@ -1705,11 +1888,257 @@ export class UserAgent extends DurableObject<Env> {
         return "error" in r ? fail(this.trError(r.error), 400) : json(r);
       }
       case "/internal/logout": {
-        if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
+        const sid = String(b.sessionId ?? "");
+        const secret = String(b.secret ?? "");
+        if (await this.sessions.verify(sid, secret) || this.sessions.isExpired(sid)) this.revokeSession(sid);
         return json({ ok: true });
+      }
+      case "/internal/verify-session": {
+        const sid = String(b.sessionId ?? "");
+        const secret = String(b.secret ?? "");
+        const uid = String(b.userId ?? "");
+        if (sid === "legacy") {
+          if (uid && !this.userId) {
+            this.userId = uid;
+            this.store.setKV("userId", uid);
+            this.confirmAccount();
+          }
+          if (!this.userId) return fail("登录已失效，请重新登录", 401);
+          return json({
+            ok: true,
+            caller: this.caller(),
+            demoVisitor: this.demoVisitor,
+            sessionPlatform: "web" as const,
+            sessionFamilyId: "legacy",
+          });
+        }
+        if (!this.userId || (isTestSession(sid) && !this.demoVisitor)) return fail("登录已失效，请重新登录", 401);
+        if (!(await this.sessions.verify(sid, secret))) {
+          if (this.sessions.isExpired(sid)) this.revokeSession(sid);
+          return fail("登录已失效，请重新登录", 401);
+        }
+        return json({
+          ok: true,
+          caller: this.caller(),
+          demoVisitor: this.demoVisitor,
+          sessionPlatform: this.sessions.effectiveClientPlatform(sid),
+          sessionFamilyId: this.sessions.sessionFamilyId(sid),
+        });
+      }
+      case "/internal/im-push": {
+        if (!this.accountConfirmed()) return json({ ok: true });
+        const orgId = String(b.orgId ?? "");
+        const channelId = String(b.channelId ?? "");
+        const rawKind = String(b.kind ?? "im");
+        const kind: "im" | "call_invite" | "call_handled" =
+          rawKind === "call_invite" || rawKind === "call_handled" ? rawKind : "im";
+        const title = String(b.title ?? (kind === "call_handled" ? "" : "Ardelva")).slice(0, 80);
+        const body = String(b.body ?? "").slice(0, 140);
+        if (orgId && channelId) {
+          this.ctx.waitUntil(this.pushIm(orgId, channelId, title, body, {
+            kind,
+            meetingId: b.meetingId ? String(b.meetingId) : undefined,
+            callKind: b.callKind ? String(b.callKind) : undefined,
+            callerName: b.callerName ? String(b.callerName) : undefined,
+            reason: b.reason ? String(b.reason) : undefined,
+            expiresAt: typeof b.expiresAt === "number" ? b.expiresAt : undefined,
+            excludeSessionId: typeof b.excludeSessionId === "string" && b.excludeSessionId ? b.excludeSessionId : undefined,
+          }));
+        }
+        return json({ ok: true });
+      }
+      case "/internal/assistant-freebusy": {
+        // D10：严格只返回最小字段 { slots: [{ start, end, busy: true }] }，绝不返回事件标题、地点、参与者或时区等额外个人信息
+        if (!this.accountConfirmed()) return json({ slots: [] as FreeBusySlot[] });
+        const now = Date.now();
+        const rawFrom = Number(b.from);
+        const rawTo = Number(b.to);
+        const from = Number.isFinite(rawFrom) ? Math.floor(rawFrom) : now;
+        const maxWindow = 14 * 86400_000;
+        const to = Number.isFinite(rawTo) && rawTo > from ? Math.min(Math.floor(rawTo), from + maxWindow) : from + 7 * 86400_000;
+        const events = this.calendar.events(from, to);
+        const intervals: [number, number][] = [];
+        for (const ev of events) {
+          if (ev.status === "CANCELLED" || ev.transparent) continue;
+          const s = Math.max(from, Number(ev.start));
+          const e = Math.min(to, Number(ev.end));
+          if (Number.isFinite(s) && Number.isFinite(e) && e > s) intervals.push([s, e]);
+        }
+        intervals.sort((a, b) => a[0] - b[0]);
+        const merged: FreeBusySlot[] = [];
+        for (const [s, e] of intervals) {
+          const last = merged[merged.length - 1];
+          if (last && s <= last.end) last.end = Math.max(last.end, e);
+          else merged.push({ start: s, end: e, busy: true });
+        }
+        return json({ slots: merged });
+      }
+      case "/internal/assistant-inbox": {
+        // D10：同事通过助理请求记录待办/转达留言时，仅写入本人的待确认收件箱，绝不自动写入个人笔记或待办
+        if (!this.accountConfirmed()) return fail("用户未激活", 404);
+        const orgId = String(b.orgId ?? "").trim();
+        const channelId = String(b.channelId ?? "").trim();
+        const fromUserId = String(b.fromUserId ?? "").trim();
+        const fromName = String(b.fromName ?? "").trim().slice(0, 80) || fromUserId;
+        const kind = b.kind === "message" ? "message" : "todo";
+        const title = String(b.title ?? "").trim().slice(0, 160);
+        const detail = String(b.detail ?? "").trim().slice(0, 1000);
+        const rawDue = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due.trim()) ? b.due.trim() : null;
+        const dedupKey = typeof b.dedupKey === "string" && b.dedupKey.trim() ? b.dedupKey.trim().slice(0, 128) : null;
+        const sourceMsgId = typeof b.sourceMsgId === "string" && b.sourceMsgId.trim() ? b.sourceMsgId.trim().slice(0, 128) : null;
+        const sourceRunId = typeof b.sourceRunId === "string" && b.sourceRunId.trim() ? b.sourceRunId.trim().slice(0, 128) : null;
+        const sourceRunLeaseUntil = typeof b.sourceRunLeaseUntil === "number" && Number.isFinite(b.sourceRunLeaseUntil)
+          ? b.sourceRunLeaseUntil
+          : null;
+        const botActorId = typeof b.botActorId === "string" && b.botActorId.trim() ? b.botActorId.trim().slice(0, 128) : null;
+        const audienceList = Array.isArray(b.audience)
+          ? [...new Set(b.audience.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 500))].sort()
+          : null;
+        const audienceJson = audienceList ? JSON.stringify(audienceList) : null;
+        if (!orgId || !channelId || !fromUserId || !title) return fail("缺少必要字段", 400);
+        // R5-P1-05：接收端核实发起方 bot run 的租约有效期与实时运行状态，阻断已中止或超时任务迟到写入审批箱
+        if (sourceRunLeaseUntil !== null && sourceRunLeaseUntil <= Date.now()) {
+          return fail("发起该请求的助手任务租约已过期，拒绝写入审批箱", 409);
+        }
+        if (sourceRunId && botActorId && this.env.IM_ROOM) {
+          const verified = await call<{ valid?: boolean; reason?: string }>(
+            imRoomStub(this.env, orgId, channelId),
+            "/internal/bot-run-verify",
+            { runId: sourceRunId, botActorId },
+          ).catch(() => ({ valid: false, reason: "room_unreachable" }));
+          if (!verified.valid) {
+            return fail("发起该请求的助手任务已中止或失效，拒绝写入审批箱", 409);
+          }
+        }
+        if (dedupKey) {
+          const dup = this.ctx.storage.sql
+            .exec<any>("SELECT * FROM assistant_inbox WHERE dedup_key = ?", dedupKey)
+            .toArray()[0];
+          if (dup) {
+            return json({
+              item: {
+                id: dup.id, orgId: dup.org_id, channelId: dup.channel_id,
+                fromUserId: dup.from_user_id, fromName: dup.from_name, kind: dup.kind,
+                title: dup.title, detail: dup.detail, due: dup.due, status: dup.status === "processing" ? "pending" : dup.status,
+                noteId: dup.note_id, createdAt: dup.created_at, resolvedAt: dup.resolved_at,
+              },
+              deduplicated: true,
+            });
+          }
+        }
+        const pendingCount = this.ctx.storage.sql
+          .exec<{ n: number }>("SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'")
+          .one().n;
+        if (pendingCount >= 100) return fail("对方待确认收件箱已满，请直接联系对方", 429);
+        const id = "ib_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const now = Date.now();
+        this.ctx.storage.sql.exec(
+          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, source_msg_id, source_run_id, bot_actor_id, audience_json, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, ?, NULL)`,
+          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, sourceMsgId, sourceRunId, botActorId, audienceJson, now,
+        );
+        const item: AssistantInboxItem = {
+          id,
+          orgId,
+          channelId,
+          fromUserId,
+          fromName,
+          kind,
+          title,
+          detail,
+          due: rawDue,
+          status: "pending",
+          noteId: null,
+          createdAt: now,
+          resolvedAt: null,
+        };
+        this.emit({ type: "assistant_inbox_changed", item }, false);
+        // R3-P1-03：走审批箱专用推送入口（校验条目所有权与组织在职，不要求主人是原私聊成员，落地直达审批箱）
+        this.ctx.waitUntil(this.pushAssistantInbox(orgId, id, `${fromName} 发来一条助理转达`, title));
+        return json({ item }, 201);
       }
     }
     return fail("not found", 404);
+  }
+
+  /** CI-01 / P1-13：统一固定期限与空闲期限过期会话，全部经由 revokeSession 清理父子会话、设备、WS 4001 与 Hub/RTC */
+  private revokeExpiredSessions() {
+    const expiredIds = new Set([...this.sessions.expired(), ...this.sessions.idleExpired()]);
+    for (const sid of expiredIds) this.revokeSession(sid);
+  }
+
+  private nextSessionRevokeAt(): number | null {
+    return this.ctx.storage.sql
+      .exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM session_revoke_outbox")
+      .one().at;
+  }
+
+  private async flushSessionRevokeOutbox() {
+    if (!this.env.ORG_HUB || !this.userId) {
+      this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox");
+      return;
+    }
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; session_id: string; org_id: string; attempts: number; next_at: number }>(
+        "SELECT * FROM session_revoke_outbox WHERE next_at <= ? ORDER BY next_at ASC LIMIT 20",
+        now,
+      )
+      .toArray();
+    let hasPending = false;
+    for (const row of rows) {
+      try {
+        if (row.org_id === "*") {
+          const ids = new Set<string>((this.store.overlay()?.orgs ?? []).map((o) => o.id));
+          if (this.env.DIRECTORY) {
+            const r = await call<{ orgs?: OrgSummary[] }>(
+              directoryStub(this.env),
+              "/internal/me",
+              { user: this.caller() },
+            );
+            for (const o of r?.orgs ?? []) ids.add(o.id);
+          }
+          for (const orgId of ids) {
+            this.ctx.storage.sql.exec(
+              "INSERT OR IGNORE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, ?, 0, ?)",
+              `${row.session_id}:${orgId}`, row.session_id, orgId, Date.now(),
+            );
+          }
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+          // 立即投递刚刚展开的具体组织项
+          for (const orgId of ids) {
+            try {
+              await call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: row.session_id, userId: this.userId });
+              this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", `${row.session_id}:${orgId}`);
+            } catch {
+              const retryAt = Date.now() + 2000;
+              this.ctx.storage.sql.exec(
+                "UPDATE session_revoke_outbox SET attempts = attempts + 1, next_at = ? WHERE id = ?",
+                retryAt, `${row.session_id}:${orgId}`,
+              );
+              hasPending = true;
+            }
+          }
+        } else {
+          await call(orgHubStub(this.env, row.org_id), "/internal/session-revoked", { sessionId: row.session_id, userId: this.userId });
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+        }
+      } catch (e) {
+        console.error("session revoke outbox retry", row.org_id, e);
+        const attempts = row.attempts + 1;
+        // P1-13：绝不在重试次数达上限后删除撤权出箱记录；封顶退避至 1 小时，持续由 alarm 对账直至 OrgHub 确认
+        const delay = Math.min(3_600_000, 2000 * Math.pow(2, Math.min(attempts, 11)));
+        this.ctx.storage.sql.exec(
+          "UPDATE session_revoke_outbox SET attempts = ?, next_at = ? WHERE id = ?",
+          attempts, Date.now() + delay, row.id,
+        );
+        hasPending = true;
+      }
+    }
+    const nextAt = this.nextSessionRevokeAt();
+    if (hasPending || nextAt != null) {
+      await this.wakeAt(nextAt ?? Date.now() + 2000);
+    }
   }
 
   private revokeSession(id: string) {
@@ -1722,6 +2151,24 @@ export class UserAgent extends DurableObject<Env> {
     }
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
       try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
+    }
+    // P1-06：持久化 Session 撤权出箱任务，避免 Directory/OrgHub 瞬时失败导致 WS/RTC 撤权永久丢失
+    if (this.env.ORG_HUB && this.userId) {
+      const now = Date.now();
+      const cachedIds = (this.store.overlay()?.orgs ?? []).map((o) => o.id);
+      for (const orgId of cachedIds) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, ?, 0, ?)",
+          `${id}:${orgId}`, id, orgId, now,
+        );
+      }
+      if (this.env.DIRECTORY) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, '*', 0, ?)",
+          `${id}:*`, id, now,
+        );
+      }
+      this.ctx.waitUntil(this.flushSessionRevokeOutbox().catch((e) => console.error("flush session revoke", e)));
     }
     this.refreshDeviceTools();
   }
@@ -1785,9 +2232,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
-      const pushReady = pushConfigured({
-        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
-      });
+      const pushReady = anyPushConfigured(this.pushConfig());
       return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 
@@ -1810,6 +2255,293 @@ export class UserAgent extends DurableObject<Env> {
         if (!this.sessions.get(id)) return fail("设备不存在", 404);
         this.revokeSession(id);
         return json({ ok: true });
+      }
+    }
+
+    if (seg[0] === "assistant-inbox") {
+      type InboxRow = {
+        id: string;
+        org_id: string;
+        channel_id: string;
+        from_user_id: string;
+        from_name: string;
+        kind: "todo" | "message";
+        title: string;
+        detail: string;
+        due: string | null;
+        status: "pending" | "processing" | "approved" | "rejected";
+        note_id: string | null;
+        claim_token?: string | null;
+        source_msg_id?: string | null;
+        source_run_id?: string | null;
+        bot_actor_id?: string | null;
+        audience_json?: string | null;
+        created_at: number;
+        resolved_at: number | null;
+      };
+      const toItem = (r: InboxRow): AssistantInboxItem => ({
+        id: r.id,
+        orgId: r.org_id,
+        channelId: r.channel_id,
+        fromUserId: r.from_user_id,
+        fromName: r.from_name,
+        kind: r.kind === "message" ? "message" : "todo",
+        title: r.title,
+        detail: r.detail,
+        due: r.due,
+        status: r.status === "processing" ? "pending" : r.status,
+        noteId: r.note_id,
+        createdAt: r.created_at,
+        resolvedAt: r.resolved_at,
+      });
+      const lookupInboxTodo = (inboxId: string): string | null => {
+        const rec = this.ctx.storage.sql
+          .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", inboxId)
+          .toArray()[0];
+        if (rec?.note_id) return rec.note_id;
+        // R5-P1-04：Markdown marker 仅作历史升级前旧数据的只读迁移兜底，新审批统一由同一原子事务写入 assistant_inbox_todos
+        const legacy = this.notes.findNoteIdByMarker(`<!-- im-inbox:${inboxId} -->`);
+        if (legacy) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+            inboxId, legacy, Date.now(),
+          );
+        }
+        return legacy;
+      };
+      const recoverStaleInbox = () => {
+        const cutoff = Date.now() - 30_000;
+        const stuck = this.ctx.storage.sql
+          .exec<InboxRow & { processing_at?: number | null }>(
+            "SELECT * FROM assistant_inbox WHERE status = 'processing' AND COALESCE(processing_at, created_at) <= ?",
+            cutoff,
+          )
+          .toArray();
+        for (const s of stuck) {
+          const existingNoteId = s.kind === "todo" ? lookupInboxTodo(s.id) : null;
+          if (existingNoteId) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              existingNoteId, Date.now(), s.id,
+            );
+          } else {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing'",
+              s.id,
+            );
+          }
+        }
+      };
+      recoverStaleInbox();
+      if (seg.length === 1 && m === "GET") {
+        const orgId = url.searchParams.get("orgId")?.trim() || "";
+        const status = url.searchParams.get("status")?.trim() || "all";
+        const targetId = url.searchParams.get("id")?.trim() || "";
+        const where: string[] = [];
+        const args: unknown[] = [];
+        if (orgId) {
+          where.push("org_id = ?");
+          args.push(orgId);
+        }
+        if (status === "pending" || status === "approved" || status === "rejected") {
+          where.push("status = ?");
+          args.push(status);
+        }
+        const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+        const rows = this.ctx.storage.sql
+          .exec<InboxRow>(`SELECT * FROM assistant_inbox ${clause} ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100`, ...args)
+          .toArray();
+        // R5-P1-06：支持按 inboxId 精准拉取目标审批条目（即使超过首屏 20/100 条），并严格校对当前账号与组织所有权
+        let focusItem: AssistantInboxItem | null = null;
+        if (targetId) {
+          const targetRow = this.ctx.storage.sql
+            .exec<InboxRow>(
+              orgId
+                ? "SELECT * FROM assistant_inbox WHERE id = ? AND org_id = ?"
+                : "SELECT * FROM assistant_inbox WHERE id = ?",
+              ...(orgId ? [targetId, orgId] : [targetId]),
+            )
+            .toArray()[0];
+          if (targetRow) {
+            focusItem = toItem(targetRow);
+            if (!rows.some((r) => r.id === targetRow.id)) {
+              rows.unshift(targetRow);
+            }
+          }
+        }
+        const pendingCount = this.ctx.storage.sql
+          .exec<{ n: number }>(
+            orgId
+              ? "SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending' AND org_id = ?"
+              : "SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'",
+            ...(orgId ? [orgId] : []),
+          )
+          .one().n;
+        return json({ items: rows.map(toItem), pendingCount, ...(targetId ? { focusItem } : {}) });
+      }
+      if (seg.length === 3 && seg[2] === "decide" && m === "POST") {
+        const b = await req.json<{ action?: string; notifyChannel?: boolean }>().catch(() => ({} as { action?: string; notifyChannel?: boolean }));
+        const action = b.action === "approve" ? "approve" : b.action === "reject" ? "reject" : null;
+        if (!action) return fail("操作无效", 400);
+
+        const row = this.ctx.storage.sql
+          .exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", seg[1])
+          .toArray()[0];
+        if (!row) return fail("收件箱条目不存在", 404);
+        if (row.status === "processing") {
+          // P1-08：优先按独立唯一表 assistant_inbox_todos（不依赖可编辑 Markdown 注释）收敛已落库的批准
+          const alreadyNoteId = row.kind === "todo" ? lookupInboxTodo(row.id) : null;
+          if (alreadyNoteId) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              alreadyNoteId, Date.now(), row.id,
+            );
+            const recovered = toItem(
+              this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
+            );
+            return json({ item: recovered, recovered: true });
+          }
+          return fail("该条目正在处理中，请稍后重试", 409);
+        }
+        if (row.status !== "pending") return fail("该条目已处理", 409);
+        // P1-08：本机个人库服务端无法代写待办，拒绝假成功
+        if (action === "approve" && row.kind === "todo" && this.localLibrary) {
+          return fail("当前账号使用本机个人库，服务端无法代写待办，请在设备端手动添加", 409);
+        }
+
+        // P1-08：原子占用 pending 状态并绑定独占 claim_token 代次，防止超时接管后旧审批回写覆盖
+        const claimToken = crypto.randomUUID();
+        const claimed = this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec(
+            "UPDATE assistant_inbox SET status = 'processing', processing_at = ?, claim_token = ? WHERE id = ? AND status = 'pending'",
+            Date.now(), claimToken, row.id,
+          );
+          return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+        });
+        if (claimed !== 1) return fail("该条目已处理或正在处理中", 409);
+
+        let noteId: string | null = null;
+        let alreadyFinalized = false;
+        if (action === "approve" && row.kind === "todo") {
+          class StaleInboxClaimError extends Error {
+            readonly status = 409;
+            constructor() { super("该条目已被其他操作处理，请刷新重试"); }
+          }
+          class ExistingTodoCommitError extends Error {
+            constructor(readonly noteId: string) { super("todo already committed"); }
+          }
+          try {
+            const existingTodoNoteId = lookupInboxTodo(row.id);
+            if (existingTodoNoteId) {
+              noteId = existingTodoNoteId;
+            } else {
+              const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
+              const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
+              const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null, {
+                beforeCommit: () => {
+                  // R4-P1-04 / R5-P1-04：在 writeMd 同一可回滚事务内核对 claim_token 代次与唯一幂等表，
+                  // 阻断 30 秒超时接管或并发 reject 后旧批准写入 Markdown
+                  const currentClaim = this.ctx.storage.sql
+                    .exec<{ status: string; claim_token: string | null }>(
+                      "SELECT status, claim_token FROM assistant_inbox WHERE id = ?",
+                      row.id,
+                    )
+                    .toArray()[0];
+                  if (!currentClaim || currentClaim.status !== "processing" || currentClaim.claim_token !== claimToken) {
+                    throw new StaleInboxClaimError();
+                  }
+                  const dupRec = this.ctx.storage.sql
+                    .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", row.id)
+                    .toArray()[0];
+                  if (dupRec?.note_id) {
+                    throw new ExistingTodoCommitError(dupRec.note_id);
+                  }
+                },
+                afterWrite: (committedNoteId: string) => {
+                  // R5-P1-04：本回调与 notes.writeMd 处于同一个 ctx.storage.transactionSync 可回滚事务内；
+                  // 任一写入失败或条件更新行数不为 1 立即抛错，使笔记写入、唯一表登记与审批状态同步回滚
+                  const commitNow = Date.now();
+                  this.ctx.storage.sql.exec(
+                    "INSERT INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                    row.id, committedNoteId, commitNow,
+                  );
+                  this.ctx.storage.sql.exec(
+                    "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                    committedNoteId, commitNow, row.id, claimToken,
+                  );
+                  const changed = this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+                  if (changed !== 1) {
+                    throw new StaleInboxClaimError();
+                  }
+                  alreadyFinalized = true;
+                },
+              });
+              noteId = saved.noteId;
+            }
+          } catch (e) {
+            if (e instanceof StaleInboxClaimError) {
+              return fail(e.message, 409);
+            }
+            if (e instanceof ExistingTodoCommitError) {
+              noteId = e.noteId;
+            } else {
+              this.ctx.storage.sql.exec(
+                "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                row.id, claimToken,
+              );
+              throw e;
+            }
+          }
+        }
+        if (!alreadyFinalized) {
+          const now = Date.now();
+          const nextStatus = action === "approve" ? "approved" : "rejected";
+          const finalized = this.ctx.storage.transactionSync(() => {
+            if (action === "approve" && row.kind === "todo" && noteId) {
+              this.ctx.storage.sql.exec(
+                "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                row.id, noteId, now,
+              );
+            }
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+              nextStatus, noteId, now, row.id, claimToken,
+            );
+            return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+          });
+          if (finalized !== 1) return fail("该条目已被其他操作处理，请刷新重试", 409);
+        }
+        const updated = toItem(
+          this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
+        );
+        this.emit({ type: "assistant_inbox_changed", item: updated }, false);
+        if (b.notifyChannel !== false && this.env.IM_ROOM && row.org_id && row.channel_id) {
+          const ownerName = this.caller().name || this.caller().email || this.userId;
+          let audience: string[] | null = null;
+          if (row.audience_json) {
+            try {
+              const parsed = JSON.parse(row.audience_json);
+              if (Array.isArray(parsed)) audience = parsed.filter((x): x is string => typeof x === "string");
+            } catch {}
+          }
+          this.ctx.waitUntil(
+            call(imRoomStub(this.env, row.org_id, row.channel_id), "/internal/inbox-receipt", {
+              orgId: row.org_id,
+              channelId: row.channel_id,
+              ownerUserId: this.userId,
+              ownerName,
+              fromUserId: row.from_user_id,
+              action,
+              title: row.title,
+              kind: row.kind,
+              sourceMsgId: row.source_msg_id ?? null,
+              sourceRunId: row.source_run_id ?? null,
+              botActorId: row.bot_actor_id ?? null,
+              audience,
+            }).catch((e) => console.error("im inbox-receipt", e)),
+          );
+        }
+        return json({ item: updated });
       }
     }
 
@@ -2229,9 +2961,32 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/devices" && m === "POST") {
-      const b = await req.json<{ token?: string; environment?: string }>();
-      if (!b.token || !/^[0-9a-fA-F]{32,200}$/.test(b.token)) return fail("token 无效");
-      this.store.saveDevice(b.token.toLowerCase(), b.environment === "production" ? "production" : "sandbox", sid === "legacy" ? null : sid);
+      // P1-13：限制空 Session 绑定，真实会话必须存在且有效，确保会话退出/过期时设备令牌必定随会话清理
+      if (!sid) return fail("缺少有效会话，无法登记推送设备", 401);
+      if (sid !== "legacy" && !this.sessions.get(sid)) return fail("会话已失效，请重新登录", 401);
+      const b = await req.json<{ token?: string; environment?: string; channel?: string; platform?: string }>();
+      const channel = normalizePushChannel(b.channel);
+      if (!channel) return fail("channel 无效");
+      const token = validateDeviceToken(b.token, channel);
+      if (!token) return fail("token 无效");
+      const platform = normalizePushPlatform(b.platform, channel);
+      const envName = b.environment === "production" ? "production" : "sandbox";
+      this.store.saveDevice(token, envName, sid === "legacy" ? null : sid, channel, platform);
+      return json({ ok: true, channel, platform });
+    }
+    if (path === "/devices" && m === "DELETE") {
+      if (!sid) return fail("缺少有效会话", 401);
+      const b = await req.json<{ token?: string; channel?: string }>().catch(() => ({} as { token?: string; channel?: string }));
+      const raw = typeof b.token === "string" ? b.token.trim() : "";
+      if (!raw) return fail("token 无效");
+      const channel = b.channel ? normalizePushChannel(b.channel) ?? undefined : undefined;
+      const scope = { sessionId: sid === "legacy" ? null : sid, channel };
+      // P1-13：保留 FCM/selfhost 令牌大小写；仅对十六进制 APNs 令牌兼容小写归一化
+      const normalized = /^[0-9a-fA-F]{64,256}$/.test(raw) && (!channel || channel === "apns" || channel === "apns_voip")
+        ? raw.toLowerCase()
+        : raw;
+      this.store.removeDevice(normalized, scope);
+      if (normalized !== raw) this.store.removeDevice(raw, scope);
       return json({ ok: true });
     }
 
