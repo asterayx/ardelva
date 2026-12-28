@@ -78,7 +78,7 @@ export const ImAPI = {
       "GET", base(orgId, `/channels/${encodeURIComponent(chId)}/messages?${q}`)
     );
   },
-  send: (orgId: string, chId: string, body: { content: string; clientMsgId: string; replyToId?: string | null; mentions?: string[]; attachmentIds?: string[] }) =>
+  send: (orgId: string, chId: string, body: { content: string; clientMsgId: string; replyToId?: string | null; mentions?: string[]; attachmentIds?: string[]; syncGap?: boolean; clientContiguousSeq?: number }) =>
     api<{ message: ImMessage }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/messages`), body),
   edit: (orgId: string, chId: string, msgId: string, content: string) =>
     api<{ message: ImMessage }>("PATCH", base(orgId, `/channels/${encodeURIComponent(chId)}/messages/${encodeURIComponent(msgId)}`), { content }),
@@ -105,8 +105,8 @@ export const ImAPI = {
   uploadFile: async (orgId: string, chId: string, file: File): Promise<ImAttachment> => {
     const form = new FormData();
     form.append("file", file);
-    const headers: Record<string, string> = {};
-    if (auth.userId) headers["x-ardelva-user"] = encodeURIComponent(auth.userId);
+    const headers = new Headers();
+    auth.headers(headers);
     const r = await fetch(`/api${base(orgId, `/channels/${encodeURIComponent(chId)}/files`)}`, {
       method: "POST",
       body: form,
@@ -540,6 +540,7 @@ export const useImStore = create<ImState>((set, get) => ({
     const snapBefore = get();
     const epochSnapshot = { ...snapBefore.channelEpoch };
     const touchSnapshot = { ...snapBefore.channelTouchVersion };
+    const ringingVersionSnapshot = useHuddleStore.getState().ringingVersion;
     // R7-P2-01：仅以请求发起时刻已存在的频道作为移除候选集合，避免旧列表回包误删期间新建/重入频道及其草稿
     const startCandidateIds = new Set<string>([
       ...snapBefore.channels.map(c => c.id),
@@ -563,9 +564,11 @@ export const useImStore = create<ImState>((set, get) => ({
       }
     }
     const removedSet = new Set(removedIds);
-    // R9-P2-02：合并权威列表与本地在途更新/重入频道：
+    // R9-P2-02 / R10-P2-02：合并权威列表与本地在途更新/重入频道：
     // 1) 若某频道在途期间代次发生变化（例如被移除后又同 ID 重入），忽略旧列表项，并保留 cur.channels 中新授权后的频道项；
-    // 2) 若某频道在途期间被本地更新（channelTouchVersion 变化），若本地摘要更新（lastSeq/updatedAt 更高），避免旧列表摘要回退覆盖。
+    // 2) 若某频道在途期间被本地更新（新消息、撤回、编辑、已读等导致 channelTouchVersion 变化），
+    //    在 local.lastSeq >= c.lastSeq 时保留更新的摘要/撤回预览与更高 readSeq，避免旧列表恢复被撤回预览或回退 readSeq；
+    // 3) 即使未被 touched，readSeq 亦单调不回退。
     const curById = new Map(cur.channels.map(c => [c.id, c]));
     const mergedById = new Map<string, ImChannelSummary>();
     const acceptedFromServer: ImChannelSummary[] = [];
@@ -574,8 +577,22 @@ export const useImStore = create<ImState>((set, get) => ({
       acceptedFromServer.push(c);
       const local = curById.get(c.id);
       const touchedDuringReq = (cur.channelTouchVersion[c.id] ?? 0) !== (touchSnapshot[c.id] ?? 0);
-      if (local && touchedDuringReq && (local.lastSeq > c.lastSeq || (local.lastSeq === c.lastSeq && local.lastMsgAt > c.lastMsgAt))) {
-        mergedById.set(c.id, local);
+      if (local && touchedDuringReq && local.lastSeq >= c.lastSeq) {
+        const readSeq = Math.max(local.readSeq, c.readSeq);
+        const useServerRead = c.readSeq > local.readSeq && local.lastSeq === c.lastSeq;
+        mergedById.set(c.id, {
+          ...local,
+          readSeq,
+          unreadCount: useServerRead ? c.unreadCount : local.unreadCount,
+          mentionCount: useServerRead ? c.mentionCount : local.mentionCount,
+        });
+      } else if (local && local.readSeq > c.readSeq && local.lastSeq >= c.lastSeq) {
+        mergedById.set(c.id, {
+          ...c,
+          readSeq: local.readSeq,
+          unreadCount: local.unreadCount,
+          mentionCount: local.mentionCount,
+        });
       } else {
         mergedById.set(c.id, c);
       }
@@ -654,7 +671,7 @@ export const useImStore = create<ImState>((set, get) => ({
     });
     if (res.ringing) {
       const validRinging = res.ringing.filter(r => (cur.channelEpoch[r.channelId] ?? 0) === (epochSnapshot[r.channelId] ?? 0));
-      useHuddleStore.getState().setIncomingCalls(validRinging);
+      useHuddleStore.getState().setIncomingCalls(validRinging, { expectedVersion: ringingVersionSnapshot });
     }
   },
 
@@ -826,7 +843,18 @@ export const useImStore = create<ImState>((set, get) => ({
     // R4-P1-02：优先按独立维护的连续历史最小游标 oldestLoadedSeq 翻页，避免稀疏变更消息把 beforeSeq 拉到极小值跳过中间历史
     const cursorSeq = get().oldestLoadedSeq[chId] || cur[0]?.seq || 0;
     if (!cursorSeq) return;
-    const res = await ImAPI.messages(orgId, chId, { beforeSeq: cursorSeq, limit: 50 });
+    let res: Awaited<ReturnType<typeof ImAPI.messages>>;
+    try {
+      res = await ImAPI.messages(orgId, chId, { beforeSeq: cursorSeq, limit: 50 });
+    } catch (e) {
+      // R10-P2-03：旧分页请求若已被新代次/新授权取代，静默丢弃异常避免未处理 rejection；当前代次 403/404 则正常淘汰频道
+      if (!isFresh()) return;
+      if (e instanceof APIError && (e.status === 403 || e.status === 404)) {
+        get().evictChannel(orgId, chId, { deniedStatus: e.status, deniedMessage: e.message });
+        return;
+      }
+      throw e;
+    }
     if (!isFresh()) return;
     const visFrom = get().visibleFromSeq[chId] ?? 0;
     const batch = visFrom > 0 ? res.messages.filter(m => m.seq >= visFrom) : res.messages;
@@ -1029,11 +1057,13 @@ export const useImStore = create<ImState>((set, get) => ({
           const hasGap = hasMiddleGap || (merged.length > 0 && merged[merged.length - 1].seq > nextContig);
           const nextChannels = sortChannels([...s.channels.filter(c => c.id !== snap.channel.id), snap.channel]);
           const bumpAuth = changed || draftInvalidated;
+          const shouldUpdateHasMore = changed || (firstSnapSeq > 0 && (s.oldestLoadedSeq[chId] ?? 0) === firstSnapSeq);
           return {
             channels: nextChannels,
             totalUnread: calcUnread(nextChannels),
             messages: { ...s.messages, [chId]: merged },
             members: { ...s.members, [chId]: snap.members },
+            ...(shouldUpdateHasMore ? { hasMore: { ...s.hasMore, [chId]: snap.hasMore } } : {}),
             contiguousSeq: { ...s.contiguousSeq, [chId]: nextContig },
             syncGap: { ...s.syncGap, [chId]: hasGap },
             needsSync: { ...s.needsSync, [chId]: hasGap },
@@ -1191,6 +1221,7 @@ export const useImStore = create<ImState>((set, get) => ({
               ...s.messages,
               [ev.channelId]: (s.messages[ev.channelId] ?? []).map(m => m.id === ev.message.id ? preferMessage(m, ev.message) : m),
             },
+            channelTouchVersion: { ...s.channelTouchVersion, [ev.channelId]: (s.channelTouchVersion[ev.channelId] ?? 0) + 1 },
             ...mutPatch,
           };
         });
@@ -1209,7 +1240,14 @@ export const useImStore = create<ImState>((set, get) => ({
                       }
                     : {}))
             : {};
+          // R10-P2-02：同步更新频道摘要撤回预览并递增 channelTouchVersion，防止迟到旧列表恢复已撤回正文
+          const channels = s.channels.map(c =>
+            c.id === ev.channelId && ev.seq && c.lastSeq === ev.seq
+              ? { ...c, lastPreview: "[已撤回]" }
+              : c
+          );
           return {
+            channels,
             messages: {
               ...s.messages,
               [ev.channelId]: (s.messages[ev.channelId] ?? []).map(m =>
@@ -1226,6 +1264,7 @@ export const useImStore = create<ImState>((set, get) => ({
                   : m
               ),
             },
+            channelTouchVersion: { ...s.channelTouchVersion, [ev.channelId]: (s.channelTouchVersion[ev.channelId] ?? 0) + 1 },
             ...mutPatch,
           };
         });
@@ -1278,7 +1317,12 @@ export const useImStore = create<ImState>((set, get) => ({
                 ),
               }
             : s.members;
-          return { channels, totalUnread: calcUnread(channels), members };
+          return {
+            channels,
+            totalUnread: calcUnread(channels),
+            members,
+            channelTouchVersion: { ...s.channelTouchVersion, [ev.channelId]: (s.channelTouchVersion[ev.channelId] ?? 0) + 1 },
+          };
         });
         break;
       case "members_updated":

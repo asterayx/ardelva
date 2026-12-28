@@ -139,13 +139,17 @@ class OrgSync {
           try { ws.close(); } catch {}
           return;
         }
-        try { ws.send(JSON.stringify({ type: "ping" })); } catch {}
+        const active = document.visibilityState === "visible" && document.hasFocus();
+        try { ws.send(JSON.stringify({ type: "ping", active })); } catch {}
       }, 25_000);
-      // R6-P1-01：重连后将本组织内全部已缓存非活跃频道标为待追平，同时刷新频道列表并立即补齐当前打开会话
-      useImStore.getState().markAllCachedDirty(orgId);
-      void useImStore.getState().loadChannels(orgId).catch(() => undefined);
-      const active = useImStore.getState().activeChannelId;
-      if (active) void useImStore.getState().syncMissed(orgId, active).catch(() => undefined);
+      // R6-P1-01：重连后将本组织内全部已缓存非活跃频道标为待追平，同时刷新频道列表并立即补齐已完成首次水化的当前打开会话
+      const st = useImStore.getState();
+      st.markAllCachedDirty(orgId);
+      void st.loadChannels(orgId).catch(() => undefined);
+      const active = st.activeChannelId;
+      if (active && !st.accessDenied[active] && st.lastMutationSeq[active] !== undefined) {
+        void st.syncMissed(orgId, active).catch(() => undefined);
+      }
     };
 
     ws.onmessage = (e) => {

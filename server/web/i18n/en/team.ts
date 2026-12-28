@@ -576,4 +576,5 @@ export const team: Record<string, string> = {
   "该审批条目已不存在或不属于当前账号与组织": "This approval item no longer exists or does not belong to the current account and organization",
   "你已不在该会话中或无权访问": "You are no longer in this conversation or do not have access",
   "返回消息列表": "Back to messages",
+  "单条消息最多附加 {n} 个文件": "Up to {n} files per message",
 };

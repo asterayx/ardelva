@@ -1512,4 +1512,274 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       useHuddleStore.getState().setIncomingCalls([]);
     }
   });
+
+  it("R11-P2-02 & R10-P2-01..03: ringing snapshot race & local expiry, syncMissed open-history hasMore restore, stale loadChannels recall/readSeq protection, and stale loadMore 403/404 handling", async () => {
+    const { ImAPI, imDrafts, useImStore } = await import("../web/lib/im");
+    const { APIError, auth } = await import("../web/lib/api");
+    const { useHuddleStore } = await import("../web/lib/huddle");
+
+    const origState = ImAPI.state;
+    const origMessages = ImAPI.messages;
+    const origChannels = ImAPI.channels;
+    const meActor = auth.userId ? `u:${auth.userId}` : "";
+
+    const makeCh = (id: string, lastSeq = 0, extra: Record<string, unknown> = {}) => ({
+      id,
+      kind: "group" as const,
+      name: `Ch ${id}`,
+      announcement: "",
+      allowBotRelay: false,
+      memberCount: 2,
+      lastSeq,
+      lastMsgAt: 1000 + lastSeq,
+      lastPreview: "old-preview",
+      readSeq: 0,
+      unreadCount: 0,
+      mentionCount: 0,
+      muted: false,
+      pinned: false,
+      myRole: "member" as const,
+      archivedAt: null,
+      activeMeetingId: null,
+      ...extra,
+    });
+    const makeMsg = (seq: number, extra: Record<string, unknown> = {}) => ({
+      id: `m-${seq}`,
+      seq,
+      senderId: "u:a",
+      senderType: "user" as const,
+      senderName: "Alice",
+      senderAvatar: "",
+      kind: "text" as const,
+      content: `msg-${seq}`,
+      attachments: [],
+      mentions: [],
+      replyToId: null,
+      replyToPreview: null,
+      reactions: [],
+      editedAt: null,
+      recalledAt: null,
+      recalledBy: null,
+      mutationSeq: 0,
+      clientMsgId: null,
+      createdAt: 1000 + seq,
+      ...extra,
+    });
+
+    try {
+      // 1. R11-P2-02：(a) 手机接听触发 call_handled 后，迟到旧 loadChannels 不得复活已处理来电；
+      //               (b) 新来电 WS call_invite 到达后，迟到空 loadChannels 不得清除新来电；
+      //               (c) 已过期 WS call_invite 直接被拒；(d) 未过期来电到期后自动本地清理
+      useImStore.getState().reset();
+      useImStore.getState().setOrg("o-A");
+      useHuddleStore.getState().setIncomingCalls([]);
+      const now = Date.now();
+      const callHandledId = `mtg-handled-${now}`;
+      const callNewId = `mtg-new-${now}`;
+      const callExpiredId = `mtg-expired-${now}`;
+      const callShortId = `mtg-short-${now}`;
+
+      const makeCall = (meetingId: string, expiresAt: number, kind: "direct_audio" | "direct_video" = "direct_audio") => ({
+        meetingId,
+        orgId: "o-A",
+        channelId: "ch-call",
+        channelName: "Call Ch",
+        kind,
+        callerUserId: "u-host",
+        callerName: "Host",
+        expiresAt,
+      });
+
+      // (a) 收到来电 -> 发起 loadChannels（在途）-> 期间收到 call_handled -> 旧列表回包仍带该来电 -> 不得复活
+      useHuddleStore.getState().applyWsEvent("o-A", {
+        type: "call_invite",
+        call: makeCall(callHandledId, now + 60_000),
+      });
+      assert.equal(useHuddleStore.getState().incomingCall?.meetingId, callHandledId);
+
+      let resolveStaleRinging!: (v: any) => void;
+      ImAPI.channels = (() => new Promise((r) => { resolveStaleRinging = r; })) as typeof ImAPI.channels;
+      const pStaleRinging = useImStore.getState().loadChannels("o-A");
+
+      useHuddleStore.getState().applyWsEvent("o-A", {
+        type: "call_handled",
+        meetingId: callHandledId,
+        action: "accepted",
+      });
+      assert.equal(useHuddleStore.getState().incomingCall, null);
+
+      resolveStaleRinging({
+        channels: [makeCh("ch-call", 1)],
+        onlineUserIds: [],
+        totalUnread: 0,
+        ringing: [makeCall(callHandledId, now + 60_000)],
+      });
+      await pStaleRinging;
+      assert.equal(useHuddleStore.getState().incomingCall, null, "R11-P2-02：迟到旧列表不得复活已处理的来电");
+
+      // (b) 发起空列表 loadChannels（在途）-> 期间新 WS call_invite 到达 -> 迟到空列表返回不得清除新来电
+      let resolveStaleEmpty!: (v: any) => void;
+      ImAPI.channels = (() => new Promise((r) => { resolveStaleEmpty = r; })) as typeof ImAPI.channels;
+      const pStaleEmpty = useImStore.getState().loadChannels("o-A");
+
+      useHuddleStore.getState().applyWsEvent("o-A", {
+        type: "call_invite",
+        call: makeCall(callNewId, now + 60_000, "direct_video"),
+      });
+      assert.equal(useHuddleStore.getState().incomingCall?.meetingId, callNewId);
+
+      resolveStaleEmpty({
+        channels: [makeCh("ch-call", 1)],
+        onlineUserIds: [],
+        totalUnread: 0,
+        ringing: [],
+      });
+      await pStaleEmpty;
+      assert.equal(useHuddleStore.getState().incomingCall?.meetingId, callNewId, "R11-P2-02：迟到旧空列表不得清除较新的 WS call_invite");
+
+      // (c) 已过期的 WS call_invite 直接拒绝
+      useHuddleStore.getState().setIncomingCalls([]);
+      useHuddleStore.getState().applyWsEvent("o-A", {
+        type: "call_invite",
+        call: makeCall(callExpiredId, Date.now() - 1000),
+      });
+      assert.equal(useHuddleStore.getState().incomingCall, null, "R11-P2-02：已过期 WS call_invite 必须直接拒绝");
+
+      // (d) 短有效期来电到期后应自动本地清理
+      useHuddleStore.getState().applyWsEvent("o-A", {
+        type: "call_invite",
+        call: makeCall(callShortId, Date.now() + 80),
+      });
+      assert.equal(useHuddleStore.getState().incomingCall?.meetingId, callShortId);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(useHuddleStore.getState().incomingCall, null, "R11-P2-02：来电到期后必须由本地定时器自动清理");
+
+      // 2. R10-P2-01：syncMissed 在重邀开放全部历史后，即使消息列表已有交集也必须恢复 hasMore=true
+      useImStore.getState().reset();
+      useImStore.getState().setOrg("o-A");
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-reopen", 52),
+        members: [],
+        messages: [makeMsg(51), makeMsg(52)],
+        hasMore: false,
+        lastMutationSeq: 1,
+        visibleFromSeq: 51,
+        membershipJoinedAt: 1000,
+        memberEpoch: 1,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().openChannel("o-A", "ch-reopen");
+      assert.equal(useImStore.getState().hasMore["ch-reopen"], false);
+
+      ImAPI.messages = (async () => ({
+        messages: [],
+        hasMore: false,
+        mutatedMessages: [],
+        hasMoreMutations: false,
+        lastMutationSeq: 1,
+      })) as typeof ImAPI.messages;
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-reopen", 52),
+        members: [],
+        messages: [makeMsg(51), makeMsg(52)],
+        hasMore: true,
+        lastMutationSeq: 1,
+        visibleFromSeq: 0,
+        membershipJoinedAt: 2000,
+        memberEpoch: 2,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().syncMissed("o-A", "ch-reopen");
+      assert.equal(useImStore.getState().visibleFromSeq["ch-reopen"], 0, "R10-P2-01：syncMissed 应同步放开后的 visibleFromSeq=0");
+      assert.equal(useImStore.getState().hasMore["ch-reopen"], true, "R10-P2-01：syncMissed 重邀开放历史后必须恢复 hasMore=true 分页入口");
+
+      // 3. R10-P2-02：消息撤回或已读推进后，迟到旧 loadChannels 不得恢复旧摘要正文或回退 readSeq
+      useImStore.getState().reset();
+      useImStore.getState().setOrg("o-A");
+      useImStore.getState().upsertChannel(makeCh("ch-rev", 100, { readSeq: 99, unreadCount: 1, lastPreview: "秘密正文" }));
+      useImStore.getState().upsertChannel(makeCh("ch-rd", 100, { readSeq: 100, unreadCount: 0, lastPreview: "普通正文" }));
+      let resolveStaleList!: (v: any) => void;
+      ImAPI.channels = (() => new Promise((r) => { resolveStaleList = r; })) as typeof ImAPI.channels;
+      const pStaleList = useImStore.getState().loadChannels("o-A");
+
+      useImStore.getState().applyEvent("o-A", {
+        type: "message_recalled",
+        channelId: "ch-rev",
+        msgId: "m-100",
+        seq: 100,
+        recalledBy: "u:a",
+        recalledAt: 2000,
+        mutationSeq: 2,
+      });
+      useImStore.getState().applyEvent("o-A", {
+        type: "read_updated",
+        channelId: "ch-rev",
+        actorId: meActor,
+        readSeq: 100,
+        unreadCount: 0,
+        mentionCount: 0,
+      });
+
+      resolveStaleList({
+        channels: [
+          makeCh("ch-rev", 100, { readSeq: 99, unreadCount: 1, lastPreview: "秘密正文" }),
+          makeCh("ch-rd", 100, { readSeq: 99, unreadCount: 1, lastPreview: "普通正文" }),
+        ],
+        onlineUserIds: [],
+        totalUnread: 2,
+      });
+      await pStaleList;
+      const revCh = useImStore.getState().channels.find((c) => c.id === "ch-rev");
+      assert.equal(revCh?.lastPreview, "[已撤回]", "R10-P2-02：迟到旧列表不得把撤回后的摘要恢复为旧正文");
+      assert.equal(revCh?.readSeq, 100, "R10-P2-02：迟到旧列表不得将 readSeq 从 100 回退到 99");
+      assert.equal(revCh?.unreadCount, 0);
+      const rdCh = useImStore.getState().channels.find((c) => c.id === "ch-rd");
+      assert.equal(rdCh?.readSeq, 100, "R10-P2-02：未变更频道的 readSeq 也不得被迟到旧列表回退");
+
+      // 4. R10-P2-03：旧 loadMore 分页请求迟到返回 403/404 时静默丢弃（不抛未处理拒绝）且保留新授权消息
+      for (const status of [403, 404] as const) {
+        useImStore.getState().reset();
+        useImStore.getState().setOrg("o-A");
+        ImAPI.state = (async () => ({
+          channel: makeCh("ch-lm", 5),
+          members: [],
+          messages: [makeMsg(4), makeMsg(5)],
+          hasMore: true,
+          lastMutationSeq: 1,
+          visibleFromSeq: 0,
+          membershipJoinedAt: 1000,
+          memberEpoch: 1,
+        })) as typeof ImAPI.state;
+        await useImStore.getState().openChannel("o-A", "ch-lm");
+
+        let rejectStaleLoadMore!: (e: unknown) => void;
+        ImAPI.messages = (() => new Promise((_, rej) => { rejectStaleLoadMore = rej; })) as typeof ImAPI.messages;
+        const pLoadMore = useImStore.getState().loadMore("o-A", "ch-lm");
+
+        // 在旧 loadMore 在途期间被移出并重新获权
+        useImStore.getState().evictChannel("o-A", "ch-lm", { deniedStatus: 403, deniedMessage: "removed" });
+        ImAPI.state = (async () => ({
+          channel: makeCh("ch-lm", 11),
+          members: [],
+          messages: [makeMsg(10), makeMsg(11)],
+          hasMore: false,
+          lastMutationSeq: 2,
+          visibleFromSeq: 10,
+          membershipJoinedAt: 2000,
+          memberEpoch: 2,
+        })) as typeof ImAPI.state;
+        await useImStore.getState().openChannel("o-A", "ch-lm");
+
+        rejectStaleLoadMore(new APIError(`stale-loadmore-${status}`, status));
+        await pLoadMore; // 必须正常 resolve，不抛出未捕获拒绝
+        assert.equal(useImStore.getState().accessDenied["ch-lm"], undefined, `R10-P2-03：旧 loadMore 返回 ${status} 不得污染新授权的 accessDenied`);
+        assert.deepEqual(useImStore.getState().messages["ch-lm"].map((m) => m.seq), [10, 11], `R10-P2-03：旧 loadMore 返回 ${status} 不得清除新授权消息`);
+      }
+    } finally {
+      ImAPI.state = origState;
+      ImAPI.messages = origMessages;
+      ImAPI.channels = origChannels;
+      imDrafts.clearAll();
+      useImStore.getState().reset();
+      useHuddleStore.getState().setIncomingCalls([]);
+    }
+  });
 });

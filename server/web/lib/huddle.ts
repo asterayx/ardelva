@@ -135,14 +135,45 @@ export interface ActiveHuddle {
   initialVideo: boolean;
 }
 
+/** R11-P2-02：短期记录已处理/已结束通话（5 分钟 TTL），防止迟到的旧频道列表把已处理来电重新拉起响铃 */
+const HANDLED_CALL_TTL_MS = 5 * 60_000;
+const handledCallIds = new Map<string, number>();
+let incomingExpireTimer: ReturnType<typeof setTimeout> | null = null;
+
+function pruneHandledCalls(now = Date.now()) {
+  for (const [id, until] of handledCallIds) {
+    if (until <= now) handledCallIds.delete(id);
+  }
+}
+
+function markCallHandled(meetingId: string, now = Date.now()) {
+  if (!meetingId) return;
+  pruneHandledCalls(now);
+  handledCallIds.set(meetingId, now + HANDLED_CALL_TTL_MS);
+}
+
+function isCallHandled(meetingId: string, now = Date.now()): boolean {
+  pruneHandledCalls(now);
+  return (handledCallIds.get(meetingId) ?? 0) > now;
+}
+
+function clearIncomingExpireTimer() {
+  if (incomingExpireTimer !== null) {
+    clearTimeout(incomingExpireTimer);
+    incomingExpireTimer = null;
+  }
+}
+
 interface HuddleState {
   incomingCall: ImIncomingCall | null;
   activeCall: ActiveHuddle | null;
   meetingsByChannel: Record<string, ImMeetingSummary | null>;
   screenShareRevoked: { meetingId: string; by: string; at: number } | null;
+  /** R11-P2-02：来电响铃实时事件版本号，用于阻止旧频道列表回包覆盖较新的 WS 来电或复活已处理来电 */
+  ringingVersion: number;
 
   setChannelMeeting(chId: string, meeting: ImMeetingSummary | null): void;
-  setIncomingCalls(calls: ImIncomingCall[]): void;
+  setIncomingCalls(calls: ImIncomingCall[], opts?: { expectedVersion?: number }): void;
   startCall(orgId: string, chId: string, channelName: string, kind: ImMeetingKind): Promise<void>;
   joinCall(orgId: string, chId: string, channelName: string, meetingId: string, initialVideo?: boolean, answerTicket?: string): Promise<void>;
   acceptIncoming(withVideo?: boolean): Promise<void>;
@@ -155,191 +186,247 @@ interface HuddleState {
   reset(): void;
 }
 
-export const useHuddleStore = create<HuddleState>((set, get) => ({
-  incomingCall: null,
-  activeCall: null,
-  meetingsByChannel: {},
-  screenShareRevoked: null,
-
-  setChannelMeeting(chId, meeting) {
-    set((s) => ({
-      meetingsByChannel: { ...s.meetingsByChannel, [chId]: meeting },
-      activeCall: s.activeCall && s.activeCall.channelId === chId && meeting && s.activeCall.meeting.id === meeting.id
-        ? { ...s.activeCall, meeting }
-        : s.activeCall,
-    }));
-  },
-
-  setIncomingCalls(calls) {
-    const now = Date.now();
-    const valid = calls.find((c) => c.expiresAt > now) ?? null;
-    const cur = get().activeCall;
-    if (valid && cur && cur.meeting.id === valid.meetingId) return;
-    set({ incomingCall: valid });
-  },
-
-  async startCall(orgId, chId, channelName, kind) {
-    const prev = get().activeCall;
-    if (prev && prev.channelId === chId) {
-      set({ activeCall: { ...prev, minimized: false } });
-      return;
-    }
-    // NEW-P0-02：先向服务端校验并创建新通话，成功后再离开旧通话，防止失败请求误断当前进行中的通话
-    const res = await HuddleAPI.start(orgId, chId, kind);
-    const currentPrev = get().activeCall;
-    if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
-      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
-    }
-    shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
-    set((s) => ({
-      incomingCall: s.incomingCall?.meetingId === res.meeting.id ? null : s.incomingCall,
-      activeCall: {
-        orgId,
-        channelId: chId,
-        channelName,
-        meeting: res.meeting,
-        rtc: res.rtc,
-        minimized: false,
-        initialVideo: kind === "direct_video",
-      },
-      meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
-    }));
-  },
-
-  async joinCall(orgId, chId, channelName, meetingId, initialVideo = false, answerTicket) {
-    // P1-12 / R4-P2-01：若原生 CallKit 接听已超时取消，阻止迟到的 Web 自动入房并输出国际化提示
-    if (answerTicket && isCallCancelled(meetingId)) {
-      throw new Error(t("通话接听已超时取消"));
-    }
-    const prev = get().activeCall;
-    if (prev && prev.meeting.id === meetingId) {
-      set({ activeCall: { ...prev, minimized: false } });
-      return;
-    }
-    // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
-    const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
-    if (answerTicket && isCallCancelled(meetingId)) {
-      await HuddleAPI.leave(orgId, chId, meetingId, res.rtc.identity).catch(() => undefined);
-      throw new Error(t("通话接听已超时取消"));
-    }
-    const currentPrev = get().activeCall;
-    if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
-      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
-    }
-    shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
-    set((s) => ({
-      incomingCall: s.incomingCall?.meetingId === meetingId ? null : s.incomingCall,
-      activeCall: {
-        orgId,
-        channelId: chId,
-        channelName,
-        meeting: res.meeting,
-        rtc: res.rtc,
-        minimized: false,
-        initialVideo,
-      },
-      meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
-    }));
-  },
-
-  async acceptIncoming(withVideo) {
-    const call = get().incomingCall;
+export const useHuddleStore = create<HuddleState>((set, get) => {
+  const scheduleIncomingExpiry = (call: ImIncomingCall | null) => {
+    clearIncomingExpireTimer();
     if (!call) return;
-    set({ incomingCall: null });
-    await get().joinCall(
-      call.orgId,
-      call.channelId,
-      call.channelName,
-      call.meetingId,
-      withVideo ?? call.kind === "direct_video",
-    );
-  },
-
-  async declineIncoming() {
-    const call = get().incomingCall;
-    if (!call) return;
-    set({ incomingCall: null });
-    await HuddleAPI.decline(call.orgId, call.channelId, call.meetingId).catch(() => undefined);
-  },
-
-  async leaveCall() {
-    const cur = get().activeCall;
-    if (!cur) return;
-    shellHuddle(false);
-    set({ activeCall: null, screenShareRevoked: null });
-    await HuddleAPI.leave(cur.orgId, cur.channelId, cur.meeting.id, cur.rtc.identity).catch(() => undefined);
-  },
-
-  async endCall() {
-    const cur = get().activeCall;
-    if (!cur) return;
-    shellHuddle(false);
-    set({ activeCall: null, screenShareRevoked: null });
-    await HuddleAPI.end(cur.orgId, cur.channelId, cur.meeting.id).catch(() => undefined);
-  },
-
-  setMinimized(minimized) {
-    set((s) => (s.activeCall ? { activeCall: { ...s.activeCall, minimized } } : s));
-  },
-
-  clearActiveCall() {
-    shellHuddle(false);
-    set({ activeCall: null, screenShareRevoked: null });
-  },
-
-  applyWsEvent(_orgId, ev) {
-    if (ev.type === "hello_ack" && ev.ringing) {
-      get().setIncomingCalls(ev.ringing);
+    const delay = call.expiresAt - Date.now();
+    if (delay <= 0) {
+      set((s) => (s.incomingCall?.meetingId === call.meetingId ? { incomingCall: null } : s));
       return;
     }
-    if (ev.type === "call_invite") {
+    incomingExpireTimer = setTimeout(() => {
+      incomingExpireTimer = null;
+      set((s) => (s.incomingCall?.meetingId === call.meetingId ? { incomingCall: null } : s));
+    }, Math.min(delay, 10 * 60_000));
+    (incomingExpireTimer as unknown as { unref?: () => void }).unref?.();
+  };
+
+  return {
+    incomingCall: null,
+    activeCall: null,
+    meetingsByChannel: {},
+    screenShareRevoked: null,
+    ringingVersion: 0,
+
+    setChannelMeeting(chId, meeting) {
+      set((s) => ({
+        meetingsByChannel: { ...s.meetingsByChannel, [chId]: meeting },
+        activeCall: s.activeCall && s.activeCall.channelId === chId && meeting && s.activeCall.meeting.id === meeting.id
+          ? { ...s.activeCall, meeting }
+          : s.activeCall,
+      }));
+    },
+
+    setIncomingCalls(calls, opts) {
+      // R11-P2-02：若请求发起后已收到更新的来电/停铃/接听/拒绝实时事件，忽略旧列表中的响铃快照
+      if (opts?.expectedVersion !== undefined && opts.expectedVersion !== get().ringingVersion) {
+        return;
+      }
+      const now = Date.now();
+      const valid = calls.find((c) => c.expiresAt > now && !isCallHandled(c.meetingId, now)) ?? null;
       const cur = get().activeCall;
-      if (cur && cur.meeting.id === ev.call.meetingId) return;
-      set({ incomingCall: ev.call });
-      shellCallAlert(
-        ev.call.callerName,
-        ev.call.kind === "direct_video" ? t("邀请你进行视频通话") : t("邀请你进行语音通话"),
-        channelPath(ev.call.orgId, ev.call.channelId),
-      );
-      return;
-    }
-    if (ev.type === "call_handled") {
-      set((s) => ({
-        incomingCall: s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall,
-      }));
-      return;
-    }
-    if (ev.type === "meeting_updated") {
-      get().setChannelMeeting(ev.channelId, ev.meeting);
-      return;
-    }
-    if (ev.type === "meeting_ended") {
-      if (get().activeCall?.meeting.id === ev.meetingId) shellHuddle(false);
-      set((s) => ({
-        incomingCall: s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall,
-        activeCall: s.activeCall?.meeting.id === ev.meetingId ? null : s.activeCall,
-        meetingsByChannel: { ...s.meetingsByChannel, [ev.channelId]: null },
-      }));
-      return;
-    }
-    if (ev.type === "screen_share_revoked") {
-      set({
-        screenShareRevoked: {
-          meetingId: ev.meetingId,
-          by: ev.takenByName,
-          at: Date.now(),
-        },
-      });
-      return;
-    }
-    if (ev.type === "revoked") {
-      shellHuddle(false);
-      set({ incomingCall: null, activeCall: null, screenShareRevoked: null });
-    }
-  },
+      if (valid && cur && cur.meeting.id === valid.meetingId) return;
+      set({ incomingCall: valid });
+      scheduleIncomingExpiry(valid);
+    },
 
-  reset() {
-    shellHuddle(false);
-    set({ incomingCall: null, activeCall: null, meetingsByChannel: {}, screenShareRevoked: null });
-  },
-}));
+    async startCall(orgId, chId, channelName, kind) {
+      const prev = get().activeCall;
+      if (prev && prev.channelId === chId) {
+        set({ activeCall: { ...prev, minimized: false } });
+        return;
+      }
+      // NEW-P0-02：先向服务端校验并创建新通话，成功后再离开旧通话，防止失败请求误断当前进行中的通话
+      const res = await HuddleAPI.start(orgId, chId, kind);
+      const currentPrev = get().activeCall;
+      if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
+        await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
+      }
+      markCallHandled(res.meeting.id);
+      shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
+      set((s) => {
+        const nextIncoming = s.incomingCall?.meetingId === res.meeting.id ? null : s.incomingCall;
+        if (nextIncoming !== s.incomingCall) scheduleIncomingExpiry(nextIncoming);
+        return {
+          incomingCall: nextIncoming,
+          ringingVersion: s.ringingVersion + 1,
+          activeCall: {
+            orgId,
+            channelId: chId,
+            channelName,
+            meeting: res.meeting,
+            rtc: res.rtc,
+            minimized: false,
+            initialVideo: kind === "direct_video",
+          },
+          meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
+        };
+      });
+    },
+
+    async joinCall(orgId, chId, channelName, meetingId, initialVideo = false, answerTicket) {
+      // P1-12 / R4-P2-01：若原生 CallKit 接听已超时取消，阻止迟到的 Web 自动入房并输出国际化提示
+      if (answerTicket && isCallCancelled(meetingId)) {
+        throw new Error(t("通话接听已超时取消"));
+      }
+      const prev = get().activeCall;
+      if (prev && prev.meeting.id === meetingId) {
+        set({ activeCall: { ...prev, minimized: false } });
+        return;
+      }
+      // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
+      const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
+      if (answerTicket && isCallCancelled(meetingId)) {
+        await HuddleAPI.leave(orgId, chId, meetingId, res.rtc.identity).catch(() => undefined);
+        throw new Error(t("通话接听已超时取消"));
+      }
+      const currentPrev = get().activeCall;
+      if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
+        await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
+      }
+      markCallHandled(meetingId);
+      shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
+      set((s) => {
+        const nextIncoming = s.incomingCall?.meetingId === meetingId ? null : s.incomingCall;
+        if (nextIncoming !== s.incomingCall) scheduleIncomingExpiry(nextIncoming);
+        return {
+          incomingCall: nextIncoming,
+          ringingVersion: s.ringingVersion + 1,
+          activeCall: {
+            orgId,
+            channelId: chId,
+            channelName,
+            meeting: res.meeting,
+            rtc: res.rtc,
+            minimized: false,
+            initialVideo,
+          },
+          meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
+        };
+      });
+    },
+
+    async acceptIncoming(withVideo) {
+      const call = get().incomingCall;
+      if (!call) return;
+      markCallHandled(call.meetingId);
+      clearIncomingExpireTimer();
+      set((s) => ({ incomingCall: null, ringingVersion: s.ringingVersion + 1 }));
+      await get().joinCall(
+        call.orgId,
+        call.channelId,
+        call.channelName,
+        call.meetingId,
+        withVideo ?? call.kind === "direct_video",
+      );
+    },
+
+    async declineIncoming() {
+      const call = get().incomingCall;
+      if (!call) return;
+      markCallHandled(call.meetingId);
+      clearIncomingExpireTimer();
+      set((s) => ({ incomingCall: null, ringingVersion: s.ringingVersion + 1 }));
+      await HuddleAPI.decline(call.orgId, call.channelId, call.meetingId).catch(() => undefined);
+    },
+
+    async leaveCall() {
+      const cur = get().activeCall;
+      if (!cur) return;
+      shellHuddle(false);
+      set({ activeCall: null, screenShareRevoked: null });
+      await HuddleAPI.leave(cur.orgId, cur.channelId, cur.meeting.id, cur.rtc.identity).catch(() => undefined);
+    },
+
+    async endCall() {
+      const cur = get().activeCall;
+      if (!cur) return;
+      markCallHandled(cur.meeting.id);
+      shellHuddle(false);
+      set((s) => ({ activeCall: null, screenShareRevoked: null, ringingVersion: s.ringingVersion + 1 }));
+      await HuddleAPI.end(cur.orgId, cur.channelId, cur.meeting.id).catch(() => undefined);
+    },
+
+    setMinimized(minimized) {
+      set((s) => (s.activeCall ? { activeCall: { ...s.activeCall, minimized } } : s));
+    },
+
+    clearActiveCall() {
+      shellHuddle(false);
+      set({ activeCall: null, screenShareRevoked: null });
+    },
+
+    applyWsEvent(_orgId, ev) {
+      if (ev.type === "hello_ack" && ev.ringing) {
+        get().setIncomingCalls(ev.ringing);
+        return;
+      }
+      if (ev.type === "call_invite") {
+        const now = Date.now();
+        // R11-P2-02：WS 来电邀请同样校验 expiresAt 与短期已处理去重，过期或已处理的旧邀请绝不响铃
+        if (ev.call.expiresAt <= now || isCallHandled(ev.call.meetingId, now)) return;
+        const cur = get().activeCall;
+        if (cur && cur.meeting.id === ev.call.meetingId) return;
+        set((s) => ({ incomingCall: ev.call, ringingVersion: s.ringingVersion + 1 }));
+        scheduleIncomingExpiry(ev.call);
+        shellCallAlert(
+          ev.call.callerName,
+          ev.call.kind === "direct_video" ? t("邀请你进行视频通话") : t("邀请你进行语音通话"),
+          channelPath(ev.call.orgId, ev.call.channelId),
+        );
+        return;
+      }
+      if (ev.type === "call_handled") {
+        markCallHandled(ev.meetingId);
+        set((s) => {
+          const nextIncoming = s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall;
+          if (nextIncoming !== s.incomingCall) scheduleIncomingExpiry(nextIncoming);
+          return { incomingCall: nextIncoming, ringingVersion: s.ringingVersion + 1 };
+        });
+        return;
+      }
+      if (ev.type === "meeting_updated") {
+        get().setChannelMeeting(ev.channelId, ev.meeting);
+        return;
+      }
+      if (ev.type === "meeting_ended") {
+        markCallHandled(ev.meetingId);
+        if (get().activeCall?.meeting.id === ev.meetingId) shellHuddle(false);
+        set((s) => {
+          const nextIncoming = s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall;
+          if (nextIncoming !== s.incomingCall) scheduleIncomingExpiry(nextIncoming);
+          return {
+            incomingCall: nextIncoming,
+            ringingVersion: s.ringingVersion + 1,
+            activeCall: s.activeCall?.meeting.id === ev.meetingId ? null : s.activeCall,
+            meetingsByChannel: { ...s.meetingsByChannel, [ev.channelId]: null },
+          };
+        });
+        return;
+      }
+      if (ev.type === "screen_share_revoked") {
+        set({
+          screenShareRevoked: {
+            meetingId: ev.meetingId,
+            by: ev.takenByName,
+            at: Date.now(),
+          },
+        });
+        return;
+      }
+      if (ev.type === "revoked") {
+        clearIncomingExpireTimer();
+        shellHuddle(false);
+        set((s) => ({ incomingCall: null, activeCall: null, screenShareRevoked: null, ringingVersion: s.ringingVersion + 1 }));
+      }
+    },
+
+    reset() {
+      clearIncomingExpireTimer();
+      handledCallIds.clear();
+      shellHuddle(false);
+      set((s) => ({ incomingCall: null, activeCall: null, meetingsByChannel: {}, screenShareRevoked: null, ringingVersion: s.ringingVersion + 1 }));
+    },
+  };
+});

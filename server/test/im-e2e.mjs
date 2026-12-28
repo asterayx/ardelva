@@ -1804,6 +1804,73 @@ try {
   );
   log("12. Round 3/4/5 regressions (R3-P1-01, R3-P1-02, R4-P1-01, R5-P1-03 member-change idempotency) passed");
 
+  // 13. Round 11 回归：R11-P2-01 (>10 附件返回 400 不静默截断)、R11-P2-03 (补拉缺口/存在未见消息时发送不越级推进 read_seq)、R11-P1-02 (WS active 心跳)
+  const uploadedIds = [];
+  for (let i = 1; i <= 11; i++) {
+    const fd = new FormData();
+    fd.append("file", new Blob([`attachment-${i}`], { type: "text/plain" }), `att-${i}.txt`);
+    const upRes = await fetch(`${BASE}/api/o/${orgId}/im/channels/${bulkId}/files`, {
+      method: "POST",
+      headers: { cookie: alice.cookie(), "x-ardelva": "1" },
+      body: fd,
+    });
+    assert.equal(upRes.status, 201, `附件 ${i} 上传失败`);
+    const upJson = await upRes.json();
+    uploadedIds.push(upJson.file.id);
+  }
+  const tenAttRes = await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "ten-attachments-ok",
+    attachmentIds: uploadedIds.slice(0, 10),
+  });
+  assert.equal(tenAttRes.message.attachments.length, 10, "R11-P2-01：10 个附件应完整保存");
+  const elevenAttRes = await alice.no("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "eleven-attachments-reject",
+    attachmentIds: uploadedIds,
+  });
+  assert.equal(elevenAttRes.status, 400, "R11-P2-01：超过 10 个附件必须明确返回 400，绝不静默截断");
+
+  // R11-P2-03：补拉缺口或存在未见消息时，主动发送消息不得越过缺失消息推进发送人的 read_seq
+  const gapGrp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group", name: "R11连续已读测试群", memberIds: [carol.userId],
+  });
+  const gapChId = gapGrp.channel.id;
+  const gMsg1 = await alice.ok("POST", `/o/${orgId}/im/channels/${gapChId}/messages`, { content: "gap-1" });
+  await carol.ok("POST", `/o/${orgId}/im/channels/${gapChId}/read`, { seq: gMsg1.message.seq });
+  // Alice 发出 seq=2，Carol 尚未拉到 seq=2
+  const gMsg2 = await alice.ok("POST", `/o/${orgId}/im/channels/${gapChId}/messages`, { content: "gap-2-missing" });
+  assert.equal(gMsg2.message.seq, gMsg1.message.seq + 1);
+  // (a) Carol 声明 syncGap=true 且 clientContiguousSeq=1 发送消息 3 -> read_seq 必须停留在 1
+  const gMsg3 = await carol.ok("POST", `/o/${orgId}/im/channels/${gapChId}/messages`, {
+    content: "gap-3-during-sync-gap",
+    syncGap: true,
+    clientContiguousSeq: gMsg1.message.seq,
+  });
+  assert.equal(gMsg3.message.seq, gMsg2.message.seq + 1);
+  const carolStateAfterGapSend = await carol.ok("GET", `/o/${orgId}/im/channels/${gapChId}/state`);
+  assert.equal(carolStateAfterGapSend.channel.readSeq, gMsg1.message.seq, "R11-P2-03：存在补拉缺口时主动发送消息不得越过缺失消息推进 read_seq");
+  // (b) 即使未置 syncGap，只要 clientContiguousSeq=1 与新消息之间存在未见消息 2，read_seq 仍不得跳越
+  const gMsg4 = await carol.ok("POST", `/o/${orgId}/im/channels/${gapChId}/messages`, {
+    content: "gap-4-unseen-before",
+    clientContiguousSeq: gMsg1.message.seq,
+  });
+  const carolStateAfterUnseen = await carol.ok("GET", `/o/${orgId}/im/channels/${gapChId}/state`);
+  assert.equal(carolStateAfterUnseen.channel.readSeq, gMsg1.message.seq, "R11-P2-03：存在未见消息时主动发送也不得越级推进 read_seq");
+  // (c) Carol 补拉确认到 seq=4 后再发消息 5（中间无未见消息），read_seq 正常推进到 5
+  const gMsg5 = await carol.ok("POST", `/o/${orgId}/im/channels/${gapChId}/messages`, {
+    content: "gap-5-contiguous",
+    clientContiguousSeq: gMsg4.message.seq,
+  });
+  const carolStateContig = await carol.ok("GET", `/o/${orgId}/im/channels/${gapChId}/state`);
+  assert.equal(carolStateContig.channel.readSeq, gMsg5.message.seq, "R11-P2-03：连续已读状态下主动发送应正常推进 read_seq");
+
+  // R11-P1-02：WS ping 支持附带 active 状态，正常回复 pong
+  const pongBefore = wsAlice1.events.filter((e) => e.type === "pong").length;
+  wsAlice1.ws.send(JSON.stringify({ type: "ping", active: false }));
+  await waitFor("R11-P1-02: ws ping with active=false receives pong", () =>
+    wsAlice1.events.filter((e) => e.type === "pong").length > pongBefore,
+  );
+  log("13. Round 11 regressions (R11-P2-01 10-attachment 400, R11-P2-03 contiguous send read_seq, R11-P1-02 active ping) passed");
+
   wsAlice1.ws.close();
   wsAlice2.ws.close();
   wsBob.ws.close();

@@ -59,7 +59,8 @@ try {
   });
 
   browser = await launchBrowser();
-  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
@@ -186,8 +187,8 @@ try {
   const slowStateGate = new Promise((r) => { releaseSlowState = r; });
   await page.route(`**/api/o/${org.id}/im/channels/${chSlow.id}/state*`, async (route) => {
     await slowStateGate;
-    await route.continue();
-  }, { times: 1 });
+    await route.continue().catch(() => {});
+  });
 
   await page.goto(`${dev.base}/team/${encodeURIComponent(org.id)}/c/${encodeURIComponent(chSlow.id)}`);
   const slowTextarea = page.locator(".team-composer textarea");
@@ -302,6 +303,245 @@ try {
   assert.equal(await page.locator(".team-search-results").count(), 0, "R9-P1-03：迟到搜索回包不得恢复搜索结果面板");
   assert.equal(await page.getByText("迟到搜索回包里的旧正文").count(), 0, "R9-P1-03：迟到搜索回包正文绝不得渲染");
   console.log("✓ 场景 F：移出频道立即清空已打开搜索结果，并拦截在途迟到搜索回包");
+
+  // 场景 G（R11-P1-01 & R11-P2-01）：
+  // 1) 附件上传延迟 2 秒期间按 Enter（含单附件与双附件部分完成阶段），POST /messages 次数必须为 0；
+  // 2) 上传全部完成后按 Enter，单次 POST 包含全部附件 ID；
+  // 3) 一次选 11 个文件或分批 6+5 超出 10 个上限时弹提示并拒绝超限添加，10 个附件可正常发送。
+  const { channel: chR11 } = await apiAs(ALICE_TOKEN, "POST", `/o/${org.id}/im/channels`, {
+    kind: "group",
+    name: "R11前端回归测试群",
+    memberIds: [bobUserId],
+  });
+  let lastInitSeq = 0;
+  for (let i = 1; i <= 18; i++) {
+    const sent = await apiAs(ALICE_TOKEN, "POST", `/o/${org.id}/im/channels/${chR11.id}/messages`, {
+      content: `历史消息-${i}\n第二行占位正文，用于拉高消息列表确保可以滚动\n第三行占位正文-${i}`,
+    });
+    lastInitSeq = sent.message.seq;
+  }
+
+  const sentBodies = [];
+  const readHits = [];
+  page.on("request", (req) => {
+    const url = req.url();
+    if (req.method() === "POST" && url.endsWith(`/api/o/${org.id}/im/channels/${chR11.id}/messages`)) {
+      try { sentBodies.push(JSON.parse(req.postData() || "{}")); } catch { sentBodies.push({}); }
+    }
+    if (req.method() === "POST" && url.endsWith(`/api/o/${org.id}/im/channels/${chR11.id}/read`)) {
+      try { readHits.push(JSON.parse(req.postData() || "{}")); } catch { readHits.push({}); }
+    }
+  });
+
+  await page.bringToFront();
+  await page.goto(`${dev.base}/team/${encodeURIComponent(org.id)}/c/${encodeURIComponent(chR11.id)}`);
+  await page.locator(".team-feed").getByText("历史消息-18").waitFor();
+  // 等待初始前台进入后的已读水位推进到 lastInitSeq
+  for (let i = 0; i < 30; i++) {
+    const st = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+    if (st.channel.readSeq >= lastInitSeq) break;
+    await page.waitForTimeout(100);
+  }
+  const initStateR11 = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+  assert.equal(initStateR11.channel.readSeq, lastInitSeq, `前台位于底部进入频道应正常推进初始已读到 ${lastInitSeq}`);
+
+  const r11Composer = page.locator(".team-composer textarea");
+  const r11SendBtn = page.locator(".team-composer button.primary");
+  const r11FileInput = page.locator('.team-composer input[type="file"]');
+
+  // G1：单附件上传延迟 2 秒，上传期间按 Enter 必须 0 次 POST /messages
+  await page.route(`**/api/o/${org.id}/im/channels/${chR11.id}/files`, async (route) => {
+    await new Promise((r) => setTimeout(r, 2000));
+    await route.continue();
+  }, { times: 1 });
+  sentBodies.length = 0;
+  await r11Composer.fill("请查收单附件");
+  await r11FileInput.setInputFiles([{ name: "delay-a.txt", mimeType: "text/plain", buffer: Buffer.from("file-A") }]);
+  await page.waitForTimeout(300);
+  assert.equal(await r11SendBtn.isDisabled(), true, "R11-P1-01：附件上传期间发送按钮应保持禁用");
+  await r11Composer.focus();
+  await r11Composer.press("Enter");
+  await r11Composer.press("Enter");
+  await page.waitForTimeout(200);
+  assert.equal(sentBodies.length, 0, "R11-P1-01：附件上传期间按 Enter 绝不得提前发送消息");
+  await page.locator(".team-composer .team-att-file", { hasText: "delay-a.txt" }).waitFor();
+  await r11Composer.press("Enter");
+  await page.locator(".team-feed").getByText("请查收单附件").waitFor();
+  assert.equal(sentBodies.length, 1, "R11-P1-01：上传完成后按 Enter 应仅发出 1 次 POST /messages");
+  assert.equal(sentBodies[0].content, "请查收单附件");
+  assert.equal(sentBodies[0].attachmentIds?.length, 1, "R11-P1-01：发送请求必须包含刚上传的附件 ID");
+
+  // G2：双附件上传（A 立即完成、B 延迟 2 秒），在 A 完成而 B 仍在途期间按 Enter 仍必须 0 次 POST /messages
+  let uploadCallIdx = 0;
+  await page.route(`**/api/o/${org.id}/im/channels/${chR11.id}/files`, async (route) => {
+    uploadCallIdx++;
+    if (uploadCallIdx === 2) {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    await route.continue();
+  }, { times: 2 });
+  sentBodies.length = 0;
+  await r11Composer.fill("请查收双附件");
+  await r11FileInput.setInputFiles([
+    { name: "multi-a.txt", mimeType: "text/plain", buffer: Buffer.from("multi-A") },
+    { name: "multi-b.txt", mimeType: "text/plain", buffer: Buffer.from("multi-B") },
+  ]);
+  await page.locator(".team-composer .team-att-file", { hasText: "multi-a.txt" }).waitFor();
+  assert.equal(await r11SendBtn.isDisabled(), true, "R11-P1-01：多附件部分完成期间发送按钮仍须禁用");
+  await r11Composer.focus();
+  await r11Composer.press("Enter");
+  await page.waitForTimeout(200);
+  assert.equal(sentBodies.length, 0, "R11-P1-01：多附件部分完成期间按 Enter 绝不得提前漏发第二个附件");
+  await page.locator(".team-composer .team-att-file", { hasText: "multi-b.txt" }).waitFor();
+  await r11Composer.press("Enter");
+  await page.locator(".team-feed").getByText("请查收双附件").waitFor();
+  assert.equal(sentBodies.length, 1, "R11-P1-01：双附件全部上传完成后应发出 1 次请求");
+  assert.equal(sentBodies[0].attachmentIds?.length, 2, "R11-P1-01：一次请求必须包含全部 2 个附件 ID");
+
+  // G3（R11-P2-01）：一次选 11 个拒绝，分批 6+5 拒绝，6+4=10 正常发送
+  const makeFiles = (prefix, count) => Array.from({ length: count }, (_, i) => ({
+    name: `${prefix}-${i + 1}.txt`,
+    mimeType: "text/plain",
+    buffer: Buffer.from(`${prefix}-${i + 1}`),
+  }));
+  await r11FileInput.setInputFiles(makeFiles("too-many", 11));
+  await page.getByText("单条消息最多附加 10 个文件").last().waitFor();
+  assert.equal(await page.locator(".team-composer .team-att-file").count(), 0, "R11-P2-01：一次选 11 个附件必须拒绝而非截断");
+
+  await r11FileInput.setInputFiles(makeFiles("batch1", 6));
+  await page.waitForFunction(() => document.querySelectorAll(".team-composer .team-att-file").length === 6);
+  await r11FileInput.setInputFiles(makeFiles("batch2-over", 5));
+  await page.getByText("单条消息最多附加 10 个文件").last().waitFor();
+  assert.equal(await page.locator(".team-composer .team-att-file").count(), 6, "R11-P2-01：分批 6+5 超出上限必须保持原 6 个附件");
+
+  await r11FileInput.setInputFiles(makeFiles("batch2-ok", 4));
+  await page.waitForFunction(() => document.querySelectorAll(".team-composer .team-att-file").length === 10);
+  sentBodies.length = 0;
+  await r11Composer.fill("刚好十个附件");
+  await r11Composer.press("Enter");
+  await page.locator(".team-feed").getByText("刚好十个附件").waitFor();
+  assert.equal(sentBodies.length, 1);
+  assert.equal(sentBodies[0].attachmentIds?.length, 10, "R11-P2-01：10 个附件分批添加应完整发出");
+  console.log("✓ 场景 G：R11-P1-01 上传期 Enter 禁用（单附件/多附件部分完成）与 R11-P2-01 10 附件上限验证通过");
+
+  // 场景 H（R11-P1-02）：后台标签页与上滚查看历史时均不得自动 POST /read，回到前台且滚回底部后再补交
+  const beforeBgState = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+  const seqBeforeBg = beforeBgState.channel.readSeq;
+
+  // H1：切换到第二个标签页（在无头 Chromium 中同时触发真实 visibilityState="hidden" 与 blur，还原多标签页后台态），Alice 发送新消息
+  const bgTab = await context.newPage();
+  await bgTab.goto("about:blank");
+  await bgTab.bringToFront();
+  await page.evaluate(() => {
+    const origHasFocus = document.hasFocus.bind(document);
+    let bg = true;
+    (window).__setTestBg = (next) => {
+      bg = next;
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event(next ? "blur" : "focus"));
+    };
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (bg ? "hidden" : "visible"),
+    });
+    document.hasFocus = () => (bg ? false : origHasFocus());
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("blur"));
+  });
+  const isInactive = await page.evaluate(() => document.visibilityState === "hidden" && !document.hasFocus());
+  assert.equal(isInactive, true, "R11-P1-02：切到第二个标签页后聊天页应处于后台失焦状态");
+
+  const readCountBeforeBg = readHits.length;
+  const bgMsgRes = await apiAs(ALICE_TOKEN, "POST", `/o/${org.id}/im/channels/${chR11.id}/messages`, {
+    content: "后台期间到达的新消息-不应自动已读",
+  });
+  await page.locator(".team-feed").getByText("后台期间到达的新消息-不应自动已读").waitFor();
+  await page.waitForTimeout(800);
+  assert.equal(readHits.length, readCountBeforeBg, "R11-P1-02：后台标签页收到新消息时绝不得自动提交 POST /read");
+  const duringBgState = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+  assert.equal(duringBgState.channel.readSeq, seqBeforeBg, "R11-P1-02：后台收到新消息后服务端 readSeq 不得推进");
+
+  // 回到聊天标签页前台 -> 自动补交已读
+  await page.bringToFront();
+  await bgTab.close();
+  await page.evaluate(() => (window).__setTestBg?.(false));
+  for (let i = 0; i < 30; i++) {
+    const st = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+    if (st.channel.readSeq >= bgMsgRes.message.seq) break;
+    await page.waitForTimeout(100);
+  }
+  const afterFgState = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+  assert.equal(afterFgState.channel.readSeq, bgMsgRes.message.seq, "R11-P1-02：聊天标签页回到前台后必须自动补交已读水位");
+
+  // H2：前台处于底部，随后向上滚动阅读历史消息 -> 新消息到达不得自动 POST /read -> 滚回底部后自动补交
+  const scrolledAway = await page.evaluate(() => {
+    const el = document.querySelector(".team-feed");
+    if (!el) return 0;
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  });
+  assert.ok(scrolledAway >= 200, `R11-P1-02：测试前置条件应满足可上滚脱离底部，实际距底 ${scrolledAway}px`);
+  await page.waitForTimeout(150);
+
+  const readCountBeforeScrollUp = readHits.length;
+  const scrollUpMsgRes = await apiAs(ALICE_TOKEN, "POST", `/o/${org.id}/im/channels/${chR11.id}/messages`, {
+    content: "上滚读历史期间的新消息-不应自动已读",
+  });
+  await page.locator(".team-feed").getByText("上滚读历史期间的新消息-不应自动已读").waitFor();
+  await page.waitForTimeout(800);
+  assert.equal(readHits.length, readCountBeforeScrollUp, "R11-P1-02：用户上滚阅读历史期间不得自动提交 POST /read");
+  const duringScrollUpState = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+  assert.equal(duringScrollUpState.channel.readSeq, bgMsgRes.message.seq, "R11-P1-02：上滚期间服务端 readSeq 必须停留在原水位");
+
+  await page.evaluate(() => {
+    const el = document.querySelector(".team-feed");
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  for (let i = 0; i < 30; i++) {
+    const st = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+    if (st.channel.readSeq >= scrollUpMsgRes.message.seq) break;
+    await page.waitForTimeout(100);
+  }
+  const afterScrollBottomState = await apiAs(BOB_TOKEN, "GET", `/o/${org.id}/im/channels/${chR11.id}/state`);
+  assert.equal(afterScrollBottomState.channel.readSeq, scrollUpMsgRes.message.seq, "R11-P1-02：滚回底部后必须自动补交已读水位");
+  console.log("✓ 场景 H：R11-P1-02 后台标签页与上滚读历史均不触发自动已读，返回前台/滚回底部后自动补交");
+
+  // 场景 I（R10-P2-04）：首次加载 /state 未返回（composerPending=true）但 WS 早到消息已渲染时，回复/编辑按钮必须禁用
+  const { channel: chPending } = await apiAs(ALICE_TOKEN, "POST", `/o/${org.id}/im/channels`, {
+    kind: "group",
+    name: "R10首屏按钮禁用测试群",
+    memberIds: [bobUserId],
+  });
+  await apiAs(BOB_TOKEN, "POST", `/o/${org.id}/im/channels/${chPending.id}/messages`, {
+    content: "Bob首屏已有消息",
+  });
+  let releasePendingState;
+  const pendingStateGate = new Promise((r) => { releasePendingState = r; });
+  await page.route(`**/api/o/${org.id}/im/channels/${chPending.id}/state*`, async (route) => {
+    await pendingStateGate;
+    await route.continue().catch(() => {});
+  });
+  // 等待侧栏 WS 同步出新群，再通过 SPA 点击进入 chPending（确保 OrgHub WS 已在线），期间 Bob 自己发一条消息经 WS 渲染出来
+  const pendingRow = page.locator(".team-ch-row", { hasText: "R10首屏按钮禁用测试群" }).first();
+  await pendingRow.waitFor();
+  await pendingRow.click();
+  await page.waitForTimeout(200);
+  await apiAs(BOB_TOKEN, "POST", `/o/${org.id}/im/channels/${chPending.id}/messages`, {
+    content: "首屏加载中WS早到自己的消息",
+  });
+  await page.locator(".team-feed").getByText("首屏加载中WS早到自己的消息").waitFor();
+  assert.equal(await page.locator('.team-msg-actions button[title="回复"]').first().isDisabled(), true, "R10-P2-04：首次加载期间回复按钮必须禁用");
+  assert.equal(await page.locator('.team-msg-actions button[title="编辑"]').first().isDisabled(), true, "R10-P2-04：首次加载期间编辑按钮必须禁用");
+  releasePendingState();
+  await page.waitForFunction(() => {
+    const replyBtn = document.querySelector('.team-msg-actions button[title="回复"]');
+    const editBtn = document.querySelector('.team-msg-actions button[title="编辑"]');
+    return !!replyBtn && !replyBtn.hasAttribute("disabled") && !!editBtn && !editBtn.hasAttribute("disabled");
+  });
+  console.log("✓ 场景 I：R10-P2-04 首次加载期间回复/编辑按钮禁用，加载完成后恢复可用");
 
   assert.deepEqual(pageErrors, [], `页面出现未捕获错误: ${pageErrors.join("; ")}`);
   console.log("ALL IM WEB PAGE-LEVEL E2E PASSED");

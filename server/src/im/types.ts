@@ -11,6 +11,7 @@ export type ImClientPlatform = "desktop" | "mobile";
 export type ImBotRunStatus = "queued" | "running" | "done" | "aborted" | "failed";
 
 export const IM_MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MiB
+export const IM_MAX_ATTACHMENTS = 10;
 export const IM_RECALL_WINDOW_MS = 120_000; // 2 分钟
 export const IM_MAX_MESSAGE_CHARS = 16_000;
 export const IM_MAX_GROUP_NAME = 80;

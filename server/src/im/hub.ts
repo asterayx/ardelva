@@ -261,6 +261,17 @@ export class OrgHub extends DurableObject<Env> {
     return false;
   }
 
+  /** R11-P1-02：检查用户是否有处于前台焦点的活跃客户端，避免后台浏览器标签页的静默 WS 误抑制移动端离线推送 */
+  private hasActiveClient(userId: string, now = Date.now()): boolean {
+    for (const ws of this.ctx.getWebSockets(`u:${userId}`)) {
+      const meta = ws.deserializeAttachment() as SocketMeta | null;
+      if (meta && meta.active && now - meta.activeAt < 60_000) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private sendToSocket(ws: WebSocket, ev: ImWsEvent) {
     try { ws.send(JSON.stringify(ev)); } catch { /* 连接已关闭 */ }
   }
@@ -530,6 +541,14 @@ export class OrgHub extends DurableObject<Env> {
     if (!meta?.userId) return;
 
     if (msg.type === "ping") {
+      if (typeof msg.active === "boolean") {
+        meta.active = msg.active;
+        meta.activeAt = Date.now();
+        ws.serializeAttachment(meta);
+      } else if (meta.active) {
+        meta.activeAt = Date.now();
+        ws.serializeAttachment(meta);
+      }
       this.sendToSocket(ws, { type: "pong", at: Date.now() });
       return;
     }
@@ -662,19 +681,17 @@ export class OrgHub extends DurableObject<Env> {
             if (chRow) {
               const summary = this.buildSummaryFor(chRow, m, access);
               this.broadcastToUsers([uid], { type: "channel_upsert", channel: summary });
-              // 离线推送：仅限活跃组织成员、非本人、未静音、且没有近期活跃桌面端（@我 不受桌面抑制限制）
+              // R11-P1-02：离线/后台推送——仅限活跃组织成员、非本人、未静音；
+              // 当用户没有任何前台聚焦客户端（例如桌面浏览器切到后台标签页）或被 @ 提及时，均推送移动端提醒
               const isMentioned = Array.isArray(ev.mentions) && (ev.mentions.includes("@all") || ev.mentions.includes(m.actor_id));
-              if (uid !== ev.senderUserId && !m.muted && (isMentioned || !this.hasActiveDesktop(uid))) {
-                const onlineCount = this.ctx.getWebSockets(`u:${uid}`).length;
-                if (onlineCount === 0 || isMentioned) {
-                  offlinePushes.push({
-                    userId: uid,
-                    kind: "im",
-                    title: chRow.kind === "dm" ? scopedMsg.senderName : `${chRow.name} · ${scopedMsg.senderName}`,
-                    body: scopedMsg.content ? scopedMsg.content.slice(0, 100) : (scopedMsg.attachments.length ? `[文件] ${scopedMsg.attachments[0].name}` : "新消息"),
-                    channelId,
-                  });
-                }
+              if (uid !== ev.senderUserId && !m.muted && (isMentioned || (!this.hasActiveDesktop(uid) && !this.hasActiveClient(uid)))) {
+                offlinePushes.push({
+                  userId: uid,
+                  kind: "im",
+                  title: chRow.kind === "dm" ? scopedMsg.senderName : `${chRow.name} · ${scopedMsg.senderName}`,
+                  body: scopedMsg.content ? scopedMsg.content.slice(0, 100) : (scopedMsg.attachments.length ? `[文件] ${scopedMsg.attachments[0].name}` : "新消息"),
+                  channelId,
+                });
               }
             }
           }

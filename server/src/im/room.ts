@@ -11,6 +11,7 @@ import { runImBotTurn, type ImBotHistoryEntry } from "./botRunner";
 import { orgHubStub } from "./stubs";
 import {
   IM_MAX_ANNOUNCEMENT,
+  IM_MAX_ATTACHMENTS,
   IM_MAX_FILE_BYTES,
   IM_MAX_GROUP_MEMBERS,
   IM_MAX_GROUP_NAME,
@@ -3032,9 +3033,13 @@ export class ImRoom extends DurableObject<Env> {
         }
       }
 
-      const attIds: string[] = Array.isArray(b.attachmentIds)
-        ? [...new Set<string>(b.attachmentIds.map((x: unknown) => String(x)))].slice(0, 10)
+      const rawAttIds: string[] = Array.isArray(b.attachmentIds)
+        ? [...new Set<string>(b.attachmentIds.map((x: unknown) => String(x)).filter(Boolean))]
         : [];
+      if (rawAttIds.length > IM_MAX_ATTACHMENTS) {
+        return fail(`单条消息最多附加 ${IM_MAX_ATTACHMENTS} 个文件`, 400);
+      }
+      const attIds: string[] = rawAttIds;
       const rawReplyToId = typeof b.replyToId === "string" && b.replyToId.trim() ? b.replyToId.trim() : null;
 
       // R5-P1-03：原始请求指纹独立于当前成员名单（防发送成功丢响应后成员变动导致合法重试误报 409），
@@ -3160,6 +3165,10 @@ export class ImRoom extends DurableObject<Env> {
       const msgKind: ImMessageKind = !content && attachments.length ? "file" : "text";
       const msgId = randomId("m-", 16);
       const now = Date.now();
+      const hasClientSyncGap = b.syncGap === true;
+      const clientContig = typeof b.clientContiguousSeq === "number" && Number.isFinite(b.clientContiguousSeq) && b.clientContiguousSeq >= 0
+        ? Math.floor(b.clientContiguousSeq)
+        : null;
 
       let inserted!: MessageRow;
       let enqueuedBot = false;
@@ -3180,10 +3189,26 @@ export class ImRoom extends DurableObject<Env> {
         if (this.ftsReady && content) {
           this.sql.exec("INSERT INTO room_messages_fts(rowid, content) VALUES(?, ?)", inserted.seq, content);
         }
-        this.sql.exec(
-          "UPDATE room_members SET read_seq = CASE WHEN read_seq < ? THEN ? ELSE read_seq END WHERE actor_id = ?",
-          inserted.seq, inserted.seq, meActor
-        );
+        // R11-P2-03：若客户端声明正处于补拉缺口（syncGap=true），或已确认连续水位与新消息之间仍存在未见可见消息，
+        // 仅允许将发送人 read_seq 推进到已确认连续水位，严禁越过缺失/未见消息
+        let readAdvanceSeq = inserted.seq;
+        if (hasClientSyncGap) {
+          readAdvanceSeq = clientContig !== null ? Math.min(clientContig, inserted.seq) : 0;
+        } else if (clientContig !== null) {
+          const unseenBefore = this.sql.exec<{ cnt: number }>(
+            "SELECT COUNT(*) AS cnt FROM room_messages WHERE seq > ? AND seq < ? AND seq >= ?",
+            clientContig, inserted.seq, me.visible_from_seq,
+          ).one().cnt;
+          if (unseenBefore > 0) {
+            readAdvanceSeq = Math.min(clientContig, inserted.seq);
+          }
+        }
+        if (readAdvanceSeq > 0) {
+          this.sql.exec(
+            "UPDATE room_members SET read_seq = CASE WHEN read_seq < ? THEN ? ELSE read_seq END WHERE actor_id = ?",
+            readAdvanceSeq, readAdvanceSeq, meActor
+          );
+        }
         const hydrated = this.hydrateMessages([inserted], 0, access)[0];
         this.enqueueHub({
           kind: "message_new",

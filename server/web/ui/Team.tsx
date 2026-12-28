@@ -13,7 +13,7 @@ import { APIError, auth } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { isAdmin } from "../../src/org/model";
-import { IM_MAX_FILE_BYTES, IM_RECALL_WINDOW_MS, isBotActor, userActor } from "../../src/im/types";
+import { IM_MAX_ATTACHMENTS, IM_MAX_FILE_BYTES, IM_RECALL_WINDOW_MS, isBotActor, userActor } from "../../src/im/types";
 import {
   AssistantInboxAPI, Orgs,
   type AssistantInboxItem, type MemberAssistantInfo, type MyOrgs,
@@ -33,6 +33,13 @@ const INLINE_IMG_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "imag
 // P2-01：Zustand 5 selector 必须返回稳定引用，禁止内联 `?? []`
 const EMPTY_MESSAGES: ImMessage[] = [];
 const EMPTY_MEMBERS: ImMember[] = [];
+
+function isPageActiveNow(): boolean {
+  if (typeof document === "undefined") return true;
+  const visible = document.visibilityState === "visible";
+  const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+  return visible && focused;
+}
 
 function composerPayloadKey(content: string, replyToId: string | null, files: ImAttachment[], mentions: string[] = []): string {
   return JSON.stringify([content, replyToId ?? "", [...files.map(f => f.id)].sort(), [...new Set(mentions)].sort()]);
@@ -988,6 +995,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const [editing, setEditing] = useState<ImMessage | null>(savedInit?.editing ?? null);
   const [pendingFiles, setPendingFiles] = useState<ImAttachment[]>(savedInit?.pendingFiles ?? []);
   const [uploading, setUploading] = useState(false);
+  const [pageActive, setPageActive] = useState<boolean>(() => isPageActiveNow());
+  const [isNearBottom, setIsNearBottom] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchHits, setSearchHits] = useState<ImMessage[] | null>(null);
@@ -1002,6 +1011,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const activeKeyRef = useRef(channelKey);
   const loadSeqRef = useRef(0);
   const wasDeniedRef = useRef(false);
+  const uploadingRef = useRef(false);
+  const isNearBottomRef = useRef(true);
+  const didInitialScrollRef = useRef("");
+  const lastMarkedReadRef = useRef<{ key: string; seq: number }>({ key: "", seq: 0 });
   const pendingClientMsgIdRef = useRef<string | null>(savedInit?.pendingClientMsgId ?? null);
   const pendingPayloadKeyRef = useRef<string | null>(savedInit?.pendingPayloadKey ?? null);
   const draftVersionRef = useRef<number>(savedInit?.version ?? 0);
@@ -1010,6 +1023,34 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const meActor = auth.userId ? userActor(auth.userId) : "";
 
   const composerPending = !channelHydrated || restoredKey !== draftRestoreKey;
+
+  // R11-P1-02：实时跟踪标签页可见性与窗口焦点，后台/失焦状态下不自动推进已读水位，恢复前台时再补交
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const syncActive = () => {
+      const next = isPageActiveNow();
+      setPageActive(next);
+    };
+    syncActive();
+    document.addEventListener("visibilitychange", syncActive);
+    window.addEventListener("focus", syncActive);
+    window.addEventListener("blur", syncActive);
+    return () => {
+      document.removeEventListener("visibilitychange", syncActive);
+      window.removeEventListener("focus", syncActive);
+      window.removeEventListener("blur", syncActive);
+    };
+  }, []);
+
+  const onFeedScroll = () => {
+    const el = feedRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+    if (isNearBottomRef.current !== near) {
+      isNearBottomRef.current = near;
+      setIsNearBottom(near);
+    }
+  };
 
   // R7-P1-01 / R9-P1-03：频道进入无权/被移出状态后停止加载并立即关闭搜索、清空搜索结果；仅当重新获权时自动重新拉取一次
   useEffect(() => {
@@ -1032,6 +1073,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   // 并在 authEpoch/chEpoch 递增（移群/撤权/隐藏历史重入）时强制重读已清空状态并清空旧搜索缓存，确保失效正文一帧都不外露
   useEffect(() => {
     activeKeyRef.current = channelKey;
+    uploadingRef.current = false;
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
     setSearchOpen(false);
     setSearchQ("");
     setSearchHits(null);
@@ -1099,6 +1143,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   useEffect(() => {
     // R7-P1-01 / R9-P2-01：加载 Effect 仅依赖 orgId/orgEpoch/channelId/retryNonce，与 channelEpoch/authEpoch 解耦；
     // 若较早请求被新授权请求取代并抛出 StaleChannelRequestError，绝不覆写页面错误态
+    if (useImStore.getState().orgId !== orgId) {
+      if (demoReader) useImStore.getState().setOrg(orgId);
+      return;
+    }
     const reqId = ++loadSeqRef.current;
     const initState = useImStore.getState();
     const reqChEpoch = initState.channelEpoch[channelId] ?? 0;
@@ -1120,10 +1168,21 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           || st.orgEpoch !== orgEpoch
           || st.lastMutationSeq[channelId] === undefined
         ) return;
-        // P1-01 / R6-P1-01 / R8-P1-01：已读水位始终以可信连续序号 contiguousSeq 为上限
+        // P1-01 / R6-P1-01 / R8-P1-01 / R11-P1-02：仅在前台获焦且位于可视底部时推进已读，且始终以可信连续序号 contiguousSeq 为上限
         const safeSeq = st.contiguousSeq[channelId] ?? 0;
-        if (safeSeq > res.channel.readSeq) {
-          void ImAPI.markRead(orgId, channelId, safeSeq).catch(() => undefined);
+        const curKey = activeKeyRef.current;
+        if (
+          safeSeq > res.channel.readSeq
+          && isPageActiveNow()
+          && isNearBottomRef.current
+          && !(lastMarkedReadRef.current.key === curKey && lastMarkedReadRef.current.seq >= safeSeq)
+        ) {
+          lastMarkedReadRef.current = { key: curKey, seq: safeSeq };
+          void ImAPI.markRead(orgId, channelId, safeSeq).catch(() => {
+            if (lastMarkedReadRef.current.key === curKey && lastMarkedReadRef.current.seq === safeSeq) {
+              lastMarkedReadRef.current = { key: curKey, seq: res.channel.readSeq };
+            }
+          });
         }
       })
       .catch(e => {
@@ -1176,19 +1235,41 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     }
   }, [search, orgId, channelId, channel, navigate]);
 
+  // 首次水化有消息时滚动到最底部，使后续上滚阅读历史能准确脱离底部可视区
+  useEffect(() => {
+    if (!channelHydrated || !messages.length) return;
+    if (didInitialScrollRef.current === channelKey) return;
+    const el = feedRef.current;
+    if (!el) return;
+    didInitialScrollRef.current = channelKey;
+    el.scrollTop = el.scrollHeight;
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+  }, [channelHydrated, channelKey, messages.length]);
+
   const lastSeq = messages[messages.length - 1]?.seq ?? 0;
   useEffect(() => {
-    // P1-01 / R8-P1-01 / R9-P2-03：仅在首次权威快照完成（channelHydrated）后推进已读，且始终以可信连续序号 contiguousSeq 为上限
+    // P1-01 / R8-P1-01 / R9-P2-03 / R11-P1-02：仅在前台获焦、消息处于可视底部且首次权威快照完成（channelHydrated）后推进已读，
+    // 且始终以可信连续序号 contiguousSeq 为上限；后台返回前台或用户滚回底部时自动补交已读水位
     const safeReadSeq = Math.min(lastSeq, contiguousSeq);
-    if (!channelHydrated || !safeReadSeq || !channel || deniedInfo) return;
-    if (safeReadSeq > channel.readSeq) {
-      void ImAPI.markRead(orgId, channelId, safeReadSeq).catch(() => undefined);
+    const canMarkRead = pageActive && isPageActiveNow() && isNearBottom && isNearBottomRef.current && channelHydrated && !deniedInfo && !!channel && safeReadSeq > 0;
+    if (
+      canMarkRead
+      && safeReadSeq > channel.readSeq
+      && !(lastMarkedReadRef.current.key === channelKey && lastMarkedReadRef.current.seq >= safeReadSeq)
+    ) {
+      lastMarkedReadRef.current = { key: channelKey, seq: safeReadSeq };
+      void ImAPI.markRead(orgId, channelId, safeReadSeq).catch(() => {
+        if (lastMarkedReadRef.current.key === channelKey && lastMarkedReadRef.current.seq === safeReadSeq) {
+          lastMarkedReadRef.current = { key: channelKey, seq: channel.readSeq };
+        }
+      });
     }
     const el = feedRef.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+    if (el && isNearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [channelHydrated, lastSeq, contiguousSeq, syncGap, channel, deniedInfo, orgId, channelId]);
+  }, [pageActive, isNearBottom, channelHydrated, lastSeq, contiguousSeq, syncGap, channel, deniedInfo, orgId, channelId, channelKey]);
 
   const onDraftChange = (val: string) => {
     if (composerPending) return;
@@ -1210,7 +1291,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 
   const handleSend = async () => {
     const content = draft.trim();
-    if (composerPending || sending || demoReader) return;
+    // R11-P1-01：与发送按钮共用统一资格检查，附件上传期间禁止通过 Enter 或按钮提前发送
+    if (composerPending || sending || uploading || uploadingRef.current || demoReader) return;
     const reqKey = channelKey;
     const reqDraftKey = draftKey;
     const reqUserId = auth.userId || "anon";
@@ -1263,6 +1345,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (curDraft) {
       imDrafts.set(reqDraftKey, { ...curDraft, pendingClientMsgId: clientMsgId, pendingPayloadKey: payloadKey });
     }
+    // R11-P2-03：携带客户端当前已确认连续水位与缺口标志，避免存在补拉缺口时发送消息越过缺失消息推进 read_seq
+    const sendState = useImStore.getState();
+    const hasSendSyncGap = !!sendState.syncGap[channelId];
+    const sendContigSeq = sendState.contiguousSeq[channelId] ?? 0;
     try {
       const { message } = await ImAPI.send(orgId, channelId, {
         content,
@@ -1270,6 +1356,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         replyToId: replyTo?.id ?? null,
         mentions: pickedMentions,
         attachmentIds: pendingFiles.map(f => f.id),
+        clientContiguousSeq: sendContigSeq,
+        ...(hasSendSyncGap ? { syncGap: true } : {}),
       });
       if (!isSameEpoch()) {
         // R6-P1-03：发送期间若仅普通切换了组织（账号与成员授权代次均未变），且原草稿版本未变则安全清理已发草稿；绝不污染新组织或重入后草稿
@@ -1321,12 +1409,20 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (composerPending) return;
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      if (sending || uploading || uploadingRef.current || demoReader) return;
       void handleSend();
     }
   };
 
   const onPickFiles = async (files: FileList | null) => {
-    if (composerPending || !files?.length) return;
+    if (composerPending || uploadingRef.current || !files?.length) return;
+    const picked = Array.from(files);
+    // R11-P2-01：与服务端共享 IM_MAX_ATTACHMENTS 上限，超出时明确提示并拒绝本次超限添加，绝不静默截断
+    if (pendingFiles.length + picked.length > IM_MAX_ATTACHMENTS) {
+      toast(t("单条消息最多附加 {n} 个文件", { n: IM_MAX_ATTACHMENTS }));
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
     const reqKey = channelKey;
     const reqDraftKey = draftKey;
     const reqUserId = auth.userId || "anon";
@@ -1342,9 +1438,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         && (s.channelEpoch[channelId] ?? 0) === reqChEpoch
         && (s.channelAuthEpoch[authMapKey] ?? 0) === reqAuthEpoch;
     };
+    uploadingRef.current = true;
     setUploading(true);
     try {
-      for (const f of Array.from(files)) {
+      for (const f of picked) {
         if (f.size > IM_MAX_FILE_BYTES) {
           toast(t("文件「{name}」超过 20 MB 上限", { name: f.name }));
           continue;
@@ -1372,6 +1469,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     } catch (e) { if (isSameEpoch()) toast(errorText(e)); }
     finally {
       if (activeKeyRef.current === reqKey) {
+        uploadingRef.current = false;
         setUploading(false);
         if (fileInputRef.current) fileInputRef.current.value = "";
       }
@@ -1578,9 +1676,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         ) : loading && !messages.length ? (
           <div className="empty">{t("正在加载…")}</div>
         ) : (
-          <div className="team-feed" ref={feedRef}>
+          <div className="team-feed" ref={feedRef} onScroll={onFeedScroll}>
             {hasMore && (
-              <button className="btn sm ghost team-load-more" onClick={() => void useImStore.getState().loadMore(orgId, channelId)}>
+              <button className="btn sm ghost team-load-more" onClick={() => void useImStore.getState().loadMore(orgId, channelId).catch(e => toast(errorText(e)))}>
                 {t("加载更早消息")}
               </button>
             )}
@@ -1679,12 +1777,12 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                   </div>
                   {!msg.recalledAt && !channel?.archivedAt && !demoReader && (
                     <div className="team-msg-actions">
-                      <button className="icon-btn xs" title={t("回复")} onClick={() => { setEditing(null); setReplyTo(msg); }}><Reply size={13} /></button>
+                      <button className="icon-btn xs" title={t("回复")} disabled={composerPending} onClick={() => { if (composerPending) return; setEditing(null); setReplyTo(msg); }}><Reply size={13} /></button>
                       {QUICK_EMOJIS.slice(0, 3).map(em => (
                         <button key={em} className="icon-btn xs" title={em} onClick={() => void ImAPI.react(orgId, channelId, msg.id, em).catch(e => toast(errorText(e)))}>{em}</button>
                       ))}
                       {mine && msg.kind === "text" && (
-                        <button className="icon-btn xs" title={t("编辑")} onClick={() => { setReplyTo(null); setEditing(msg); setDraft(msg.content); }}><Edit3 size={13} /></button>
+                        <button className="icon-btn xs" title={t("编辑")} disabled={composerPending} onClick={() => { if (composerPending) return; setReplyTo(null); setEditing(msg); setDraft(msg.content); }}><Edit3 size={13} /></button>
                       )}
                       {canRecall && (
                         <button className="icon-btn xs" title={t("撤回")} onClick={() => void ImAPI.recall(orgId, channelId, msg.id).catch(e => toast(errorText(e)))}><RotateCcw size={13} /></button>
@@ -1764,7 +1862,18 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
             )}
             <div className="team-composer-row">
               <input ref={fileInputRef} type="file" hidden multiple disabled={composerPending} onChange={e => void onPickFiles(e.target.files)} />
-              <button className="icon-btn" disabled={composerPending || uploading || !!editing} title={t("上传文件（上限 20 MB）")} onClick={() => fileInputRef.current?.click()}>
+              <button
+                className="icon-btn"
+                disabled={composerPending || uploading || !!editing}
+                title={t("上传文件（上限 20 MB）")}
+                onClick={() => {
+                  if (pendingFiles.length >= IM_MAX_ATTACHMENTS) {
+                    toast(t("单条消息最多附加 {n} 个文件", { n: IM_MAX_ATTACHMENTS }));
+                    return;
+                  }
+                  fileInputRef.current?.click();
+                }}
+              >
                 <Paperclip size={17} />
               </button>
               <textarea
@@ -1776,7 +1885,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                 placeholder={composerPending ? t("正在加载…") : t("输入消息，Enter 发送，Shift+Enter 换行，@ 提及成员…")}
                 rows={1}
               />
-              <button className="btn primary sm" disabled={composerPending || sending || uploading || (!draft.trim() && !pendingFiles.length)} onClick={() => void handleSend()}>
+              <button className="btn primary sm" disabled={composerPending || sending || uploading || demoReader || (!draft.trim() && !pendingFiles.length)} onClick={() => void handleSend()}>
                 {editing ? <Check size={15} /> : <Send size={15} />}
                 <span>{editing ? t("保存") : t("发送")}</span>
               </button>
