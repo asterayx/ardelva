@@ -380,12 +380,21 @@ export async function executeLocalCore(
       store.nativePages,
       apps,
     );
+    const appGenerateUsesLocalData = (() => {
+      if (!apps || path !== "/light-apps/generate" || typeof init.body !== "string") return true;
+      try {
+        const parsed = JSON.parse(init.body) as { sources?: { tables?: unknown[]; activities?: unknown[] } };
+        return !!(parsed?.sources?.tables?.length || parsed?.sources?.activities?.length);
+      } catch {
+        return true;
+      }
+    })();
     if (apps && response.ok && !changes.size) {
       // App-only changes do not dirty the personal table sync outbox.
       if (request.method !== "GET" && path !== "/light-apps/generate") {
         await store.write(new Map([["sqlite", db!.export()]]));
         committedSqlite = true;
-      } else {
+      } else if (path !== "/light-apps/generate" || appGenerateUsesLocalData) {
         await store.read("generation");
       }
     } else if (calendarRead && response.ok && !changes.size && !writes.size) {

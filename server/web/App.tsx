@@ -43,7 +43,6 @@ function reloadForNewVersion(): boolean {
   return true;
 }
 window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
-const DemoWorkspace = lazy(()=>import("./ui/DemoWorkspace"));
 const loadNotes = () => import("./ui/Notes");
 const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage })).catch((e) => {
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
@@ -269,7 +268,7 @@ export function App() {
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">
       <img src={symbol} alt=""/><h1>Ardelva</h1>
-      <p>{t("登录后，以只读管理员身份查看演示企业的知识库、成员和运行概览。")}</p>
+      <p>{t("登录后，以标准成员身份体验演示企业的团队通信与只读知识库。")}</p>
       {mode==="oidc"?<button className="btn primary" onClick={()=>auth.login(location.pathname+location.search)}>{t("使用 SSO 登录")}</button>:
         <p role="status">{t("企业登录暂未开放")}</p>}
       <a className="btn ghost sm" href="/?login=token">{t("使用令牌登录")}</a>
@@ -390,10 +389,10 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   const primaryOrgId = useMemoOrgId(mine);
   const hasHuddle = useHuddleStore((s) => !!(s.incomingCall || s.activeCall));
   useEffect(() => {
-    if (demoOrg || !primaryOrgId) { orgSync.stop(); useHuddleStore.getState().reset(); return; }
+    if (!primaryOrgId) { orgSync.stop(); useHuddleStore.getState().reset(); return; }
     orgSync.connect(primaryOrgId);
     return () => orgSync.stop();
-  }, [demoOrg, primaryOrgId]);
+  }, [primaryOrgId]);
   const menu = (
     <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
@@ -434,13 +433,11 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
-          {demoOrg && <Route path="/members"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
-          {demoOrg && <Route path="/usage"><DemoWorkspace org={demoOrg} menu={menu}/></Route>}
-          <Route path="/team">{() => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} demoReader={!!demoOrg} /></PageBoundary>}</Route>
-          <Route path="/team/:orgId/contacts">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} demoReader={!!demoOrg} orgId={decodeURIComponent(p.orgId)} section="contacts" /></PageBoundary>}</Route>
-          <Route path="/team/:orgId/admin">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} demoReader={!!demoOrg} orgId={decodeURIComponent(p.orgId)} section="admin" /></PageBoundary>}</Route>
-          <Route path="/team/:orgId/c/:chId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} demoReader={!!demoOrg} orgId={decodeURIComponent(p.orgId)} channelId={decodeURIComponent(p.chId)} /></PageBoundary>}</Route>
-          <Route path="/team/:orgId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} demoReader={!!demoOrg} orgId={decodeURIComponent(p.orgId)} /></PageBoundary>}</Route>
+          <Route path="/team">{() => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} /></PageBoundary>}</Route>
+          <Route path="/team/:orgId/contacts">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} section="contacts" /></PageBoundary>}</Route>
+          <Route path="/team/:orgId/admin">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} section="admin" /></PageBoundary>}</Route>
+          <Route path="/team/:orgId/c/:chId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} channelId={decodeURIComponent(p.chId)} /></PageBoundary>}</Route>
+          <Route path="/team/:orgId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} /></PageBoundary>}</Route>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("资料")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/spaces"><PageBoundary label={t("团队空间")} resetKey={location}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
           <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")} resetKey={location}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
@@ -458,7 +455,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/tasks"><PageBoundary label={t("定时任务")} resetKey={location}><TasksPage menu={menu} /></PageBoundary></Route>
           <Route path="/stats"><PageBoundary label={t("运行统计")} resetKey={location}><StatsPage menu={menu} /></PageBoundary></Route>
           <Route path="/settings"><PageBoundary label={t("设置")} resetKey={location}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
-          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}>{demoOrg ? <DemoWorkspace org={demoOrg} menu={menu}/> : <OrgPage key={p.id} id={p.id} menu={menu} />}</PageBoundary>}</Route>
+          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")} resetKey={location}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="home" menu={menu} /></PageBoundary></Route>

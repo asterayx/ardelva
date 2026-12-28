@@ -1726,12 +1726,12 @@ export class UserAgent extends DurableObject<Env> {
       if (this.demoVisitor) {
         const org = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(url.pathname);
         if (org && demoAIRequest(req.method,org[2] ?? "")) {
-          const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
-          if (org[1] !== company.id) return fail("演示组织仅供查看",403);
+          const company = await call<{id:string;joined:boolean}>(directoryStub(this.env),"/internal/ensure-demo-member",{user:this.caller()});
+          if (!company.joined || org[1] !== company.id) return fail("演示组织仅供查看",403);
           return await this.localized(await this.orgProxy(req,org[1],url), req);
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
-          return await demoRead(this.env,req,url,sid,this.userId,this.caller());
+          return await demoRead(this.env,req,url,sid,this.userId,this.caller(),anyPushConfigured(this.pushConfig()));
         // These endpoints require a server-authoritative personal library.
         if (/^\/api\/shares(?:\/|$)/.test(url.pathname) ||
             (this.localLibrary && /^\/api\/(personal|notes|tables)(?:\/|$)/.test(url.pathname)))

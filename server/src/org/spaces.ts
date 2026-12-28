@@ -710,10 +710,10 @@ export class Spaces {
       // Name filtering happens on the device. Never send personal search terms
       // to the organization. Document content is authorized again when opened.
       const templates=space==="templates";
-      const rooms = this.readableRooms(actor, manager);
+      const rooms = this.readableRooms(actor, manager || demoReader);
       if (!rooms.length) return [];
       const roomById = new Map(rooms.map(r => [r.id, r]));
-      const hidden = new Set(this.hidden(actor, manager));
+      const hidden = new Set(this.hidden(actor, manager || demoReader));
       const rows = db.exec<ItemRow & { space: string }>(
         "SELECT * FROM space_items WHERE deleted=0 AND space IN (SELECT value FROM json_each(?))" +
         (templates ? " AND kind='note' AND title LIKE '模板/%'" : "") + " ORDER BY title",
@@ -756,7 +756,7 @@ export class Spaces {
             .toArray(),
           assignments: db.exec("SELECT user_id user,group_id department FROM group_members").toArray(),
         };
-      check(orgAdmin);
+      check(orgAdmin && !demoReader);
       if(b.action!==undefined){
         // Org admins already manage group memberships in both deployment modes.
         check(manager || b.action === "assign");
@@ -776,6 +776,7 @@ export class Spaces {
     }
     if (!space) {
       if (!get) {
+        check(!demoReader, "演示知识库仅供查看", 403);
         const key = crypto.randomUUID();
         db.exec("INSERT INTO spaces VALUES(?,?,?,0,1)", key, short(b.name), actor);
         if(this.enterprise)this.createHome(key,actor);
@@ -815,9 +816,9 @@ export class Spaces {
       const ftsReady = ftsQuery ? backfillTextSearchStatus(db, "space_items", 256) === "ready" : false;
       const hits: { space: string; name: string; item: Item }[] = [];
       for (const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0 ORDER BY rowid DESC")) {
-        const level = Math.max(manager ? 0 : -1, this.rank(room, actor));
+        const level = demoReader ? 0 : Math.max(manager ? 0 : -1, this.rank(room, actor));
         if (level < 0) continue;
-        for (const item of this.search(room.id, actor, level >= 3, q, 50 - hits.length, manager, ftsReady))
+        for (const item of this.search(room.id, actor, level >= 3, q, 50 - hits.length, manager || demoReader, ftsReady))
           hits.push({ space: room.id, name: room.name, item });
         if (hits.length >= 50) break;
       }
