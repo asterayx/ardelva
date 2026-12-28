@@ -1285,4 +1285,231 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       useHuddleStore.getState().setIncomingCalls([]);
     }
   });
+
+  it("R9-P1-02, R9-P2-01, R9-P2-02 & R9-P2-03: full-history re-invite upgrade, StaleChannelRequestError on late 403/404, same-ID re-join & summary protection in loadChannels, and WS-only pre-snapshot read guard", async () => {
+    const { ImAPI, StaleChannelRequestError, imDrafts, useImStore } = await import("../web/lib/im");
+    const { APIError } = await import("../web/lib/api");
+    const { useHuddleStore } = await import("../web/lib/huddle");
+
+    const origState = ImAPI.state;
+    const origMessages = ImAPI.messages;
+    const origChannels = ImAPI.channels;
+
+    const makeCh = (id: string, lastSeq = 0, extra: Record<string, unknown> = {}) => ({
+      id,
+      kind: "group" as const,
+      name: `Ch ${id}`,
+      announcement: "",
+      allowBotRelay: false,
+      memberCount: 2,
+      lastSeq,
+      lastMsgAt: 1000 + lastSeq,
+      lastPreview: "",
+      readSeq: 0,
+      unreadCount: 0,
+      mentionCount: 0,
+      muted: false,
+      pinned: false,
+      myRole: "member" as const,
+      archivedAt: null,
+      activeMeetingId: null,
+      ...extra,
+    });
+    const makeMsg = (seq: number, extra: Record<string, unknown> = {}) => ({
+      id: `m-${seq}`,
+      seq,
+      senderId: "u:a",
+      senderType: "user" as const,
+      senderName: "Alice",
+      senderAvatar: "",
+      kind: "text" as const,
+      content: `msg-${seq}`,
+      attachments: [],
+      mentions: [],
+      replyToId: null,
+      replyToPreview: null,
+      reactions: [],
+      editedAt: null,
+      recalledAt: null,
+      recalledBy: null,
+      mutationSeq: 0,
+      clientMsgId: null,
+      createdAt: 1000 + seq,
+      ...extra,
+    });
+
+    try {
+      // 1. R9-P1-02：A -> B -> A 期间从隐藏历史（joinedAt=1, visibleFromSeq=51）被重邀为允许查看全部历史（joinedAt=2000, visibleFromSeq=0），
+      // 新授权必须正常加载并更新元数据，同时清空旧任期草稿；若旧授权迟到仍必须被拒绝
+      useImStore.getState().reset();
+      imDrafts.clearAll();
+      useImStore.getState().setOrg("o-A");
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-hist", 60),
+        members: [],
+        messages: [makeMsg(51), makeMsg(52)],
+        hasMore: false,
+        lastMutationSeq: 1,
+        visibleFromSeq: 51,
+        membershipJoinedAt: 1,
+        memberEpoch: 1,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().openChannel("o-A", "ch-hist");
+      const dkHist = imDrafts.keyFor("u1", "o-A", "ch-hist");
+      imDrafts.set(dkHist, {
+        draft: "old-tenure-draft",
+        replyTo: null,
+        editing: null,
+        pendingFiles: [],
+        pickedMentions: [],
+        pendingClientMsgId: null,
+        pendingPayloadKey: null,
+        version: 1,
+        membershipJoinedAt: 1,
+        memberEpoch: 1,
+        visibleFromSeq: 51,
+      });
+      // 切换到组织 B 再切回组织 A
+      useImStore.getState().setOrg("o-B");
+      useImStore.getState().setOrg("o-A");
+      // 并发验证：新授权（joinedAt=2000, visibleFromSeq=0）先到，旧授权（joinedAt=1, visibleFromSeq=51）后到
+      let resolveOldHist!: (v: any) => void;
+      let resolveNewHist!: (v: any) => void;
+      let histIdx = 0;
+      ImAPI.state = (() => {
+        histIdx++;
+        if (histIdx === 1) return new Promise((r) => { resolveOldHist = r; });
+        return new Promise((r) => { resolveNewHist = r; });
+      }) as typeof ImAPI.state;
+      const pOldHist = useImStore.getState().openChannel("o-A", "ch-hist");
+      const pNewHist = useImStore.getState().openChannel("o-A", "ch-hist");
+      resolveNewHist({
+        channel: makeCh("ch-hist", 60),
+        members: [],
+        messages: [makeMsg(1), makeMsg(2), makeMsg(3)],
+        hasMore: false,
+        lastMutationSeq: 2,
+        visibleFromSeq: 0,
+        membershipJoinedAt: 2000,
+        memberEpoch: 1,
+      });
+      await pNewHist;
+      assert.deepEqual(useImStore.getState().messages["ch-hist"].map((m) => m.seq), [1, 2, 3], "R9-P1-02：重邀放开全部历史（visibleFromSeq=0, joinedAt=2000）必须正常加载新消息");
+      assert.equal(useImStore.getState().visibleFromSeq["ch-hist"], 0, "R9-P1-02：visibleFromSeq 应合法更新为 0");
+      assert.equal(useImStore.getState().membershipJoinedAt["ch-hist"], 2000);
+      assert.equal(imDrafts.get(dkHist), undefined, "R9-P1-02：新任期授权应清除旧任期草稿");
+      // 迟到旧授权回包不得覆盖新授权
+      resolveOldHist({
+        channel: makeCh("ch-hist", 52),
+        members: [],
+        messages: [makeMsg(51), makeMsg(52)],
+        hasMore: false,
+        lastMutationSeq: 1,
+        visibleFromSeq: 51,
+        membershipJoinedAt: 1,
+        memberEpoch: 1,
+      });
+      await pOldHist;
+      assert.deepEqual(useImStore.getState().messages["ch-hist"].map((m) => m.seq), [1, 2, 3], "R9-P1-02：迟到旧授权回包仍不得覆盖已生效的新授权");
+      assert.equal(useImStore.getState().visibleFromSeq["ch-hist"], 0);
+      assert.equal(useImStore.getState().membershipJoinedAt["ch-hist"], 2000);
+
+      // 2. R9-P2-01：迟到的旧 403 / 404 在更新请求已提交后必须抛 StaleChannelRequestError（页面可识别跳过），而当前真实 403 仍抛原始 APIError
+      for (const status of [403, 404] as const) {
+        useImStore.getState().reset();
+        useImStore.getState().setOrg("o-A");
+        let rejectStale!: (e: unknown) => void;
+        let resolveFresh!: (v: any) => void;
+        let idx = 0;
+        ImAPI.state = (() => {
+          idx++;
+          if (idx === 1) return new Promise((_, rej) => { rejectStale = rej; });
+          return new Promise((r) => { resolveFresh = r; });
+        }) as typeof ImAPI.state;
+        const pStale = useImStore.getState().openChannel("o-A", `ch-stale-${status}`);
+        const pFresh = useImStore.getState().openChannel("o-A", `ch-stale-${status}`);
+        resolveFresh({
+          channel: makeCh(`ch-stale-${status}`, 3),
+          members: [],
+          messages: [makeMsg(1), makeMsg(2), makeMsg(3)],
+          hasMore: false,
+          lastMutationSeq: 1,
+          visibleFromSeq: 0,
+          membershipJoinedAt: 2000,
+          memberEpoch: 2,
+        });
+        await pFresh;
+        rejectStale(new APIError(`stale-${status}`, status));
+        await assert.rejects(() => pStale, (e: unknown) => e instanceof StaleChannelRequestError, `R9-P2-01：迟到旧 ${status} 必须抛出 StaleChannelRequestError 避免页面误报错误`);
+        assert.equal(useImStore.getState().accessDenied[`ch-stale-${status}`], undefined);
+        assert.equal(useImStore.getState().messages[`ch-stale-${status}`].length, 3);
+      }
+      // 真实当前 403 仍抛 APIError 并设置 accessDenied
+      ImAPI.state = (async () => { throw new APIError("real-403", 403); }) as typeof ImAPI.state;
+      await assert.rejects(() => useImStore.getState().openChannel("o-A", "ch-real-403"), (e: unknown) => e instanceof APIError && e.status === 403);
+      assert.equal(useImStore.getState().accessDenied["ch-real-403"]?.status, 403);
+
+      // 3. R9-P2-02：loadChannels 在途期间（a）同 ID 频道被移除后重入，不得从列表消失；（b）已有频道收到新消息推高 lastSeq=104，迟到旧列表 lastSeq=100 不得回退摘要；（c）真正移除的旧频道仍正常淘汰
+      useImStore.getState().reset();
+      imDrafts.clearAll();
+      useImStore.getState().setOrg("o-A");
+      useImStore.getState().upsertChannel(makeCh("ch-same", 10));
+      useImStore.getState().upsertChannel(makeCh("ch-adv", 100));
+      useImStore.getState().upsertChannel(makeCh("ch-gone", 5));
+      const dkGone = imDrafts.keyFor("u1", "o-A", "ch-gone");
+      imDrafts.set(dkGone, { draft: "gone", replyTo: null, editing: null, pendingFiles: [], pickedMentions: [], pendingClientMsgId: null, pendingPayloadKey: null, version: 1 });
+      let resolveListRace!: (v: any) => void;
+      ImAPI.channels = (() => new Promise((r) => { resolveListRace = r; })) as typeof ImAPI.channels;
+      const pListRace = useImStore.getState().loadChannels("o-A");
+      // (a) ch-same 在途期间收到移除后又同 ID 重入并带新消息和草稿
+      useImStore.getState().applyEvent("o-A", { type: "channel_removed", channelId: "ch-same" });
+      useImStore.getState().upsertChannel(makeCh("ch-same", 25, { name: "Rejoined Same" }));
+      useImStore.getState().applyEvent("o-A", { type: "message_new", channelId: "ch-same", message: makeMsg(25) });
+      const dkSame = imDrafts.keyFor("u1", "o-A", "ch-same");
+      imDrafts.set(dkSame, { draft: "rejoined-draft", replyTo: null, editing: null, pendingFiles: [], pickedMentions: [], pendingClientMsgId: null, pendingPayloadKey: null, version: 1 });
+      // (b) ch-adv 在途期间收到第 104 条新消息，摘要推进到 104
+      useImStore.getState().applyEvent("o-A", { type: "message_new", channelId: "ch-adv", message: makeMsg(104) });
+      // 较早的列表响应随后到达（含旧 ch-same 和旧 lastSeq=100 的 ch-adv，且不含已移除的 ch-gone）
+      resolveListRace({
+        channels: [makeCh("ch-same", 10, { name: "Old Same" }), makeCh("ch-adv", 100)],
+        onlineUserIds: [],
+        totalUnread: 0,
+      });
+      await pListRace;
+      const sameEntry = useImStore.getState().channels.find((c) => c.id === "ch-same");
+      assert.equal(sameEntry?.name, "Rejoined Same", "R9-P2-02：同 ID 频道重入后绝不得从列表消失或被旧摘要覆盖");
+      assert.equal(imDrafts.get(dkSame)?.draft, "rejoined-draft");
+      assert.equal(useImStore.getState().channels.find((c) => c.id === "ch-adv")?.lastSeq, 104, "R9-P2-02：迟到旧列表不得把 ch-adv 摘要从 104 回退到 100");
+      assert.equal(useImStore.getState().channels.some((c) => c.id === "ch-gone"), false, "R9-P2-02：真正移除的旧频道仍应淘汰");
+      assert.equal(imDrafts.get(dkGone), undefined);
+
+      // 4. R9-P2-03：首次权威快照完成前（lastMutationSeq 未建立），仅收到 WS 第 102 条消息绝不得将 contiguousSeq 推进为 102
+      useImStore.getState().reset();
+      useImStore.getState().setOrg("o-A");
+      useImStore.getState().upsertChannel(makeCh("ch-pre", 100, { readSeq: 100 }));
+      useImStore.getState().applyEvent("o-A", { type: "message_new", channelId: "ch-pre", message: makeMsg(102) });
+      assert.equal(useImStore.getState().lastMutationSeq["ch-pre"], undefined);
+      assert.equal(useImStore.getState().contiguousSeq["ch-pre"], undefined, "R9-P2-03：首次权威快照完成前，WS-only 消息不得推进 contiguousSeq 导致越过 101 提前标已读");
+      // 首次权威 /state 确认 100..102 连续后，contiguousSeq 才推进至 102
+      ImAPI.state = (async () => ({
+        channel: makeCh("ch-pre", 102, { readSeq: 100 }),
+        members: [],
+        messages: [makeMsg(100), makeMsg(101), makeMsg(102)],
+        hasMore: false,
+        lastMutationSeq: 0,
+        visibleFromSeq: 0,
+        membershipJoinedAt: 1000,
+        memberEpoch: 1,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().openChannel("o-A", "ch-pre");
+      assert.equal(useImStore.getState().contiguousSeq["ch-pre"], 102, "R9-P2-03：首次权威快照返回后才推进连续水位至 102");
+    } finally {
+      ImAPI.state = origState;
+      ImAPI.messages = origMessages;
+      ImAPI.channels = origChannels;
+      imDrafts.clearAll();
+      useImStore.getState().reset();
+      useHuddleStore.getState().setIncomingCalls([]);
+    }
+  });
 });

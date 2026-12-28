@@ -200,6 +200,48 @@ export interface ImChannelAuthMeta {
   memberEpoch: number;
 }
 
+/** R9-P2-01：标识已被更新请求或新授权代次取代的过期请求异常，页面 .catch() 据此跳过误报错误 */
+export class StaleChannelRequestError extends Error {
+  readonly stale = true;
+  constructor(message = "stale channel request") {
+    super(message);
+    this.name = "StaleChannelRequestError";
+  }
+}
+
+/** R9-P1-02：在当前缓存与跨组织已知授权元数据之间选取较新的成员授权，避免跨任期误合并不同任期的 visibleFromSeq */
+function resolvePrevAuthMeta(current: ImChannelAuthMeta, known: ImChannelAuthMeta | undefined): ImChannelAuthMeta {
+  if (!known) return current;
+  const curHas = current.memberEpoch > 0 || current.membershipJoinedAt > 0 || current.visibleFromSeq > 0;
+  if (!curHas) return known;
+  if (current.memberEpoch > 0 && known.memberEpoch > 0 && current.memberEpoch !== known.memberEpoch) {
+    return current.memberEpoch > known.memberEpoch ? current : known;
+  }
+  if (current.membershipJoinedAt > 0 && known.membershipJoinedAt > 0 && current.membershipJoinedAt !== known.membershipJoinedAt) {
+    return current.membershipJoinedAt > known.membershipJoinedAt ? current : known;
+  }
+  return {
+    visibleFromSeq: Math.max(current.visibleFromSeq, known.visibleFromSeq),
+    membershipJoinedAt: Math.max(current.membershipJoinedAt, known.membershipJoinedAt),
+    memberEpoch: Math.max(current.memberEpoch, known.memberEpoch),
+  };
+}
+
+/** R9-P1-02：先比较 memberEpoch 与 membershipJoinedAt 判定任期先后；新授权允许合法放宽 visibleFromSeq（如 showHistory=true 设为 0），仅在同一授权内拒绝水位回退 */
+function compareChannelAuth(prev: ImChannelAuthMeta, srv: ImChannelAuthMeta): "stale" | "upgraded" | "same" {
+  if (prev.memberEpoch > 0 && srv.memberEpoch > 0) {
+    if (srv.memberEpoch < prev.memberEpoch) return "stale";
+    if (srv.memberEpoch > prev.memberEpoch) return "upgraded";
+  }
+  if (prev.membershipJoinedAt > 0 && srv.membershipJoinedAt > 0) {
+    if (srv.membershipJoinedAt < prev.membershipJoinedAt) return "stale";
+    if (srv.membershipJoinedAt > prev.membershipJoinedAt) return "upgraded";
+  }
+  if (prev.visibleFromSeq > 0 && srv.visibleFromSeq < prev.visibleFromSeq) return "stale";
+  if (srv.visibleFromSeq > prev.visibleFromSeq) return "upgraded";
+  return "same";
+}
+
 /** R6-P1-03 / R7-P1-04：按 (userId, orgId, channelId) 持久化草稿以支持多组织 A→B→A 切换恢复，并携带成员授权元数据用于跨组织切回校验 */
 export interface ImChannelComposerDraft {
   draft: string;
@@ -508,8 +550,6 @@ export const useImStore = create<ImState>((set, get) => ({
     const cur = get();
     if (cur.orgId !== orgId || cur.orgEpoch !== reqOrgEpoch || myReqSeq < committedChannelsSeq) return;
     committedChannelsSeq = myReqSeq;
-    // P2-02：过滤在途期间已收到 channel_removed（channelEpoch 递增）的旧列表频道与响铃，防止被移除频道回弹
-    const filtered = res.channels.filter(c => (cur.channelEpoch[c.id] ?? 0) === (epochSnapshot[c.id] ?? 0));
     const authoritativeIds = new Set(res.channels.map(c => c.id));
     // R6-P1-02 / R7-P2-01：仅淘汰请求发起前已存在、在途期间未被新建/更新且权威列表中已消失的频道
     const removedIds: string[] = [];
@@ -523,13 +563,33 @@ export const useImStore = create<ImState>((set, get) => ({
       }
     }
     const removedSet = new Set(removedIds);
-    // R7-P2-01：保留在途期间新建/重入/更新的本地频道，防止被较早列表快照抹掉
-    const preservedNew = cur.channels.filter(c =>
-      !authoritativeIds.has(c.id)
-      && !removedSet.has(c.id)
-      && (!startCandidateIds.has(c.id) || (cur.channelTouchVersion[c.id] ?? 0) !== (touchSnapshot[c.id] ?? 0))
-    );
-    const channels = sortChannels([...filtered, ...preservedNew]);
+    // R9-P2-02：合并权威列表与本地在途更新/重入频道：
+    // 1) 若某频道在途期间代次发生变化（例如被移除后又同 ID 重入），忽略旧列表项，并保留 cur.channels 中新授权后的频道项；
+    // 2) 若某频道在途期间被本地更新（channelTouchVersion 变化），若本地摘要更新（lastSeq/updatedAt 更高），避免旧列表摘要回退覆盖。
+    const curById = new Map(cur.channels.map(c => [c.id, c]));
+    const mergedById = new Map<string, ImChannelSummary>();
+    const acceptedFromServer: ImChannelSummary[] = [];
+    for (const c of res.channels) {
+      if ((cur.channelEpoch[c.id] ?? 0) !== (epochSnapshot[c.id] ?? 0)) continue;
+      acceptedFromServer.push(c);
+      const local = curById.get(c.id);
+      const touchedDuringReq = (cur.channelTouchVersion[c.id] ?? 0) !== (touchSnapshot[c.id] ?? 0);
+      if (local && touchedDuringReq && (local.lastSeq > c.lastSeq || (local.lastSeq === c.lastSeq && local.lastMsgAt > c.lastMsgAt))) {
+        mergedById.set(c.id, local);
+      } else {
+        mergedById.set(c.id, c);
+      }
+    }
+    for (const local of cur.channels) {
+      if (removedSet.has(local.id) || mergedById.has(local.id)) continue;
+      // 在途期间新建、同 ID 重入（epoch 变更后经 upsertChannel/openChannel 写回）或更新的频道必须保留
+      const epochChanged = (cur.channelEpoch[local.id] ?? 0) !== (epochSnapshot[local.id] ?? 0);
+      const touchChanged = (cur.channelTouchVersion[local.id] ?? 0) !== (touchSnapshot[local.id] ?? 0);
+      if (!startCandidateIds.has(local.id) || epochChanged || touchChanged) {
+        mergedById.set(local.id, local);
+      }
+    }
+    const channels = sortChannels([...mergedById.values()]);
     for (const id of removedIds) {
       useHuddleStore.getState().setChannelMeeting(id, null);
       imDrafts.clearChannel(orgId, id);
@@ -541,7 +601,7 @@ export const useImStore = create<ImState>((set, get) => ({
       const nextAuthEpoch = removedIds.length ? { ...s.channelAuthEpoch } : s.channelAuthEpoch;
       const nextKnownAuth = removedIds.length ? { ...s.knownAuthMeta } : s.knownAuthMeta;
       let nextDenied = s.accessDenied;
-      for (const c of filtered) {
+      for (const c of acceptedFromServer) {
         if (c.id in nextDenied) nextDenied = omitKey(nextDenied, c.id);
       }
       if (removedIds.length) {
@@ -620,7 +680,9 @@ export const useImStore = create<ImState>((set, get) => ({
     try {
       res = await ImAPI.state(orgId, chId, 50);
     } catch (e) {
-      if (e instanceof APIError && (e.status === 403 || e.status === 404) && isFresh()) {
+      // R9-P2-01：若该请求已被更新的成功请求或新授权代次取代，抛 StaleChannelRequestError 防止迟到旧 403/404 污染页面错误状态
+      if (!isFresh()) throw new StaleChannelRequestError();
+      if (e instanceof APIError && (e.status === 403 || e.status === 404)) {
         get().evictChannel(orgId, chId, { deniedStatus: e.status, deniedMessage: e.message });
       }
       throw e;
@@ -637,25 +699,23 @@ export const useImStore = create<ImState>((set, get) => ({
       memberEpoch: serverMemberEpoch,
     };
     set(s => {
-      // R7-P1-03：双重防护——对比当前缓存与跨组织已知成员授权元数据，拒绝乱序/回退的旧授权 /state 回包
-      const known = s.knownAuthMeta[authKey];
-      const prevVisibleFrom = Math.max(s.visibleFromSeq[chId] ?? 0, known?.visibleFromSeq ?? 0);
-      const prevJoinedAt = Math.max(s.membershipJoinedAt[chId] ?? 0, known?.membershipJoinedAt ?? 0);
-      const prevMemberEpoch = Math.max(s.memberEpoch[chId] ?? 0, known?.memberEpoch ?? 0);
-      const isStaleMembership =
-        (prevJoinedAt > 0 && serverJoinedAt > 0 && serverJoinedAt < prevJoinedAt)
-        || (prevMemberEpoch > 0 && serverMemberEpoch > 0 && serverMemberEpoch < prevMemberEpoch)
-        || (prevVisibleFrom > 0 && serverVisibleFrom < prevVisibleFrom);
-      if (isStaleMembership) {
+      // R7-P1-03 / R9-P1-02：先比较成员任期与加入时间，新授权合法允许放宽可见历史（如 showHistory=true 将 visibleFromSeq 设为 0），仅在同一任期内拒绝回退
+      const prevAuth = resolvePrevAuthMeta(
+        {
+          visibleFromSeq: s.visibleFromSeq[chId] ?? 0,
+          membershipJoinedAt: s.membershipJoinedAt[chId] ?? 0,
+          memberEpoch: s.memberEpoch[chId] ?? 0,
+        },
+        s.knownAuthMeta[authKey],
+      );
+      const authCmp = compareChannelAuth(prevAuth, serverAuthMeta);
+      if (authCmp === "stale") {
         staleRejected = true;
         return s;
       }
 
       const prevMsgs = s.messages[chId] ?? [];
-      const membershipChanged =
-        serverVisibleFrom > prevVisibleFrom
-        || (prevJoinedAt > 0 && serverJoinedAt > 0 && serverJoinedAt > prevJoinedAt)
-        || (prevMemberEpoch > 0 && serverMemberEpoch > 0 && serverMemberEpoch > prevMemberEpoch);
+      const membershipChanged = authCmp === "upgraded";
       // R7-P1-04：无论 prevMsgs 是否因切组织被清空，均按服务端权威成员边界校验草稿
       const draftInvalidated = membershipChanged
         ? (imDrafts.clearChannel(orgId, chId), true)
@@ -729,8 +789,8 @@ export const useImStore = create<ImState>((set, get) => ({
           ...s.knownAuthMeta,
           [authKey]: {
             visibleFromSeq: Math.max(serverVisibleFrom, 0),
-            membershipJoinedAt: serverJoinedAt || prevJoinedAt,
-            memberEpoch: serverMemberEpoch || prevMemberEpoch,
+            membershipJoinedAt: serverJoinedAt || prevAuth.membershipJoinedAt,
+            memberEpoch: serverMemberEpoch || prevAuth.memberEpoch,
           },
         },
         accessDenied: omitKey(s.accessDenied, chId),
@@ -793,7 +853,8 @@ export const useImStore = create<ImState>((set, get) => ({
         && (s.channelAuthEpoch[authKey] ?? 0) === reqAuthEpoch;
     };
     const cur = get().messages[chId] ?? [];
-    const startSeq = get().contiguousSeq[chId] ?? cur[cur.length - 1]?.seq ?? 0;
+    const isHydrated = get().lastMutationSeq[chId] !== undefined;
+    const startSeq = isHydrated ? (get().contiguousSeq[chId] ?? cur[cur.length - 1]?.seq ?? 0) : 0;
     if (!startSeq) {
       await get().openChannel(orgId, chId);
       return;
@@ -936,27 +997,28 @@ export const useImStore = create<ImState>((set, get) => ({
         const srvVisible = snap.visibleFromSeq ?? 0;
         const srvJoined = snap.membershipJoinedAt ?? 0;
         const srvMemberEpoch = snap.memberEpoch ?? 0;
+        const srvAuthMeta: ImChannelAuthMeta = {
+          visibleFromSeq: srvVisible,
+          membershipJoinedAt: srvJoined,
+          memberEpoch: srvMemberEpoch,
+        };
         set(s => {
-          const known = s.knownAuthMeta[authKey];
-          const prevVisible = Math.max(s.visibleFromSeq[chId] ?? 0, known?.visibleFromSeq ?? 0);
-          const prevJoined = Math.max(s.membershipJoinedAt[chId] ?? 0, known?.membershipJoinedAt ?? 0);
-          const prevEpoch = Math.max(s.memberEpoch[chId] ?? 0, known?.memberEpoch ?? 0);
-          const isStaleMembership =
-            (prevJoined > 0 && srvJoined > 0 && srvJoined < prevJoined)
-            || (prevEpoch > 0 && srvMemberEpoch > 0 && srvMemberEpoch < prevEpoch)
-            || (prevVisible > 0 && srvVisible < prevVisible);
-          if (isStaleMembership) return s;
+          // R9-P1-02：与 openChannel 统一使用 resolvePrevAuthMeta + compareChannelAuth，允许新授权合法放宽 visibleFromSeq
+          const prevAuth = resolvePrevAuthMeta(
+            {
+              visibleFromSeq: s.visibleFromSeq[chId] ?? 0,
+              membershipJoinedAt: s.membershipJoinedAt[chId] ?? 0,
+              memberEpoch: s.memberEpoch[chId] ?? 0,
+            },
+            s.knownAuthMeta[authKey],
+          );
+          const authCmp = compareChannelAuth(prevAuth, srvAuthMeta);
+          if (authCmp === "stale") return s;
 
-          const changed = srvVisible > prevVisible
-            || (prevJoined > 0 && srvJoined > 0 && srvJoined > prevJoined)
-            || (prevEpoch > 0 && srvMemberEpoch > 0 && srvMemberEpoch > prevEpoch);
+          const changed = authCmp === "upgraded";
           const draftInvalidated = changed
             ? (imDrafts.clearChannel(orgId, chId), true)
-            : imDrafts.validateAuth(orgId, chId, {
-                visibleFromSeq: srvVisible,
-                membershipJoinedAt: srvJoined,
-                memberEpoch: srvMemberEpoch,
-              });
+            : imDrafts.validateAuth(orgId, chId, srvAuthMeta);
           const baseMsgs = changed ? [] : (srvVisible > 0 ? (s.messages[chId] ?? []).filter(m => m.seq >= srvVisible) : (s.messages[chId] ?? []));
           const prevContig = changed ? 0 : Math.max(s.contiguousSeq[chId] ?? 0, cursor);
           const firstSnapSeq = snap.messages[0]?.seq ?? 0;
@@ -978,12 +1040,13 @@ export const useImStore = create<ImState>((set, get) => ({
             visibleFromSeq: { ...s.visibleFromSeq, [chId]: Math.max(srvVisible, 0) },
             membershipJoinedAt: srvJoined > 0 ? { ...s.membershipJoinedAt, [chId]: srvJoined } : s.membershipJoinedAt,
             memberEpoch: srvMemberEpoch > 0 ? { ...s.memberEpoch, [chId]: srvMemberEpoch } : s.memberEpoch,
+            channelTouchVersion: { ...s.channelTouchVersion, [chId]: (s.channelTouchVersion[chId] ?? 0) + 1 },
             knownAuthMeta: {
               ...s.knownAuthMeta,
               [authKey]: {
                 visibleFromSeq: Math.max(srvVisible, 0),
-                membershipJoinedAt: srvJoined || prevJoined,
-                memberEpoch: srvMemberEpoch || prevEpoch,
+                membershipJoinedAt: srvJoined || prevAuth.membershipJoinedAt,
+                memberEpoch: srvMemberEpoch || prevAuth.memberEpoch,
               },
             },
             ...(changed
@@ -1053,18 +1116,32 @@ export const useImStore = create<ImState>((set, get) => ({
           const curStream = s.botStreams[ev.channelId];
           const clearStream = curStream && curStream.botActorId === ev.message.senderId;
           const merged = mergeMessages(s.messages[ev.channelId] ?? [], [ev.message]);
+          // R9-P2-03：首次权威快照完成前（lastMutationSeq 未建立），绝不凭首条 WS 消息推进 contiguousSeq，避免越过缺失消息提前标已读
+          const isHydrated = s.lastMutationSeq[ev.channelId] !== undefined;
           const prevContig = s.contiguousSeq[ev.channelId];
-          const hasGap = prevContig !== undefined && prevContig > 0 && ev.message.seq > prevContig + 1;
-          const nextContig = prevContig === undefined
-            ? ev.message.seq
-            : computeContiguousSeq(merged, prevContig);
-          const stillHasGap = hasGap || (merged.length > 0 && merged[merged.length - 1].seq > nextContig);
+          const hasGap = isHydrated && prevContig !== undefined && prevContig > 0 && ev.message.seq > prevContig + 1;
+          const nextContig = isHydrated
+            ? (prevContig === undefined ? ev.message.seq : computeContiguousSeq(merged, prevContig))
+            : undefined;
+          const stillHasGap = isHydrated && (hasGap || (merged.length > 0 && nextContig !== undefined && merged[merged.length - 1].seq > nextContig));
+          // R9-P2-02：同步更新频道摘要 lastSeq，配合 channelTouchVersion 防止在途旧列表把最新摘要回退到旧序号
+          let nextChannels = s.channels;
+          const chIdx = s.channels.findIndex(c => c.id === ev.channelId);
+          if (chIdx >= 0 && ev.message.seq > s.channels[chIdx].lastSeq) {
+            const updatedCh: ImChannelSummary = {
+              ...s.channels[chIdx],
+              lastSeq: ev.message.seq,
+              lastMsgAt: Math.max(s.channels[chIdx].lastMsgAt, ev.message.createdAt),
+            };
+            nextChannels = sortChannels([...s.channels.slice(0, chIdx), updatedCh, ...s.channels.slice(chIdx + 1)]);
+          }
           return {
+            ...(nextChannels !== s.channels ? { channels: nextChannels } : {}),
             messages: {
               ...s.messages,
               [ev.channelId]: merged,
             },
-            contiguousSeq: { ...s.contiguousSeq, [ev.channelId]: nextContig },
+            ...(nextContig !== undefined ? { contiguousSeq: { ...s.contiguousSeq, [ev.channelId]: nextContig } } : {}),
             syncGap: { ...s.syncGap, [ev.channelId]: s.syncGap[ev.channelId] || stillHasGap },
             channelTouchVersion: { ...s.channelTouchVersion, [ev.channelId]: (s.channelTouchVersion[ev.channelId] ?? 0) + 1 },
             ...(stillHasGap
