@@ -48,6 +48,34 @@ export function reportNativeCallResult(meetingId: string, ok: boolean, error?: s
   } catch { /* 非原生容器忽略 */ }
 }
 
+const cancelledMeetings = new Map<string, number>();
+
+export function isCallCancelled(meetingId: string): boolean {
+  const exp = cancelledMeetings.get(meetingId);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    cancelledMeetings.delete(meetingId);
+    return false;
+  }
+  return true;
+}
+
+export function cancelNativeCall(meetingId: string): void {
+  if (!meetingId) return;
+  cancelledMeetings.set(meetingId, Date.now() + 60_000);
+  const st = useHuddleStore.getState();
+  if (st.activeCall?.meeting.id === meetingId) {
+    void st.leaveCall();
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("ardelva-call-cancel", (ev: Event) => {
+    const detail = (ev as CustomEvent<{ meetingId?: string }>).detail;
+    if (detail?.meetingId) cancelNativeCall(detail.meetingId);
+  });
+}
+
 export const HuddleAPI = {
   rtcStatus: (orgId: string) =>
     api<{ configured: boolean; provider: string | null; source: string | null }>("GET", base(orgId, "/rtc-status")),
@@ -175,6 +203,10 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
   },
 
   async joinCall(orgId, chId, channelName, meetingId, initialVideo = false, answerTicket) {
+    // P1-12：若原生 CallKit 接听已超时取消，阻止迟到的 Web 自动入房
+    if (answerTicket && isCallCancelled(meetingId)) {
+      throw new Error("通话接听已超时取消");
+    }
     const prev = get().activeCall;
     if (prev && prev.meeting.id === meetingId) {
       set({ activeCall: { ...prev, minimized: false } });
@@ -182,6 +214,10 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
     }
     // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
     const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
+    if (answerTicket && isCallCancelled(meetingId)) {
+      await HuddleAPI.leave(orgId, chId, meetingId).catch(() => undefined);
+      throw new Error("通话接听已超时取消");
+    }
     const currentPrev = get().activeCall;
     if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
       await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id).catch(() => undefined);

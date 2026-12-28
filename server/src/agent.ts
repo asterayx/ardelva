@@ -219,9 +219,30 @@ export class UserAgent extends DurableObject<Env> {
         resolved_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS assistant_inbox_status_created ON assistant_inbox(status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS assistant_inbox_todos (
+        inbox_id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_revoke_outbox (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        org_id TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_revoke_outbox_next ON session_revoke_outbox(next_at);
     `);
-    try { this.ctx.storage.sql.exec("ALTER TABLE assistant_inbox ADD COLUMN dedup_key TEXT"); } catch {}
-    try { this.ctx.storage.sql.exec("ALTER TABLE assistant_inbox ADD COLUMN processing_at INTEGER"); } catch {}
+    for (const col of [
+      "ALTER TABLE assistant_inbox ADD COLUMN dedup_key TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN processing_at INTEGER",
+      "ALTER TABLE assistant_inbox ADD COLUMN claim_token TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN source_msg_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN bot_actor_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN audience_json TEXT",
+    ]) {
+      try { this.ctx.storage.sql.exec(col); } catch {}
+    }
     this.ctx.storage.sql.exec(
       "CREATE UNIQUE INDEX IF NOT EXISTS assistant_inbox_dedup ON assistant_inbox(dedup_key) WHERE dedup_key IS NOT NULL",
     );
@@ -1264,6 +1285,32 @@ export class UserAgent extends DurableObject<Env> {
     await this.dispatchToDevices(devices, kind, title, body, extra, ttlSec);
   }
 
+  /** R3-P1-03：助理待确认审批箱专用离线推送——按审批条目所有权与组织在职资格校验，不要求主人本人是原私聊房间成员，落地直达审批箱 */
+  private async pushAssistantInbox(orgId: string, inboxId: string, title: string, body: string) {
+    if (!this.accountConfirmed() || !orgId || !inboxId || !this.userId) return;
+    if (!this.store.devices().length) return;
+    const exists = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM assistant_inbox WHERE id = ? AND org_id = ?", inboxId, orgId)
+      .toArray()[0];
+    if (!exists) return;
+    if (this.env.ORG) {
+      const orgAccess = await call<{ active?: boolean }>(
+        orgStub(this.env, orgId),
+        "/internal/im-access",
+        { userId: this.userId },
+      ).catch(() => null);
+      if (!orgAccess?.active) return;
+    }
+    const path = `/team/${encodeURIComponent(orgId)}/contacts`;
+    const extra: Record<string, string> = {
+      kind: "assistant_inbox",
+      orgId,
+      inboxId,
+      path,
+    };
+    await this.dispatchToDevices(this.store.devices(), "im", title, body, extra);
+  }
+
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
 
   private timeZone(): string {
@@ -1417,7 +1464,8 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
-    for (const sid of this.sessions.expired()) this.revokeSession(sid);
+    this.revokeExpiredSessions();
+    await this.flushSessionRevokeOutbox().catch((e) => console.error("session revoke outbox", e));
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
     // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
     try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
@@ -1487,8 +1535,9 @@ export class UserAgent extends DurableObject<Env> {
       const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
+      const nextSessionRevoke = this.nextSessionRevokeAt();
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.sessions.nextExpiry() ?? Infinity, nextSessionRevoke ?? Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1653,6 +1702,7 @@ export class UserAgent extends DurableObject<Env> {
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
       if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
+        if (this.sessions.isExpired(sid)) this.revokeSession(sid);
         return fail("登录已失效，请重新登录", 401);
       }
       verified = true;
@@ -1793,15 +1843,21 @@ export class UserAgent extends DurableObject<Env> {
       }
       case "/internal/session": {
         saveProfile(b.profile);
+        this.revokeExpiredSessions();
         const { token } = await this.sessions.create(String(b.platform ?? "web"), String(b.name ?? ""));
         return json({ token });
       }
       case "/internal/auth-code": {
         saveProfile(b.profile);
-        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone")) });
+        const boundPlatform = ["ios", "mac", "windows", "android"].includes(String(b.platform ?? ""))
+          ? String(b.platform)
+          : "ios";
+        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone"), boundPlatform) });
       }
       case "/internal/redeem": {
-        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, ["mac", "windows", "android"].includes(b.platform) ? String(b.platform) : "ios");
+        this.revokeExpiredSessions();
+        const reqPlatform = b.platform !== undefined ? String(b.platform) : undefined;
+        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, reqPlatform);
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
@@ -1830,7 +1886,9 @@ export class UserAgent extends DurableObject<Env> {
         return "error" in r ? fail(this.trError(r.error), 400) : json(r);
       }
       case "/internal/logout": {
-        if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
+        const sid = String(b.sessionId ?? "");
+        const secret = String(b.secret ?? "");
+        if (await this.sessions.verify(sid, secret) || this.sessions.isExpired(sid)) this.revokeSession(sid);
         return json({ ok: true });
       }
       case "/internal/verify-session": {
@@ -1853,7 +1911,10 @@ export class UserAgent extends DurableObject<Env> {
           });
         }
         if (!this.userId || (isTestSession(sid) && !this.demoVisitor)) return fail("登录已失效，请重新登录", 401);
-        if (!(await this.sessions.verify(sid, secret))) return fail("登录已失效，请重新登录", 401);
+        if (!(await this.sessions.verify(sid, secret))) {
+          if (this.sessions.isExpired(sid)) this.revokeSession(sid);
+          return fail("登录已失效，请重新登录", 401);
+        }
         return json({
           ok: true,
           caller: this.caller(),
@@ -1885,9 +1946,8 @@ export class UserAgent extends DurableObject<Env> {
         return json({ ok: true });
       }
       case "/internal/assistant-freebusy": {
-        // D10：严格只返回 { start, end, busy: true } 忙闲时段，绝不泄露事件标题、地点、描述或参与者
-        const tz = this.timeZone();
-        if (!this.accountConfirmed()) return json({ slots: [] as FreeBusySlot[], timeZone: tz });
+        // D10：严格只返回最小字段 { slots: [{ start, end, busy: true }] }，绝不返回事件标题、地点、参与者或时区等额外个人信息
+        if (!this.accountConfirmed()) return json({ slots: [] as FreeBusySlot[] });
         const now = Date.now();
         const rawFrom = Number(b.from);
         const rawTo = Number(b.to);
@@ -1909,7 +1969,7 @@ export class UserAgent extends DurableObject<Env> {
           if (last && s <= last.end) last.end = Math.max(last.end, e);
           else merged.push({ start: s, end: e, busy: true });
         }
-        return json({ slots: merged, timeZone: tz });
+        return json({ slots: merged });
       }
       case "/internal/assistant-inbox": {
         // D10：同事通过助理请求记录待办/转达留言时，仅写入本人的待确认收件箱，绝不自动写入个人笔记或待办
@@ -1923,6 +1983,12 @@ export class UserAgent extends DurableObject<Env> {
         const detail = String(b.detail ?? "").trim().slice(0, 1000);
         const rawDue = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due.trim()) ? b.due.trim() : null;
         const dedupKey = typeof b.dedupKey === "string" && b.dedupKey.trim() ? b.dedupKey.trim().slice(0, 128) : null;
+        const sourceMsgId = typeof b.sourceMsgId === "string" && b.sourceMsgId.trim() ? b.sourceMsgId.trim().slice(0, 128) : null;
+        const botActorId = typeof b.botActorId === "string" && b.botActorId.trim() ? b.botActorId.trim().slice(0, 128) : null;
+        const audienceList = Array.isArray(b.audience)
+          ? [...new Set(b.audience.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 500))].sort()
+          : null;
+        const audienceJson = audienceList ? JSON.stringify(audienceList) : null;
         if (!orgId || !channelId || !fromUserId || !title) return fail("缺少必要字段", 400);
         if (dedupKey) {
           const dup = this.ctx.storage.sql
@@ -1933,7 +1999,7 @@ export class UserAgent extends DurableObject<Env> {
               item: {
                 id: dup.id, orgId: dup.org_id, channelId: dup.channel_id,
                 fromUserId: dup.from_user_id, fromName: dup.from_name, kind: dup.kind,
-                title: dup.title, detail: dup.detail, due: dup.due, status: dup.status,
+                title: dup.title, detail: dup.detail, due: dup.due, status: dup.status === "processing" ? "pending" : dup.status,
                 noteId: dup.note_id, createdAt: dup.created_at, resolvedAt: dup.resolved_at,
               },
               deduplicated: true,
@@ -1947,9 +2013,9 @@ export class UserAgent extends DurableObject<Env> {
         const id = "ib_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
         const now = Date.now();
         this.ctx.storage.sql.exec(
-          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, created_at, resolved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL)`,
-          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, now,
+          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, source_msg_id, bot_actor_id, audience_json, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, NULL)`,
+          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, sourceMsgId, botActorId, audienceJson, now,
         );
         const item: AssistantInboxItem = {
           id,
@@ -1967,11 +2033,95 @@ export class UserAgent extends DurableObject<Env> {
           resolvedAt: null,
         };
         this.emit({ type: "assistant_inbox_changed", item }, false);
-        this.ctx.waitUntil(this.pushIm(orgId, channelId, `${fromName} 发来一条助理转达`, title));
+        // R3-P1-03：走审批箱专用推送入口（校验条目所有权与组织在职，不要求主人是原私聊成员，落地直达审批箱）
+        this.ctx.waitUntil(this.pushAssistantInbox(orgId, id, `${fromName} 发来一条助理转达`, title));
         return json({ item }, 201);
       }
     }
     return fail("not found", 404);
+  }
+
+  /** CI-01 / P1-13：统一固定期限与空闲期限过期会话，全部经由 revokeSession 清理父子会话、设备、WS 4001 与 Hub/RTC */
+  private revokeExpiredSessions() {
+    const expiredIds = new Set([...this.sessions.expired(), ...this.sessions.idleExpired()]);
+    for (const sid of expiredIds) this.revokeSession(sid);
+  }
+
+  private nextSessionRevokeAt(): number | null {
+    return this.ctx.storage.sql
+      .exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM session_revoke_outbox")
+      .one().at;
+  }
+
+  private async flushSessionRevokeOutbox() {
+    if (!this.env.ORG_HUB || !this.userId) {
+      this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox");
+      return;
+    }
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; session_id: string; org_id: string; attempts: number; next_at: number }>(
+        "SELECT * FROM session_revoke_outbox WHERE next_at <= ? ORDER BY next_at ASC LIMIT 20",
+        now,
+      )
+      .toArray();
+    let hasPending = false;
+    for (const row of rows) {
+      try {
+        if (row.org_id === "*") {
+          const ids = new Set<string>((this.store.overlay()?.orgs ?? []).map((o) => o.id));
+          if (this.env.DIRECTORY) {
+            const r = await call<{ orgs?: OrgSummary[] }>(
+              directoryStub(this.env),
+              "/internal/me",
+              { user: this.caller() },
+            );
+            for (const o of r?.orgs ?? []) ids.add(o.id);
+          }
+          for (const orgId of ids) {
+            this.ctx.storage.sql.exec(
+              "INSERT OR IGNORE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, ?, 0, ?)",
+              `${row.session_id}:${orgId}`, row.session_id, orgId, Date.now(),
+            );
+          }
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+          // 立即投递刚刚展开的具体组织项
+          for (const orgId of ids) {
+            try {
+              await call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: row.session_id, userId: this.userId });
+              this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", `${row.session_id}:${orgId}`);
+            } catch {
+              const retryAt = Date.now() + 2000;
+              this.ctx.storage.sql.exec(
+                "UPDATE session_revoke_outbox SET attempts = attempts + 1, next_at = ? WHERE id = ?",
+                retryAt, `${row.session_id}:${orgId}`,
+              );
+              hasPending = true;
+            }
+          }
+        } else {
+          await call(orgHubStub(this.env, row.org_id), "/internal/session-revoked", { sessionId: row.session_id, userId: this.userId });
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+        }
+      } catch (e) {
+        console.error("session revoke outbox retry", row.org_id, e);
+        const attempts = row.attempts + 1;
+        if (attempts >= 20) {
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+        } else {
+          const delay = Math.min(300_000, 2000 * Math.pow(2, Math.min(attempts, 7)));
+          this.ctx.storage.sql.exec(
+            "UPDATE session_revoke_outbox SET attempts = ?, next_at = ? WHERE id = ?",
+            attempts, Date.now() + delay, row.id,
+          );
+          hasPending = true;
+        }
+      }
+    }
+    const nextAt = this.nextSessionRevokeAt();
+    if (hasPending || nextAt != null) {
+      await this.wakeAt(nextAt ?? Date.now() + 2000);
+    }
   }
 
   private revokeSession(id: string) {
@@ -1985,24 +2135,23 @@ export class UserAgent extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
       try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
     }
-    if (this.env.ORG_HUB) {
+    // P1-06：持久化 Session 撤权出箱任务，避免 Directory/OrgHub 瞬时失败导致 WS/RTC 撤权永久丢失
+    if (this.env.ORG_HUB && this.userId) {
+      const now = Date.now();
       const cachedIds = (this.store.overlay()?.orgs ?? []).map((o) => o.id);
-      this.ctx.waitUntil((async () => {
-        const ids = new Set<string>(cachedIds);
-        if (this.env.DIRECTORY && this.userId) {
-          const r = await call<{ orgs?: OrgSummary[] }>(
-            directoryStub(this.env),
-            "/internal/me",
-            { user: this.caller() }
-          ).catch(() => null);
-          for (const o of r?.orgs ?? []) ids.add(o.id);
-        }
-        await Promise.allSettled(
-          [...ids].map((orgId) =>
-            call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: id, userId: this.userId })
-          )
+      for (const orgId of cachedIds) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, ?, 0, ?)",
+          `${id}:${orgId}`, id, orgId, now,
         );
-      })());
+      }
+      if (this.env.DIRECTORY) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, '*', 0, ?)",
+          `${id}:*`, id, now,
+        );
+      }
+      this.ctx.waitUntil(this.flushSessionRevokeOutbox().catch((e) => console.error("flush session revoke", e)));
     }
     this.refreshDeviceTools();
   }
@@ -2105,6 +2254,10 @@ export class UserAgent extends DurableObject<Env> {
         due: string | null;
         status: "pending" | "processing" | "approved" | "rejected";
         note_id: string | null;
+        claim_token?: string | null;
+        source_msg_id?: string | null;
+        bot_actor_id?: string | null;
+        audience_json?: string | null;
         created_at: number;
         resolved_at: number | null;
       };
@@ -2123,6 +2276,20 @@ export class UserAgent extends DurableObject<Env> {
         createdAt: r.created_at,
         resolvedAt: r.resolved_at,
       });
+      const lookupInboxTodo = (inboxId: string): string | null => {
+        const rec = this.ctx.storage.sql
+          .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", inboxId)
+          .toArray()[0];
+        if (rec?.note_id) return rec.note_id;
+        const legacy = this.notes.findNoteIdByMarker(`<!-- im-inbox:${inboxId} -->`);
+        if (legacy) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+            inboxId, legacy, Date.now(),
+          );
+        }
+        return legacy;
+      };
       const recoverStaleInbox = () => {
         const cutoff = Date.now() - 30_000;
         const stuck = this.ctx.storage.sql
@@ -2132,17 +2299,15 @@ export class UserAgent extends DurableObject<Env> {
           )
           .toArray();
         for (const s of stuck) {
-          const existingNoteId = s.kind === "todo"
-            ? this.notes.findNoteIdByMarker(`<!-- im-inbox:${s.id} -->`)
-            : null;
+          const existingNoteId = s.kind === "todo" ? lookupInboxTodo(s.id) : null;
           if (existingNoteId) {
             this.ctx.storage.sql.exec(
-              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
               existingNoteId, Date.now(), s.id,
             );
           } else {
             this.ctx.storage.sql.exec(
-              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL WHERE id = ? AND status = 'processing'",
+              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing'",
               s.id,
             );
           }
@@ -2186,11 +2351,11 @@ export class UserAgent extends DurableObject<Env> {
           .toArray()[0];
         if (!row) return fail("收件箱条目不存在", 404);
         if (row.status === "processing") {
-          // P1-08：若因写入成功但 approved 更新前崩溃导致残留 processing，检查幂等标记后直接收敛为 approved
-          const alreadyNoteId = row.kind === "todo" ? this.notes.findNoteIdByMarker(`<!-- im-inbox:${row.id} -->`) : null;
+          // P1-08：优先按独立唯一表 assistant_inbox_todos（不依赖可编辑 Markdown 注释）收敛已落库的批准
+          const alreadyNoteId = row.kind === "todo" ? lookupInboxTodo(row.id) : null;
           if (alreadyNoteId) {
             this.ctx.storage.sql.exec(
-              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
               alreadyNoteId, Date.now(), row.id,
             );
             const recovered = toItem(
@@ -2206,11 +2371,12 @@ export class UserAgent extends DurableObject<Env> {
           return fail("当前账号使用本机个人库，服务端无法代写待办，请在设备端手动添加", 409);
         }
 
-        // P1-08：原子占用 pending 状态并记录 processing_at，确保双端并发批准不会写入重复待办
+        // P1-08：原子占用 pending 状态并绑定独占 claim_token 代次，防止超时接管后旧审批回写覆盖
+        const claimToken = crypto.randomUUID();
         const claimed = this.ctx.storage.transactionSync(() => {
           this.ctx.storage.sql.exec(
-            "UPDATE assistant_inbox SET status = 'processing', processing_at = ? WHERE id = ? AND status = 'pending'",
-            Date.now(), row.id,
+            "UPDATE assistant_inbox SET status = 'processing', processing_at = ?, claim_token = ? WHERE id = ? AND status = 'pending'",
+            Date.now(), claimToken, row.id,
           );
           return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
         });
@@ -2219,30 +2385,50 @@ export class UserAgent extends DurableObject<Env> {
         let noteId: string | null = null;
         if (action === "approve" && row.kind === "todo") {
           try {
-            const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
-            const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
-            const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null);
-            noteId = saved.noteId;
+            const existingTodoNoteId = lookupInboxTodo(row.id);
+            if (existingTodoNoteId) {
+              noteId = existingTodoNoteId;
+            } else {
+              const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
+              const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
+              const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null);
+              noteId = saved.noteId;
+              this.ctx.storage.sql.exec(
+                "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                row.id, noteId, Date.now(),
+              );
+            }
           } catch (e) {
             this.ctx.storage.sql.exec(
-              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL WHERE id = ? AND status = 'processing'",
-              row.id,
+              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing' AND claim_token = ?",
+              row.id, claimToken,
             );
             throw e;
           }
         }
         const now = Date.now();
         const nextStatus = action === "approve" ? "approved" : "rejected";
-        this.ctx.storage.sql.exec(
-          "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, resolved_at = ? WHERE id = ? AND status = 'processing'",
-          nextStatus, noteId, now, row.id,
-        );
+        const finalized = this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec(
+            "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+            nextStatus, noteId, now, row.id, claimToken,
+          );
+          return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+        });
+        if (finalized !== 1) return fail("该条目已被其他操作处理，请刷新重试", 409);
         const updated = toItem(
           this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
         );
         this.emit({ type: "assistant_inbox_changed", item: updated }, false);
         if (b.notifyChannel !== false && this.env.IM_ROOM && row.org_id && row.channel_id) {
           const ownerName = this.caller().name || this.caller().email || this.userId;
+          let audience: string[] | null = null;
+          if (row.audience_json) {
+            try {
+              const parsed = JSON.parse(row.audience_json);
+              if (Array.isArray(parsed)) audience = parsed.filter((x): x is string => typeof x === "string");
+            } catch {}
+          }
           this.ctx.waitUntil(
             call(imRoomStub(this.env, row.org_id, row.channel_id), "/internal/inbox-receipt", {
               orgId: row.org_id,
@@ -2252,6 +2438,9 @@ export class UserAgent extends DurableObject<Env> {
               action,
               title: row.title,
               kind: row.kind,
+              sourceMsgId: row.source_msg_id ?? null,
+              botActorId: row.bot_actor_id ?? null,
+              audience,
             }).catch((e) => console.error("im inbox-receipt", e)),
           );
         }

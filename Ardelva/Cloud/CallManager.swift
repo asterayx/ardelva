@@ -55,11 +55,13 @@ final class CallManager: NSObject {
     private var pendingAnswerTasks: [String: Task<Void, Never>] = [:]
     #endif
 
+    static let callAnswerCancelledNotification = Notification.Name("ArdelvaCallAnswerCancelled")
+
     func attach(cloud: CloudSession) {
         self.cloud = cloud
     }
 
-    /// P1-12：由 TeamWebView 在真实完成 Huddle join/connect（或失败）后回调，决定 CallKit 接听成功或失败
+    /// P1-12：由 TeamWebView 在真实完成 Huddle join/connect（或失败）后回调，决定 CallKit 接听成功或失败；失败/超时同时通知 Web 侧撤回迟到的入房
     func completeAnswer(meetingId: String, ok: Bool) {
         #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
         pendingAnswerTasks.removeValue(forKey: meetingId)?.cancel()
@@ -73,6 +75,11 @@ final class CallManager: NSObject {
             provider?.reportCall(with: uuid, endedAt: Date(), reason: .failed)
             _ = cleanupRecord(uuid)
         }
+        NotificationCenter.default.post(
+            name: Self.callAnswerCancelledNotification,
+            object: nil,
+            userInfo: ["meetingId": meetingId]
+        )
         #endif
     }
 
@@ -372,6 +379,11 @@ extension CallManager: CXProviderDelegate {
         MainActor.assumeIsolated {
             if let rec = self.cleanupRecord(action.callUUID) {
                 self.notifyEndOnServer(rec)
+                NotificationCenter.default.post(
+                    name: Self.callAnswerCancelledNotification,
+                    object: nil,
+                    userInfo: ["meetingId": rec.meetingId]
+                )
             }
             action.fulfill()
         }

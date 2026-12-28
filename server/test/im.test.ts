@@ -352,4 +352,76 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       globalThis.fetch = origFetch;
     }
   });
+
+  it("P1-09: enforces maxTotalTokens budget cap across multi-round tool calls", async () => {
+    const { runImBotTurn } = await import("../src/im/botRunner");
+    const origFetch = globalThis.fetch;
+    let execCalled = 0;
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      id: "c-budget",
+      object: "chat.completion",
+      choices: [{
+        index: 0,
+        message: {
+          role: "assistant",
+          content: "预算到达上限前的阶段结果",
+          tool_calls: [{ id: "tc-budget", type: "function", function: { name: "search_company_knowledge", arguments: '{"query":"budget"}' } }],
+        },
+        finish_reason: "tool_calls",
+      }],
+      usage: { prompt_tokens: 900, completion_tokens: 200 },
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    try {
+      const res = await runImBotTurn({
+        provider: { id: "p1", name: "Mock", format: "openai", baseURL: "https://mock-llm.example.com/v1", apiKey: "k", model: "m" },
+        apiKey: "k",
+        meta: {
+          orgName: "Acme",
+          actorId: "bot:hr",
+          actorType: "org_bot",
+          name: "HR",
+          description: "",
+          systemPrompt: "",
+          allowFreeBusy: false,
+          allowInboxCapture: false,
+          allowedSpaceCount: 1,
+          allowBotRelay: false,
+          botHop: 0,
+          roomBots: [],
+        },
+        history: [{ seq: 1, senderId: "u:bob", senderType: "user", senderName: "Bob", content: "hi", createdAt: 1000 }],
+        triggerText: "hi",
+        triggerSenderName: "Bob",
+        maxTotalTokens: 1000,
+        execTool: async () => {
+          execCalled++;
+          return "{}";
+        },
+      });
+      assert.equal(execCalled, 0, "超过单次总 Token 预算后不得继续执行后续工具轮次");
+      assert.equal(res.inputTokens + res.outputTokens, 1100);
+      assert.ok(res.text.includes("阶段结果"));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("P1-02 / R3-P1-02: preferMessage arbitrates reactions and edits strictly by server mutationSeq", async () => {
+    const { preferMessage } = await import("../web/lib/im");
+    const newer = {
+      id: "m1", seq: 1, senderId: "u:a", senderType: "user" as const, senderName: "A",
+      kind: "text" as const, content: "v2", mentions: [], attachments: [],
+      reactions: [{ emoji: "👍", actors: ["u:b"] }],
+      createdAt: 1000, editedAt: 1010, mutationSeq: 5,
+    };
+    const stale = {
+      id: "m1", seq: 1, senderId: "u:a", senderType: "user" as const, senderName: "A",
+      kind: "text" as const, content: "v1", mentions: [], attachments: [],
+      reactions: [],
+      createdAt: 1000, editedAt: 1010, mutationSeq: 3,
+    };
+    assert.equal(preferMessage(newer, stale).mutationSeq, 5);
+    assert.equal(preferMessage(newer, stale).reactions.length, 1);
+    assert.equal(preferMessage(stale, newer).mutationSeq, 5);
+  });
 });

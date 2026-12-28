@@ -35,6 +35,8 @@ export interface ImBotHistoryEntry {
 const MAX_TOOL_ROUNDS = 3;
 const MAX_TOOL_CALLS_PER_RUN = 4;
 const BOT_RUN_TIMEOUT_MS = 45_000;
+const TOOL_CALL_TIMEOUT_MS = 15_000;
+const MAX_TOTAL_TOKENS_PER_RUN = 16_000;
 
 /** 防止消息正文、昵称或资料闭合 <untrusted_im_*> 标签 */
 export function escapeUntrustedTag(text: string): string {
@@ -207,6 +209,7 @@ export interface RunImBotOptions {
   triggerSenderName: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  maxTotalTokens?: number;
   onStream?: (text: string) => void;
   execTool: (name: string, args: Record<string, unknown>, toolCallId: string, signal: AbortSignal) => Promise<string>;
 }
@@ -265,6 +268,9 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
   let outputTokens = 0;
   let finalText = "";
   let totalToolCalls = 0;
+  const maxTotalTokens = typeof opts.maxTotalTokens === "number" && opts.maxTotalTokens > 0
+    ? opts.maxTotalTokens
+    : MAX_TOTAL_TOKENS_PER_RUN;
 
   // 单次运行硬超时保护（默认 45 秒）并与外部停止信号合并，同时下传至 LLM 与工具执行端
   const timeoutCtrl = new AbortController();
@@ -280,7 +286,8 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
         return { text: finalText, mentions: [], inputTokens, outputTokens, aborted: true };
       }
       let roundText = "";
-      const isLastRound = round === MAX_TOOL_ROUNDS - 1 || totalToolCalls >= MAX_TOOL_CALLS_PER_RUN;
+      const tokenBudgetExhausted = inputTokens + outputTokens >= maxTotalTokens;
+      const isLastRound = round === MAX_TOOL_ROUNDS - 1 || totalToolCalls >= MAX_TOOL_CALLS_PER_RUN || tokenBudgetExhausted;
       const res = await client.complete({
         system,
         messages,
@@ -303,8 +310,8 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
       }
 
       const calls: ToolCall[] = res.toolCalls ?? [];
-      if (!calls.length || isLastRound) {
-        finalText = (res.text || roundText || res.notice || "").trim();
+      if (!calls.length || isLastRound || inputTokens + outputTokens >= maxTotalTokens) {
+        finalText = (res.text || roundText || res.notice || (calls.length ? "（本次回复已达上下文 Token 上限，请缩小问题范围后重试）" : "")).trim();
         break;
       }
 
@@ -338,16 +345,29 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
           } catch {
             parsed = {};
           }
+          // P1-09：为每次工具 RPC 绑定独立超时并联动总运行 AbortController，确保超时/中止时底层 fetch 同步取消
+          const toolCtrl = new AbortController();
+          const toolTimer = setTimeout(() => toolCtrl.abort(), TOOL_CALL_TIMEOUT_MS);
+          const onRunAbort = () => toolCtrl.abort();
+          timeoutCtrl.signal.addEventListener("abort", onRunAbort, { once: true });
+          if (timeoutCtrl.signal.aborted) toolCtrl.abort();
           try {
             output = await raceWithAbort(
-              opts.execTool(tc.name, parsed, tc.id || `tc-${totalToolCalls}`, timeoutCtrl.signal),
-              timeoutCtrl.signal,
+              opts.execTool(tc.name, parsed, tc.id || `tc-${totalToolCalls}`, toolCtrl.signal),
+              toolCtrl.signal,
             );
           } catch (e) {
             if (timeoutCtrl.signal.aborted) {
               return { text: finalText, mentions: [], inputTokens, outputTokens, aborted: true };
             }
-            output = JSON.stringify({ error: e instanceof Error ? e.message : "工具调用失败" });
+            output = JSON.stringify({
+              error: toolCtrl.signal.aborted
+                ? "工具调用超时"
+                : (e instanceof Error ? e.message : "工具调用失败"),
+            });
+          } finally {
+            clearTimeout(toolTimer);
+            timeoutCtrl.signal.removeEventListener("abort", onRunAbort);
           }
         }
         messages.push({

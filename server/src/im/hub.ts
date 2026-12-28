@@ -190,6 +190,7 @@ export class OrgHub extends DurableObject<Env> {
         channel_id TEXT NOT NULL,
         path TEXT NOT NULL,
         body_json TEXT NOT NULL,
+        op_version INTEGER NOT NULL DEFAULT 0,
         attempts INTEGER NOT NULL DEFAULT 0,
         next_retry_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
@@ -201,6 +202,7 @@ export class OrgHub extends DurableObject<Env> {
       "ALTER TABLE hub_channels ADD COLUMN active_meeting_count INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE hub_channels ADD COLUMN active_meeting_kind TEXT",
       "ALTER TABLE hub_channels ADD COLUMN allow_bot_relay INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE hub_pending_ops ADD COLUMN op_version INTEGER NOT NULL DEFAULT 0",
     ]) {
       try { this.sql.exec(ddl); } catch { /* 列已存在 */ }
     }
@@ -211,6 +213,11 @@ export class OrgHub extends DurableObject<Env> {
   }
   private setKV(key: string, value: string) {
     this.sql.exec("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value);
+  }
+  private nextOpVersion(): number {
+    const next = (Number(this.kv("pending_op_seq") || "0") || 0) + 1;
+    this.setKV("pending_op_seq", String(next));
+    return next;
   }
   private get orgId(): string { return this.kv("org_id"); }
   private rememberOrg(orgId: string) { if (orgId && !this.orgId) this.setKV("org_id", orgId); }
@@ -255,11 +262,20 @@ export class OrgHub extends DurableObject<Env> {
     }
   }
 
-  private applySnapshot(snap: RoomSnapshot, eventSeq?: number) {
+  private applySnapshot(snap: RoomSnapshot, eventSeq?: number): boolean {
     const c = snap.channel;
-    const prev = this.sql.exec<{ last_event_seq: number }>(
-      "SELECT last_event_seq FROM hub_channels WHERE channel_id = ?", c.id
+    const prev = this.sql.exec<{ last_event_seq: number; last_seq: number }>(
+      "SELECT last_event_seq, last_seq FROM hub_channels WHERE channel_id = ?", c.id
     ).toArray()[0];
+    // NEW-P1-02：若 Hub 已投影更新的事件序号，拒绝较旧或无版本号的快照覆盖，防止 init 返回慢于 outbox 时倒退状态
+    if (prev) {
+      if (eventSeq && eventSeq > 0 && prev.last_event_seq >= eventSeq) {
+        return false;
+      }
+      if ((!eventSeq || eventSeq <= 0) && prev.last_event_seq > 0 && c.lastSeq <= prev.last_seq) {
+        return false;
+      }
+    }
     const nextEventSeq = eventSeq ? Math.max(prev?.last_event_seq ?? 0, eventSeq) : (prev?.last_event_seq ?? 0);
     const existingMentions = new Map<string, number>(
       this.sql.exec<{ actor_id: string; mention_count: number }>(
@@ -305,6 +321,7 @@ export class OrgHub extends DurableObject<Env> {
         c.id, m.actorId, m.actorType, m.role, m.readSeq, m.visibleFromSeq, mentionCount, m.pinned, m.muted
       );
     }
+    return true;
   }
 
   private ringingForUser(userId: string): ImIncomingCall[] {
@@ -639,6 +656,7 @@ export class OrgHub extends DurableObject<Env> {
           }
         } else if (ev.kind === "message_recalled") {
           const targetSeq = Number(ev.seq ?? 0);
+          const mutationSeq = typeof ev.mutationSeq === "number" ? ev.mutationSeq : undefined;
           for (const m of activeMemberRows) {
             const uid = actorUserId(m.actor_id);
             if (!uid) continue;
@@ -650,11 +668,13 @@ export class OrgHub extends DurableObject<Env> {
               seq: targetSeq,
               recalledAt: Number(ev.recalledAt),
               recalledBy: String(ev.recalledBy),
+              ...(mutationSeq !== undefined ? { mutationSeq } : {}),
             });
             if (chRow) this.broadcastToUsers([uid], { type: "channel_upsert", channel: this.buildSummaryFor(chRow, m, access) });
           }
         } else if (ev.kind === "reaction_updated") {
           const targetSeq = Number(ev.targetSeq ?? 0);
+          const mutationSeq = typeof ev.mutationSeq === "number" ? ev.mutationSeq : undefined;
           for (const m of activeMemberRows) {
             const uid = actorUserId(m.actor_id);
             if (!uid) continue;
@@ -664,6 +684,7 @@ export class OrgHub extends DurableObject<Env> {
               channelId,
               msgId: String(ev.msgId),
               reactions: (ev.reactions ?? []) as ImReaction[],
+              ...(mutationSeq !== undefined ? { mutationSeq } : {}),
             });
           }
         } else if (ev.kind === "read_updated") {
@@ -832,18 +853,34 @@ export class OrgHub extends DurableObject<Env> {
 
     if (path === "/internal/bot-stream") {
       const channelId = String(b.channelId ?? "");
-      const userIds: string[] = Array.isArray(b.userIds) ? b.userIds.map(String).filter(Boolean) : [];
-      if (channelId && userIds.length) {
-        this.broadcastToUsers(userIds, {
-          type: "bot_stream",
-          channelId,
-          runId: String(b.runId ?? ""),
-          botActorId: String(b.botActorId ?? ""),
-          botName: String(b.botName ?? ""),
-          botType: (b.botType as ImActorType) || actorTypeOf(String(b.botActorId ?? "")),
-          text: String(b.text ?? ""),
-          status: (b.status as ImBotRunStatus) || "running",
-        });
+      const rawUsers: string[] = Array.isArray(b.userIds) ? b.userIds.map(String).filter(Boolean) : [];
+      const status = (b.status as ImBotRunStatus) || "running";
+      if (channelId && rawUsers.length) {
+        // P0-05：非中止流式/完成帧按 Hub 当前成员投影再交集过滤，中止帧强制清空 text 仅清理客户端 spinner
+        let targetUsers = rawUsers;
+        if (status !== "aborted") {
+          const memberActors = new Set(
+            this.sql.exec<{ actor_id: string }>(
+              "SELECT actor_id FROM hub_members WHERE channel_id = ?",
+              channelId,
+            ).toArray().map((r) => r.actor_id),
+          );
+          if (memberActors.size > 0) {
+            targetUsers = rawUsers.filter((uid) => memberActors.has(userActor(uid)));
+          }
+        }
+        if (targetUsers.length) {
+          this.broadcastToUsers(targetUsers, {
+            type: "bot_stream",
+            channelId,
+            runId: String(b.runId ?? ""),
+            botActorId: String(b.botActorId ?? ""),
+            botName: String(b.botName ?? ""),
+            botType: (b.botType as ImActorType) || actorTypeOf(String(b.botActorId ?? "")),
+            text: status === "aborted" ? "" : String(b.text ?? ""),
+            status,
+          });
+        }
       }
       return json({ ok: true });
     }
@@ -978,25 +1015,30 @@ export class OrgHub extends DurableObject<Env> {
     return fail("内部接口不存在", 404);
   }
 
-  /** P1-06 / NEW-P0-03：跨 DO 撤权与同步调用持久化重试；部门同步按 channelId 合并覆盖，重试时重新读取 Org 当前权威名单 */
+  /** P1-06 / NEW-P0-03 / R3-P0-02：跨 DO 撤权与同步调用持久化重试；使用单调 op_version 防止并发慢请求成功时误删新失败重试 */
   private async deliverRoomOp(orgId: string, channelId: string, path: string, body: Record<string, unknown>) {
     const opId = path === "/internal/sync-dept"
       ? `${channelId}:${path}`
       : `${channelId}:${path}:${JSON.stringify(body)}`.slice(0, 180);
+    const myOpVersion = this.nextOpVersion();
     try {
       await call(imRoomStub(this.env, orgId, channelId), path, body);
-      // 若本次权威同步已成功，淘汰同 channel 的过期 pending sync-dept 任务
+      // R3-P0-02：仅删除 op_version <= myOpVersion 的同 opId 任务，绝不误删并发新请求写入的更新重试项
       if (path === "/internal/sync-dept") {
-        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ?", opId);
+        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", opId, myOpVersion);
       }
     } catch (e) {
       console.error(`[org-hub] defer ${path} -> ${channelId}`, e);
       const now = Date.now();
       this.sql.exec(
-        `INSERT INTO hub_pending_ops(id, org_id, channel_id, path, body_json, attempts, next_retry_at, created_at)
-         VALUES(?, ?, ?, ?, ?, 1, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET body_json=excluded.body_json, next_retry_at=excluded.next_retry_at`,
-        opId, orgId, channelId, path, JSON.stringify(body), now + 5_000, now,
+        `INSERT INTO hub_pending_ops(id, org_id, channel_id, path, body_json, op_version, attempts, next_retry_at, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           body_json=excluded.body_json,
+           op_version=excluded.op_version,
+           next_retry_at=excluded.next_retry_at
+         WHERE excluded.op_version >= hub_pending_ops.op_version`,
+        opId, orgId, channelId, path, JSON.stringify(body), myOpVersion, now + 5_000, now,
       );
       await this.ctx.storage.setAlarm(now + 5_000);
     }
@@ -1006,9 +1048,9 @@ export class OrgHub extends DurableObject<Env> {
     const now = Date.now();
     this.sql.exec("DELETE FROM hub_ringing WHERE expires_at <= ?", now);
     const ops = this.sql.exec<{
-      id: string; org_id: string; channel_id: string; path: string; body_json: string; attempts: number;
+      id: string; org_id: string; channel_id: string; path: string; body_json: string; op_version: number; attempts: number;
     }>(
-      "SELECT id, org_id, channel_id, path, body_json, attempts FROM hub_pending_ops WHERE next_retry_at <= ? ORDER BY next_retry_at ASC LIMIT 20",
+      "SELECT id, org_id, channel_id, path, body_json, op_version, attempts FROM hub_pending_ops WHERE next_retry_at <= ? ORDER BY next_retry_at ASC LIMIT 20",
       now,
     ).toArray();
     for (const op of ops) {
@@ -1035,16 +1077,16 @@ export class OrgHub extends DurableObject<Env> {
           }
         }
         await call(imRoomStub(this.env, op.org_id, op.channel_id), op.path, payload);
-        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ?", op.id);
+        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", op.id, op.op_version);
       } catch {
         const nextAttempts = op.attempts + 1;
         if (nextAttempts > 12) {
-          this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ?", op.id);
+          this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", op.id, op.op_version);
         } else {
           const delay = Math.min(300_000, 5_000 * Math.pow(2, Math.min(nextAttempts, 6)));
           this.sql.exec(
-            "UPDATE hub_pending_ops SET attempts = ?, next_retry_at = ? WHERE id = ?",
-            nextAttempts, now + delay, op.id,
+            "UPDATE hub_pending_ops SET attempts = ?, next_retry_at = ? WHERE id = ? AND op_version = ?",
+            nextAttempts, now + delay, op.id, op.op_version,
           );
         }
       }
@@ -1148,10 +1190,10 @@ export class OrgHub extends DurableObject<Env> {
           ],
         });
         const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
-        this.applySnapshot(initRes.snapshot, initSeq);
+        const applied = this.ctx.storage.transactionSync(() => this.applySnapshot(initRes.snapshot, initSeq));
         const chRow = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", chId).one();
-        if (!initRes.existed) {
-          // NEW-P1-02：创建后即时向所有在线活跃成员（含受邀者）广播一次 channel_upsert，并由 initEventSeq 与 Room outbox 去重
+        if (!initRes.existed && applied) {
+          // NEW-P1-02：仅当本次快照真正推进投影时广播 channel_upsert，若 Room outbox 已先到达则不重复或倒退
           const mRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", chId).toArray();
           for (const m of mRows) {
             const uid = actorUserId(m.actor_id);
@@ -1210,10 +1252,10 @@ export class OrgHub extends DurableObject<Env> {
           })),
         });
         const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
-        this.applySnapshot(initRes.snapshot, initSeq);
+        const applied = this.ctx.storage.transactionSync(() => this.applySnapshot(initRes.snapshot, initSeq));
         if (!initRes.existed) this.audit(orgId, caller.userId, "im.dept_group.create", chId, dept.name);
         const chRow = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", chId).one();
-        if (!initRes.existed) {
+        if (!initRes.existed && applied) {
           const mRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", chId).toArray();
           for (const m of mRows) {
             const uid = actorUserId(m.actor_id);
@@ -1260,9 +1302,9 @@ export class OrgHub extends DurableObject<Env> {
           members: initMembers,
         });
         const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
-        this.applySnapshot(initRes.snapshot, initSeq);
+        const applied = this.ctx.storage.transactionSync(() => this.applySnapshot(initRes.snapshot, initSeq));
         const chRow = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE channel_id = ?", chId).one();
-        if (!initRes.existed) {
+        if (!initRes.existed && applied) {
           const mRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", chId).toArray();
           for (const m of mRows) {
             const uid = actorUserId(m.actor_id);

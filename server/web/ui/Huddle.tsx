@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { APIError } from "../lib/api";
 import { t } from "../lib/i18n";
-import { HuddleAPI, canStartScreenShare, reportNativeCallResult, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
+import { HuddleAPI, canStartScreenShare, isCallCancelled, reportNativeCallResult, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
@@ -366,7 +366,13 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     (async () => {
       try {
         await room.connect(call.rtc.url, call.rtc.token);
-        if (!alive) { void room.disconnect(); return; }
+        if (!alive || isCallCancelled(call.meeting.id)) {
+          void room.disconnect();
+          if (isCallCancelled(call.meeting.id)) {
+            void useHuddleStore.getState().leaveCall();
+          }
+          return;
+        }
         setConnState("connected");
         setConnError(null);
         // P1-12：通知 iOS 原生 CallKit 媒体连接已就绪，此时才真正 fulfill CXAnswerCallAction

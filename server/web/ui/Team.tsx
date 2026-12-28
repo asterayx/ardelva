@@ -47,8 +47,8 @@ interface ChannelComposerDraft {
 
 const channelDrafts = new Map<string, ChannelComposerDraft>();
 
-function composerPayloadKey(content: string, replyToId: string | null, files: ImAttachment[]): string {
-  return JSON.stringify([content, replyToId ?? "", [...files.map(f => f.id)].sort()]);
+function composerPayloadKey(content: string, replyToId: string | null, files: ImAttachment[], mentions: string[] = []): string {
+  return JSON.stringify([content, replyToId ?? "", [...files.map(f => f.id)].sort(), [...new Set(mentions)].sort()]);
 }
 
 function isBotChannel(ch: ImChannelSummary): boolean {
@@ -970,20 +970,20 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const [pickedMentions, setPickedMentions] = useState<string[]>(savedInit?.pickedMentions ?? []);
   const [pendingCallPrompt, setPendingCallPrompt] = useState<{ meetingId: string; withVideo: boolean } | null>(null);
 
+  const [restoredKey, setRestoredKey] = useState(channelKey);
   const feedRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeKeyRef = useRef(channelKey);
   const pendingClientMsgIdRef = useRef<string | null>(savedInit?.pendingClientMsgId ?? null);
   const pendingPayloadKeyRef = useRef<string | null>(savedInit?.pendingPayloadKey ?? null);
   const draftVersionRef = useRef<number>(savedInit?.version ?? 0);
-  const syncingChannelKeyRef = useRef(channelKey);
+  const lastSavedKeyRef = useRef(channelKey);
   const acceptedMeetingRef = useRef<string | null>(null);
   const meActor = auth.userId ? userActor(auth.userId) : "";
 
   // P2-02：按 (userId, orgId, channelId) 持久化/恢复草稿、附件、引用、提及、版本号与 payload 绑定重试 ID，防切号/切群串稿
   useEffect(() => {
     activeKeyRef.current = channelKey;
-    syncingChannelKeyRef.current = channelKey;
     const saved = channelDrafts.get(channelKey);
     setDraft(saved?.draft ?? "");
     setReplyTo(saved?.replyTo ?? null);
@@ -997,17 +997,20 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     setPendingCallPrompt(null);
     setSending(false);
     setUploading(false);
+    setRestoredKey(channelKey);
   }, [channelKey]);
 
   useEffect(() => {
-    const isSwitch = syncingChannelKeyRef.current !== channelKey;
-    syncingChannelKeyRef.current = channelKey;
-    const curPayloadKey = composerPayloadKey(draft.trim(), replyTo?.id ?? null, pendingFiles);
+    // P2-02：切频道首帧在 React 尚未提交恢复的新状态前严禁回写，避免将上一频道草稿写入新 channelKey
+    if (restoredKey !== channelKey) return;
+    const isSwitchCommit = lastSavedKeyRef.current !== channelKey;
+    lastSavedKeyRef.current = channelKey;
+    const curPayloadKey = composerPayloadKey(draft.trim(), replyTo?.id ?? null, pendingFiles, pickedMentions);
     if (pendingPayloadKeyRef.current && pendingPayloadKeyRef.current !== curPayloadKey) {
       pendingClientMsgIdRef.current = null;
       pendingPayloadKeyRef.current = null;
     }
-    if (!isSwitch) {
+    if (!isSwitchCommit) {
       draftVersionRef.current += 1;
     }
     channelDrafts.set(channelKey, {
@@ -1020,7 +1023,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       pendingPayloadKey: pendingPayloadKeyRef.current,
       version: draftVersionRef.current,
     });
-  }, [channelKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
+  }, [channelKey, restoredKey, draft, replyTo, editing, pendingFiles, pickedMentions]);
 
   useEffect(() => {
     const reqKey = channelKey;
@@ -1137,8 +1140,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     }
     if (!content && !pendingFiles.length) return;
     setSending(true);
-    // P1-02：clientMsgId 绑定到规范化载荷指纹，载荷未变时安全重试，载荷变化或服务端返回 409 时自动更换新 ID
-    const payloadKey = composerPayloadKey(content, replyTo?.id ?? null, pendingFiles);
+    // P1-02：clientMsgId 绑定到规范化载荷指纹（含 mentions），载荷未变时安全重试，载荷变化或服务端返回 409 时自动更换新 ID
+    const payloadKey = composerPayloadKey(content, replyTo?.id ?? null, pendingFiles, pickedMentions);
     const clientMsgId = (pendingClientMsgIdRef.current && pendingPayloadKeyRef.current === payloadKey)
       ? pendingClientMsgIdRef.current
       : crypto.randomUUID();

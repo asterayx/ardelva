@@ -101,14 +101,42 @@ private struct TeamLiveWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         private var bootstrapped = false
         private var currentPath = ""
+        private var loadedPath = ""
+        private var pendingPath: String?
         private var bootstrapTask: Task<Void, Never>?
+        private var cancelObserver: NSObjectProtocol?
 
         init(_ parent: TeamLiveWebView) {
             self.parent = parent
+            super.init()
+            cancelObserver = NotificationCenter.default.addObserver(
+                forName: CallManager.callAnswerCancelledNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let meetingId = note.userInfo?["meetingId"] as? String ?? ""
+                guard !meetingId.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    self?.handleCallCancelled(meetingId: meetingId)
+                }
+            }
         }
 
         deinit {
             bootstrapTask?.cancel()
+            if let obs = cancelObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        private func handleCallCancelled(meetingId: String) {
+            if let pending = pendingPath, pending.contains("acceptMeeting=\(meetingId)") {
+                pendingPath = nil
+            }
+            guard bootstrapped, let webView, Self.originOf(webView.url) == serverOrigin else { return }
+            guard let jsonData = try? JSONEncoder().encode(["meetingId": meetingId]),
+                  let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
+            webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ardelva-call-cancel',{detail:\(jsonStr)}))")
         }
 
         nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -145,6 +173,8 @@ private struct TeamLiveWebView: UIViewRepresentable {
         func resetAndBootstrap() {
             bootstrapTask?.cancel()
             bootstrapped = false
+            loadedPath = ""
+            pendingPath = safePath(parent.path)
             guard let webView else { return }
             let dataStore = webView.configuration.websiteDataStore
             dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
@@ -158,12 +188,13 @@ private struct TeamLiveWebView: UIViewRepresentable {
             bootstrapTask?.cancel()
             guard let webView,
                   let meURL = URL(string: parent.base + "/api/me"),
-                  let targetURL = URL(string: parent.base + safePath(parent.path)),
                   let expectedOrigin = serverOrigin else { return }
-            currentPath = safePath(parent.path)
+            let initialPath = safePath(parent.path)
+            currentPath = initialPath
+            if pendingPath == nil { pendingPath = initialPath }
             let token = parent.token
 
-            // P0-07：在原生侧用禁止重定向的临时 URLSession 换取 HttpOnly Cookie，绝不把长期 Bearer 令牌注入页面 JS 或 URL
+            // P0-07 / P1-12：原生换取 HttpOnly Cookie 后加载最新目标路径（保留 bootstrap 期间到达的新深链）
             bootstrapTask = Task { @MainActor [weak self, weak webView] in
                 guard let self, let webView else { return }
                 let sessionCfg = URLSessionConfiguration.ephemeral
@@ -199,6 +230,11 @@ private struct TeamLiveWebView: UIViewRepresentable {
                         }
                     }
                     guard !Task.isCancelled else { return }
+                    let targetPath = self.pendingPath ?? self.currentPath
+                    self.pendingPath = nil
+                    self.currentPath = targetPath
+                    self.loadedPath = targetPath
+                    guard let targetURL = URL(string: self.parent.base + targetPath) else { return }
                     var pageReq = URLRequest(url: targetURL)
                     pageReq.cachePolicy = .reloadIgnoringLocalCacheData
                     webView.load(pageReq)
@@ -208,14 +244,25 @@ private struct TeamLiveWebView: UIViewRepresentable {
             }
         }
 
+        private func dispatchShellOpen(_ path: String, on webView: WKWebView) {
+            guard Self.originOf(webView.url) == serverOrigin else { return }
+            guard let jsonData = try? JSONEncoder().encode(path), let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
+            loadedPath = path
+            webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ardelva-shell-open',{detail:\(jsonStr)}))")
+        }
+
         func navigateIfNeeded(to rawPath: String) {
             let next = safePath(rawPath)
-            guard next != currentPath, let webView else { return }
+            guard let webView else { return }
+            if !bootstrapped {
+                // P1-12：bootstrap / 首次加载未完成前，保留最新待跳转路径，防止 CallKit/推送深链被丢弃
+                currentPath = next
+                pendingPath = next
+                return
+            }
+            guard next != loadedPath else { return }
             currentPath = next
-            guard bootstrapped else { return }
-            guard Self.originOf(webView.url) == serverOrigin else { return }
-            guard let jsonData = try? JSONEncoder().encode(next), let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
-            webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ardelva-shell-open',{detail:\(jsonStr)}))")
+            dispatchShellOpen(next, on: webView)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -223,6 +270,13 @@ private struct TeamLiveWebView: UIViewRepresentable {
             if !bootstrapped {
                 bootstrapped = true
                 parent.onReady()
+            }
+            if let pending = pendingPath {
+                pendingPath = nil
+                if pending != loadedPath {
+                    currentPath = pending
+                    dispatchShellOpen(pending, on: webView)
+                }
             }
         }
 

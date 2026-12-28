@@ -297,12 +297,15 @@ const llmServer = http.createServer((req, res) => {
       }]);
     }
     if (latestLine.includes("ASK_TODO:")) {
+      const m = /ASK_TODO:\s*([^\n<]+)/.exec(latestLine);
+      const custom = m ? m[1].trim() : "";
+      const title = custom && custom !== "帮Alice记下准备Q4评审材料" ? custom : "准备Q4评审材料";
       return sendReply(null, [{
         id: "call_todo_1",
         name: "submit_owner_inbox_item",
         arguments: JSON.stringify({
           kind: "todo",
-          title: "准备Q4评审材料",
+          title,
           detail: "请确认周四方案",
           due: "2026-12-31",
         }),
@@ -734,6 +737,17 @@ try {
     wsAlice1.events.some((e) => e.type === "screen_share_revoked" && e.meetingId === grpCall.meeting.id)
   );
 
+  // R3-P0-01：主动 release 屏幕共享时若 LiveKit 撤权失败，必须返回 503 并保留锁，且其他成员此时抢占也被阻断直到撤权成功
+  failNextLkUpdate = true;
+  const failedRelease = await bob.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/release`, {});
+  assert.equal(failedRelease.status, 503, "R3-P0-01：LiveKit 撤权失败时 release 必须返回 503");
+  const activeAfterFailedRelease = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+  assert.equal(activeAfterFailedRelease.meeting?.screenSharerId, `u:${bob.userId}`, "R3-P0-01：release 失败不得提前清空本地共享锁");
+  // 恢复后 release 成功并清空锁
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/release`, {});
+  const activeAfterRelease = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+  assert.equal(activeAfterRelease.meeting?.screenSharerId, null, "R3-P0-01：LiveKit 确认撤权后应释放共享锁");
+
   // NEW-P0-02：一次性绑定接听票据（成功消费一次，重放 403，跨用户使用 403）
   const carolTicket = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/answer-ticket`, {});
   assert.ok(typeof carolTicket.ticket === "string" && carolTicket.ticket.length >= 32);
@@ -763,7 +777,7 @@ try {
   });
   assert.equal(sumRes.message.kind, "call_card");
 
-  // LiveKit Webhook 验签：伪造签名 401，NEW-P1-04 校验 participantSid 防止旧连接延迟离开误踢重连参与者
+  // LiveKit Webhook 验签：伪造签名 401，NEW-P1-04 / R3-P1-04 校验 participantSid 防止旧连接延迟 joined/left 错乱覆写
   const nowSec = Math.floor(Date.now() / 1000);
   const sendWh = async (payload) => {
     const body = JSON.stringify(payload);
@@ -775,7 +789,7 @@ try {
       body,
     });
   };
-  // 先上报 Bob 新连接加入（PA_BOB_NEW），再迟到投递旧连接离开（PA_BOB_OLD）-> 不得误踢 Bob
+  // 先上报 Bob 新连接加入（PA_BOB_NEW），再迟到投递更早的旧连接 joined（PA_BOB_OLD_LATE）与旧连接 left（PA_BOB_OLD）
   const joinWh = await sendWh({
     id: `ev-join-${nowSec}`,
     event: "participant_joined",
@@ -784,6 +798,14 @@ try {
     participant: { sid: "PA_BOB_NEW", identity: `u:${bob.userId}` },
   });
   assert.equal(joinWh.status, 200);
+  const lateOldJoinWh = await sendWh({
+    id: `ev-join-old-late-${nowSec}`,
+    event: "participant_joined",
+    createdAt: nowSec - 2,
+    room: { sid: "RM_GRP_1", name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
+    participant: { sid: "PA_BOB_OLD_LATE", identity: `u:${bob.userId}` },
+  });
+  assert.equal(lateOldJoinWh.status, 200);
   const staleLeftWh = await sendWh({
     id: `ev-left-stale-${nowSec}`,
     event: "participant_left",
@@ -965,7 +987,7 @@ try {
 
   const bobUaDm = await bob.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerActorId: `ua:${alice.userId}` });
   assert.equal(bobUaDm.channel.peerActorType, "user_assistant");
-  // 查询忙闲块：必须返回 slots>=1，且绝不能包含事件标题
+  // 查询忙闲块：必须返回 slots>=1，且绝不能包含事件标题或多余的时区字段（D10 最小字段）
   await bob.ok("POST", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`, { content: "ASK_FREEBUSY" });
   await waitFor("ua:alice returned freebusy slots without event title", async () => {
     const res = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
@@ -973,6 +995,7 @@ try {
     if (!reply) return false;
     assert.ok(reply.content.includes("slots=1"), `expected slots=1, got ${reply.content}`);
     assert.equal(reply.content.includes("绝密体检预约"), false, "忙闲接口绝不能泄露日程标题！");
+    assert.equal(reply.content.includes("timeZone"), false, "D10：忙闲接口只返回最小 slots，不额外泄露时区");
     return true;
   });
 
@@ -1009,7 +1032,41 @@ try {
     const res = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
     return res.messages.some((m) => m.kind === "ai_card" && m.content.includes("准备Q4评审材料"));
   });
-  log("8c. Personal assistant zero-leak free-busy & idempotent approval inbox (D9/D10/P1-08) passed");
+
+  // R3-P0-03：若待办入箱后 Alice 停用了对外助理，审批本人待办仍可完成，但不得再向会话回发 ai_card 回执
+  await bob.ok("POST", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`, { content: "ASK_TODO: 审批前停用助理测试" });
+  const inbox2 = await waitFor("second pending inbox item queued", async () => {
+    const r = await alice.ok("GET", `/assistant-inbox?orgId=${encodeURIComponent(orgId)}&status=pending`);
+    return r.items.find((it) => it.title === "审批前停用助理测试") || null;
+  });
+  await alice.ok("PUT", `/o/${orgId}/assistants/me`, {
+    enabled: false,
+    displayName: "Alice对外助理",
+    bio: "协助协调排期与代收待办",
+    allowFreeBusy: true,
+    allowInboxCapture: true,
+  });
+  const decDisabled = await alice.ok("POST", `/assistant-inbox/${encodeURIComponent(inbox2.id)}/decide`, {
+    action: "approve",
+    notifyChannel: true,
+  });
+  assert.equal(decDisabled.item.status, "approved");
+  await new Promise((r) => setTimeout(r, 300));
+  const afterDisabledMsgs = await bob.ok("GET", `/o/${orgId}/im/channels/${bobUaDm.channel.id}/messages`);
+  assert.equal(
+    afterDisabledMsgs.messages.some((m) => m.kind === "ai_card" && m.content.includes("审批前停用助理测试")),
+    false,
+    "R3-P0-03：助理已停用时，审批回执绝不能发回会话",
+  );
+  // 恢复 Alice 对外助理启用状态
+  await alice.ok("PUT", `/o/${orgId}/assistants/me`, {
+    enabled: true,
+    displayName: "Alice对外助理",
+    bio: "协助协调排期与代收待办",
+    allowFreeBusy: true,
+    allowInboxCapture: true,
+  });
+  log("8c. Personal assistant zero-leak free-busy, idempotent approval & R3-P0-03 receipt re-verification passed");
 
   // 8d. Phase 3：防环路 D11（默认 allowBotRelay=false 禁止互触；开启后严格停在 bot_hop <= 2）
   relayBotA = botPublic.actorId;
@@ -1134,6 +1191,77 @@ try {
   const delRes = await alice.ok("DELETE", "/devices", { token: "F0E1D2C3".repeat(8) });
   assert.equal(delRes.ok, true);
   log("11. Phase 4 multi-channel device registration (APNs / PushKit VoIP / FCM / selfhost) & cleanup passed");
+
+  // 12. Round 3 回归：R3-P1-01 (>100条 hydrateMessages 不触发 SQLite 100 绑定参数上限)、R3-P1-02 (mutation_seq 独立翻页)、
+  //     P1-02 (mentions 纳入 client_payload_hash 409)、P1-10 (已结束会议收到残留 participant_joined 触发远端踢出)
+  const bulkGrp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group", name: "Round3回归测试群", memberIds: [],
+  });
+  const bulkId = bulkGrp.channel.id;
+  // P1-02：相同 content + 相同 clientMsgId 但不同 mentions 必须返回 409
+  await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "mentions-hash-check",
+    clientMsgId: "mention-hash-1",
+    mentions: ["@all"],
+  });
+  const mentionConflict = await alice.no("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "mentions-hash-check",
+    clientMsgId: "mention-hash-1",
+    mentions: [],
+  });
+  assert.equal(mentionConflict.status, 409, "P1-02：不同 mentions 复用 clientMsgId 必须返回 409");
+
+  // 批量写入 105 条消息（超过 Cloudflare DO SQLite 100 绑定参数上限）
+  const bulkMsgs = [];
+  for (let batch = 0; batch < 7; batch++) {
+    const chunk = await Promise.all(
+      Array.from({ length: 15 }, (_, j) => {
+        const idx = batch * 15 + j + 1;
+        return alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+          content: `bulk-msg-${idx}`,
+          clientMsgId: `bulk-${idx}`,
+        });
+      }),
+    );
+    bulkMsgs.push(...chunk.map((r) => r.message));
+  }
+  // 在最早 3 条消息上分别执行编辑、表情回应、撤回，推进单调 mutation_seq
+  const editRes = await alice.ok("PATCH", `/o/${orgId}/im/channels/${bulkId}/messages/${bulkMsgs[0].id}`, { content: "bulk-msg-1-edited" });
+  const reactRes = await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages/${bulkMsgs[1].id}/reactions`, { emoji: "🚀" });
+  const recallRes = await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages/${bulkMsgs[2].id}/recall`, {});
+  assert.ok(editRes.message.mutationSeq > 0);
+  assert.ok(reactRes.mutationSeq > editRes.message.mutationSeq);
+  assert.ok(recallRes.mutationSeq > reactRes.mutationSeq);
+
+  // R3-P1-01：单次拉取 120 条消息（>100 条），验证 hydrateMessages(json_each) 不报参数上限错误
+  const bigPage = await alice.ok("GET", `/o/${orgId}/im/channels/${bulkId}/messages?sinceSeq=0&limit=120`);
+  assert.ok(bigPage.messages.length >= 106, `R3-P1-01：单页应完整返回 >=106 条消息，实际 ${bigPage.messages.length}`);
+
+  // R3-P1-02：按 mutation_seq 独立翻页（每页 2 条）拉完所有编辑/反应/撤回
+  const mutPage1 = await alice.ok("GET", `/o/${orgId}/im/channels/${bulkId}/messages?mutatedAfterSeq=0&mutationLimit=2`);
+  assert.equal(mutPage1.hasMoreMutations, true, "R3-P1-02：共 3 次变更，每页 2 条时第一页 hasMoreMutations 必须为 true");
+  assert.equal(mutPage1.mutatedMessages.length, 2);
+  const cursor1 = mutPage1.mutatedMessages[1].mutationSeq;
+  const mutPage2 = await alice.ok("GET", `/o/${orgId}/im/channels/${bulkId}/messages?mutatedAfterSeq=${cursor1}&mutationLimit=2`);
+  assert.equal(mutPage2.hasMoreMutations, false);
+  assert.equal(mutPage2.mutatedMessages.length, 1);
+  assert.equal(mutPage2.mutatedMessages[0].id, bulkMsgs[2].id);
+  assert.ok(mutPage2.mutatedMessages[0].recalledAt, "R3-P1-02：第二页应返回撤回消息");
+
+  // P1-10：已结束会议收到残留 Token 的 participant_joined Webhook -> 立即调用 LiveKit RemoveParticipant 踢出
+  const lkBeforeEndedWh = lkCalls.length;
+  const endedWhRes = await sendWh({
+    id: `ev-ended-join-${Date.now()}`,
+    event: "participant_joined",
+    createdAt: Math.floor(Date.now() / 1000),
+    room: { sid: "RM_GRP_1", name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
+    participant: { sid: "PA_BOB_STALE_ENDED", identity: `u:${bob.userId}` },
+  });
+  assert.equal(endedWhRes.status, 200);
+  await waitFor("P1-10: ended meeting stale join triggers LiveKit RemoveParticipant", () =>
+    lkCalls.slice(lkBeforeEndedWh).some((c) => c.path.endsWith("/RemoveParticipant") && c.body.identity === `u:${bob.userId}`)
+  );
+  log("12. Round 3 regressions (R3-P1-01 json_each >100 msgs, R3-P1-02 mutationSeq paging, P1-02 mentions hash, P1-10 ended eviction) passed");
 
   wsAlice1.ws.close();
   wsAlice2.ws.close();

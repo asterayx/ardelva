@@ -185,6 +185,7 @@ export interface ImMessage {
   editedAt?: number | null;
   recalledAt?: number | null;
   recalledBy?: string | null;
+  mutationSeq?: number;
 }
 
 export interface ImMember {
@@ -294,6 +295,7 @@ export interface ImChannelStateResponse {
   members: ImMember[];
   messages: ImMessage[];
   hasMore: boolean;
+  lastMutationSeq?: number;
   activeMeeting?: ImMeetingSummary | null;
   activeBotRun?: { runId: string; botActorId: string; botName: string; status: ImBotRunStatus } | null;
 }
@@ -318,8 +320,8 @@ export type ImWsEvent =
   | { type: "channel_removed"; channelId: string }
   | { type: "message_new"; channelId: string; message: ImMessage }
   | { type: "message_edited"; channelId: string; message: ImMessage }
-  | { type: "message_recalled"; channelId: string; msgId: string; seq: number; recalledAt: number; recalledBy: string }
-  | { type: "reaction_updated"; channelId: string; msgId: string; reactions: ImReaction[] }
+  | { type: "message_recalled"; channelId: string; msgId: string; seq: number; recalledAt: number; recalledBy: string; mutationSeq?: number }
+  | { type: "reaction_updated"; channelId: string; msgId: string; reactions: ImReaction[]; mutationSeq?: number }
   | { type: "read_updated"; channelId: string; actorId: string; readSeq: number; unreadCount?: number; mentionCount?: number }
   | { type: "members_updated"; channelId: string }
   | { type: "call_invite"; call: ImIncomingCall }

@@ -516,10 +516,11 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 
     if (st.client !== "web") {
-      // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话
+      // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话；
+      // R3-P0-04：登录发起时服务端已签名的 st.client 绑定进 auth_code，兑换阶段不可篡改平台。
       const r = await stub.fetch("https://do/internal/auth-code", {
         method: "POST", headers: { "x-user-id": userId },
-        body: JSON.stringify({ challenge: st.challenge, name: st.name, profile }),
+        body: JSON.stringify({ challenge: st.challenge, name: st.name, platform: st.client, profile }),
       });
       if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
       const { code } = await r.json<{ code: string }>();
@@ -528,9 +529,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
       return new Response(null, { status: 302, headers });
     }
 
+    const ua = req.headers.get("user-agent") ?? "";
+    const chMobile = (req.headers.get("sec-ch-ua-mobile") ?? "").trim();
+    const isMobileWeb = chMobile === "?1" || /iPhone|iPad|iPod|Android|Mobile|Ardelva-Android/i.test(ua);
     const r = await stub.fetch("https://do/internal/session", {
       method: "POST", headers: { "x-user-id": userId },
-      body: JSON.stringify({ platform: "web", name: browserName(req.headers.get("user-agent") ?? ""), profile }),
+      body: JSON.stringify({ platform: isMobileWeb ? "web_mobile" : "web", name: browserName(ua), profile }),
     });
     if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
     const { token } = await r.json<{ token: string }>();
@@ -540,15 +544,24 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     return new Response(null, { status: 302, headers });
   }
 
-  // App（iOS / Mac / Windows）：用兑换码 + PKCE verifier 换会话令牌
+  // App（iOS / Mac / Windows / Android）：用兑换码 + PKCE verifier 换会话令牌
   if (path === "/auth/redeem" && req.method === "POST") {
     type Redeem = { code?: string; verifier?: string; name?: string; platform?: string };
     const b = await req.json<Redeem>().catch(() => ({} as Redeem));
     const t = parseToken(b.code ?? "");
     if (!t || !b.verifier) return Response.json({ error: "兑换码无效" }, { status: 400 });
+    if (b.platform !== undefined && !isAppClient(b.platform)) {
+      return Response.json({ error: "不支持的设备平台" }, { status: 400 });
+    }
     const r = await userStub(env, t.userId).fetch("https://do/internal/redeem", {
       method: "POST", headers: { "x-user-id": t.userId },
-      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name, platform: isAppClient(b.platform) ? b.platform : "ios" }),
+      body: JSON.stringify({
+        codeId: t.sessionId,
+        secret: t.secret,
+        challenge: await sha256(b.verifier).then((x) => x),
+        name: b.name,
+        ...(b.platform ? { platform: b.platform } : {}),
+      }),
     });
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
   }

@@ -60,13 +60,21 @@ export const ImAPI = {
 
   state: (orgId: string, chId: string, limit = 50, signal?: AbortSignal) =>
     api<ImChannelStateResponse>("GET", base(orgId, `/channels/${encodeURIComponent(chId)}/state?limit=${limit}`), undefined, { signal }),
-  messages: (orgId: string, chId: string, params: { sinceSeq?: number; beforeSeq?: number; limit?: number; mutatedSince?: number }) => {
+  messages: (orgId: string, chId: string, params: { sinceSeq?: number; beforeSeq?: number; limit?: number; mutatedAfterSeq?: number; mutationLimit?: number }) => {
     const q = new URLSearchParams();
     if (params.sinceSeq !== undefined) q.set("sinceSeq", String(params.sinceSeq));
     if (params.beforeSeq !== undefined) q.set("beforeSeq", String(params.beforeSeq));
     if (params.limit !== undefined) q.set("limit", String(params.limit));
-    if (params.mutatedSince !== undefined && params.mutatedSince > 0) q.set("mutatedSince", String(params.mutatedSince));
-    return api<{ messages: ImMessage[]; mutatedMessages?: ImMessage[]; hasMore: boolean; lastSeq: number; serverNow?: number }>(
+    if (params.mutatedAfterSeq !== undefined) q.set("mutatedAfterSeq", String(params.mutatedAfterSeq));
+    if (params.mutationLimit !== undefined) q.set("mutationLimit", String(params.mutationLimit));
+    return api<{
+      messages: ImMessage[];
+      mutatedMessages?: ImMessage[];
+      hasMore: boolean;
+      hasMoreMutations?: boolean;
+      lastSeq: number;
+      lastMutationSeq?: number;
+    }>(
       "GET", base(orgId, `/channels/${encodeURIComponent(chId)}/messages?${q}`)
     );
   },
@@ -75,9 +83,9 @@ export const ImAPI = {
   edit: (orgId: string, chId: string, msgId: string, content: string) =>
     api<{ message: ImMessage }>("PATCH", base(orgId, `/channels/${encodeURIComponent(chId)}/messages/${encodeURIComponent(msgId)}`), { content }),
   recall: (orgId: string, chId: string, msgId: string) =>
-    api<{ ok: boolean; recalledAt: number }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/messages/${encodeURIComponent(msgId)}/recall`), {}),
+    api<{ ok: boolean; recalledAt: number; mutationSeq?: number }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/messages/${encodeURIComponent(msgId)}/recall`), {}),
   react: (orgId: string, chId: string, msgId: string, emoji: string) =>
-    api<{ reactions: ImReaction[] }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/messages/${encodeURIComponent(msgId)}/reactions`), { emoji }),
+    api<{ reactions: ImReaction[]; mutationSeq?: number }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/messages/${encodeURIComponent(msgId)}/reactions`), { emoji }),
   markRead: (orgId: string, chId: string, seq?: number) =>
     api<{ ok: boolean; readSeq: number }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/read`), seq !== undefined ? { seq } : {}),
   search: (orgId: string, chId: string, q: string) =>
@@ -130,9 +138,13 @@ function calcUnread(list: ImChannelSummary[]): number {
 
 export function preferMessage(prev: ImMessage | undefined, next: ImMessage): ImMessage {
   if (!prev) return next;
-  // P1-02：以服务端版本（撤回优先，其次较新的编辑时间）裁决旧快照，避免乱序响应覆盖新状态
+  // P1-02 / R3-P1-02：以服务端撤回状态与单调 mutationSeq 裁决编辑/撤回/表情反应的新旧版本，杜绝乱序快照回滚
   if (prev.recalledAt && !next.recalledAt) return prev;
   if (next.recalledAt && !prev.recalledAt) return next;
+  const prevMut = prev.mutationSeq ?? 0;
+  const nextMut = next.mutationSeq ?? 0;
+  if (prevMut > nextMut) return prev;
+  if (nextMut > prevMut) return next;
   if ((prev.editedAt ?? 0) > (next.editedAt ?? 0)) return prev;
   return next;
 }
@@ -172,7 +184,8 @@ interface ImState {
   hasMore: Record<string, boolean>;
   contiguousSeq: Record<string, number>;
   syncGap: Record<string, boolean>;
-  lastSyncedAt: Record<string, number>;
+  lastMutationSeq: Record<string, number>;
+  channelEpoch: Record<string, number>;
   botStreams: Record<string, ImBotStreamPreview | null>;
 
   setOrg(orgId: string | null): void;
@@ -200,7 +213,8 @@ export const useImStore = create<ImState>((set, get) => ({
   hasMore: {},
   contiguousSeq: {},
   syncGap: {},
-  lastSyncedAt: {},
+  lastMutationSeq: {},
+  channelEpoch: {},
   botStreams: {},
 
   setOrg(orgId) {
@@ -217,7 +231,8 @@ export const useImStore = create<ImState>((set, get) => ({
       hasMore: {},
       contiguousSeq: {},
       syncGap: {},
-      lastSyncedAt: {},
+      lastMutationSeq: {},
+      channelEpoch: {},
       botStreams: {},
     });
   },
@@ -239,10 +254,10 @@ export const useImStore = create<ImState>((set, get) => ({
   },
 
   async openChannel(orgId, chId) {
+    const epoch = get().channelEpoch[chId] ?? 0;
     set({ activeChannelId: chId });
     const res = await ImAPI.state(orgId, chId, 50);
-    if (get().orgId !== orgId) return res;
-    const now = Date.now();
+    if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return res;
     set(s => {
       const nextChannels = sortChannels([
         ...s.channels.filter(c => c.id !== res.channel.id),
@@ -265,6 +280,12 @@ export const useImStore = create<ImState>((set, get) => ({
       // P1-01：若本地已有更早的连续消息且本次快照头部与 prevContig 之间仍有断层，必须保留 syncGap 与原连续水位
       const hasMiddleGap = existing.length > 0 && prevContig > 0 && firstSnapSeq > prevContig + 1;
       const merged = mergeMessages(existing, res.messages);
+      // R3-P1-02：仅在首次打开（尚未建立本地历史）时以服务端 lastMutationSeq 初始化游标；若已有旧消息则保留旧游标待 syncMissed 追平变更
+      const serverMutSeq = res.lastMutationSeq ?? 0;
+      const prevMutSeq = s.lastMutationSeq[chId];
+      const nextMutSeq = prevMutSeq === undefined
+        ? serverMutSeq
+        : (existing.length === 0 ? Math.max(prevMutSeq, serverMutSeq) : prevMutSeq);
       return {
         channels: nextChannels,
         totalUnread: calcUnread(nextChannels),
@@ -273,7 +294,7 @@ export const useImStore = create<ImState>((set, get) => ({
         hasMore: { ...s.hasMore, [chId]: res.hasMore },
         contiguousSeq: { ...s.contiguousSeq, [chId]: hasMiddleGap ? prevContig : Math.max(prevContig, latestLoaded) },
         syncGap: { ...s.syncGap, [chId]: hasMiddleGap },
-        lastSyncedAt: { ...s.lastSyncedAt, [chId]: Math.max(s.lastSyncedAt[chId] ?? 0, now) },
+        lastMutationSeq: { ...s.lastMutationSeq, [chId]: nextMutSeq },
         botStreams: { ...s.botStreams, [chId]: nextStream },
       };
     });
@@ -282,11 +303,12 @@ export const useImStore = create<ImState>((set, get) => ({
   },
 
   async loadMore(orgId, chId) {
+    const epoch = get().channelEpoch[chId] ?? 0;
     const cur = get().messages[chId] ?? [];
     const first = cur[0];
     if (!first) return;
     const res = await ImAPI.messages(orgId, chId, { beforeSeq: first.seq, limit: 50 });
-    if (get().orgId !== orgId) return;
+    if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
     set(s => ({
       messages: { ...s.messages, [chId]: mergeMessages(res.messages, s.messages[chId] ?? []) },
       hasMore: { ...s.hasMore, [chId]: res.hasMore },
@@ -294,38 +316,26 @@ export const useImStore = create<ImState>((set, get) => ({
   },
 
   async syncMissed(orgId, chId) {
+    const epoch = get().channelEpoch[chId] ?? 0;
     const cur = get().messages[chId] ?? [];
     const startSeq = get().contiguousSeq[chId] ?? cur[cur.length - 1]?.seq ?? 0;
     if (!startSeq) {
       await get().openChannel(orgId, chId);
       return;
     }
-    // P1-01：从连续水位出发逐页增量合并（最多 50 页 × 200 条 = 10,000 条），同时携带 mutatedSince 拉取历史编辑/撤回/反应更新；
-    // 若超过页数上限仍未追平，保留已合并消息与 syncGap=true，绝不丢弃页面或伪造已追平越过缺口标已读。
+    // P1-01 / R3-P1-02：
+    // 1) 从连续水位逐页拉取新消息（每页 100 条，最多 100 页 = 10,000 条）
+    // 2) 独立按服务端单调 mutation_seq 分页拉取全部历史编辑/撤回/表情回应变更，绝不依赖本机 Date.now()，且每页合并后才推进游标
     let cursor = startSeq;
     let exhausted = false;
-    const mutatedSince = get().lastSyncedAt[chId] ?? 0;
-    for (let page = 0; page < 50; page++) {
-      const res = await ImAPI.messages(orgId, chId, {
-        sinceSeq: cursor,
-        limit: 200,
-        ...(page === 0 && mutatedSince > 0 ? { mutatedSince } : {}),
-      });
-      if (get().orgId !== orgId) return;
-      const incoming = [...res.messages, ...(res.mutatedMessages ?? [])];
+    for (let page = 0; page < 100; page++) {
+      const res = await ImAPI.messages(orgId, chId, { sinceSeq: cursor, limit: 100 });
+      if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
       if (res.messages.length) {
         cursor = res.messages[res.messages.length - 1].seq;
-      }
-      const nextServerNow = res.serverNow ?? 0;
-      if (incoming.length || nextServerNow > 0) {
         set(s => ({
-          messages: incoming.length
-            ? { ...s.messages, [chId]: mergeMessages(s.messages[chId] ?? [], incoming) }
-            : s.messages,
+          messages: { ...s.messages, [chId]: mergeMessages(s.messages[chId] ?? [], res.messages) },
           contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
-          ...(nextServerNow > 0
-            ? { lastSyncedAt: { ...s.lastSyncedAt, [chId]: Math.max(s.lastSyncedAt[chId] ?? 0, nextServerNow) } }
-            : {}),
         }));
       }
       if (!res.hasMore) {
@@ -333,7 +343,35 @@ export const useImStore = create<ImState>((set, get) => ({
         break;
       }
     }
-    if (!exhausted) {
+
+    let mutCursor = get().lastMutationSeq[chId] ?? 0;
+    let mutExhausted = false;
+    for (let page = 0; page < 100; page++) {
+      const res = await ImAPI.messages(orgId, chId, { mutatedAfterSeq: mutCursor, mutationLimit: 100 });
+      if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
+      const mutated = res.mutatedMessages ?? [];
+      if (mutated.length) {
+        const batchMaxMut = mutated.reduce((mx, m) => Math.max(mx, m.mutationSeq ?? 0), mutCursor);
+        mutCursor = batchMaxMut;
+        set(s => ({
+          messages: { ...s.messages, [chId]: mergeMessages(s.messages[chId] ?? [], mutated) },
+          lastMutationSeq: { ...s.lastMutationSeq, [chId]: Math.max(s.lastMutationSeq[chId] ?? 0, mutCursor) },
+        }));
+      }
+      if (!res.hasMoreMutations) {
+        mutExhausted = true;
+        const serverMut = res.lastMutationSeq ?? mutCursor;
+        if (serverMut > mutCursor) {
+          mutCursor = serverMut;
+          set(s => ({
+            lastMutationSeq: { ...s.lastMutationSeq, [chId]: Math.max(s.lastMutationSeq[chId] ?? 0, mutCursor) },
+          }));
+        }
+        break;
+      }
+    }
+
+    if (!exhausted || !mutExhausted) {
       set(s => ({
         contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
         syncGap: { ...s.syncGap, [chId]: true },
@@ -346,7 +384,7 @@ export const useImStore = create<ImState>((set, get) => ({
     }));
     // 追平后刷新频道元信息与最近 50 条状态，但保留缺口保护判断
     const snap = await ImAPI.state(orgId, chId, 50).catch(() => null);
-    if (!snap || get().orgId !== orgId) return;
+    if (!snap || get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
     set(s => {
       const prevContig = Math.max(s.contiguousSeq[chId] ?? 0, cursor);
       const firstSnapSeq = snap.messages[0]?.seq ?? 0;
@@ -361,7 +399,6 @@ export const useImStore = create<ImState>((set, get) => ({
         members: { ...s.members, [chId]: snap.members },
         contiguousSeq: { ...s.contiguousSeq, [chId]: hasMiddleGap ? prevContig : Math.max(prevContig, snapLast) },
         syncGap: { ...s.syncGap, [chId]: hasMiddleGap },
-        lastSyncedAt: { ...s.lastSyncedAt, [chId]: Math.max(s.lastSyncedAt[chId] ?? 0, Date.now()) },
       };
     });
   },
@@ -391,7 +428,7 @@ export const useImStore = create<ImState>((set, get) => ({
         get().upsertChannel(ev.channel);
         break;
       case "channel_removed":
-        // P1-01 / P1-06：被移出或归档移除会话时，立即清理该会话本地消息、成员、水位与会议缓存
+        // P1-01 / P1-06 / P2-02：移出或归档移除会话时清理本地缓存并递增 channelEpoch，使在途请求自动作废
         useHuddleStore.getState().setChannelMeeting(ev.channelId, null);
         set(s => {
           const next = s.channels.filter(c => c.id !== ev.channelId);
@@ -404,7 +441,8 @@ export const useImStore = create<ImState>((set, get) => ({
             hasMore: omitKey(s.hasMore, ev.channelId),
             contiguousSeq: omitKey(s.contiguousSeq, ev.channelId),
             syncGap: omitKey(s.syncGap, ev.channelId),
-            lastSyncedAt: omitKey(s.lastSyncedAt, ev.channelId),
+            lastMutationSeq: omitKey(s.lastMutationSeq, ev.channelId),
+            channelEpoch: { ...s.channelEpoch, [ev.channelId]: (s.channelEpoch[ev.channelId] ?? 0) + 1 },
             botStreams: omitKey(s.botStreams, ev.channelId),
           };
         });
@@ -461,7 +499,15 @@ export const useImStore = create<ImState>((set, get) => ({
             ...s.messages,
             [ev.channelId]: (s.messages[ev.channelId] ?? []).map(m =>
               m.id === ev.msgId
-                ? { ...m, content: "", attachments: [], reactions: [], recalledAt: ev.recalledAt, recalledBy: ev.recalledBy }
+                ? {
+                    ...m,
+                    content: "",
+                    attachments: [],
+                    reactions: [],
+                    recalledAt: ev.recalledAt,
+                    recalledBy: ev.recalledBy,
+                    mutationSeq: Math.max(m.mutationSeq ?? 0, ev.mutationSeq ?? 0),
+                  }
                 : m
             ),
           },
@@ -471,9 +517,16 @@ export const useImStore = create<ImState>((set, get) => ({
         set(s => ({
           messages: {
             ...s.messages,
-            [ev.channelId]: (s.messages[ev.channelId] ?? []).map(m =>
-              m.id === ev.msgId ? { ...m, reactions: ev.reactions } : m
-            ),
+            [ev.channelId]: (s.messages[ev.channelId] ?? []).map(m => {
+              if (m.id !== ev.msgId) return m;
+              if (m.recalledAt) return m;
+              if (ev.mutationSeq !== undefined && (m.mutationSeq ?? 0) > ev.mutationSeq) return m;
+              return {
+                ...m,
+                reactions: ev.reactions,
+                mutationSeq: Math.max(m.mutationSeq ?? 0, ev.mutationSeq ?? 0),
+              };
+            }),
           },
         }));
         break;
@@ -520,7 +573,8 @@ export const useImStore = create<ImState>((set, get) => ({
       hasMore: {},
       contiguousSeq: {},
       syncGap: {},
-      lastSyncedAt: {},
+      lastMutationSeq: {},
+      channelEpoch: {},
       botStreams: {},
     });
   },
