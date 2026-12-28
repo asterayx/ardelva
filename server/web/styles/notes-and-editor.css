@@ -313,14 +313,19 @@
 .note-editor .cm-html-strong, .note-editor .cm-html-b { font-weight: 600; }
 .note-editor .cm-html-em, .note-editor .cm-html-i { font-style: italic; }
 .note-editor .cm-html-code { font-family: var(--mono); font-size: 0.86em; color: var(--action); background: var(--action-bg); padding: 0.12em 0.38em; border-radius: var(--r-sm); }
+/* 折叠指示槽悬挑到页面左侧留白内，保持正文、标题与表格左右边距与折叠功能引入前一致 */
+.note-editor .cm-gutters { background: transparent; border-right: 0; color: var(--ink-3); margin-left: -20px; }
 .note-editor .cm-foldGutter { width: 16px; margin-right: 4px; }
-.note-editor .cm-gutters { background: transparent; border-right: 0; color: var(--ink-3); }
 .note-editor .cm-fold-marker { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 100%; font-size: var(--fs-xs); cursor: pointer; opacity: 0; transition: opacity 0.12s; user-select: none; }
 .note-editor .cm-editor:hover .cm-fold-marker.open, .note-editor .cm-fold-marker.closed, .note-editor .cm-fold-marker:hover { opacity: 0.8; }
 .note-editor .cm-fold-marker.closed { color: var(--accent); }
+@media (max-width: 820px), (hover: none), (pointer: coarse) {
+  .note-editor .cm-gutters { margin-left: -16px; }
+  .note-editor .cm-foldGutter { width: 14px; margin-right: 2px; }
+  .note-editor .cm-fold-marker { width: 14px; }
+}
 @media (hover: none), (pointer: coarse) {
-  .note-editor .cm-fold-marker { opacity: 0.72; width: 22px; }
-  .note-editor .cm-foldGutter { width: 22px; }
+  .note-editor .cm-fold-marker { opacity: 0.72; }
   .note-editor .cm-image-resize { width: 14px; right: 0; opacity: 0.45; }
 }
 .note-editor .cm-foldPlaceholder { background: var(--fill-active); border: 1px solid var(--hairline); border-radius: var(--r-sm); color: var(--ink-2); padding: 0 6px; margin: 0 4px; font-family: var(--sans); font-size: var(--fs-xs); }
