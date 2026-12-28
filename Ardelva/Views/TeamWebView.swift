@@ -267,7 +267,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         cfg.userContentController.add(WeakScriptMessageHandler(self), name: "ardelvaTeam")
         // 告诉网页它在 App 里：不画自己的底部图标和主菜单（server/web/lib/teamEmbed.ts）
         cfg.userContentController.addUserScript(WKUserScript(
-            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone)};window.ardelvaTeamHidden=true;",
+            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let wv = WKWebView(frame: UIScreen.main.bounds, configuration: cfg)
         wv.isOpaque = false

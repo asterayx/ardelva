@@ -495,7 +495,11 @@ function useMemoOrgId(mine: ReturnType<typeof useLibraryMemberships>): string | 
 /// 手机上侧栏收起，看不到底部的连接状态。连不上超过 5 秒就在页面上提示（桌面侧栏里本来就有），
 /// 切到后台再回来时短暂的重连不提示。
 function ConnectionNotice() {
-  const online = useStore((s) => s.connection === "online");
+  const library = useStore((s) => s.connection === "online");
+  const team = useImStore((s) => !s.orgId || s.connection === "online");
+  const [place] = useLocation();
+  // App 里的团队页不连个人资料库，看团队的连接
+  const online = teamEmbed && modeOf(place) === "team" ? team : library;
   // 地址不一致时永远连不上，顶部已经说明了原因，这里不再重复「正在重试」
   const mismatch = useOriginMismatch();
   const [shown, setShown] = useState(false);

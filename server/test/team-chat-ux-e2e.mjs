@@ -128,9 +128,12 @@ try {
   const app = await open(OWNER, `/team/${org.id}/c/${dm.id}`, { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true }, () => {
     window.ardelvaTeamEmbed = { menu: true };
     window.appMessages = [];
+    document.hasFocus = () => false; // App 里的网页没点到输入框就没有焦点，打开会话仍要标已读
     window.webkit = { messageHandlers: { ardelvaTeam: { postMessage: m => window.appMessages.push(m) } } };
   });
   await feed(app).getByText("填充 69").waitFor();
+  await app.waitForFunction(() => window.appMessages.some(m => m.type === "state" && m.unread === 0));
+  assert.equal(await app.locator(".conn-notice").count(), 0);
   assert.equal(await app.locator(".mtabs").count(), 0, "App 里不显示网页的底部图标");
   assert.equal(await app.locator(".team-msg-actions").first().isVisible(), false);
   const box = await feed(app).getByText("填充 69").boundingBox();

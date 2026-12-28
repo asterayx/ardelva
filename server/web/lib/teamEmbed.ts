@@ -10,8 +10,9 @@ export type TeamEmbedMessage =
 
 declare global {
   interface Window {
-    /** menu：App 没有常驻侧栏（手机），左上角要有打开主菜单的图标 */
-    ardelvaTeamEmbed?: { menu: boolean };
+    /** menu：App 没有常驻侧栏（手机），左上角要有打开主菜单的图标。
+     *  focus：窗口有没有焦点说明用户在不在看（Mac）。手机上网页点到输入框才有焦点，不能用它判断 */
+    ardelvaTeamEmbed?: { menu: boolean; focus?: boolean };
     /** App 切到了别的页面：网页还在后台运行（通话不断），但用户看不到 */
     ardelvaTeamHidden?: boolean;
     webkit?: { messageHandlers?: Record<string, { postMessage(message: unknown): void } | undefined> };
@@ -28,7 +29,7 @@ export function postTeamEmbed(message: TeamEmbedMessage): void {
 export function isTeamPageActive(): boolean {
   if (typeof document === "undefined") return true;
   if (typeof window !== "undefined" && window.ardelvaTeamHidden) return false;
-  const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+  const focused = teamEmbed && !teamEmbed.focus ? true : typeof document.hasFocus === "function" ? document.hasFocus() : true;
   return document.visibilityState === "visible" && focused;
 }
 
