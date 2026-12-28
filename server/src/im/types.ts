@@ -329,5 +329,5 @@ export type ImWsEvent =
   | { type: "meeting_updated"; channelId: string; meeting: ImMeetingSummary }
   | { type: "meeting_ended"; channelId: string; meetingId: string; status: ImMeetingStatus }
   | { type: "screen_share_revoked"; channelId: string; meetingId: string; takenByActorId: string; takenByName: string }
-  | { type: "bot_stream"; channelId: string; runId: string; botActorId: string; botName: string; botType: ImActorType; text: string; status: ImBotRunStatus }
+  | { type: "bot_stream"; channelId: string; runId: string; botActorId: string; botName: string; botType: ImActorType; text: string; status: ImBotRunStatus; messageId?: string }
   | { type: "revoked"; reason: string };

@@ -1151,6 +1151,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (curDraft) {
       channelDrafts.set(reqKey, { ...curDraft, pendingClientMsgId: clientMsgId, pendingPayloadKey: payloadKey });
     }
+    const reqOrgEpoch = useImStore.getState().orgEpoch;
+    const reqChEpoch = useImStore.getState().channelEpoch[channelId] ?? 0;
     try {
       const { message } = await ImAPI.send(orgId, channelId, {
         content,
@@ -1159,7 +1161,14 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         mentions: pickedMentions,
         attachmentIds: pendingFiles.map(f => f.id),
       });
-      useImStore.getState().applyEvent(orgId, { type: "message_new", channelId, message });
+      const storeNow = useImStore.getState();
+      if (
+        storeNow.orgId === orgId
+        && storeNow.orgEpoch === reqOrgEpoch
+        && (storeNow.channelEpoch[channelId] ?? 0) === reqChEpoch
+      ) {
+        storeNow.applyEvent(orgId, { type: "message_new", channelId, message });
+      }
       // P2-02：仅当发送期间草稿版本未发生变化时清空草稿，避免用户在发送途中继续输入的新内容被误清
       const latestSaved = channelDrafts.get(reqKey);
       const unchanged = !latestSaved || latestSaved.version === sentVersion;

@@ -63,6 +63,7 @@ test("Upgrading a session store preserves existing logins and their idle timeout
   const upgraded = sessions(db);
   assert.ok(await upgraded.verify(id,secret));
   assert.equal(upgraded.nextExpiry(),null);
+  assert.equal(upgraded.nextAnyExpiry(), 1_800_000_000_000 + 86_400_000);
   t.mock.timers.tick(86400001);
   assert.equal(await upgraded.verify(id,secret),false);
   assert.deepEqual(upgraded.expired(),[]);

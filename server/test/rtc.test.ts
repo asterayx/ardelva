@@ -227,13 +227,38 @@ describe("RTC LiveKit adapter & grants", () => {
         /canPublishSources cannot be empty/,
       );
 
-      // 授予权限时遇到 404 必须失败（不可吞掉），撤销时 allowNotFound: true 才可忽略 404
+      // 授予权限时遇到 404 必须失败（不可吞掉），撤销时 allowNotFound: true 才可忽略结构化 Twirp not_found
       nextStatus = 404;
       await assert.rejects(
         () => adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone", "screen_share"]),
         /404/,
       );
       await adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone"], { allowNotFound: true });
+
+      // R4-P0-04：路由 404（bad_route）或网关 HTML 404 即使 allowNotFound: true 也必须抛出，严禁误判为参与者已离开
+      globalThis.fetch = (async () => new Response(JSON.stringify({ code: "bad_route", msg: "no handler" }), { status: 404 })) as typeof fetch;
+      await assert.rejects(
+        () => adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone"], { allowNotFound: true }),
+        /bad_route/,
+      );
+      await assert.rejects(() => adapter.removeParticipant("o-1:mt-1", "u:alice"), /bad_route/);
+      await assert.rejects(() => adapter.deleteRoom("o-1:mt-1"), /bad_route/);
+      globalThis.fetch = (async () => new Response("<html>404 Not Found</html>", { status: 404 })) as typeof fetch;
+      await assert.rejects(
+        () => adapter.updateParticipantPermissions("o-1:mt-1", "u:alice", ["camera", "microphone"], { allowNotFound: true }),
+        /HTTP 404/,
+      );
+
+      // R3-P1-04：getParticipant 正常返回在线实例 SID，结构化 not_found 返回 null，bad_route 抛出
+      globalThis.fetch = (async () => new Response(JSON.stringify({ sid: "PA_LIVE", identity: "u:bob#g2", state: "ACTIVE" }), { status: 200 })) as typeof fetch;
+      const livePart = await adapter.getParticipant("o-1:mt-1", "u:bob#g2");
+      assert.deepEqual(livePart, { sid: "PA_LIVE", identity: "u:bob#g2", state: "ACTIVE" });
+
+      globalThis.fetch = (async () => new Response(JSON.stringify({ code: "not_found", msg: "participant does not exist" }), { status: 404 })) as typeof fetch;
+      assert.equal(await adapter.getParticipant("o-1:mt-1", "u:bob#g2"), null);
+
+      globalThis.fetch = (async () => new Response(JSON.stringify({ code: "bad_route" }), { status: 404 })) as typeof fetch;
+      await assert.rejects(() => adapter.getParticipant("o-1:mt-1", "u:bob#g2"), /bad_route/);
     } finally {
       globalThis.fetch = origFetch;
     }

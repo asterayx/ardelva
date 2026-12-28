@@ -468,6 +468,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const d = await discover(env);
     const c = url.searchParams.get("client");
     const client = isAppClient(c) ? c : "web";
+    const uaLogin = req.headers.get("user-agent") ?? "";
+    const chMobileLogin = (req.headers.get("sec-ch-ua-mobile") ?? "").trim();
+    const isMobileReq = chMobileLogin === "?1" || /iPhone|iPad|iPod|Android|Mobile|HarmonyOS|Ardelva-Android/i.test(uaLogin);
+    if ((client === "mac" || client === "windows") && isMobileReq) {
+      return authError("客户端平台与当前移动设备不匹配");
+    }
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
@@ -517,7 +523,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
 
     if (st.client !== "web") {
       // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话；
-      // R3-P0-04：登录发起时服务端已签名的 st.client 绑定进 auth_code，兑换阶段不可篡改平台。
+      // R3-P0-04 / R4-P0-03：登录发起时服务端已签名的 st.client 绑定进 auth_code，兑换阶段不可篡改平台。
       const r = await stub.fetch("https://do/internal/auth-code", {
         method: "POST", headers: { "x-user-id": userId },
         body: JSON.stringify({ challenge: st.challenge, name: st.name, platform: st.client, profile }),
@@ -531,7 +537,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
 
     const ua = req.headers.get("user-agent") ?? "";
     const chMobile = (req.headers.get("sec-ch-ua-mobile") ?? "").trim();
-    const isMobileWeb = chMobile === "?1" || /iPhone|iPad|iPod|Android|Mobile|Ardelva-Android/i.test(ua);
+    const isMobileWeb = chMobile === "?1" || /iPhone|iPad|iPod|Android|Mobile|HarmonyOS|Ardelva-Android/i.test(ua);
     const r = await stub.fetch("https://do/internal/session", {
       method: "POST", headers: { "x-user-id": userId },
       body: JSON.stringify({ platform: isMobileWeb ? "web_mobile" : "web", name: browserName(ua), profile }),

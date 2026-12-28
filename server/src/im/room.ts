@@ -102,7 +102,9 @@ type MeetingRow = {
   started_by: string;
   status: ImMeetingStatus;
   screen_sharer_id: string | null;
+  screen_sharer_rtc_identity: string | null;
   screen_share_revoking_id: string | null;
+  screen_share_revoking_identity: string | null;
   screen_share_version: number;
   created_at: number;
   started_at: number | null;
@@ -121,7 +123,21 @@ type MeetingParticipantRow = {
   last_event_ts: number | null;
   seen_left_sids: string | null;
   session_id: string | null;
+  join_platform: ImClientPlatform | null;
+  rtc_identity: string | null;
+  join_gen: number | null;
 };
+
+/** R4-P0-03：从连接代次绑定的 LiveKit identity（u:<uid>#g<gen>-<rand>）还原逻辑 actorId（u:<uid>） */
+function actorIdFromRtcIdentity(identity: string): string {
+  const idx = identity.indexOf("#");
+  return idx >= 0 ? identity.slice(0, idx) : identity;
+}
+
+/** R4-P0-03：每次入会生成绑定连接代次的 LiveKit identity，避免同账号多端共享同一 LiveKit 权限主体 */
+function makeRtcIdentity(actorId: string, joinGen: number): string {
+  return `${actorId}#g${joinGen}-${randomId("", 6)}`;
+}
 
 type BotRunRow = {
   id: string;
@@ -159,8 +175,8 @@ const BOT_MAX_RUNS_PER_MINUTE = 20;
 const MOBILE_UA_RE = /iPhone|iPad|iPod|Android|Mobile|HarmonyOS/i;
 
 /**
- * P0-06：以服务端会话可信平台（x-ardelva-session-platform）为第一依据：
- * - iOS / Android 会话（及其 WebView 子会话）强制为 mobile，任何 UA 或 body 字段都无法提升为 desktop；
+ * P0-06 / R4-P0-03：以服务端会话可信平台（x-ardelva-session-platform）为第一依据：
+ * - iOS / Android / web_mobile 会话（及其 WebView 子会话）强制为 mobile，任何 UA 或 body 字段都无法提升为 desktop；
  * - Mac / Windows 原生桌面会话为 desktop（除非客户端主动声明 mobile）；
  * - 纯浏览器会话须无移动 UA / Sec-CH-UA-Mobile 且显式声明 desktop；
  * - 缺省或未知来源一律 fail-closed 为 mobile。
@@ -171,7 +187,7 @@ function detectClientPlatform(req: Request, requestedPlatform: unknown): ImClien
   if (trusted === "desktop") return requestedPlatform === "mobile" ? "mobile" : "desktop";
   if (trusted !== "web") return "mobile";
   const ua = req.headers.get("user-agent") ?? "";
-  const chMobile = req.headers.get("sec-ch-ua-mobile") ?? "";
+  const chMobile = (req.headers.get("sec-ch-ua-mobile") ?? "").trim();
   if (chMobile === "?1" || MOBILE_UA_RE.test(ua)) return "mobile";
   return requestedPlatform === "desktop" ? "desktop" : "mobile";
 }
@@ -365,10 +381,15 @@ export class ImRoom extends DurableObject<Env> {
       "ALTER TABLE room_bot_runs ADD COLUMN auth_epoch TEXT",
       "ALTER TABLE room_meetings ADD COLUMN screen_share_version INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE room_meetings ADD COLUMN screen_share_revoking_id TEXT",
+      "ALTER TABLE room_meetings ADD COLUMN screen_sharer_rtc_identity TEXT",
+      "ALTER TABLE room_meetings ADD COLUMN screen_share_revoking_identity TEXT",
       "ALTER TABLE room_meeting_participants ADD COLUMN connection_sid TEXT",
       "ALTER TABLE room_meeting_participants ADD COLUMN last_event_ts INTEGER",
       "ALTER TABLE room_meeting_participants ADD COLUMN seen_left_sids TEXT",
       "ALTER TABLE room_meeting_participants ADD COLUMN session_id TEXT",
+      "ALTER TABLE room_meeting_participants ADD COLUMN join_platform TEXT",
+      "ALTER TABLE room_meeting_participants ADD COLUMN rtc_identity TEXT",
+      "ALTER TABLE room_meeting_participants ADD COLUMN join_gen INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE room_webhook_events ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'",
       "ALTER TABLE room_webhook_events ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE room_rtc_cleanup ADD COLUMN meeting_id TEXT",
@@ -549,13 +570,14 @@ export class ImRoom extends DurableObject<Env> {
         } else if (row.action === "remove_participant" && row.identity) {
           await adapter.removeParticipant(row.room_name, row.identity);
         } else if (row.action === "revoke_screen_share" && row.identity) {
-          // NEW-P0-01：若该参与者已在更新的 share_version 重新取得屏幕共享锁，跳过已过期的旧撤权任务
+          // NEW-P0-01 / R4-P0-04：若该实例已在更新的 share_version 重新取得屏幕共享锁，跳过已过期的旧撤权任务
           if (row.meeting_id && row.share_version !== null) {
             const cur = this.meetingById(row.meeting_id);
+            const curIdentity = cur?.screen_sharer_rtc_identity || cur?.screen_sharer_id;
             if (
               cur
               && cur.status === "active"
-              && cur.screen_sharer_id === row.identity
+              && curIdentity === row.identity
               && cur.screen_share_version > row.share_version
             ) {
               this.sql.exec("DELETE FROM room_rtc_cleanup WHERE id = ?", row.id);
@@ -564,21 +586,65 @@ export class ImRoom extends DurableObject<Env> {
           }
           await adapter.updateParticipantPermissions(row.room_name, row.identity, ["camera", "microphone"], { allowNotFound: true });
           if (row.meeting_id) {
-            this.sql.exec(
-              "UPDATE room_meetings SET screen_share_revoking_id = NULL WHERE id = ? AND screen_share_revoking_id = ?",
-              row.meeting_id, row.identity,
-            );
+            let clearedMeeting: MeetingRow | null = null;
+            this.ctx.storage.transactionSync(() => {
+              const cur = this.meetingById(row.meeting_id!);
+              if (!cur) return;
+              const actorId = actorIdFromRtcIdentity(row.identity!);
+              const rowVer = row.share_version ?? 0;
+              const curVer = cur.screen_share_version ?? 0;
+              const matchesRevoking =
+                cur.screen_share_revoking_identity === row.identity
+                || (!cur.screen_share_revoking_identity && cur.screen_share_revoking_id === actorId)
+                || cur.screen_share_revoking_id === actorId;
+              const matchesSharer =
+                (cur.screen_sharer_rtc_identity === row.identity
+                  || (!cur.screen_sharer_rtc_identity && cur.screen_sharer_id === actorId))
+                && curVer <= rowVer;
+              if (matchesRevoking || matchesSharer) {
+                const nextVer = matchesSharer ? curVer + 1 : curVer;
+                this.sql.exec(
+                  `UPDATE room_meetings
+                   SET screen_sharer_id = CASE WHEN ? THEN NULL ELSE screen_sharer_id END,
+                       screen_sharer_rtc_identity = CASE WHEN ? THEN NULL ELSE screen_sharer_rtc_identity END,
+                       screen_share_revoking_id = CASE WHEN ? THEN NULL ELSE screen_share_revoking_id END,
+                       screen_share_revoking_identity = CASE WHEN ? THEN NULL ELSE screen_share_revoking_identity END,
+                       screen_share_version = ?
+                   WHERE id = ?`,
+                  matchesSharer ? 1 : 0,
+                  matchesSharer ? 1 : 0,
+                  matchesRevoking ? 1 : 0,
+                  matchesRevoking ? 1 : 0,
+                  nextVer,
+                  cur.id,
+                );
+                if (matchesSharer) clearedMeeting = this.meetingById(cur.id);
+              }
+            });
+            if (clearedMeeting) {
+              const access = await this.verifyOrgMember(this.orgId, "").catch(() => null);
+              this.enqueueHub({
+                kind: "meeting_updated",
+                meeting: this.serializeMeeting(clearedMeeting, access?.members ?? {}),
+                snapshot: this.hubSnapshot(),
+              });
+              await this.flushHub().catch(() => {});
+            }
           }
         }
         this.sql.exec("DELETE FROM room_rtc_cleanup WHERE id = ?", row.id);
       } catch (e) {
         console.error("[im-room] rtc cleanup retry failed", row.action, e);
         const attempts = row.attempts + 1;
-        if (attempts >= 8) {
+        // R4-P0-04：会议仍在进行时绝不放弃 revoke_screen_share 补偿，保留重试直至远端撤权成功或会议结束
+        const activeRevoke = row.action === "revoke_screen_share"
+          && !!row.meeting_id
+          && this.meetingById(row.meeting_id)?.status === "active";
+        if (attempts >= 8 && !activeRevoke) {
           console.error("[im-room] rtc cleanup exhausted retries", row.action, row.room_name, row.identity);
           this.sql.exec("DELETE FROM room_rtc_cleanup WHERE id = ?", row.id);
         } else {
-          const delay = Math.min(300_000, 3_000 * Math.pow(2, attempts));
+          const delay = Math.min(60_000, 3_000 * Math.pow(2, Math.min(attempts, 6)));
           this.sql.exec(
             "UPDATE room_rtc_cleanup SET attempts = ?, next_retry_at = ? WHERE id = ?",
             attempts, now + delay, row.id,
@@ -589,31 +655,40 @@ export class ImRoom extends DurableObject<Env> {
   }
 
   /**
-   * R3-P0-01 / P1-11：统一的屏幕共享远端撤权流程（供 release/leave/kick/超时/Webhook 共用）：
-   * 只有 LiveKit 明确成功撤销 SCREEN_SHARE 后才清除 screen_share_revoking_id；配置为空或撤权失败一律保持 revoking 阻塞并入补偿队列。
+   * R3-P0-01 / R4-P0-04 / P1-11：统一的屏幕共享远端撤权流程（供 release/leave/kick/超时/Webhook 共用）：
+   * 只有 LiveKit 明确成功撤销目标连接实例的 SCREEN_SHARE 后才清除 screen_share_revoking；配置为空或撤权失败一律保持 revoking 阻塞并入补偿队列。
    */
-  private async revokeRemoteScreenShare(meetingId: string, actorId: string, shareVersion: number): Promise<boolean> {
+  private async revokeRemoteScreenShare(
+    meetingId: string,
+    actorId: string,
+    shareVersion: number,
+    rtcIdentity?: string | null,
+  ): Promise<boolean> {
     const roomName = this.roomNameFor(meetingId);
+    const targetIdentity = rtcIdentity || actorId;
     try {
       const cfg = await this.rtcConfig();
       if (!cfg) {
-        console.warn("[im-room] revokeRemoteScreenShare: RTC config unavailable", meetingId, actorId);
-        this.queueRtcCleanup("revoke_screen_share", roomName, actorId, meetingId, shareVersion);
+        console.warn("[im-room] revokeRemoteScreenShare: RTC config unavailable", meetingId, targetIdentity);
+        this.queueRtcCleanup("revoke_screen_share", roomName, targetIdentity, meetingId, shareVersion);
         return false;
       }
-      await createRtcAdapter(cfg).updateParticipantPermissions(roomName, actorId, ["camera", "microphone"], { allowNotFound: true });
+      await createRtcAdapter(cfg).updateParticipantPermissions(roomName, targetIdentity, ["camera", "microphone"], { allowNotFound: true });
       this.sql.exec(
-        "UPDATE room_meetings SET screen_share_revoking_id = NULL WHERE id = ? AND screen_share_revoking_id = ?",
-        meetingId, actorId,
+        `UPDATE room_meetings
+         SET screen_share_revoking_id = CASE WHEN screen_share_revoking_identity = ? OR (screen_share_revoking_identity IS NULL AND screen_share_revoking_id = ?) THEN NULL ELSE screen_share_revoking_id END,
+             screen_share_revoking_identity = CASE WHEN screen_share_revoking_identity = ? OR (screen_share_revoking_identity IS NULL AND screen_share_revoking_id = ?) THEN NULL ELSE screen_share_revoking_identity END
+         WHERE id = ?`,
+        targetIdentity, actorId, targetIdentity, actorId, meetingId,
       );
       this.sql.exec(
         "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity = ? AND COALESCE(share_version, 0) <= ?",
-        meetingId, actorId, shareVersion,
+        meetingId, targetIdentity, shareVersion,
       );
       return true;
     } catch (e) {
-      console.error("[im-room] revokeRemoteScreenShare failed", meetingId, actorId, e);
-      this.queueRtcCleanup("revoke_screen_share", roomName, actorId, meetingId, shareVersion);
+      console.error("[im-room] revokeRemoteScreenShare failed", meetingId, targetIdentity, e);
+      this.queueRtcCleanup("revoke_screen_share", roomName, targetIdentity, meetingId, shareVersion);
       return false;
     }
   }
@@ -666,6 +741,7 @@ export class ImRoom extends DurableObject<Env> {
         const staleBefore = now - IM_MEETING_HEARTBEAT_TTL_MS;
         let changed = false;
         let revokedSharer: string | null = null;
+        let revokedSharerIdentity: string | null = null;
         let revokedShareVersion = 0;
         this.ctx.storage.transactionSync(() => {
           const cur = this.meetingById(active.id);
@@ -680,9 +756,10 @@ export class ImRoom extends DurableObject<Env> {
               );
               if (cur.screen_sharer_id === p.actor_id) {
                 revokedShareVersion = (cur.screen_share_version ?? 0) + 1;
+                revokedSharerIdentity = cur.screen_sharer_rtc_identity || p.rtc_identity || p.actor_id;
                 this.sql.exec(
-                  "UPDATE room_meetings SET screen_sharer_id = NULL, screen_share_revoking_id = ?, screen_share_version = ? WHERE id = ?",
-                  p.actor_id, revokedShareVersion, cur.id,
+                  "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = ?, screen_share_revoking_identity = ?, screen_share_version = ? WHERE id = ?",
+                  p.actor_id, revokedSharerIdentity, revokedShareVersion, cur.id,
                 );
                 revokedSharer = p.actor_id;
               }
@@ -691,7 +768,7 @@ export class ImRoom extends DurableObject<Env> {
           }
         });
         if (revokedSharer) {
-          await this.revokeRemoteScreenShare(active.id, revokedSharer, revokedShareVersion);
+          await this.revokeRemoteScreenShare(active.id, revokedSharer, revokedShareVersion, revokedSharerIdentity);
         }
         if (changed) {
           const refreshed = this.meetingById(active.id);
@@ -852,7 +929,7 @@ export class ImRoom extends DurableObject<Env> {
         ? this.meetingParticipants(cur.id).find((p) => p.state === "ringing")?.actor_id ?? null
         : null;
       this.sql.exec(
-        "UPDATE room_meetings SET status = ?, ended_at = ?, screen_sharer_id = NULL, screen_share_version = screen_share_version + 1 WHERE id = ?",
+        "UPDATE room_meetings SET status = ?, ended_at = ?, screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = NULL, screen_share_revoking_identity = NULL, screen_share_version = screen_share_version + 1 WHERE id = ?",
         status, now, cur.id,
       );
       this.sql.exec(
@@ -922,20 +999,24 @@ export class ImRoom extends DurableObject<Env> {
     let evicted = false;
     let evictedWasSharer = false;
     let evictedShareVersion = 0;
+    let evictedRtcIdentity: string = actorId;
+    let evictedShareIdentity: string = actorId;
     this.ctx.storage.transactionSync(() => {
       const cur = this.meetingById(active.id);
       if (!cur || (cur.status !== "ringing" && cur.status !== "active")) return;
       const part = this.meetingParticipants(cur.id).find((p) => p.actor_id === actorId);
       if (!part || (part.state !== "joined" && part.state !== "ringing")) return;
+      evictedRtcIdentity = part.rtc_identity || actorId;
       this.sql.exec(
         "UPDATE room_meeting_participants SET state = 'kicked', left_at = ? WHERE meeting_id = ? AND actor_id = ?",
         now, cur.id, actorId,
       );
       if (cur.screen_sharer_id === actorId) {
         evictedShareVersion = (cur.screen_share_version ?? 0) + 1;
+        evictedShareIdentity = cur.screen_sharer_rtc_identity || evictedRtcIdentity;
         this.sql.exec(
-          "UPDATE room_meetings SET screen_sharer_id = NULL, screen_share_revoking_id = ?, screen_share_version = ? WHERE id = ?",
-          actorId, evictedShareVersion, cur.id,
+          "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = ?, screen_share_revoking_identity = ?, screen_share_version = ? WHERE id = ?",
+          actorId, evictedShareIdentity, evictedShareVersion, cur.id,
         );
         evictedWasSharer = true;
       }
@@ -943,14 +1024,18 @@ export class ImRoom extends DurableObject<Env> {
     });
     if (!evicted) return;
     const roomName = this.roomNameFor(active.id);
+    const removeTargets = Array.from(new Set([evictedRtcIdentity, evictedShareIdentity, actorId].filter(Boolean)));
     let removedRemote = false;
     try {
       const cfg = await this.rtcConfig();
       if (cfg) {
-        await createRtcAdapter(cfg).removeParticipant(roomName, actorId);
+        const adapter = createRtcAdapter(cfg);
+        for (const t of removeTargets) {
+          await adapter.removeParticipant(roomName, t);
+        }
         removedRemote = true;
       } else {
-        console.warn("[im-room] evictActor: RTC config unavailable, deferring removeParticipant", active.id, actorId);
+        console.warn("[im-room] evictActor: RTC config unavailable, deferring removeParticipant", active.id, evictedRtcIdentity);
       }
     } catch (e) {
       console.error("[im-room] removeParticipant", e);
@@ -959,18 +1044,18 @@ export class ImRoom extends DurableObject<Env> {
     if (removedRemote) {
       if (evictedWasSharer) {
         this.sql.exec(
-          "UPDATE room_meetings SET screen_share_revoking_id = NULL WHERE id = ? AND screen_share_revoking_id = ?",
-          active.id, actorId,
+          "UPDATE room_meetings SET screen_share_revoking_id = NULL, screen_share_revoking_identity = NULL WHERE id = ? AND (screen_share_revoking_id = ? OR screen_share_revoking_identity = ?)",
+          active.id, actorId, evictedShareIdentity,
         );
         this.sql.exec(
-          "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity = ?",
-          active.id, actorId,
+          "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity IN (?, ?)",
+          active.id, evictedShareIdentity, actorId,
         );
       }
     } else {
-      this.queueRtcCleanup("remove_participant", roomName, actorId, active.id, null);
+      this.queueRtcCleanup("remove_participant", roomName, evictedRtcIdentity, active.id, null);
       if (evictedWasSharer) {
-        this.queueRtcCleanup("revoke_screen_share", roomName, actorId, active.id, evictedShareVersion);
+        this.queueRtcCleanup("revoke_screen_share", roomName, evictedShareIdentity, active.id, evictedShareVersion);
       }
     }
     if (auditActor) this.audit(auditActor, "im.meeting.kick", this.auditTargetChannel(), `${active.id}:${actorId}`);
@@ -1316,6 +1401,8 @@ export class ImRoom extends DurableObject<Env> {
     botType: ImActorType;
     text: string;
     status: ImBotRunStatus;
+    messageId?: string;
+    triggerSeq?: number;
   }, targetHumanUserIds?: string[]) {
     if (!this.orgId || !this.env.ORG_HUB) return;
     const humanUserIds = targetHumanUserIds ?? this.currentHumanUserIds();
@@ -1607,6 +1694,7 @@ export class ImRoom extends DurableObject<Env> {
                   botType: botCtx.bot.actorType,
                   text: snapshotText,
                   status: "running",
+                  triggerSeq: triggerMsg?.seq ?? 0,
                 }, liveLocal.humans);
               }
             } finally {
@@ -1833,17 +1921,16 @@ export class ImRoom extends DurableObject<Env> {
 
           await this.scheduleNextAlarm();
           await this.flushHub();
-          const finalRecipients = this.localAuthState(run.bot_actor_id)?.humans ?? [];
-          if (finalRecipients.length) {
-            this.emitBotStream({
-              runId: run.id,
-              botActorId: run.bot_actor_id,
-              botName: botCtx.bot.name,
-              botType: botCtx.bot.actorType,
-              text: replyText,
-              status: "done",
-            }, finalRecipients);
-          }
+          // R4-P0-01：完成帧只通知任务结束与消息 ID，绝不携带正文（正文严格经已按 visible_from_seq 鉴权的 message_new 投递）
+          this.emitBotStream({
+            runId: run.id,
+            botActorId: run.bot_actor_id,
+            botName: botCtx.bot.name,
+            botType: botCtx.bot.actorType,
+            text: "",
+            status: "done",
+            messageId: (inserted as MessageRow).id,
+          }, postLocal.humans);
 
           this.ctx.waitUntil(
             call(orgStub(this.env, this.orgId), "/internal/im-bot-usage", {
@@ -1990,10 +2077,10 @@ export class ImRoom extends DurableObject<Env> {
       let stale = false;
 
       this.ctx.storage.transactionSync(() => {
-        // R3-P0-02 / NEW-P0-03：一旦房间已有正版本号，拒绝版本号 <= 0、缺失或更旧的同步请求，防止旧调用或无版本请求覆盖新名单
+        // R4-P0-05 / R3-P0-02 / NEW-P0-03：统一使用 Org 权威 roster.version；一旦房间已有正版本号，拒绝版本号 <= currentVersion 或缺失的同步请求
         const currentVersion = Number(this.meta("dept_roster_version") || "0") || 0;
         const validIncoming = Number.isFinite(incomingVersion) && incomingVersion > 0;
-        if (currentVersion > 0 && (!validIncoming || incomingVersion < currentVersion)) {
+        if (currentVersion > 0 && (!validIncoming || incomingVersion <= currentVersion)) {
           stale = true;
           return;
         }
@@ -2075,6 +2162,11 @@ export class ImRoom extends DurableObject<Env> {
       if (!this.initialized) return json({ ok: true });
       const rawUid = String(b.userId ?? "");
       if (!rawUid) return json({ ok: true });
+      // R4-P0-05：向 Org 复核该成员当前是否确实已被移出，防止旧撤权延迟到达误伤已恢复成员
+      const access = await this.verifyOrgMember(this.orgId, rawUid);
+      if (access.active) {
+        return json({ ok: true, skipped: true, restored: true });
+      }
       const actorId = userActor(rawUid);
       const assistantId = userAssistantActor(rawUid);
       // 立即中止该离职/撤权成员个人对外助理正在执行或排队的任务（D11）
@@ -2098,9 +2190,6 @@ export class ImRoom extends DurableObject<Env> {
       }
       // 无论私聊还是群聊，离职/撤权成员若正在会议中必须立即从 LiveKit 踢出
       if (this.activeMeetingRow()) {
-        const access = await this.verifyOrgMember(this.orgId, "").catch(() => ({
-          active: false, role: null, rosterVersion: "0", members: {},
-        }));
         await this.evictActorFromActiveMeeting(actorId, access.members);
       }
       return json({ ok: true });
@@ -2129,11 +2218,44 @@ export class ImRoom extends DurableObject<Env> {
       const action = b.action === "approve" ? "approve" : "reject";
       const kind = b.kind === "message" ? "message" : "todo";
       const title = String(b.title ?? "").trim().slice(0, 160);
+      const sourceMsgId = typeof b.sourceMsgId === "string" ? b.sourceMsgId.trim() : "";
+      const expectedBotActorId = typeof b.botActorId === "string" ? b.botActorId.trim() : "";
       if (!ownerUserId || !title) return json({ ok: true, skipped: true, reason: "invalid_payload" });
       const senderId = userAssistantActor(ownerUserId);
-      // R3-P0-03：审批回执发回会话前，必须实时复核组织成员身份、助理仍启用、助理仍在会话内、未归档且会话人类受众未扩容
-      if (!this.getMember(senderId)) {
-        return json({ ok: true, skipped: true, reason: "assistant_not_in_room" });
+      // R4-P0-02：旧记录缺少 sourceMsgId 或原始受众列表时 fail-closed 跳过发卡，绝不盲发旧请求标题
+      if (!sourceMsgId || !Array.isArray(b.audience) || b.audience.length === 0) {
+        return json({ ok: true, skipped: true, reason: "missing_scope" });
+      }
+      if (expectedBotActorId && expectedBotActorId !== senderId) {
+        return json({ ok: true, skipped: true, reason: "assistant_mismatch" });
+      }
+      const allowedAudience = new Set(b.audience.map(String).filter(Boolean));
+      if (allowedAudience.size === 0) {
+        return json({ ok: true, skipped: true, reason: "missing_scope" });
+      }
+      const checkLocalScope = (): { ok: true } | { ok: false; reason: string } => {
+        if (this.meta("archived_at")) return { ok: false, reason: "archived" };
+        if (!this.getMember(senderId)) return { ok: false, reason: "assistant_not_in_room" };
+        const sourceMsg = this.sql.exec<{ id: string; seq: number; recalled_at: number | null }>(
+          "SELECT id, seq, recalled_at FROM room_messages WHERE id = ?",
+          sourceMsgId,
+        ).toArray()[0];
+        if (!sourceMsg || sourceMsg.recalled_at !== null) {
+          return { ok: false, reason: "source_missing_or_recalled" };
+        }
+        // R4-P0-02：不仅核验当前全体人类成员都在原受众集合中，且每人的 visible_from_seq 必须 <= sourceMsg.seq（防退出后以隐藏历史方式重入）
+        for (const m of this.allMembers()) {
+          if (m.actor_type !== "user") continue;
+          const uid = actorUserId(m.actor_id);
+          if (!uid || !allowedAudience.has(uid) || m.visible_from_seq > sourceMsg.seq) {
+            return { ok: false, reason: "audience_or_visibility_changed" };
+          }
+        }
+        return { ok: true };
+      };
+      const preScope = checkLocalScope();
+      if (!preScope.ok) {
+        return json({ ok: true, skipped: true, reason: preScope.reason });
       }
       let access: OrgAccessResult;
       try {
@@ -2148,25 +2270,17 @@ export class ImRoom extends DurableObject<Env> {
       if (!access.memberAssistants?.[ownerUserId]?.enabled) {
         return json({ ok: true, skipped: true, reason: "assistant_disabled" });
       }
-      if (Array.isArray(b.audience)) {
-        const allowedAudience = new Set(b.audience.map(String).filter(Boolean));
-        const currentHumans = this.allMembers()
-          .filter((m) => m.actor_type === "user")
-          .map((m) => actorUserId(m.actor_id))
-          .filter((u): u is string => !!u);
-        if (currentHumans.some((uid) => !allowedAudience.has(uid))) {
-          return json({ ok: true, skipped: true, reason: "audience_expanded" });
-        }
-      }
-      // await 结束后再次同步核验未归档且助理仍在房间内
-      if (this.meta("archived_at") || !this.getMember(senderId)) {
-        return json({ ok: true, skipped: true, reason: "room_state_changed" });
-      }
       const content = action === "approve"
         ? `✅ ${ownerName} 已确认${kind === "todo" ? "并将待办写入个人日程" : "收到转达留言"}：**${title}**`
         : `ℹ️ ${ownerName} 已婉拒${kind === "todo" ? "待办请求" : "转达请求"}：${title}`;
       const msgId = randomId("m-", 16);
+      let skippedReason: string | null = null;
       this.ctx.storage.transactionSync(() => {
+        const postScope = checkLocalScope();
+        if (!postScope.ok) {
+          skippedReason = postScope.reason;
+          return;
+        }
         this.sql.exec(
           `INSERT INTO room_messages(id, sender_id, sender_type, kind, content, created_at)
            VALUES(?, ?, 'user_assistant', 'ai_card', ?, ?)`,
@@ -2182,6 +2296,7 @@ export class ImRoom extends DurableObject<Env> {
           senderUserId: "",
         });
       });
+      if (skippedReason) return json({ ok: true, skipped: true, reason: skippedReason });
       await this.flushHub();
       return json({ ok: true });
     }
@@ -2285,6 +2400,8 @@ export class ImRoom extends DurableObject<Env> {
           return JSON.stringify(list.slice(-16));
         };
 
+        const rawIdentity = identity;
+        const actorId = rawIdentity ? actorIdFromRtcIdentity(rawIdentity) : "";
         const meeting = meetingId ? this.meetingById(meetingId) : this.activeMeetingRow();
         if (!meeting) {
           markCompleted();
@@ -2292,7 +2409,7 @@ export class ImRoom extends DurableObject<Env> {
         }
         // P1-10：已结束/未接/拒接会议若收到延迟到达的 participant_joined（持残留 Token 重连），立即向 LiveKit 移出并关闭房间
         if (meeting.status !== "ringing" && meeting.status !== "active") {
-          if (event === "participant_joined" && identity) {
+          if (event === "participant_joined" && rawIdentity) {
             const roomName = this.roomNameFor(meeting.id);
             let evictedRemote = false;
             let deletedRemote = false;
@@ -2300,7 +2417,7 @@ export class ImRoom extends DurableObject<Env> {
               const cfg = await this.rtcConfig();
               if (cfg) {
                 const adapter = createRtcAdapter(cfg);
-                await adapter.removeParticipant(roomName, identity);
+                await adapter.removeParticipant(roomName, rawIdentity);
                 evictedRemote = true;
                 try {
                   await adapter.deleteRoom(roomName);
@@ -2309,13 +2426,13 @@ export class ImRoom extends DurableObject<Env> {
                   deletedRemote = false;
                 }
               } else {
-                console.warn("[im-room] rtc-webhook ended-meeting eviction: RTC config unavailable", meeting.id, identity);
+                console.warn("[im-room] rtc-webhook ended-meeting eviction: RTC config unavailable", meeting.id, rawIdentity);
               }
             } catch (e) {
               console.error("[im-room] rtc-webhook ended-meeting eviction failed", e);
             }
             if (!evictedRemote) {
-              this.queueRtcCleanup("remove_participant", roomName, identity, meeting.id, null);
+              this.queueRtcCleanup("remove_participant", roomName, rawIdentity, meeting.id, null);
             }
             if (!deletedRemote) {
               this.queueRtcCleanup("delete_room", roomName, null, meeting.id, null);
@@ -2335,33 +2452,35 @@ export class ImRoom extends DurableObject<Env> {
           markCompleted();
           return json({ ok: true });
         }
-        if (event === "participant_joined" && identity) {
-          // P1-10：已被踢出或已不在房间/组织的参与者若持残留 Token 重连，立即通知 LiveKit 移出，绝不覆盖 kicked 状态
-          const existingPart = this.meetingParticipants(meeting.id).find((p) => p.actor_id === identity);
-          const uid = actorUserId(identity);
+        if (event === "participant_joined" && rawIdentity) {
+          // P1-10 / R4-P0-03：已被踢出、不在房间/组织、或使用已被替换的旧连接代次 Token 重连，立即通知 LiveKit 移出
+          const existingPart = this.meetingParticipants(meeting.id).find((p) => p.actor_id === actorId);
+          const uid = actorUserId(actorId);
           const orgActive = uid ? access.members[uid]?.status === "active" : false;
-          if (existingPart?.state === "kicked" || !this.getMember(identity) || !orgActive) {
+          const staleGeneration = !!(existingPart?.rtc_identity && rawIdentity !== existingPart.rtc_identity);
+          if (existingPart?.state === "kicked" || !this.getMember(actorId) || !orgActive || staleGeneration) {
             const roomName = this.roomNameFor(meeting.id);
             let evictedRemote = false;
             try {
               const cfg = await this.rtcConfig();
               if (cfg) {
-                await createRtcAdapter(cfg).removeParticipant(roomName, identity);
+                await createRtcAdapter(cfg).removeParticipant(roomName, rawIdentity);
                 evictedRemote = true;
               } else {
-                console.warn("[im-room] rtc-webhook kick eviction: RTC config unavailable", meeting.id, identity);
+                console.warn("[im-room] rtc-webhook kick eviction: RTC config unavailable", meeting.id, rawIdentity);
               }
             } catch {
               evictedRemote = false;
             }
             if (!evictedRemote) {
-              this.queueRtcCleanup("remove_participant", roomName, identity, meeting.id, null);
+              this.queueRtcCleanup("remove_participant", roomName, rawIdentity, meeting.id, null);
             }
             await this.scheduleNextAlarm();
             markCompleted();
-            return json({ ok: true, evicted: true });
+            return json({ ok: true, evicted: true, ...(staleGeneration ? { staleConnection: true } : {}) });
           }
           // R3-P1-04：若旧连接的 participant_joined 晚于新连接或晚于该 SID 的 left 到达，严禁覆写较新的 connection_sid
+          let supersededSidToArchive: string | null = null;
           if (existingPart) {
             const seenLeft = parseSeenLeftSids(existingPart.seen_left_sids);
             if (participantSid && seenLeft.includes(participantSid)) {
@@ -2377,25 +2496,52 @@ export class ImRoom extends DurableObject<Env> {
               markCompleted();
               return json({ ok: true, stale: true });
             }
+            // R3-P1-04：同秒内出现不同 SID 的 participant_joined 时，向 LiveKit 查询当前在线实例 SID 裁决谁是有效连接
+            if (
+              existingPart.state === "joined"
+              && participantSid
+              && existingPart.connection_sid
+              && participantSid !== existingPart.connection_sid
+              && eventTs === latestBoundary
+            ) {
+              const cfg = await this.rtcConfig();
+              if (!cfg) throw new Error("RTC config unavailable for same-second SID arbitration");
+              const remote = await createRtcAdapter(cfg).getParticipant(this.roomNameFor(meeting.id), rawIdentity);
+              if (!remote || remote.sid !== participantSid) {
+                this.sql.exec(
+                  "UPDATE room_meeting_participants SET seen_left_sids = ? WHERE meeting_id = ? AND actor_id = ?",
+                  appendSeenLeftSid(existingPart.seen_left_sids, participantSid), meeting.id, actorId,
+                );
+                markCompleted();
+                return json({ ok: true, stale: true });
+              }
+              // LiveKit 确认新到达的 participantSid 为当前活跃实例，归档旧 connection_sid
+              supersededSidToArchive = existingPart.connection_sid;
+            }
           }
           let updated = false;
           this.ctx.storage.transactionSync(() => {
             const cur = this.meetingById(meeting.id);
             if (!cur || (cur.status !== "ringing" && cur.status !== "active")) return;
-            const curPart = this.meetingParticipants(cur.id).find((p) => p.actor_id === identity);
+            const curPart = this.meetingParticipants(cur.id).find((p) => p.actor_id === actorId);
             if (curPart?.state === "kicked") return;
             const effectiveJoinTs = Math.max(eventTs, curPart?.joined_at ?? 0);
+            const nextSeenLeft = supersededSidToArchive
+              ? appendSeenLeftSid(curPart?.seen_left_sids, supersededSidToArchive)
+              : (curPart?.seen_left_sids ?? null);
             this.sql.exec(
-              `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, left_at, last_seen, connection_sid, last_event_ts)
-               VALUES(?, ?, 'joined', ?, NULL, ?, ?, ?)
+              `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, left_at, last_seen, connection_sid, last_event_ts, seen_left_sids, rtc_identity)
+               VALUES(?, ?, 'joined', ?, NULL, ?, ?, ?, ?, ?)
                ON CONFLICT(meeting_id, actor_id) DO UPDATE SET
                  state = CASE WHEN state = 'kicked' THEN 'kicked' ELSE 'joined' END,
                  joined_at = CASE WHEN state = 'kicked' THEN joined_at ELSE MAX(COALESCE(joined_at, 0), excluded.joined_at) END,
                  left_at = CASE WHEN state = 'kicked' THEN left_at ELSE NULL END,
                  last_seen = MAX(COALESCE(last_seen, 0), excluded.last_seen),
                  connection_sid = CASE WHEN state = 'kicked' THEN connection_sid ELSE COALESCE(excluded.connection_sid, connection_sid) END,
-                 last_event_ts = MAX(COALESCE(last_event_ts, 0), excluded.last_event_ts)`,
-              cur.id, identity, effectiveJoinTs, Math.max(now, eventTs), participantSid, eventTs,
+                 last_event_ts = MAX(COALESCE(last_event_ts, 0), excluded.last_event_ts),
+                 seen_left_sids = COALESCE(excluded.seen_left_sids, seen_left_sids),
+                 rtc_identity = COALESCE(rtc_identity, excluded.rtc_identity)`,
+              cur.id, actorId, effectiveJoinTs, Math.max(now, eventTs), participantSid, eventTs, nextSeenLeft, rawIdentity,
             );
             updated = true;
           });
@@ -2410,8 +2556,13 @@ export class ImRoom extends DurableObject<Env> {
           markCompleted();
           return json({ ok: true });
         }
-        if (event === "participant_left" && identity) {
-          const existingPart = this.meetingParticipants(meeting.id).find((p) => p.actor_id === identity);
+        if (event === "participant_left" && rawIdentity) {
+          const existingPart = this.meetingParticipants(meeting.id).find((p) => p.actor_id === actorId);
+          // R4-P0-03：若已切换到更新的连接代次，忽略旧连接代次的离开事件，避免误把新连接标成已离会
+          if (existingPart?.rtc_identity && rawIdentity !== existingPart.rtc_identity) {
+            markCompleted();
+            return json({ ok: true, stale: true, staleConnection: true });
+          }
           // CI-02 / R3-P1-04：
           // 1) 若双方均有 SID 且不一致，说明已重连新实例，记录旧 SID 到 seen_left_sids 后丢弃旧 left
           // 2) LiveKit Webhook createdAt 为秒级精度，与本地毫秒级 joined_at 比较时按秒截断对齐，避免同秒合法离开被误判 stale
@@ -2419,7 +2570,7 @@ export class ImRoom extends DurableObject<Env> {
             if (participantSid && existingPart.connection_sid && existingPart.connection_sid !== participantSid) {
               this.sql.exec(
                 "UPDATE room_meeting_participants SET seen_left_sids = ? WHERE meeting_id = ? AND actor_id = ?",
-                appendSeenLeftSid(existingPart.seen_left_sids, participantSid), meeting.id, identity,
+                appendSeenLeftSid(existingPart.seen_left_sids, participantSid), meeting.id, actorId,
               );
               markCompleted();
               return json({ ok: true, stale: true });
@@ -2431,7 +2582,7 @@ export class ImRoom extends DurableObject<Env> {
               if (participantSid) {
                 this.sql.exec(
                   "UPDATE room_meeting_participants SET seen_left_sids = ? WHERE meeting_id = ? AND actor_id = ?",
-                  appendSeenLeftSid(existingPart.seen_left_sids, participantSid), meeting.id, identity,
+                  appendSeenLeftSid(existingPart.seen_left_sids, participantSid), meeting.id, actorId,
                 );
               }
               markCompleted();
@@ -2440,28 +2591,30 @@ export class ImRoom extends DurableObject<Env> {
           }
           let clearedSharer = false;
           let clearedShareVersion = 0;
+          let clearedShareIdentity: string = rawIdentity;
           this.ctx.storage.transactionSync(() => {
             const cur = this.meetingById(meeting.id);
             if (!cur || (cur.status !== "ringing" && cur.status !== "active")) return;
-            const curPart = this.meetingParticipants(cur.id).find((p) => p.actor_id === identity);
+            const curPart = this.meetingParticipants(cur.id).find((p) => p.actor_id === actorId);
             const nextSeenLeft = appendSeenLeftSid(curPart?.seen_left_sids, participantSid);
             this.sql.exec(
               `UPDATE room_meeting_participants
                SET state = 'left', left_at = ?, last_event_ts = MAX(COALESCE(last_event_ts, 0), ?), seen_left_sids = ?
                WHERE meeting_id = ? AND actor_id = ? AND state = 'joined'`,
-              Math.max(now, eventTs), eventTs, nextSeenLeft, cur.id, identity,
+              Math.max(now, eventTs), eventTs, nextSeenLeft, cur.id, actorId,
             );
-            if (cur.screen_sharer_id === identity) {
+            if (cur.screen_sharer_id === actorId) {
               clearedShareVersion = (cur.screen_share_version ?? 0) + 1;
+              clearedShareIdentity = cur.screen_sharer_rtc_identity || curPart?.rtc_identity || rawIdentity;
               this.sql.exec(
-                "UPDATE room_meetings SET screen_sharer_id = NULL, screen_share_revoking_id = ?, screen_share_version = ? WHERE id = ?",
-                identity, clearedShareVersion, cur.id,
+                "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = ?, screen_share_revoking_identity = ?, screen_share_version = ? WHERE id = ?",
+                actorId, clearedShareIdentity, clearedShareVersion, cur.id,
               );
               clearedSharer = true;
             }
           });
           if (clearedSharer) {
-            await this.revokeRemoteScreenShare(meeting.id, identity, clearedShareVersion);
+            await this.revokeRemoteScreenShare(meeting.id, actorId, clearedShareVersion, clearedShareIdentity);
             await this.scheduleNextAlarm();
           }
           const refreshed = this.meetingById(meeting.id);
@@ -2571,12 +2724,12 @@ export class ImRoom extends DurableObject<Env> {
         ).toArray();
         hasMore = rows.length > limit;
         if (hasMore) rows = rows.slice(0, limit);
-        // 兼容旧版 mutatedSince 参数
+        // 兼容旧版 mutatedSince 参数（R4-P1-02 补充：保留原 200 条上限以兼容滚动升级期间旧页面）
         if (!hasMutAfter && mutatedSince > 0 && since > 0) {
           mutatedRows = this.sql.exec<MessageRow>(
             `SELECT * FROM room_messages
              WHERE seq <= ? AND seq >= ? AND COALESCE(mutated_at, edited_at, recalled_at, 0) > ?
-             ORDER BY seq ASC LIMIT 100`,
+             ORDER BY seq ASC LIMIT 200`,
             since, me.visible_from_seq, mutatedSince,
           ).toArray();
         }
@@ -2621,7 +2774,7 @@ export class ImRoom extends DurableObject<Env> {
       });
     }
 
-    // POST /messages（P1-02：按发送者 + clientMsgId + 完整载荷哈希[含 mentions]幂等去重；同 ID 不同载荷返回 409）
+    // POST /messages（P1-02 / R4-P1-03：按发送者 + clientMsgId + 带版本完整载荷哈希[含 mentions]幂等去重；兼容升级前 v1 哈希）
     if (seg.length === 1 && seg[0] === "messages" && m === "POST") {
       if (this.meta("archived_at")) return fail("该会话已归档，无法发送消息", 403);
       const b = await req.json<any>().catch(() => ({}));
@@ -2657,16 +2810,16 @@ export class ImRoom extends DurableObject<Env> {
         if (memberIds.has(hit[1])) mentionSet.add(hit[1]);
       }
       const mentions = [...mentionSet].sort();
+      const sortedAtts = [...attIds].sort();
 
-      // P1-02：计算完整载荷指纹（正文 + 引用目标 + 附件 ID 列表 + 排序去重后的 mentions）
-      const payloadCanonical = JSON.stringify({
-        c: content,
-        r: rawReplyToId ?? "",
-        a: [...attIds].sort(),
-        m: mentions,
-      });
-      const payloadDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payloadCanonical)));
-      const payloadHash = Array.from(payloadDigest, (x) => x.toString(16).padStart(2, "0")).join("");
+      // P1-02 / R4-P1-03：v2 指纹带 "v2:" 前缀（含 mentions），兼容历史 v1 指纹（不含 mentions）的升级重试幂等
+      const shaHex = async (s: string) => {
+        const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+        return Array.from(d, (x) => x.toString(16).padStart(2, "0")).join("");
+      };
+      const payloadCanonicalV2 = JSON.stringify({ c: content, r: rawReplyToId ?? "", a: sortedAtts, m: mentions });
+      const payloadHashV2Raw = await shaHex(payloadCanonicalV2);
+      const payloadHash = `v2:${payloadHashV2Raw}`;
 
       if (clientMsgId) {
         const dup = this.sql.exec<MessageRow>(
@@ -2674,8 +2827,25 @@ export class ImRoom extends DurableObject<Env> {
           meActor, clientMsgId
         ).toArray()[0];
         if (dup) {
-          let existingHash = dup.client_payload_hash;
-          if (!existingHash) {
+          let payloadMatches = false;
+          const storedHash = dup.client_payload_hash;
+          if (storedHash && storedHash.startsWith("v2:")) {
+            payloadMatches = storedHash === payloadHash;
+          } else if (storedHash) {
+            // 兼容：可能是未带前缀的 v2 哈希，或是旧版不含 mentions 的 v1 哈希
+            if (storedHash === payloadHashV2Raw) {
+              payloadMatches = true;
+            } else {
+              const payloadHashV1 = await shaHex(JSON.stringify({ c: content, r: rawReplyToId ?? "", a: sortedAtts }));
+              if (storedHash === payloadHashV1) {
+                let dupMentions: string[] = [];
+                try {
+                  dupMentions = [...new Set<string>((JSON.parse(dup.mentions_json) as unknown[]).map(String).filter(Boolean))].sort();
+                } catch {}
+                payloadMatches = JSON.stringify(dupMentions) === JSON.stringify(mentions);
+              }
+            }
+          } else {
             let dupAtts: string[] = [];
             let dupMentions: string[] = [];
             try {
@@ -2687,16 +2857,15 @@ export class ImRoom extends DurableObject<Env> {
             try {
               dupMentions = [...new Set<string>((JSON.parse(dup.mentions_json) as unknown[]).map(String).filter(Boolean))].sort();
             } catch {}
-            const legacyCanonical = JSON.stringify({
+            const legacyHash = await shaHex(JSON.stringify({
               c: dup.content,
               r: dup.reply_to_id ?? "",
               a: dupAtts,
               m: dupMentions,
-            });
-            const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(legacyCanonical)));
-            existingHash = Array.from(d, (x) => x.toString(16).padStart(2, "0")).join("");
+            }));
+            payloadMatches = legacyHash === payloadHashV2Raw;
           }
-          if (existingHash !== payloadHash) {
+          if (!payloadMatches) {
             return fail("clientMsgId 已被其他消息内容使用，请重新生成发送标识", 409);
           }
           return json({ message: this.hydrateMessages([dup], me.visible_from_seq, access)[0], deduplicated: true });
@@ -3284,8 +3453,12 @@ export class ImRoom extends DurableObject<Env> {
       const adapter = createRtcAdapter(cfg);
 
       if (meeting) {
-        // 已有会议：在事务内按最新状态幂等加入（P1-10 防竞态与防 kicked 重入）
+        // 已有会议：在事务内按最新状态幂等加入（P1-10 / R4-P0-03：绑定参会 session、平台和连接代次 rtc_identity）
         let joinErr: { msg: string; status: number } | null = null;
+        let nextRtcIdentity = "";
+        let prevRtcIdentityToEvict: string | null = null;
+        let revokedShareIdentity: string | null = null;
+        let revokedShareVersion = 0;
         this.ctx.storage.transactionSync(() => {
           const cur = this.meetingById(meeting!.id);
           if (!cur || (cur.status !== "ringing" && cur.status !== "active")) {
@@ -3297,21 +3470,37 @@ export class ImRoom extends DurableObject<Env> {
             joinErr = { msg: "你已被移出该通话", status: 403 };
             return;
           }
+          const nextJoinGen = (existingPart?.join_gen ?? 0) + 1;
+          nextRtcIdentity = makeRtcIdentity(meActor, nextJoinGen);
+          if (existingPart?.state === "joined" && existingPart.rtc_identity && existingPart.rtc_identity !== nextRtcIdentity) {
+            prevRtcIdentityToEvict = existingPart.rtc_identity;
+          }
+          if (cur.screen_sharer_id === meActor) {
+            revokedShareVersion = (cur.screen_share_version ?? 0) + 1;
+            revokedShareIdentity = cur.screen_sharer_rtc_identity || existingPart?.rtc_identity || meActor;
+            this.sql.exec(
+              "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = ?, screen_share_revoking_identity = ?, screen_share_version = ? WHERE id = ?",
+              meActor, revokedShareIdentity, revokedShareVersion, cur.id,
+            );
+          }
           const isCalleeAccepting = cur.status === "ringing" && cur.started_by !== meActor;
           if (isCalleeAccepting) {
             this.sql.exec("UPDATE room_meetings SET status = 'active', started_at = ? WHERE id = ? AND status = 'ringing'", now, cur.id);
           }
           this.sql.exec(
-            `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, left_at, last_seen, last_event_ts, session_id)
-             VALUES(?, ?, 'joined', ?, NULL, ?, ?, ?)
+            `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, left_at, last_seen, last_event_ts, session_id, join_platform, rtc_identity, join_gen)
+             VALUES(?, ?, 'joined', ?, NULL, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(meeting_id, actor_id) DO UPDATE SET
                state='joined',
                joined_at=MAX(COALESCE(joined_at, 0), excluded.joined_at),
                left_at=NULL,
                last_seen=excluded.last_seen,
                last_event_ts=MAX(COALESCE(last_event_ts, 0), excluded.last_event_ts),
-               session_id=COALESCE(excluded.session_id, session_id)`,
-            cur.id, meActor, now, now, now, callerSessionId,
+               session_id=excluded.session_id,
+               join_platform=excluded.join_platform,
+               rtc_identity=excluded.rtc_identity,
+               join_gen=excluded.join_gen`,
+            cur.id, meActor, now, now, now, callerSessionId, platform, nextRtcIdentity, nextJoinGen,
           );
           const refreshed = this.meetingById(cur.id)!;
           const snap = this.hubSnapshot();
@@ -3332,6 +3521,15 @@ export class ImRoom extends DurableObject<Env> {
           });
         });
         if (joinErr) return fail((joinErr as { msg: string; status: number }).msg, (joinErr as { msg: string; status: number }).status);
+        if (revokedShareIdentity) {
+          await this.revokeRemoteScreenShare(meeting.id, meActor, revokedShareVersion, revokedShareIdentity);
+        }
+        if (prevRtcIdentityToEvict) {
+          const roomName = this.roomNameFor(meeting.id);
+          await adapter.removeParticipant(roomName, prevRtcIdentityToEvict).catch(() => {
+            this.queueRtcCleanup("remove_participant", roomName, prevRtcIdentityToEvict!, meeting!.id, null);
+          });
+        }
         await this.scheduleNextAlarm();
         await this.flushHub();
         // P1-10：多次 await 后、签发 Token 前执行最终组织资格、房间成员、会议状态与未踢出复核
@@ -3346,11 +3544,11 @@ export class ImRoom extends DurableObject<Env> {
         }
         const rtc = await adapter.issueToken({
           roomName: this.roomNameFor(refreshed.id),
-          identity: meActor,
+          identity: curPart.rtc_identity || nextRtcIdentity,
           name: this.nameOf(meActor, recheck.members),
           platform: platform as RtcClientPlatform,
           grantScreenShare: false,
-          metadata: JSON.stringify({ channelId: this.channelId, meetingId: refreshed.id, platform }),
+          metadata: JSON.stringify({ channelId: this.channelId, meetingId: refreshed.id, platform, actorId: meActor }),
         });
         return json({ meeting: this.serializeMeeting(refreshed, recheck.members), rtc });
       }
@@ -3369,6 +3567,7 @@ export class ImRoom extends DurableObject<Env> {
       const status: ImMeetingStatus = isDm ? "ringing" : "active";
       let invite: ImIncomingCall | null = null;
       const ringExpiresAt = now + this.ringTimeoutMs();
+      const startRtcIdentity = makeRtcIdentity(meActor, 1);
 
       this.ctx.storage.transactionSync(() => {
         this.sql.exec(
@@ -3377,9 +3576,9 @@ export class ImRoom extends DurableObject<Env> {
           meetingId, kind, meActor, status, now, isDm ? null : now,
         );
         this.sql.exec(
-          `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, last_seen, last_event_ts, session_id)
-           VALUES(?, ?, 'joined', ?, ?, ?, ?)`,
-          meetingId, meActor, now, now, now, callerSessionId,
+          `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, last_seen, last_event_ts, session_id, join_platform, rtc_identity, join_gen)
+           VALUES(?, ?, 'joined', ?, ?, ?, ?, ?, ?, 1)`,
+          meetingId, meActor, now, now, now, callerSessionId, platform, startRtcIdentity,
         );
         if (isDm && peer) {
           this.sql.exec(
@@ -3443,11 +3642,11 @@ export class ImRoom extends DurableObject<Env> {
       }
       const rtc = await adapter.issueToken({
         roomName: this.roomNameFor(meetingId),
-        identity: meActor,
+        identity: curPart.rtc_identity || startRtcIdentity,
         name: this.nameOf(meActor, recheck.members),
         platform: platform as RtcClientPlatform,
         grantScreenShare: false,
-        metadata: JSON.stringify({ channelId: this.channelId, meetingId, platform }),
+        metadata: JSON.stringify({ channelId: this.channelId, meetingId, platform, actorId: meActor }),
       });
       return json({ meeting: this.serializeMeeting(created, recheck.members), rtc }, 201);
     }
@@ -3477,6 +3676,31 @@ export class ImRoom extends DurableObject<Env> {
       return json({ ticket, expiresAt });
     }
 
+    // POST /meetings/:meetingId/answer-ticket/revoke（R4-P1-05：CallKit 超时或取消时主动服务端作废未消费接听凭证，防止迟到 WebView 回退路径继续入会）
+    if (seg.length === 4 && seg[0] === "meetings" && seg[2] === "answer-ticket" && seg[3] === "revoke" && m === "POST") {
+      const meetingId = seg[1];
+      const sessionFamilyId = (req.headers.get("x-ardelva-session-family") ?? req.headers.get("x-session-id") ?? "").trim();
+      if (!sessionFamilyId) return fail("会话无效", 401);
+      const b = await req.json<any>().catch(() => ({}));
+      let ticketHash: string | null = null;
+      if (typeof b.ticket === "string" && b.ticket.trim()) {
+        const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(b.ticket.trim())));
+        ticketHash = Array.from(d, (x) => x.toString(16).padStart(2, "0")).join("");
+      }
+      if (ticketHash) {
+        this.sql.exec(
+          "DELETE FROM room_call_tickets WHERE ticket_hash = ? AND meeting_id = ? AND user_id = ? AND session_family_id = ?",
+          ticketHash, meetingId, caller.userId, sessionFamilyId,
+        );
+      } else {
+        this.sql.exec(
+          "DELETE FROM room_call_tickets WHERE meeting_id = ? AND user_id = ? AND session_family_id = ?",
+          meetingId, caller.userId, sessionFamilyId,
+        );
+      }
+      return json({ ok: true });
+    }
+
     // POST /meetings/:meetingId/join（接听 1:1 来电或加入群组 Huddle）
     if (seg.length === 3 && seg[0] === "meetings" && seg[2] === "join" && m === "POST") {
       const meeting = this.meetingById(seg[1]);
@@ -3495,9 +3719,14 @@ export class ImRoom extends DurableObject<Env> {
       }
       const cfg = await this.rtcConfig();
       if (!cfg) return fail("管理员尚未配置音视频服务", 503);
+      const adapter = createRtcAdapter(cfg);
 
       const now = Date.now();
       let joinErr: { msg: string; status: number } | null = null;
+      let nextRtcIdentity = "";
+      let prevRtcIdentityToEvict: string | null = null;
+      let revokedShareIdentity: string | null = null;
+      let revokedShareVersion = 0;
       this.ctx.storage.transactionSync(() => {
         const cur = this.meetingById(meeting.id);
         if (!cur || (cur.status !== "ringing" && cur.status !== "active")) {
@@ -3519,21 +3748,37 @@ export class ImRoom extends DurableObject<Env> {
             return;
           }
         }
+        const nextJoinGen = (existingPart?.join_gen ?? 0) + 1;
+        nextRtcIdentity = makeRtcIdentity(meActor, nextJoinGen);
+        if (existingPart?.state === "joined" && existingPart.rtc_identity && existingPart.rtc_identity !== nextRtcIdentity) {
+          prevRtcIdentityToEvict = existingPart.rtc_identity;
+        }
+        if (cur.screen_sharer_id === meActor) {
+          revokedShareVersion = (cur.screen_share_version ?? 0) + 1;
+          revokedShareIdentity = cur.screen_sharer_rtc_identity || existingPart?.rtc_identity || meActor;
+          this.sql.exec(
+            "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = ?, screen_share_revoking_identity = ?, screen_share_version = ? WHERE id = ?",
+            meActor, revokedShareIdentity, revokedShareVersion, cur.id,
+          );
+        }
         const wasRinging = cur.status === "ringing" && cur.started_by !== meActor;
         if (wasRinging) {
           this.sql.exec("UPDATE room_meetings SET status = 'active', started_at = ? WHERE id = ? AND status = 'ringing'", now, cur.id);
         }
         this.sql.exec(
-          `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, left_at, last_seen, last_event_ts, session_id)
-           VALUES(?, ?, 'joined', ?, NULL, ?, ?, ?)
+          `INSERT INTO room_meeting_participants(meeting_id, actor_id, state, joined_at, left_at, last_seen, last_event_ts, session_id, join_platform, rtc_identity, join_gen)
+           VALUES(?, ?, 'joined', ?, NULL, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(meeting_id, actor_id) DO UPDATE SET
              state='joined',
              joined_at=MAX(COALESCE(joined_at, 0), excluded.joined_at),
              left_at=NULL,
              last_seen=excluded.last_seen,
              last_event_ts=MAX(COALESCE(last_event_ts, 0), excluded.last_event_ts),
-             session_id=COALESCE(excluded.session_id, session_id)`,
-          cur.id, meActor, now, now, now, callerSessionId,
+             session_id=excluded.session_id,
+             join_platform=excluded.join_platform,
+             rtc_identity=excluded.rtc_identity,
+             join_gen=excluded.join_gen`,
+          cur.id, meActor, now, now, now, callerSessionId, platform, nextRtcIdentity, nextJoinGen,
         );
         const refreshed = this.meetingById(cur.id)!;
         const snap = this.hubSnapshot();
@@ -3555,6 +3800,15 @@ export class ImRoom extends DurableObject<Env> {
       });
       if (joinErr) return fail((joinErr as { msg: string; status: number }).msg, (joinErr as { msg: string; status: number }).status);
 
+      if (revokedShareIdentity) {
+        await this.revokeRemoteScreenShare(meeting.id, meActor, revokedShareVersion, revokedShareIdentity);
+      }
+      if (prevRtcIdentityToEvict) {
+        const roomName = this.roomNameFor(meeting.id);
+        await adapter.removeParticipant(roomName, prevRtcIdentityToEvict).catch(() => {
+          this.queueRtcCleanup("remove_participant", roomName, prevRtcIdentityToEvict!, meeting.id, null);
+        });
+      }
       await this.scheduleNextAlarm();
       await this.flushHub();
 
@@ -3568,13 +3822,13 @@ export class ImRoom extends DurableObject<Env> {
       if (!refreshed || (refreshed.status !== "ringing" && refreshed.status !== "active") || curPart?.state !== "joined") {
         return fail("通话已结束或权限已变更", 409);
       }
-      const rtc = await createRtcAdapter(cfg).issueToken({
+      const rtc = await adapter.issueToken({
         roomName: this.roomNameFor(meeting.id),
-        identity: meActor,
+        identity: curPart.rtc_identity || nextRtcIdentity,
         name: this.nameOf(meActor, recheck.members),
         platform: platform as RtcClientPlatform,
         grantScreenShare: false,
-        metadata: JSON.stringify({ channelId: this.channelId, meetingId: meeting.id, platform }),
+        metadata: JSON.stringify({ channelId: this.channelId, meetingId: meeting.id, platform, actorId: meActor }),
       });
       return json({ meeting: this.serializeMeeting(refreshed, recheck.members), rtc });
     }
@@ -3602,25 +3856,28 @@ export class ImRoom extends DurableObject<Env> {
       }
       let releasedShare = false;
       let releasedShareVersion = 0;
+      let releasedShareIdentity: string | null = null;
       this.ctx.storage.transactionSync(() => {
         const cur = this.meetingById(meeting.id);
         if (!cur || (cur.status !== "ringing" && cur.status !== "active")) return;
+        const part = this.meetingParticipants(cur.id).find((p) => p.actor_id === meActor);
         this.sql.exec(
           "UPDATE room_meeting_participants SET state = 'left', left_at = ?, last_event_ts = MAX(COALESCE(last_event_ts, 0), ?) WHERE meeting_id = ? AND actor_id = ? AND state IN ('joined', 'ringing')",
           now, now, cur.id, meActor,
         );
         if (cur.screen_sharer_id === meActor) {
           releasedShareVersion = (cur.screen_share_version ?? 0) + 1;
+          releasedShareIdentity = cur.screen_sharer_rtc_identity || part?.rtc_identity || meActor;
           // R3-P0-01：离会先标记 screen_share_revoking_id，直至远端撤权确认才允许下一位抢占
           this.sql.exec(
-            "UPDATE room_meetings SET screen_sharer_id = NULL, screen_share_revoking_id = ?, screen_share_version = ? WHERE id = ?",
-            meActor, releasedShareVersion, cur.id,
+            "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_revoking_id = ?, screen_share_revoking_identity = ?, screen_share_version = ? WHERE id = ?",
+            meActor, releasedShareIdentity, releasedShareVersion, cur.id,
           );
           releasedShare = true;
         }
       });
       if (releasedShare) {
-        await this.revokeRemoteScreenShare(meeting.id, meActor, releasedShareVersion);
+        await this.revokeRemoteScreenShare(meeting.id, meActor, releasedShareVersion, releasedShareIdentity);
       }
       const refreshed = this.meetingById(meeting.id)!;
       const stillJoined = this.meetingParticipants(meeting.id).filter((p) => p.state === "joined");
@@ -3687,11 +3944,14 @@ export class ImRoom extends DurableObject<Env> {
     }
 
     // POST /meetings/:meetingId/screen-share/claim
-    // R3-P0-01 / NEW-P0-01 / P0-06：严格校验可信桌面端 + 串行锁 + 先确认所有旧共享者与待撤权队列在 LiveKit 层收回后再授新
+    // R4-P0-03 / R4-P0-04 / R3-P0-01 / NEW-P0-01 / P0-06：
+    // 严格校验可信桌面端 + 参会 Session 与连接实例绑定 + 串行锁 + 先确认所有旧共享者/待撤权在 LiveKit 收回 + 持久化未确认授权意图后再授新
     if (seg.length === 4 && seg[0] === "meetings" && seg[2] === "screen-share" && seg[3] === "claim" && m === "POST") {
       const b = await req.json<any>().catch(() => ({}));
       const platform = detectClientPlatform(req, b.platform);
       if (platform !== "desktop") return fail("移动端或受限客户端不支持发起屏幕共享，仅支持观看", 403);
+      const callerSessionId = (req.headers.get("x-session-id") ?? "").trim() || null;
+      const requestedRtcIdentity = typeof b.rtcIdentity === "string" && b.rtcIdentity.trim() ? b.rtcIdentity.trim() : null;
       const force = b.force === true;
 
       return await this.withScreenShareLock(async () => {
@@ -3699,8 +3959,20 @@ export class ImRoom extends DurableObject<Env> {
         if (!cur0 || cur0.status !== "active") return fail("通话未进行中", 404);
         const part0 = this.meetingParticipants(cur0.id).find((p) => p.actor_id === meActor);
         if (!part0 || part0.state !== "joined") return fail("请先加入通话", 403);
+        // R4-P0-03：共享权限必须绑定到当前已入会的桌面端 Session 与连接实例，阻断同账号移动端入会后由桌面会话代为 claim
+        if (part0.join_platform !== "desktop") {
+          return fail("当前参会终端为移动端或受限设备，无法发起屏幕共享", 403);
+        }
+        if (!callerSessionId || !part0.session_id || part0.session_id !== callerSessionId) {
+          return fail("请使用当前正在参会的桌面端设备发起屏幕共享", 403);
+        }
+        const meRtcIdentity = part0.rtc_identity || meActor;
+        if (requestedRtcIdentity && requestedRtcIdentity !== meRtcIdentity) {
+          return fail("参会连接已切换，请重新加入后再发起屏幕共享", 409);
+        }
 
         const currentSharer = cur0.screen_sharer_id;
+        const currentSharerIdentity = cur0.screen_sharer_rtc_identity || currentSharer;
         if (currentSharer && currentSharer !== meActor && !force) {
           return json({
             conflict: true,
@@ -3722,20 +3994,22 @@ export class ImRoom extends DurableObject<Env> {
         const adapter = createRtcAdapter(cfg);
         const roomName = this.roomNameFor(cur0.id);
         const displaced = currentSharer && currentSharer !== meActor ? currentSharer : null;
+        const displacedIdentity = displaced ? (currentSharerIdentity || displaced) : null;
         const expectedVersion = cur0.screen_share_version ?? 0;
 
-        // R3-P0-01：汇总所有必须先在 LiveKit 确认收回 SCREEN_SHARE 的旧共享者（当前共享者 + 待撤权者 + 补偿队列中未完成撤权者）
+        // R3-P0-01 / R4-P0-04：汇总所有必须先在 LiveKit 确认收回 SCREEN_SHARE 的旧实例（当前共享者 + 未确认授权/待撤权者 + 补偿队列）
         const pendingRevokes = new Set<string>();
-        if (displaced) pendingRevokes.add(displaced);
-        if (cur0.screen_share_revoking_id && cur0.screen_share_revoking_id !== meActor) {
-          pendingRevokes.add(cur0.screen_share_revoking_id);
+        if (displacedIdentity && displacedIdentity !== meRtcIdentity) pendingRevokes.add(displacedIdentity);
+        const revokingTarget = cur0.screen_share_revoking_identity || cur0.screen_share_revoking_id;
+        if (revokingTarget && revokingTarget !== meRtcIdentity) {
+          pendingRevokes.add(revokingTarget);
         }
         const queuedRevokes = this.sql.exec<{ identity: string | null }>(
           "SELECT DISTINCT identity FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity IS NOT NULL",
           cur0.id,
         ).toArray();
         for (const r of queuedRevokes) {
-          if (r.identity && r.identity !== meActor) pendingRevokes.add(r.identity);
+          if (r.identity && r.identity !== meRtcIdentity) pendingRevokes.add(r.identity);
         }
 
         // 1. 必须先确认 LiveKit 层成功收回所有待撤权/被抢占共享者的 SCREEN_SHARE 权限；任意一位撤权失败立即返回 503，严禁继续授新
@@ -3746,9 +4020,13 @@ export class ImRoom extends DurableObject<Env> {
             console.error("[im-room] revoke old sharer failed, aborting claim", target, e);
             return fail("收回当前或上一位共享者推流权限失败，请重试", 503);
           }
+          const targetActor = actorIdFromRtcIdentity(target);
           this.sql.exec(
-            "UPDATE room_meetings SET screen_share_revoking_id = NULL WHERE id = ? AND screen_share_revoking_id = ?",
-            cur0.id, target,
+            `UPDATE room_meetings
+             SET screen_share_revoking_id = CASE WHEN screen_share_revoking_identity = ? OR (screen_share_revoking_identity IS NULL AND screen_share_revoking_id = ?) THEN NULL ELSE screen_share_revoking_id END,
+                 screen_share_revoking_identity = CASE WHEN screen_share_revoking_identity = ? OR (screen_share_revoking_identity IS NULL AND screen_share_revoking_id = ?) THEN NULL ELSE screen_share_revoking_identity END
+             WHERE id = ?`,
+            target, targetActor, target, targetActor, cur0.id,
           );
           this.sql.exec(
             "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity = ?",
@@ -3756,18 +4034,29 @@ export class ImRoom extends DurableObject<Env> {
           );
         }
 
-        // 2. 向 LiveKit 授予新共享者 CAMERA/MICROPHONE/SCREEN_SHARE（永不含 SCREEN_SHARE_AUDIO）
+        // 2. R4-P0-04：在调用 LiveKit 授新之前先持久化未确认的授权意图（revoking + cleanup 队列），
+        // 即使 LiveKit 远端授权成功但响应超时/丢包或 DO 重启，后续抢占或 alarm 都必须先撤销该实例的 SCREEN_SHARE 才能再授新。
+        const nextVersion = expectedVersion + 1;
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec(
+            "UPDATE room_meetings SET screen_share_revoking_id = ?, screen_share_revoking_identity = ? WHERE id = ?",
+            meActor, meRtcIdentity, cur0.id,
+          );
+          this.queueRtcCleanup("revoke_screen_share", roomName, meRtcIdentity, cur0.id, nextVersion);
+        });
+
+        // 向 LiveKit 授予当前参会桌面实例 CAMERA/MICROPHONE/SCREEN_SHARE（永不含 SCREEN_SHARE_AUDIO）
         try {
-          await adapter.updateParticipantPermissions(roomName, meActor, ["camera", "microphone", "screen_share"], { allowNotFound: false });
+          await adapter.updateParticipantPermissions(roomName, meRtcIdentity, ["camera", "microphone", "screen_share"], { allowNotFound: false });
         } catch (e) {
           console.error("[im-room] grant screen_share failed", e);
-          // 若此前已收回旧共享者权限，同步清空本地锁并推进版本，保持与 LiveKit 状态一致
+          // 保留对 meRtcIdentity 的待撤权补偿记录；若此前已收回旧共享者权限，同步清空本地锁并推进版本，保持与 LiveKit 状态一致
           if (displaced) {
             this.ctx.storage.transactionSync(() => {
               const latest = this.meetingById(cur0.id);
               if (latest && latest.screen_sharer_id === displaced && (latest.screen_share_version ?? 0) === expectedVersion) {
                 this.sql.exec(
-                  "UPDATE room_meetings SET screen_sharer_id = NULL, screen_share_revoking_id = NULL, screen_share_version = ? WHERE id = ? AND screen_share_version = ?",
+                  "UPDATE room_meetings SET screen_sharer_id = NULL, screen_sharer_rtc_identity = NULL, screen_share_version = ? WHERE id = ? AND screen_share_version = ?",
                   expectedVersion + 1, cur0.id, expectedVersion,
                 );
                 const cleared = this.meetingById(cur0.id)!;
@@ -3787,30 +4076,30 @@ export class ImRoom extends DurableObject<Env> {
                 });
               }
             });
-            await this.scheduleNextAlarm();
             await this.flushHub();
           }
+          await this.scheduleNextAlarm();
           return fail("更新屏幕共享推流权限失败，请重试", 503);
         }
 
-        // 3. 按版本号原子提交锁与广播；若期间通话已结束/被踢/版本变化，则立即回滚撤回刚授予的 LiveKit 权限
+        // 3. 按版本号原子提交锁与广播；若期间通话已结束/被踢/连接切换/版本变化，则立即回滚撤回刚授予的 LiveKit 权限
         let committed = false;
-        const nextVersion = expectedVersion + 1;
         this.ctx.storage.transactionSync(() => {
           const cur = this.meetingById(cur0.id);
           if (!cur || cur.status !== "active") return;
           const part = this.meetingParticipants(cur.id).find((p) => p.actor_id === meActor);
-          if (!part || part.state !== "joined") return;
+          if (!part || part.state !== "joined" || part.join_platform !== "desktop") return;
+          if (part.session_id !== callerSessionId || (part.rtc_identity || meActor) !== meRtcIdentity) return;
           if ((cur.screen_share_version ?? 0) !== expectedVersion) return;
           const res = this.sql.exec(
-            "UPDATE room_meetings SET screen_sharer_id = ?, screen_share_revoking_id = NULL, screen_share_version = ? WHERE id = ? AND screen_share_version = ?",
-            meActor, nextVersion, cur.id, expectedVersion,
+            "UPDATE room_meetings SET screen_sharer_id = ?, screen_sharer_rtc_identity = ?, screen_share_revoking_id = NULL, screen_share_revoking_identity = NULL, screen_share_version = ? WHERE id = ? AND screen_share_version = ?",
+            meActor, meRtcIdentity, nextVersion, cur.id, expectedVersion,
           );
           if (res.rowsWritten === 0) return;
-          // 清除自身可能残留的旧撤权补偿任务，防止稍后 alarm 误撤本次新授权
+          // 清除本次授权前预置的未确认撤权补偿任务
           this.sql.exec(
             "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity = ?",
-            cur.id, meActor,
+            cur.id, meRtcIdentity,
           );
           const refreshed = this.meetingById(cur.id)!;
           const snap = this.hubSnapshot();
@@ -3835,12 +4124,21 @@ export class ImRoom extends DurableObject<Env> {
         if (!committed) {
           const latest = this.meetingById(cur0.id);
           const rollbackVersion = latest?.screen_share_version ?? nextVersion;
-          await adapter.updateParticipantPermissions(roomName, meActor, ["camera", "microphone"], { allowNotFound: true }).catch(() => {
+          await adapter.updateParticipantPermissions(roomName, meRtcIdentity, ["camera", "microphone"], { allowNotFound: true }).then(() => {
             this.sql.exec(
-              "UPDATE room_meetings SET screen_share_revoking_id = COALESCE(screen_share_revoking_id, ?) WHERE id = ?",
-              meActor, cur0.id,
+              "UPDATE room_meetings SET screen_share_revoking_id = NULL, screen_share_revoking_identity = NULL WHERE id = ? AND screen_share_revoking_identity = ?",
+              cur0.id, meRtcIdentity,
             );
-            this.queueRtcCleanup("revoke_screen_share", roomName, meActor, cur0.id, rollbackVersion);
+            this.sql.exec(
+              "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity = ?",
+              cur0.id, meRtcIdentity,
+            );
+          }).catch(() => {
+            this.sql.exec(
+              "UPDATE room_meetings SET screen_share_revoking_id = COALESCE(screen_share_revoking_id, ?), screen_share_revoking_identity = COALESCE(screen_share_revoking_identity, ?) WHERE id = ?",
+              meActor, meRtcIdentity, cur0.id,
+            );
+            this.queueRtcCleanup("revoke_screen_share", roomName, meRtcIdentity, cur0.id, rollbackVersion);
           });
           await this.scheduleNextAlarm();
           return fail("通话或共享状态已变更，请重试", 409);
@@ -3854,7 +4152,7 @@ export class ImRoom extends DurableObject<Env> {
     }
 
     // POST /meetings/:meetingId/screen-share/release
-    // R3-P0-01：必须先经 LiveKit 确认收回 SCREEN_SHARE 权限，成功后才释放本地共享锁；失败保留锁并返回 503，阻断双共享
+    // R3-P0-01 / R4-P0-04：必须先经 LiveKit 确认收回 SCREEN_SHARE 权限，成功后才释放本地共享锁；失败保留锁并标记 revoking + 入队补偿，阻断双共享
     if (seg.length === 4 && seg[0] === "meetings" && seg[2] === "screen-share" && seg[3] === "release" && m === "POST") {
       return await this.withScreenShareLock(async () => {
         const cur0 = this.meetingById(seg[1]);
@@ -3873,11 +4171,19 @@ export class ImRoom extends DurableObject<Env> {
 
         const roomName = this.roomNameFor(cur0.id);
         const curVersion = cur0.screen_share_version ?? 0;
+        const part0 = this.meetingParticipants(cur0.id).find((p) => p.actor_id === meActor);
+        const targetIdentity = cur0.screen_sharer_rtc_identity || cur0.screen_share_revoking_identity || part0?.rtc_identity || meActor;
         try {
-          await createRtcAdapter(cfg).updateParticipantPermissions(roomName, meActor, ["camera", "microphone"], { allowNotFound: true });
+          await createRtcAdapter(cfg).updateParticipantPermissions(roomName, targetIdentity, ["camera", "microphone"], { allowNotFound: true });
         } catch (e) {
           console.error("[im-room] screen-share release remote revoke failed", e);
-          this.queueRtcCleanup("revoke_screen_share", roomName, meActor, cur0.id, curVersion);
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec(
+              "UPDATE room_meetings SET screen_share_revoking_id = ?, screen_share_revoking_identity = ? WHERE id = ?",
+              meActor, targetIdentity, cur0.id,
+            );
+            this.queueRtcCleanup("revoke_screen_share", roomName, targetIdentity, cur0.id, curVersion);
+          });
           await this.scheduleNextAlarm();
           return fail("收回屏幕共享推流权限失败，请重试", 503);
         }
@@ -3891,14 +4197,16 @@ export class ImRoom extends DurableObject<Env> {
             this.sql.exec(
               `UPDATE room_meetings
                SET screen_sharer_id = CASE WHEN screen_sharer_id = ? THEN NULL ELSE screen_sharer_id END,
+                   screen_sharer_rtc_identity = CASE WHEN screen_sharer_id = ? THEN NULL ELSE screen_sharer_rtc_identity END,
                    screen_share_revoking_id = CASE WHEN screen_share_revoking_id = ? THEN NULL ELSE screen_share_revoking_id END,
+                   screen_share_revoking_identity = CASE WHEN screen_share_revoking_id = ? OR screen_share_revoking_identity = ? THEN NULL ELSE screen_share_revoking_identity END,
                    screen_share_version = ?
                WHERE id = ?`,
-              meActor, meActor, releasedVersion, cur.id,
+              meActor, meActor, meActor, meActor, targetIdentity, releasedVersion, cur.id,
             );
             this.sql.exec(
-              "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity = ?",
-              cur.id, meActor,
+              "DELETE FROM room_rtc_cleanup WHERE action = 'revoke_screen_share' AND meeting_id = ? AND identity IN (?, ?)",
+              cur.id, targetIdentity, meActor,
             );
             const refreshed = this.meetingById(cur.id)!;
             this.enqueueHub({

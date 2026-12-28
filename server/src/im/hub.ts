@@ -195,6 +195,12 @@ export class OrgHub extends DurableObject<Env> {
         next_retry_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS hub_meeting_channels (
+        meeting_id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS hub_meeting_channels_expires ON hub_meeting_channels(expires_at);
     `);
     // 兼容已初始化的 Phase 1/2 数据库补列
     for (const ddl of [
@@ -218,6 +224,16 @@ export class OrgHub extends DurableObject<Env> {
     const next = (Number(this.kv("pending_op_seq") || "0") || 0) + 1;
     this.setKV("pending_op_seq", String(next));
     return next;
+  }
+  /** R4-P1-01：保留会议到频道映射至 Token（≤900s）与 Webhook 重放窗口结束后，确保无房间 metadata 的迟到重连仍可路由至 Room 驱逐 */
+  private rememberMeetingChannel(meetingId: string | null | undefined, channelId: string, ttlMs = 3_600_000) {
+    if (!meetingId || !channelId) return;
+    this.sql.exec(
+      `INSERT INTO hub_meeting_channels(meeting_id, channel_id, expires_at)
+       VALUES(?, ?, ?)
+       ON CONFLICT(meeting_id) DO UPDATE SET channel_id = excluded.channel_id, expires_at = MAX(expires_at, excluded.expires_at)`,
+      meetingId, channelId, Date.now() + ttlMs,
+    );
   }
   private get orgId(): string { return this.kv("org_id"); }
   private rememberOrg(orgId: string) { if (orgId && !this.orgId) this.setKV("org_id", orgId); }
@@ -298,6 +314,9 @@ export class OrgHub extends DurableObject<Env> {
       c.archivedAt, c.lastSeq, c.lastMsgAt, c.lastPreview, nextEventSeq, snap.members.length,
       c.activeMeetingId ?? null, c.activeMeetingCount ?? 0, c.activeMeetingKind ?? null,
     );
+    if (c.activeMeetingId) {
+      this.rememberMeetingChannel(c.activeMeetingId, c.id);
+    }
 
     const keep = new Set(snap.members.map(m => m.actorId));
     for (const old of existingMentions.keys()) {
@@ -721,6 +740,7 @@ export class OrgHub extends DurableObject<Env> {
         } else if (ev.kind === "call_invite" && ev.call && ev.calleeUserId) {
           const callInfo = ev.call as ImIncomingCall;
           const calleeUid = String(ev.calleeUserId);
+          this.rememberMeetingChannel(callInfo.meetingId, callInfo.channelId || channelId);
           // NEW-P1-01：恢复重投时过滤已过期的来电邀请，避免迟到响铃
           if (typeof callInfo.expiresAt === "number" && callInfo.expiresAt <= Date.now()) continue;
           if (!isActiveOrgUser(calleeUid)) continue;
@@ -747,6 +767,7 @@ export class OrgHub extends DurableObject<Env> {
           });
         } else if (ev.kind === "call_handled" && ev.meetingId) {
           const mid = String(ev.meetingId);
+          this.rememberMeetingChannel(mid, channelId);
           const ringRow = this.sql.exec<{ callee_user_id: string }>(
             "SELECT callee_user_id FROM hub_ringing WHERE meeting_id = ?", mid
           ).toArray()[0];
@@ -777,10 +798,12 @@ export class OrgHub extends DurableObject<Env> {
             });
           }
         } else if (ev.kind === "meeting_updated" && ev.meeting) {
+          const summary = ev.meeting as ImMeetingSummary;
+          this.rememberMeetingChannel(summary.id, channelId);
           this.broadcastToUsers(userIds, {
             type: "meeting_updated",
             channelId,
-            meeting: ev.meeting as ImMeetingSummary,
+            meeting: summary,
           });
           if (chRow) {
             for (const m of activeMemberRows) {
@@ -790,6 +813,8 @@ export class OrgHub extends DurableObject<Env> {
           }
         } else if (ev.kind === "meeting_ended" && ev.meetingId) {
           const mid = String(ev.meetingId);
+          // R4-P1-01：会议结束后保留 1 小时映射，覆盖 LiveKit Token TTL 与 Webhook 重放窗口
+          this.rememberMeetingChannel(mid, channelId, 3_600_000);
           const ringRow = this.sql.exec<{ callee_user_id: string }>(
             "SELECT callee_user_id FROM hub_ringing WHERE meeting_id = ?", mid
           ).toArray()[0];
@@ -855,18 +880,27 @@ export class OrgHub extends DurableObject<Env> {
       const channelId = String(b.channelId ?? "");
       const rawUsers: string[] = Array.isArray(b.userIds) ? b.userIds.map(String).filter(Boolean) : [];
       const status = (b.status as ImBotRunStatus) || "running";
+      const triggerSeq = typeof b.triggerSeq === "number" && Number.isFinite(b.triggerSeq) ? b.triggerSeq : 0;
+      const messageId = typeof b.messageId === "string" && b.messageId ? b.messageId : undefined;
       if (channelId && rawUsers.length) {
-        // P0-05：非中止流式/完成帧按 Hub 当前成员投影再交集过滤，中止帧强制清空 text 仅清理客户端 spinner
+        // R4-P0-01 / P0-05：done 与 aborted 帧严禁携带正文（正文只走经水位鉴权的 message_new）；
+        // 运行中流式帧必须按 Hub 成员投影与 visible_from_seq 交集过滤，成员投影为空时 fail-closed 不降级广播
+        const isTerminal = status === "aborted" || status === "done";
         let targetUsers = rawUsers;
-        if (status !== "aborted") {
-          const memberActors = new Set(
-            this.sql.exec<{ actor_id: string }>(
-              "SELECT actor_id FROM hub_members WHERE channel_id = ?",
-              channelId,
-            ).toArray().map((r) => r.actor_id),
-          );
-          if (memberActors.size > 0) {
-            targetUsers = rawUsers.filter((uid) => memberActors.has(userActor(uid)));
+        if (!isTerminal) {
+          const memberRows = this.sql.exec<{ actor_id: string; visible_from_seq: number }>(
+            "SELECT actor_id, visible_from_seq FROM hub_members WHERE channel_id = ?",
+            channelId,
+          ).toArray();
+          if (memberRows.length === 0) {
+            targetUsers = [];
+          } else {
+            const eligible = new Set(
+              memberRows
+                .filter((r) => !(triggerSeq > 0 && r.visible_from_seq > triggerSeq))
+                .map((r) => r.actor_id),
+            );
+            targetUsers = rawUsers.filter((uid) => eligible.has(userActor(uid)));
           }
         }
         if (targetUsers.length) {
@@ -877,8 +911,9 @@ export class OrgHub extends DurableObject<Env> {
             botActorId: String(b.botActorId ?? ""),
             botName: String(b.botName ?? ""),
             botType: (b.botType as ImActorType) || actorTypeOf(String(b.botActorId ?? "")),
-            text: status === "aborted" ? "" : String(b.text ?? ""),
+            text: isTerminal ? "" : String(b.text ?? ""),
             status,
+            ...(messageId ? { messageId } : {}),
           });
         }
       }
@@ -907,6 +942,11 @@ export class OrgHub extends DurableObject<Env> {
       const orgId = String(b.orgId ?? this.orgId);
       const userId = String(b.userId ?? "");
       if (!userId) return json({ ok: true });
+      // R4-P0-05：复核最新成员状态，防止旧的撤权重试误伤已恢复成员
+      if (orgId) {
+        const cur = await this.verifyOrgMember(orgId, userId);
+        if (cur.active) return json({ ok: true, skipped: true, restored: true });
+      }
       const sockets = this.ctx.getWebSockets(`u:${userId}`);
       for (const ws of sockets) {
         this.sendToSocket(ws, { type: "revoked", reason: "你已离开该组织" });
@@ -935,11 +975,16 @@ export class OrgHub extends DurableObject<Env> {
     if (path === "/internal/resolve-meeting-channel") {
       const meetingId = String(b.meetingId ?? "");
       if (!meetingId) return json({ channelId: null });
-      const row = this.sql.exec<{ channel_id: string }>(
+      const activeRow = this.sql.exec<{ channel_id: string }>(
         "SELECT channel_id FROM hub_channels WHERE active_meeting_id = ? LIMIT 1",
         meetingId,
       ).toArray()[0];
-      return json({ channelId: row?.channel_id ?? null });
+      if (activeRow?.channel_id) return json({ channelId: activeRow.channel_id });
+      const retainedRow = this.sql.exec<{ channel_id: string }>(
+        "SELECT channel_id FROM hub_meeting_channels WHERE meeting_id = ? AND expires_at > ? LIMIT 1",
+        meetingId, Date.now(),
+      ).toArray()[0];
+      return json({ channelId: retainedRow?.channel_id ?? null });
     }
 
     if (path === "/internal/session-revoked") {
@@ -1015,15 +1060,16 @@ export class OrgHub extends DurableObject<Env> {
     return fail("内部接口不存在", 404);
   }
 
-  /** P1-06 / NEW-P0-03 / R3-P0-02：跨 DO 撤权与同步调用持久化重试；使用单调 op_version 防止并发慢请求成功时误删新失败重试 */
+  /** P1-06 / NEW-P0-03 / R3-P0-02 / R4-P0-05：跨 DO 撤权与同步调用持久化重试；sync-dept 直接以 Org 权威 rosterVersion 作为 op_version，防止慢批次拿到更大代次覆盖或误删新版本重试 */
   private async deliverRoomOp(orgId: string, channelId: string, path: string, body: Record<string, unknown>) {
     const opId = path === "/internal/sync-dept"
       ? `${channelId}:${path}`
       : `${channelId}:${path}:${JSON.stringify(body)}`.slice(0, 180);
-    const myOpVersion = this.nextOpVersion();
+    const authRosterVer = path === "/internal/sync-dept" ? Number(body.deptRosterVersion ?? 0) : 0;
+    const myOpVersion = Number.isFinite(authRosterVer) && authRosterVer > 0 ? authRosterVer : this.nextOpVersion();
     try {
       await call(imRoomStub(this.env, orgId, channelId), path, body);
-      // R3-P0-02：仅删除 op_version <= myOpVersion 的同 opId 任务，绝不误删并发新请求写入的更新重试项
+      // R4-P0-05：仅删除 op_version <= 权威版本 的同 opId 任务，绝不误删新版本失败重试项
       if (path === "/internal/sync-dept") {
         this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", opId, myOpVersion);
       }
@@ -1047,6 +1093,7 @@ export class OrgHub extends DurableObject<Env> {
   async alarm() {
     const now = Date.now();
     this.sql.exec("DELETE FROM hub_ringing WHERE expires_at <= ?", now);
+    this.sql.exec("DELETE FROM hub_meeting_channels WHERE expires_at <= ?", now);
     const ops = this.sql.exec<{
       id: string; org_id: string; channel_id: string; path: string; body_json: string; op_version: number; attempts: number;
     }>(
@@ -1056,7 +1103,8 @@ export class OrgHub extends DurableObject<Env> {
     for (const op of ops) {
       try {
         let payload = JSON.parse(op.body_json) as Record<string, unknown>;
-        // NEW-P0-03：部门名单同步重试时绝不重放旧缓存名单，必须重新向 Org 读取最新权威名单与版本号
+        let confirmedVer = op.op_version;
+        // NEW-P0-03 / R4-P0-05：部门名单同步重试时绝不重放旧缓存名单，必须重新向 Org 读取最新权威名单与版本号
         if (op.path === "/internal/sync-dept") {
           const chMeta = this.sql.exec<{ dept_id: string | null }>(
             "SELECT dept_id FROM hub_channels WHERE channel_id = ?",
@@ -1071,24 +1119,22 @@ export class OrgHub extends DurableObject<Env> {
             );
             const dept = (fresh.departments ?? []).find((d) => d.id === deptId);
             const freshVer = Number(fresh.rosterVersion ?? 0) || 0;
+            if (freshVer > confirmedVer) confirmedVer = freshVer;
             payload = dept
               ? { deptId, memberIds: dept.members, deptName: dept.name, deptRosterVersion: freshVer }
               : { deptId, memberIds: [], deptDeleted: true, deptRosterVersion: freshVer };
           }
         }
         await call(imRoomStub(this.env, op.org_id, op.channel_id), op.path, payload);
-        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", op.id, op.op_version);
+        this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", op.id, confirmedVer);
       } catch {
         const nextAttempts = op.attempts + 1;
-        if (nextAttempts > 12) {
-          this.sql.exec("DELETE FROM hub_pending_ops WHERE id = ? AND op_version <= ?", op.id, op.op_version);
-        } else {
-          const delay = Math.min(300_000, 5_000 * Math.pow(2, Math.min(nextAttempts, 6)));
-          this.sql.exec(
-            "UPDATE hub_pending_ops SET attempts = ?, next_retry_at = ? WHERE id = ? AND op_version = ?",
-            nextAttempts, now + delay, op.id, op.op_version,
-          );
-        }
+        // R4-P0-05 / P1-13：保留失败撤权/同步任务并以 5 分钟封顶持续对账，绝不静默丢弃
+        const delay = Math.min(300_000, 5_000 * Math.pow(2, Math.min(nextAttempts, 6)));
+        this.sql.exec(
+          "UPDATE hub_pending_ops SET attempts = ?, next_retry_at = ? WHERE id = ? AND op_version = ?",
+          nextAttempts, now + delay, op.id, op.op_version,
+        );
       }
     }
     const next = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM hub_pending_ops").one().t;

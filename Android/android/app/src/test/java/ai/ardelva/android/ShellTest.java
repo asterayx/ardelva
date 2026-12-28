@@ -128,4 +128,36 @@ public class ShellTest {
         assertEquals("android.webkit.resource.VIDEO_CAPTURE", allowed[1]);
         assertEquals(0, Shell.filterHuddleResources(new String[] { "android.webkit.resource.MIDI_SYSEX" }).length);
     }
+
+    @Test
+    public void intentOpenPathRoutesAssistantInboxAndRejectsExternalRedirects() {
+        // R3-P1-03：审批箱推送直达 /team/<orgId>/contacts，不跳转到原 DM 频道
+        assertEquals(
+            "/team/o-123/contacts",
+            Shell.intentOpenPath(null, "assistant_inbox", null, "o-123", "dm-secret")
+        );
+        assertEquals(
+            "/team/o-123/contacts",
+            Shell.intentOpenPath(null, "assistant_inbox", "/team/o-123/contacts", "o-123", "dm-secret")
+        );
+        // 恶意站外路径回退到安全审批箱路径
+        assertEquals(
+            "/team/o-123/contacts",
+            Shell.intentOpenPath(null, "assistant_inbox", "https://evil.example/phish", "o-123", "dm-secret")
+        );
+        assertEquals(
+            "/team/o-123/contacts",
+            Shell.intentOpenPath(null, "assistant_inbox", "//evil.example/phish", "o-123", "dm-secret")
+        );
+        // 普通 IM / 来电按 orgId + channelId 回退
+        assertEquals(
+            "/team/o-123/c/ch-9",
+            Shell.intentOpenPath(null, "im", null, "o-123", "ch-9")
+        );
+        assertEquals(
+            "/team/o-123/c/ch-9?acceptMeeting=mt-1",
+            Shell.intentOpenPath("/team/o-123/c/ch-9?acceptMeeting=mt-1", "call_invite", null, "o-123", "ch-9")
+        );
+        assertNull(Shell.intentOpenPath(null, null, null, null, null));
+    }
 }

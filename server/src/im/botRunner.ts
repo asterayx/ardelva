@@ -285,10 +285,20 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
       if (timeoutCtrl.signal.aborted) {
         return { text: finalText, mentions: [], inputTokens, outputTokens, aborted: true };
       }
+      // R4-P1-06：每次请求模型前严格计算剩余 Token 预算并约束本次请求 maxTokens，杜绝预算耗尽后再发新轮次超支
+      const remainingBudget = maxTotalTokens - (inputTokens + outputTokens);
+      if (remainingBudget <= 0) {
+        finalText = (finalText || "（本次回复已达上下文 Token 上限，请缩小问题范围后重试）").trim();
+        break;
+      }
       let roundText = "";
-      const tokenBudgetExhausted = inputTokens + outputTokens >= maxTotalTokens;
-      const isLastRound = round === MAX_TOOL_ROUNDS - 1 || totalToolCalls >= MAX_TOOL_CALLS_PER_RUN || tokenBudgetExhausted;
-      const res = await client.complete({
+      const baseMax = typeof opts.provider.maxTokens === "number" && opts.provider.maxTokens > 0 ? opts.provider.maxTokens : 2048;
+      const cappedMax = Math.max(1, Math.min(baseMax, remainingBudget));
+      const roundClient = cappedMax === opts.provider.maxTokens
+        ? client
+        : llmClient({ ...opts.provider, maxTokens: cappedMax }, opts.apiKey, "团队IM助手");
+      const isLastRound = round === MAX_TOOL_ROUNDS - 1 || totalToolCalls >= MAX_TOOL_CALLS_PER_RUN;
+      const res = await roundClient.complete({
         system,
         messages,
         tools,

@@ -357,23 +357,46 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
     const { runImBotTurn } = await import("../src/im/botRunner");
     const origFetch = globalThis.fetch;
     let execCalled = 0;
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      id: "c-budget",
-      object: "chat.completion",
-      choices: [{
-        index: 0,
-        message: {
-          role: "assistant",
-          content: "预算到达上限前的阶段结果",
-          tool_calls: [{ id: "tc-budget", type: "function", function: { name: "search_company_knowledge", arguments: '{"query":"budget"}' } }],
-        },
-        finish_reason: "tool_calls",
-      }],
-      usage: { prompt_tokens: 900, completion_tokens: 200 },
-    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    const sentMaxTokens: number[] = [];
+    let callIdx = 0;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      callIdx++;
+      const parsedBody = JSON.parse(String(init?.body ?? "{}"));
+      sentMaxTokens.push(Number(parsedBody.max_tokens ?? parsedBody.max_completion_tokens ?? 0));
+      if (callIdx === 1) {
+        return new Response(JSON.stringify({
+          id: "c-budget-1",
+          object: "chat.completion",
+          choices: [{
+            index: 0,
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [{ id: "tc-budget", type: "function", function: { name: "search_company_knowledge", arguments: '{"query":"budget"}' } }],
+            },
+            finish_reason: "tool_calls",
+          }],
+          usage: { prompt_tokens: 400, completion_tokens: 200 },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        id: "c-budget-2",
+        object: "chat.completion",
+        choices: [{
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "预算到达上限前的阶段结果",
+            tool_calls: [{ id: "tc-budget-2", type: "function", function: { name: "search_company_knowledge", arguments: '{"query":"budget2"}' } }],
+          },
+          finish_reason: "tool_calls",
+        }],
+        usage: { prompt_tokens: 250, completion_tokens: 150 },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
     try {
       const res = await runImBotTurn({
-        provider: { id: "p1", name: "Mock", format: "openai", baseURL: "https://mock-llm.example.com/v1", apiKey: "k", model: "m" },
+        provider: { id: "p1", name: "Mock", format: "openai", baseURL: "https://mock-llm.example.com/v1", apiKey: "k", model: "m", maxTokens: 4096 },
         apiKey: "k",
         meta: {
           orgName: "Acme",
@@ -395,11 +418,13 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
         maxTotalTokens: 1000,
         execTool: async () => {
           execCalled++;
-          return "{}";
+          return '{"sources":[]}';
         },
       });
-      assert.equal(execCalled, 0, "超过单次总 Token 预算后不得继续执行后续工具轮次");
-      assert.equal(res.inputTokens + res.outputTokens, 1100);
+      assert.equal(sentMaxTokens[0], 1000, "R4-P1-06：首轮请求 max_tokens 必须受剩余总预算约束（不得超过 1000）");
+      assert.equal(sentMaxTokens[1], 400, "R4-P1-06：第二轮请求 max_tokens 必须按剩余预算（1000 - 600 = 400）严格收紧");
+      assert.equal(execCalled, 1, "达到单次总 Token 预算（1000）后不得继续执行后续工具轮次");
+      assert.equal(res.inputTokens + res.outputTokens, 1000);
       assert.ok(res.text.includes("阶段结果"));
     } finally {
       globalThis.fetch = origFetch;
@@ -423,5 +448,80 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
     assert.equal(preferMessage(newer, stale).mutationSeq, 5);
     assert.equal(preferMessage(newer, stale).reactions.length, 1);
     assert.equal(preferMessage(stale, newer).mutationSeq, 5);
+  });
+
+  it("R4-P1-02 / P2-02: useImStore keeps oldestLoadedSeq separate from sparse mutations and blocks removed channels from reappearing", async () => {
+    const { useImStore, ImAPI } = await import("../web/lib/im");
+    const origState = ImAPI.state;
+    const origMessages = ImAPI.messages;
+    const origChannels = ImAPI.channels;
+    const beforeSeqCalls: number[] = [];
+    const makeMsg = (seq: number, mutationSeq = 0) => ({
+      id: `m-${seq}`,
+      seq,
+      senderId: "u:a",
+      senderType: "user" as const,
+      senderName: "A",
+      kind: "text" as const,
+      content: `msg-${seq}`,
+      mentions: [],
+      attachments: [],
+      reactions: [],
+      createdAt: 1000 + seq,
+      mutationSeq,
+    });
+    const chSummary = {
+      id: "ch-1", kind: "group" as const, name: "G", deptId: null, announcement: "",
+      peerUserId: null, peerActorId: null, peerActorType: null, archivedAt: null,
+      lastSeq: 1000, lastMsgAt: 2000, lastPreview: "", unreadCount: 0, mentionCount: 0,
+      readSeq: 1000, pinned: false, muted: false, memberCount: 2, myRole: "member" as const,
+    };
+    try {
+      useImStore.getState().reset();
+      useImStore.getState().setOrg("o-1");
+      ImAPI.state = (async () => ({
+        channel: chSummary,
+        members: [],
+        messages: [makeMsg(951), makeMsg(952), makeMsg(1000)],
+        hasMore: true,
+        lastMutationSeq: 10,
+      })) as typeof ImAPI.state;
+      await useImStore.getState().openChannel("o-1", "ch-1");
+      assert.equal(useImStore.getState().oldestLoadedSeq["ch-1"], 951);
+
+      // 模拟 syncMissed 拉回第 100 条历史消息的稀疏变更（mutatedMessages）
+      ImAPI.messages = (async (_org: string, _ch: string, q: any) => {
+        if (q.beforeSeq !== undefined) {
+          beforeSeqCalls.push(q.beforeSeq);
+          return { messages: [makeMsg(901), makeMsg(950)], hasMore: true, lastSeq: 1000 };
+        }
+        if (q.mutatedAfterSeq !== undefined) {
+          return { messages: [], mutatedMessages: [makeMsg(100, 11)], hasMore: false, hasMoreMutations: false, lastSeq: 1000, lastMutationSeq: 11 };
+        }
+        return { messages: [], hasMore: false, lastSeq: 1000 };
+      }) as typeof ImAPI.messages;
+
+      await useImStore.getState().syncMissed("o-1", "ch-1");
+      assert.equal(useImStore.getState().messages["ch-1"][0].seq, 100, "稀疏历史变更已合并到列表");
+      assert.equal(useImStore.getState().oldestLoadedSeq["ch-1"], 951, "稀疏历史变更绝不拉低连续历史游标 oldestLoadedSeq");
+
+      await useImStore.getState().loadMore("o-1", "ch-1");
+      assert.deepEqual(beforeSeqCalls, [951], "loadMore 必须从 oldestLoadedSeq=951 上拉，不跳过 101-950");
+      assert.equal(useImStore.getState().oldestLoadedSeq["ch-1"], 901);
+
+      // P2-02：loadChannels 在途期间收到 channel_removed，旧回包不得把被移除频道恢复到列表
+      let resolveChannels!: (v: any) => void;
+      ImAPI.channels = (() => new Promise((r) => { resolveChannels = r; })) as typeof ImAPI.channels;
+      const loadPromise = useImStore.getState().loadChannels("o-1");
+      useImStore.getState().applyEvent("o-1", { type: "channel_removed", channelId: "ch-1" });
+      resolveChannels({ channels: [chSummary], onlineUserIds: [] });
+      await loadPromise;
+      assert.equal(useImStore.getState().channels.some((c) => c.id === "ch-1"), false, "P2-02：已移除频道不得被在途 loadChannels 旧回包恢复");
+    } finally {
+      ImAPI.state = origState;
+      ImAPI.messages = origMessages;
+      ImAPI.channels = origChannels;
+      useImStore.getState().reset();
+    }
   });
 });

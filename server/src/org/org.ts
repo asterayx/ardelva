@@ -308,18 +308,12 @@ export class Org extends DurableObject<Env> {
   private ftsBackoffMs = 15_000;
   private get thinEnabled() { return /^(1|on|true)$/i.test((this.env.ORG_VERSION_THIN ?? "").trim()); }
 
-  /** NEW-P0-03：组织级单调递增部门名单版本，供 OrgHub 与 ImRoom 拒绝过期同步 */
-  private imDeptRosterVersion(): number {
-    return Number(this.kv("im.dept_roster_version") || "0") || 0;
+  /** R4-P0-05 / NEW-P0-03：统一复用 roster.ts 的触发器权威版本 roster.version，确保 /spaces/directory 与 /groups/* 共用同一单调版本 */
+  private authoritativeRosterVersion(): number {
+    return Number(rosterVersion(this.sql)) || 0;
   }
 
-  private bumpImDeptRosterVersion(): number {
-    const next = this.imDeptRosterVersion() + 1;
-    this.setKV("im.dept_roster_version", String(next));
-    return next;
-  }
-
-  /** P1-06：在权威写入事务内持久化跨 DO 撤权/同步任务，杜绝首次通知失败导致权限漂移 */
+  /** P1-06 / R4-P0-05：在权威写入事务内持久化跨 DO 撤权/同步任务，杜绝首次通知失败导致权限漂移 */
   private enqueueImHubOp(path: string, payload: Record<string, unknown>) {
     if (!this.env.ORG_HUB || !this.id) return;
     const now = Date.now();
@@ -353,17 +347,14 @@ export class Org extends DurableObject<Env> {
       } catch (e) {
         console.error("[org] im_hub_outbox delivery failed", row.path, e);
         const attempts = row.attempts + 1;
-        if (attempts >= 16) {
-          this.sql.exec("DELETE FROM im_hub_outbox WHERE seq = ?", row.seq);
-        } else {
-          const delay = Math.min(300_000, 3_000 * Math.pow(2, Math.min(attempts, 6)));
-          this.sql.exec(
-            "UPDATE im_hub_outbox SET attempts = ?, next_retry_at = ? WHERE seq = ?",
-            attempts,
-            Date.now() + delay,
-            row.seq,
-          );
-        }
+        // R4-P0-05 / P1-13：绝不在重试耗尽后丢弃撤权或名册同步出箱，封顶退避并保留由 alarm 持续对账
+        const delay = Math.min(300_000, 3_000 * Math.pow(2, Math.min(attempts, 6)));
+        this.sql.exec(
+          "UPDATE im_hub_outbox SET attempts = ?, next_retry_at = ? WHERE seq = ?",
+          attempts,
+          Date.now() + delay,
+          row.seq,
+        );
       }
     }
     const stillPending = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM im_hub_outbox").one().t;
@@ -528,15 +519,17 @@ export class Org extends DurableObject<Env> {
         this.sql.exec("UPDATE members SET email = ?, name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
       }
       const beforeRoster = rosterVersion(this.sql);
+      const beforeOutboxSeq = this.sql.exec<{ s: number }>("SELECT COALESCE(MAX(seq), 0) s FROM im_hub_outbox").one().s;
       const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
       // File storage has its own commit protocol. The organization
       // queue is for directory and membership changes and has its own alarm.
       if (req.method !== "GET" && res.ok && !m[2]?.startsWith("/spaces/")) await this.syncCommitted();
       if (req.method !== "GET" && res.ok && this.env.ORG_HUB && this.id && rosterVersion(this.sql) !== beforeRoster) {
-        this.ctx.waitUntil(
-          call(orgHubStub(this.env, this.id), "/internal/roster-sync", { orgId: this.id })
-            .catch(e => console.error("org hub roster-sync", e))
-        );
+        const afterOutboxSeq = this.sql.exec<{ s: number }>("SELECT COALESCE(MAX(seq), 0) s FROM im_hub_outbox").one().s;
+        if (afterOutboxSeq === beforeOutboxSeq) {
+          this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: this.authoritativeRosterVersion() });
+        }
+        await this.flushImHubOutbox();
       }
       return res;
     } catch (e) {
@@ -1055,7 +1048,7 @@ export class Org extends DurableObject<Env> {
         const departments = this.sql.exec<{ id: string; name: string }>(
           "SELECT id, name FROM groups ORDER BY name"
         ).toArray().map(g => ({ id: g.id, name: g.name, members: mem.get(g.id) ?? [] }));
-        return json({ departments, rosterVersion: this.imDeptRosterVersion() });
+        return json({ departments, rosterVersion: this.authoritativeRosterVersion() });
       }
       case "/internal/im-audit": {
         const actor = String(b.actor ?? "");
@@ -1694,7 +1687,18 @@ export class Org extends DurableObject<Env> {
           return run(file);
         };
         const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity","dictation"].includes(seg[2]) && seg[1]!=="directory");
-        const result = readOnly ? run() : this.ctx.storage.transactionSync(() => run());
+        let imRosterQueued = false;
+        const result = readOnly ? run() : this.ctx.storage.transactionSync(() => {
+          const beforeVer = this.authoritativeRosterVersion();
+          const out = run();
+          const afterVer = this.authoritativeRosterVersion();
+          if (afterVer !== beforeVer) {
+            this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: afterVer });
+            imRosterQueued = true;
+          }
+          return out;
+        });
+        if (imRosterQueued) await this.flushImHubOutbox();
         if (!readOnly && this.id && hasPendingTextSearch(this.sql, "space_items")) {
           this.ctx.waitUntil(this.scheduleMaintenance());
         }
@@ -1788,7 +1792,7 @@ export class Org extends DurableObject<Env> {
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);
           this.sql.exec("UPDATE member_assistants SET enabled = 0, updated_at = ? WHERE user_id = ?", Date.now(), uid);
-          const rosterVer = this.bumpImDeptRosterVersion();
+          const rosterVer = this.authoritativeRosterVersion();
           this.enqueueImHubOp("/internal/member-revoked", { userId: uid, rosterVersion: rosterVer });
           this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
@@ -1803,8 +1807,10 @@ export class Org extends DurableObject<Env> {
         if (!target || target.status !== "removed") return fail("成员不存在", 404);
         this.ctx.storage.transactionSync(() => {
           this.addMember({ userId: uid, email: target.email, emailVerified: false, name: target.name }, "member", "restore", actor);
-          this.bumpImDeptRosterVersion();
+          const rosterVer = this.authoritativeRosterVersion();
+          this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
         });
+        await this.flushImHubOutbox();
         return json({ ok: true });
       }
     }
@@ -2010,7 +2016,6 @@ export class Org extends DurableObject<Env> {
         const id = randomId("g-", 12);
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("INSERT INTO groups (id, name, created) VALUES (?, ?, ?)", id, name, Date.now());
-          this.bumpImDeptRosterVersion();
           this.audit(actor, "group.create", id, name);
         });
         return json(list().find((g) => g.id === id));
@@ -2023,7 +2028,7 @@ export class Org extends DurableObject<Env> {
         if (this.sql.exec("SELECT 1 FROM groups WHERE name = ? AND id != ?", name, g.id).toArray().length) return fail("已经有同名的组", 409);
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("UPDATE groups SET name = ? WHERE id = ?", name, g.id);
-          const rosterVer = this.bumpImDeptRosterVersion();
+          const rosterVer = this.authoritativeRosterVersion();
           this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor, "group.rename", g.id, `${g.name} → ${name}`);
         });
@@ -2035,7 +2040,7 @@ export class Org extends DurableObject<Env> {
         if(blocked)return fail(blocked,409);
         this.ctx.storage.transactionSync(()=>{
           removeGroup(this.sql,g.id);
-          const rosterVer = this.bumpImDeptRosterVersion();
+          const rosterVer = this.authoritativeRosterVersion();
           this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor,"group.delete",g.id,g.name);
         });
@@ -2051,7 +2056,7 @@ export class Org extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
           for (const u of valid) this.sql.exec("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", g.id, u);
-          const rosterVer = this.bumpImDeptRosterVersion();
+          const rosterVer = this.authoritativeRosterVersion();
           this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor, "group.members", g.id, `${g.name}：${valid.length}`);
         });

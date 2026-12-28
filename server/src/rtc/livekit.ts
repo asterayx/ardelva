@@ -80,6 +80,28 @@ export async function verifyHs256Jwt(token: string, secret: string): Promise<Rec
   return payload;
 }
 
+export class LiveKitTwirpError extends Error {
+  readonly method: string;
+  readonly status: number;
+  readonly twirpCode: string | null;
+  readonly twirpMsg: string | null;
+
+  constructor(method: string, status: number, twirpCode: string | null, twirpMsg: string | null, rawBody: string) {
+    const detail = twirpMsg ? twirpMsg.slice(0, 200) : rawBody ? rawBody.slice(0, 200) : "";
+    super(`LiveKit ${method} HTTP ${status}${twirpCode ? ` (${twirpCode})` : ""}${detail ? `: ${detail}` : ""}`);
+    this.name = "LiveKitTwirpError";
+    this.method = method;
+    this.status = status;
+    this.twirpCode = twirpCode;
+    this.twirpMsg = twirpMsg;
+  }
+}
+
+/** R4-P0-04：仅认可 LiveKit Twirp 结构化 404 + code="not_found"，严禁把路由错误（bad_route）或网关 HTML 404 误判为参与者/房间不存在 */
+export function isTwirpNotFound(err: unknown): boolean {
+  return err instanceof LiveKitTwirpError && err.status === 404 && err.twirpCode === "not_found";
+}
+
 export class LiveKitAdapter implements RtcAdapter {
   readonly providerKind = "livekit" as const;
   readonly clientUrl: string;
@@ -153,7 +175,20 @@ export class LiveKitAdapter implements RtcAdapter {
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => "");
-      throw new Error(`LiveKit ${method} HTTP ${res.status}${txt ? `: ${txt.slice(0, 200)}` : ""}`);
+      let twirpCode: string | null = null;
+      let twirpMsg: string | null = null;
+      if (txt) {
+        try {
+          const parsed = JSON.parse(txt) as { code?: unknown; msg?: unknown };
+          if (typeof parsed?.code === "string" && parsed.code.trim()) {
+            twirpCode = parsed.code.trim().toLowerCase();
+          }
+          if (typeof parsed?.msg === "string" && parsed.msg.trim()) {
+            twirpMsg = parsed.msg.trim();
+          }
+        } catch {}
+      }
+      throw new LiveKitTwirpError(method, res.status, twirpCode, twirpMsg, txt);
     }
     const text = await res.text();
     return (text ? JSON.parse(text) : {}) as T;
@@ -202,8 +237,22 @@ export class LiveKitAdapter implements RtcAdapter {
         { roomAdmin: true, room: roomName },
       );
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (allowNotFound && (msg.includes("404") || msg.includes("not_found") || msg.includes("not found"))) return;
+      if (allowNotFound && isTwirpNotFound(e)) return;
+      throw e;
+    }
+  }
+
+  async getParticipant(roomName: string, identity: string): Promise<{ sid: string; identity: string; state?: string } | null> {
+    try {
+      const res = await this.twirp<{ sid?: string; identity?: string; state?: string }>(
+        "GetParticipant",
+        { room: roomName, identity },
+        { roomAdmin: true, room: roomName },
+      );
+      if (!res?.sid) return null;
+      return { sid: String(res.sid), identity: String(res.identity ?? identity), state: res.state ? String(res.state) : undefined };
+    } catch (e) {
+      if (isTwirpNotFound(e)) return null;
       throw e;
     }
   }
@@ -212,9 +261,8 @@ export class LiveKitAdapter implements RtcAdapter {
     try {
       await this.twirp("RemoveParticipant", { room: roomName, identity }, { roomAdmin: true, room: roomName });
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // 房间或参与者已离开时视作成功
-      if (msg.includes("404") || msg.includes("not_found") || msg.includes("not found")) return;
+      // 房间或参与者已离开时（结构化 Twirp not_found）视作成功
+      if (isTwirpNotFound(e)) return;
       throw e;
     }
   }
@@ -223,8 +271,7 @@ export class LiveKitAdapter implements RtcAdapter {
     try {
       await this.twirp("DeleteRoom", { room: roomName }, { roomCreate: true, roomAdmin: true, room: roomName });
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes("404") || msg.includes("not_found") || msg.includes("not found")) return;
+      if (isTwirpNotFound(e)) return;
       throw e;
     }
   }

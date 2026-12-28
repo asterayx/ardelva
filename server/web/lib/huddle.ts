@@ -101,11 +101,11 @@ export const HuddleAPI = {
     api<{ ok: boolean; meeting?: ImMeetingSummary | null }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/kick`), { actorId }),
   heartbeat: (orgId: string, chId: string, meetingId: string) =>
     api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/heartbeat`), {}),
-  claimScreenShare: (orgId: string, chId: string, meetingId: string, force = false) =>
+  claimScreenShare: (orgId: string, chId: string, meetingId: string, force = false, rtcIdentity?: string) =>
     api<{ ok?: boolean; meeting?: ImMeetingSummary; conflict?: boolean; currentSharerId?: string; currentSharerName?: string }>(
       "POST",
       base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/claim`),
-      { platform: detectRtcPlatform(), force },
+      { platform: detectRtcPlatform(), force, ...(rtcIdentity ? { rtcIdentity } : {}) },
     ),
   releaseScreenShare: (orgId: string, chId: string, meetingId: string) =>
     api<{ ok: boolean }>(
@@ -203,9 +203,9 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
   },
 
   async joinCall(orgId, chId, channelName, meetingId, initialVideo = false, answerTicket) {
-    // P1-12：若原生 CallKit 接听已超时取消，阻止迟到的 Web 自动入房
+    // P1-12 / R4-P2-01：若原生 CallKit 接听已超时取消，阻止迟到的 Web 自动入房并输出国际化提示
     if (answerTicket && isCallCancelled(meetingId)) {
-      throw new Error("通话接听已超时取消");
+      throw new Error(t("通话接听已超时取消"));
     }
     const prev = get().activeCall;
     if (prev && prev.meeting.id === meetingId) {
@@ -216,7 +216,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
     const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
     if (answerTicket && isCallCancelled(meetingId)) {
       await HuddleAPI.leave(orgId, chId, meetingId).catch(() => undefined);
-      throw new Error("通话接听已超时取消");
+      throw new Error(t("通话接听已超时取消"));
     }
     const currentPrev = get().activeCall;
     if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {

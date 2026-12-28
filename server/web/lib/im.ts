@@ -173,6 +173,7 @@ function omitKey<T>(rec: Record<string, T>, key: string): Record<string, T> {
 
 interface ImState {
   orgId: string | null;
+  orgEpoch: number;
   connection: "offline" | "connecting" | "online";
   channels: ImChannelSummary[];
   channelsLoaded: boolean;
@@ -182,6 +183,8 @@ interface ImState {
   messages: Record<string, ImMessage[]>;
   members: Record<string, ImMember[]>;
   hasMore: Record<string, boolean>;
+  /** R4-P1-02：独立维护已加载的连续历史最小 seq，严禁被稀疏历史变更（mutatedMessages）拉低导致上拉跳页 */
+  oldestLoadedSeq: Record<string, number>;
   contiguousSeq: Record<string, number>;
   syncGap: Record<string, boolean>;
   lastMutationSeq: Record<string, number>;
@@ -202,6 +205,7 @@ interface ImState {
 
 export const useImStore = create<ImState>((set, get) => ({
   orgId: null,
+  orgEpoch: 0,
   connection: "offline",
   channels: [],
   channelsLoaded: false,
@@ -211,6 +215,7 @@ export const useImStore = create<ImState>((set, get) => ({
   messages: {},
   members: {},
   hasMore: {},
+  oldestLoadedSeq: {},
   contiguousSeq: {},
   syncGap: {},
   lastMutationSeq: {},
@@ -219,8 +224,9 @@ export const useImStore = create<ImState>((set, get) => ({
 
   setOrg(orgId) {
     if (get().orgId === orgId) return;
-    set({
+    set(s => ({
       orgId,
+      orgEpoch: s.orgEpoch + 1,
       channels: [],
       channelsLoaded: false,
       onlineUserIds: [],
@@ -229,21 +235,27 @@ export const useImStore = create<ImState>((set, get) => ({
       messages: {},
       members: {},
       hasMore: {},
+      oldestLoadedSeq: {},
       contiguousSeq: {},
       syncGap: {},
       lastMutationSeq: {},
       channelEpoch: {},
       botStreams: {},
-    });
+    }));
   },
 
   setConnection(connection) { set({ connection }); },
   setActiveChannel(activeChannelId) { set({ activeChannelId }); },
 
   async loadChannels(orgId) {
+    const reqOrgEpoch = get().orgEpoch;
+    const epochSnapshot = { ...get().channelEpoch };
     const res = await ImAPI.channels(orgId);
-    if (get().orgId !== orgId) return;
-    const channels = sortChannels(res.channels);
+    const cur = get();
+    if (cur.orgId !== orgId || cur.orgEpoch !== reqOrgEpoch) return;
+    // P2-02：过滤在途期间已收到 channel_removed（channelEpoch 递增）的旧列表频道，防止被移除频道回弹
+    const filtered = res.channels.filter(c => (cur.channelEpoch[c.id] ?? 0) === (epochSnapshot[c.id] ?? 0));
+    const channels = sortChannels(filtered);
     set({
       channels,
       channelsLoaded: true,
@@ -254,10 +266,11 @@ export const useImStore = create<ImState>((set, get) => ({
   },
 
   async openChannel(orgId, chId) {
+    const reqOrgEpoch = get().orgEpoch;
     const epoch = get().channelEpoch[chId] ?? 0;
     set({ activeChannelId: chId });
     const res = await ImAPI.state(orgId, chId, 50);
-    if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return res;
+    if (get().orgId !== orgId || get().orgEpoch !== reqOrgEpoch || (get().channelEpoch[chId] ?? 0) !== epoch) return res;
     set(s => {
       const nextChannels = sortChannels([
         ...s.channels.filter(c => c.id !== res.channel.id),
@@ -280,6 +293,10 @@ export const useImStore = create<ImState>((set, get) => ({
       // P1-01：若本地已有更早的连续消息且本次快照头部与 prevContig 之间仍有断层，必须保留 syncGap 与原连续水位
       const hasMiddleGap = existing.length > 0 && prevContig > 0 && firstSnapSeq > prevContig + 1;
       const merged = mergeMessages(existing, res.messages);
+      const prevOldest = s.oldestLoadedSeq[chId];
+      const nextOldest = firstSnapSeq > 0
+        ? (prevOldest && prevOldest > 0 && !hasMiddleGap ? Math.min(prevOldest, firstSnapSeq) : firstSnapSeq)
+        : (prevOldest ?? 0);
       // R3-P1-02：仅在首次打开（尚未建立本地历史）时以服务端 lastMutationSeq 初始化游标；若已有旧消息则保留旧游标待 syncMissed 追平变更
       const serverMutSeq = res.lastMutationSeq ?? 0;
       const prevMutSeq = s.lastMutationSeq[chId];
@@ -292,6 +309,7 @@ export const useImStore = create<ImState>((set, get) => ({
         messages: { ...s.messages, [chId]: merged },
         members: { ...s.members, [chId]: res.members },
         hasMore: { ...s.hasMore, [chId]: res.hasMore },
+        oldestLoadedSeq: { ...s.oldestLoadedSeq, [chId]: nextOldest },
         contiguousSeq: { ...s.contiguousSeq, [chId]: hasMiddleGap ? prevContig : Math.max(prevContig, latestLoaded) },
         syncGap: { ...s.syncGap, [chId]: hasMiddleGap },
         lastMutationSeq: { ...s.lastMutationSeq, [chId]: nextMutSeq },
@@ -303,19 +321,26 @@ export const useImStore = create<ImState>((set, get) => ({
   },
 
   async loadMore(orgId, chId) {
+    const reqOrgEpoch = get().orgEpoch;
     const epoch = get().channelEpoch[chId] ?? 0;
     const cur = get().messages[chId] ?? [];
-    const first = cur[0];
-    if (!first) return;
-    const res = await ImAPI.messages(orgId, chId, { beforeSeq: first.seq, limit: 50 });
-    if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
+    // R4-P1-02：优先按独立维护的连续历史最小游标 oldestLoadedSeq 翻页，避免稀疏变更消息把 beforeSeq 拉到极小值跳过中间历史
+    const cursorSeq = get().oldestLoadedSeq[chId] || cur[0]?.seq || 0;
+    if (!cursorSeq) return;
+    const res = await ImAPI.messages(orgId, chId, { beforeSeq: cursorSeq, limit: 50 });
+    if (get().orgId !== orgId || get().orgEpoch !== reqOrgEpoch || (get().channelEpoch[chId] ?? 0) !== epoch) return;
+    const batchFirstSeq = res.messages[0]?.seq ?? 0;
     set(s => ({
       messages: { ...s.messages, [chId]: mergeMessages(res.messages, s.messages[chId] ?? []) },
       hasMore: { ...s.hasMore, [chId]: res.hasMore },
+      oldestLoadedSeq: batchFirstSeq > 0
+        ? { ...s.oldestLoadedSeq, [chId]: s.oldestLoadedSeq[chId] ? Math.min(s.oldestLoadedSeq[chId], batchFirstSeq) : batchFirstSeq }
+        : s.oldestLoadedSeq,
     }));
   },
 
   async syncMissed(orgId, chId) {
+    const reqOrgEpoch = get().orgEpoch;
     const epoch = get().channelEpoch[chId] ?? 0;
     const cur = get().messages[chId] ?? [];
     const startSeq = get().contiguousSeq[chId] ?? cur[cur.length - 1]?.seq ?? 0;
@@ -323,14 +348,15 @@ export const useImStore = create<ImState>((set, get) => ({
       await get().openChannel(orgId, chId);
       return;
     }
-    // P1-01 / R3-P1-02：
-    // 1) 从连续水位逐页拉取新消息（每页 100 条，最多 100 页 = 10,000 条）
-    // 2) 独立按服务端单调 mutation_seq 分页拉取全部历史编辑/撤回/表情回应变更，绝不依赖本机 Date.now()，且每页合并后才推进游标
+    // P1-01 / R3-P1-02 / R4-P1-02：
+    // 1) 从连续水位逐页拉取新消息（每页 100 条，单批最多 100 页 = 10,000 条）
+    // 2) 独立按服务端单调 mutation_seq 分页拉取全部历史编辑/撤回/表情回应变更（不修改 oldestLoadedSeq）
+    // 3) 若超过单批 100 页积压，保持 syncGap=true 并自动续拉下一批直至彻底追平
     let cursor = startSeq;
     let exhausted = false;
     for (let page = 0; page < 100; page++) {
       const res = await ImAPI.messages(orgId, chId, { sinceSeq: cursor, limit: 100 });
-      if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
+      if (get().orgId !== orgId || get().orgEpoch !== reqOrgEpoch || (get().channelEpoch[chId] ?? 0) !== epoch) return;
       if (res.messages.length) {
         cursor = res.messages[res.messages.length - 1].seq;
         set(s => ({
@@ -348,7 +374,7 @@ export const useImStore = create<ImState>((set, get) => ({
     let mutExhausted = false;
     for (let page = 0; page < 100; page++) {
       const res = await ImAPI.messages(orgId, chId, { mutatedAfterSeq: mutCursor, mutationLimit: 100 });
-      if (get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
+      if (get().orgId !== orgId || get().orgEpoch !== reqOrgEpoch || (get().channelEpoch[chId] ?? 0) !== epoch) return;
       const mutated = res.mutatedMessages ?? [];
       if (mutated.length) {
         const batchMaxMut = mutated.reduce((mx, m) => Math.max(mx, m.mutationSeq ?? 0), mutCursor);
@@ -376,6 +402,13 @@ export const useImStore = create<ImState>((set, get) => ({
         contiguousSeq: { ...s.contiguousSeq, [chId]: Math.max(s.contiguousSeq[chId] ?? 0, cursor) },
         syncGap: { ...s.syncGap, [chId]: true },
       }));
+      // R4-P1-02：超过 100 页积压时自动续拉，避免用户停留在不完整历史
+      setTimeout(() => {
+        const latest = get();
+        if (latest.orgId === orgId && latest.orgEpoch === reqOrgEpoch && (latest.channelEpoch[chId] ?? 0) === epoch) {
+          void latest.syncMissed(orgId, chId);
+        }
+      }, 100);
       return;
     }
     set(s => ({
@@ -384,7 +417,7 @@ export const useImStore = create<ImState>((set, get) => ({
     }));
     // 追平后刷新频道元信息与最近 50 条状态，但保留缺口保护判断
     const snap = await ImAPI.state(orgId, chId, 50).catch(() => null);
-    if (!snap || get().orgId !== orgId || (get().channelEpoch[chId] ?? 0) !== epoch) return;
+    if (!snap || get().orgId !== orgId || get().orgEpoch !== reqOrgEpoch || (get().channelEpoch[chId] ?? 0) !== epoch) return;
     set(s => {
       const prevContig = Math.max(s.contiguousSeq[chId] ?? 0, cursor);
       const firstSnapSeq = snap.messages[0]?.seq ?? 0;
@@ -439,6 +472,7 @@ export const useImStore = create<ImState>((set, get) => ({
             messages: omitKey(s.messages, ev.channelId),
             members: omitKey(s.members, ev.channelId),
             hasMore: omitKey(s.hasMore, ev.channelId),
+            oldestLoadedSeq: omitKey(s.oldestLoadedSeq, ev.channelId),
             contiguousSeq: omitKey(s.contiguousSeq, ev.channelId),
             syncGap: omitKey(s.syncGap, ev.channelId),
             lastMutationSeq: omitKey(s.lastMutationSeq, ev.channelId),
@@ -560,8 +594,9 @@ export const useImStore = create<ImState>((set, get) => ({
   },
 
   reset() {
-    set({
+    set(s => ({
       orgId: null,
+      orgEpoch: s.orgEpoch + 1,
       connection: "offline",
       channels: [],
       channelsLoaded: false,
@@ -571,11 +606,12 @@ export const useImStore = create<ImState>((set, get) => ({
       messages: {},
       members: {},
       hasMore: {},
+      oldestLoadedSeq: {},
       contiguousSeq: {},
       syncGap: {},
       lastMutationSeq: {},
       channelEpoch: {},
       botStreams: {},
-    });
+    }));
   },
 }));

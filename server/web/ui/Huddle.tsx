@@ -417,9 +417,10 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     };
   }, [call.orgId, call.channelId, call.channelName, call.meeting.id, call.rtc.url, call.rtc.token, call.initialVideo, rebuildTracks, stopBoundNoteRecorder]);
 
-  // P0-08：若服务端将当前会议置为结束或将自己踢出，立刻标记通话失效并停止对应纪要录制
+  // P0-08 / R4-P0-03：若服务端将当前会议置为结束或将自己踢出，立刻标记通话失效并停止对应纪要录制
+  const myActorId = call.rtc.identity.split("#")[0];
   useEffect(() => {
-    const mePart = call.meeting.participants.find((p) => p.actorId === call.rtc.identity);
+    const mePart = call.meeting.participants.find((p) => p.actorId === myActorId);
     if (
       call.meeting.status === "ended"
       || call.meeting.status === "missed"
@@ -429,7 +430,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       callAliveRef.current = false;
       stopBoundNoteRecorder();
     }
-  }, [call.meeting.status, call.meeting.participants, call.rtc.identity, stopBoundNoteRecorder]);
+  }, [call.meeting.status, call.meeting.participants, myActorId, stopBoundNoteRecorder]);
 
   // 被他人抢占屏幕共享时立刻停止本地推流
   useEffect(() => {
@@ -474,14 +475,14 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       return;
     }
     try {
-      await HuddleAPI.claimScreenShare(call.orgId, call.channelId, call.meeting.id, false);
+      await HuddleAPI.claimScreenShare(call.orgId, call.channelId, call.meeting.id, false, call.rtc.identity);
     } catch (e) {
       if (e instanceof APIError && e.status === 409) {
         const sharer = call.meeting.screenSharerName || t("其他成员");
         const ok = await ask(t("{name} 正在共享屏幕，是否接管共享？", { name: sharer }), { confirm: t("接管共享") });
         if (!ok) return;
         try {
-          await HuddleAPI.claimScreenShare(call.orgId, call.channelId, call.meeting.id, true);
+          await HuddleAPI.claimScreenShare(call.orgId, call.channelId, call.meeting.id, true, call.rtc.identity);
         } catch (err) {
           toast(errorText(err));
           return;
@@ -565,7 +566,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   };
 
   const participantCount = Math.max(slots.length, call.meeting.participants.filter((p) => p.state === "joined").length);
-  const canEndAll = call.meeting.kind === "group_meeting" && call.meeting.startedBy === call.rtc.identity;
+  const canEndAll = call.meeting.kind === "group_meeting" && call.meeting.startedBy === myActorId;
 
   return (
     <>

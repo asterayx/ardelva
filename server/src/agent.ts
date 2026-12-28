@@ -1537,7 +1537,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       const nextSessionRevoke = this.nextSessionRevokeAt();
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.sessions.nextExpiry() ?? Infinity, nextSessionRevoke ?? Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.sessions.nextAnyExpiry() ?? Infinity, nextSessionRevoke ?? Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1710,9 +1710,9 @@ export class UserAgent extends DurableObject<Env> {
       maintain();
       this.chooseLanguage(req);
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
-        // Require a primary SSO browser session. A token cannot mint a successor.
+        // Require a primary SSO browser session (desktop or mobile web). A token cannot mint a successor.
         const issuer = this.sessions.get(sid);
-        if (!this.demoVisitor || issuer?.platform !== "web" || issuer.expires != null)
+        if (!this.demoVisitor || (issuer?.platform !== "web" && issuer?.platform !== "web_mobile") || issuer.expires != null)
           return fail("请使用 Demo 网页单点登录",403);
         const bytes = await limitedBody(req,1024);
         const body = bytes && await new Response(bytes).json<{name?:string;hours?:number}>().catch(() => null);
@@ -2106,16 +2106,13 @@ export class UserAgent extends DurableObject<Env> {
       } catch (e) {
         console.error("session revoke outbox retry", row.org_id, e);
         const attempts = row.attempts + 1;
-        if (attempts >= 20) {
-          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
-        } else {
-          const delay = Math.min(300_000, 2000 * Math.pow(2, Math.min(attempts, 7)));
-          this.ctx.storage.sql.exec(
-            "UPDATE session_revoke_outbox SET attempts = ?, next_at = ? WHERE id = ?",
-            attempts, Date.now() + delay, row.id,
-          );
-          hasPending = true;
-        }
+        // P1-13：绝不在重试次数达上限后删除撤权出箱记录；封顶退避至 1 小时，持续由 alarm 对账直至 OrgHub 确认
+        const delay = Math.min(3_600_000, 2000 * Math.pow(2, Math.min(attempts, 11)));
+        this.ctx.storage.sql.exec(
+          "UPDATE session_revoke_outbox SET attempts = ?, next_at = ? WHERE id = ?",
+          attempts, Date.now() + delay, row.id,
+        );
+        hasPending = true;
       }
     }
     const nextAt = this.nextSessionRevokeAt();
@@ -2383,7 +2380,15 @@ export class UserAgent extends DurableObject<Env> {
         if (claimed !== 1) return fail("该条目已处理或正在处理中", 409);
 
         let noteId: string | null = null;
+        let alreadyFinalized = false;
         if (action === "approve" && row.kind === "todo") {
+          class StaleInboxClaimError extends Error {
+            readonly status = 409;
+            constructor() { super("该条目已被其他操作处理，请刷新重试"); }
+          }
+          class ExistingTodoCommitError extends Error {
+            constructor(readonly noteId: string) { super("todo already committed"); }
+          }
           try {
             const existingTodoNoteId = lookupInboxTodo(row.id);
             if (existingTodoNoteId) {
@@ -2391,31 +2396,78 @@ export class UserAgent extends DurableObject<Env> {
             } else {
               const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
               const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
-              const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null);
+              const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null, {
+                beforeCommit: () => {
+                  // R4-P1-04：在权威笔记 writeMd 落盘前的无 await 临界区核对 claim_token 代次与唯一幂等表，
+                  // 阻断 30 秒超时接管或并发 reject 后旧批准仍写入 Markdown
+                  const currentClaim = this.ctx.storage.sql
+                    .exec<{ status: string; claim_token: string | null }>(
+                      "SELECT status, claim_token FROM assistant_inbox WHERE id = ?",
+                      row.id,
+                    )
+                    .toArray()[0];
+                  if (!currentClaim || currentClaim.status !== "processing" || currentClaim.claim_token !== claimToken) {
+                    throw new StaleInboxClaimError();
+                  }
+                  const dupRec = this.ctx.storage.sql
+                    .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", row.id)
+                    .toArray()[0];
+                  if (dupRec?.note_id) {
+                    throw new ExistingTodoCommitError(dupRec.note_id);
+                  }
+                },
+                afterWrite: (committedNoteId: string) => {
+                  // R4-P1-04：与 writeMd 同一微任务同步原子登记唯一表并完成 approved 提交，即使后续用户编辑/删去 Markdown 注释也不重复落办
+                  const commitNow = Date.now();
+                  this.ctx.storage.transactionSync(() => {
+                    this.ctx.storage.sql.exec(
+                      "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                      row.id, committedNoteId, commitNow,
+                    );
+                    this.ctx.storage.sql.exec(
+                      "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                      committedNoteId, commitNow, row.id, claimToken,
+                    );
+                    const changed = this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+                    if (changed === 1) alreadyFinalized = true;
+                  });
+                },
+              });
               noteId = saved.noteId;
-              this.ctx.storage.sql.exec(
-                "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
-                row.id, noteId, Date.now(),
-              );
             }
           } catch (e) {
-            this.ctx.storage.sql.exec(
-              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing' AND claim_token = ?",
-              row.id, claimToken,
-            );
-            throw e;
+            if (e instanceof StaleInboxClaimError) {
+              return fail(e.message, 409);
+            }
+            if (e instanceof ExistingTodoCommitError) {
+              noteId = e.noteId;
+            } else {
+              this.ctx.storage.sql.exec(
+                "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                row.id, claimToken,
+              );
+              throw e;
+            }
           }
         }
-        const now = Date.now();
-        const nextStatus = action === "approve" ? "approved" : "rejected";
-        const finalized = this.ctx.storage.transactionSync(() => {
-          this.ctx.storage.sql.exec(
-            "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
-            nextStatus, noteId, now, row.id, claimToken,
-          );
-          return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
-        });
-        if (finalized !== 1) return fail("该条目已被其他操作处理，请刷新重试", 409);
+        if (!alreadyFinalized) {
+          const now = Date.now();
+          const nextStatus = action === "approve" ? "approved" : "rejected";
+          const finalized = this.ctx.storage.transactionSync(() => {
+            if (action === "approve" && row.kind === "todo" && noteId) {
+              this.ctx.storage.sql.exec(
+                "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                row.id, noteId, now,
+              );
+            }
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+              nextStatus, noteId, now, row.id, claimToken,
+            );
+            return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+          });
+          if (finalized !== 1) return fail("该条目已被其他操作处理，请刷新重试", 409);
+        }
         const updated = toItem(
           this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
         );

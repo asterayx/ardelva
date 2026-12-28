@@ -103,6 +103,7 @@ private struct TeamLiveWebView: UIViewRepresentable {
         private var currentPath = ""
         private var loadedPath = ""
         private var pendingPath: String?
+        private var cancelledMeetings: Set<String> = []
         private var bootstrapTask: Task<Void, Never>?
         private var cancelObserver: NSObjectProtocol?
 
@@ -129,10 +130,28 @@ private struct TeamLiveWebView: UIViewRepresentable {
             }
         }
 
-        private func handleCallCancelled(meetingId: String) {
-            if let pending = pendingPath, pending.contains("acceptMeeting=\(meetingId)") {
-                pendingPath = nil
+        /// R4-P1-05：从深链中剥离已取消/超时会议的自动接听参数，防止 bootstrap 回退到旧 currentPath 或迟到 didFinish 触发入房
+        private func sanitizeCancelledPath(_ raw: String) -> String {
+            guard !cancelledMeetings.isEmpty,
+                  var comps = URLComponents(string: raw),
+                  let items = comps.queryItems,
+                  let accept = items.first(where: { $0.name == "acceptMeeting" })?.value,
+                  cancelledMeetings.contains(accept) else {
+                return raw
             }
+            let remaining = items.filter { $0.name != "acceptMeeting" && $0.name != "answerTicket" && $0.name != "video" }
+            comps.queryItems = remaining.isEmpty ? nil : remaining
+            return comps.string ?? (raw.split(separator: "?").first.map(String.init) ?? "/team")
+        }
+
+        private func handleCallCancelled(meetingId: String) {
+            if cancelledMeetings.count > 128 { cancelledMeetings.removeAll() }
+            cancelledMeetings.insert(meetingId)
+            if let pending = pendingPath {
+                let cleaned = sanitizeCancelledPath(pending)
+                pendingPath = cleaned == pending ? pending : nil
+            }
+            currentPath = sanitizeCancelledPath(currentPath)
             guard bootstrapped, let webView, Self.originOf(webView.url) == serverOrigin else { return }
             guard let jsonData = try? JSONEncoder().encode(["meetingId": meetingId]),
                   let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
@@ -167,7 +186,7 @@ private struct TeamLiveWebView: UIViewRepresentable {
 
         private func safePath(_ raw: String) -> String {
             guard raw.hasPrefix("/"), !raw.hasPrefix("//"), !raw.hasPrefix("/\\") else { return "/team" }
-            return raw
+            return sanitizeCancelledPath(raw)
         }
 
         func resetAndBootstrap() {
@@ -230,7 +249,7 @@ private struct TeamLiveWebView: UIViewRepresentable {
                         }
                     }
                     guard !Task.isCancelled else { return }
-                    let targetPath = self.pendingPath ?? self.currentPath
+                    let targetPath = self.sanitizeCancelledPath(self.pendingPath ?? self.currentPath)
                     self.pendingPath = nil
                     self.currentPath = targetPath
                     self.loadedPath = targetPath
@@ -246,8 +265,9 @@ private struct TeamLiveWebView: UIViewRepresentable {
 
         private func dispatchShellOpen(_ path: String, on webView: WKWebView) {
             guard Self.originOf(webView.url) == serverOrigin else { return }
-            guard let jsonData = try? JSONEncoder().encode(path), let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
-            loadedPath = path
+            let cleanPath = sanitizeCancelledPath(path)
+            guard let jsonData = try? JSONEncoder().encode(cleanPath), let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
+            loadedPath = cleanPath
             webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ardelva-shell-open',{detail:\(jsonStr)}))")
         }
 
@@ -271,7 +291,8 @@ private struct TeamLiveWebView: UIViewRepresentable {
                 bootstrapped = true
                 parent.onReady()
             }
-            if let pending = pendingPath {
+            if let rawPending = pendingPath {
+                let pending = sanitizeCancelledPath(rawPending)
                 pendingPath = nil
                 if pending != loadedPath {
                     currentPath = pending

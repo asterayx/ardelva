@@ -572,4 +572,5 @@ export const team: Record<string, string> = {
   "返回表格": "Back to table",
   "[文件] {name}": "[File] {name}",
   "新消息": "New message",
+  "通话接听已超时取消": "Call answer timed out and was cancelled",
 };

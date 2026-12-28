@@ -84,6 +84,19 @@ export class Sessions {
     return this.sql.exec<{at:number|null}>("SELECT min(expires) AS at FROM sessions").one().at;
   }
 
+  /** P1-06：返回固定有效期与空闲超时两者中最早的会话到期时间，供 UserAgent 调度 alarm 主动清理僵尸会话与 RTC/WS */
+  nextAnyExpiry(): number | null {
+    const fixed = this.nextExpiry();
+    if (!Number.isFinite(this.idleMs)) return fixed;
+    const minLastSeen = this.sql.exec<{ at: number | null }>(
+      "SELECT min(last_seen) AS at FROM sessions WHERE expires IS NULL",
+    ).one().at;
+    const idleAt = minLastSeen != null ? minLastSeen + this.idleMs : null;
+    if (fixed == null) return idleAt;
+    if (idleAt == null) return fixed;
+    return Math.min(fixed, idleAt);
+  }
+
   /** 固定有效期的已过期会话（如 Demo TEST 令牌） */
   expired(): string[] {
     return this.sql.exec<{ id: string }>(

@@ -56,6 +56,7 @@ export interface RtcAdapter {
     canPublishSources: string[],
     opts?: { allowNotFound?: boolean },
   ): Promise<void>;
+  getParticipant(roomName: string, identity: string): Promise<{ sid: string; identity: string; state?: string } | null>;
   removeParticipant(roomName: string, identity: string): Promise<void>;
   deleteRoom(roomName: string): Promise<void>;
   testConnection(): Promise<{ ok: boolean; rooms?: number; error?: string }>;

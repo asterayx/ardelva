@@ -238,12 +238,35 @@ public class ShellPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = this;
+        // R3-P1-03：冷启动点击系统通知（含 FCM 后台/杀死态派发的 assistant_inbox / im / call_invite）直达目标站内路径
+        Intent launch = getActivity() == null ? null : getActivity().getIntent();
+        String initialPath = consumeIntentOpenPath(launch);
+        if (initialPath != null) openInPage(initialPath);
     }
 
     @Override
     protected void handleOnDestroy() {
         if (activeInstance == this) activeInstance = null;
         super.handleOnDestroy();
+    }
+
+    private static String consumeIntentOpenPath(Intent intent) {
+        if (intent == null) return null;
+        String resolved = Shell.intentOpenPath(
+            intent.getStringExtra(MainActivity.EXTRA_OPEN_PATH),
+            intent.getStringExtra("kind"),
+            intent.getStringExtra("path"),
+            intent.getStringExtra("orgId"),
+            intent.getStringExtra("channelId")
+        );
+        if (resolved != null) {
+            intent.removeExtra(MainActivity.EXTRA_OPEN_PATH);
+            intent.removeExtra("kind");
+            intent.removeExtra("path");
+            intent.removeExtra("orgId");
+            intent.removeExtra("channelId");
+        }
+        return resolved;
     }
 
     /** Play 构建写入 FCM 令牌后自动返回 fcm 通道；非 GMS / 国产机返回持久化 selfhost 安装 ID */
@@ -286,15 +309,15 @@ public class ShellPlugin extends Plugin {
         }
     }
 
-    /** P1-14：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃与团队消息 */
+    /** P1-14 / R3-P1-03：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃、审批箱与团队消息 */
     public static void handleRemotePushData(Context context, java.util.Map<String, String> data) {
         if (context == null || data == null || data.isEmpty()) return;
         String kind = data.getOrDefault("kind", "im");
         String meetingId = data.get("meetingId");
         String title = data.getOrDefault("title", "Ardelva");
         String body = data.getOrDefault("body", "");
-        String rawPath = data.get("path");
-        String path = Shell.sitePath(rawPath, "/team");
+        String path = Shell.intentOpenPath(null, kind, data.get("path"), data.get("orgId"), data.get("channelId"));
+        if (path == null) path = "/team";
         if ("call_handled".equals(kind)) {
             DeviceTools.cancelCallNotification(context, meetingId);
             return;
@@ -391,8 +414,8 @@ public class ShellPlugin extends Plugin {
             if (code != null && !code.isEmpty()) io.execute(() -> redeem(code));
             return;
         }
-        String path = intent.getStringExtra(MainActivity.EXTRA_OPEN_PATH);
-        if (path != null) openInPage(Shell.sitePath(path, "/"));
+        String path = consumeIntentOpenPath(intent);
+        if (path != null) openInPage(path);
     }
 
     private void redeem(String code) {

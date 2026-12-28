@@ -381,11 +381,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        // 云端推送带 kind=im/call_invite 打开团队会话；带 notePath（紧急邮件）打开那篇笔记；带 convId 打开助理对话
+        // 云端推送带 kind=im/call_invite/assistant_inbox 打开团队对应页面；带 notePath（紧急邮件）打开那篇笔记；带 convId 打开助理对话
         let info = response.notification.request.content.userInfo
-        if let kind = info["kind"] as? String, kind == "im" || kind == "call_invite" {
+        if let kind = info["kind"] as? String, kind == "im" || kind == "call_invite" || kind == "assistant_inbox" {
             let path: String = {
-                if let p = info["path"] as? String, p.hasPrefix("/") { return p }
+                if let p = info["path"] as? String, p.hasPrefix("/") && !p.hasPrefix("//") && !p.hasPrefix("/\\") {
+                    return p
+                }
+                if kind == "assistant_inbox" {
+                    if let orgId = info["orgId"] as? String, !orgId.isEmpty {
+                        return "/team/\(CloudAPI.segment(orgId))/contacts"
+                    }
+                    return "/team"
+                }
                 if let orgId = info["orgId"] as? String, let channelId = info["channelId"] as? String {
                     return "/team/\(CloudAPI.segment(orgId))/c/\(CloudAPI.segment(channelId))"
                 }

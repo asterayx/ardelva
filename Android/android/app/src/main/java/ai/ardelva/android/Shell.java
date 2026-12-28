@@ -69,6 +69,51 @@ public final class Shell {
         return path;
     }
 
+    /** URL 路径单段编码（仅保留 RFC 3986 unreserved 字符） */
+    public static String encodePathSegment(String s) {
+        if (s == null || s.isEmpty()) return "";
+        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(bytes.length);
+        for (byte b : bytes) {
+            int c = b & 0xff;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+                out.append((char) c);
+            } else {
+                out.append(String.format(Locale.ROOT, "%%%02X", c));
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * R3-P1-03：把 Android 本地/FCM 通知点击带入的 Intent 参数安全归一化为站内路径。
+     * - assistant_inbox 永远落到 /team/<orgId>/contacts（或显式合法 path），绝不跳转到原 DM 频道。
+     * - 无任何推送跳转参数时返回 null。
+     */
+    public static String intentOpenPath(String openPath, String kind, String rawPath, String orgId, String channelId) {
+        if (openPath != null && !openPath.trim().isEmpty()) {
+            return sitePath(openPath.trim(), "/");
+        }
+        String k = kind == null ? "" : kind.trim();
+        String trimmedRaw = rawPath == null ? null : rawPath.trim();
+        if ("assistant_inbox".equals(k)) {
+            String fallback = (orgId != null && !orgId.trim().isEmpty())
+                ? "/team/" + encodePathSegment(orgId.trim()) + "/contacts"
+                : "/team";
+            return sitePath(trimmedRaw, fallback);
+        }
+        if ("im".equals(k) || "call_invite".equals(k)) {
+            String fallback = (orgId != null && !orgId.trim().isEmpty() && channelId != null && !channelId.trim().isEmpty())
+                ? "/team/" + encodePathSegment(orgId.trim()) + "/c/" + encodePathSegment(channelId.trim())
+                : "/team";
+            return sitePath(trimmedRaw, fallback);
+        }
+        if (trimmedRaw != null && !trimmedRaw.isEmpty()) {
+            return sitePath(trimmedRaw, "/");
+        }
+        return null;
+    }
+
     public static String randomVerifier() {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
