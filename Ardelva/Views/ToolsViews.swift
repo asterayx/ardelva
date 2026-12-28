@@ -332,6 +332,9 @@ struct MCPServerEditView: View {
                                                                          headers: draft.headers, key: token?.trimmingCharacters(in: .whitespacesAndNewlines)),
                                   timeout: 25)
             commit()
+        } catch CloudError.http(404, _) {
+            // 旧版服务器没有试连接口：照旧直接保存
+            commit()
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
