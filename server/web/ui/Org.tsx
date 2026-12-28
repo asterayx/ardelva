@@ -611,7 +611,7 @@ const ACTIONS: Record<string, string> = {
   "space.cell": "修改单元格", "space.batch": "批量修改", "space.append": "批量新增",
   "space.addRow": "添加记录", "space.deleteRow": "删除记录", "space.restoreRow": "恢复记录",
   "space.review": "评论", "space.resolveReview": "已解决", "space.propose": "建议修改",
-  "space.create": "新建空间", "space.access": "访问权限", "space.archive": "归档空间",
+  "space.create": "新建空间", "space.access": "访问权限", "space.archive": "归档空间", "space.reopen": "重新打开",
   "space.restore": "恢复", "space.delete": "删除", "space.rename": "重命名或移动",
   "space.columns": "列设置", "space.addField": "新增字段", "space.comment": "讨论",
 
@@ -621,7 +621,34 @@ const ACTIONS: Record<string, string> = {
   "invite.create": "邀请", "invite.revoke": "撤销邀请", "invite.decline": "拒绝邀请", "link.create": "生成邀请链接", "link.revoke": "作废邀请链接",
   "share.create": "创建分享链接", "share.publish": "发布新版本", "share.revoke": "撤销链接",
   "config.change": "修改组织配置", "policy.change": "修改组织设置", "audit.export": "导出审计日志",
+  "org.initialize": "初始化组织", "quota.change": "修改用量上限", "brand.publish": "发布品牌",
+  "speech.vocabulary": "修改语音词库", "knowledge.rebuild": "重建知识索引", "knowledge.retry": "重试知识索引",
+  "assistant.knowledge": "助理检索组织知识", "space.knowledge": "检索空间知识",
+  "space.export.pdf": "导出 PDF", "space.admin.read": "管理员查看内容", "space.parent": "移动空间",
+  "space.handover": "移交空间", "space.copyTable": "复制表格",
 };
+
+// 动作名表里没有的空间操作显示成「修改内容」，不把内部代码名给用户看
+const actionLabel = (action: string) =>
+  ACTIONS[action] ?? (action.startsWith("space.create.") ? "新建内容" : action.startsWith("space.") ? "修改内容" : action);
+
+// 检索记的是引用到的资料 ID（可能重复），给人看的是引用了几份；其余详情原样显示
+function auditDetail(r: AuditEntry) {
+  if (!r.detail) return "";
+  if (r.action === "assistant.knowledge" || r.action === "space.knowledge") {
+    if (r.detail === "history") return t("历史版本");
+    return t("引用 {n} 份资料", { n: new Set(r.detail.split(",").filter(Boolean)).size });
+  }
+  if (r.action === "speech.vocabulary" || r.action === "brand.publish") {
+    try {
+      const d = JSON.parse(r.detail) as { rev?: number; terms?: number; fixes?: number };
+      return r.action === "brand.publish"
+        ? t("第 {n} 版", { n: d.rev ?? 0 })
+        : t("热词 {terms} 个，替换词 {fixes} 个", { terms: d.terms ?? 0, fixes: d.fixes ?? 0 });
+    } catch { return r.detail; }
+  }
+  return r.detail;
+}
 
 function AuditTab({ info }: { info: OrgInfo }) {
   const [rows, setRows] = useState<AuditEntry[]>([]);
@@ -653,8 +680,8 @@ function AuditTab({ info }: { info: OrgInfo }) {
         {rows.map((r) => (
           <div className="row" key={r.seq}>
             <div className="row-main">
-              <div className="row-title">{t(ACTIONS[r.action] ?? (r.action.startsWith("space.create.") ? "新建内容" : r.action))}{(r.targetName || (r.target && !/^[gl]-/.test(r.target))) && <span className="muted" style={{ marginLeft: 8, fontSize: 13 }}>{r.targetName ?? r.target}</span>}</div>
-              <div className="row-meta"><span>{r.actorName ?? r.actor}</span><span>{new Date(r.at).toLocaleString(locale)}</span>{r.detail && <span style={{ wordBreak: "break-all" }}>{r.detail}</span>}</div>
+              <div className="row-title">{t(actionLabel(r.action))}{(r.targetName || (r.target && !/^[gl]-/.test(r.target))) && <span className="muted" style={{ marginLeft: 8, fontSize: 13 }}>{r.targetName ?? r.target}</span>}</div>
+              <div className="row-meta"><span>{r.actorName ?? r.actor}</span><span>{new Date(r.at).toLocaleString(locale)}</span>{r.detail && <span style={{ wordBreak: "break-all" }}>{auditDetail(r)}</span>}</div>
             </div>
           </div>
         ))}

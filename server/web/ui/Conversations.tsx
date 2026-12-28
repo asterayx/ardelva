@@ -81,6 +81,18 @@ function useToday() {
 }
 
 /// mode：home = 打开网页时（跳到最近的对话）；new = 新对话；list = 全部对话；open = 打开 id
+// 打开今日手帐要等个人库第一次同步完（附件多时要一会儿）：稍等片刻还没打开就说明在做什么，并给出先进对话的出口，不留空白页
+function OpeningJournal() {
+  const [show, setShow] = useState(false);
+  useEffect(() => { const timer = setTimeout(() => setShow(true), 1500); return () => clearTimeout(timer); }, []);
+  if (!show) return null;
+  return <div className="empty" role="status">
+    <p>{t("正在打开今日手帐…")}</p>
+    <p className="hint">{t("第一次在这台设备上使用时要先同步个人知识库，文件多时需要一会儿。")}</p>
+    <Link className="btn sm" href="/chat"><SquarePen size={14} />{t("新对话")}</Link>
+  </div>;
+}
+
 export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home" | "new" | "list" | "open"; menu: ReactNode }) {
   const [, navigate] = useLocation();
   const conversations = useStore((s) => s.conversations);
@@ -110,7 +122,7 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
 
   // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边
   if (mode === "list") return <div className="convs list-page"><ConversationList id={id} menu={menu} /></div>;
-  if (mode === "home") return <div className="convs"><div className="convs-main" /></div>;
+  if (mode === "home") return <div className="convs"><div className="convs-main">{journal && !journalFailed && <OpeningJournal />}</div></div>;
   return <ConversationPane key={id ?? "new"} id={id} menu={menu} />;
 }
 
