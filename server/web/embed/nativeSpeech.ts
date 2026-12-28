@@ -89,6 +89,17 @@ export const nativeClipboard = {
   }),
 };
 
+/// 网页里用 navigator.clipboard 的地方（表格右键「复制」「粘贴」、待办「拷贝」等）在 App 里改走原生剪贴板
+export function installClipboardShim() {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => { nativeClipboard.copy(text); },
+      readText: () => nativeClipboard.paste(),
+    },
+  });
+}
+
 /// App 调的（window.ardelva.…）
 export const speechHooks = {
   /// 剪贴板里的文字（回答 paste）

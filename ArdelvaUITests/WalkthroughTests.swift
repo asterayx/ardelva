@@ -21,10 +21,10 @@ final class WalkthroughTests: XCTestCase {
 
     /// 一步：只填用到的那几项
     private struct Step: Decodable {
-        /// tap、tapAt、drag、type、key、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
+        /// tap、tapAt、press（长按）、doubleTap、drag、type、key、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
         /// app（name 是另一个 App 的 bundle id，之后的步骤都对它做；name 为 ardelva 时回到 Ardelva）
         var `do`: String
-        /// tap / waitFor：界面上的文字或读屏标签（包含即可）
+        /// tap / press / doubleTap / waitFor：界面上的文字或读屏标签（包含即可）
         var label: String?
         /// 同名的有好几个时取第几个（从 0 数）
         var index: Int?
@@ -32,11 +32,11 @@ final class WalkthroughTests: XCTestCase {
         var text: String?
         /// snap / burst / dump：文件名
         var name: String?
-        /// wait / waitFor：秒；burst：两张之间隔多久
+        /// wait / waitFor：秒；burst：两张之间隔多久；press：按多久
         var seconds: Double?
         /// burst：连拍几张
         var count: Int?
-        /// tapAt：屏幕上的位置，0–1；swipe：up / down / left / right
+        /// tapAt / press / doubleTap（没给 label 时）：屏幕上的位置，0–1；swipe：up / down / left / right
         var x: Double?
         var y: Double?
         var direction: String?
@@ -138,6 +138,18 @@ final class WalkthroughTests: XCTestCase {
             if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         case "tapAt":
             surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+        case "press", "doubleTap":
+            // press：长按（弹出复制等上下文菜单，seconds 是按多久）；doubleTap：双击（选中一个词）。
+            // 给了 label 按元素，没给按屏幕位置 (x, y)
+            let target: XCUICoordinate
+            if let label = s.label {
+                let e = element(label, index: s.index ?? 0)
+                guard e.waitForExistence(timeout: 8) else { return missing(s) }
+                target = e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            } else {
+                target = surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            }
+            if s.do == "press" { target.press(forDuration: s.seconds ?? 1.0) } else { target.doubleTap() }
         case "key":
             // Mac 版用菜单快捷键切页面（例如 ⌥⌘3 是「计划」），比点按钮稳
             var flags: XCUIElement.KeyModifierFlags = []

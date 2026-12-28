@@ -112,6 +112,8 @@ struct TablesWebView: UIViewRepresentable {
         init(_ parent: TablesWebView) {
             self.parent = parent
             super.init()
+            (page.webView as? EmbedWebView)?.copyWithoutSelection = { [page] in page.call("copyCells") }
+            (page.webView as? EmbedWebView)?.pasteWithoutEditing = { [page] in page.call("pasteCells", UIPasteboard.general.string ?? "") }
             observer = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] n in
                 let id = n.object as? String
                 Task { @MainActor in self?.page.call("changed", id.map { $0 as Any } ?? NSNull()) }
@@ -144,6 +146,10 @@ struct TablesWebView: UIViewRepresentable {
                 if let source = body["source"] as? String { parent.onShare(source) }
             case "agent":
                 if let t = TableAgentTarget(body) { parent.onAgent(t) }
+            case "copy":
+                UIPasteboard.general.string = body["text"] as? String
+            case "paste":
+                page.call("clipboardText", UIPasteboard.general.string ?? "")
             default: break
             }
         }
