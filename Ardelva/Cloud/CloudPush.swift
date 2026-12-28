@@ -16,6 +16,8 @@ final class CloudPush {
     private var pendingOpen: UUID?
     private var pendingNote: String?
     private var pendingTeamPath: String?
+    /// 还在等同步的笔记链接：又点了别的链接就不再跳到这一篇
+    private var linkWait: Task<Void, Never>?
 
     func attach(store: AppStore, cloud: CloudSession, notes: NotesStore) {
         self.store = store
@@ -88,13 +90,21 @@ final class CloudPush {
             let name = NotePaths.fileName(target).lowercased()
             return files.first { $0.path == target || $0.name.lowercased() == name }?.path
         }
+        linkWait?.cancel()
+        linkWait = nil
         if let p = find() { openNote(p); return }
+        // 完整路径指向 PDF、PPT：文档那一屏自己会等原文同步（没到时显示「重试」），直接打开，不等文件出现在本机列表里
+        if exactPath, NotePaths.isDocument(target) { openNote(target); return }
         notes.scheduleSync(after: 0)
-        Task { @MainActor in
-            for _ in 0..<10 {
+        // 刚建的文件要等一轮同步：网络慢时 5 秒常常不够，完整路径多等一会儿（期间又点了别的链接就不等了）
+        let tries = exactPath ? 60 : 10
+        linkWait = Task { @MainActor in
+            for _ in 0..<tries {
                 try? await Task.sleep(for: .milliseconds(500))
-                if let p = find() { self.openNote(p); return }
+                if Task.isCancelled { return }
+                if let p = find() { self.linkWait = nil; self.openNote(p); return }
             }
+            self.linkWait = nil
             if exactPath { self.cloud?.report(String(localized: "这篇笔记还没同步到这台设备，稍后再试")) }
         }
     }

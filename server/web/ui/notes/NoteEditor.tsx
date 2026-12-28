@@ -7,7 +7,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting, HighlightStyle, indentUnit, syntaxTree } from "@codemirror/language";
-import { copySelection, pasteDocument } from "./documentCopy";
+import { copySelection, nativeSelectionCopy, pasteDocument } from "./documentCopy";
 import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
@@ -714,7 +714,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             cb.current.onTag(t);
             return true;
           },
-          copy: (e,view) => !!copySource && copySelection(e,view,copySource,nativeDocumentCopy),
+          copy: (e,view) => (!!copySource && copySelection(e,view,copySource,nativeDocumentCopy)) || nativeSelectionCopy(e,view,nativeCopy),
+          cut: (e,view) => nativeSelectionCopy(e,view,nativeCopy,true),
           paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteUrlOverSelection(e.clipboardData, view, e) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),
@@ -841,8 +842,9 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       }
       const pc = source ? undefined : takePendingCursor(note.id);
       if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(Math.max(pc, bodyStart(view.state.doc.toString())), view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
-      // 新建的空笔记直接进入编辑
-      if (!source && (!saved.current || saved.current.length < 40)) view.focus();
+      // 新建的空笔记直接进入编辑；内容到之前已经点了别处（例如打开了「更多」菜单）就不抢焦点，免得把菜单关掉
+      const idle = !document.activeElement || document.activeElement === document.body || view.dom.contains(document.activeElement);
+      if (!source && idle && (!saved.current || saved.current.length < 40)) view.focus();
       cb.current.onState(restored ? "dirty" : "saved");
       if (restored) timer.current = window.setTimeout(() => void save(), 800);
       });
