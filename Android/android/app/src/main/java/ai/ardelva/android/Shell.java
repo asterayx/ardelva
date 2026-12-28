@@ -86,21 +86,37 @@ public final class Shell {
     }
 
     /**
-     * R3-P1-03：把 Android 本地/FCM 通知点击带入的 Intent 参数安全归一化为站内路径。
-     * - assistant_inbox 永远落到 /team/<orgId>/contacts（或显式合法 path），绝不跳转到原 DM 频道。
+     * R3-P1-03 / R5-P1-06：把 Android 本地/FCM 通知点击带入的 Intent 参数安全归一化为站内路径。
+     * - assistant_inbox 永远落到 /team/<orgId>/contacts?inbox=<inboxId>（或显式合法审批路径），绝不跳转到原 DM 频道。
      * - 无任何推送跳转参数时返回 null。
      */
     public static String intentOpenPath(String openPath, String kind, String rawPath, String orgId, String channelId) {
+        return intentOpenPath(openPath, kind, rawPath, orgId, channelId, null);
+    }
+
+    public static String intentOpenPath(String openPath, String kind, String rawPath, String orgId, String channelId, String inboxId) {
         if (openPath != null && !openPath.trim().isEmpty()) {
             return sitePath(openPath.trim(), "/");
         }
         String k = kind == null ? "" : kind.trim();
         String trimmedRaw = rawPath == null ? null : rawPath.trim();
         if ("assistant_inbox".equals(k)) {
-            String fallback = (orgId != null && !orgId.trim().isEmpty())
-                ? "/team/" + encodePathSegment(orgId.trim()) + "/contacts"
-                : "/team";
-            return sitePath(trimmedRaw, fallback);
+            String cleanInbox = inboxId == null ? "" : inboxId.trim();
+            String fallback = "/team";
+            if (orgId != null && !orgId.trim().isEmpty()) {
+                fallback = "/team/" + encodePathSegment(orgId.trim()) + "/contacts";
+                if (!cleanInbox.isEmpty()) {
+                    fallback += "?inbox=" + encodePathSegment(cleanInbox);
+                }
+            }
+            if (trimmedRaw != null && trimmedRaw.startsWith("/team/") && !trimmedRaw.contains("/c/")) {
+                String safe = sitePath(trimmedRaw, fallback);
+                if (!cleanInbox.isEmpty() && !safe.contains("inbox=")) {
+                    safe += (safe.contains("?") ? "&" : "?") + "inbox=" + encodePathSegment(cleanInbox);
+                }
+                return safe;
+            }
+            return fallback;
         }
         if ("im".equals(k) || "call_invite".equals(k)) {
             String fallback = (orgId != null && !orgId.trim().isEmpty() && channelId != null && !channelId.trim().isEmpty())

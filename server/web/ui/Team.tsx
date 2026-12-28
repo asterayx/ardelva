@@ -381,11 +381,14 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
   menu: ReactNode; orgId: string; orgName: string; canManage: boolean; demoReader: boolean;
 }) {
   const [, navigate] = useLocation();
+  const search = useSearch();
+  const targetInboxId = useMemo(() => new URLSearchParams(search).get("inbox")?.trim() || "", [search]);
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [groups, setGroups] = useState<OrgGroup[]>([]);
   const [assistants, setAssistants] = useState<OrgAssistantsState | null>(null);
   const [inboxItems, setInboxItems] = useState<AssistantInboxItem[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
+  const [focusInboxMissing, setFocusInboxMissing] = useState(false);
   const [myForm, setMyForm] = useState({
     enabled: false,
     displayName: "",
@@ -403,7 +406,7 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
     setLoading(true);
     const reqs: Promise<unknown>[] = [Orgs.members(orgId), Orgs.groups(orgId)];
     if (!demoReader) {
-      reqs.push(Orgs.assistants(orgId), AssistantInboxAPI.list(orgId));
+      reqs.push(Orgs.assistants(orgId), AssistantInboxAPI.list(orgId, undefined, undefined, targetInboxId || undefined));
     }
     Promise.all(reqs)
       .then(([m, g, a, ib]) => {
@@ -421,8 +424,14 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
           });
         }
         if (ib) {
-          const inbox = ib as { items: AssistantInboxItem[]; pendingCount: number };
-          setInboxItems(inbox.items);
+          const inbox = ib as { items: AssistantInboxItem[]; pendingCount: number; focusItem?: AssistantInboxItem | null };
+          const items = inbox.items;
+          if (targetInboxId && !inbox.focusItem && !items.some((x) => x.id === targetInboxId)) {
+            setFocusInboxMissing(true);
+          } else {
+            setFocusInboxMissing(false);
+          }
+          setInboxItems(items);
           setPendingCount(inbox.pendingCount);
         }
         setError("");
@@ -430,7 +439,12 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
       .catch(e => setError(errorText(e)))
       .finally(() => setLoading(false));
   };
-  useEffect(() => { load(); }, [orgId, demoReader]);
+  useEffect(() => { load(); }, [orgId, demoReader, targetInboxId]);
+  useEffect(() => {
+    if (!targetInboxId || loading) return;
+    const el = document.getElementById(`team-inbox-${targetInboxId}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [targetInboxId, loading, inboxItems]);
 
   const startDm = async (uid: string) => {
     try {
@@ -591,11 +605,25 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
               </div>
             </div>
 
-            {inboxItems.length > 0 && (
+            {(inboxItems.length > 0 || focusInboxMissing) && (
               <div className="team-inbox-list">
                 <strong>{t("待确认收件箱")}</strong>
-                {inboxItems.slice(0, 20).map(item => (
-                  <div key={item.id} className="team-inbox-item">
+                {focusInboxMissing && (
+                  <small className="hint">{t("该审批条目已不存在或不属于当前账号与组织")}</small>
+                )}
+                {(() => {
+                  const head = inboxItems.slice(0, 20);
+                  const extraFocus = targetInboxId && !head.some(x => x.id === targetInboxId)
+                    ? inboxItems.find(x => x.id === targetInboxId)
+                    : null;
+                  const visible = extraFocus ? [extraFocus, ...head] : head;
+                  return visible.map(item => (
+                    <div
+                      key={item.id}
+                      id={`team-inbox-${item.id}`}
+                      className={`team-inbox-item${targetInboxId === item.id ? " is-focused" : ""}`}
+                      style={targetInboxId === item.id ? { outline: "2px solid var(--accent, #2563eb)", borderRadius: 8 } : undefined}
+                    >
                     <div className="team-inbox-body">
                       <div>
                         <span className="chip">{item.kind === "todo" ? t("待办请求") : t("转达留言")}</span>{" "}
@@ -627,8 +655,9 @@ function TeamContactsView({ menu, orgId, orgName, canManage, demoReader }: {
                         <span className="chip">{item.status === "approved" ? t("已确认") : t("已婉拒")}</span>
                       )}
                     </div>
-                  </div>
-                ))}
+                    </div>
+                  ));
+                })()}
               </div>
             )}
           </div>
@@ -943,7 +972,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 }) {
   const [, navigate] = useLocation();
   const search = useSearch();
-  const channelKey = `${auth.userId || "anon"}:${orgId}:${channelId}`;
+  const orgEpoch = useImStore(s => s.orgEpoch);
+  const chEpoch = useImStore(s => s.channelEpoch[channelId] ?? 0);
+  const channelKey = `${auth.userId || "anon"}:${orgId}#${orgEpoch}:${channelId}#${chEpoch}`;
   const channel = useImStore(s => s.channels.find(c => c.id === channelId));
   const messages = useImStore(s => s.messages[channelId] ?? EMPTY_MESSAGES);
   const members = useImStore(s => s.members[channelId] ?? EMPTY_MEMBERS);
@@ -1119,12 +1150,19 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (sending || demoReader) return;
     const reqKey = channelKey;
     const sentVersion = draftVersionRef.current;
+    const reqOrgEpoch = useImStore.getState().orgEpoch;
+    const reqChEpoch = useImStore.getState().channelEpoch[channelId] ?? 0;
+    const isSameEpoch = () => {
+      const s = useImStore.getState();
+      return s.orgId === orgId && s.orgEpoch === reqOrgEpoch && (s.channelEpoch[channelId] ?? 0) === reqChEpoch;
+    };
     if (editing) {
       if (!content) return;
       const editId = editing.id;
       setSending(true);
       try {
         await ImAPI.edit(orgId, channelId, editId, content);
+        if (!isSameEpoch()) return;
         const curSaved = channelDrafts.get(reqKey);
         if (!curSaved || curSaved.version === sentVersion) {
           if (activeKeyRef.current === reqKey && draftVersionRef.current === sentVersion) {
@@ -1134,7 +1172,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
             channelDrafts.set(reqKey, { ...curSaved, editing: null, draft: "", version: curSaved.version + 1 });
           }
         }
-      } catch (e) { toast(errorText(e)); }
+      } catch (e) { if (isSameEpoch()) toast(errorText(e)); }
       finally { if (activeKeyRef.current === reqKey) setSending(false); }
       return;
     }
@@ -1151,8 +1189,6 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (curDraft) {
       channelDrafts.set(reqKey, { ...curDraft, pendingClientMsgId: clientMsgId, pendingPayloadKey: payloadKey });
     }
-    const reqOrgEpoch = useImStore.getState().orgEpoch;
-    const reqChEpoch = useImStore.getState().channelEpoch[channelId] ?? 0;
     try {
       const { message } = await ImAPI.send(orgId, channelId, {
         content,
@@ -1161,15 +1197,12 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         mentions: pickedMentions,
         attachmentIds: pendingFiles.map(f => f.id),
       });
-      const storeNow = useImStore.getState();
-      if (
-        storeNow.orgId === orgId
-        && storeNow.orgEpoch === reqOrgEpoch
-        && (storeNow.channelEpoch[channelId] ?? 0) === reqChEpoch
-      ) {
-        storeNow.applyEvent(orgId, { type: "message_new", channelId, message });
+      if (!isSameEpoch()) {
+        channelDrafts.delete(reqKey);
+        return;
       }
-      // P2-02：仅当发送期间草稿版本未发生变化时清空草稿，避免用户在发送途中继续输入的新内容被误清
+      useImStore.getState().applyEvent(orgId, { type: "message_new", channelId, message });
+      // P2-02：仅当组织/频道代次与草稿版本均未发生变化时清空草稿，避免用户在发送途中或重入后输入的新内容被误清
       const latestSaved = channelDrafts.get(reqKey);
       const unchanged = !latestSaved || latestSaved.version === sentVersion;
       if (unchanged) {
@@ -1193,7 +1226,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         }
       }
     } catch (e) {
-      if (e instanceof APIError && e.status === 409) {
+      if (isSameEpoch() && e instanceof APIError && e.status === 409) {
         pendingClientMsgIdRef.current = null;
         pendingPayloadKeyRef.current = null;
         const latestSaved = channelDrafts.get(reqKey);
@@ -1201,7 +1234,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           channelDrafts.set(reqKey, { ...latestSaved, pendingClientMsgId: null, pendingPayloadKey: null });
         }
       }
-      toast(errorText(e));
+      if (isSameEpoch()) toast(errorText(e));
     }
     finally { if (activeKeyRef.current === reqKey) setSending(false); }
   };
@@ -1216,6 +1249,12 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const onPickFiles = async (files: FileList | null) => {
     if (!files?.length) return;
     const reqKey = channelKey;
+    const reqOrgEpoch = useImStore.getState().orgEpoch;
+    const reqChEpoch = useImStore.getState().channelEpoch[channelId] ?? 0;
+    const isSameEpoch = () => {
+      const s = useImStore.getState();
+      return s.orgId === orgId && s.orgEpoch === reqOrgEpoch && (s.channelEpoch[channelId] ?? 0) === reqChEpoch;
+    };
     setUploading(true);
     try {
       for (const f of Array.from(files)) {
@@ -1224,6 +1263,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           continue;
         }
         const uploaded = await ImAPI.uploadFile(orgId, channelId, f);
+        if (!isSameEpoch()) {
+          channelDrafts.delete(reqKey);
+          return;
+        }
         if (activeKeyRef.current === reqKey) {
           pendingClientMsgIdRef.current = null;
           pendingPayloadKeyRef.current = null;
@@ -1241,7 +1284,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           }
         }
       }
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) { if (isSameEpoch()) toast(errorText(e)); }
     finally {
       if (activeKeyRef.current === reqKey) {
         setUploading(false);

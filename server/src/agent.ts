@@ -238,6 +238,7 @@ export class UserAgent extends DurableObject<Env> {
       "ALTER TABLE assistant_inbox ADD COLUMN processing_at INTEGER",
       "ALTER TABLE assistant_inbox ADD COLUMN claim_token TEXT",
       "ALTER TABLE assistant_inbox ADD COLUMN source_msg_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN source_run_id TEXT",
       "ALTER TABLE assistant_inbox ADD COLUMN bot_actor_id TEXT",
       "ALTER TABLE assistant_inbox ADD COLUMN audience_json TEXT",
     ]) {
@@ -1301,7 +1302,7 @@ export class UserAgent extends DurableObject<Env> {
       ).catch(() => null);
       if (!orgAccess?.active) return;
     }
-    const path = `/team/${encodeURIComponent(orgId)}/contacts`;
+    const path = `/team/${encodeURIComponent(orgId)}/contacts?inbox=${encodeURIComponent(inboxId)}`;
     const extra: Record<string, string> = {
       kind: "assistant_inbox",
       orgId,
@@ -1984,12 +1985,30 @@ export class UserAgent extends DurableObject<Env> {
         const rawDue = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due.trim()) ? b.due.trim() : null;
         const dedupKey = typeof b.dedupKey === "string" && b.dedupKey.trim() ? b.dedupKey.trim().slice(0, 128) : null;
         const sourceMsgId = typeof b.sourceMsgId === "string" && b.sourceMsgId.trim() ? b.sourceMsgId.trim().slice(0, 128) : null;
+        const sourceRunId = typeof b.sourceRunId === "string" && b.sourceRunId.trim() ? b.sourceRunId.trim().slice(0, 128) : null;
+        const sourceRunLeaseUntil = typeof b.sourceRunLeaseUntil === "number" && Number.isFinite(b.sourceRunLeaseUntil)
+          ? b.sourceRunLeaseUntil
+          : null;
         const botActorId = typeof b.botActorId === "string" && b.botActorId.trim() ? b.botActorId.trim().slice(0, 128) : null;
         const audienceList = Array.isArray(b.audience)
           ? [...new Set(b.audience.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 500))].sort()
           : null;
         const audienceJson = audienceList ? JSON.stringify(audienceList) : null;
         if (!orgId || !channelId || !fromUserId || !title) return fail("缺少必要字段", 400);
+        // R5-P1-05：接收端核实发起方 bot run 的租约有效期与实时运行状态，阻断已中止或超时任务迟到写入审批箱
+        if (sourceRunLeaseUntil !== null && sourceRunLeaseUntil <= Date.now()) {
+          return fail("发起该请求的助手任务租约已过期，拒绝写入审批箱", 409);
+        }
+        if (sourceRunId && botActorId && this.env.IM_ROOM) {
+          const verified = await call<{ valid?: boolean; reason?: string }>(
+            imRoomStub(this.env, orgId, channelId),
+            "/internal/bot-run-verify",
+            { runId: sourceRunId, botActorId },
+          ).catch(() => ({ valid: false, reason: "room_unreachable" }));
+          if (!verified.valid) {
+            return fail("发起该请求的助手任务已中止或失效，拒绝写入审批箱", 409);
+          }
+        }
         if (dedupKey) {
           const dup = this.ctx.storage.sql
             .exec<any>("SELECT * FROM assistant_inbox WHERE dedup_key = ?", dedupKey)
@@ -2013,9 +2032,9 @@ export class UserAgent extends DurableObject<Env> {
         const id = "ib_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
         const now = Date.now();
         this.ctx.storage.sql.exec(
-          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, source_msg_id, bot_actor_id, audience_json, created_at, resolved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, NULL)`,
-          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, sourceMsgId, botActorId, audienceJson, now,
+          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, source_msg_id, source_run_id, bot_actor_id, audience_json, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, ?, NULL)`,
+          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, sourceMsgId, sourceRunId, botActorId, audienceJson, now,
         );
         const item: AssistantInboxItem = {
           id,
@@ -2253,6 +2272,7 @@ export class UserAgent extends DurableObject<Env> {
         note_id: string | null;
         claim_token?: string | null;
         source_msg_id?: string | null;
+        source_run_id?: string | null;
         bot_actor_id?: string | null;
         audience_json?: string | null;
         created_at: number;
@@ -2278,6 +2298,7 @@ export class UserAgent extends DurableObject<Env> {
           .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", inboxId)
           .toArray()[0];
         if (rec?.note_id) return rec.note_id;
+        // R5-P1-04：Markdown marker 仅作历史升级前旧数据的只读迁移兜底，新审批统一由同一原子事务写入 assistant_inbox_todos
         const legacy = this.notes.findNoteIdByMarker(`<!-- im-inbox:${inboxId} -->`);
         if (legacy) {
           this.ctx.storage.sql.exec(
@@ -2314,6 +2335,7 @@ export class UserAgent extends DurableObject<Env> {
       if (seg.length === 1 && m === "GET") {
         const orgId = url.searchParams.get("orgId")?.trim() || "";
         const status = url.searchParams.get("status")?.trim() || "all";
+        const targetId = url.searchParams.get("id")?.trim() || "";
         const where: string[] = [];
         const args: unknown[] = [];
         if (orgId) {
@@ -2328,6 +2350,24 @@ export class UserAgent extends DurableObject<Env> {
         const rows = this.ctx.storage.sql
           .exec<InboxRow>(`SELECT * FROM assistant_inbox ${clause} ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100`, ...args)
           .toArray();
+        // R5-P1-06：支持按 inboxId 精准拉取目标审批条目（即使超过首屏 20/100 条），并严格校对当前账号与组织所有权
+        let focusItem: AssistantInboxItem | null = null;
+        if (targetId) {
+          const targetRow = this.ctx.storage.sql
+            .exec<InboxRow>(
+              orgId
+                ? "SELECT * FROM assistant_inbox WHERE id = ? AND org_id = ?"
+                : "SELECT * FROM assistant_inbox WHERE id = ?",
+              ...(orgId ? [targetId, orgId] : [targetId]),
+            )
+            .toArray()[0];
+          if (targetRow) {
+            focusItem = toItem(targetRow);
+            if (!rows.some((r) => r.id === targetRow.id)) {
+              rows.unshift(targetRow);
+            }
+          }
+        }
         const pendingCount = this.ctx.storage.sql
           .exec<{ n: number }>(
             orgId
@@ -2336,7 +2376,7 @@ export class UserAgent extends DurableObject<Env> {
             ...(orgId ? [orgId] : []),
           )
           .one().n;
-        return json({ items: rows.map(toItem), pendingCount });
+        return json({ items: rows.map(toItem), pendingCount, ...(targetId ? { focusItem } : {}) });
       }
       if (seg.length === 3 && seg[2] === "decide" && m === "POST") {
         const b = await req.json<{ action?: string; notifyChannel?: boolean }>().catch(() => ({} as { action?: string; notifyChannel?: boolean }));
@@ -2398,8 +2438,8 @@ export class UserAgent extends DurableObject<Env> {
               const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
               const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null, {
                 beforeCommit: () => {
-                  // R4-P1-04：在权威笔记 writeMd 落盘前的无 await 临界区核对 claim_token 代次与唯一幂等表，
-                  // 阻断 30 秒超时接管或并发 reject 后旧批准仍写入 Markdown
+                  // R4-P1-04 / R5-P1-04：在 writeMd 同一可回滚事务内核对 claim_token 代次与唯一幂等表，
+                  // 阻断 30 秒超时接管或并发 reject 后旧批准写入 Markdown
                   const currentClaim = this.ctx.storage.sql
                     .exec<{ status: string; claim_token: string | null }>(
                       "SELECT status, claim_token FROM assistant_inbox WHERE id = ?",
@@ -2417,20 +2457,22 @@ export class UserAgent extends DurableObject<Env> {
                   }
                 },
                 afterWrite: (committedNoteId: string) => {
-                  // R4-P1-04：与 writeMd 同一微任务同步原子登记唯一表并完成 approved 提交，即使后续用户编辑/删去 Markdown 注释也不重复落办
+                  // R5-P1-04：本回调与 notes.writeMd 处于同一个 ctx.storage.transactionSync 可回滚事务内；
+                  // 任一写入失败或条件更新行数不为 1 立即抛错，使笔记写入、唯一表登记与审批状态同步回滚
                   const commitNow = Date.now();
-                  this.ctx.storage.transactionSync(() => {
-                    this.ctx.storage.sql.exec(
-                      "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
-                      row.id, committedNoteId, commitNow,
-                    );
-                    this.ctx.storage.sql.exec(
-                      "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
-                      committedNoteId, commitNow, row.id, claimToken,
-                    );
-                    const changed = this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
-                    if (changed === 1) alreadyFinalized = true;
-                  });
+                  this.ctx.storage.sql.exec(
+                    "INSERT INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                    row.id, committedNoteId, commitNow,
+                  );
+                  this.ctx.storage.sql.exec(
+                    "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                    committedNoteId, commitNow, row.id, claimToken,
+                  );
+                  const changed = this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+                  if (changed !== 1) {
+                    throw new StaleInboxClaimError();
+                  }
+                  alreadyFinalized = true;
                 },
               });
               noteId = saved.noteId;
@@ -2487,10 +2529,12 @@ export class UserAgent extends DurableObject<Env> {
               channelId: row.channel_id,
               ownerUserId: this.userId,
               ownerName,
+              fromUserId: row.from_user_id,
               action,
               title: row.title,
               kind: row.kind,
               sourceMsgId: row.source_msg_id ?? null,
+              sourceRunId: row.source_run_id ?? null,
               botActorId: row.bot_actor_id ?? null,
               audience,
             }).catch((e) => console.error("im inbox-receipt", e)),

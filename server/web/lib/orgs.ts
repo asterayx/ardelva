@@ -91,12 +91,13 @@ export const Orgs = {
 };
 
 export const AssistantInboxAPI = {
-  list: (orgId?: string, status?: string, signal?: AbortSignal) => {
+  list: (orgId?: string, status?: string, signal?: AbortSignal, id?: string) => {
     const q = new URLSearchParams();
     if (orgId) q.set("orgId", orgId);
     if (status) q.set("status", status);
+    if (id) q.set("id", id);
     const qs = q.toString();
-    return api<{ items: AssistantInboxItem[]; pendingCount: number }>(
+    return api<{ items: AssistantInboxItem[]; pendingCount: number; focusItem?: AssistantInboxItem | null }>(
       "GET",
       `/assistant-inbox${qs ? `?${qs}` : ""}`,
       undefined,

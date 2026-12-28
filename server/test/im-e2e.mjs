@@ -168,11 +168,12 @@ const waitFor = async (what, pred, ms = 10000) => {
 // MARK: 模拟 LiveKit Twirp 服务（校验管理 JWT，记录 ListRooms / GetParticipant / UpdateParticipant / RemoveParticipant / DeleteRoom 调用）
 const lkCalls = [];
 let failNextLkUpdate = false;
+let lkHook = null;
 const liveParticipantSidByIdentity = new Map();
 const lkServer = http.createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
-  req.on("end", () => {
+  req.on("end", async () => {
     const auth = req.headers.authorization ?? "";
     const tok = auth.replace(/^Bearer\s+/i, "");
     let claims = null;
@@ -180,6 +181,13 @@ const lkServer = http.createServer((req, res) => {
     const parsed = body ? JSON.parse(body) : {};
     lkCalls.push({ path: req.url, iss: claims?.iss ?? null, body: parsed });
     res.setHeader("content-type", "application/json");
+    if (lkHook) {
+      const override = await lkHook(req.url, parsed);
+      if (override) {
+        res.statusCode = override.status ?? 200;
+        return res.end(JSON.stringify(override.body ?? {}));
+      }
+    }
     if (req.url === "/twirp/livekit.RoomService/UpdateParticipant" && failNextLkUpdate) {
       failNextLkUpdate = false;
       res.statusCode = 500;
@@ -842,9 +850,128 @@ try {
   assert.equal(activeAfterSwitch.meeting?.screenSharerId, null, "R4-P0-03：切到移动端后原桌面共享锁必须清空");
   // Bob 切回桌面会话继续后续测试
   const bobJoin2 = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, { platform: "desktop" });
-  const bobRtcId = bobJoin2.rtc.identity;
+  const bobRtcIdPreRace = bobJoin2.rtc.identity;
 
-  // NEW-P0-02 / R4-P1-05：一次性绑定接听票据（主动撤回 403、成功消费一次、重放 403、跨用户使用 403）
+  // R5-P0-01（验收证据 1）：同账号移动端 A（bobDesk2）先发起 join 并写入 join_gen 后，在 RemoveParticipant 处暂停；
+  // 期间桌面端 B（bob）并发 join 并推进到更新的 join_gen 拿到新 Token；移动端 A 恢复后必须返回 409，绝不能拿到桌面端 B 的 rtc_identity！
+  let releaseMobileRemove = null;
+  let mobileRemoveEntered = null;
+  const mobileRemoveArrived = new Promise((r) => { mobileRemoveEntered = r; });
+  lkHook = async (url, parsed) => {
+    if (url === "/twirp/livekit.RoomService/RemoveParticipant" && parsed.identity === bobRtcIdPreRace && !releaseMobileRemove) {
+      let releaseFn;
+      const gate = new Promise((r) => { releaseFn = r; });
+      releaseMobileRemove = releaseFn;
+      mobileRemoveEntered?.();
+      await gate;
+    }
+    return null;
+  };
+  let bobRtcId = bobRtcIdPreRace;
+  try {
+    const mobileJoinPromise = bobDesk2.raw("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, {
+      platform: "mobile",
+    });
+    await mobileRemoveArrived;
+    // 移动端 A 正在等待时，桌面端 B 并发入会并推进代次
+    const desktopJoinWinner = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, {
+      platform: "desktop",
+    });
+    bobRtcId = desktopJoinWinner.rtc.identity;
+    assert.notEqual(bobRtcId, bobRtcIdPreRace, "R5-P0-01：桌面端 B 必须获得递增的新连接代次 rtc_identity");
+    // 放行迟到的移动端 A
+    releaseMobileRemove?.();
+    const mobileJoinRes = await mobileJoinPromise;
+    assert.equal(mobileJoinRes.status, 409, `R5-P0-01：被并发新连接取代的迟到移动端入会必须返回 409，实际 ${mobileJoinRes.status}`);
+    const mobileErrBody = await mobileJoinRes.json().catch(() => ({}));
+    assert.equal(mobileErrBody.rtc, undefined, "R5-P0-01：迟到移动端 409 响应绝不得包含任何 RTC Token 或新连接身份");
+    // 移动端 A 即使携带桌面端 B 的 rtcIdentity 也绝不能代为发起屏幕共享
+    assert.equal(
+      (await bobDesk2.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, {
+        platform: "desktop",
+        rtcIdentity: bobRtcId,
+      })).status,
+      403,
+      "R5-P0-01：非当前参会 Session 即使携带桌面端 B 的 rtcIdentity 也不得 claim 屏幕共享",
+    );
+  } finally {
+    releaseMobileRemove?.();
+    lkHook = null;
+  }
+
+  // R5-P0-02（验收证据 2）：慢授权 RPC（延迟 3.3s > 旧 3s alarm 窗口）+ 另一人并发强制抢占；
+  // 校验 alarm 绝不提前撤权、两路经 withScreenShareLock 严格串行，LiveKit 调用顺序严格为 [grant Bob, revoke Bob, grant Alice]
+  const lkBeforeSlowGrant = lkCalls.length;
+  let bobGrantStarted = null;
+  const bobGrantEntered = new Promise((r) => { bobGrantStarted = r; });
+  lkHook = async (url, parsed) => {
+    if (
+      url === "/twirp/livekit.RoomService/UpdateParticipant"
+      && parsed.identity === bobRtcId
+      && parsed.permission?.canPublishSources?.includes("SCREEN_SHARE")
+    ) {
+      bobGrantStarted?.();
+      await new Promise((r) => setTimeout(r, 3300));
+    }
+    return null;
+  };
+  try {
+    const bobSlowClaimP = bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, {
+      platform: "desktop",
+      rtcIdentity: bobRtcId,
+    });
+    await bobGrantEntered;
+    // 在 Bob 授权 RPC 耗时 3.3s 期间，Alice 同时发起 force=true 抢占
+    const aliceConcurrentClaimP = alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, {
+      platform: "desktop",
+      force: true,
+      rtcIdentity: aliceRtcId,
+    });
+    const [bobSlowRes, aliceConcRes] = await Promise.all([bobSlowClaimP, aliceConcurrentClaimP]);
+    assert.equal(bobSlowRes.ok, true, "R5-P0-02：3.3s 慢授权在持锁期间不得被 alarm 误撤");
+    assert.equal(aliceConcRes.ok, true);
+    const seqUpdates = lkCalls.slice(lkBeforeSlowGrant).filter((c) => c.path.endsWith("/UpdateParticipant"));
+    assert.equal(seqUpdates.length, 3, `R5-P0-02：慢授权+并发抢占必须严格串行产生 3 次 UpdateParticipant，实际 ${seqUpdates.length}`);
+    assert.equal(seqUpdates[0].body.identity, bobRtcId);
+    assert.deepEqual(seqUpdates[0].body.permission.canPublishSources, ["CAMERA", "MICROPHONE", "SCREEN_SHARE"]);
+    assert.equal(seqUpdates[1].body.identity, bobRtcId);
+    assert.deepEqual(seqUpdates[1].body.permission.canPublishSources, ["CAMERA", "MICROPHONE"]);
+    assert.equal(seqUpdates[2].body.identity, aliceRtcId);
+    assert.deepEqual(seqUpdates[2].body.permission.canPublishSources, ["CAMERA", "MICROPHONE", "SCREEN_SHARE"]);
+  } finally {
+    lkHook = null;
+  }
+
+  // R5-P1-01：旧终端（bobDesk2 / 旧 rtcIdentity）迟到的 leave、heartbeat、screen-share/release 必须返回 stale:true 且对新终端零副作用
+  const staleHeartbeat = await bobDesk2.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/heartbeat`, {
+    rtcIdentity: bobRtcIdPreRace,
+  });
+  assert.equal(staleHeartbeat.stale, true, "R5-P1-01：旧终端 heartbeat 必须返回 stale=true");
+  const staleLeave = await bobDesk2.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/leave`, {
+    rtcIdentity: bobRtcIdPreRace,
+  });
+  assert.equal(staleLeave.stale, true, "R5-P1-01：旧终端 leave 必须返回 stale=true 且不踢掉新终端");
+  const activeAfterStaleLeave = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+  assert.equal(
+    activeAfterStaleLeave.meeting?.participants.find((p) => p.userId === bob.userId)?.state,
+    "joined",
+    "R5-P1-01：旧终端迟到 leave 不得把新终端状态改为 left",
+  );
+  // 切给 Bob 屏幕共享后，用旧终端调用 screen-share/release 必须无副作用
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/claim`, {
+    platform: "desktop",
+    force: true,
+    rtcIdentity: bobRtcId,
+  });
+  const staleRelease = await bobDesk2.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/release`, {
+    rtcIdentity: bobRtcIdPreRace,
+  });
+  assert.equal(staleRelease.stale, true, "R5-P1-01：旧终端 screen-share/release 必须返回 stale=true");
+  const activeAfterStaleRelease = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+  assert.equal(activeAfterStaleRelease.meeting?.screenSharerId, `u:${bob.userId}`, "R5-P1-01：旧终端 release 不得释放新终端的共享锁");
+  await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/screen-share/release`, { rtcIdentity: bobRtcId });
+
+  // NEW-P0-02 / R4-P1-05：一次性绑定接听票据（主动撤回 403、成功消费一次、重放 403、跨用户使用 403、已消费票据超时撤回精准退出该代次不误伤新连接）
   const revokedTicket = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/answer-ticket`, {});
   await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/answer-ticket/revoke`, { ticket: revokedTicket.ticket });
   assert.equal(
@@ -869,13 +996,39 @@ try {
     platform: "desktop",
     answerTicket: carolTicket.ticket,
   });
-  const carolRtcId = carolJoin2.rtc.identity;
+  const carolConsumedRtcId = carolJoin2.rtc.identity;
   // 重放同一票据必须 403
   const replayTicketRes = await carol.no("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, {
     platform: "desktop",
     answerTicket: carolTicket.ticket,
   });
   assert.equal(replayTicketRes.status, 403, "NEW-P0-02：一次性接听票据重放必须返回 403");
+  // R4-P1-05：票据已被 join 消费后，CallKit 12s 超时触发 answer-ticket/revoke -> 必须精准撤回该消费代次连接
+  const lkBeforeConsumedRevoke = lkCalls.length;
+  const consumedRevokeRes = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/answer-ticket/revoke`, {
+    ticket: carolTicket.ticket,
+  });
+  assert.equal(consumedRevokeRes.evictedConsumed, true, "R4-P1-05：已消费票据被撤回时必须精准清理该消费代次的参会态");
+  assert.ok(
+    lkCalls.slice(lkBeforeConsumedRevoke).some((c) => c.path.endsWith("/RemoveParticipant") && c.body.identity === carolConsumedRtcId),
+    "R4-P1-05：撤回已消费票据必须向 LiveKit 驱逐该代次连接",
+  );
+  // Carol 随后重新正常入会获得新代次，再次对旧票据调用 revoke 绝不得误踢新连接！
+  const carolFreshJoin = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, {
+    platform: "desktop",
+  });
+  const carolRtcId = carolFreshJoin.rtc.identity;
+  assert.notEqual(carolRtcId, carolConsumedRtcId);
+  const secondConsumedRevoke = await carol.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/answer-ticket/revoke`, {
+    ticket: carolTicket.ticket,
+  });
+  assert.equal(secondConsumedRevoke.evictedConsumed, false, "R4-P1-05：旧票据再次撤回不得误伤后续新连接代次");
+  const activeAfterCarolFresh = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+  assert.equal(
+    activeAfterCarolFresh.meeting?.participants.find((p) => p.userId === carol.userId)?.state,
+    "joined",
+    "R4-P1-05：新连接代次必须保持 joined",
+  );
 
   // 发布通话纪要卡片
   const sumRes = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/summary`, {
@@ -885,7 +1038,7 @@ try {
   });
   assert.equal(sumRes.message.kind, "call_card");
 
-  // LiveKit Webhook 验签：伪造签名 401，NEW-P1-04 / R3-P1-04 校验同秒不同 SID 经 LiveKit GetParticipant 裁决防乱序覆写
+  // LiveKit Webhook 验签：伪造签名 401，NEW-P1-04 / R3-P1-04 / R5-P1-02 校验同秒不同 SID 经 LiveKit GetParticipant 裁决及异步等待期间状态变化保护
   const nowSec = Math.floor(Date.now() / 1000);
   const sendWh = async (payload) => {
     const body = JSON.stringify(payload);
@@ -934,13 +1087,66 @@ try {
     "R3-P1-04：同秒旧 SID 的乱序 joined + left 不得覆写或误踢当前活跃实例 PA_BOB_NEW",
   );
 
-  // 正常匹配当前连接 sid（PA_BOB_NEW）的同秒 participant_left 才真正将 Bob 置为 left，并验证验签与幂等去重
-  const whBody = JSON.stringify({
-    id: `ev-left-${nowSec}`,
-    event: "participant_left",
-    createdAt: nowSec,
+  // R5-P1-02：等待 GetParticipant 远端裁决期间 Bob 主动离开会议，迟到的 GetParticipant ACTIVE 快照绝不得将已离开的 Bob 复活为 joined
+  let releaseGetPart = null;
+  let getPartEntered = null;
+  const getPartArrived = new Promise((r) => { getPartEntered = r; });
+  lkHook = async (url, parsed) => {
+    if (url === "/twirp/livekit.RoomService/GetParticipant" && parsed.identity === bobRtcId && !releaseGetPart) {
+      let rel;
+      const gate = new Promise((r) => { rel = r; });
+      releaseGetPart = rel;
+      getPartEntered?.();
+      await gate;
+      return { status: 200, body: { sid: "PA_BOB_RACE_STALE", identity: bobRtcId, state: "ACTIVE" } };
+    }
+    return null;
+  };
+  try {
+    const delayedWhPromise = sendWh({
+      id: `ev-join-race-${nowSec}`,
+      event: "participant_joined",
+      createdAt: nowSec,
+      room: { sid: "RM_GRP_1", name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
+      participant: { sid: "PA_BOB_RACE_STALE", identity: bobRtcId },
+    });
+    await getPartArrived;
+    // 在 GetParticipant 阻塞期间，Bob 主动离会
+    await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/leave`, { rtcIdentity: bobRtcId });
+    releaseGetPart?.();
+    const delayedWhRes = await delayedWhPromise;
+    assert.equal(delayedWhRes.status, 200);
+    const activeAfterRace = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
+    assert.equal(
+      activeAfterRace.meeting?.participants.find((p) => p.userId === bob.userId)?.state,
+      "left",
+      "R5-P1-02：GetParticipant 阻塞期间参与者已离会，条件提交必须拒绝迟到裁决，不得复活为 joined",
+    );
+  } finally {
+    releaseGetPart?.();
+    lkHook = null;
+  }
+
+  // Bob 重新入会并测试同秒合法离开（验证新连接代次 UPSERT 清空旧 connection_sid/seen_left_sids 后 Webhook 正常生效）
+  const bobRejoin = await bob.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/join`, { platform: "desktop" });
+  const bobRtcIdFinal = bobRejoin.rtc.identity;
+  const finalNowSec = Math.floor(Date.now() / 1000);
+  liveParticipantSidByIdentity.set(bobRtcIdFinal, "PA_BOB_FINAL");
+  await sendWh({
+    id: `ev-join-final-${finalNowSec}`,
+    event: "participant_joined",
+    createdAt: finalNowSec,
     room: { sid: "RM_GRP_1", name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
-    participant: { sid: "PA_BOB_NEW", identity: bobRtcId },
+    participant: { sid: "PA_BOB_FINAL", identity: bobRtcIdFinal },
+  });
+
+  // 正常匹配当前连接 sid（PA_BOB_FINAL）的同秒 participant_left 才真正将 Bob 置为 left，并验证验签与幂等去重
+  const whBody = JSON.stringify({
+    id: `ev-left-${finalNowSec}`,
+    event: "participant_left",
+    createdAt: finalNowSec,
+    room: { sid: "RM_GRP_1", name: `${orgId}:${grpCall.meeting.id}`, metadata: JSON.stringify({ channelId: grpId }) },
+    participant: { sid: "PA_BOB_FINAL", identity: bobRtcIdFinal },
   });
   const badWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
     method: "POST",
@@ -949,7 +1155,7 @@ try {
   });
   assert.equal(badWh.status, 401);
   const sha = createHash("sha256").update(whBody).digest("base64");
-  const goodJwt = signHs256({ iss: LK_ORG_KEY, nbf: nowSec - 5, exp: nowSec + 60, sha256: sha }, LK_ORG_SECRET);
+  const goodJwt = signHs256({ iss: LK_ORG_KEY, nbf: finalNowSec - 5, exp: finalNowSec + 60, sha256: sha }, LK_ORG_SECRET);
   const goodWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${goodJwt}` },
@@ -960,7 +1166,7 @@ try {
   assert.equal(
     activeAfterLegitLeft.meeting?.participants.find((p) => p.userId === bob.userId)?.state,
     "left",
-    "R3-P1-04：活跃实例 PA_BOB_NEW 的同秒合法离开应正常置为 left",
+    "R3-P1-04：活跃实例 PA_BOB_FINAL 的同秒合法离开应正常置为 left",
   );
   // 重复投递同一 eventId 不应报错或重复生效
   const dupWh = await fetch(`${BASE}/api/rtc/webhook/${orgId}`, {
@@ -973,7 +1179,7 @@ try {
     const a = await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`);
     return a.meeting?.participants.find((p) => p.userId === bob.userId)?.state === "left";
   });
-  log("8. Group Huddle, NEW-P0-01 uppercase/rollback, NEW-P0-02 answer-ticket, summary card & NEW-P1-04 webhook passed");
+  log("8. Group Huddle, R5-P0-01/02, R5-P1-01/02, R4-P1-05 consumed-ticket revoke, summary card & webhook passed");
 
   // 8b. Phase 3：组织公共助手空间白名单 + 群内全体成员可读空间严格交集 RAG（D10）
   const orgCfg2 = await alice.ok("GET", `/o/${orgId}/config`);
@@ -1229,7 +1435,57 @@ try {
     false,
     "R4-P0-02：来源消息已撤回时，批准与拒绝均不得向会话回发含旧标题的 ai_card 回执",
   );
-  log("8c. Personal assistant zero-leak free-busy, idempotent approval, R4-P0-01 empty done frame & R4-P0-02 recall receipt suppression passed");
+
+  // R5-P1-06：GET /assistant-inbox?orgId=...&status=pending&id=<inboxId> 必须精准返回 focusItem（即使条目已处理或超前 20 条）
+  const focusRes = await alice.ok("GET", `/assistant-inbox?orgId=${encodeURIComponent(orgId)}&status=pending&id=${encodeURIComponent(inboxItem.id)}`);
+  assert.equal(focusRes.focusItem?.id, inboxItem.id, "R5-P1-06：带 id 参数查询审批箱必须精准返回 focusItem");
+
+  // R4-P0-02：群聊内发起待办后，请求人 Bob 退群再以 showHistory=false 重入（visible_from_seq 高于原触发消息），
+  // Alice 批准与拒绝两条路径都必须抑制群内 ai_card 回执，防止跨历史水位泄露
+  const visGrp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group",
+    name: "R4P002水位回执测试群",
+    memberIds: [bob.userId],
+    actorIds: [`ua:${alice.userId}`],
+  });
+  const visGrpId = visGrp.channel.id;
+  await bob.ok("POST", `/o/${orgId}/im/channels/${visGrpId}/messages`, {
+    content: `@[ua:${alice.userId}] ASK_TODO: 退群重入批准水位测试`,
+    mentions: [`ua:${alice.userId}`],
+  });
+  const inboxVisApprove = await waitFor("vis-approve inbox item queued", async () => {
+    const r = await alice.ok("GET", `/assistant-inbox?orgId=${encodeURIComponent(orgId)}&status=pending`);
+    return r.items.find((it) => it.title === "退群重入批准水位测试") || null;
+  });
+  await bob.ok("POST", `/o/${orgId}/im/channels/${visGrpId}/messages`, {
+    content: `@[ua:${alice.userId}] ASK_TODO: 退群重入拒绝水位测试`,
+    mentions: [`ua:${alice.userId}`],
+  });
+  const inboxVisReject = await waitFor("vis-reject inbox item queued", async () => {
+    const r = await alice.ok("GET", `/assistant-inbox?orgId=${encodeURIComponent(orgId)}&status=pending`);
+    return r.items.find((it) => it.title === "退群重入拒绝水位测试") || null;
+  });
+  // Bob 退群后以 showHistory=false 重新拉入，推进其 visible_from_seq 越过上述触发消息
+  await alice.ok("DELETE", `/o/${orgId}/im/channels/${visGrpId}/members/${encodeURIComponent(`u:${bob.userId}`)}`);
+  await alice.ok("POST", `/o/${orgId}/im/channels/${visGrpId}/members`, { userIds: [bob.userId], showHistory: false });
+  const decVisApprove = await alice.ok("POST", `/assistant-inbox/${encodeURIComponent(inboxVisApprove.id)}/decide`, {
+    action: "approve",
+    notifyChannel: true,
+  });
+  assert.equal(decVisApprove.item.status, "approved");
+  const decVisReject = await alice.ok("POST", `/assistant-inbox/${encodeURIComponent(inboxVisReject.id)}/decide`, {
+    action: "reject",
+    notifyChannel: true,
+  });
+  assert.equal(decVisReject.item.status, "rejected");
+  await new Promise((r) => setTimeout(r, 300));
+  const visGrpMsgs = await alice.ok("GET", `/o/${orgId}/im/channels/${visGrpId}/messages`);
+  assert.equal(
+    visGrpMsgs.messages.some((m) => m.kind === "ai_card" && (m.content.includes("退群重入批准水位测试") || m.content.includes("退群重入拒绝水位测试"))),
+    false,
+    "R4-P0-02：请求人退群并以 showHistory=false 重入后，批准与拒绝均不得向群内回发 ai_card 回执",
+  );
+  log("8c. Personal assistant zero-leak free-busy, idempotent approval, R4-P0-01/02 (recall + leave/rejoin watermark) & R5-P1-06 focusItem passed");
 
   // 8d. Phase 3：防环路 D11（默认 allowBotRelay=false 禁止互触；开启后严格停在 bot_hop <= 2）
   relayBotA = botPublic.actorId;
@@ -1302,6 +1558,70 @@ try {
   await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/end`, {});
   log("9. Org member removal disconnects WS (4003), blocks DM send (P0-03), kicks LiveKit & revokes ua:<userId> passed");
 
+  // 9b. R5-P0-03（验收证据 3）：成员恢复组织资格产生新任期（member_epoch 递增）->
+  // 旧任期私密群未重新受邀绝不可读也收不到实时广播；再连续执行「移除(epoch=2) + 立刻恢复(epoch=3)」验证旧任期 WS 仍收 4003、
+  // 旧任期私密群彻底失效，同时新任期 WS 与新任期私密群完全不受影响
+  await alice.ok("POST", `/o/${orgId}/members/${encodeURIComponent(carol.userId)}/restore`, {});
+  const wsCarolTenure2 = carol.connectOrgWs(orgId);
+  await wsCarolTenure2.ready;
+  const carolChTenure2 = await carol.ok("GET", `/o/${orgId}/im/channels`);
+  assert.equal(
+    carolChTenure2.channels.some((c) => c.id === grpId),
+    false,
+    "R5-P0-03：恢复组织成员后未重新受邀，原任期私密群 grpId 不得出现在频道列表中",
+  );
+  assert.equal(
+    (await carol.no("GET", `/o/${orgId}/im/channels/${grpId}/messages`)).status,
+    403,
+    "R5-P0-03：恢复组织成员后未重新受邀，读取原任期私密群必须返回 403",
+  );
+  const t2EvBefore = wsCarolTenure2.events.length;
+  await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/messages`, { content: "tenure1-private-secret" });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(
+    wsCarolTenure2.events.slice(t2EvBefore).some((e) => e.channelId === grpId && JSON.stringify(e).includes("tenure1-private-secret")),
+    false,
+    "R5-P0-03：旧任期私密群新消息绝不得推送到恢复成员的新 WS",
+  );
+  // 新任期（epoch=2）新建私密群并拉入 Carol -> 可正常读写
+  const privTenure2 = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group",
+    name: "任期2私密群",
+    memberIds: [carol.userId],
+  });
+  await carol.ok("POST", `/o/${orgId}/im/channels/${privTenure2.channel.id}/messages`, { content: "tenure2-hello" });
+  // 紧接着移除 Carol（revokedEpoch=2）并立即由管理员恢复 Carol（进入 epoch=3）
+  await alice.ok("DELETE", `/o/${orgId}/members/${encodeURIComponent(carol.userId)}`);
+  await alice.ok("POST", `/o/${orgId}/members/${encodeURIComponent(carol.userId)}/restore`, {});
+  await waitFor("R5-P0-03: tenure-2 ws closed 4003 even after immediate restore to tenure-3", () => wsCarolTenure2.closeCode === 4003);
+  const wsCarolTenure3 = carol.connectOrgWs(orgId);
+  await wsCarolTenure3.ready;
+  assert.equal(
+    (await carol.no("GET", `/o/${orgId}/im/channels/${privTenure2.channel.id}/messages`)).status,
+    403,
+    "R5-P0-03：快速移除并恢复后，任期 2 私密群在任期 3 必须被立即拒绝（403）",
+  );
+  const t3EvBefore = wsCarolTenure3.events.length;
+  await alice.ok("POST", `/o/${orgId}/im/channels/${privTenure2.channel.id}/messages`, { content: "tenure2-secret-after-restore" });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(
+    wsCarolTenure3.events.slice(t3EvBefore).some((e) => JSON.stringify(e).includes("tenure2-secret-after-restore")),
+    false,
+    "R5-P0-03：任期 2 私密群广播绝不得投递给任期 3 的 WS",
+  );
+  // 新建任期 3 私密群 -> 恢复后的新任期权限完好无损
+  const privTenure3 = await alice.ok("POST", `/o/${orgId}/im/channels`, {
+    kind: "group",
+    name: "任期3私密群",
+    memberIds: [carol.userId],
+  });
+  const t3Msg = await alice.ok("POST", `/o/${orgId}/im/channels/${privTenure3.channel.id}/messages`, { content: "tenure3-welcome" });
+  await waitFor("R5-P0-03: tenure-3 ws stays open and receives tenure-3 private group message", () =>
+    wsCarolTenure3.events.some((e) => e.type === "message_new" && e.message?.id === t3Msg.message.id),
+  );
+  assert.equal(wsCarolTenure3.closeCode, null, "R5-P0-03：旧任期撤权绝不得关闭新任期 WS");
+  log("9b. R5-P0-03 org member tenure (member_epoch) restore & delayed revoke isolation passed");
+
   // 10. 会话退出 -> 活跃 WS 立刻以 4001 关闭 & 旧 Cookie 立刻被 /ws 与 /im/* 拒绝（401）
   const savedBobCookie = bob.cookie();
   await fetch(BASE + "/auth/logout", { method: "POST", headers: { cookie: savedBobCookie, "x-ardelva": "1" } });
@@ -1355,12 +1675,33 @@ try {
   assert.equal(delRes.ok, true);
   log("11. Phase 4 multi-channel device registration (APNs / PushKit VoIP / FCM / selfhost) & cleanup passed");
 
-  // 12. Round 3 回归：R3-P1-01 (>100条 hydrateMessages 不触发 SQLite 100 绑定参数上限)、R3-P1-02 (mutation_seq 独立翻页)、
-  //     P1-02 (mentions 纳入 client_payload_hash 409)、P1-10 (已结束会议收到残留 participant_joined 触发远端踢出)
+  // 12. Round 3/4/5 回归：R3-P1-01 (>100条 hydrateMessages 不触发 SQLite 100 绑定参数上限)、R3-P1-02 (mutation_seq 独立翻页 + 旧 mutatedSince 兼容)、
+  //     P1-02 / R5-P1-03 (原始请求指纹不受成员变动影响 + 真实改载荷 409)、R4-P1-01 (已结束会议无 metadata 迟到重连触发远端踢出)
   const bulkGrp = await alice.ok("POST", `/o/${orgId}/im/channels`, {
-    kind: "group", name: "Round3回归测试群", memberIds: [],
+    kind: "group", name: "Round3回归测试群", memberIds: [carol.userId],
   });
   const bulkId = bulkGrp.channel.id;
+  // R5-P1-03：发送携带 @carol 的消息 -> Carol 退群 -> 同 clientMsgId 原样重试必须返回 200 deduplicated=true（而非 409），真实改 mentions 仍返回 409
+  const firstMemberMention = await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "mentions-member-change-check",
+    clientMsgId: "r5-member-chg-1",
+    mentions: [`u:${carol.userId}`],
+  });
+  await alice.ok("DELETE", `/o/${orgId}/im/channels/${bulkId}/members/${encodeURIComponent(`u:${carol.userId}`)}`);
+  const retryAfterMemberLeft = await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "mentions-member-change-check",
+    clientMsgId: "r5-member-chg-1",
+    mentions: [`u:${carol.userId}`],
+  });
+  assert.equal(retryAfterMemberLeft.deduplicated, true, "R5-P1-03：被提及成员退群后原样重试同一 clientMsgId 必须幂等去重而非报 409");
+  assert.equal(retryAfterMemberLeft.message.id, firstMemberMention.message.id);
+  const realTamperConflict = await alice.no("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
+    content: "mentions-member-change-check",
+    clientMsgId: "r5-member-chg-1",
+    mentions: [],
+  });
+  assert.equal(realTamperConflict.status, 409, "R5-P1-03：真实修改 mentions 复用 clientMsgId 仍必须返回 409");
+
   // P1-02：相同 content + 相同 clientMsgId 但不同 mentions 必须返回 409
   await alice.ok("POST", `/o/${orgId}/im/channels/${bulkId}/messages`, {
     content: "mentions-hash-check",
@@ -1410,6 +1751,9 @@ try {
   assert.equal(mutPage2.mutatedMessages.length, 1);
   assert.equal(mutPage2.mutatedMessages[0].id, bulkMsgs[2].id);
   assert.ok(mutPage2.mutatedMessages[0].recalledAt, "R3-P1-02：第二页应返回撤回消息");
+  // R4-P1-02 补充：旧协议 sinceSeq + mutatedSince 兼容路径仍正常返回历史变更（保留 LIMIT 200 上限）
+  const legacyMutRes = await alice.ok("GET", `/o/${orgId}/im/channels/${bulkId}/messages?sinceSeq=${bulkMsgs[bulkMsgs.length - 1].seq}&mutatedSince=1`);
+  assert.ok(Array.isArray(legacyMutRes.mutatedMessages) && legacyMutRes.mutatedMessages.length >= 3, "R4-P1-02 补充：旧 mutatedSince 协议仍正常返回变更列表");
 
   // P1-10 / R4-P1-01：已结束会议收到无房间 metadata 的残留 Token participant_joined Webhook ->
   // 经 Hub 持久化 hub_meeting_channels 解析频道并立即调用 LiveKit RemoveParticipant 踢出
@@ -1425,11 +1769,12 @@ try {
   await waitFor("R4-P1-01: ended meeting stale join without room metadata triggers LiveKit RemoveParticipant", () =>
     lkCalls.slice(lkBeforeEndedWh).some((c) => c.path.endsWith("/RemoveParticipant") && c.body.identity === bobRtcId)
   );
-  log("12. Round 3 & Round 4 regressions (R3-P1-01, R3-P1-02, R4-P1-01 no-metadata ended eviction, P1-02/R4-P1-03) passed");
+  log("12. Round 3/4/5 regressions (R3-P1-01, R3-P1-02, R4-P1-01, R5-P1-03 member-change idempotency) passed");
 
   wsAlice1.ws.close();
   wsAlice2.ws.close();
   wsBob.ws.close();
+  wsCarolTenure3.ws.close();
   log("ALL IM PHASE 1, PHASE 2 HUDDLE, PHASE 3 BOT & PHASE 4 PUSH E2E TESTS PASSED!");
 } finally {
   if (srv) await stop(srv);

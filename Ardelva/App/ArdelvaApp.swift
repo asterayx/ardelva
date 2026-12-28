@@ -385,14 +385,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let info = response.notification.request.content.userInfo
         if let kind = info["kind"] as? String, kind == "im" || kind == "call_invite" || kind == "assistant_inbox" {
             let path: String = {
+                if kind == "assistant_inbox" {
+                    let inboxId = (info["inboxId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let fallback: String = {
+                        if let orgId = info["orgId"] as? String, !orgId.isEmpty {
+                            let base = "/team/\(CloudAPI.segment(orgId))/contacts"
+                            return inboxId.isEmpty ? base : "\(base)?inbox=\(CloudAPI.segment(inboxId))"
+                        }
+                        return "/team"
+                    }()
+                    if let p = info["path"] as? String, p.hasPrefix("/team/") && !p.hasPrefix("//") && !p.hasPrefix("/\\") && !p.contains("/c/") {
+                        if !inboxId.isEmpty && !p.contains("inbox=") {
+                            let sep = p.contains("?") ? "&" : "?"
+                            return "\(p)\(sep)inbox=\(CloudAPI.segment(inboxId))"
+                        }
+                        return p
+                    }
+                    return fallback
+                }
                 if let p = info["path"] as? String, p.hasPrefix("/") && !p.hasPrefix("//") && !p.hasPrefix("/\\") {
                     return p
-                }
-                if kind == "assistant_inbox" {
-                    if let orgId = info["orgId"] as? String, !orgId.isEmpty {
-                        return "/team/\(CloudAPI.segment(orgId))/contacts"
-                    }
-                    return "/team"
                 }
                 if let orgId = info["orgId"] as? String, let channelId = info["channelId"] as? String {
                     return "/team/\(CloudAPI.segment(orgId))/c/\(CloudAPI.segment(channelId))"

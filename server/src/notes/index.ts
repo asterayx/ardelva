@@ -1386,25 +1386,25 @@ export class NotesService {
     const marker = `<!-- im-inbox:${idempotencyId} -->`;
     const existing = this.findNoteIdByMarker(marker);
     if (existing) {
-      hooks?.afterWrite?.(existing);
+      if (hooks?.beforeCommit || hooks?.afterWrite) {
+        this.atomic(() => {
+          hooks.beforeCommit?.();
+          hooks.afterWrite?.(existing);
+        });
+      }
       return { noteId: existing, deduplicated: true };
     }
     let t = text.replace(/\s+/g, " ").trim();
     if (due != null && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new NoteError("日期格式应为 YYYY-MM-DD");
     if (!t) throw new NoteError("内容是空的");
     if (t.length > 1900) t = t.slice(0, 1900);
-    const line = `- [ ] ${t}${due ? ` 📅 ${due}` : ""} ${marker}`;
+    const line = `- [ ] ${t}${due ? ` 📅 ${due}` : ""}`;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const saved = await this.appendTasks(line, device, hooks);
         return { noteId: saved.note.id, deduplicated: false };
       } catch (e) {
         if (attempt === 0 && e instanceof NoteError && e.status === 409 && e.message === "笔记已修改，请刷新后确认") {
-          const dup = this.findNoteIdByMarker(marker);
-          if (dup) {
-            hooks?.afterWrite?.(dup);
-            return { noteId: dup, deduplicated: true };
-          }
           continue;
         }
         throw e;
@@ -1685,10 +1685,22 @@ export class NotesService {
     }
   }
 
-  private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number, by?: Writer): Row {
+  private writeMd(
+    id: string,
+    path: string,
+    content: string,
+    hash: string,
+    rev: number,
+    mtime: number,
+    device: string | null,
+    created?: number,
+    by?: Writer,
+    hooks?: { beforeCommit?: () => void; afterWrite?: (noteId: string) => void },
+  ): Row {
     const now = Date.now();
     const links = [...new Set(parseLinks(content).map((l) => linkKey(l.target)).filter(Boolean))];
     const row = this.atomic(() => {
+      hooks?.beforeCommit?.();
       const seq = this.nextSeq();
       this.d.sql.exec(
         `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, derived)
@@ -1700,7 +1712,9 @@ export class NotesService {
         noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links), JSON.stringify(derivedFields(content)),
       );
       this.saveRev(id, rev, content, hash, mtime, device, by);
-      return this.byId(id)!;
+      const written = this.byId(id)!;
+      hooks?.afterWrite?.(written.id);
+      return written;
     });
     this.persistDerivedFromContent(id, rev, hash, content);
     if (content.length <= 64 * 1024) syncNoteTextSearch(this.d.sql, id);
@@ -1711,7 +1725,7 @@ export class NotesService {
 
   /// 保存 Markdown。id 为空按路径找；baseRev = 客户端改之前的版本（新建为 0）
   /// client：客户端标识（HTTP 上传时是登录会话，网页再加上标签页）。同一个客户端接连上传的各版是一条线上的，
-  /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为合并基准，
+  /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为基准，
   /// 不会把自己上一版当成别处的修改（上传被打断、没来得及记下新版本号时）
   async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string; strictRev?: boolean }, device: string | null, beforeCommit?: () => void, afterWrite?: (noteId: string) => void): Promise<SaveResult> {
     const path = this.requirePath(input.path);
@@ -1752,17 +1766,18 @@ export class NotesService {
       const today = pathKey(path) === pathKey(this.dailyNotePath() ?? "");
       const full = today ? this.withTodayChats(content) : content;
       const fullHash = full === content ? hash : await sha256Hex(full);
-      beforeCommit?.();
       if (full !== content && (this.byId(id) || this.occupied(path))) return this.saveMd(input, device, beforeCommit, afterWrite);
-      const r = this.writeMd(id, path, full, fullHash, 1, mtime, device, undefined, full === content ? by : { ...by, sent: content });
-      afterWrite?.(r.id);
+      const r = this.writeMd(id, path, full, fullHash, 1, mtime, device, undefined, full === content ? by : { ...by, sent: content }, { beforeCommit, afterWrite });
       return full === content ? { note: this.meta(r) } : { note: this.meta(r), content: full, merged: true };
     }
 
     const target = cur.path;
     if ((beforeCommit || input.strictRev) && baseRev !== cur.rev) throw new NoteError("笔记已修改，请刷新后确认",409);
     if (cur.hash === hash) {
-      afterWrite?.(cur.id);
+      this.atomic(() => {
+        beforeCommit?.();
+        afterWrite?.(cur!.id);
+      });
       return { note: this.meta(cur) };
     }
     if (reqId && pathKey(path) !== pathKey(target)) throw new NoteError("笔记已移动，请先同步", 409);
@@ -1780,8 +1795,7 @@ export class NotesService {
       return { note:this.meta(cur), content:cur.content ?? "", conflict:this.meta(copy) };
     }
     if (baseRev === cur.rev) {
-      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by);
-      afterWrite?.(r.id);
+      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by, { beforeCommit, afterWrite });
       await this.relinkHeading(r.path, cur.content ?? "", content, device);
       return { note: this.meta(this.byId(cur.id)!) };
     }

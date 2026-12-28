@@ -21,7 +21,9 @@ class OrgSync {
     if (info.channel === "selfhost") {
       shellKeepAlive(true);
     }
-    const key = `${info.channel}:${info.token}`;
+    const origin = typeof location !== "undefined" ? location.origin : "";
+    const uid = auth.userId || "";
+    const key = `${origin}|${uid}|${info.channel}:${info.token}`;
     if (this.registeredPushToken === key) return;
     try {
       await api("POST", "/devices", {
@@ -84,6 +86,7 @@ class OrgSync {
     this.stopped = true;
     this.orgId = null;
     this.retry = 0;
+    this.registeredPushToken = null;
     clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
     document.removeEventListener("visibilitychange", this.onVisibility);
@@ -172,11 +175,12 @@ class OrgSync {
       clearInterval(this.pingTimer);
       clearTimeout(this.retryTimer);
       useImStore.getState().setConnection("offline");
-      // P1-06：4001 会话退出 / 4003 被移出组织：清空客户端缓存与通话状态，停止重连与保活
+      // P1-06 / R5-P1-06：4001 会话退出 / 4003 被移出组织：清空客户端缓存、设备绑定缓存与通话状态，停止重连与保活
       if (e.code === 4001 || e.code === 4003) {
         this.stopped = true;
         this.orgId = null;
         this.retry = 0;
+        this.registeredPushToken = null;
         shellKeepAlive(false);
         useImStore.getState().reset();
         useHuddleStore.getState().reset();

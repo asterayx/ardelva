@@ -257,7 +257,8 @@ public class ShellPlugin extends Plugin {
             intent.getStringExtra("kind"),
             intent.getStringExtra("path"),
             intent.getStringExtra("orgId"),
-            intent.getStringExtra("channelId")
+            intent.getStringExtra("channelId"),
+            intent.getStringExtra("inboxId")
         );
         if (resolved != null) {
             intent.removeExtra(MainActivity.EXTRA_OPEN_PATH);
@@ -265,6 +266,7 @@ public class ShellPlugin extends Plugin {
             intent.removeExtra("path");
             intent.removeExtra("orgId");
             intent.removeExtra("channelId");
+            intent.removeExtra("inboxId");
         }
         return resolved;
     }
@@ -309,30 +311,33 @@ public class ShellPlugin extends Plugin {
         }
     }
 
-    /** P1-14 / R3-P1-03：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃、审批箱与团队消息 */
+    /** P1-14 / R3-P1-03 / R5-P1-06：供 Google Play 构建的 FirebaseMessagingService.onMessageReceived 处理 data-only 来电、停铃（含乱序防复响）、审批箱与团队消息 */
     public static void handleRemotePushData(Context context, java.util.Map<String, String> data) {
         if (context == null || data == null || data.isEmpty()) return;
         String kind = data.getOrDefault("kind", "im");
         String meetingId = data.get("meetingId");
         String title = data.getOrDefault("title", "Ardelva");
         String body = data.getOrDefault("body", "");
-        String path = Shell.intentOpenPath(null, kind, data.get("path"), data.get("orgId"), data.get("channelId"));
+        String path = Shell.intentOpenPath(null, kind, data.get("path"), data.get("orgId"), data.get("channelId"), data.get("inboxId"));
         if (path == null) path = "/team";
         if ("call_handled".equals(kind)) {
             DeviceTools.cancelCallNotification(context, meetingId);
             return;
         }
         if ("call_invite".equals(kind)) {
+            if (DeviceTools.isCallHandled(meetingId)) {
+                return;
+            }
             String target = path;
             if (meetingId != null && !meetingId.isEmpty()) {
                 String sep = path.contains("?") ? "&" : "?";
                 String video = "direct_video".equals(data.get("callKind")) ? "1" : "0";
                 target = path + sep + "acceptMeeting=" + Uri.encode(meetingId) + "&video=" + video;
             }
-            DeviceTools.notifyCall(context, title, body.isEmpty() ? "收到团队通话邀请" : body, target, meetingId);
+            DeviceTools.notifyCallSilently(context, title, body.isEmpty() ? "收到团队通话邀请" : body, target, meetingId);
             return;
         }
-        DeviceTools.notify(context, title, body, path);
+        DeviceTools.notifySilently(context, title, body, path);
     }
 
     // MARK: 登录

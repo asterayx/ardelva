@@ -160,6 +160,7 @@ export class Org extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       );
     `);
+    try { this.sql.exec("ALTER TABLE members ADD COLUMN member_epoch INTEGER NOT NULL DEFAULT 1"); } catch {}
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", this.thinEnabled);
     initRoster(this.sql);
@@ -472,8 +473,14 @@ export class Org extends DurableObject<Env> {
     const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status IN ('active','sample')").one().n;
     if (active >= MAX_MEMBERS - (reserveOwner ? 1 : 0))
       throw new HttpError("组织已满（上限 200 人），请联系管理员", 409);
-    this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status) VALUES (?, ?, ?, ?, ?, 'active')
-      ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, name = excluded.name, role = excluded.role, joined = excluded.joined, status = 'active'`,
+    this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status, member_epoch) VALUES (?, ?, ?, ?, ?, 'active', 1)
+      ON CONFLICT(user_id) DO UPDATE SET
+        email = excluded.email,
+        name = excluded.name,
+        role = excluded.role,
+        joined = excluded.joined,
+        status = 'active',
+        member_epoch = CASE WHEN members.status != 'active' THEN COALESCE(members.member_epoch, 1) + 1 ELSE COALESCE(members.member_epoch, 1) END`,
     u.userId, u.email ? normEmail(u.email) : null, u.name, role, Date.now());
     this.audit(actor ?? u.userId, "member.join", u.userId, `${role} · ${via}`);
     this.queue.add({ kind: "member", userId: u.userId, role });
@@ -841,12 +848,17 @@ export class Org extends DurableObject<Env> {
       case "/internal/im-access": {
         const uid = String(b.userId ?? "");
         const me = uid ? this.member(uid) : null;
-        const rows = this.sql.exec<{ user_id: string; name: string | null; email: string | null; status: string }>(
-          "SELECT user_id, name, email, status FROM members"
+        const rows = this.sql.exec<{ user_id: string; name: string | null; email: string | null; status: string; member_epoch: number }>(
+          "SELECT user_id, name, email, status, COALESCE(member_epoch, 1) AS member_epoch FROM members"
         ).toArray();
-        const members: Record<string, { name: string; email: string | null; status: string }> = {};
+        const members: Record<string, { name: string; email: string | null; status: string; memberEpoch: number }> = {};
         for (const r of rows) {
-          members[r.user_id] = { name: r.name || r.email || r.user_id, email: r.email, status: r.status };
+          members[r.user_id] = {
+            name: r.name || r.email || r.user_id,
+            email: r.email,
+            status: r.status,
+            memberEpoch: Number(r.member_epoch) || 1,
+          };
         }
         const bots: Record<string, { id: string; name: string; enabled: boolean }> = {};
         for (const bot of this.listOrgBots(true)) {
@@ -866,6 +878,7 @@ export class Org extends DurableObject<Env> {
         return json({
           active: !!me,
           role: me?.role ?? null,
+          memberEpoch: me ? (members[uid]?.memberEpoch ?? 1) : 0,
           rosterVersion: rosterVersion(this.sql),
           members,
           bots,
@@ -1786,6 +1799,9 @@ export class Org extends DurableObject<Env> {
         if (target.role === "owner" && this.ownerCount() <= 1) return fail("组织至少要有一个所有者，请先把所有者转给别人", 409);
         if (this.spaces.owns(uid)) return fail("请先转移团队空间的所有权",409);
         this.ctx.storage.transactionSync(() => {
+          const revokedEpoch = Number(
+            this.sql.exec<{ e: number }>("SELECT COALESCE(member_epoch, 1) AS e FROM members WHERE user_id = ?", uid).toArray()[0]?.e ?? 1,
+          );
           this.spaces.remove(uid);
           this.revokeInvitations(uid);
           this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
@@ -1793,7 +1809,7 @@ export class Org extends DurableObject<Env> {
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);
           this.sql.exec("UPDATE member_assistants SET enabled = 0, updated_at = ? WHERE user_id = ?", Date.now(), uid);
           const rosterVer = this.authoritativeRosterVersion();
-          this.enqueueImHubOp("/internal/member-revoked", { userId: uid, rosterVersion: rosterVer });
+          this.enqueueImHubOp("/internal/member-revoked", { userId: uid, rosterVersion: rosterVer, revokedEpoch });
           this.enqueueImHubOp("/internal/roster-sync", { rosterVersion: rosterVer });
           this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
           this.queue.add({ kind: "member", userId: uid, role: null });

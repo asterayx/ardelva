@@ -43,6 +43,7 @@ type SocketMeta = {
   platform: string;
   active: boolean;
   activeAt: number;
+  memberEpoch?: number;
 };
 
 type HubChannelRow = {
@@ -76,6 +77,7 @@ type HubMemberRow = {
   mention_count: number;
   pinned: number;
   muted: number;
+  member_epoch?: number;
 };
 
 type HubRingingRow = {
@@ -118,6 +120,7 @@ type RoomSnapshot = {
     mentionCount?: number;
     pinned: number;
     muted: number;
+    memberEpoch?: number;
   }[];
 };
 
@@ -209,6 +212,7 @@ export class OrgHub extends DurableObject<Env> {
       "ALTER TABLE hub_channels ADD COLUMN active_meeting_kind TEXT",
       "ALTER TABLE hub_channels ADD COLUMN allow_bot_relay INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE hub_pending_ops ADD COLUMN op_version INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE hub_members ADD COLUMN member_epoch INTEGER NOT NULL DEFAULT 0",
     ]) {
       try { this.sql.exec(ddl); } catch { /* 列已存在 */ }
     }
@@ -332,12 +336,13 @@ export class OrgHub extends DurableObject<Env> {
         ? Math.max(0, Math.min(m.mentionCount, unread))
         : (unread === 0 ? 0 : Math.min(prevMention, unread));
       this.sql.exec(
-        `INSERT INTO hub_members(channel_id, actor_id, actor_type, role, read_seq, visible_from_seq, mention_count, pinned, muted)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO hub_members(channel_id, actor_id, actor_type, role, read_seq, visible_from_seq, mention_count, pinned, muted, member_epoch)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(channel_id, actor_id) DO UPDATE SET
            role=excluded.role, read_seq=excluded.read_seq, visible_from_seq=excluded.visible_from_seq,
-           mention_count=excluded.mention_count, pinned=excluded.pinned, muted=excluded.muted`,
-        c.id, m.actorId, m.actorType, m.role, m.readSeq, m.visibleFromSeq, mentionCount, m.pinned, m.muted
+           mention_count=excluded.mention_count, pinned=excluded.pinned, muted=excluded.muted,
+           member_epoch=CASE WHEN excluded.member_epoch > 0 THEN excluded.member_epoch ELSE member_epoch END`,
+        c.id, m.actorId, m.actorType, m.role, m.readSeq, m.visibleFromSeq, mentionCount, m.pinned, m.muted, m.memberEpoch ?? 0
       );
     }
     return true;
@@ -425,13 +430,18 @@ export class OrgHub extends DurableObject<Env> {
 
   private listForUser(userId: string, access: Pick<OrgAccessResult, "members" | "bots" | "memberAssistants">): { channels: ImChannelSummary[]; totalUnread: number } {
     const actor = userActor(userId);
+    const curEpoch = access.members[userId]?.memberEpoch ?? 1;
     const rows = this.sql.exec<HubChannelRow & HubMemberRow>(
-      `SELECT c.*, m.actor_id, m.actor_type, m.role, m.read_seq, m.visible_from_seq, m.mention_count, m.pinned, m.muted
+      `SELECT c.*, m.actor_id, m.actor_type, m.role, m.read_seq, m.visible_from_seq, m.mention_count, m.pinned, m.muted, COALESCE(m.member_epoch, 0) AS member_epoch
        FROM hub_members m JOIN hub_channels c ON c.channel_id = m.channel_id
        WHERE m.actor_id = ?
        ORDER BY m.pinned DESC, c.last_msg_at DESC, c.created_at DESC`,
       actor
-    ).toArray();
+    ).toArray().filter((r) => {
+      // R5-P0-03：成员退出后恢复为新任期（memberEpoch 递增）时，旧任期的非 DM 群组不再可见
+      if (r.kind !== "dm" && (r.member_epoch ?? 0) > 0 && curEpoch > (r.member_epoch ?? 0)) return false;
+      return true;
+    });
     let totalUnread = 0;
     const channels = rows.map(r => {
       const s = this.buildSummaryFor(r, r, access);
@@ -502,7 +512,8 @@ export class OrgHub extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [`u:${userId}`, `s:${sessionId}`]);
-    const meta: SocketMeta = { userId, sessionId, platform, active: true, activeAt: Date.now() };
+    const memberEpoch = access.memberEpoch ?? access.members[userId]?.memberEpoch ?? 1;
+    const meta: SocketMeta = { userId, sessionId, platform, active: true, activeAt: Date.now(), memberEpoch };
     server.serializeAttachment(meta);
 
     if (!wasOnline) {
@@ -628,7 +639,13 @@ export class OrgHub extends DurableObject<Env> {
         const memberRows = this.sql.exec<HubMemberRow>("SELECT * FROM hub_members WHERE channel_id = ?", channelId).toArray();
         const activeMemberRows = memberRows.filter((m) => {
           const uid = actorUserId(m.actor_id);
-          return !!uid && isActiveOrgUser(uid);
+          if (!uid || !isActiveOrgUser(uid)) return false;
+          // R5-P0-03：非 DM 频道成员任期落后于当前组织任期时，立即停止广播与推送旧私密群消息
+          if (chRow && chRow.kind !== "dm" && (m.member_epoch ?? 0) > 0) {
+            const curEpoch = access.members[uid]?.memberEpoch ?? 1;
+            if (curEpoch > (m.member_epoch ?? 0)) return false;
+          }
+          return true;
         });
         const userIds = activeMemberRows.map(m => actorUserId(m.actor_id)).filter((u): u is string => !!u);
 
@@ -942,31 +959,55 @@ export class OrgHub extends DurableObject<Env> {
       const orgId = String(b.orgId ?? this.orgId);
       const userId = String(b.userId ?? "");
       if (!userId) return json({ ok: true });
-      // R4-P0-05：复核最新成员状态，防止旧的撤权重试误伤已恢复成员
+      const rawRevokedEpoch = typeof b.revokedEpoch === "number" && Number.isFinite(b.revokedEpoch) && b.revokedEpoch > 0
+        ? Math.floor(b.revokedEpoch)
+        : null;
+      // R5-P0-03：按组织任期代次（revokedEpoch）精确清理旧任期 WS、旧私密群授权、旧 RTC 与旧助理任务；
+      // 即使成员已被恢复为新任期（memberEpoch > revokedEpoch），仍必须清理旧任期全部权限，同时保留新任期新建的连接与授权。
+      let curActive = false;
+      let curEpoch = 0;
       if (orgId) {
         const cur = await this.verifyOrgMember(orgId, userId);
-        if (cur.active) return json({ ok: true, skipped: true, restored: true });
+        curActive = cur.active;
+        curEpoch = cur.memberEpoch ?? cur.members[userId]?.memberEpoch ?? (curActive ? 1 : 0);
       }
+      const effectiveRevokedEpoch = rawRevokedEpoch !== null
+        ? rawRevokedEpoch
+        : (curActive ? Math.max(0, curEpoch - 1) : Number.MAX_SAFE_INTEGER);
       const sockets = this.ctx.getWebSockets(`u:${userId}`);
+      let closedCount = 0;
       for (const ws of sockets) {
-        this.sendToSocket(ws, { type: "revoked", reason: "你已离开该组织" });
-        try { ws.close(4003, "member_revoked"); } catch {}
+        const meta = ws.deserializeAttachment() as SocketMeta | null;
+        const wsEpoch = typeof meta?.memberEpoch === "number" && meta.memberEpoch > 0 ? meta.memberEpoch : 1;
+        if (wsEpoch <= effectiveRevokedEpoch) {
+          this.sendToSocket(ws, { type: "revoked", reason: "你已离开该组织" });
+          try { ws.close(4003, "member_revoked"); } catch {}
+          closedCount++;
+        }
       }
-      if (sockets.length) {
+      if (closedCount > 0 && closedCount >= sockets.length) {
         this.broadcastAll({ type: "presence", userId, online: false });
       }
-      this.sql.exec("DELETE FROM hub_ringing WHERE callee_user_id = ? OR caller_user_id = ?", userId, userId);
-      // 同步通知该用户及其对外助理所在的全部会话（离职撤权：群聊移出本人及 ua，所有活跃会议踢出，持久重试保障收敛）
-      if (orgId) {
+      if (!curActive || curEpoch <= effectiveRevokedEpoch) {
+        this.sql.exec("DELETE FROM hub_ringing WHERE callee_user_id = ? OR caller_user_id = ?", userId, userId);
+      }
+      // 同步通知该用户及其对外助理所在的全部旧任期会话（群聊移出旧任期成员及 ua，所有旧任期活跃会议踢出，持久重试保障收敛）
+      if (orgId && effectiveRevokedEpoch > 0) {
         const channels = this.sql.exec<{ channel_id: string }>(
           `SELECT DISTINCT c.channel_id FROM hub_members m JOIN hub_channels c ON c.channel_id = m.channel_id
-           WHERE (m.actor_id = ? AND (c.kind != 'dm' OR c.active_meeting_id IS NOT NULL))
-              OR m.actor_id = ?`,
+           WHERE (
+             (m.actor_id = ? AND (c.kind != 'dm' OR c.active_meeting_id IS NOT NULL))
+             OR m.actor_id = ?
+           ) AND COALESCE(m.member_epoch, 0) <= ?`,
           userActor(userId),
           userAssistantActor(userId),
+          effectiveRevokedEpoch,
         ).toArray();
         for (const ch of channels) {
-          await this.deliverRoomOp(orgId, ch.channel_id, "/internal/revoke-member", { userId });
+          await this.deliverRoomOp(orgId, ch.channel_id, "/internal/revoke-member", {
+            userId,
+            revokedEpoch: effectiveRevokedEpoch,
+          });
         }
       }
       return json({ ok: true });
@@ -1223,6 +1264,10 @@ export class OrgHub extends DurableObject<Env> {
         }
         // P1-03：确定性频道 ID，避免并发建 DM 产生孤立 DO 或撞唯一约束
         const chId = await deterministicChannelId("dm-", `${orgId}:${dmKey}`);
+        const epochOf = (actorId: string): number => {
+          const uid = actorUserId(actorId) ?? actorAssistantOwnerId(actorId);
+          return uid ? (access.members[uid]?.memberEpoch ?? 1) : 0;
+        };
         const initRes = await call<{ snapshot: RoomSnapshot; existed?: boolean; initEventSeq?: number }>(imRoomStub(this.env, orgId, chId), "/internal/init", {
           orgId,
           channelId: chId,
@@ -1231,8 +1276,8 @@ export class OrgHub extends DurableObject<Env> {
           name: "",
           createdBy: caller.userId,
           members: [
-            { actorId: meActor, actorType: "user", role: "member" },
-            { actorId: peerActor, actorType: peerType, role: isBotActor(peerActor) ? "bot" : "member" },
+            { actorId: meActor, actorType: "user", role: "member", memberEpoch: epochOf(meActor) },
+            { actorId: peerActor, actorType: peerType, role: isBotActor(peerActor) ? "bot" : "member", memberEpoch: epochOf(peerActor) },
           ],
         });
         const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
@@ -1295,6 +1340,7 @@ export class OrgHub extends DurableObject<Env> {
             actorId: userActor(u),
             actorType: "user",
             role: u === caller.userId ? "owner" : "member",
+            memberEpoch: access.members[u]?.memberEpoch ?? 1,
           })),
         });
         const initSeq = !initRes.existed ? Number(initRes.initEventSeq ?? 0) : 0;
@@ -1321,20 +1367,21 @@ export class OrgHub extends DurableObject<Env> {
         const rawIds: string[] = Array.isArray(b.memberIds) ? b.memberIds.map(String) : [];
         const rawBotActors: string[] = Array.isArray(b.actorIds) ? [...new Set<string>(b.actorIds.map(String))] : [];
         const uniqueUsers = [...new Set([caller.userId, ...rawIds])].filter(u => access.members[u]?.status === "active");
-        const initMembers: { actorId: string; actorType: ImActorType; role: ImMemberRole }[] = uniqueUsers.map(u => ({
+        const initMembers: { actorId: string; actorType: ImActorType; role: ImMemberRole; memberEpoch?: number }[] = uniqueUsers.map(u => ({
           actorId: userActor(u),
           actorType: "user",
           role: u === caller.userId ? "owner" : "member",
+          memberEpoch: access.members[u]?.memberEpoch ?? 1,
         }));
         for (const aid of rawBotActors) {
           const bid = actorBotId(aid);
           if (bid && access.bots?.[bid]?.enabled) {
-            initMembers.push({ actorId: aid, actorType: "org_bot", role: "bot" });
+            initMembers.push({ actorId: aid, actorType: "org_bot", role: "bot", memberEpoch: 0 });
             continue;
           }
           const ownerUid = actorAssistantOwnerId(aid);
           if (ownerUid && access.members[ownerUid]?.status === "active" && access.memberAssistants?.[ownerUid]?.enabled) {
-            initMembers.push({ actorId: aid, actorType: "user_assistant", role: "bot" });
+            initMembers.push({ actorId: aid, actorType: "user_assistant", role: "bot", memberEpoch: access.members[ownerUid]?.memberEpoch ?? 1 });
           }
         }
         if (initMembers.length > IM_MAX_GROUP_MEMBERS) return fail(`群成员不能超过 ${IM_MAX_GROUP_MEMBERS} 人`);

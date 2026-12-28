@@ -353,7 +353,7 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
     }
   });
 
-  it("P1-09: enforces maxTotalTokens budget cap across multi-round tool calls", async () => {
+  it("P1-09 / R5-P1-05: conservatively reserves current-round input tokens so full output never exceeds maxTotalTokens, and falls back when usage is omitted", async () => {
     const { runImBotTurn } = await import("../src/im/botRunner");
     const origFetch = globalThis.fetch;
     let execCalled = 0;
@@ -362,7 +362,8 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
     globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
       callIdx++;
       const parsedBody = JSON.parse(String(init?.body ?? "{}"));
-      sentMaxTokens.push(Number(parsedBody.max_tokens ?? parsedBody.max_completion_tokens ?? 0));
+      const reqMax = Number(parsedBody.max_tokens ?? parsedBody.max_completion_tokens ?? 0);
+      sentMaxTokens.push(reqMax);
       if (callIdx === 1) {
         return new Response(JSON.stringify({
           id: "c-budget-1",
@@ -379,6 +380,7 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
           usage: { prompt_tokens: 400, completion_tokens: 200 },
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
+      // R5-P1-05 关键回归：第二轮模拟模型把服务端下发的 max_tokens 输出额度 100% 用满！
       return new Response(JSON.stringify({
         id: "c-budget-2",
         object: "chat.completion",
@@ -391,44 +393,130 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
           },
           finish_reason: "tool_calls",
         }],
-        usage: { prompt_tokens: 250, completion_tokens: 150 },
+        usage: { prompt_tokens: 450, completion_tokens: reqMax },
       }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
+    const baseMeta = {
+      orgName: "Acme",
+      actorId: "bot:hr",
+      actorType: "org_bot" as const,
+      name: "HR",
+      description: "",
+      systemPrompt: "",
+      allowFreeBusy: false,
+      allowInboxCapture: false,
+      allowedSpaceCount: 1,
+      allowBotRelay: false,
+      botHop: 0,
+      roomBots: [],
+    };
     try {
       const res = await runImBotTurn({
         provider: { id: "p1", name: "Mock", format: "openai", baseURL: "https://mock-llm.example.com/v1", apiKey: "k", model: "m", maxTokens: 4096 },
         apiKey: "k",
-        meta: {
-          orgName: "Acme",
-          actorId: "bot:hr",
-          actorType: "org_bot",
-          name: "HR",
-          description: "",
-          systemPrompt: "",
-          allowFreeBusy: false,
-          allowInboxCapture: false,
-          allowedSpaceCount: 1,
-          allowBotRelay: false,
-          botHop: 0,
-          roomBots: [],
-        },
+        meta: baseMeta,
         history: [{ seq: 1, senderId: "u:bob", senderType: "user", senderName: "Bob", content: "hi", createdAt: 1000 }],
         triggerText: "hi",
         triggerSenderName: "Bob",
-        maxTotalTokens: 1000,
+        maxTotalTokens: 2000,
         execTool: async () => {
           execCalled++;
           return '{"sources":[]}';
         },
       });
-      assert.equal(sentMaxTokens[0], 1000, "R4-P1-06：首轮请求 max_tokens 必须受剩余总预算约束（不得超过 1000）");
-      assert.equal(sentMaxTokens[1], 400, "R4-P1-06：第二轮请求 max_tokens 必须按剩余预算（1000 - 600 = 400）严格收紧");
-      assert.equal(execCalled, 1, "达到单次总 Token 预算（1000）后不得继续执行后续工具轮次");
-      assert.equal(res.inputTokens + res.outputTokens, 1000);
+      assert.ok(sentMaxTokens[0] > 0 && sentMaxTokens[0] < 2000, `R5-P1-05：首轮 max_tokens 必须预扣本轮输入估算（实际 ${sentMaxTokens[0]}）`);
+      assert.ok(sentMaxTokens[1] > 0 && sentMaxTokens[1] < 1400, `R5-P1-05：次轮 max_tokens 必须在剩余 1400 基础上再预扣次轮输入（实际 ${sentMaxTokens[1]}）`);
+      assert.ok(res.inputTokens + res.outputTokens <= 2000, `R5-P1-05：即使模型用满 max_tokens 输出，总消耗也绝不得超过 maxTotalTokens=2000，实际 ${res.inputTokens + res.outputTokens}`);
       assert.ok(res.text.includes("阶段结果"));
+
+      // R5-P1-05：上游完全不返回 usage 字段时，必须启用保守估算记账并最终按总预算收敛停止
+      let noUsageCalls = 0;
+      const noUsageMax: number[] = [];
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        noUsageCalls++;
+        const parsedBody = JSON.parse(String(init?.body ?? "{}"));
+        noUsageMax.push(Number(parsedBody.max_tokens ?? parsedBody.max_completion_tokens ?? 0));
+        return new Response(JSON.stringify({
+          id: `c-nousage-${noUsageCalls}`,
+          object: "chat.completion",
+          choices: [{
+            index: 0,
+            message: {
+              role: "assistant",
+              content: "无 usage 回包",
+              tool_calls: [{ id: `tc-nu-${noUsageCalls}`, type: "function", function: { name: "search_company_knowledge", arguments: '{"query":"x"}' } }],
+            },
+            finish_reason: "tool_calls",
+          }],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as typeof fetch;
+      const noUsageRes = await runImBotTurn({
+        provider: { id: "p1", name: "Mock", format: "openai", baseURL: "https://mock-llm.example.com/v1", apiKey: "k", model: "m", maxTokens: 4096 },
+        apiKey: "k",
+        meta: baseMeta,
+        history: [{ seq: 1, senderId: "u:bob", senderType: "user", senderName: "Bob", content: "hi", createdAt: 1000 }],
+        triggerText: "hi",
+        triggerSenderName: "Bob",
+        maxTotalTokens: 1500,
+        execTool: async () => '{"sources":[]}',
+      });
+      assert.equal(noUsageCalls, 1, "R5-P1-05：缺少 usage 时必须保守扣减输入+输出，使第二轮因剩余预算不足于预估输入而被拦截");
+      assert.ok(noUsageRes.inputTokens > 0 && noUsageRes.outputTokens > 0, "R5-P1-05：缺少 usage 时仍需保守记账");
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("R5-P1-04: NotesService.addTaskIdempotent rolls back note write atomically when afterWrite fails, and stops appending Markdown markers", async () => {
+    const { NotesService } = await import("../src/notes/index");
+    const { noteSettings } = await import("../src/notes/template");
+    const { fakeSql } = await import("./memory-helpers");
+    const sql = fakeSql();
+    const notes = new NotesService({
+      sql,
+      bucket: {} as R2Bucket,
+      blobPrefix: () => "u/U/notes/",
+      changed: () => undefined,
+      index: async () => undefined,
+      unindex: () => undefined,
+      timeZone: () => "Asia/Shanghai",
+      conversation: () => null,
+      settings: () => noteSettings({ language: "zh" }),
+    });
+    notes.init();
+
+    // 1. 若 afterWrite（模拟审批唯一表/状态更新 rows!==1）抛出异常，整个笔记写入必须随事务回滚，不能遗留脏待办
+    await assert.rejects(
+      () => notes.addTaskIdempotent("inbox-rb-1", "回滚验证待办-不应落盘", "2026-12-30", null, {
+        afterWrite: () => {
+          throw new Error("STALE_INBOX_CLAIM");
+        },
+      }),
+      /STALE_INBOX_CLAIM/,
+    );
+    const rowsAfterRollback = sql.exec<{ content: string | null }>("SELECT content FROM notes").toArray();
+    assert.equal(
+      rowsAfterRollback.some((r) => (r.content ?? "").includes("回滚验证待办-不应落盘")),
+      false,
+      "R5-P1-04：afterWrite 抛错后笔记写入必须完整回滚，严禁遗留待办",
+    );
+
+    // 2. 正常提交后，不向 Markdown 正文追加 <!-- im-inbox:... --> 标记，依赖唯一表保证幂等
+    const okRes = await notes.addTaskIdempotent("inbox-clean-1", "纯净无标记待办", "2026-12-30", null);
+    assert.equal(okRes.deduplicated, false);
+    const rawNote = sql.exec<{ content: string }>("SELECT content FROM notes WHERE id = ?", okRes.noteId).one().content;
+    assert.ok(rawNote.includes("纯净无标记待办"));
+    assert.equal(rawNote.includes("im-inbox:inbox-clean-1"), false, "R5-P1-04：新待办不应再依赖或追加 Markdown 注释标记");
+
+    // 3. 历史旧记录含 Markdown 注释标记时仍支持迁移去重，不重复写入第二条
+    const legacyMd = `${rawNote}\n- [ ] 历史遗留待办 <!-- im-inbox:inbox-legacy-9 -->`;
+    sql.exec("UPDATE notes SET content = ? WHERE id = ?", legacyMd, okRes.noteId);
+    let legacyHookCalled = false;
+    const migrated = await notes.addTaskIdempotent("inbox-legacy-9", "历史遗留待办", "2026-12-30", null, {
+      afterWrite: () => { legacyHookCalled = true; },
+    });
+    assert.equal(migrated.deduplicated, true, "R5-P1-04：旧 Markdown 标记应仅作为历史迁移去重命中");
+    assert.equal(legacyHookCalled, true, "R5-P1-04：历史迁移命中也应在同一原子事务内执行 afterWrite 完成回填");
   });
 
   it("P1-02 / R3-P1-02: preferMessage arbitrates reactions and edits strictly by server mutationSeq", async () => {
@@ -450,8 +538,9 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
     assert.equal(preferMessage(stale, newer).mutationSeq, 5);
   });
 
-  it("R4-P1-02 / P2-02: useImStore keeps oldestLoadedSeq separate from sparse mutations and blocks removed channels from reappearing", async () => {
+  it("R4-P1-02 / P2-02: useImStore keeps oldestLoadedSeq separate from sparse mutations and blocks stale removed-channel list/ringing responses", async () => {
     const { useImStore, ImAPI } = await import("../web/lib/im");
+    const { useHuddleStore } = await import("../web/lib/huddle");
     const origState = ImAPI.state;
     const origMessages = ImAPI.messages;
     const origChannels = ImAPI.channels;
@@ -478,6 +567,7 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
     };
     try {
       useImStore.getState().reset();
+      useHuddleStore.getState().setIncomingCalls([]);
       useImStore.getState().setOrg("o-1");
       ImAPI.state = (async () => ({
         channel: chSummary,
@@ -509,19 +599,36 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       assert.deepEqual(beforeSeqCalls, [951], "loadMore 必须从 oldestLoadedSeq=951 上拉，不跳过 101-950");
       assert.equal(useImStore.getState().oldestLoadedSeq["ch-1"], 901);
 
-      // P2-02：loadChannels 在途期间收到 channel_removed，旧回包不得把被移除频道恢复到列表
+      // P2-02：loadChannels 在途期间收到 channel_removed，旧回包的 channels 与 ringing 均不得恢复被移除频道，且频道代次递增以隔离重加后的草稿/上传/编辑
+      const epochBeforeRemove = useImStore.getState().channelEpoch["ch-1"] ?? 0;
       let resolveChannels!: (v: any) => void;
       ImAPI.channels = (() => new Promise((r) => { resolveChannels = r; })) as typeof ImAPI.channels;
       const loadPromise = useImStore.getState().loadChannels("o-1");
       useImStore.getState().applyEvent("o-1", { type: "channel_removed", channelId: "ch-1" });
-      resolveChannels({ channels: [chSummary], onlineUserIds: [] });
+      resolveChannels({
+        channels: [chSummary],
+        onlineUserIds: [],
+        ringing: [{
+          meetingId: "mt-stale-1",
+          channelId: "ch-1",
+          channelName: "G",
+          kind: "group_huddle",
+          startedBy: "u:a",
+          startedByName: "A",
+          expiresAt: Date.now() + 30_000,
+        }],
+      });
       await loadPromise;
       assert.equal(useImStore.getState().channels.some((c) => c.id === "ch-1"), false, "P2-02：已移除频道不得被在途 loadChannels 旧回包恢复");
+      assert.notEqual(useHuddleStore.getState().incomingCall?.channelId, "ch-1", "P2-02：已移除频道的迟到 res.ringing 不得重新弹出来电响铃");
+      const epochAfterRemove = useImStore.getState().channelEpoch["ch-1"] ?? 0;
+      assert.ok(epochAfterRemove > epochBeforeRemove, "P2-02：频道被移除后 channelEpoch 必须递增，确保同频道重加后旧上传/编辑/草稿完全隔离");
     } finally {
       ImAPI.state = origState;
       ImAPI.messages = origMessages;
       ImAPI.channels = origChannels;
       useImStore.getState().reset();
+      useHuddleStore.getState().setIncomingCalls([]);
     }
   });
 });

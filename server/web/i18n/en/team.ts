@@ -573,4 +573,5 @@ export const team: Record<string, string> = {
   "[文件] {name}": "[File] {name}",
   "新消息": "New message",
   "通话接听已超时取消": "Call answer timed out and was cancelled",
+  "该审批条目已不存在或不属于当前账号与组织": "This approval item no longer exists or does not belong to the current account and organization",
 };

@@ -253,7 +253,7 @@ export const useImStore = create<ImState>((set, get) => ({
     const res = await ImAPI.channels(orgId);
     const cur = get();
     if (cur.orgId !== orgId || cur.orgEpoch !== reqOrgEpoch) return;
-    // P2-02：过滤在途期间已收到 channel_removed（channelEpoch 递增）的旧列表频道，防止被移除频道回弹
+    // P2-02：过滤在途期间已收到 channel_removed（channelEpoch 递增）的旧列表频道与响铃，防止被移除频道回弹
     const filtered = res.channels.filter(c => (cur.channelEpoch[c.id] ?? 0) === (epochSnapshot[c.id] ?? 0));
     const channels = sortChannels(filtered);
     set({
@@ -262,7 +262,10 @@ export const useImStore = create<ImState>((set, get) => ({
       onlineUserIds: res.onlineUserIds,
       totalUnread: calcUnread(channels),
     });
-    if (res.ringing) useHuddleStore.getState().setIncomingCalls(res.ringing);
+    if (res.ringing) {
+      const validRinging = res.ringing.filter(r => (cur.channelEpoch[r.channelId] ?? 0) === (epochSnapshot[r.channelId] ?? 0));
+      useHuddleStore.getState().setIncomingCalls(validRinging);
+    }
   },
 
   async openChannel(orgId, chId) {

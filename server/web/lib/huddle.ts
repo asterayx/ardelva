@@ -93,25 +93,29 @@ export const HuddleAPI = {
     }),
   decline: (orgId: string, chId: string, meetingId: string) =>
     api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/decline`), {}),
-  leave: (orgId: string, chId: string, meetingId: string) =>
-    api<{ ok: boolean; ended?: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/leave`), {}),
+  leave: (orgId: string, chId: string, meetingId: string, rtcIdentity?: string) =>
+    api<{ ok: boolean; ended?: boolean; stale?: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/leave`), {
+      ...(rtcIdentity ? { rtcIdentity } : {}),
+    }),
   end: (orgId: string, chId: string, meetingId: string) =>
     api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/end`), {}),
   kick: (orgId: string, chId: string, meetingId: string, actorId: string) =>
     api<{ ok: boolean; meeting?: ImMeetingSummary | null }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/kick`), { actorId }),
-  heartbeat: (orgId: string, chId: string, meetingId: string) =>
-    api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/heartbeat`), {}),
+  heartbeat: (orgId: string, chId: string, meetingId: string, rtcIdentity?: string) =>
+    api<{ ok: boolean; stale?: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/heartbeat`), {
+      ...(rtcIdentity ? { rtcIdentity } : {}),
+    }),
   claimScreenShare: (orgId: string, chId: string, meetingId: string, force = false, rtcIdentity?: string) =>
     api<{ ok?: boolean; meeting?: ImMeetingSummary; conflict?: boolean; currentSharerId?: string; currentSharerName?: string }>(
       "POST",
       base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/claim`),
       { platform: detectRtcPlatform(), force, ...(rtcIdentity ? { rtcIdentity } : {}) },
     ),
-  releaseScreenShare: (orgId: string, chId: string, meetingId: string) =>
-    api<{ ok: boolean }>(
+  releaseScreenShare: (orgId: string, chId: string, meetingId: string, rtcIdentity?: string) =>
+    api<{ ok: boolean; stale?: boolean }>(
       "POST",
       base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/release`),
-      {},
+      { ...(rtcIdentity ? { rtcIdentity } : {}) },
     ),
   publishSummary: (orgId: string, chId: string, meetingId: string, body: { title: string; noteRef?: string | null; excerpt?: string }) =>
     api<{ ok: boolean; message: ImMessage }>(
@@ -215,12 +219,12 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
     // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
     const res = await HuddleAPI.join(orgId, chId, meetingId, answerTicket);
     if (answerTicket && isCallCancelled(meetingId)) {
-      await HuddleAPI.leave(orgId, chId, meetingId).catch(() => undefined);
+      await HuddleAPI.leave(orgId, chId, meetingId, res.rtc.identity).catch(() => undefined);
       throw new Error(t("通话接听已超时取消"));
     }
     const currentPrev = get().activeCall;
     if (currentPrev && currentPrev.meeting.id !== res.meeting.id) {
-      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id).catch(() => undefined);
+      await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
     }
     shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
     set((s) => ({
@@ -263,7 +267,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => ({
     if (!cur) return;
     shellHuddle(false);
     set({ activeCall: null, screenShareRevoked: null });
-    await HuddleAPI.leave(cur.orgId, cur.channelId, cur.meeting.id).catch(() => undefined);
+    await HuddleAPI.leave(cur.orgId, cur.channelId, cur.meeting.id, cur.rtc.identity).catch(() => undefined);
   },
 
   async endCall() {

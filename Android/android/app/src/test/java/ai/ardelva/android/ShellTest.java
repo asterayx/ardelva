@@ -1,6 +1,7 @@
 package ai.ardelva.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
@@ -131,19 +132,28 @@ public class ShellTest {
 
     @Test
     public void intentOpenPathRoutesAssistantInboxAndRejectsExternalRedirects() {
-        // R3-P1-03：审批箱推送直达 /team/<orgId>/contacts，不跳转到原 DM 频道
+        // R3-P1-03 / R5-P1-06：审批箱推送直达 /team/<orgId>/contacts?inbox=<inboxId>，绝不跳转到原 DM 频道
         assertEquals(
             "/team/o-123/contacts",
             Shell.intentOpenPath(null, "assistant_inbox", null, "o-123", "dm-secret")
         );
         assertEquals(
-            "/team/o-123/contacts",
-            Shell.intentOpenPath(null, "assistant_inbox", "/team/o-123/contacts", "o-123", "dm-secret")
+            "/team/o-123/contacts?inbox=ib_42",
+            Shell.intentOpenPath(null, "assistant_inbox", null, "o-123", "dm-secret", "ib_42")
+        );
+        assertEquals(
+            "/team/o-123/contacts?inbox=ib_42",
+            Shell.intentOpenPath(null, "assistant_inbox", "/team/o-123/contacts", "o-123", "dm-secret", "ib_42")
+        );
+        // 即使 rawPath 误带 /c/ 原 DM 频道，assistant_inbox 也强制回退到审批箱路径
+        assertEquals(
+            "/team/o-123/contacts?inbox=ib_42",
+            Shell.intentOpenPath(null, "assistant_inbox", "/team/o-123/c/dm-secret", "o-123", "dm-secret", "ib_42")
         );
         // 恶意站外路径回退到安全审批箱路径
         assertEquals(
-            "/team/o-123/contacts",
-            Shell.intentOpenPath(null, "assistant_inbox", "https://evil.example/phish", "o-123", "dm-secret")
+            "/team/o-123/contacts?inbox=ib_42",
+            Shell.intentOpenPath(null, "assistant_inbox", "https://evil.example/phish", "o-123", "dm-secret", "ib_42")
         );
         assertEquals(
             "/team/o-123/contacts",
@@ -159,5 +169,15 @@ public class ShellTest {
             Shell.intentOpenPath("/team/o-123/c/ch-9?acceptMeeting=mt-1", "call_invite", null, "o-123", "ch-9")
         );
         assertNull(Shell.intentOpenPath(null, null, null, null, null));
+    }
+
+    @Test
+    public void callHandledSuppressesOutOfOrderCallInvite() {
+        DeviceTools.clearHandledMeetingsForTest();
+        assertFalse(DeviceTools.isCallHandled("mt-ooo-1"));
+        DeviceTools.markCallHandled("mt-ooo-1");
+        assertTrue(DeviceTools.isCallHandled("mt-ooo-1"));
+        assertFalse(DeviceTools.isCallHandled("mt-other-2"));
+        DeviceTools.clearHandledMeetingsForTest();
     }
 }

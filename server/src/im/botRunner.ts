@@ -280,20 +280,52 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
   opts.signal?.addEventListener("abort", onParentAbort, { once: true });
   if (opts.signal?.aborted) timeoutCtrl.abort();
 
+  const estimateTextTokens = (text: string): number => {
+    if (!text) return 0;
+    let ascii = 0;
+    let nonAscii = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) < 128) ascii++;
+      else nonAscii++;
+    }
+    return Math.ceil(ascii / 3) + Math.ceil(nonAscii * 1.5);
+  };
+  const estimateRequestInputTokens = (): number => {
+    let total = 32 + estimateTextTokens(system);
+    for (const m of messages) {
+      total += 8 + estimateTextTokens(m.text || "");
+      if (m.toolCalls?.length) {
+        for (const tc of m.toolCalls) {
+          total += 16 + estimateTextTokens(tc.name) + estimateTextTokens(tc.arguments || "");
+        }
+      }
+      if (m.toolName) {
+        total += 8 + estimateTextTokens(m.toolName);
+      }
+    }
+    for (const tool of tools) {
+      total += 24 + estimateTextTokens(tool.name) + estimateTextTokens(tool.description) + estimateTextTokens(JSON.stringify(tool.schema));
+    }
+    return total;
+  };
+
   try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (timeoutCtrl.signal.aborted) {
         return { text: finalText, mentions: [], inputTokens, outputTokens, aborted: true };
       }
-      // R4-P1-06：每次请求模型前严格计算剩余 Token 预算并约束本次请求 maxTokens，杜绝预算耗尽后再发新轮次超支
+      // R4-P1-06 / R5-P1-05：每次请求模型前先保守扣减本轮输入（system + messages + tools）预估占用，
+      // 再将本次请求 maxTokens 封顶到剩余可用输出额度，确保模型即使打满 maxTokens 也不超总预算
       const remainingBudget = maxTotalTokens - (inputTokens + outputTokens);
-      if (remainingBudget <= 0) {
+      const estimatedInput = estimateRequestInputTokens();
+      const availableOutput = remainingBudget - estimatedInput;
+      if (remainingBudget <= 0 || availableOutput <= 0) {
         finalText = (finalText || "（本次回复已达上下文 Token 上限，请缩小问题范围后重试）").trim();
         break;
       }
       let roundText = "";
       const baseMax = typeof opts.provider.maxTokens === "number" && opts.provider.maxTokens > 0 ? opts.provider.maxTokens : 2048;
-      const cappedMax = Math.max(1, Math.min(baseMax, remainingBudget));
+      const cappedMax = Math.max(1, Math.min(baseMax, availableOutput));
       const roundClient = cappedMax === opts.provider.maxTokens
         ? client
         : llmClient({ ...opts.provider, maxTokens: cappedMax }, opts.apiKey, "团队IM助手");
@@ -311,9 +343,17 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
           }
         },
       });
-      if (res.usage) {
+      if (res.usage && ((res.usage.input ?? 0) > 0 || (res.usage.output ?? 0) > 0)) {
         inputTokens += res.usage.input ?? 0;
         outputTokens += res.usage.output ?? 0;
+      } else {
+        // R5-P1-05：上游未返回 usage 时按保守估算记账，防止绕过总预算上限
+        inputTokens += estimatedInput;
+        const toolOutEst = (res.toolCalls ?? []).reduce(
+          (acc, tc) => acc + 16 + estimateTextTokens(tc.name) + estimateTextTokens(tc.arguments || ""),
+          0,
+        );
+        outputTokens += Math.max(1, estimateTextTokens(res.text || roundText) + toolOutEst);
       }
       if (timeoutCtrl.signal.aborted) {
         return { text: res.text || roundText || finalText, mentions: [], inputTokens, outputTokens, aborted: true };
@@ -324,6 +364,8 @@ export async function runImBotTurn(opts: RunImBotOptions): Promise<RunImBotResul
         finalText = (res.text || roundText || res.notice || (calls.length ? "（本次回复已达上下文 Token 上限，请缩小问题范围后重试）" : "")).trim();
         break;
       }
+
+      if (res.text || roundText) finalText = (res.text || roundText).trim();
 
       // 记录助手消息（带 toolCalls）
       messages.push({

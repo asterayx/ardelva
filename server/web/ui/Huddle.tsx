@@ -337,7 +337,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     const refresh = () => { if (alive) rebuildTracks(room); };
     const onLocalUnpub = (pub: LocalTrackPublication) => {
       if (pub.source === Track.Source.ScreenShare) {
-        void HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
+        void HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).catch(() => undefined);
       }
       refresh();
     };
@@ -379,7 +379,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
         reportNativeCallResult(call.meeting.id, true);
         // 仅在真正连接成功后启动 30 秒续租心跳
         hb = window.setInterval(() => {
-          void HuddleAPI.heartbeat(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
+          void HuddleAPI.heartbeat(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).catch(() => undefined);
         }, 30_000);
         await room.localParticipant.setMicrophoneEnabled(true)
           .then(() => {
@@ -470,7 +470,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     if (!room || !canShare) return;
     if (screenOn) {
       await room.localParticipant.setScreenShareEnabled(false).catch(() => undefined);
-      await HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
+      await HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).catch(() => undefined);
       rebuildTracks(room);
       return;
     }
@@ -497,7 +497,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       await room.localParticipant.setScreenShareEnabled(true, { audio: false });
       rebuildTracks(room);
     } catch (e) {
-      await HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id).catch(() => undefined);
+      await HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).catch(() => undefined);
       const msg = errorText(e);
       if (!/NotAllowedError|Permission denied|cancel/i.test(msg)) toast(msg);
     }

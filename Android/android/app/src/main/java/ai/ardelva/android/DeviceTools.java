@@ -268,10 +268,49 @@ public final class DeviceTools {
         );
     }
 
+    /** R5-P1-06：短期已处理通话记录（5 分钟 TTL），防止停铃先到、来电邀请后到时再次响铃 */
+    private static final long HANDLED_CALL_TTL_MS = 5 * 60_000L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> handledMeetings =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void markCallHandled(String meetingId) {
+        if (meetingId == null || meetingId.trim().isEmpty()) return;
+        long now = System.currentTimeMillis();
+        pruneHandledMeetings(now);
+        handledMeetings.put(meetingId.trim(), now + HANDLED_CALL_TTL_MS);
+    }
+
+    public static boolean isCallHandled(String meetingId) {
+        if (meetingId == null || meetingId.trim().isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        Long exp = handledMeetings.get(meetingId.trim());
+        if (exp == null) return false;
+        if (exp <= now) {
+            handledMeetings.remove(meetingId.trim(), exp);
+            return false;
+        }
+        return true;
+    }
+
+    static void clearHandledMeetingsForTest() {
+        handledMeetings.clear();
+    }
+
+    private static void pruneHandledMeetings(long now) {
+        if (handledMeetings.size() < 64) return;
+        handledMeetings.entrySet().removeIf(e -> e.getValue() <= now);
+    }
+
     /** 系统通知；path 不为空时点通知打开服务器网页上的这个页面 */
     public static void notify(Context c, String title, String body, String path) {
         String ch = (path != null && path.startsWith("/team/")) ? CHANNEL_IM : CHANNEL_RUNS;
-        post(c, ch, ids.incrementAndGet(), title, body, path, false);
+        post(c, ch, ids.incrementAndGet(), title, body, path, false, true);
+    }
+
+    /** R5-P1-06：后台 FCM 接收路径安全降级——通知权限被拒时静默跳过而非抛出未捕获异常崩溃服务 */
+    public static boolean notifySilently(Context c, String title, String body, String path) {
+        String ch = (path != null && path.startsWith("/team/")) ? CHANNEL_IM : CHANNEL_RUNS;
+        return post(c, ch, ids.incrementAndGet(), title, body, path, false, false);
     }
 
     /** 团队 Huddle 来电高优先级通知，点击直达对应会话接听 */
@@ -280,13 +319,25 @@ public final class DeviceTools {
     }
 
     public static void notifyCall(Context c, String title, String body, String path, String meetingId) {
+        if (isCallHandled(meetingId)) return;
         int id = (meetingId != null && !meetingId.isEmpty()) ? callNotificationId(meetingId) : ids.incrementAndGet();
-        post(c, CHANNEL_CALLS, id, title, body, path, true);
+        post(c, CHANNEL_CALLS, id, title, body, path, true, true);
+    }
+
+    public static boolean notifyCallSilently(Context c, String title, String body, String path, String meetingId) {
+        if (isCallHandled(meetingId)) return false;
+        int id = (meetingId != null && !meetingId.isEmpty()) ? callNotificationId(meetingId) : ids.incrementAndGet();
+        return post(c, CHANNEL_CALLS, id, title, body, path, true, false);
     }
 
     public static void cancelCallNotification(Context c, String meetingId) {
         if (meetingId == null || meetingId.isEmpty()) return;
-        NotificationManagerCompat.from(c).cancel(callNotificationId(meetingId));
+        markCallHandled(meetingId);
+        try {
+            NotificationManagerCompat.from(c).cancel(callNotificationId(meetingId));
+        } catch (SecurityException ignored) {
+            // 通知权限被拒时安全降级
+        }
     }
 
     private static int callNotificationId(String meetingId) {
@@ -296,7 +347,7 @@ public final class DeviceTools {
     private static final String CHANNEL_IM = "im";
     private static final String CHANNEL_CALLS = "calls";
 
-    private static void post(Context c, String channel, int id, String title, String body, String path, boolean isCall) {
+    private static boolean post(Context c, String channel, int id, String title, String body, String path, boolean isCall, boolean throwOnDenied) {
         ensureChannels(c);
         Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (path != null) open.putExtra(MainActivity.EXTRA_OPEN_PATH, path);
@@ -315,8 +366,12 @@ public final class DeviceTools {
         }
         try {
             NotificationManagerCompat.from(c).notify(id, n.build());
+            return true;
         } catch (SecurityException e) {
-            throw new IllegalStateException("没有通知权限：请在系统设置里允许 Ardelva 发通知");
+            if (throwOnDenied) {
+                throw new IllegalStateException("没有通知权限：请在系统设置里允许 Ardelva 发通知");
+            }
+            return false;
         }
     }
 
@@ -345,7 +400,7 @@ public final class DeviceTools {
         @Override
         public void onReceive(Context c, Intent i) {
             try {
-                post(c, CHANNEL_REMINDERS, i.getIntExtra("id", ids.incrementAndGet()), i.getStringExtra("title"), i.getStringExtra("body"), null, false);
+                post(c, CHANNEL_REMINDERS, i.getIntExtra("id", ids.incrementAndGet()), i.getStringExtra("title"), i.getStringExtra("body"), null, false, true);
             } catch (Exception ignored) {
                 // 没有通知权限时什么也做不了
             }
