@@ -17,8 +17,39 @@ import type {
 const base = (orgId: string, path: string) => `/o/${encodeURIComponent(orgId)}/im${path}`;
 const channelPath = (orgId: string, chId: string) => `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(chId)}`;
 
+export interface NativeHuddleBridgeInfo {
+  supported: boolean;
+  platform: ImClientPlatform;
+  canScreenShare: boolean;
+}
+
+/** Apple 原生 LiveKit 媒体桥（Mac Catalyst 与 iOS App 注入），存在时媒体层由 Swift LiveKit 接管 */
+export function getNativeHuddleBridge(): NativeHuddleBridgeInfo | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as unknown as { __ardelvaNativeHuddle?: NativeHuddleBridgeInfo }).__ardelvaNativeHuddle;
+  if (!bridge || !bridge.supported) return null;
+  return bridge;
+}
+
+export function postNativeHuddle(message: Record<string, unknown>): boolean {
+  if (!getNativeHuddleBridge()) return false;
+  try {
+    const webkit = (window as unknown as {
+      webkit?: { messageHandlers?: { ardelvaNativeHuddle?: { postMessage(msg: unknown): void } } };
+    }).webkit;
+    const handler = webkit?.messageHandlers?.ardelvaNativeHuddle;
+    if (!handler) return false;
+    handler.postMessage(message);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function detectRtcPlatform(): ImClientPlatform {
   if (typeof window === "undefined") return "desktop";
+  const nativeBridge = getNativeHuddleBridge();
+  if (nativeBridge) return nativeBridge.platform;
   if (window.ardelvaShell?.platform === "android") return "mobile";
   if (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) return "mobile";
   if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 820px)").matches && window.matchMedia("(pointer: coarse)").matches) {
@@ -29,6 +60,8 @@ export function detectRtcPlatform(): ImClientPlatform {
 
 /** 仅桌面端支持发起纯画面屏幕/窗口共享（D4/D13） */
 export function canStartScreenShare(): boolean {
+  const nativeBridge = getNativeHuddleBridge();
+  if (nativeBridge) return nativeBridge.platform === "desktop" && nativeBridge.canScreenShare;
   if (detectRtcPlatform() !== "desktop") return false;
   return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 }
@@ -235,6 +268,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       const prev = get().activeCall;
       if (prev && prev.channelId === chId) {
         set({ activeCall: { ...prev, minimized: false } });
+        postNativeHuddle({ action: "maximize", meetingId: prev.meeting.id });
         return;
       }
       // NEW-P0-02：先向服务端校验并创建新通话，成功后再离开旧通话，防止失败请求误断当前进行中的通话
@@ -273,6 +307,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       const prev = get().activeCall;
       if (prev && prev.meeting.id === meetingId) {
         set({ activeCall: { ...prev, minimized: false } });
+        postNativeHuddle({ action: "maximize", meetingId: prev.meeting.id });
         return;
       }
       // NEW-P0-02：先完成服务端 join 与票据核验，成功后再离开旧通话，拒绝未授权或无效链接中断当前通话
@@ -349,7 +384,12 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
     },
 
     setMinimized(minimized) {
-      set((s) => (s.activeCall ? { activeCall: { ...s.activeCall, minimized } } : s));
+      const cur = get().activeCall;
+      if (!cur) return;
+      set({ activeCall: { ...cur, minimized } });
+      if (!minimized) {
+        postNativeHuddle({ action: "maximize", meetingId: cur.meeting.id });
+      }
     },
 
     clearActiveCall() {

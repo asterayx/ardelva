@@ -20,7 +20,16 @@ import {
 } from "lucide-react";
 import { APIError } from "../lib/api";
 import { t } from "../lib/i18n";
-import { HuddleAPI, canStartScreenShare, isCallCancelled, reportNativeCallResult, useHuddleStore, type ActiveHuddle } from "../lib/huddle";
+import {
+  HuddleAPI,
+  canStartScreenShare,
+  getNativeHuddleBridge,
+  isCallCancelled,
+  postNativeHuddle,
+  reportNativeCallResult,
+  useHuddleStore,
+  type ActiveHuddle,
+} from "../lib/huddle";
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
@@ -693,12 +702,199 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   );
 }
 
+/** Apple 原生 LiveKit 媒体桥会话（Mac Catalyst + iOS）：
+ *  - Web 继续负责服务端鉴权、30s 心跳续租、屏幕共享单人锁校验、退房/结束会议与 WS 状态同步（SSOT）；
+ *  - Swift NativeHuddleManager 负责 LiveKit 媒体连接、音视频渲染与 Mac Catalyst ScreenCaptureKit 纯画面共享。 */
+function NativeHuddleBridgeSession({ call }: { call: ActiveHuddle }) {
+  const leaveCall = useHuddleStore((s) => s.leaveCall);
+  const endCall = useHuddleStore((s) => s.endCall);
+  const screenShareRevoked = useHuddleStore((s) => s.screenShareRevoked);
+
+  const myActorId = call.rtc.identity.split("#")[0];
+  const canEndAll = call.meeting.kind === "group_meeting" && call.meeting.startedBy === myActorId;
+  const joinedCount = Math.max(1, call.meeting.participants.filter((p) => p.state === "joined").length);
+  const canShare = canStartScreenShare() && call.rtc.canScreenShare;
+  const startedAt = call.meeting.startedAt || call.meeting.createdAt;
+  const latestCallRef = useRef(call);
+  latestCallRef.current = call;
+
+  // 建立原生 LiveKit 会话并监听原生事件回传
+  useEffect(() => {
+    let alive = true;
+    let hb: number | null = null;
+    const stopHeartbeat = () => {
+      if (hb !== null) {
+        clearInterval(hb);
+        hb = null;
+      }
+    };
+
+    const onNativeEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, unknown> | undefined>).detail;
+      if (!detail || detail.meetingId !== call.meeting.id) return;
+      const type = String(detail.type ?? "");
+
+      if (type === "connected") {
+        stopHeartbeat();
+        if (!alive || isCallCancelled(call.meeting.id)) {
+          postNativeHuddle({ action: "disconnect", meetingId: call.meeting.id });
+          if (isCallCancelled(call.meeting.id)) {
+            void leaveCall();
+          }
+          return;
+        }
+        hb = window.setInterval(() => {
+          void HuddleAPI.heartbeat(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).catch(() => undefined);
+        }, 30_000);
+        return;
+      }
+
+      if (type === "error") {
+        stopHeartbeat();
+        if (typeof detail.error === "string" && detail.error.trim()) {
+          toast(detail.error);
+        }
+        return;
+      }
+
+      if (type === "disconnected") {
+        stopHeartbeat();
+        void leaveCall();
+        return;
+      }
+
+      if (type === "endAll") {
+        stopHeartbeat();
+        void endCall();
+        return;
+      }
+
+      if (type === "minimized") {
+        const minimized = Boolean(detail.minimized);
+        useHuddleStore.setState((s) => (
+          s.activeCall && s.activeCall.meeting.id === call.meeting.id
+            ? { activeCall: { ...s.activeCall, minimized } }
+            : s
+        ));
+        return;
+      }
+
+      if (type === "claimScreenShare") {
+        const requestId = String(detail.requestId ?? "");
+        const force = Boolean(detail.force);
+        if (!requestId) return;
+        void (async () => {
+          try {
+            await HuddleAPI.claimScreenShare(call.orgId, call.channelId, call.meeting.id, force, call.rtc.identity);
+            postNativeHuddle({
+              action: "screenShareClaimResult",
+              meetingId: call.meeting.id,
+              requestId,
+              ok: true,
+              conflict: false,
+            });
+          } catch (e) {
+            if (e instanceof APIError && e.status === 409) {
+              const sharer = latestCallRef.current.meeting.screenSharerName || t("其他成员");
+              postNativeHuddle({
+                action: "screenShareClaimResult",
+                meetingId: call.meeting.id,
+                requestId,
+                ok: false,
+                conflict: true,
+                currentSharerName: sharer,
+              });
+            } else {
+              postNativeHuddle({
+                action: "screenShareClaimResult",
+                meetingId: call.meeting.id,
+                requestId,
+                ok: false,
+                conflict: false,
+                error: errorText(e),
+              });
+            }
+          }
+        })();
+        return;
+      }
+
+      if (type === "releaseScreenShare") {
+        void HuddleAPI.releaseScreenShare(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).catch(() => undefined);
+      }
+    };
+
+    window.addEventListener("ardelva-native-huddle", onNativeEvent);
+
+    postNativeHuddle({
+      action: "connect",
+      meetingId: call.meeting.id,
+      orgId: call.orgId,
+      channelId: call.channelId,
+      channelName: call.channelName,
+      kind: call.meeting.kind,
+      status: call.meeting.status,
+      initialVideo: call.initialVideo,
+      canScreenShare: canShare,
+      canEndAll,
+      rtcUrl: call.rtc.url,
+      rtcToken: call.rtc.token,
+      rtcIdentity: call.rtc.identity,
+      startedAt,
+      participantCount: joinedCount,
+      screenSharerName: call.meeting.screenSharerName ?? "",
+    });
+
+    return () => {
+      alive = false;
+      stopHeartbeat();
+      window.removeEventListener("ardelva-native-huddle", onNativeEvent);
+      postNativeHuddle({ action: "disconnect", meetingId: call.meeting.id });
+    };
+  }, [call.orgId, call.channelId, call.channelName, call.meeting.id, call.rtc.url, call.rtc.token, call.rtc.identity, call.initialVideo, canShare, leaveCall, endCall]);
+
+  // 同步服务端会议状态与人数更新到原生界面
+  useEffect(() => {
+    const mePart = call.meeting.participants.find((p) => p.actorId === myActorId);
+    if (
+      call.meeting.status === "ended"
+      || call.meeting.status === "missed"
+      || call.meeting.status === "declined"
+      || mePart?.state === "kicked"
+    ) {
+      postNativeHuddle({ action: "disconnect", meetingId: call.meeting.id });
+      return;
+    }
+    postNativeHuddle({
+      action: "updateMeta",
+      meetingId: call.meeting.id,
+      status: call.meeting.status,
+      participantCount: joinedCount,
+      screenSharerName: call.meeting.screenSharerName ?? "",
+      canEndAll,
+    });
+  }, [call.meeting.id, call.meeting.status, call.meeting.participants, call.meeting.screenSharerName, joinedCount, canEndAll, myActorId]);
+
+  // 被他人抢占屏幕共享时通知原生立即停止采集并取消推流
+  useEffect(() => {
+    if (!screenShareRevoked || screenShareRevoked.meetingId !== call.meeting.id) return;
+    postNativeHuddle({
+      action: "screenShareRevoked",
+      meetingId: call.meeting.id,
+      by: screenShareRevoked.by,
+    });
+  }, [screenShareRevoked, call.meeting.id]);
+
+  return null;
+}
+
 export function HuddleOverlay() {
   const incomingCall = useHuddleStore((s) => s.incomingCall);
   const activeCall = useHuddleStore((s) => s.activeCall);
   const acceptIncoming = useHuddleStore((s) => s.acceptIncoming);
   const declineIncoming = useHuddleStore((s) => s.declineIncoming);
   const [busy, setBusy] = useState(false);
+  const useNativeHuddle = !!getNativeHuddleBridge();
 
   return (
     <>
@@ -738,7 +934,10 @@ export function HuddleOverlay() {
           </div>
         </div>
       )}
-      {activeCall && <ActiveHuddleSession call={activeCall} />}
+      {activeCall && (useNativeHuddle
+        ? <NativeHuddleBridgeSession call={activeCall} />
+        : <ActiveHuddleSession call={activeCall} />
+      )}
     </>
   );
 }

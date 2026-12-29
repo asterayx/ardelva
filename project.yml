@@ -15,6 +15,10 @@ packages:
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath
     exactVersion: 1.8.0
+  # 团队 Huddle 音视频原生 WebRTC（解决 Mac Catalyst WKWebView 无 WebRTC，同时提升 iOS 通话稳定性）
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift
+    from: 2.21.0
 
 # 本机签名：开发团队写在 Local.xcconfig（不提交，见 Local.xcconfig.example），重新生成工程后不用再选 Team
 configFiles:
@@ -134,6 +138,8 @@ targets:
       - package: SwiftMarkdown
         product: Markdown
       - package: SwiftMath
+      - package: LiveKit
+        product: LiveKit
     entitlements:
       path: Ardelva/Ardelva.entitlements
       properties:
@@ -141,10 +147,11 @@ targets:
           - group.com.ardelva.app
         # 云端模式的推送通知（发布到 App Store / TestFlight 时 Xcode 会自动改为 production）
         aps-environment: development
-        # 以下只对 Mac 版（Catalyst）生效，iOS 忽略：Mac App 必须开 App Sandbox，再按需打开网络、麦克风、日历、位置、用户选的文件
+        # 以下只对 Mac 版（Catalyst）生效，iOS 忽略：Mac App 必须开 App Sandbox，再按需打开网络、麦克风、摄像头、日历、位置、用户选的文件
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
         com.apple.security.personal-information.calendars: true
         com.apple.security.personal-information.location: true
         com.apple.security.files.user-selected.read-write: true

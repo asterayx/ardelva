@@ -59,9 +59,11 @@ struct TeamCallBar: View {
     let selection: SidebarItem
     let open: () -> Void
     private let host = TeamWebHost.shared
+    private let huddle = NativeHuddleManager.shared
 
     var body: some View {
-        if selection != .team, let name = host.ring ?? host.call {
+        let displayName = host.ring ?? (huddle.session == nil ? host.call : nil)
+        if selection != .team, let name = displayName {
             Button(action: open) {
                 HStack(spacing: 8) {
                     Image(systemName: host.ring != nil ? "phone.arrow.down.left.fill" : "phone.fill")
@@ -241,6 +243,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     /// 关掉网页，会话 Cookie 和缓存随非持久的 DataStore 一起销毁
     private func close() {
         bootstrapTask?.cancel()
+        NativeHuddleManager.shared.disconnectAll(notifyWeb: false)
         if let webView {
             webView.stopLoading()
             webView.configuration.userContentController.removeAllScriptMessageHandlers()
@@ -265,9 +268,12 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.userContentController.add(WeakScriptMessageHandler(self), name: "ardelvaCallResult")
         cfg.userContentController.add(WeakScriptMessageHandler(self), name: "ardelvaTeam")
-        // 告诉网页它在 App 里：不画自己的底部图标和主菜单（server/web/lib/teamEmbed.ts）
+        cfg.userContentController.add(WeakScriptMessageHandler(self), name: "ardelvaNativeHuddle")
+        // 告诉网页它在 App 里：不画自己的底部图标和主菜单（server/web/lib/teamEmbed.ts），并启用原生 LiveKit Huddle 媒体桥
+        let nativePlatform = NativeHuddleManager.rtcPlatform
+        let nativeScreenShare = NativeHuddleManager.platformSupportsScreenShare
         cfg.userContentController.addUserScript(WKUserScript(
-            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;",
+            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:true,platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare)};",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let wv = WKWebView(frame: UIScreen.main.bounds, configuration: cfg)
         wv.isOpaque = false
@@ -314,10 +320,20 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         webView.evaluateJavaScript("window.ardelvaTeamHidden=\(hidden);if(window.ardelvaTeamEmbed)window.ardelvaTeamEmbed.menu=\(hasMenu);window.dispatchEvent(new Event('ardelva-team-visible'))")
     }
 
+    private func dispatchNativeHuddleEvent(_ payload: [String: Any]) {
+        guard bootstrapped, let webView, Self.originOf(webView.url) == serverOrigin else { return }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ardelva-native-huddle',{detail:\(jsonStr)}))")
+    }
+
     // MARK: 载入
 
     private override init() {
         super.init()
+        NativeHuddleManager.shared.onEvent = { [weak self] payload in
+            self?.dispatchNativeHuddleEvent(payload)
+        }
         cancelObserver = NotificationCenter.default.addObserver(
             forName: CallManager.callAnswerCancelledNotification,
             object: nil,
@@ -348,6 +364,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     private func handleCallCancelled(meetingId: String) {
         if cancelledMeetings.count > 128 { cancelledMeetings.removeAll() }
         cancelledMeetings.insert(meetingId)
+        NativeHuddleManager.shared.disconnect(meetingId: meetingId, notifyWeb: false)
         if let pending = pendingPath {
             let cleaned = sanitizeCancelledPath(pending)
             pendingPath = cleaned == pending ? pending : nil
@@ -370,6 +387,27 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let unread = (body?["unread"] as? NSNumber)?.intValue ?? 0
         let call = body?["call"] as? String
         let ring = body?["ring"] as? String
+        // Native Huddle 桥字段在非隔离边界先抽取为值类型，避免跨并发域传递 [String: Any]
+        let action = body?["action"] as? String ?? ""
+        let orgId = body?["orgId"] as? String ?? ""
+        let channelId = body?["channelId"] as? String ?? ""
+        let channelName = body?["channelName"] as? String ?? ""
+        let kind = body?["kind"] as? String ?? "group_meeting"
+        let status = body?["status"] as? String
+        let initialVideo = body?["initialVideo"] as? Bool ?? false
+        let canScreenShare = body?["canScreenShare"] as? Bool ?? false
+        let canEndAll = body?["canEndAll"] as? Bool
+        let rtcUrl = body?["rtcUrl"] as? String ?? ""
+        let rtcToken = body?["rtcToken"] as? String ?? ""
+        let rtcIdentity = body?["rtcIdentity"] as? String ?? ""
+        let startedAtMs = (body?["startedAt"] as? NSNumber)?.doubleValue
+        let participantCount = (body?["participantCount"] as? NSNumber)?.intValue
+        let screenSharerName = body?["screenSharerName"] as? String
+        let revokedBy = body?["by"] as? String ?? ""
+        let requestId = body?["requestId"] as? String ?? ""
+        let conflict = body?["conflict"] as? Bool ?? false
+        let currentSharerName = body?["currentSharerName"] as? String
+        let errorMsg = body?["error"] as? String
         Task { @MainActor [weak self] in
             guard let self, isMainFrame,
                   let expectedOrigin = self.serverOrigin,
@@ -383,6 +421,64 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                 self.unread = unread
                 self.call = call
                 self.ring = ring
+            } else if name == "ardelvaNativeHuddle" {
+                switch action {
+                case "connect":
+                    guard !meetingId.isEmpty, !rtcUrl.isEmpty, !rtcToken.isEmpty else { return }
+                    let startedAt = startedAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? Date()
+                    let session = NativeHuddleSession(
+                        meetingId: meetingId,
+                        orgId: orgId,
+                        channelId: channelId,
+                        channelName: channelName.isEmpty ? String(localized: "音视频通话") : channelName,
+                        kind: kind,
+                        status: status ?? "active",
+                        initialVideo: initialVideo,
+                        canScreenShare: canScreenShare,
+                        canEndAll: canEndAll ?? false,
+                        rtcUrl: rtcUrl,
+                        rtcToken: rtcToken,
+                        rtcIdentity: rtcIdentity,
+                        startedAt: startedAt,
+                        serverParticipantCount: participantCount ?? 1,
+                        screenSharerName: screenSharerName
+                    )
+                    NativeHuddleManager.shared.connect(session)
+                case "updateMeta":
+                    guard !meetingId.isEmpty else { return }
+                    NativeHuddleManager.shared.updateMeta(
+                        meetingId: meetingId,
+                        status: status,
+                        participantCount: participantCount,
+                        screenSharerName: screenSharerName,
+                        canEndAll: canEndAll
+                    )
+                case "disconnect":
+                    NativeHuddleManager.shared.disconnect(
+                        meetingId: meetingId.isEmpty ? nil : meetingId,
+                        notifyWeb: false
+                    )
+                case "maximize":
+                    NativeHuddleManager.shared.setMinimized(
+                        false,
+                        meetingId: meetingId.isEmpty ? nil : meetingId,
+                        notifyWeb: false
+                    )
+                case "screenShareRevoked":
+                    guard !meetingId.isEmpty else { return }
+                    NativeHuddleManager.shared.handleScreenShareRevoked(meetingId: meetingId, by: revokedBy)
+                case "screenShareClaimResult":
+                    guard !requestId.isEmpty else { return }
+                    NativeHuddleManager.shared.resolveScreenShareClaim(
+                        requestId: requestId,
+                        ok: ok,
+                        conflict: conflict,
+                        currentSharerName: currentSharerName,
+                        error: errorMsg
+                    )
+                default:
+                    break
+                }
             }
         }
     }
@@ -515,6 +611,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
     /// 系统收回了网页进程（内存紧张）：页面会变成空白，重新打开
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NativeHuddleManager.shared.disconnectAll(notifyWeb: false)
         call = nil
         ring = nil
         path = "/team"
