@@ -219,6 +219,11 @@ export async function reusable(tree,mode,{request=api,repository=process.env.GIT
   }
   return false;
 }
+// 正式发布：demo → master 的发布 PR 已经对合并后的代码树跑过全部检查。合并后推送到 master、手动发布时，
+// 同一棵树不再重跑（reusable 核对仓库、代码树、工作流和成功的汇总任务）；树不同、记录缺失或过期时照常全测。
+// 每晚的全量检查和其他分支不复用。
+export const releaseReuse=({event,ref,forceFull})=>
+  (event==='push'||event==='workflow_dispatch') && ref==='refs/heads/master' && String(forceFull)!=='true';
 function prMode(base,paths) {
   return checkScope(paths,paths.includes(commands) ? commandDiff(base) : null);
 }
@@ -262,6 +267,13 @@ async function main() {
       plan={mode:event.pull_request.base.ref==='demo'?prMode(base,paths):'full',publish:false};
     } else plan={mode:'full',publish:false};
     reason=process.env.GITHUB_EVENT_NAME==='pull_request'?'PR changed-file classification':'Full verification for '+process.env.GITHUB_EVENT_NAME;
+    plan.reused=false;
+    if(process.env.GH_TOKEN && releaseReuse({event:process.env.GITHUB_EVENT_NAME,ref:process.env.GITHUB_REF,forceFull:process.env.FORCE_FULL})) {
+      try {
+        plan.reused=await reusable(tree,'full');
+        if(plan.reused)reason='Same tree already passed full verification';
+      } catch { reason+='; verification evidence unavailable, running checks'; }
+    }
   } else {
     const scheduled=process.env.GITHUB_EVENT_NAME==='schedule';
     let unknown=false;

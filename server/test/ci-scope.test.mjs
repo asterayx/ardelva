@@ -309,7 +309,7 @@ test('only PRs into demo take the selective path, nightly and production run eve
    writeFileSync(event,JSON.stringify({pull_request:{base:{sha:base,ref}}}));
    const script=fileURLToPath(new URL('../scripts/ci-scope.mjs',import.meta.url));
    const out=execFileSync(process.execPath,[script,'--pull-request'],{cwd,encoding:'utf8',env:{...process.env,
-    GITHUB_EVENT_PATH:event,GITHUB_EVENT_NAME:kind,GITHUB_OUTPUT:'',GITHUB_STEP_SUMMARY:''}});
+    GITHUB_EVENT_PATH:event,GITHUB_EVENT_NAME:kind,GITHUB_OUTPUT:'',GITHUB_STEP_SUMMARY:'',GH_TOKEN:'',GITHUB_REF:''}});
    const plan=JSON.parse(out);
    assert.equal(plan.revision,git('rev-parse','HEAD'));
    assert.equal(plan.publish,false);
@@ -350,4 +350,41 @@ test('Git comparison selects changed commands across the whole PR, including mix
   commit(commandFile,commandSource.replace('set -euo pipefail','set -eu'));
   assert.equal(run('demo').mode,'full');
  } finally {rmSync(cwd,{recursive:true,force:true});}
+});
+
+test('production reuses only a full verification of the same tree, from the release PR, on master',async()=>{
+ const {releaseReuse}=await import('../scripts/ci-scope.mjs');
+ const master='refs/heads/master';
+ for(const event of ['push','workflow_dispatch'])assert.equal(releaseReuse({event,ref:master}),true);
+ // 每晚全量、PR 自己、其他分支、明确要求全测时都不复用
+ assert.equal(releaseReuse({event:'schedule',ref:master}),false);
+ assert.equal(releaseReuse({event:'pull_request',ref:'refs/pull/1/merge'}),false);
+ assert.equal(releaseReuse({event:'workflow_dispatch',ref:'refs/heads/demo'}),false);
+ assert.equal(releaseReuse({event:'workflow_dispatch',ref:master,forceFull:'true'}),false);
+ assert.equal(releaseReuse({event:'workflow_dispatch',ref:master,forceFull:true}),false);
+
+ const repository='test/repo',tree='a'.repeat(40),head='b'.repeat(40);
+ const asked=[];
+ const request=(over={},actualTree=tree,conclusion='success')=>async path=>{
+  asked.push(path);
+  if(path.startsWith('actions/artifacts?'))return {artifacts:[{expired:false,workflow_run:{id:7}}]};
+  if(path==='actions/runs/7')return {id:7,head_repository:{full_name:repository},head_sha:head,path:'.github/workflows/server.yml',event:'pull_request',...over};
+  if(path.startsWith('git/commits/'))return {tree:{sha:actualTree}};
+  if(path.endsWith('/jobs?per_page=100'))return {jobs:[{name:'test',conclusion}]};
+  throw Error('unexpected request '+path);
+ };
+ assert.equal(await reusable(tree,'full',{repository,request:request()}),true);
+ // 只认全量记录：不会去找按改动选组的记录
+ assert.ok(asked.filter(p=>p.startsWith('actions/artifacts?')).every(p=>p.includes('verified-tree-'+tree+'-full')));
+ // master 上有发布 PR 里没有的提交（代码树不同）、检查没过、来自别的仓库：照常全测
+ assert.equal(await reusable(tree,'full',{repository,request:request({},'c'.repeat(40))}),false);
+ assert.equal(await reusable(tree,'full',{repository,request:request({},tree,'failure')}),false);
+ assert.equal(await reusable(tree,'full',{repository,request:request({head_repository:{full_name:'fork/repo'}})}),false);
+
+ const workflow=readFileSync(new URL('../../.github/workflows/server.yml',import.meta.url),'utf8');
+ // 复用时不跑矩阵，汇总任务仍要成功，发布仍依赖汇总任务和「只发布合并出来的最新 master」
+ assert.ok(workflow.includes("if: needs.scope.outputs.mode != 'policy' && needs.scope.outputs.reused != 'true'"));
+ assert.ok(workflow.includes('if [[ "$MODE" == policy || "$REUSED" == true ]]; then\n            [[ "$CHECKS" == skipped ]]'));
+ assert.match(workflow,/deploy:\n    needs: \[scope, test\]/);
+ assert.ok(workflow.includes('bash scripts/release-head.sh master'));
 });

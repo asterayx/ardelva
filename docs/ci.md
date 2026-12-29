@@ -60,6 +60,15 @@
 - 规则本身的测试在 `server/test/ci-scope.test.mjs`。
 - 合进 demo 时，同一棵代码树在 PR 上已经全部通过的检查直接复用，不重跑；每晚再对 demo 跑一次全部组。
 
+### 正式发布不重跑同一棵树
+
+`demo → master` 的发布 PR 会对合并后的代码树跑全部组。合并后推送到 master、以及手动运行 server 勾选 `deploy_production` 时，如果这棵树已经有通过的全量记录，就不再跑矩阵，直接到发布那一步（`ci-scope.mjs` 的 `releaseReuse` 和 `reusable`）。所以发布的顺序是：**等发布 PR 的 server 检查通过 → 合并 → 手动运行 server 勾选发布**，合并后约 5 分钟上线；以前同一棵树要在 PR、推送、发布时各跑一遍。
+
+- 只认同仓库、同一棵代码树、`server.yml` 或 `demo.yml` 的成功汇总任务、7 天内的全量记录。按改动选组的记录不算。
+- master 上有发布 PR 里没有的提交（代码树不同）、PR 的检查还没跑完就合并、记录查不到：照常跑全部组，不会跳过检查去发布。
+- 想重跑一遍：手动运行时勾选 `force_full`。每晚对 demo 的全量检查不复用。
+- 「只能发布由 `demo → master` 的 PR 合并出来的最新 master」（`scripts/release-head.sh`）不变。
+
 ## 推送前的本机快检
 
 `cd server && npm run precheck`（`scripts/precheck.mjs`，约半分钟）：类型检查、设计刻度、三端英文一致、测试登记、工具显示名、选组规则、App 内置网页和规则包没过期。这些是 CI 里最常因为小疏漏失败的几项，在 core 组里要排到几分钟后才报错。它不代替 CI：全部单元测试和浏览器测试仍在 CI 跑。
