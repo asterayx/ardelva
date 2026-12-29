@@ -9,7 +9,7 @@
 | `server.yml` | PR、推送 master、每晚、手动 | 服务器和网页的全部检查，按改动挑组（见下）；每晚对 demo 跑全部组；手动勾选后发布正式站 | 2–5 分钟一组，并行 |
 | `demo.yml` | 推送 demo、手动 | 同一套分组检查（和 PR 的结果相同时复用），通过后发布 demo.ardelva.com | 4 分钟 |
 | `server-group.yml` | 被上面两个调用 | 跑一组：`server/scripts/ci-checks.sh <组>` | — |
-| `visual.yml` | PR 改了 `server/web` | 截图对比：目标分支和 PR 各截 186 张，出「旧 \| 新 \| 差」三联图。只报告，不拦合并 | 约 9 分钟 |
+| `visual.yml` | PR 改了 `server/web` | 截图对比：目标分支和 PR 各截 186 张，出「旧 \| 新 \| 差」三联图。只报告，不拦合并。目标分支那一组按目标提交和截图脚本缓存，同一个提交只截一次 | 约 9 分钟（两组都截时） |
 | `performance.yml` | PR 改了服务器或网页、每晚、手动 | 性能门槛：放大规模的服务器 p95、网页首屏和交互、助理首字 | 2 分钟 |
 | `logic.yml` | PR 改了 App 逻辑、`styles.css`、共用对照用例 | Linux 上 `swift test`（JavaScriptCore 规则包、设计刻度） | 1 分钟 |
 | `apple.yml` | PR 改了 App | macOS 上编译和测试 iOS、Mac App | 5 分钟 |
@@ -22,7 +22,15 @@
 
 ## server 的分组
 
-`server/scripts/ci-checks.sh` 里每组一段，CI 每组一个独立的干净环境。web 和 session 组限时 8 分钟，其余 20 分钟。
+`server/scripts/ci-checks.sh` 里每组一段，CI 每组一个独立的干净环境。web 和 session 组限时 12 分钟，其余 20 分钟。
+
+浏览器测试的本机服务器（`test/embed/host.mjs` 的 `startDevServer`）在 CI 里用构建好的产物启动（`TEST_SERVER=built`，各组开头先 `npm run build`），不用 Vite 开发服务器：开发服务器要现场转换几百个源码模块，单线程，每个脚本慢两三倍，机器一忙等待就超时。有三种情况仍用开发服务器：
+
+- 脚本在页面里直接取源码模块（`import("/web/lib/…")`）：自动识别，不用写什么。
+- 其他离不开开发服务器的：`startDevServer(…, { source: true })` 并注明原因（例如要注入脚本，被构建产物的内容安全策略挡住）。
+- 本机直接跑一个脚本：默认就是开发服务器，改了代码不用构建。要和 CI 一样：`npm run build && TEST_SERVER=built node test/<脚本>`。
+
+构建产物模式下测试用的那份副本不带 Service Worker（有它在，`page.route` 拦不到页面的请求）；离线外壳由 `offline-cold-start.mjs` 单独测。
 
 | 组 | 内容 |
 |---|---|
@@ -50,6 +58,10 @@
 - 改了 `ci-checks.sh` 里某组的命令：跑那一组。
 - 规则本身的测试在 `server/test/ci-scope.test.mjs`。
 - 合进 demo 时，同一棵代码树在 PR 上已经全部通过的检查直接复用，不重跑；每晚再对 demo 跑一次全部组。
+
+## 推送前的本机快检
+
+`cd server && npm run precheck`（`scripts/precheck.mjs`，约半分钟）：类型检查、设计刻度、三端英文一致、测试登记、工具显示名、选组规则、App 内置网页和规则包没过期。这些是 CI 里最常因为小疏漏失败的几项，在 core 组里要排到几分钟后才报错。它不代替 CI：全部单元测试和浏览器测试仍在 CI 跑。
 
 ## 保证测试都有地方跑
 

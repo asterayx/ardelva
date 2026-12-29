@@ -3,13 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export function testWorkspace(vars) {
+/// built：用已经构建好的网页和 Worker（server/dist，npm run build）启动，不复制源码。
+export function testWorkspace(vars, { built = false } = {}) {
   // 测试账号、数据库和 R2 仅在临时目录中创建，不覆盖开发者的 .dev.vars 和本机数据。
   const root = fileURLToPath(new URL("../", import.meta.url));
   const cwd = mkdtempSync(join(tmpdir(), "ardelva-web-"));
   process.once("exit", () => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
-  for (const entry of ["core", "src", "web", "public", "index.html", "package.json", "tsconfig.json",
-    "tsconfig.web.json", "wrangler.jsonc", "sandbox/Dockerfile"]) {
+  for (const entry of built ? ["dist", ".wrangler/deploy", "package.json", "tsconfig.json", "wrangler.jsonc"]
+    : ["core", "src", "web", "public", "index.html", "package.json", "tsconfig.json",
+      "tsconfig.web.json", "wrangler.jsonc", "sandbox/Dockerfile"]) {
     cpSync(join(root, entry), join(cwd, entry), { recursive: true });
   }
   // 只共享依赖。并发运行不同的 Vite 测试时，各自优化的依赖不能相互覆盖。
@@ -21,5 +23,11 @@ export function testWorkspace(vars) {
   const defaults = /^ORG_CREATE=/m.test(vars) ? "" :
     /^DEFAULT_ORG=.+/m.test(vars) ? "ORG_CREATE=off\n" : "ORG_CREATE=anyone\n";
   writeFileSync(join(cwd, ".dev.vars"), defaults + vars);
+  // vite preview 读构建产物旁边的那一份
+  if (built) {
+    writeFileSync(join(cwd, "dist/ardelva_agent/.dev.vars"), defaults + vars);
+    // 和开发服务器一样不装 Service Worker：有它在，page.route 拦不到页面的请求。离线外壳由 offline-cold-start 单独测。
+    rmSync(join(cwd, "dist/client/sw.js"), { force: true });
+  }
   return cwd;
 }

@@ -6,7 +6,8 @@ import { createRequire } from "node:module";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
 const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
-const dev = await startDevServer(Number(process.env.WEB_PORT ?? 18798), "a11y-tester");
+// 检查脚本（axe）是注入到页面里的，构建产物带的内容安全策略不允许：用开发服务器
+const dev = await startDevServer(Number(process.env.WEB_PORT ?? 18798), "a11y-tester", {}, "", { source: true });
 const browser = await launchBrowser();
 try {
   // 到期日用今天和昨天：「今天到期」「已过期」的日期颜色每次都查到（写死日期时查到哪种要看哪天跑）

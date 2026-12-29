@@ -75,7 +75,7 @@ jobs:
           key: ${{ steps.browser.outputs.key }}
       - name: Run selected checks
         # Keep slow package mirrors out of the browser test time limit.
-        timeout-minutes: ${{ (inputs.group == 'web' || inputs.group == 'session') && 8 || 20 }}
+        timeout-minutes: ${{ (inputs.group == 'web' || inputs.group == 'session') && 12 || 20 }}
         run: |
           # GitHub mounts /github/home with the host user's UID. Firefox
           # requires HOME to belong to the current user inside the image.
