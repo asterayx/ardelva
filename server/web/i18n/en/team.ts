@@ -484,7 +484,6 @@ export const team: Record<string, string> = {
   "正在重连…": "Reconnecting…",
   "正在呼叫对方…": "Ringing…",
   "收起小窗": "Minimize",
-  "正在连接媒体房间…": "Connecting to media room…",
   "关闭摄像头": "Turn off camera",
   "开启摄像头": "Turn on camera",
   "停止共享": "Stop sharing",

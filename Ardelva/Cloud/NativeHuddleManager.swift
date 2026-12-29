@@ -172,6 +172,9 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     @ObservationIgnored private var sessionEpoch = 0
     @ObservationIgnored private var activeRoomMeetingId: String?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
+    /// 系统的麦克风权限框开着，等用户选
+    private(set) var askingMicrophone = false
+
     /// 连接、断开按顺序一个接一个做：共用一个 Room，前一个没收尾就开始下一个会互相打断
     @ObservationIgnored private var mediaTail: Task<Void, Never>?
     @ObservationIgnored private var retryTimeout: Task<Void, Never>?
@@ -777,7 +780,9 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         // 先问麦克风再连接：权限框开着时 WebRTC 的声音线程停在那里，约 15 秒后服务器会当作连接失败断开。
         // 不允许也照样连接（只听），提示由后面打开麦克风时给出
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            askingMicrophone = true
             _ = await AVCaptureDevice.requestAccess(for: .audio)
+            askingMicrophone = false
         }
         guard sessionEpoch == epoch, !Task.isCancelled else { return }
 

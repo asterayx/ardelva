@@ -632,7 +632,7 @@
 "%lld 人 · %@" = "%lld people · %@";
 "收起小窗" = "Minimize";
 "连接异常" = "Connection error";
-"正在连接媒体房间…" = "Connecting to media room…";
+"请先允许使用麦克风" = "Allow microphone access first";
 "接管屏幕共享" = "Take over screen sharing";
 "关闭摄像头" = "Turn off camera";
 "开启摄像头" = "Turn on camera";

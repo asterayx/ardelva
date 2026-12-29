@@ -660,7 +660,7 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
               {!slots.length && (
                 <div className="huddle-tile">
                   <span className="huddle-tile-avatar">{avatarLetter(call.channelName)}</span>
-                  <span className="huddle-tile-label">{t("正在连接媒体房间…")}</span>
+                  <span className="huddle-tile-label">{t("正在连接…")}</span>
                 </div>
               )}
             </div>

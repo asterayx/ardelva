@@ -1275,7 +1275,6 @@
 "正在进行" = "Happening now";
 "正在进行 · %@" = "Now · %@";
 "正在连接…" = "Connecting…";
-"正在连接媒体房间…" = "Connecting to media room…";
 "正在通话：%@" = "In a call: %@";
 "正在重建工作知识…" = "Rebuilding work knowledge…";
 "正在重建索引…" = "Rebuilding index…";
@@ -1678,6 +1677,7 @@
 "说吧，说完停一下就会发送" = "Go ahead. Pause when you're done and it'll be sent";
 "请保留原意，把下面这段话改得更简洁自然。" = "Make the following text concise and natural while preserving its meaning.";
 "请先保存原文" = "Save the original first";
+"请先允许使用麦克风" = "Allow microphone access first";
 "请先同步笔记再分享" = "Sync the note before sharing it.";
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
 "请先完成听写" = "Finish dictation first";

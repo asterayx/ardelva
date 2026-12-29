@@ -402,7 +402,7 @@ private struct NativeHuddleStageView: View {
             VStack(spacing: Theme.Space.lg) {
                 ProgressView()
                     .controlSize(.large)
-                Text(String(localized: "正在连接媒体房间…"))
+                Text(manager.askingMicrophone ? String(localized: "请先允许使用麦克风") : String(localized: "正在连接…"))
                     .appFont(.subheadline)
                     .foregroundStyle(Theme.secondaryInk)
             }
