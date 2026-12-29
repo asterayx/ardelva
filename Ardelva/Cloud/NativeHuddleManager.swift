@@ -39,6 +39,13 @@ struct NativeHuddleNotice: Identifiable, Equatable {
     let text: String
 }
 
+/// 通话中又打进来的电话
+struct NativeIncomingCall: Equatable {
+    let meetingId: String
+    let callerName: String
+    let isVideo: Bool
+}
+
 /// 单个参会者视频/音频槽位
 struct NativeHuddleParticipantSlot: Identifiable {
     let id: String
@@ -109,6 +116,8 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     /// 正在切换麦克风、摄像头：期间不接受第二次点击
     private(set) var micBusy = false
     private(set) var cameraBusy = false
+    /// 通话中的来电：在通话界面和小窗上提示。系统来电界面已经在响的不重复提示
+    private(set) var incoming: NativeIncomingCall?
     /// 现在能选的音频输出（不足两种时不显示切换按钮）
     private(set) var audioRoutes: [CallManager.AudioRoute] = []
     /// 通话纪要：正在录、正在开始或发送
@@ -179,6 +188,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     @ObservationIgnored private var mediaTail: Task<Void, Never>?
     @ObservationIgnored private var retryTimeout: Task<Void, Never>?
     @ObservationIgnored private var notesTimeout: Task<Void, Never>?
+    @ObservationIgnored private var incomingTone: Task<Void, Never>?
     /// 用户想要的麦克风、摄像头状态：重连后恢复成这样，而不是一律打开麦克风
     @ObservationIgnored private var micWanted = true
     @ObservationIgnored private var cameraWanted = false
@@ -218,6 +228,8 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
             return
         }
 
+        CallManager.shared.handledInApp(meetingId: next.meetingId, accepted: true)
+        clearIncoming(meetingId: next.meetingId)
         let prevMeetingId = session?.meetingId
         // 同一个通话换了新凭证（重试）：保留麦克风、摄像头、小窗的状态
         let rejoining = prevMeetingId == next.meetingId
@@ -243,6 +255,8 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         }
         micEnabled = micWanted
         cameraEnabled = cameraWanted
+        // 还在连接时就能看到、切换免提
+        audioRoutes = CallManager.shared.availableAudioRoutes()
 
         connectTask = enqueueMedia { [weak self] in
             await self?.performConnect(next, epoch: myEpoch)
@@ -325,6 +339,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         micEnabled = true
         cameraEnabled = false
         resetSharing()
+        clearIncoming()
         participants = []
         notices = []
         notesBusy = false
@@ -440,12 +455,48 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         #endif
     }
 
-    /// 在能用的几种输出之间切换（没连蓝牙耳机时不会切到蓝牙）
-    func cycleAudioRoute() {
+    /// 免提开关：关掉时回到蓝牙耳机（连着的话）或听筒
+    func toggleSpeaker() {
         let routes = CallManager.shared.availableAudioRoutes()
         guard routes.count > 1 else { return }
-        let idx = routes.firstIndex(of: audioRoute) ?? -1
-        applyAudioRoute(routes[(idx + 1) % routes.count])
+        selectAudioRoute(audioRoute != .speaker ? .speaker : routes.contains(.bluetooth) ? .bluetooth : .earpiece)
+    }
+
+    func selectAudioRoute(_ route: CallManager.AudioRoute) {
+        guard session != nil else { return }
+        applyAudioRoute(route)
+    }
+
+    // MARK: - 通话中的来电
+
+    /// 网页收到来电、正在通话：通话界面盖住了网页，由这里提示
+    func showIncoming(meetingId: String, callerName: String, isVideo: Bool) {
+        guard session != nil, session?.meetingId != meetingId, incoming?.meetingId != meetingId,
+              !CallManager.shared.isRinging(meetingId) else { return }
+        incoming = NativeIncomingCall(meetingId: meetingId, callerName: callerName, isVideo: isVideo)
+        incomingTone?.cancel()
+        incomingTone = Task { @MainActor in
+            while !Task.isCancelled {
+                CallAudio.playWaitingTone()
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+    }
+
+    /// 接听、拒绝、对方取消、超时，或系统来电界面接手
+    func clearIncoming(meetingId: String? = nil) {
+        if let meetingId, incoming?.meetingId != meetingId { return }
+        incomingTone?.cancel()
+        incomingTone = nil
+        incoming = nil
+    }
+
+    /// 接听由网页做：先加入新通话，成功了才离开现在这个
+    func answerIncoming(accept: Bool) {
+        guard let call = incoming else { return }
+        clearIncoming()
+        if !accept { CallManager.shared.handledInApp(meetingId: call.meetingId, accepted: false) }
+        emit(["type": accept ? "acceptIncoming" : "declineIncoming", "meetingId": call.meetingId])
     }
 
     private func applyAudioRoute(_ route: CallManager.AudioRoute) {

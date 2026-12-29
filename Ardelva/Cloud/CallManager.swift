@@ -123,6 +123,22 @@ final class CallManager: NSObject {
         #endif
     }
 
+    /// 系统来电界面正在为这个来电响铃
+    func isRinging(_ meetingId: String) -> Bool {
+        meetingToUUID[meetingId].flatMap { activeCalls[$0].map { !$0.answered } } ?? false
+    }
+
+    /// 在 App 里接听、拒绝了：系统来电界面不用再响（服务器的停铃通知不发给处理来电的这台设备）
+    func handledInApp(meetingId: String, accepted: Bool) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        // 推送可能比 App 里的操作晚到：记下来，到了也不再响
+        rememberHandled(meetingId)
+        guard isRinging(meetingId), let uuid = meetingToUUID[meetingId] else { return }
+        provider?.reportCall(with: uuid, endedAt: Date(), reason: accepted ? .answeredElsewhere : .declinedElsewhere)
+        _ = cleanupRecord(uuid)
+        #endif
+    }
+
     /// 现在能选的音频输出：iPad 没有听筒，没连蓝牙耳机时不列蓝牙
     func availableAudioRoutes() -> [AudioRoute] {
         #if targetEnvironment(macCatalyst)
@@ -157,7 +173,8 @@ final class CallManager: NSObject {
             let cfg = CXProviderConfiguration()
             cfg.supportsVideo = true
             cfg.maximumCallsPerCallGroup = 1
-            cfg.maximumCallGroups = 1
+            // 通话中还能再报一个来电，系统界面给出「结束并接听」；只允许 1 个时系统直接拒绝，用户看不到
+            cfg.maximumCallGroups = 2
             cfg.supportedHandleTypes = [.generic]
             cfg.includesCallsInRecents = false
             let p = CXProvider(configuration: cfg)
@@ -365,6 +382,8 @@ extension CallManager: PKPushRegistryDelegate {
             } else if let error {
                 Self.log.error("CallKit reportNewIncomingCall failed: \(error.localizedDescription, privacy: .public)")
                 Task { @MainActor in _ = self.cleanupRecord(uuid) }
+            } else {
+                Task { @MainActor in NativeHuddleManager.shared.clearIncoming(meetingId: meetingId) }
             }
             completion()
         }

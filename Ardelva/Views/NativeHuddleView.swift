@@ -29,7 +29,16 @@ struct NativeHuddleOverlay: View {
                     .accessibilityAddTraits(.isModal)
                 }
             }
+            .overlay(alignment: .top) {
+                if let call = manager.incoming {
+                    NativeHuddleIncomingBanner(call: call, manager: manager)
+                        .padding(.horizontal, Theme.Space.lg)
+                        .padding(.top, Theme.Space.md)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
             .animation(.snappy(duration: 0.2), value: manager.isMinimized)
+            .animation(.snappy(duration: 0.2), value: manager.incoming)
             .alert(
                 String(localized: "接管屏幕共享"),
                 isPresented: Binding(
@@ -59,6 +68,63 @@ struct NativeHuddleOverlay: View {
                 Button(String(localized: "取消"), role: .cancel) {}
             }
         }
+    }
+}
+
+// MARK: - 通话中的来电
+
+private struct NativeHuddleIncomingBanner: View {
+    let call: NativeIncomingCall
+    let manager: NativeHuddleManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.md) {
+            HStack(spacing: Theme.Space.md) {
+                Image(systemName: call.isVideo ? "video.fill" : "phone.fill")
+                    .iconFont(.md, weight: .medium)
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Theme.ok, in: Circle())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text(call.callerName)
+                        .appFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    Text(call.isVideo ? String(localized: "邀请你进行视频通话") : String(localized: "邀请你进行语音通话"))
+                        .appFont(.caption)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: Theme.Space.md) {
+                button(String(localized: "拒绝"), color: Theme.danger) { manager.answerIncoming(accept: false) }
+                button(String(localized: "挂断并接听"), color: Theme.ok) { manager.answerIncoming(accept: true) }
+            }
+        }
+        .padding(Theme.Space.lg)
+        .frame(maxWidth: 460)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 12, y: 4)
+        .accessibilityElement(children: .contain)
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: String(localized: "\(call.callerName) 来电")) }
+    }
+
+    private func button(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .appFont(.subheadline, weight: .semibold)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(color, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -489,12 +555,28 @@ private struct NativeHuddleStageView: View {
 
         if manager.audioRoutes.count > 1 {
             HuddleControlButton(
-                icon: audioRouteIcon,
-                label: audioRouteLabel,
-                active: manager.audioRoute != .earpiece,
+                icon: manager.audioRoute == .speaker ? "speaker.wave.2.fill" : "speaker.fill",
+                label: String(localized: "免提"),
+                active: manager.audioRoute == .speaker,
                 danger: false
             ) {
-                manager.cycleAudioRoute()
+                manager.toggleSpeaker()
+            }
+            .accessibilityAddTraits(manager.audioRoute == .speaker ? .isSelected : [])
+        }
+
+        // 连着蓝牙耳机的手机有三种输出：免提开关之外，再给一个能选听筒的菜单
+        if manager.audioRoutes.count > 2 {
+            Menu {
+                ForEach(manager.audioRoutes, id: \.self) { route in
+                    Button {
+                        manager.selectAudioRoute(route)
+                    } label: {
+                        Label(Self.label(route), systemImage: route == manager.audioRoute ? "checkmark" : Self.icon(route))
+                    }
+                }
+            } label: {
+                HuddleControlLabel(icon: Self.icon(manager.audioRoute), label: Self.label(manager.audioRoute), active: false, danger: false)
             }
             .accessibilityHint(String(localized: "切换音频输出"))
         }
@@ -543,16 +625,16 @@ private struct NativeHuddleStageView: View {
         }
     }
 
-    private var audioRouteIcon: String {
-        switch manager.audioRoute {
+    private static func icon(_ route: CallManager.AudioRoute) -> String {
+        switch route {
         case .speaker: "speaker.wave.2.fill"
         case .earpiece: "iphone"
         case .bluetooth: "wave.3.right"
         }
     }
 
-    private var audioRouteLabel: String {
-        switch manager.audioRoute {
+    private static func label(_ route: CallManager.AudioRoute) -> String {
+        switch route {
         case .speaker: String(localized: "扬声器")
         case .earpiece: String(localized: "听筒")
         case .bluetooth: String(localized: "蓝牙")
@@ -715,26 +797,38 @@ private struct HuddleControlButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: Theme.Space.xs) {
-                Image(systemName: icon)
-                    .iconFont(.lg, weight: .medium)
-                    .foregroundStyle(foreground)
-                    .frame(width: 44, height: 44)
-                    .background(background, in: Circle())
-                    .overlay(
-                        Circle().strokeBorder(borderColor, lineWidth: danger || active ? 0 : 1)
-                    )
-
-                Text(label)
-                    .appFont(.caption2, weight: .medium)
-                    .foregroundStyle(Theme.secondaryInk)
-                    .lineLimit(1)
-            }
-            .frame(minWidth: 64)
-            .opacity(disabled ? 0.5 : 1)
+            HuddleControlLabel(icon: icon, label: label, active: active, danger: danger)
+                .opacity(disabled ? 0.5 : 1)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+    }
+}
+
+private struct HuddleControlLabel: View {
+    let icon: String
+    let label: String
+    let active: Bool
+    let danger: Bool
+
+    var body: some View {
+        VStack(spacing: Theme.Space.xs) {
+            Image(systemName: icon)
+                .iconFont(.lg, weight: .medium)
+                .foregroundStyle(foreground)
+                .frame(width: 44, height: 44)
+                .background(background, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(Theme.hairline, lineWidth: danger || active ? 0 : 1)
+                )
+
+            Text(label)
+                .appFont(.caption2, weight: .medium)
+                .foregroundStyle(Theme.secondaryInk)
+                .lineLimit(1)
+        }
+        .frame(minWidth: 64)
+        .contentShape(Rectangle())
     }
 
     private var foreground: Color {
@@ -747,10 +841,6 @@ private struct HuddleControlButton: View {
         if danger { return Theme.danger }
         if active { return Theme.actionBackground }
         return Theme.card
-    }
-
-    private var borderColor: Color {
-        Theme.hairline
     }
 }
 

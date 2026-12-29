@@ -486,7 +486,14 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
 }
 
 function useMemoOrgId(mine: ReturnType<typeof useLibraryMemberships>): string | null {
-  if (!mine?.orgs.length) return null;
+  const last = useRef<string | null>(null);
+  // 还没读到、这次没读到（断网）时沿用上次的：不能因此断开团队连接、挂掉正在进行的通话
+  if (mine) last.current = pickOrgId(mine);
+  return last.current;
+}
+
+function pickOrgId(mine: NonNullable<ReturnType<typeof useLibraryMemberships>>): string | null {
+  if (!mine.orgs.length) return null;
   const saved = typeof localStorage !== "undefined" ? localStorage.getItem("ardelva.team.org") : null;
   if (saved && mine.orgs.some((o) => o.id === saved)) return saved;
   return mine.orgs[0].id;

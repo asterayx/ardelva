@@ -274,7 +274,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let nativePlatform = NativeHuddleManager.rtcPlatform
         let nativeScreenShare = NativeHuddleManager.platformSupportsScreenShare
         cfg.userContentController.addUserScript(WKUserScript(
-            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:\(NativeHuddleManager.isAvailable),platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare)};",
+            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:\(NativeHuddleManager.isAvailable),platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare),callWaiting:true};",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let wv = WKWebView(frame: UIScreen.main.bounds, configuration: cfg)
         wv.isOpaque = false
@@ -412,6 +412,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let errorMsg = body?["error"] as? String
         let names = body?["names"] as? [String: String] ?? [:]
         let notice = body?["message"] as? String
+        let callerName = body?["callerName"] as? String ?? ""
         let noteMeetingId = body?["noteMeetingId"] as? String ?? ""
         Task { @MainActor [weak self] in
             guard let self, isMainFrame,
@@ -463,6 +464,13 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                         canEndAll: canEndAll,
                         names: names
                     )
+                case "incoming":
+                    guard !meetingId.isEmpty else { return }
+                    NativeHuddleManager.shared.showIncoming(meetingId: meetingId, callerName: callerName, isVideo: kind == "direct_video")
+                case "incomingEnded":
+                    NativeHuddleManager.shared.clearIncoming(meetingId: meetingId)
+                case "notice":
+                    NativeHuddleManager.shared.showNotice(notice ?? "")
                 case "retryFailed":
                     NativeHuddleManager.shared.retryFailed(meetingId: meetingId, error: errorMsg ?? "")
                 case "notesStart":
@@ -630,7 +638,9 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         NativeHuddleManager.shared.disconnectAll(leaving: CloudAPI(base: base, token: token))
         call = nil
         ring = nil
-        path = "/team"
+        // 回到刚才的会话；参数不带，免得再接听一次旧的来电
+        let last = webView.url
+        path = Self.originOf(last) == serverOrigin && last?.path.hasPrefix("/team/") == true ? last!.path : "/team"
         pendingPath = nil
         bootstrap()
     }

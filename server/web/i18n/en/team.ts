@@ -501,6 +501,7 @@ export const team: Record<string, string> = {
   "邀请你进行视频通话": "Invited you to a video call",
   "邀请你进行语音通话": "Invited you to a voice call",
   "接听": "Accept",
+  "挂断并接听": "End & accept",
   "在浏览器里接听": "Accept in browser",
   "这个浏览器不支持通话，请换用新版的 Chrome、Edge 或 Safari": "This browser doesn't support calls. Use a recent version of Chrome, Edge, or Safari.",
   "Mac App 里暂时不能通话，已在浏览器里打开这个会话，请在那里接听或呼叫": "Calls aren't available in the Mac app yet. This chat is now open in your browser, where you can accept or start the call.",
