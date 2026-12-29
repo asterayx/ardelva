@@ -132,9 +132,19 @@ final class CallManager: NSObject {
         meetingToUUID[meetingId].flatMap { activeCalls[$0].map { !$0.answered } } ?? false
     }
 
+    /// 模拟器里没有系统电话界面：来电、拨出报上去马上被系统挂断，所以一律用 App 自己的界面
+    private static var hasSystemCalls: Bool {
+        #if targetEnvironment(simulator) || targetEnvironment(macCatalyst)
+        false
+        #else
+        true
+        #endif
+    }
+
     /// App 开着时收到的来电：交给系统来电界面。shown 为 false 时系统显示不了（勿扰、没有来电界面等），由 App 自己提示
     func reportIncoming(_ call: NativeIncomingCall, done: @escaping @MainActor (_ shown: Bool) -> Void) {
         #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        guard Self.hasSystemCalls else { done(false); return }
         if provider == nil { start() }
         // 来电推送先到了：已经在响，或者已经接听
         guard meetingToUUID[call.meetingId] == nil else { done(true); return }
@@ -172,6 +182,7 @@ final class CallManager: NSObject {
     func startInSystem(_ session: NativeHuddleSession) async -> Bool {
         #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
         if answeredInSystem(session.meetingId) { return true }
+        guard Self.hasSystemCalls else { return false }
         if provider == nil { start() }
         let uuid = UUID()
         let isVideo = session.kind == "direct_video"
