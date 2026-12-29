@@ -81,7 +81,6 @@ struct NativeHuddleOverlay: View {
 /// 电话样式的底板和上半部分：深色背景，头像、名字、一行状态
 private struct PhoneCallBackdrop<Status: View, Content: View>: View {
     let name: String
-    let tone: Color
     @ViewBuilder let status: Status
     @ViewBuilder let content: Content
 
@@ -99,7 +98,7 @@ private struct PhoneCallBackdrop<Status: View, Content: View>: View {
                         .appFont(.largeTitle, weight: .semibold)
                         .foregroundStyle(.white)
                         .frame(width: 104, height: 104)
-                        .background(tone.opacity(0.45), in: Circle())
+                        .background(Theme.action.opacity(0.45), in: Circle())
                         .accessibilityHidden(true)
                     Text(name)
                         .appFont(.title, weight: .semibold)
@@ -171,7 +170,7 @@ private struct NativeHuddleIncomingScreen: View {
     let manager: NativeHuddleManager
 
     var body: some View {
-        PhoneCallBackdrop(name: call.callerName, tone: Theme.action) {
+        PhoneCallBackdrop(name: call.callerName) {
             Text(manager.answering
                 ? String(localized: "正在接听…")
                 : call.isVideo ? String(localized: "邀请你进行视频通话") : String(localized: "邀请你进行语音通话"))
@@ -199,7 +198,7 @@ private struct NativeHuddlePhoneStage: View {
     let manager: NativeHuddleManager
 
     var body: some View {
-        PhoneCallBackdrop(name: session.channelName, tone: tone) {
+        PhoneCallBackdrop(name: session.channelName) {
             VStack(spacing: Theme.Space.lg) {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in Text(status(now: ctx.date)).multilineTextAlignment(.center) }
                 if case .error = manager.connectionState {
@@ -279,10 +278,6 @@ private struct NativeHuddlePhoneStage: View {
             PhoneCallButton(icon: "rectangle.on.rectangle", label: String(localized: "共享桌面/窗口"),
                             disabled: manager.screenShareBusy || !connected) { manager.toggleScreenShare() }
         }
-    }
-
-    private var tone: Color {
-        HuddleAvatar.tone(for: manager.participants.first { !$0.isLocal }?.identity ?? session.channelName)
     }
 
     private func status(now: Date) -> String {
