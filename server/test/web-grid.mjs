@@ -212,6 +212,19 @@ try {
   await gridCell(6,0).getByText("undo me",{exact:true}).waitFor();
   await page.keyboard.press("Control+z");
   await gridCell(6,0).getByText("记录 7",{exact:true}).waitFor();
+  // 保存还没回来就按撤销：等它回来再撤销
+  let freed;
+  const stuck=new Promise(resolve=>{freed=resolve});
+  const stall=async route=>{ if(route.request().method()==="PATCH")await stuck; await route.continue(); };
+  await page.route("**/api/tables/*/rows",stall);
+  await gridCell(6,0).focus();
+  await page.keyboard.type("early undo");
+  await input.press("Enter");
+  await page.keyboard.press("Control+z");
+  assert.equal(await gridCell(6,0).textContent(),"early undo");
+  freed();
+  await gridCell(6,0).getByText("记录 7",{exact:true}).waitFor();
+  await page.unroute("**/api/tables/*/rows",stall);
   // 在输入框里改过字：撤销的是输入框里的字
   await gridCell(7,0).focus();
   await page.keyboard.press("F2");

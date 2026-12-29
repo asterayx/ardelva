@@ -392,9 +392,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const viewKey = view ? JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", view.sorts]) : "";
   const [summaries, setSummaries] = useState<Record<string, ColumnSummaryValue>>({});
   type UndoFrame = { source: "local" | "server"; ids: number[] };
-  const [undoStack, setUndoStack] = useState<UndoFrame[]>([]);
-  const [redoStack, setRedoStack] = useState<UndoFrame[]>([]);
-  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoStack, showUndoStack] = useState<UndoFrame[]>([]);
+  const [redoStack, showRedoStack] = useState<UndoFrame[]>([]);
+  const [undoBusy, showUndoBusy] = useState(false);
+  // 撤销记录以这里为准，上面三个只管界面显示：保存一回来就按撤销时，界面还没来得及重画
+  const steps = useRef({ undo: [] as UndoFrame[], redo: [] as UndoFrame[], busy: false });
+  type Frames = UndoFrame[] | ((s: UndoFrame[]) => UndoFrame[]);
+  const setUndoStack = useCallback((next: Frames) => { steps.current.undo = typeof next === "function" ? next(steps.current.undo) : next; showUndoStack(steps.current.undo); }, []);
+  const setRedoStack = useCallback((next: Frames) => { steps.current.redo = typeof next === "function" ? next(steps.current.redo) : next; showRedoStack(steps.current.redo); }, []);
+  const setUndoBusy = useCallback((busy: boolean) => { steps.current.busy = busy; showUndoBusy(busy); }, []);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [rangeInfo, setRangeInfo] = useState<RangeStats | null>(null);
   const [sourceSeq,setSourceSeq] = useState<number>();
@@ -666,8 +672,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     }
   };
   const undo = useCallback(async () => {
-    if (undoBusy || !undoStack.length) return;
-    const frame = undoStack[undoStack.length - 1];
+    if (steps.current.busy || !steps.current.undo.length) return;
+    const frame = steps.current.undo[steps.current.undo.length - 1];
     setUndoBusy(true);
     try {
       const res = await Tables.restoreLogs(id, frame.ids, frame.source);
@@ -681,10 +687,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } finally {
       setUndoBusy(false);
     }
-  }, [id, undoBusy, undoStack, loadRows]);
+  }, [id, loadRows]);
   const redo = useCallback(async () => {
-    if (undoBusy || !redoStack.length) return;
-    const frame = redoStack[redoStack.length - 1];
+    if (steps.current.busy || !steps.current.redo.length) return;
+    const frame = steps.current.redo[steps.current.redo.length - 1];
     setUndoBusy(true);
     try {
       const res = await Tables.restoreLogs(id, frame.ids, frame.source);
@@ -698,7 +704,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } finally {
       setUndoBusy(false);
     }
-  }, [id, undoBusy, redoStack, loadRows]);
+  }, [id, loadRows]);
   const undoRedo = useRef({ undo, redo });
   undoRedo.current = { undo, redo };
   useEffect(() => {
@@ -715,7 +721,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       const step = key === "z" && !e.shiftKey ? "undo" : (key === "z" && e.shiftKey) || (key === "y" && !e.metaKey) ? "redo" : null;
       if (!step) return;
       const waiting = [...saving.current];
-      if (!(step === "undo" ? undoStack.length : redoStack.length) && !(step === "undo" && waiting.length)) return;
+      if (!steps.current[step].length && !(step === "undo" && waiting.length)) return;
       e.preventDefault();
       if (editor) {
         const cell = editor.closest<HTMLElement>("td");
@@ -724,11 +730,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       }
       if (!waiting.length) { void undoRedo.current[step](); return; }
       // 刚改的那一格还在保存：等它回来、记进撤销记录之后再撤销
-      void Promise.allSettled(waiting).then(() => setTimeout(() => void undoRedo.current[step](), 0));
+      void Promise.allSettled(waiting).then(() => undoRedo.current[step]());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, undoStack.length, redoStack.length]);
+  }, []);
 
   const creatingRow=useRef(false);
   const [deleting,setDeleting]=useState(false);
