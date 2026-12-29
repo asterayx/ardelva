@@ -77,6 +77,10 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     await replicate();
     return new Response(null,{status:204});
   }
+  if(path===REPLICATE){
+    await refresh();
+    return new Response(null,{status:204});
+  }
   const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
   if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path)){
     await refresh(true);
@@ -84,8 +88,22 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
   }
   if(read || !state.sqlite) await refresh(path==="/tables/_selected");
   const response=await device.executeLocal(store,path,init);
-  if(!read && response.ok)await refresh();
+  // 改动已经存进本机库就回答，界面不用等和服务器的那一趟；同步排在后面做（连着改几格只同步一次）。
+  // 页面这时关掉也没关系：App 收到写入后自己会再安排一次同步（DeviceLibrary.scheduleTables）。
+  if(!read && response.ok)replicateSoon();
   return response;
+}
+const REPLICATE="/tables/_replicate";
+let trailing:ReturnType<typeof setTimeout>|undefined;
+function replicateSoon(){
+  clearTimeout(trailing);
+  trailing=setTimeout(()=>{ void queued(()=>nativeTables(REPLICATE,{method:"GET"})).catch(()=>{}); },300);
+}
+/// 表格请求一个接一个地做：每个请求都要读、写整个本机库
+function queued<T>(run:()=>Promise<T>):Promise<T>{
+  const result=pending.then(run,run);
+  pending=result.then(()=>{},()=>{});
+  return result;
 }
 export async function saveTable(path:string,filename:string){
   if(location.protocol==="ardelva-embed:"){
@@ -117,9 +135,7 @@ export function installFetchShim() {
       if(/^\/tables(?:[/?]|$)/.test(path)||path.endsWith("/copyTables")){
         const copy=path.endsWith("/copyTables");
         const run=()=>nativeTables(copy?"/tables/_selected":path,{...init,method});
-        const result=pending.then(run,run);
-        pending=result.then(()=>{},()=>{});
-        const local=await result;
+        const local=await queued(run);
         if(local){
           if(!copy||!local.ok)return local;
           raw=await local.text();

@@ -31,6 +31,27 @@ function recordEqual<T>(a: Record<string, T> | undefined, b: Record<string, T> |
   return true;
 }
 
+/// 改完一格、保存结果回来之前先显示的值。undefined：这种列或这个值保存后显示的可能不一样，等结果。
+export function optimisticValue(col: Column | undefined, value: unknown): CellValue | undefined {
+  if (!col || col.formula) return undefined;
+  if (value === null) return col.type === "multi" || col.type === "relation" || col.type === "attachment" || col.type === "checkbox" ? undefined : null;
+  switch (col.type) {
+    case "text": case "phone":
+      return typeof value === "string" ? value : undefined;
+    case "url": case "email":
+      return typeof value === "string" && value === value.trim() ? value : undefined;
+    case "checkbox":
+      return typeof value === "boolean" ? value : undefined;
+    case "number": {
+      if (typeof value === "number") return value;
+      const text = typeof value === "string" ? value.trim() : "";
+      if (text === "") return typeof value === "string" ? null : undefined;
+      return /^-?\d+(\.\d+)?$/.test(text) ? Number(text) : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
 export function rowContentEqual(a: RowOut, b: RowOut): boolean {
   if (a === b) return true;
   if (a.id !== b.id || a.rev !== b.rev) return false;
@@ -381,6 +402,16 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [inserted,setInserted]=useState("");
   const [merging,setMerging]=useState(false);
   const reqRef = useRef(0);
+  /// 已经显示、还没保存完的格子：行 → 列 → 值（见 save）
+  const unsaved = useRef(new Map<string, Map<string, { value: CellValue; mark: object }>>());
+  useEffect(() => () => { unsaved.current.clear(); }, [id]);
+  const withUnsaved = (row: RowOut): RowOut => {
+    const cells = unsaved.current.get(row.id);
+    if (!cells) return row;
+    const values = { ...row.values };
+    for (const [col, cell] of cells) values[col] = cell.value;
+    return { ...row, values };
+  };
   const summaryReqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
@@ -444,7 +475,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       const prevById = new Map(snapshot.current.rows.map(row => [row.id, row]));
       const merged = next.map(row => {
         const prev = prevById.get(row.id);
-        return prev && prev.rev === row.rev && rowContentEqual(prev, row) ? prev : row;
+        const shown = withUnsaved(row);
+        return prev && prev.rev === shown.rev && rowContentEqual(prev, shown) ? prev : shown;
       });
       setSelected(ids => ids.size ? new Set(merged.filter(row => ids.has(row.id) && prevById.get(row.id)?.rev === row.rev).map(row => row.id)) : ids);
       setLoaded(true);
@@ -539,22 +571,44 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
   const columns = useMemo(() => (meta && view ? meta.columns.filter((c) => !view.hidden.includes(c.id)) : []), [meta, view]);
 
-  const replaceRow = (r: RowOut) => setRows((list) => list.map((x) => (x.id === r.id && x.rev <= r.rev ? r : x)));
+  const replaceRow = (r: RowOut) => setRows((list) => list.map((x) => (x.id === r.id && x.rev <= r.rev ? withUnsaved(r) : x)));
   const replaceRows = (updated: RowOut[]) => {
     if (!updated.length) return;
     const byId = new Map(updated.map((r) => [r.id, r]));
     setRows((list) => list.map((x) => {
       const next = byId.get(x.id);
-      return next && x.rev <= next.rev ? next : x;
+      return next && x.rev <= next.rev ? withUnsaved(next) : x;
     }));
   };
+  // 改一格：先把新值显示出来，再等保存的结果。App 里一次保存要读写整个本机库、再和服务器同步，
+  // 等它回来才显示的话每改一格都要停一下。还没保存完的值记在 unsaved 里，这期间重新取回来的行也盖上它，
+  // 不会闪回旧值；保存失败就撤掉并重新取。只有显示出来和保存后一样的类型才这样做，别的照旧等结果。
   const save = async (rowId: string, colId: string, value: unknown) => {
+    const shown = optimisticValue(meta?.columns.find((c) => c.id === colId), value);
+    const mark = {};
+    if (shown !== undefined) {
+      let cells = unsaved.current.get(rowId);
+      if (!cells) unsaved.current.set(rowId, cells = new Map());
+      cells.set(colId, { value: shown, mark });
+      setRows((list) => list.map(withUnsaved));
+    }
+    const settle = () => {
+      const cells = unsaved.current.get(rowId);
+      if (cells?.get(colId)?.mark !== mark) return false;
+      cells.delete(colId);
+      if (!cells.size) unsaved.current.delete(rowId);
+      return true;
+    };
     try {
       const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value } }]);
+      settle();
       replaceRows(res.rows);
       pushUndo(res.logIds);
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
-    } catch (e) { toast(errorText(e), undefined, { error: true }); }
+    } catch (e) {
+      if (shown !== undefined && settle()) void loadRows();
+      toast(errorText(e), undefined, { error: true });
+    }
   };
   const saveStrict = async (rowId: string, colId: string, value: unknown, expectedRev?: number): Promise<{ row?: RowOut; seq?: number }> => {
     const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value }, ...(expectedRev !== undefined ? { expectedRev } : {}) }]);
@@ -1444,7 +1498,7 @@ type RowRangeSlice = { left: number; right: number; topEdge: boolean; bottomEdge
 type RowFillSlice = { left: number; right: number };
 
 const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting,openPaint,more, selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, summaries, onSetSummary, ordered, onSave, onSaveBatch, onOpenRow, onHistory, onTogglePinRow, onInsertRelative, onRangeInfo, rowMenu,drop,inserted,doneInsert,merging,finishMerge,onAddRow, onColumnMenu, onAddColumn, onResize }:GridProps) {
-  const [editing, setEditing] = useState<{ row: string; col: string; seed?: string } | null>(null);
+  const [editing, setEditing] = useState<{ row: string; col: string; seed?: string; all?: boolean } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
   const [range, setRange] = useState<CellRange | null>(null);
   const [fillPreview, setFillPreview] = useState<CellRange | null>(null);
@@ -1715,7 +1769,8 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
     cell.focus({preventScroll:true});
     if(col < frozen.contiguousPrefix)el.scrollLeft=0;
     cell.scrollIntoView({block:"nearest",inline:"nearest"});
-    if(edit && displayRows[row])setEditing({row:displayRows[row].id,col:columns[col].id});
+    // Tab、回车跳过来的：原来的内容全选，直接打字就是换掉它
+    if(edit && displayRows[row])setEditing({row:displayRows[row].id,col:columns[col].id,all:true});
   };
   useLayoutEffect(()=>{
     if(!tabStop.current?.isConnected){
@@ -2070,10 +2125,28 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
     window.addEventListener("blur", onCancel);
   };
 
+  // 用 Tab 一路横着填过来的：记下这一行是从哪一列开始的，回车时回到下一行的这一列（和 Excel 一样）
+  const tabRun = useRef<{ row: number; from: number; at: number } | null>(null);
+  const INLINE = ["text","number","date","url","email","phone","progress"];
+  const moveDown = (r: RowOut, c: Column) => {
+    const row=displayRows.findIndex(x=>x.id===r.id),col=columns.indexOf(c);
+    setEditing(null);
+    const run=tabRun.current;
+    tabRun.current=null;
+    if(row<0||col<0)return;
+    const next=(spans.get(row)?.get(col)?.bottom??row)+1;
+    const to=run && run.row===row && run.at===col ? run.from : col;
+    const target=columns[to], record=displayRows[next];
+    // 下一格能直接输入的就打开输入框（中文输入法不能靠「直接打字开始编辑」）；别的类型只选中
+    go(next,to,!!record && !spans.get(next)?.get(to) && INLINE.includes(target.type) && editable(target,record));
+  };
   const moveEdit = (r: RowOut, c: Column, dir: 1 | -1) => {
     let row=displayRows.findIndex(x=>x.id===r.id),col=columns.indexOf(c);
     setEditing(null);
     if(row<0||col<0)return;
+    const run=tabRun.current, from=row;
+    const start=run && run.row===row && run.at===col ? run.from : col;
+    tabRun.current=null;
     const maxRows = grouped ? displayRows.length : total;
     while(row>=0&&row<maxRows){
       col+=dir;
@@ -2081,7 +2154,9 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
       if(col>=columns.length){row++;col=0}
       const span=spans.get(row)?.get(col);
       if(span&&(row!==span.top||col!==span.left))continue;
-      if(["text","number","date","formula"].includes(columns[col].type) && editable(columns[col],displayRows[row])){go(row,col,true);return}
+      if(["text","number","date","formula"].includes(columns[col].type) && editable(columns[col],displayRows[row])){
+        if(row===from)tabRun.current={row,from:start,at:col};
+        go(row,col,true);return}
       if(!columns.some(x=>["text","number","date"].includes(x.type)))return;
     }
   };
@@ -2092,11 +2167,12 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
       void applyPasteText(rowIdx, colIdx, text);
     },
     toggle:(id:string)=>{const s=new Set(selected);if(s.has(id))s.delete(id);else s.add(id);setSelected(s);},
-    finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>{
+    finish:(r:RowOut,c:Column,v:unknown,move?:EditMove)=>{
       if (v!==undefined) void onSave(r.id,c.id,v);
       const cell=box.current?.querySelector<HTMLElement>(".dt-cell.editing");
       if(cell?.contains(document.activeElement))cell.focus({preventScroll:true});
-      if(move)moveEdit(r,c,move);
+      if(move==="down")moveDown(r,c);
+      else if(move)moveEdit(r,c,move);
       else setEditing(null);
     }
   };
@@ -2246,6 +2322,7 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
       rowRange={rowRange} rowFill={rowFill}
       editing={editing?.row===r.id?editing.col:undefined}
       editingSeed={editing?.row===r.id?editing.seed:undefined}
+      editingAll={editing?.row===r.id?editing.all:undefined}
       checked={selected.has(r.id)}/>;
   };
 
@@ -2384,7 +2461,7 @@ type GridEvents={
   mark:(cell:HTMLTableCellElement)=>void;
   keyDown:(e:React.KeyboardEvent,row:number,col:number,cell:HTMLTableCellElement)=>void;
   paste:(rowIdx:number,colIdx:number,text:string)=>void;
-  finish:(r:RowOut,c:Column,v:unknown,move?:1|-1)=>void;
+  finish:(r:RowOut,c:Column,v:unknown,move?:EditMove)=>void;
 };
 // A saved row can have a new revision while most of its cells are unchanged.
 const GridValue=memo(CellView,(a,b)=>{
@@ -2403,11 +2480,11 @@ const mapEqual = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>
   return true;
 };
 
-const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozenLefts,pinnedPrefix,pinnedTop,pinnedRowEdge,wrap,condFormats,today,editing,editingSeed,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
+const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozenLefts,pinnedPrefix,pinnedTop,pinnedRowEdge,wrap,condFormats,today,editing,editingSeed,editingAll,checked,events,paint,spans,firstVisible,end,corner,rowRange,rowFill}:{
   spans?:RowSpans;firstVisible:boolean;end:number;corner?:string;colWindow?:ColWindow;frozenLefts:ReadonlyMap<number,number>;pinnedPrefix:number;pinnedTop?:number;pinnedRowEdge?:boolean;wrap?:Record<string,boolean>;
   condFormats?:CondFormatRule[];today:string;
   rowRange?:RowRangeSlice;rowFill?:RowFillSlice;
-  r:RowOut;index:number;columns:Column[];allColumns:Column[];editing?:string;editingSeed?:string;checked:boolean;
+  r:RowOut;index:number;columns:Column[];allColumns:Column[];editing?:string;editingSeed?:string;editingAll?:boolean;checked:boolean;
   events:React.RefObject<GridEvents>;paint?:PaintMap;
 }){
   const cond = useMemo(() => evalCondFormats(condFormats, allColumns, r, today), [condFormats, allColumns, r, today]);
@@ -2456,7 +2533,7 @@ const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozen
         className={cls}
         tabIndex={-1}>
         {isEditing
-          ? <InlineEditor col={c} value={record.values[c.id] ?? null} seed={editingSeed}
+          ? <InlineEditor col={c} value={record.values[c.id] ?? null} seed={editingSeed} all={editingAll}
             onDone={(v, move) => events.current.finish(record, c, v, move)} />
           : <GridValue col={c} row={record}
               onQuickSave={c.type === "rating" ? (val) => events.current.finish(record, c, val) : undefined} />}
@@ -2491,7 +2568,7 @@ const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozen
     )}
     <td className={rowPinCls || undefined} style={rowPinStyle} />
   </>;
-},(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing && a.editingSeed===b.editingSeed &&
+},(a,b)=>a.index===b.index && a.checked===b.checked && a.editing===b.editing && a.editingSeed===b.editingSeed && a.editingAll===b.editingAll &&
   a.spans===b.spans && a.firstVisible===b.firstVisible && a.end===b.end && a.corner===b.corner &&
   a.paint===b.paint && a.events===b.events && a.wrap===b.wrap &&
   a.condFormats===b.condFormats && a.allColumns===b.allColumns && a.today===b.today &&
@@ -2504,23 +2581,33 @@ const GridRow=memo(function GridRow({r,index,columns,allColumns,colWindow,frozen
   // A dependency or FX quote can change computed cells without changing row.rev.
   (a.r===b.r || rowContentEqual(a.r,b.r)));
 
-function InlineEditor({ col, value, seed, onDone }: { col: Column; value: CellValue; seed?: string; onDone: (v: unknown, move?: 1 | -1) => void }) {
+/// 写完一格之后去哪：Tab 右边一格（1）、Shift+Tab 左边一格（-1）、回车下一行（"down"）
+type EditMove = 1 | -1 | "down";
+function InlineEditor({ col, value, seed, all, onDone }: { col: Column; value: CellValue; seed?: string; all?: boolean; onDone: (v: unknown, move?: EditMove) => void }) {
   const initial = value === null || value === undefined ? "" : col.type === "date" && col.time ? String(value).replace(" ", "T") : String(value);
   const [text, setText] = useState(seed ?? initial);
   const done = useRef(false);
-  const finish = (move?: 1 | -1, cancel = false) => {
+  const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  // 光标放在已有内容的后面：直接打字开始编辑时第一个字已经在框里，光标留在开头的话接着打的字会排到它前面。
+  // Tab、回车跳过来的（all）全选。日期等输入框不支持 setSelectionRange，会抛错。
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    try { el.setSelectionRange(all && seed === undefined ? 0 : el.value.length, el.value.length); } catch { /* 这种输入框没有光标位置 */ }
+  }, []);
+  const finish = (move?: EditMove, cancel = false) => {
     if (done.current) return;
     done.current = true;
     if (cancel || (seed === undefined && text === initial)) { onDone(undefined, move); return; }
     onDone(col.type === "date" ? text.replace("T", " ") : text, move);
   };
   const props = {
-    className:"dt-input", autoFocus:true, value:text,
+    ref:field, className:"dt-input", autoFocus:true, value:text,
     onChange:(e:React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>)=>setText(e.target.value),
     onBlur:()=>finish(),
     onKeyDown:(e:React.KeyboardEvent)=>{
       if(e.nativeEvent.isComposing || e.keyCode===229)return;
-      if(e.key==="Enter" && !(col.type==="text" && e.shiftKey)){ e.preventDefault(); finish(); }
+      if(e.key==="Enter" && !(col.type==="text" && e.shiftKey)){ e.preventDefault(); finish("down"); }
       else if(e.key==="Escape"){ e.preventDefault(); finish(undefined,true); }
       else if(e.key==="Tab"){ e.preventDefault(); finish(e.shiftKey?-1:1); }
     },
