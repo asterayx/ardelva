@@ -774,6 +774,11 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         #if canImport(LiveKit)
         guard sessionEpoch == epoch else { return }
         await teardownMedia()
+        // 先问麦克风再连接：权限框开着时 WebRTC 的声音线程停在那里，约 15 秒后服务器会当作连接失败断开。
+        // 不允许也照样连接（只听），提示由后面打开麦克风时给出
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        }
         guard sessionEpoch == epoch, !Task.isCancelled else { return }
 
         let room = getOrCreateRoom()
