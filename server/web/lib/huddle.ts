@@ -4,6 +4,7 @@ import { api, APIError } from "./api";
 import { t } from "./i18n";
 import { shellCallAlert, shellHuddle } from "./shell";
 import { postTeamEmbed, teamEmbed } from "./teamEmbed";
+import type { Meeting } from "./meetings";
 import type {
   ImClientPlatform,
   ImIncomingCall,
@@ -11,7 +12,6 @@ import type {
   ImMeetingKind,
   ImMeetingRtcJoin,
   ImMeetingSummary,
-  ImMessage,
   ImWsEvent,
 } from "../../src/im/types";
 
@@ -22,6 +22,10 @@ export interface NativeHuddleBridgeInfo {
   supported: boolean;
   platform: ImClientPlatform;
   canScreenShare: boolean;
+  /** 通话中又有来电时由原生提示（旧版 App 没有） */
+  callWaiting?: boolean;
+  /** 所有来电都由原生提示（iPhone / iPad 用系统的来电界面），网页不画来电卡片 */
+  incomingUI?: boolean;
 }
 
 /** Apple 原生 LiveKit 媒体桥（Mac Catalyst 与 iOS App 注入），存在时媒体层由 Swift LiveKit 接管 */
@@ -165,12 +169,16 @@ export const HuddleAPI = {
       base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/release`),
       { ...(rtcIdentity ? { rtcIdentity } : {}) },
     ),
-  publishSummary: (orgId: string, chId: string, meetingId: string, body: { title: string; noteRef?: string | null; excerpt?: string }) =>
-    api<{ ok: boolean; message: ImMessage }>(
+  /** 开始记录纪要：服务器建好会议笔记，返回录音要传到哪个会议。已经有人在记录时返回 409 */
+  startNotes: (orgId: string, chId: string, meetingId: string, rtcIdentity: string) =>
+    api<{ meeting: ImMeetingSummary; note: Meeting }>(
       "POST",
-      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/summary`),
-      body,
+      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/notes`),
+      { rtcIdentity },
     ),
+  /** 停止记录：转写、整理、分享给参会人由服务器接着做 */
+  stopNotes: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/notes/stop`), {}),
 };
 
 export interface ActiveHuddle {

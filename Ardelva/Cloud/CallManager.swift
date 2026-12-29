@@ -12,7 +12,8 @@ import PushKit
 /// 1. 向服务端 /api/devices 登记 `apns_voip` 令牌（仅用于来电响铃与多端停铃，遵循 Apple PushKit 政策）；
 /// 2. 收到 `call_invite` VoIP 推送后立即向系统 CallKit 上报来电界面，锁屏/后台可响铃；
 /// 3. 收到 `call_handled` VoIP 推送后立即挂断对应 CallKit 通话（多端同步停铃）；
-/// 4. 接听后激活 AVAudioSession 并通过 CloudPush 跳转至对应团队会话加入 Huddle。
+/// 4. App 开着时收到的来电（不经过推送）也用系统来电界面；拨出、在 App 里接听的 1:1 通话同样报给系统；
+/// 5. 接听后激活 AVAudioSession 并通过 CloudPush 跳转至对应团队会话加入 Huddle。
 @MainActor
 final class CallManager: NSObject {
     static let shared = CallManager()
@@ -37,6 +38,9 @@ final class CallManager: NSObject {
         let isVideo: Bool
         let path: String
         var answered: Bool = false
+        /// 从 App 里拨出（或在 App 里接听）的，不是系统来电界面来的
+        var outgoing: Bool = false
+        var connected: Bool = false
     }
 
     private struct AnswerTicketResponse: Decodable {
@@ -123,6 +127,130 @@ final class CallManager: NSObject {
         #endif
     }
 
+    /// 系统来电界面正在为这个来电响铃
+    func isRinging(_ meetingId: String) -> Bool {
+        meetingToUUID[meetingId].flatMap { activeCalls[$0].map { !$0.answered } } ?? false
+    }
+
+    /// 模拟器里没有系统电话界面：来电、拨出报上去马上被系统挂断，所以一律用 App 自己的界面
+    private static var hasSystemCalls: Bool {
+        #if targetEnvironment(simulator) || targetEnvironment(macCatalyst)
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// App 开着时收到的来电：交给系统来电界面。shown 为 false 时系统显示不了（勿扰、没有来电界面等），由 App 自己提示
+    func reportIncoming(_ call: NativeIncomingCall, done: @escaping @MainActor (_ shown: Bool) -> Void) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        guard Self.hasSystemCalls else { done(false); return }
+        if provider == nil { start() }
+        // 来电推送先到了：已经在响，或者已经接听
+        guard meetingToUUID[call.meetingId] == nil else { done(true); return }
+        guard let provider, !handledMeetings.contains(call.meetingId) else { done(false); return }
+        let uuid = UUID()
+        activeCalls[uuid] = CallRecord(
+            uuid: uuid, meetingId: call.meetingId, orgId: call.orgId, channelId: call.channelId,
+            callerName: call.callerName, isVideo: call.isVideo,
+            path: "/team/\(CloudAPI.segment(call.orgId))/c/\(CloudAPI.segment(call.channelId))"
+        )
+        meetingToUUID[call.meetingId] = uuid
+        provider.reportNewIncomingCall(with: uuid, update: Self.callUpdate(name: call.callerName, isVideo: call.isVideo)) { error in
+            if let error { Self.log.error("CallKit in-app incoming failed: \(error.localizedDescription, privacy: .public)") }
+            Task { @MainActor in
+                if error != nil { _ = self.cleanupRecord(uuid) }
+                done(error == nil)
+            }
+        }
+        #else
+        done(false)
+        #endif
+    }
+
+    /// 对方取消、超时、在别的设备上接听：停铃。已经在这里接听的不动
+    func incomingEnded(meetingId: String) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        guard isRinging(meetingId), let uuid = meetingToUUID[meetingId] else { return }
+        rememberHandled(meetingId)
+        provider?.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        _ = cleanupRecord(uuid)
+        #endif
+    }
+
+    /// 拨出、在 App 里接听的 1:1 通话报给系统。返回系统是否在管这个通话（声音由系统激活）
+    func startInSystem(_ session: NativeHuddleSession) async -> Bool {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        if answeredInSystem(session.meetingId) { return true }
+        guard Self.hasSystemCalls else { return false }
+        if provider == nil { start() }
+        let uuid = UUID()
+        let isVideo = session.kind == "direct_video"
+        activeCalls[uuid] = CallRecord(
+            uuid: uuid, meetingId: session.meetingId, orgId: session.orgId, channelId: session.channelId,
+            callerName: session.channelName, isVideo: isVideo, path: "/team", answered: true, outgoing: true
+        )
+        meetingToUUID[session.meetingId] = uuid
+        let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: session.channelName))
+        action.isVideo = isVideo
+        do {
+            try await callController.request(CXTransaction(action: action))
+            return activeCalls[uuid] != nil
+        } catch {
+            Self.log.error("CallKit start call failed: \(error.localizedDescription, privacy: .public)")
+            _ = cleanupRecord(uuid)
+            return false
+        }
+        #else
+        return false
+        #endif
+    }
+
+    /// 对方接上了：系统界面从「正在呼叫」变成计时
+    func callConnected(meetingId: String) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        guard let uuid = meetingToUUID[meetingId], var rec = activeCalls[uuid], rec.outgoing, !rec.connected else { return }
+        rec.connected = true
+        activeCalls[uuid] = rec
+        provider?.reportOutgoingCall(with: uuid, connectedAt: Date())
+        #endif
+    }
+
+    /// App 里按了静音：系统界面上的静音按钮一起变
+    func syncMuted(meetingId: String, muted: Bool) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        guard let uuid = meetingToUUID[meetingId], activeCalls[uuid]?.answered == true else { return }
+        callController.request(CXTransaction(action: CXSetMutedCallAction(call: uuid, muted: muted))) { error in
+            if let error { Self.log.error("CallKit mute sync failed: \(error.localizedDescription, privacy: .public)") }
+        }
+        #endif
+    }
+
+    #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+    private static func callUpdate(name: String, isVideo: Bool) -> CXCallUpdate {
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: name)
+        update.localizedCallerName = name
+        update.hasVideo = isVideo
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        return update
+    }
+    #endif
+
+    /// 在 App 里接听、拒绝了：系统来电界面不用再响（服务器的停铃通知不发给处理来电的这台设备）
+    func handledInApp(meetingId: String, accepted: Bool) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        // 推送可能比 App 里的操作晚到：记下来，到了也不再响
+        rememberHandled(meetingId)
+        guard isRinging(meetingId), let uuid = meetingToUUID[meetingId] else { return }
+        provider?.reportCall(with: uuid, endedAt: Date(), reason: accepted ? .answeredElsewhere : .declinedElsewhere)
+        _ = cleanupRecord(uuid)
+        #endif
+    }
+
     /// 现在能选的音频输出：iPad 没有听筒，没连蓝牙耳机时不列蓝牙
     func availableAudioRoutes() -> [AudioRoute] {
         #if targetEnvironment(macCatalyst)
@@ -157,7 +285,8 @@ final class CallManager: NSObject {
             let cfg = CXProviderConfiguration()
             cfg.supportsVideo = true
             cfg.maximumCallsPerCallGroup = 1
-            cfg.maximumCallGroups = 1
+            // 通话中还能再报一个来电，系统界面给出「结束并接听」；只允许 1 个时系统直接拒绝，用户看不到
+            cfg.maximumCallGroups = 2
             cfg.supportedHandleTypes = [.generic]
             cfg.includesCallsInRecents = false
             let p = CXProvider(configuration: cfg)
@@ -281,6 +410,21 @@ extension CallManager: PKPushRegistryDelegate {
         }
     }
 
+    /// iOS 26.4 起系统会说明这条推送是不是必须报来电。停铃通知在不必报的时候直接收下，不会让来电界面闪一下
+    @available(iOS 26.4, *)
+    nonisolated func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingVoIPPushWith payload: PKPushPayload, metadata: PKVoIPPushMetadata, withCompletionHandler completion: @escaping () -> Void) {
+        let dict = payload.dictionaryPayload
+        if !metadata.mustReport, dict["kind"] as? String == "call_handled", let meetingId = dict["meetingId"] as? String {
+            let settled = MainActor.assumeIsolated { () -> Bool in
+                guard self.meetingToUUID[meetingId] == nil else { return false }
+                self.rememberHandled(meetingId)
+                return true
+            }
+            if settled { completion(); return }
+        }
+        pushRegistry(registry, didReceiveIncomingPushWith: payload, for: .voIP, completion: completion)
+    }
+
     private func handleVoipPayload(
         kind: String,
         meetingId: String,
@@ -350,21 +494,15 @@ extension CallManager: PKPushRegistryDelegate {
             meetingToUUID[meetingId] = uuid
         }
 
-        let update = CXCallUpdate()
-        update.remoteHandle = CXHandle(type: .generic, value: callerName)
-        update.localizedCallerName = callerName
-        update.hasVideo = isVideo
-        update.supportsHolding = false
-        update.supportsGrouping = false
-        update.supportsUngrouping = false
-        update.supportsDTMF = false
-
+        let update = Self.callUpdate(name: callerName, isVideo: isVideo)
         provider.reportNewIncomingCall(with: uuid, update: update) { error in
             if alreadyHandled {
                 provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
             } else if let error {
                 Self.log.error("CallKit reportNewIncomingCall failed: \(error.localizedDescription, privacy: .public)")
                 Task { @MainActor in _ = self.cleanupRecord(uuid) }
+            } else {
+                Task { @MainActor in NativeHuddleManager.shared.clearIncoming(meetingId: meetingId) }
             }
             completion()
         }
@@ -434,6 +572,26 @@ extension CallManager: CXProviderDelegate {
                     self.completeAnswer(meetingId: meetingId, ok: false)
                 }
             }
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        MainActor.assumeIsolated {
+            // 还没报上就挂断了
+            guard let rec = self.activeCalls[action.callUUID] else { action.fail(); return }
+            try? CallAudio.configure()
+            action.fulfill()
+            provider.reportCall(with: rec.uuid, updated: Self.callUpdate(name: rec.callerName, isVideo: rec.isVideo))
+            provider.reportOutgoingCall(with: rec.uuid, startedConnectingAt: Date())
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        MainActor.assumeIsolated {
+            if let rec = self.activeCalls[action.callUUID] {
+                NativeHuddleManager.shared.systemSetMuted(action.isMuted, meetingId: rec.meetingId)
+            }
+            action.fulfill()
         }
     }
 

@@ -124,7 +124,7 @@ interface RecorderState {
   /// 实时字幕开着没有、识别出的错（给用户看）
   captionsOn: boolean;
   captionError: string | null;
-  start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean }) => Promise<void>;
+  start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean; call?: { mic: MediaStream; others: MediaStream } }) => Promise<void>;
   /// 录音中途打开、关掉实时字幕
   setCaptions: (on: boolean) => void;
   stop: (targetMeetingId?: string) => Promise<void>;
@@ -244,7 +244,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     starting = true;
     startingMeetingId = m.id;
     try {
-      await startRecording(m, withSystem, opts?.captions ?? false, gen);
+      await startRecording(m, withSystem, opts?.captions ?? false, gen, opts?.call);
     } finally {
       starting = false;
       if (startingMeetingId === m.id) startingMeetingId = null;
@@ -307,13 +307,14 @@ function stopCapture() {
   if (ctx) { void ctx.close(); ctx = null; }
 }
 
-async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean, gen: number) {
+/// call：团队通话里的两路声音（lib/callAudio.ts），不另外打开麦克风
+async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean, gen: number, call?: { mic: MediaStream; others: MediaStream }) {
   const set = useRecorder.setState;
   set({ error: null });
-  if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
+  if ((!call && !navigator.mediaDevices?.getUserMedia) || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
   let mic: MediaStream;
   try {
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    mic = call?.mic ?? await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (e) {
     const name = (e as DOMException)?.name;
     if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
@@ -324,7 +325,7 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
     mic.getTracks().forEach((t) => t.stop());
     return;
   }
-  let sys: MediaStream | null = null;
+  let sys: MediaStream | null = call?.others ?? null;
   let warning: string | null = null;
   if (withSystem) {
     try {

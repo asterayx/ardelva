@@ -10,7 +10,7 @@ import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { orgSync } from "./lib/orgSync";
 import { useImStore } from "./lib/im";
-import { useHuddleStore } from "./lib/huddle";
+import { getNativeHuddleBridge, useHuddleStore } from "./lib/huddle";
 import { Sidebar } from "./ui/Sidebar";
 import { LibraryDirectory, useLibraryMemberships } from "./ui/Enterprise";
 import { MobileMenu } from "./ui/MobileMenu";
@@ -400,7 +400,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   const inTeam = modeOf(location) === "team";
   const teamUnread = useImStore(s => s.totalUnread);
   const callName = useHuddleStore(s => s.activeCall?.channelName ?? null);
-  const ringing = useHuddleStore(s => s.activeCall ? null : s.incomingCall?.callerName ?? null);
+  const ringing = useHuddleStore(s => s.activeCall || getNativeHuddleBridge()?.incomingUI ? null : s.incomingCall?.callerName ?? null);
   useEffect(() => { postTeamEmbed({ type: "state", unread: teamUnread, call: callName, ring: ringing }); }, [teamUnread, callName, ringing]);
   useEffect(() => { postTeamEmbed({ type: "ready" }); }, []);
   // App 里（只显示团队这一块）：左上角打开 App 的主菜单；从团队点进笔记等页面时是返回
@@ -486,7 +486,14 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
 }
 
 function useMemoOrgId(mine: ReturnType<typeof useLibraryMemberships>): string | null {
-  if (!mine?.orgs.length) return null;
+  const last = useRef<string | null>(null);
+  // 还没读到、这次没读到（断网）时沿用上次的：不能因此断开团队连接、挂掉正在进行的通话
+  if (mine) last.current = pickOrgId(mine);
+  return last.current;
+}
+
+function pickOrgId(mine: NonNullable<ReturnType<typeof useLibraryMemberships>>): string | null {
+  if (!mine.orgs.length) return null;
   const saved = typeof localStorage !== "undefined" ? localStorage.getItem("ardelva.team.org") : null;
   if (saved && mine.orgs.some((o) => o.id === saved)) return saved;
   return mine.orgs[0].id;

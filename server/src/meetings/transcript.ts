@@ -265,6 +265,8 @@ export interface MeetingInfo {
   attendees: string[];
   /// 这个会议录音时显示不显示实时字幕；没有时跟着设置
   captions?: boolean;
+  /// 团队通话的纪要：两轨在转写稿里写成谁（没有时是「我」「对方」）。整理好后自动只读分享给参会人
+  speakers?: { me: string; others: string };
 }
 
 /// lang：写进笔记用的语言（英文账号：type: Meeting、tags: [meeting]）
@@ -280,6 +282,7 @@ export function meetingNoteContent(i: MeetingInfo, transcriptLink: string, lang:
     `attendees: ${yamlList(i.attendees)}`,
     ...(orgs.length ? [`${en ? "organization" : "组织"}: ${yamlList(orgs)}`] : []),
     `transcript: ${yamlStr(`[[${transcriptLink}]]`)}`,
+    ...(i.speakers ? [en ? "shared: Call participants can view" : "共享: 参会人可以查看"] : []),
     en ? "tags: [meeting]" : "tags: [会议]", "---",
   ];
   return `${fm.join("\n")}\n\n# ${i.title}\n\n`;
@@ -291,12 +294,13 @@ export const TRANSCRIPT_INTRO = /^[\s\S]*?\n> (?:会议笔记：|Meeting notes: 
 export const speakerNames = (lang: "zh" | "en" = "zh") => (lang === "en" ? { me: "Me", others: "Others" } : { me: "我", others: "对方" });
 
 export function transcriptNoteContent(i: MeetingInfo, meetingLink: string, lang: "zh" | "en" = "zh"): string {
+  const who = i.speakers ?? speakerNames(lang);
   if (lang === "en") {
     return `---\ntype: Meeting transcript\ndate: ${i.date}\nmeeting: ${yamlStr(`[[${meetingLink}]]`)}\ntags: [meeting-transcript]\n---\n\n# ${i.title} · Transcript\n\n` +
-      `> Meeting notes: [[${meetingLink}]]. While recording, a segment is transcribed every 30 seconds; "Me" is the microphone, "Others" is the shared meeting audio.\n`;
+      `> Meeting notes: [[${meetingLink}]]. While recording, a segment is transcribed every 30 seconds; "${who.me}" is the microphone, "${who.others}" is the shared meeting audio.\n`;
   }
   return `---\ntype: 会议转写\ndate: ${i.date}\nmeeting: ${yamlStr(`[[${meetingLink}]]`)}\ntags: [会议转写]\n---\n\n# ${i.title} · 转写\n\n` +
-    `> 会议笔记：[[${meetingLink}]]。录音时每 30 秒转写一段；「我」是麦克风，「对方」是共享的会议声音。\n`;
+    `> 会议笔记：[[${meetingLink}]]。录音时每 30 秒转写一段；「${who.me}」是麦克风，「${who.others}」是${i.speakers ? "通话里其他人的声音" : "共享的会议声音"}。\n`;
 }
 
 export function enhancePrompt(lang: "zh" | "en" = "zh", citations = true): string {

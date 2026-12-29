@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
 import { FORMULA_FUNCTIONS, parseFormula, scanFormulaString, type FormulaFuncDoc, type RefResolver } from "../../src/tables/formula";
 import { formulaRefs } from "../../src/tables/formulaNames";
@@ -301,21 +301,26 @@ export function FormulaEditor({
     }
   };
 
+  // 选了补全、插入函数以后光标放在哪里：和新内容一起放好。等下一帧再放的话，
+  // 用户已经接着打了几个字，光标会被拉回去，后面的字就插错地方
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = taRef.current, pos = caret.current;
+    if (!el || pos === null) return;
+    caret.current = null;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+    setCursor(pos);
+  }, [value]);
+
   const applyCompletion = (item: CompletionItem) => {
     if (!ctx) return;
     const end = ctx.mode === "col" && ctx.hasClosingBrace ? cursor + 1 : cursor;
     const next = value.slice(0, ctx.start) + item.insert + value.slice(end);
     const nextPos = ctx.start + item.insert.length;
+    caret.current = nextPos;
     onChange(next);
     setDismissedAt(null);
-    requestAnimationFrame(() => {
-      const el = taRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextPos, nextPos);
-        setCursor(nextPos);
-      }
-    });
   };
 
   const insertAtCursor = (snippet: string) => {
@@ -328,12 +333,8 @@ export function FormulaEditor({
     const b = el.selectionEnd ?? value.length;
     const next = value.slice(0, a) + snippet + value.slice(b);
     const nextPos = a + snippet.length;
+    caret.current = nextPos;
     onChange(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(nextPos, nextPos);
-      setCursor(nextPos);
-    });
   };
 
   const filteredDocs = useMemo(() => {

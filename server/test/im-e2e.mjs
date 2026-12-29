@@ -1063,13 +1063,13 @@ try {
     "R4-P1-05：新连接代次必须保持 joined",
   );
 
-  // 发布通话纪要卡片
-  const sumRes = await alice.ok("POST", `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/summary`, {
-    title: "产品讨论群 · 通话纪要",
-    noteRef: "/notes/NOTE123",
-    excerpt: "已确认 Phase 2 交付范围。",
-  });
-  assert.equal(sumRes.message.kind, "call_card");
+  // 通话纪要：一通电话同时只有一个人记录，其他人看得到是谁；停止后别人可以再记录（整理、分享见 call-notes-e2e.mjs）
+  const notesPath = `/o/${orgId}/im/channels/${grpId}/meetings/${grpCall.meeting.id}/notes`;
+  const recording = await carol.ok("POST", notesPath, { rtcIdentity: carolRtcId });
+  assert.equal(recording.meeting.notesBy, `u:${carol.userId}`);
+  assert.equal((await bob.no("POST", notesPath, {})).status, 409);
+  await carol.ok("POST", `${notesPath}/stop`, {});
+  assert.equal((await alice.ok("GET", `/o/${orgId}/im/channels/${grpId}/meetings/active`)).meeting.notesBy, null);
 
   // LiveKit Webhook 验签：伪造签名 401，NEW-P1-04 / R3-P1-04 / R5-P1-02 校验同秒不同 SID 经 LiveKit GetParticipant 裁决及异步等待期间状态变化保护
   const nowSec = Math.floor(Date.now() / 1000);

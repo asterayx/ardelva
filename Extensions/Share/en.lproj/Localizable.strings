@@ -328,7 +328,7 @@
 "停止共享" = "Stop sharing";
 "停止原因" = "Stop reason";
 "停止失败：%@" = "Couldn't stop: %@";
-"停止并发送纪要" = "Stop & share notes";
+"停止并整理纪要" = "Stop & write up notes";
 "停止录音" = "Stop recording";
 "停止朗读" = "Stop reading aloud";
 "停止语音输入" = "Stop dictation";
@@ -340,6 +340,7 @@
 "先等录音上传完（还有 %lld 段）…" = "Waiting for the recording to upload (%lld segments left)…";
 "先等最后 %lld 段转写完…" = "Waiting for the last %lld segments to be transcribed…";
 "先给我确认" = "Ask me first";
+"免提" = "Speaker";
 "入 %@ · 出 %@" = "in %@ · out %@";
 "入库时会先让模型概括全文，再给每一段写一句说明后一起向量化，检索更准，但大文档入库要多花一些时间。" = "When adding a document, the model first summarizes it and writes a one-line note for each passage before embedding. Retrieval is more accurate, but large documents take longer to add.";
 "全天" = "All day";
@@ -628,6 +629,7 @@
 "填上页面名字后才能新建。" = "Enter a page name to create the page.";
 "填邮箱的 IMAP 服务器地址和 SSL 端口（一般是 993）。Outlook / Microsoft 365 已经不支持密码登录 IMAP，暂时连不了。" = "Enter your mail provider's IMAP server and SSL port (usually 993). Outlook / Microsoft 365 no longer allow password sign-in over IMAP, so they can't be connected for now.";
 "声音" = "Voice";
+"声音被其他电话占用，结束后自动恢复" = "Another call is using the audio. It will resume when that call ends.";
 "声音（voice），例如 alloy" = "Voice, e.g. alloy";
 "处理附件" = "Attachment processing";
 "处理随手记和随心聊" = "Process jottings and quick chats";
@@ -756,7 +758,6 @@
 "已展开" = "Expanded";
 "已建立向量索引" = "Vector indexed";
 "已建立索引" = "Indexed";
-"已开启通话纪要录制" = "Call note recording started";
 "已拒绝" = "Declined";
 "已排队，下一步会看到" = "Queued, will be seen at the next step";
 "已接受" = "Accepted";
@@ -925,6 +926,7 @@
 "拷贝" = "Copy";
 "拷贝标题" = "Copy title";
 "挂断" = "Hang up";
+"挂断并接听" = "End & accept";
 "按名字筛选" = "Filter by name";
 "按问题自动" = "Automatic per question";
 "按问题自动选择，简单的少想、复杂的多想" = "Chosen per question: less thinking for simple ones, more for complex ones";
@@ -937,6 +939,7 @@
 "授权码" = "Authorization code";
 "接受" = "Accept";
 "接口格式" = "API format";
+"接听" = "Accept";
 "接收系统声音" = "Receiving system audio";
 "接着录" = "Resume";
 "接着录这场会议" = "Resume recording";
@@ -964,6 +967,7 @@
 "搜索潜在客户" = "Search prospects";
 "搜索笔记" = "Search notes";
 "搜索邮件" = "Search mail";
+"摄像头" = "Camera";
 "摄像头打不开，请重试" = "The camera couldn't be turned on. Try again.";
 "摘要" = "Summary";
 "撤销" = "Undo";
@@ -1258,6 +1262,7 @@
 "正在录另一场会议，先停止那边的录音" = "Another meeting is being recorded. Stop that recording first.";
 "正在找这一条所在的对话…" = "Finding the conversation this entry came from…";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
+"正在接听…" = "Answering…";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
 "正在整理旧记忆…" = "Organizing old memories…";
 "正在整理记忆…" = "Consolidating memory…";
@@ -1268,6 +1273,7 @@
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
 "正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
 "正在解析 %lld 个文件" = "Parsing %lld files";
+"正在记录纪要" = "Recording notes";
 "正在识别和整理…" = "Transcribing and tidying…";
 "正在说" = "Speaking";
 "正在读取…" = "Reading…";
@@ -1855,6 +1861,8 @@
 "通过 Parallel.ai 搜索网页。密钥可选。" = "Search the web with Parallel.ai. API key optional.";
 "通过 Parallel.ai 读取网页全文。密钥可选。" = "Read full web pages with Parallel.ai. API key optional.";
 "邀请 · %@" = "Invitation · %@";
+"邀请你进行视频通话" = "Invited you to a video call";
+"邀请你进行语音通话" = "Invited you to a voice call";
 "邀请：%@" = "Invitation: %@";
 "邮件" = "Email";
 "邮件待办需要开启云端模式（设置 → 云端 Agent）。" = "Email tasks require cloud mode (Settings → Cloud agent).";

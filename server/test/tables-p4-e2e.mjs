@@ -41,6 +41,11 @@ try {
   browser = await launchBrowser();
   const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(12000);
+  // 画面卡顿时下一帧来得晚：选完补全接着打字，光标不能被晚到的一帧拉回去
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (f) => window.setTimeout(() => raf(f), 60);
+  });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
@@ -69,8 +74,8 @@ try {
   await ta.type("{订单.");
   await page.locator(".dt-fcomplete-item", { hasText: "{订单.状态}" }).waitFor();
   await page.locator(".dt-fcomplete-item", { hasText: "{订单.状态}" }).dispatchEvent("mousedown");
-  await page.waitForTimeout(50);
   await ta.type(', "已付", {订单.金额})');
+  assert.equal(await ta.inputValue(), 'SUMIF({订单.状态}, "已付", {订单.金额})');
 
   // 3. Real-time 3-row preview computes 1500 and 0
   await page.locator(".dt-fpreview-row", { hasText: "星辰科技" }).locator(".dt-fpreview-val", { hasText: "1500" }).waitFor();

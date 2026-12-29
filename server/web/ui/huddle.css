@@ -6,6 +6,8 @@
   border-radius: var(--r-2xl); box-shadow: var(--shadow-4);
   padding: 16px; display: flex; flex-direction: column; gap: 12px;
 }
+/* 通话中的来电：在通话界面上面，放右上角不挡挂断按钮 */
+.huddle-ring.waiting { top: calc(64px + env(safe-area-inset-top)); bottom: auto; }
 .huddle-ring-head { display: flex; align-items: center; gap: 12px; }
 .huddle-ring-avatar {
   width: 42px; height: 42px; border-radius: var(--r-xl); flex: none;
@@ -137,6 +139,11 @@
 .huddle-ctrl-btn.danger { background: var(--danger); border-color: var(--danger); color: var(--card); }
 .huddle-ctrl-btn.rec { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 
+.huddle-notes {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 16px;
+  background: var(--card); border-bottom: 1px solid var(--hairline); color: var(--ink-2); font-size: var(--fs-xs);
+}
+.huddle-notes-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .huddle-error {
   margin: 0 16px; padding: 8px 12px; border-radius: var(--r-md);
   background: var(--danger-soft); color: var(--danger); font-size: var(--fs-xs);

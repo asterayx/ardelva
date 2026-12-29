@@ -5,6 +5,8 @@ import { addMissingColumns } from "./schema";
 import { LinkAccess, passwordHash, validExpiry, validPassword, type Proof, type Candidate } from "./linkAccess";
 import { randomToken, sha256 } from "./oidc";
 import { call, directoryStub, orgsEnabled, orgStub } from "./org/stubs";
+import { imRoomStub } from "./im/stubs";
+import { splitMeetingNote } from "./meetings/transcript";
 import type { OrgSummary } from "./org/model";
 import type { Env } from "./types";
 import type { Store } from "./store";
@@ -18,9 +20,11 @@ const response = (value: unknown, status = 200) => Response.json(value, {
 const fail = (error: string, status = 400) => response({ error }, status);
 const gone = () => fail("分享链接不存在或已失效", 404);
 const cols = "id, kind, source, mode, title, org, public, version, updated";
-const fields = cols + ",recipient,expires,secret IS NOT NULL AS locked,visits,lastVisit,policyRev";
-type Row = Omit<ShareMeta, "public" | "inactive"> & { public: number };
-const meta = (r: Row): ShareMeta => ({ ...r, public: !!r.public });
+const fields = cols + ",recipient,expires,secret IS NOT NULL AS locked,visits,lastVisit,policyRev,call IS NOT NULL AS participants";
+type Row = Omit<ShareMeta, "public" | "inactive" | "participants"> & { public: number; participants: number };
+/// 团队通话的纪要：只有接通过这通电话的人能打开，名单在会话那边（im/room.ts）
+type CallRef = { channel: string; id: string };
+const meta = (r: Row): ShareMeta => ({ ...r, public: !!r.public, participants: !!r.participants });
 export const publicLinks = (env: Env) => env.ALLOW_PUBLIC_LINKS === "1" ||
   (env.ALLOW_PUBLIC_LINKS == null && !env.DEFAULT_ORG && env.SELFHOSTED !== "1");
 
@@ -51,7 +55,7 @@ export class Shares {
       mode TEXT NOT NULL, title TEXT NOT NULL, org TEXT, public INTEGER NOT NULL,
       version INTEGER NOT NULL, updated INTEGER NOT NULL, snapshot TEXT
     )`);
-    addMissingColumns(sql, "share_links", ["recipient TEXT","deviceApp INTEGER DEFAULT 0","expires INTEGER DEFAULT 0", "secret TEXT", "visits INTEGER DEFAULT 0",
+    addMissingColumns(sql, "share_links", ["recipient TEXT","call TEXT","deviceApp INTEGER DEFAULT 0","expires INTEGER DEFAULT 0", "secret TEXT", "visits INTEGER DEFAULT 0",
       "lastVisit INTEGER DEFAULT 0", "failures INTEGER DEFAULT 0", "retryAfter INTEGER DEFAULT 0", "policyRev INTEGER DEFAULT 1", "nonce TEXT DEFAULT ''"]);
     this.access = new LinkAccess(sql, env.FILES);
     sql.exec("CREATE INDEX IF NOT EXISTS share_live ON share_links(source) WHERE mode='live'");
@@ -74,6 +78,25 @@ export class Shares {
     });
   }
 
+  /// 通话纪要整理好以后只读分享给参会人，返回站内地址；录制人撤销过的不再重建，返回 null
+  async shareCall(source: string, org: string, ref: CallRef): Promise<string | null> {
+    const call = JSON.stringify({ channel: ref.channel, id: ref.id } satisfies CallRef);
+    const made = `callShare:${ref.id}`;
+    const id = this.store.getKV(made) ?? crypto.randomUUID();
+    if (!this.row(id)) {
+      if (this.store.getKV(made)) return null;
+      const content = this.content("note", source);
+      if (!content || !(await this.org(org, "create", { id, public: false, title: content.title })).allowed) return null;
+      const digest = await sha256(await this.token(id));
+      this.storage.transactionSync(() => {
+        this.sql.exec(`INSERT INTO share_links (${cols},digest,call) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+          id, "note", source, "live", content.title, org, 0, 1, Date.now(), digest, call);
+        this.store.setKV(made, id);
+      });
+    }
+    return "/l/#" + this.address + "." + await this.token(id);
+  }
+
   private async candidates(kind: ShareKind, source: string): Promise<Candidate[]> {
     if (kind === "table" || kind === "app") return [];
     const raw = kind === "note" ? this.notes().shareFiles(source) : this.store.messages(source).flatMap(m => [
@@ -92,12 +115,12 @@ export class Shares {
   private row(id: string) {
     return this.sql.exec<Row>(`SELECT ${fields} FROM share_links WHERE id=?`, id).toArray()[0];
   }
-  private content(kind: ShareKind, source: string): ShareContent | null {
-    const content = this.sourceContent(kind, source);
+  private content(kind: ShareKind, source: string, call = false): ShareContent | null {
+    const content = this.sourceContent(kind, source, call);
     return content && { ...content, author: authorName(this.author()) };
   }
 
-  private sourceContent(kind: ShareKind, source: string): ShareContent | null {
+  private sourceContent(kind: ShareKind, source: string, call = false): ShareContent | null {
     if (!source) return null;
     if (kind === "app") return this.app(source);
     if (kind === "table") return this.table(source);
@@ -105,7 +128,9 @@ export class Shares {
       let file;
       try { file = this.notes().read({ id: source }); } catch { return null; }
       if (file.note.kind !== "md" || file.content == null) return null;
-      return noteContent(baseName(file.note.path), file.content);
+      // 通话纪要：结尾「我的原始记录」是录制人自己随手记的，不给别人看
+      const { fm, body } = call ? splitMeetingNote(file.content) : { fm: "", body: file.content };
+      return noteContent(baseName(file.note.path), fm + body);
     }
     if (kind !== "chat") return null;
     const chat = this.store.conversation(source);
@@ -143,7 +168,7 @@ export class Shares {
   }
 
   async open(digest: string, viewer?: string, proof: Proof = {}): Promise<Response> {
-    const row = this.sql.exec<Row & { secret: string | null; deviceApp:number }>(`SELECT ${fields},deviceApp,secret FROM share_links WHERE digest=?`, digest).toArray()[0];
+    const row = this.sql.exec<Row & { secret: string | null; deviceApp:number; call: string | null }>(`SELECT ${fields},deviceApp,secret,call FROM share_links WHERE digest=?`, digest).toArray()[0];
     if (!row) return gone();
     // SSO visitors have no membership. Direct app links never call the
     // organization service or grant the viewer access to the author's data.
@@ -154,6 +179,11 @@ export class Shares {
     if (!row.public && !viewer) return fail("请登录后查看分享", 401);
     if (row.public && !(await this.options()).publicAllowed) return gone();
     if (row.org && !(await this.org(row.org, "check", { id: row.id, viewer })).allowed) return gone();
+    if (row.call && row.org && viewer !== this.uid) {
+      const ref = JSON.parse(row.call) as CallRef;
+      const { allowed } = await call<{ allowed: boolean }>(imRoomStub(this.env, row.org, ref.channel), "/internal/call-notes-access", { callId: ref.id, userId: viewer });
+      if (!allowed) return response({ error: "只有参会人能查看这份纪要", code: "participants" }, 409);
+    }
     if(direct && (!viewer || !isDemoVisitor(this.env,viewer) || await recipientCode(viewer)!==row.recipient))return gone();
     if (!row.public && !row.org && !direct) return gone();
     const ticket = row.secret ? await this.access.verify(row.id, row.secret, proof) : undefined;
@@ -168,11 +198,11 @@ export class Shares {
       const file = files.find(f => f.id === proof.file);
       return file && current.version === proof.version ? this.access.download(row.id, file) : gone();
     }
-    const content = current.snapshot ? JSON.parse(current.snapshot) : this.content(current.kind, current.source);
+    const content = current.snapshot ? JSON.parse(current.snapshot) : this.content(current.kind, current.source, !!row.call);
     if (!content) return gone();
     if (!("author" in content)) content.author = authorName(this.author());
     this.sql.exec("UPDATE share_links SET visits=visits+1,lastVisit=? WHERE id=?", Date.now(), row.id);
-    return response({ content, files, ticket, mode: current.mode, version: current.version, updated: current.updated });
+    return response({ content, files, ticket, ...(viewer === this.uid && row.kind === "note" ? { own: row.source } : {}), mode: current.mode, version: current.version, updated: current.updated });
   }
 
   async route(req: Request, seg: string[], origin: string) {

@@ -115,6 +115,19 @@ type MeetingRow = {
   summary_note_ref: string | null;
 };
 
+/** 通话纪要：每个人在一通电话里最多一份。recording 记录中；stopping 已停、还没通知录制人的账号整理；processing 正在整理；done 卡片已发 */
+type CallNotesRow = {
+  meeting_id: string;
+  actor_id: string;
+  rtc_identity: string;
+  note_meeting_id: string | null;
+  state: "recording" | "stopping" | "processing" | "done";
+  started_at: number;
+  ended_at: number | null;
+  attempts: number;
+  next_try: number;
+};
+
 type MeetingParticipantRow = {
   meeting_id: string;
   actor_id: string;
@@ -352,6 +365,18 @@ export class ImRoom extends DurableObject<Env> {
         last_event_ts INTEGER,
         PRIMARY KEY (meeting_id, actor_id)
       );
+      CREATE TABLE IF NOT EXISTS room_call_notes (
+        meeting_id TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        rtc_identity TEXT NOT NULL,
+        note_meeting_id TEXT,
+        state TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_try INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (meeting_id, actor_id)
+      );
       CREATE TABLE IF NOT EXISTS room_bot_runs (
         id TEXT PRIMARY KEY,
         trigger_msg_id TEXT NOT NULL,
@@ -509,7 +534,63 @@ export class ImRoom extends DurableObject<Env> {
     this.sql.exec("INSERT INTO room_hub_outbox(payload) VALUES(?)", JSON.stringify(payload));
   }
 
+  // MARK: 通话纪要
+
+  /** 正在记录的那一份。记录的人离开、换了设备重新加入、通话结束，都算已经停止 */
+  private activeCallNotes(m: MeetingRow): CallNotesRow | null {
+    if (m.status !== "active") return null;
+    const rows = this.sql.exec<CallNotesRow>("SELECT * FROM room_call_notes WHERE meeting_id = ? AND state = 'recording'", m.id).toArray();
+    if (!rows.length) return null;
+    const joined = new Map(this.meetingParticipants(m.id).filter((p) => p.state === "joined").map((p) => [p.actor_id, p.rtc_identity || p.actor_id]));
+    return rows.find((r) => joined.get(r.actor_id) === r.rtc_identity) ?? null;
+  }
+
+  /** 通话状态变了以后：已经停止的纪要交给录制人的账号去整理。客户端直接退出、断线也不会漏 */
+  private settleCallNotes() {
+    const now = Date.now();
+    for (const row of this.sql.exec<CallNotesRow>("SELECT * FROM room_call_notes WHERE state = 'recording'").toArray()) {
+      const m = this.meetingById(row.meeting_id);
+      if (m && this.activeCallNotes(m)?.actor_id === row.actor_id) continue;
+      this.sql.exec(
+        "UPDATE room_call_notes SET state = ?, ended_at = ?, attempts = 0, next_try = 0 WHERE meeting_id = ? AND actor_id = ?",
+        row.note_meeting_id ? "stopping" : "done", now, row.meeting_id, row.actor_id,
+      );
+    }
+    const due = this.sql.exec<CallNotesRow>("SELECT * FROM room_call_notes WHERE state = 'stopping' AND next_try <= ?", now).toArray();
+    for (const row of due) {
+      // 先记下下次重试的时间，通知途中重启了由 alarm 接着做
+      this.sql.exec("UPDATE room_call_notes SET attempts = attempts + 1, next_try = ? WHERE meeting_id = ? AND actor_id = ?",
+        now + Math.min(3600_000, 5_000 * 2 ** row.attempts), row.meeting_id, row.actor_id);
+    }
+    if (due.length) this.ctx.waitUntil(this.handOffCallNotes(due).catch((e) => console.error("[im-room] call notes", e)));
+  }
+
+  private async handOffCallNotes(rows: CallNotesRow[]) {
+    await this.scheduleNextAlarm();
+    const access = await this.verifyOrgMember(this.orgId, "");
+    for (const row of rows) {
+      const uid = actorUserId(row.actor_id);
+      const m = this.meetingById(row.meeting_id);
+      let ok = !uid || !m || row.attempts >= 20;
+      if (!ok) {
+        try {
+          await call(userAgentStub(this.env, uid!), "/internal/call-notes-finish", {
+            orgId: this.orgId, channelId: this.channelId, callId: row.meeting_id, noteMeetingId: row.note_meeting_id, stopped: row.ended_at,
+            attendees: this.meetingParticipants(row.meeting_id).filter((p) => p.joined_at).map((p) => this.nameOf(p.actor_id, access)),
+          });
+          ok = true;
+        } catch (e) {
+          console.error("[im-room] call notes hand-off", e);
+        }
+      }
+      // 期间又开始记录的，不动新的状态
+      if (ok) this.sql.exec("UPDATE room_call_notes SET state = 'processing' WHERE meeting_id = ? AND actor_id = ? AND state = 'stopping'", row.meeting_id, row.actor_id);
+    }
+    await this.scheduleNextAlarm();
+  }
+
   private async flushHub() {
+    this.settleCallNotes();
     if (!this.orgId || !this.env.ORG_HUB) return;
     // P1-05：发往 Hub 前先落盘兜底 alarm，避免事务提交后、网络 await 期间 DO 重启留下无调度的 outbox
     const hasOutbox = this.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM room_hub_outbox").one().n > 0;
@@ -914,6 +995,7 @@ export class ImRoom extends DurableObject<Env> {
   }
 
   private serializeMeeting(m: MeetingRow, names: OrgAccessResult["members"]): ImMeetingSummary {
+    const notesBy = this.activeCallNotes(m)?.actor_id ?? null;
     const participants: ImMeetingParticipant[] = this.meetingParticipants(m.id).map((p) => ({
       actorId: p.actor_id,
       userId: actorUserId(p.actor_id),
@@ -938,6 +1020,8 @@ export class ImRoom extends DurableObject<Env> {
       startedAt: m.started_at,
       endedAt: m.ended_at,
       summaryNoteRef: m.summary_note_ref,
+      notesBy,
+      notesByName: notesBy ? this.nameOf(notesBy, names) : null,
       participants,
     };
   }
@@ -959,6 +1043,9 @@ export class ImRoom extends DurableObject<Env> {
     if (nextBotLease !== null) consider(nextBotLease + 500);
     const queuedBots = this.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM room_bot_runs WHERE status = 'queued'").one().n;
     if (queuedBots > 0 && !this.botQueueRunning) consider(now + 2_000);
+
+    const nextNotes = this.sql.exec<{ t: number | null }>("SELECT MIN(next_try) t FROM room_call_notes WHERE state = 'stopping'").one().t;
+    if (nextNotes !== null) consider(nextNotes);
 
     const active = this.activeMeetingRow();
     if (active) {
@@ -2230,6 +2317,38 @@ export class ImRoom extends DurableObject<Env> {
       const rawUid = String(b.userId ?? "");
       if (!rawUid) return json({ member: false });
       return json({ member: !!this.getMember(userActor(rawUid)) });
+    }
+
+    // 能不能看这通电话的纪要：真正接通过的人。名单以这里为准，不另存一份
+    if (path === "/internal/call-notes-access") {
+      if (!this.initialized) return json({ allowed: false });
+      const actorId = userActor(String(b.userId ?? ""));
+      const p = this.meetingParticipants(String(b.callId ?? "")).find((x) => x.actor_id === actorId);
+      return json({ allowed: !!p?.joined_at });
+    }
+
+    // 录制人的账号整理好了：发纪要卡片。重复通知、补传后重新整理时不再发第二张
+    if (path === "/internal/call-notes-ready") {
+      if (!this.initialized) return fail("会话不存在", 404);
+      const actorId = userActor(String(b.userId ?? ""));
+      const row = this.sql.exec<CallNotesRow>(
+        "SELECT * FROM room_call_notes WHERE meeting_id = ? AND actor_id = ? AND note_meeting_id = ?",
+        String(b.callId ?? ""), actorId, String(b.noteMeetingId ?? ""),
+      ).toArray()[0];
+      if (!row) return fail("通话纪要不存在", 404);
+      const link = typeof b.link === "string" && /^\/l\/#[0-9a-f]{64}\.[A-Za-z0-9_-]{43}$/.test(b.link) ? b.link : null;
+      const card = String(b.card ?? "").slice(0, 2000);
+      if (row.state !== "processing" && row.state !== "stopping") return json({ ok: true });
+      const access = await this.verifyOrgMember(this.orgId, "");
+      this.ctx.storage.transactionSync(() => {
+        const done = this.sql.exec("UPDATE room_call_notes SET state = 'done' WHERE meeting_id = ? AND actor_id = ? AND state IN ('processing', 'stopping')", row.meeting_id, actorId);
+        if (!done.rowsWritten || !card) return;
+        if (link) this.sql.exec("UPDATE room_meetings SET summary_note_ref = ? WHERE id = ?", link, row.meeting_id);
+        const message = this.insertCallCardMessage(actorId, card, now, access.members);
+        this.enqueueHub({ kind: "message_new", message, senderUserId: actorUserId(actorId) ?? "", mentions: [], snapshot: this.hubSnapshot() });
+      });
+      await this.flushHub();
+      return json({ ok: true });
     }
 
     // R5-P1-05：供 UserAgent /internal/assistant-inbox 在接收端复核发起方 bot run 是否仍处于有效 running 状态且未过租约
@@ -4719,35 +4838,64 @@ export class ImRoom extends DurableObject<Env> {
       });
     }
 
-    // POST /meetings/:meetingId/summary（将会议纪要卡片发回当前会话并关联笔记链接）
-    if (seg.length === 3 && seg[0] === "meetings" && seg[2] === "summary" && m === "POST") {
+    // POST /meetings/:meetingId/notes（开始记录纪要：一通电话同时只有一个人记录，其他人等着看分享）
+    if (seg.length === 3 && seg[0] === "meetings" && seg[2] === "notes" && m === "POST") {
+      const b = await req.json<any>().catch(() => ({}));
+      const meeting = this.meetingById(seg[1]);
+      if (!meeting || (meeting.status !== "ringing" && meeting.status !== "active")) return fail("通话已结束", 404);
+      if (meeting.status === "ringing") return fail("接通后才能记录纪要", 409);
+      const part = this.meetingParticipants(meeting.id).find((p) => p.actor_id === meActor);
+      if (part?.state !== "joined") return fail("请先加入通话", 403);
+      const identity = part.rtc_identity || meActor;
+      if (typeof b.rtcIdentity === "string" && b.rtcIdentity && b.rtcIdentity !== identity) return fail("参会连接已切换，请重新加入后再记录纪要", 409);
+      const cur = this.activeCallNotes(meeting);
+      if (cur && cur.actor_id !== meActor) return fail(`${this.nameOf(cur.actor_id, access.members)} 正在记录纪要，结束后自动分享给参会人`, 409);
+      const now = Date.now();
+      // 先占住再建笔记：两个人同时点，只有一个人开始
+      this.sql.exec(
+        `INSERT INTO room_call_notes(meeting_id, actor_id, rtc_identity, state, started_at) VALUES(?, ?, ?, 'recording', ?)
+         ON CONFLICT(meeting_id, actor_id) DO UPDATE SET rtc_identity = excluded.rtc_identity, state = 'recording', started_at = excluded.started_at, ended_at = NULL`,
+        meeting.id, meActor, identity, now,
+      );
+      const people = this.meetingParticipants(meeting.id).filter((p) => p.joined_at);
+      const others = people.filter((p) => p.actor_id !== meActor).map((p) => this.nameOf(p.actor_id, access.members));
+      const myName = this.nameOf(meActor, access.members);
+      let note: { id: string };
+      try {
+        note = (await call<{ meeting: { id: string } }>(userAgentStub(this.env, caller.userId), "/internal/call-notes-open", {
+          callId: meeting.id, start: meeting.started_at ?? meeting.created_at, attendees: [myName, ...others], me: myName,
+          // 1:1 时对方就是那一个人；群里其他人的声音混在一起，分不出是谁
+          other: this.kind === "dm" ? others[0] ?? null : null, channel: this.kind === "dm" ? null : this.meta("name"),
+        })).meeting;
+      } catch (e) {
+        this.sql.exec("DELETE FROM room_call_notes WHERE meeting_id = ? AND actor_id = ? AND note_meeting_id IS NULL", meeting.id, meActor);
+        this.sql.exec("UPDATE room_call_notes SET state = 'done' WHERE meeting_id = ? AND actor_id = ? AND state = 'recording'", meeting.id, meActor);
+        throw e;
+      }
+      this.sql.exec("UPDATE room_call_notes SET note_meeting_id = ? WHERE meeting_id = ? AND actor_id = ?", note.id, meeting.id, meActor);
+      const refreshed = this.meetingById(meeting.id)!;
+      if (this.activeCallNotes(refreshed)?.actor_id !== meActor) {
+        this.settleCallNotes();
+        return fail("通话已结束", 404);
+      }
+      const summary = this.serializeMeeting(refreshed, access.members);
+      this.enqueueHub({ kind: "meeting_updated", meeting: summary, snapshot: this.hubSnapshot() });
+      await this.flushHub();
+      return json({ meeting: summary, note });
+    }
+
+    // POST /meetings/:meetingId/notes/stop（停止记录；整理、分享由服务器接着做）
+    if (seg.length === 4 && seg[0] === "meetings" && seg[2] === "notes" && seg[3] === "stop" && m === "POST") {
       const meeting = this.meetingById(seg[1]);
       if (!meeting) return fail("通话记录不存在", 404);
-      const b = await req.json<any>().catch(() => ({}));
-      const title = String(b.title ?? "会议纪要").trim().slice(0, 120) || "会议纪要";
-      const noteRef = typeof b.noteRef === "string" && /^\/[a-zA-Z0-9/_-]+$/.test(b.noteRef.trim()) ? b.noteRef.trim() : null;
-      const excerpt = typeof b.excerpt === "string" ? b.excerpt.trim().slice(0, 2000) : "";
-      const now = Date.now();
-      const lines = [`**${title}**`];
-      if (excerpt) lines.push("", excerpt);
-      if (noteRef) lines.push("", `[查看完整纪要](${noteRef})`);
-      const cardText = lines.join("\n");
-      let message!: ImMessage;
-      this.ctx.storage.transactionSync(() => {
-        if (noteRef) {
-          this.sql.exec("UPDATE room_meetings SET summary_note_ref = ? WHERE id = ?", noteRef, meeting.id);
-        }
-        message = this.insertCallCardMessage(meActor, cardText, now, access.members);
-        this.enqueueHub({
-          kind: "message_new",
-          message,
-          senderUserId: caller.userId,
-          mentions: [],
-          snapshot: this.hubSnapshot(),
-        });
-      });
-      await this.flushHub();
-      return json({ ok: true, message });
+      const row = this.activeCallNotes(meeting);
+      if (row?.actor_id === meActor) {
+        this.sql.exec("UPDATE room_call_notes SET state = ?, ended_at = ?, attempts = 0, next_try = 0 WHERE meeting_id = ? AND actor_id = ?",
+          row.note_meeting_id ? "stopping" : "done", Date.now(), meeting.id, meActor);
+        this.enqueueHub({ kind: "meeting_updated", meeting: this.serializeMeeting(meeting, access.members), snapshot: this.hubSnapshot() });
+        await this.flushHub();
+      }
+      return json({ ok: true });
     }
 
     return fail("接口不存在", 404);

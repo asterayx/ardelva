@@ -102,6 +102,7 @@ case "${1:-}" in
     node test/im-web-e2e.mjs
     node test/team-chat-ux-e2e.mjs
     node test/native-huddle-e2e.mjs
+    node test/call-notes-e2e.mjs
     ;;
   web)
     WEB_ENGINES=webkit node test/library-startup.mjs

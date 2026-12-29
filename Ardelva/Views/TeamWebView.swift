@@ -274,7 +274,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let nativePlatform = NativeHuddleManager.rtcPlatform
         let nativeScreenShare = NativeHuddleManager.platformSupportsScreenShare
         cfg.userContentController.addUserScript(WKUserScript(
-            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:\(NativeHuddleManager.isAvailable),platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare)};",
+            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp),notes:true};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:\(NativeHuddleManager.isAvailable),platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare),callWaiting:true,incomingUI:\(NativeHuddleManager.ownsIncomingUI)};",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let wv = WKWebView(frame: UIScreen.main.bounds, configuration: cfg)
         wv.isOpaque = false
@@ -412,6 +412,10 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let errorMsg = body?["error"] as? String
         let names = body?["names"] as? [String: String] ?? [:]
         let notice = body?["message"] as? String
+        let notesNotice = body?["notesNotice"] as? String
+        let notesByOther = body?["notesByOther"] as? Bool ?? false
+        let callerName = body?["callerName"] as? String ?? ""
+        let noteId = body?["id"] as? String ?? ""
         let noteMeetingId = body?["noteMeetingId"] as? String ?? ""
         Task { @MainActor [weak self] in
             guard let self, isMainFrame,
@@ -425,6 +429,10 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
             } else if name == "ardelvaTeam", type == "browser" {
                 // Mac 版的网页组件没有 WebRTC，通话在系统浏览器里进行
                 if path.hasPrefix("/team/"), let url = URL(string: self.base + self.safePath(path)) { UIApplication.shared.open(url) }
+            } else if name == "ardelvaTeam", type == "note", !noteId.isEmpty {
+                // 通话的界面收成小窗，不盖住要看的笔记
+                NativeHuddleManager.shared.setMinimized(true)
+                CloudPush.shared.openNote(serverId: noteId)
             } else if name == "ardelvaTeam", type == "state" {
                 self.unread = unread
                 self.call = call
@@ -461,12 +469,24 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                         participantCount: participantCount,
                         screenSharerName: screenSharerName,
                         canEndAll: canEndAll,
-                        names: names
+                        names: names,
+                        notesNotice: notesNotice,
+                        notesByOther: notesByOther
                     )
+                case "incoming":
+                    guard !meetingId.isEmpty else { return }
+                    NativeHuddleManager.shared.showIncoming(NativeIncomingCall(
+                        meetingId: meetingId, orgId: orgId, channelId: channelId,
+                        callerName: callerName, isVideo: kind == "direct_video"
+                    ))
+                case "incomingEnded":
+                    NativeHuddleManager.shared.incomingEnded(meetingId: meetingId)
+                case "incomingFailed":
+                    NativeHuddleManager.shared.answerFailed(meetingId: meetingId, message: notice ?? "")
                 case "retryFailed":
                     NativeHuddleManager.shared.retryFailed(meetingId: meetingId, error: errorMsg ?? "")
                 case "notesStart":
-                    NativeHuddleManager.shared.startNotes(meetingId: meetingId, noteMeetingId: noteMeetingId)
+                    NativeHuddleManager.shared.startNotes(meetingId: meetingId, noteMeetingId: noteMeetingId, message: notice)
                 case "notesResult":
                     NativeHuddleManager.shared.notesResult(meetingId: meetingId, message: errorMsg ?? notice)
                 case "disconnect":
@@ -630,7 +650,9 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         NativeHuddleManager.shared.disconnectAll(leaving: CloudAPI(base: base, token: token))
         call = nil
         ring = nil
-        path = "/team"
+        // 回到刚才的会话；参数不带，免得再接听一次旧的来电
+        let last = webView.url
+        path = Self.originOf(last) == serverOrigin && last?.path.hasPrefix("/team/") == true ? last!.path : "/team"
         pendingPath = nil
         bootstrap()
     }
@@ -653,7 +675,9 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
             decisionHandler(.allow)
             return
         }
-        if let serverOrigin, Self.originOf(url) == serverOrigin {
+        // 点了分享链接：在这里载入会顶掉团队网页，通话也就断了，改用系统浏览器
+        let shared = navigationAction.navigationType == .linkActivated && ["/l", "/f"].contains { url.path == $0 || url.path.hasPrefix($0 + "/") }
+        if !shared, let serverOrigin, Self.originOf(url) == serverOrigin {
             decisionHandler(.allow)
         } else {
             UIApplication.shared.open(url)

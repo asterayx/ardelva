@@ -107,11 +107,20 @@
 - **发起聊天**只有一个选人框（`server/web/ui/TeamPeople.tsx`）：选一个人是私聊，选多个人是群聊，群名不填时用成员名字。私聊里「添加成员」会另建群聊，私聊记录不带过去。还没有消息的私聊不在列表里显示。
 - **发送**经过发件箱（`server/web/lib/imOutbox.ts`）：先上屏，再按会话逐条提交。发件箱只在内存里，服务器返回后以服务器的那条为准；`clientMsgId` 让重试不会重复。被移出会话、换账号时丢弃。
 - **App** 里的团队页是服务器上的同一个网页（`Ardelva/Views/TeamWebView.swift`）。`TeamWebHost` 保管这份网页，切到别的页面时它移到窗口最底层继续运行，所以通话不会断。App 在载入前注入 `window.ardelvaTeamEmbed`，网页据此不画自己的底部图标；网页用 `ardelvaTeam` 消息告诉 App 未读数、通话和来电，App 用 `window.ardelvaTeamHidden` 告诉网页用户是否看得到（看不到时不标已读）。约定见 `server/web/lib/teamEmbed.ts`。
-- **App 里的通话由原生 LiveKit 做**（`Ardelva/Cloud/NativeHuddleManager.swift`、`Views/NativeHuddleView.swift`），因为 Catalyst 的 WKWebView 没有 WebRTC（`RTCPeerConnection`、`navigator.mediaDevices` 都不存在，加权限也没用）。分工：网页负责服务器上的状态（加入、心跳、离开、共享锁、建纪要、发纪要卡片），原生只负责连媒体、采集和画界面，不直接改服务器状态；唯一的例外是网页已经不在时（网页进程崩溃、退出登录），由原生直接调 `/leave`。
-  - 约定：App 注入 `window.__ardelvaNativeHuddle`；网页发 `ardelvaNativeHuddle` 消息（`connect`、`updateMeta`、`disconnect`、`notesStart` 等），原生发 `ardelva-native-huddle` 事件（`connected`、`error`、`retry`、`notesStart`、`claimScreenShare` 等）。网页一侧在 `Huddle.tsx` 的 `NativeHuddleBridgeSession`，测试是 `server/test/native-huddle-e2e.mjs`。
+- 团队消息里的链接（`web/ui/TeamMarkdown.tsx`）不能让页面重新载入，否则正在进行的通话会断：站内页面在应用里切换，其他地址开新标签页；App 里个人笔记发 `note` 消息交给 App 的笔记页，其他地址用系统浏览器。
+- **App 里的通话由原生 LiveKit 做**（`Ardelva/Cloud/NativeHuddleManager.swift`、`Views/NativeHuddleView.swift`），因为 Catalyst 的 WKWebView 没有 WebRTC（`RTCPeerConnection`、`navigator.mediaDevices` 都不存在，加权限也没用）。分工：网页负责服务器上的状态（加入、心跳、离开、共享锁、开始和停止纪要），原生只负责连媒体、采集和画界面，不直接改服务器状态；唯一的例外是网页已经不在时（网页进程崩溃、退出登录），由原生直接调 `/leave`。
+  - 约定：App 注入 `window.__ardelvaNativeHuddle`；网页发 `ardelvaNativeHuddle` 消息（`connect`、`updateMeta`、`disconnect`、`notesStart` 等），原生发 `ardelva-native-huddle` 事件（`connected`、`error`、`retry`、`notesStart`、`claimScreenShare` 等）。来电由原生提示时，网页发 `incoming` / `incomingEnded`，用户点了以后原生发 `acceptIncoming` / `declineIncoming`；接听时网页先加入新通话，成功了才离开现在这个，没成功发 `incomingFailed`。Mac App 只管通话中的来电（注入 `callWaiting`，通话界面盖住了网页）；iPhone、iPad 管所有来电（注入 `incomingUI`）。网页一侧在 `Huddle.tsx` 的 `NativeHuddleBridgeSession`，测试是 `server/test/native-huddle-e2e.mjs`。
+  - iPhone、iPad 的 1:1 通话都交给系统电话界面（CallKit，`CallManager`）：来电推送和 App 开着时收到的来电都报给系统（同一个通话只报一次），拨出、在 App 里接听的也报，锁屏和灵动岛上能静音、挂断。系统显示不了时（模拟器、勿扰等），App 自己画仿电话的全屏来电。群通话不报给系统。
+  - 打出去、对方还没接时自己听到回铃音（450 Hz，响 1 秒停 4 秒）：App 在 `CallAudio.setRingback`，网页在 `web/lib/ringback.ts`，会议状态不再是 `ringing`、对方进来、出错或挂断就停。
   - 断线重试一定重新加入服务器：断开时服务器已经把这边标成离开，旧凭证也可能过期。网页 `rejoinCall` 拿到新凭证再发一次 `connect`，同一个通话不先发 `disconnect`。
   - 1:1 的一方断线后超过心跳时限（75 秒）没回来，服务器结束通话。
-  - 屏幕共享先选窗口，选好才申请共享锁；纪要旁听通话正在用的麦克风（`CallNotesRecorder`），走会议录音的上传队列。
+  - 屏幕共享先选窗口，选好才申请共享锁。
   - iOS 的录音会话只由 `CallAudio` 设置；系统来电界面接听的通话，等 CallKit 激活声音后才启动声音引擎。
   - LiveKit Swift SDK 固定在 2.19.0，原因写在 `project.yml`；升级前先在 Mac App 里实测通话。
   - 没带原生模块的构建仍然会响铃，点接听或呼叫时用系统浏览器打开这个会话（`huddle.ts` 的 `requireCalls`）。
+- **通话纪要**：一通电话同时只有一个人记录，谁先点谁记录，其他参会人看到「某某正在记录纪要」，不用再点，整理好以后自动收到。
+  - 谁在记录由 `ImRoom` 定（表 `room_call_notes`，`POST …/meetings/:id/notes` 和 `/notes/stop`）。录制人停止、挂断、断线、换了设备，或者通话结束，都算停止，不靠客户端通知。
+  - 录音在录制人的设备上，录通话里的两路声音：自己（`me`）和其他人（`others`），不另开麦克风，静音时不录自己。网页在 `web/lib/callAudio.ts`，App 在 `CallNotesRecorder`，都走会议录音的切段和上传。
+  - 停止后由录制人的 `UserAgent` 接着做（`meetings/index.ts` 的 `finishCall`、`runCalls`）：等最后几段传完、转写完，整理并直接存进笔记，建参会人链接，再让 `ImRoom` 在会话里发一张卡片。每一步失败都会重试。没录到说话内容、整理不成也发卡片说明。断网后补传的录音会重新整理，链接和卡片不变。
+  - 笔记在录制人自己的笔记库里，属性里写明「参会人可以查看」。只分享纪要正文，录音、转写稿、「我的原始记录」不分享。卡片全会话可见，所以只有标题和链接，没有内容。谁能打开见 [organizations.md 7.3](organizations.md#73-分享链接)。
+  - 测试：`server/test/call-notes-e2e.mjs`、`meetings.test.ts`。
