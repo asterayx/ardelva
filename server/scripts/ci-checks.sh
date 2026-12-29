@@ -93,6 +93,7 @@ case "${1:-}" in
     node test/mobile-navigation.mjs
     node test/im-web-e2e.mjs
     node test/team-chat-ux-e2e.mjs
+    node test/native-huddle-e2e.mjs
     npm run test:app-settings
     node test/browser-fullscreen.mjs
     node test/chat-e2e.mjs

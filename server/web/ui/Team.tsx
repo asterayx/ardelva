@@ -21,7 +21,7 @@ import {
   type OrgAssistantsState, type OrgBotInfo, type OrgGroup, type OrgMember,
 } from "../lib/orgs";
 import { ImAPI, StaleChannelRequestError, imDrafts, useImStore, type ImAdminChannelSummary, type ImAttachment, type ImChannelSummary, type ImMember, type ImMessage } from "../lib/im";
-import { reportNativeCallResult, useHuddleStore } from "../lib/huddle";
+import { getNativeHuddleBridge, reportNativeCallResult, useHuddleStore } from "../lib/huddle";
 import { orgSync } from "../lib/orgSync";
 import { discardOutgoing, outgoingValid, retryOutgoing, sendOutgoing, useImOutbox } from "../lib/imOutbox";
 import { isTeamPageActive, onTeamPageActive } from "../lib/teamEmbed";
@@ -1717,7 +1717,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         </div>
       )}
 
-      {liveMeetingId && (
+      {/* App 里正在参加时，原生小窗就停在这个位置，也有「展开」，不再重复一条 */}
+      {liveMeetingId && !(inThisCall && getNativeHuddleBridge()) && (
         <div className="team-huddle-banner">
           <span className="team-huddle-banner-info">
             <Phone size={14} />

@@ -50,7 +50,8 @@ enum Keychain {
         delete(key)
         guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
         #if DEBUG
-        if memory != nil { memory?[scoped(key)] = value; return }
+        // 先算出键：scoped 也要读 memory，写在下标里会同时读写同一个变量，运行时直接终止
+        if memory != nil { let k = scoped(key); memory?[k] = value; return }
         #endif
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -85,7 +86,7 @@ enum Keychain {
 
     static func delete(_ key: String) {
         #if DEBUG
-        if memory != nil { memory?[scoped(key)] = nil; return }
+        if memory != nil { let k = scoped(key); memory?[k] = nil; return }
         #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

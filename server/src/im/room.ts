@@ -221,7 +221,8 @@ export interface OrgAccessResult {
 
 function previewText(kind: ImMessageKind, content: string, attachments: ImAttachment[], recalled: boolean): string {
   if (recalled) return "撤回了一条消息";
-  const text = content.replace(/\s+/g, " ").trim();
+  // 一行预览不排版，加粗记号不显示出来
+  const text = content.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   if (text) return text.slice(0, 120);
   if (attachments.length) return `[文件] ${attachments[0].name}`.slice(0, 120);
   if (kind === "call_card") return "通话记录";
@@ -797,7 +798,7 @@ export class ImRoom extends DurableObject<Env> {
       if (active.status === "ringing" && now >= active.created_at + this.ringTimeoutMs()) {
         await this.finishMeeting(active, "missed", active.started_by, "未接通话", access.members);
       } else if (active.status === "active") {
-        const staleBefore = now - IM_MEETING_HEARTBEAT_TTL_MS;
+        const staleBefore = now - this.heartbeatTtlMs();
         let changed = false;
         let revokedSharer: string | null = null;
         let revokedSharerIdentity: string | null = null;
@@ -829,10 +830,13 @@ export class ImRoom extends DurableObject<Env> {
         if (revokedSharer) {
           await this.revokeRemoteScreenShare(active.id, revokedSharer, revokedShareVersion, revokedSharerIdentity);
         }
-        if (changed) {
+        // 对方断线（webhook 已标成离开）后一直没回来：留出和心跳一样长的时间让他重试，再结束
+        const aloneSince = this.aloneInDmSince(active.id);
+        if (changed || (aloneSince !== null && aloneSince <= staleBefore)) {
           const refreshed = this.meetingById(active.id);
           const stillJoined = this.meetingParticipants(active.id).filter((p) => p.state === "joined");
-          if (refreshed && stillJoined.length === 0) {
+          // 1:1 只剩一个人也结束：和对方点挂断（/leave）一样，不让他一个人留在通话里
+          if (refreshed && (stillJoined.length === 0 || (this.kind === "dm" && stillJoined.length < 2))) {
             const dur = formatDurationText(now - (refreshed.started_at ?? refreshed.created_at));
             await this.finishMeeting(refreshed, "ended", refreshed.started_by, `通话已结束 · 时长 ${dur}`, access.members);
           } else if (refreshed) {
@@ -854,6 +858,21 @@ export class ImRoom extends DurableObject<Env> {
     const raw = Number((this.env as unknown as Record<string, string | undefined>).IM_RING_TIMEOUT_MS);
     if (Number.isFinite(raw) && raw >= 500 && raw <= 120_000) return raw;
     return IM_RING_TIMEOUT_MS;
+  }
+
+  private heartbeatTtlMs(): number {
+    const raw = Number((this.env as unknown as Record<string, string | undefined>).IM_MEETING_TTL_MS);
+    if (Number.isFinite(raw) && raw >= 500 && raw <= 600_000) return raw;
+    return IM_MEETING_HEARTBEAT_TTL_MS;
+  }
+
+  /** 1:1 通话里只剩一个人时，返回对方离开的时间；两个人都在或都不在时返回 null */
+  private aloneInDmSince(meetingId: string): number | null {
+    if (this.kind !== "dm") return null;
+    const parts = this.meetingParticipants(meetingId);
+    if (parts.filter((p) => p.state === "joined").length !== 1) return null;
+    const left = parts.filter((p) => p.state !== "joined" && p.left_at).map((p) => p.left_at as number);
+    return left.length ? Math.max(...left) : null;
   }
 
   private roomNameFor(meetingId: string): string {
@@ -948,7 +967,10 @@ export class ImRoom extends DurableObject<Env> {
       } else if (active.status === "active") {
         const joined = this.meetingParticipants(active.id).filter((p) => p.state === "joined");
         const earliest = joined.reduce((acc, p) => Math.min(acc, p.last_seen ?? p.joined_at ?? active.created_at), now);
-        consider(Math.max(now + 10_000, earliest + IM_MEETING_HEARTBEAT_TTL_MS + 1_000));
+        // 别人的每次心跳都会重新安排：到期的不能再往后推，不然人多时一直轮不到清理掉线的人
+        consider(earliest + this.heartbeatTtlMs() + 1_000);
+        const aloneSince = this.aloneInDmSince(active.id);
+        if (aloneSince !== null) consider(aloneSince + this.heartbeatTtlMs() + 500);
       }
     }
     if (target !== null) {

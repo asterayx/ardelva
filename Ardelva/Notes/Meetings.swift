@@ -225,7 +225,7 @@ final class MeetingRecorder {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     /// 整段都低于这个音量（最大值，0–1，约 -50 dB）就不上传
-    private static let silencePeak: Float = 0.003
+    static let silencePeak: Float = 0.003
 
     struct Failure: LocalizedError {
         let message: String
