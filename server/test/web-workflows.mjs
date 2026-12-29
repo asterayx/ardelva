@@ -66,12 +66,19 @@ try {
   assert.equal(await task.locator("input").isChecked(), false);
   await task.getByTitle("编辑").click();
   await dialog.locator("textarea").fill("更新每周计划");
+  // 保存后列表还没拉回来就删除：页面要已经用上保存结果，不能拿旧版本去删
+  const slowList = async route => {
+    if (route.request().method() === "GET") await new Promise(r => setTimeout(r, 3000));
+    await route.continue().catch(() => {});
+  };
+  await page.route("**/api/tasks", slowList);
   await save.click();
   await dialog.waitFor({ state: "hidden" });
   assert.equal((await dev.api("GET", "/tasks"))[0].prompt, "更新每周计划");
   await task.getByTitle("删除").click();
   await button("删除", dialog).click();
   await page.getByText("还没有定时任务").waitFor();
+  await page.unroute("**/api/tasks", slowList);
   console.log("✓ 定时任务校验、失败保留、重试、停用、改动和删除");
   await go("/memory");
   await page.locator(".memory-tabs").waitFor();
