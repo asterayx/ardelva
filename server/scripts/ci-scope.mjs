@@ -22,7 +22,7 @@ const siteOnly = path => path.startsWith('website/') || path==='server/test/prod
 // artifact for one selection can never stand in for a different selection.
 export const allGroups = [
   'core', 'api', 'site', 'embed', 'library', 'enterprise', 'organization',
-  'sharing', 'web', 'session', 'workflows', 'upgrade',
+  'sharing', 'team', 'web', 'session', 'workflows', 'upgrade',
 ];
 // These components can use the UI build + login smoke test instead of the
 // self-host/Office core suite. Keep the feature-specific browser tests.
@@ -53,7 +53,7 @@ const byPath = [
   [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows']],
   // 知识库侧栏的文件树、文档附件（document-attachments 在 library 组）
   [/^server\/web\/ui\/Enterprise\.tsx$/, ['organization','enterprise','sharing','embed','library']],
-  [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed']],
+  [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed','team']],
   [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/BrandSettings\.tsx$/, ['web','embed','workflows','enterprise','sharing']], // brand-* 在 sharing 组
   [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
@@ -62,9 +62,9 @@ const byPath = [
   [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test|offline-cold-start)\.mjs$/, []],
   [/^server\/test\/(enterprise|enterprise-web|rag-web|directory-edit|device-library|local-chat-note|inspiration)\.mjs$/, ['enterprise']],
   [/^server\/test\/(org-example|org-web-e2e)\.mjs$/, ['organization']],
-  [/^server\/src\/(im|rtc)\//, ['api','organization','web','upgrade']],
-  [/^server\/web\/lib\/(im|orgSync|huddle)\.ts$/, ['organization','sharing','web']],
-  [/^server\/web\/ui\/Huddle\.tsx$/, ['organization','sharing','web']],
+  [/^server\/src\/(im|rtc)\//, ['api','organization','team','upgrade']],
+  [/^server\/web\/lib\/(im|orgSync|huddle)\.ts$/, ['organization','sharing','team']],
+  [/^server\/web\/ui\/Huddle\.tsx$/, ['organization','sharing','team']],
   [/^server\/test\/(e2e|auth-e2e|org-e2e|im-e2e|links-e2e|link-access|spaces-e2e|team-crm)\.mjs$/, ['api']],
   [/^server\/test\/upgrade\.mjs$/, ['upgrade']],
   [/^server\/test\/web-session\.mjs$/, ['session']],
@@ -75,7 +75,8 @@ const byPath = [
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
   [/^server\/test\/(document-attachments|drop-attachments|note-attachments-web|library-templates|copy-children|document-preview)\.mjs$/, ['library']],
   [/^server\/test\/(team-document-menu|team-facts-web|brand-default|brand-starter-web|app-sharing-e2e)\.mjs$/, ['sharing']],
-  [/^server\/test\/(mobile-navigation|im-web-e2e|team-chat-ux-e2e|native-huddle-e2e|app-settings-e2e|browser-fullscreen|chat-e2e|chat-files-pane-e2e|web-english|web-a11y|android-shell-web)\.mjs$/, ['web']],
+  [/^server\/test\/(im-web-e2e|team-chat-ux-e2e|native-huddle-e2e)\.mjs$/, ['team']],
+  [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e|chat-files-pane-e2e|web-english|web-a11y|android-shell-web)\.mjs$/, ['web']],
   [/^server\/test\/(demo-review-web|plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary|mcp-settings-e2e|light-apps-e2e|app-cases-e2e|table-activity-e2e|tables-p[1-6]-e2e)\.mjs$/, ['workflows']],
   [/^server\/test\/compose-embed\.mjs$/, ['embed']],
   [/^server\/test\/(fact-clock|rag-index-workerd)\.mjs$/, ['api']],
@@ -134,7 +135,7 @@ export function checkScope(paths,commandGroups=null) {
     }
     if (/^server\/src\/(memory\/(db|routes|http)|rag\/shardState)\.ts$/.test(path)) return 'full';
     // 样式改动也跑断言排版的浏览器测试（web：多端渲染、手机导航、全屏；library：文件树缩进、附件）
-    if (presentation(path)) { ui = true; layout ||= /\.css$/.test(path); continue; }
+    if (presentation(path)) { ui = true; layout ||= /\.css$/.test(path); if (/\/(team|huddle)\w*\.css$/.test(path)) groups.add('team'); continue; }
     const web = focusedWeb.find(([re])=>re.test(path));
     const rule = web ?? byPath.find(([re])=>re.test(path));
     if (rule) {
@@ -160,7 +161,7 @@ export function checkScope(paths,commandGroups=null) {
   }
   if (!matched && !ui && site) return 'site';
   if (!matched && !site) {
-    if (ui) return layout ? selected(new Set(['library','web','ui'])) : 'ui';
+    if (ui) return layout ? selected(new Set(['library','web','ui',...(groups.has('team') ? ['team'] : [])])) : 'ui';
     return paths.length && paths.every(p=>policy(p)||documentation(p)) ? 'policy' : 'full';
   }
   if (site) groups.add('site');

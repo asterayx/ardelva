@@ -34,6 +34,7 @@
 | enterprise | 企业库、成员树、权限 |
 | organization | 示例组织、组织页面 |
 | sharing | 分享链接、团队空间、团队文档菜单、团队事实、品牌 |
+| team | 团队聊天、通讯录、通话（含 App 的原生通话桥） |
 | web | WebKit 启动、多端渲染（`test:web`）、手机导航、App 设置页、全屏、对话页 |
 | session | 独立 Web 账号、会话 |
 | workflows | 助理重试、会议、并发、工作流、计划、邮件、邮件活动、表格网格、热词 |

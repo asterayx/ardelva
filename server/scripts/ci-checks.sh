@@ -87,13 +87,15 @@ case "${1:-}" in
     node --import tsx test/brand-starter-web.mjs
     node test/app-sharing-e2e.mjs
     ;;
+  team)
+    node test/im-web-e2e.mjs
+    node test/team-chat-ux-e2e.mjs
+    node test/native-huddle-e2e.mjs
+    ;;
   web)
     WEB_ENGINES=webkit node test/library-startup.mjs
     npm run test:web
     node test/mobile-navigation.mjs
-    node test/im-web-e2e.mjs
-    node test/team-chat-ux-e2e.mjs
-    node test/native-huddle-e2e.mjs
     npm run test:app-settings
     node test/browser-fullscreen.mjs
     node test/chat-e2e.mjs
