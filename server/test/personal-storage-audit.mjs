@@ -284,6 +284,54 @@ async function exerciseNative(browser,dev) {
     assert.ok(catalog.tables.some(x=>x.id===t.id));
     assert.equal(commits,2);
     console.log("embedded background table replication OK");
+    // 表格页（tables.html）走同一个本机库：第一次读先同步，之后读和写都不等和服务器的那一趟。
+    const editor=await context.newPage();
+    let hold=null,replications=0;
+    await editor.exposeBinding("localBridge",async (_,m)=>{
+      if (m.type!=="library")return;
+      if(m.replicate) { replications++; await hold; return dev.api("POST","/personal/tables",JSON.parse(m.replicate)); }
+      if(m.sqlite) {
+        assert.equal(m.revision,state.revision);
+        state={...state,sqlite:m.sqlite,revision:String(++commits)};
+        return {};
+      }
+      return state;
+    });
+    await editor.addInitScript(()=>{
+      window.ardelvaInApp=true;
+      window.webkit={messageHandlers:{ardelva:{postMessage:async m=>{
+        if(m.type==="library") {
+          try { window.ardelva.apiReply(m.id,200,JSON.stringify(await window.localBridge(m))); }
+          catch(e) { window.ardelva.apiReply(m.id,409,"{}"); }
+        }
+      }}}};
+    });
+    await editor.goto(embed.origin+"/tables.html");
+    const request=(method,path,body)=>editor.evaluate(async([method,path,body])=>{
+      const res=await fetch("/api"+path,{method,headers:{"content-type":"application/json"},body:body&&JSON.stringify(body)});
+      return res.json();
+    },[method,path,body]);
+    const table=catalog.tables.find(t=>t.name==="试制记录");
+    await request("POST","/tables/"+table.id+"/query",{});
+    assert.ok(replications>0);
+    const column=table.columns.find(c=>c.type==="text");
+    const row=(await request("POST","/tables/"+table.id+"/rows",{rows:[{[column.name]:"原值"}]})).rows[0];
+    let release;
+    hold=new Promise(resolve=>{release=resolve});
+    const saved=await request("PATCH","/tables/"+table.id+"/rows",{rows:[{id:row.id,values:{[column.id]:"不等同步"}}]});
+    assert.equal(saved.rows[0].values[column.id],"不等同步");
+    const again=await request("POST","/tables/"+table.id+"/query",{});
+    assert.equal(again.rows.find(r=>r.id===row.id).values[column.id],"不等同步");
+    const sent=replications;
+    release();
+    hold=null;
+    for(let i=0;;i++){
+      if((await dev.api("POST","/tables/"+table.id+"/query",{})).rows.some(r=>r.values[column.id]==="不等同步"))break;
+      assert.ok(i<100,"改动没有同步到服务器");
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.ok(sent>0);
+    console.log("embedded table editor answers reads and writes before replication OK");
   } finally {
     await context.close();
     await embed.close();
