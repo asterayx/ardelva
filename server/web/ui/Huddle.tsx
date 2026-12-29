@@ -947,12 +947,34 @@ export function HuddleOverlay() {
   const acceptIncoming = useHuddleStore((s) => s.acceptIncoming);
   const declineIncoming = useHuddleStore((s) => s.declineIncoming);
   const [busy, setBusy] = useState(false);
-  const useNativeHuddle = !!getNativeHuddleBridge();
+  const native = getNativeHuddleBridge();
+  const useNativeHuddle = !!native;
+  // App 的通话界面盖住整个网页：通话中的来电由原生画
+  const nativeWaiting = !!activeCall && !!native?.callWaiting;
+
+  useEffect(() => {
+    if (!nativeWaiting || !incomingCall) return;
+    const { meetingId } = incomingCall;
+    const onNativeEvent = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
+      if (detail?.meetingId !== meetingId) return;
+      if (detail.type === "declineIncoming") void declineIncoming();
+      if (detail.type === "acceptIncoming") {
+        void acceptIncoming().catch((e) => postNativeHuddle({ action: "notice", message: errorText(e) }));
+      }
+    };
+    window.addEventListener("ardelva-native-huddle", onNativeEvent);
+    postNativeHuddle({ action: "incoming", meetingId, callerName: incomingCall.callerName, kind: incomingCall.kind });
+    return () => {
+      window.removeEventListener("ardelva-native-huddle", onNativeEvent);
+      postNativeHuddle({ action: "incomingEnded", meetingId });
+    };
+  }, [nativeWaiting, incomingCall, acceptIncoming, declineIncoming]);
 
   return (
     <>
-      {incomingCall && !activeCall && (
-        <div className="huddle-ring" role="alertdialog" aria-label={t("收到通话邀请")}>
+      {incomingCall && !nativeWaiting && (
+        <div className={"huddle-ring" + (activeCall ? " waiting" : "")} role="alertdialog" aria-label={t("收到通话邀请")}>
           <div className="huddle-ring-head">
             <span className="huddle-ring-avatar">{avatarLetter(incomingCall.callerName)}</span>
             <div className="huddle-ring-meta">
@@ -982,7 +1004,7 @@ export function HuddleOverlay() {
               }}
             >
               {incomingCall.kind === "direct_video" ? <Video size={14} /> : <Phone size={14} />}
-              {canCall() ? t("接听") : t("在浏览器里接听")}
+              {!canCall() ? t("在浏览器里接听") : activeCall ? t("挂断并接听") : t("接听")}
             </button>
           </div>
         </div>

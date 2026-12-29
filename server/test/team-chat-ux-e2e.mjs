@@ -75,6 +75,18 @@ try {
   await page.unroute(sendUrl);
   await bob.locator(`.team-home a[href$="${dm.id}"]`).waitFor();
 
+  // 离开团队再回来：读过的消息立刻显示，不等组织列表、会话状态从服务器回来
+  const slow = /\/api\/orgs$|\/state(\?|$)/;
+  let unblock; const blocked = new Promise(r => { unblock = r; });
+  await page.evaluate(() => history.pushState(null, "", "/tasks"));
+  await feed(page).waitFor({ state: "detached" });
+  await page.route(slow, async route => { await blocked; await route.continue().catch(() => undefined); });
+  await page.evaluate(p => history.pushState(null, "", p), `/team/${org.id}/c/${dm.id}`);
+  await feed(page).getByText("第二条").waitFor({ timeout: 2000 });
+  await composer(page).waitFor({ timeout: 2000 });
+  unblock();
+  await page.unroute(slow);
+
   // 失败：留在会话里，重试后只有一条
   await page.route(sendUrl, route => route.request().method() === "POST" ? route.abort() : route.continue());
   await composer(page).fill("断网时发的"); await composer(page).press("Enter");
@@ -228,6 +240,14 @@ try {
   const { channel: room } = await api(OWNER, "POST", `/o/${org.id}/im/channels`, { kind: "group", name: "通话群", memberIds: ["bob"] });
   const caller = await open(OWNER, `/team/${org.id}/c/${room.id}`);
   await caller.getByRole("button", { name: "发起群组通话" }).click();
+  // 通话中 bob 打来：提示盖在通话界面上面，点得到；拒绝以后现在的通话还在
+  await caller.locator(".huddle-overlay").waitFor();
+  await api(BOB, "POST", `/o/${org.id}/im/channels/${dm.id}/meetings`, { kind: "direct_audio", platform: "desktop" });
+  const waiting = caller.getByRole("alertdialog", { name: "收到通话邀请" });
+  await waiting.getByRole("button", { name: "挂断并接听" }).click({ trial: true });
+  await waiting.getByRole("button", { name: "拒绝" }).click();
+  await waiting.waitFor({ state: "detached" });
+  assert.ok(await caller.locator(".huddle-overlay").isVisible());
   await caller.getByRole("button", { name: "结束全员通话" }).click();
   await caller.getByRole("button", { name: "结束通话", exact: true }).click();
   await caller.locator(".huddle-overlay").waitFor({ state: "detached" });

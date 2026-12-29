@@ -4,7 +4,8 @@
 // 2. 断线后重试：重新加入服务器、换新凭证，不发 disconnect（否则通话界面和系统通话会被关掉）
 // 3. 纪要：网页建会议笔记、原生录音、停止后发纪要卡片
 // 4. 共享申请有回音；挂断通知服务器；通话已经结束时重试给出原因
-// 5. 服务器：1:1 的一方断线后不回来，通话会结束，不把另一个人留在里面
+// 5. 通话中的来电交给原生提示：拒绝、接听后换到新通话
+// 6. 服务器：1:1 的一方断线后不回来，通话会结束，不把另一个人留在里面
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
@@ -45,7 +46,7 @@ try {
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1280, height: 800 } });
   await context.addInitScript(() => {
     window.native = [];
-    window.__ardelvaNativeHuddle = { supported: true, platform: "desktop", canScreenShare: true };
+    window.__ardelvaNativeHuddle = { supported: true, platform: "desktop", canScreenShare: true, callWaiting: true };
     window.RTCPeerConnection = undefined;
     const quiet = { postMessage() {} };
     window.webkit = { messageHandlers: { ardelvaNativeHuddle: { postMessage: m => window.native.push(JSON.parse(JSON.stringify(m))) }, ardelvaCallResult: quiet, ardelvaTeam: quiet } };
@@ -108,7 +109,34 @@ try {
   await until("群通话结束", async () => !(await active(room.id)));
   console.log("✓ 共享申请有回音，挂断通知服务器");
 
-  // 5. 1:1：bob 接听，之后我这边断线不回来
+  // 5. 群通话中 bob 打来：网页的来电卡片会被通话界面盖住，由原生提示
+  await page.getByRole("button", { name: "发起群组通话" }).click();
+  await page.waitForFunction(id => window.native.at(-1)?.meetingId !== id && window.native.some(m => m.action === "connect" && m.meetingId !== id), meetingId);
+  const busy = await active(room.id);
+  await emit({ type: "connected", meetingId: busy.id });
+  const ring = () => api(BOB, "POST", `/o/${org.id}/im/channels/${dm.id}/meetings`, { kind: "direct_audio", platform: "desktop" });
+  mark = await sentCount();
+  await ring();
+  let incoming = await next("incoming", mark);
+  assert.equal(incoming.callerName, "bob");
+  assert.equal(incoming.kind, "direct_audio");
+  assert.equal(await page.locator(".huddle-ring").count(), 0, "由原生画，网页不再画一份");
+  await emit({ type: "declineIncoming", meetingId: incoming.meetingId });
+  await next("incomingEnded", mark);
+  await until("拒绝后来电结束", async () => !(await active(dm.id)));
+  assert.equal((await active(room.id))?.id, busy.id, "拒绝不影响现在的通话");
+  mark = await sentCount();
+  await ring();
+  incoming = await next("incoming", mark);
+  await emit({ type: "acceptIncoming", meetingId: incoming.meetingId });
+  assert.equal((await next("connect", mark)).meetingId, incoming.meetingId);
+  await until("离开原来的通话", async () => !(await active(room.id)));
+  await emit({ type: "disconnected", meetingId: incoming.meetingId, userInitiated: true });
+  await until("来电的通话结束", async () => !(await active(dm.id)));
+  console.log("✓ 通话中的来电：原生提示、拒绝、挂断并接听");
+  mark = await sentCount();
+
+  // 6. 1:1：bob 接听，之后我这边断线不回来
   await page.goto(`${dev.base}/team/${org.id}/c/${dm.id}`);
   await page.getByRole("button", { name: "语音通话" }).first().click();
   const call = await next("connect");

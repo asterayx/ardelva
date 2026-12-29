@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import Foundation
 import os
@@ -21,8 +22,47 @@ final class CallAudio {
     /// 正在进行的通话是不是 CallKit 接听的
     private var managed = false
     private var inCall = false
+    private var interruptionObserver: NSObjectProtocol?
 
-    private init() {}
+    private init() {
+        #if !targetEnvironment(macCatalyst)
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard let type = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) else { return }
+            Task { @MainActor in CallAudio.shared.interrupted(type == .began) }
+        }
+        #endif
+    }
+
+    /// 手机电话、其他 App 的通话占用了声音：告诉用户，结束后自己恢复，不用挂断重打。
+    /// CallKit 接听的通话由系统停用、激活声音
+    private func interrupted(_ began: Bool) {
+        #if !targetEnvironment(macCatalyst)
+        guard inCall, !managed else { return }
+        if began {
+            NativeHuddleManager.shared.showNotice(String(localized: "声音被其他电话占用，结束后自动恢复"))
+            setEngine(false)
+            return
+        }
+        AudioSessionQueue.later {
+            do {
+                try Self.configure()
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                Self.log.error("Call audio resume failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        setEngine(true)
+        NativeHuddleManager.shared.reapplyAudioRoute()
+        #endif
+    }
+
+    /// 通话中又有来电：短促提示音加震动
+    static func playWaitingTone() {
+        AudioServicesPlayAlertSound(1007)
+    }
 
     /// 连接之前调用。managed：这个通话是在系统来电界面接听的
     func begin(managed: Bool) async {
@@ -59,6 +99,8 @@ final class CallAudio {
         #if !targetEnvironment(macCatalyst)
         // 不用 .videoChat 和 .defaultToSpeaker：它们会一直把声音推到扬声器，切不到听筒。扬声器由 CallManager.setAudioRoute 切换
         try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+        // 开着麦克风时系统默认不响提示音、不震动，通话中的来电就听不到
+        try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
         #endif
     }
 

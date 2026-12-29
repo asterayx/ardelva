@@ -436,6 +436,10 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
 
 // MARK: 主页面路由入口
 
+/// 上次读到的组织列表：离开团队再回来先用它，已经读过的会话立刻显示，同时在后台重新核对。
+/// 只在内存里，换账号、退出登录时整页重新载入
+let knownMine: { user: string; mine: MyOrgs } | null = null;
+
 export function TeamPage({
   menu,
   demoReader = false,
@@ -451,12 +455,15 @@ export function TeamPage({
 }) {
   const [, navigate] = useLocation();
   const configVersion = useStore(s => s.configVersion);
-  const [mine, setMine] = useState<MyOrgs | null>(null);
+  const [mine, setMine] = useState<MyOrgs | null>(() => knownMine?.user === auth.userId ? knownMine.mine : null);
   const [error, setError] = useState("");
   const [setupOpen, setSetupOpen] = useState(false);
 
   const reloadMine = () => {
-    Orgs.mine().then(d => { setMine(d); setError(""); }).catch(e => setError(errorText(e)));
+    const user = auth.userId;
+    // 核对失败（断网）时照常显示已有的内容；会话没有权限时由会话自己的请求说明
+    Orgs.mine().then(d => { knownMine = { user, mine: d }; setMine(d); setError(""); })
+      .catch(e => { if (knownMine?.user !== user) setError(errorText(e)); });
   };
   useEffect(() => { reloadMine(); }, [configVersion]);
 
