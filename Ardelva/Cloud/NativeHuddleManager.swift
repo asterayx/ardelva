@@ -142,6 +142,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     #endif
 
     @ObservationIgnored private var sessionEpoch = 0
+    @ObservationIgnored private var activeRoomMeetingId: String?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var pendingClaims: [String: CheckedContinuation<ScreenShareClaimResult, Never>] = [:]
@@ -162,6 +163,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         let hadScreenShare = screenShareEnabled
         sessionEpoch += 1
         let myEpoch = sessionEpoch
+        activeRoomMeetingId = nil
         connectTask?.cancel()
         failAllPendingClaims(error: String(localized: "通话已切换"))
 
@@ -220,6 +222,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         guard let active = session else { return }
 
         sessionEpoch += 1
+        activeRoomMeetingId = nil
         connectTask?.cancel()
         connectTask = nil
         failAllPendingClaims(error: String(localized: "通话已结束"))
@@ -259,6 +262,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     func endCallForAll() {
         guard let active = session, active.canEndAll else { return }
         sessionEpoch += 1
+        activeRoomMeetingId = nil
         connectTask?.cancel()
         connectTask = nil
         failAllPendingClaims(error: String(localized: "通话已结束"))
@@ -632,9 +636,11 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         do {
             try await room.connect(url: next.rtcUrl, token: next.rtcToken)
             guard sessionEpoch == epoch, !Task.isCancelled else {
+                activeRoomMeetingId = nil
                 await room.disconnect()
                 return
             }
+            activeRoomMeetingId = next.meetingId
             connectionState = .connected
             CallManager.shared.completeAnswer(meetingId: next.meetingId, ok: true)
             emit(["type": "connected", "meetingId": next.meetingId])
@@ -664,6 +670,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
             rebuildTracks()
         } catch {
             guard sessionEpoch == epoch else { return }
+            activeRoomMeetingId = nil
             let message = error.localizedDescription
             Self.log.error("LiveKit connect failed: \(message, privacy: .public)")
             connectionState = .error(message)
@@ -677,6 +684,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     }
 
     private func teardownMedia(notifyServerScreenRelease: Bool, meetingId: String) async {
+        activeRoomMeetingId = nil
         #if targetEnvironment(macCatalyst) && canImport(ScreenCaptureKit)
         if #available(macCatalyst 18.2, *), let controller = macScreenShareBox as? MacScreenShareController {
             await controller.stop()
@@ -716,7 +724,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
             rebuildTracks()
         case .reconnecting:
             connectionState = .reconnecting
-        case .disconnected:
+        case .disconnected, .disconnecting:
             break
         @unknown default:
             break
@@ -724,7 +732,8 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     }
 
     fileprivate func handleUnexpectedDisconnect(error: LiveKitError?) {
-        guard let active = session else { return }
+        guard let active = session, activeRoomMeetingId == active.meetingId else { return }
+        activeRoomMeetingId = nil
         let message = error?.localizedDescription ?? String(localized: "通话连接已断开")
         connectionState = .error(message)
         Task { @MainActor [weak self] in
