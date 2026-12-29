@@ -35,7 +35,8 @@ const inApp=()=>location.protocol==="ardelva-embed:"||(window as {ardelvaInApp?:
 let pending:Promise<unknown>=Promise.resolve();
 let pinnedAccount:string|undefined;
 export let deviceOnlyTables = false;
-export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount){
+export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount,background=false){
+  const seen=localWrites;
   let state=await library<LocalState>(expected?{account:expected}:{});
   if(expected && expected!==state.account)throw Error("登录身份已更新");
   pinnedAccount=state.account;
@@ -47,13 +48,20 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
   const store:import("../lib/device").Store={
     nativePages:()=>library<{pages:import("../../src/notes/pages").PageEntry[];exclude:string[]}>({directory:"personal",...(account?{account}:{})}),
     read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
-    write:async (changes,catalog,definitions)=>{
-      const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
-      if(!db||!catalog)throw Error("表格更新失败");
-      await library({replicated:replicated?"1":"0",revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{}),...(account?{account}:{})});
-      const next=await library<LocalState>(account?{account}:{});
-      if(next.account!==account)throw Error("登录身份已更新");
-      state=next;
+    write:(changes,catalog,definitions)=>{
+      const write=async()=>{
+        // 后台同步用的是开始时的那份库：这期间页面又改过，就放弃这一次（不写回去盖掉新改动），稍后重新同步
+        if(background && seen!==localWrites)throw new Outdated();
+        const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
+        if(!db||!catalog)throw Error("表格更新失败");
+        await library({replicated:replicated?"1":"0",revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{}),...(account?{account}:{})});
+        const next=await library<LocalState>(account?{account}:{});
+        if(next.account!==account)throw Error("登录身份已更新");
+        state=next;
+        if(!background)localWrites++;
+      };
+      // 后台同步不排队（见 replicateSoon），只有它写回本机库的这一步排进队里，不会落在别的请求读和写的中间
+      return background?queued(write):write();
     },
   };
   async function replicate(){
@@ -68,6 +76,7 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
       window.dispatchEvent(new CustomEvent("table-conflict",{detail:result.conflicts}));
       window.dispatchEvent(new CustomEvent("table-sync",{detail:true}));
     } catch(e) {
+      if(e instanceof Outdated)throw e;
       // A failed transfer leaves the local sequence ahead of its last acknowledgement.
       // Reopening the table or coming back online retries from that point.
       window.dispatchEvent(new CustomEvent("table-sync",{detail:false}));
@@ -105,12 +114,28 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
   return response;
 }
 const REPLICATE="/tables/_replicate";
+class Outdated extends Error {}
+/// 这个页面写进本机库的次数：后台同步靠它知道自己手里的那份是不是旧了
+let localWrites=0;
+let replicating=false, again=false;
 /// 这个页面已经和服务器同步过一次的账号（见 nativeTables 里读的处理）
 let caughtUp:string|undefined;
 let trailing:ReturnType<typeof setTimeout>|undefined;
+// 和服务器同步要等网络，不占表格请求的队列：同步的时候照样能读、能改。
+// 一次只做一个；做的时候又有新的读写，做完再来一次。
 function replicateSoon(){
   clearTimeout(trailing);
-  trailing=setTimeout(()=>{ void queued(()=>nativeTables(REPLICATE,{method:"GET"})).catch(()=>{}); },300);
+  trailing=setTimeout(async()=>{
+    if(replicating){ again=true; return; }
+    replicating=true;
+    let retry=false;
+    try { await nativeTables(REPLICATE,{method:"GET"},pinnedAccount,true); }
+    catch(e){ retry=e instanceof Outdated; }
+    finally {
+      replicating=false;
+      if(again || retry){ again=false; replicateSoon(); }
+    }
+  },300);
 }
 /// 表格请求一个接一个地做：每个请求都要读、写整个本机库
 function queued<T>(run:()=>Promise<T>):Promise<T>{
