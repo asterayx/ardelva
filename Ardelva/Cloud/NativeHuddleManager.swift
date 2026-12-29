@@ -799,7 +799,15 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
             CallManager.shared.completeAnswer(meetingId: next.meetingId, ok: false)
             return
         }
+        // 不占着排队：第一次用麦克风会弹权限框，这时挂断也要马上断开
+        Task { @MainActor [weak self] in await self?.openDevices(room, epoch: epoch) }
+        #else
+        fail(next, String(localized: "当前构建未包含原生音视频模块"))
+        #endif
+    }
 
+    #if canImport(LiveKit)
+    private func openDevices(_ room: Room, epoch: Int) async {
         if micWanted {
             do {
                 _ = try await room.localParticipant.setMicrophone(enabled: true)
@@ -831,10 +839,8 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         #endif
         guard sessionEpoch == epoch else { return }
         rebuildTracks()
-        #else
-        fail(next, String(localized: "当前构建未包含原生音视频模块"))
-        #endif
     }
+    #endif
 
     private func fail(_ active: NativeHuddleSession, _ message: String) {
         finishNotes()
