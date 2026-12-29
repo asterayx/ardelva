@@ -318,20 +318,28 @@ async function exerciseNative(browser,dev) {
     const row=(await request("POST","/tables/"+table.id+"/rows",{rows:[{[column.name]:"原值"}]})).rows[0];
     let release;
     hold=new Promise(resolve=>{release=resolve});
-    const saved=await request("PATCH","/tables/"+table.id+"/rows",{rows:[{id:row.id,values:{[column.id]:"不等同步"}}]});
-    assert.equal(saved.rows[0].values[column.id],"不等同步");
-    const again=await request("POST","/tables/"+table.id+"/query",{});
-    assert.equal(again.rows.find(r=>r.id===row.id).values[column.id],"不等同步");
-    const sent=replications;
-    release();
-    hold=null;
-    for(let i=0;;i++){
-      if((await dev.api("POST","/tables/"+table.id+"/query",{})).rows.some(r=>r.values[column.id]==="不等同步"))break;
-      assert.ok(i<100,"改动没有同步到服务器");
+    const patch=text=>request("PATCH","/tables/"+table.id+"/rows",{rows:[{id:row.id,values:{[column.id]:text}}]});
+    const started=replications;
+    assert.equal((await patch("不等同步")).rows[0].values[column.id],"不等同步");
+    // 同步已经发出去、卡在网络上：这时照样能读、能再改（同步不占表格请求的队列）
+    for(let i=0;replications===started;i++){
+      assert.ok(i<100,"后台同步没有开始");
       await new Promise(resolve=>setTimeout(resolve,100));
     }
-    assert.ok(sent>0);
-    console.log("embedded table editor answers reads and writes before replication OK");
+    const again=await request("POST","/tables/"+table.id+"/query",{});
+    assert.equal(again.rows.find(r=>r.id===row.id).values[column.id],"不等同步");
+    assert.equal((await patch("同步时又改")).rows[0].values[column.id],"同步时又改");
+    release();
+    hold=null;
+    // 卡住的那次同步手里的库已经旧了：不能写回去盖掉后改的值，重新同步后服务器上是后改的值
+    for(let i=0;;i++){
+      if((await dev.api("POST","/tables/"+table.id+"/query",{})).rows.some(r=>r.values[column.id]==="同步时又改"))break;
+      assert.ok(i<150,"改动没有同步到服务器");
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    const local=await request("POST","/tables/"+table.id+"/query",{});
+    assert.equal(local.rows.find(r=>r.id===row.id).values[column.id],"同步时又改");
+    console.log("embedded table editor reads and writes during replication OK");
   } finally {
     await context.close();
     await embed.close();

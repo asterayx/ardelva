@@ -367,8 +367,6 @@ export const tables: Record<string, string> = {
   "已填": "Filled",
   "未填": "Empty",
   "去重": "Unique",
-  "已撤销": "Undone",
-  "已重做": "Redone",
   "撤销": "Undo",
   "重做": "Redo",
   "批量修改": "Bulk edit",

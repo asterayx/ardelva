@@ -392,9 +392,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const viewKey = view ? JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", view.sorts]) : "";
   const [summaries, setSummaries] = useState<Record<string, ColumnSummaryValue>>({});
   type UndoFrame = { source: "local" | "server"; ids: number[] };
-  const [undoStack, setUndoStack] = useState<UndoFrame[]>([]);
-  const [redoStack, setRedoStack] = useState<UndoFrame[]>([]);
-  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoStack, showUndoStack] = useState<UndoFrame[]>([]);
+  const [redoStack, showRedoStack] = useState<UndoFrame[]>([]);
+  const [undoBusy, showUndoBusy] = useState(false);
+  // 撤销记录以这里为准，上面三个只管界面显示：保存一回来就按撤销时，界面还没来得及重画
+  const steps = useRef({ undo: [] as UndoFrame[], redo: [] as UndoFrame[], busy: false });
+  type Frames = UndoFrame[] | ((s: UndoFrame[]) => UndoFrame[]);
+  const setUndoStack = useCallback((next: Frames) => { steps.current.undo = typeof next === "function" ? next(steps.current.undo) : next; showUndoStack(steps.current.undo); }, []);
+  const setRedoStack = useCallback((next: Frames) => { steps.current.redo = typeof next === "function" ? next(steps.current.redo) : next; showRedoStack(steps.current.redo); }, []);
+  const setUndoBusy = useCallback((busy: boolean) => { steps.current.busy = busy; showUndoBusy(busy); }, []);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [rangeInfo, setRangeInfo] = useState<RangeStats | null>(null);
   const [sourceSeq,setSourceSeq] = useState<number>();
@@ -412,6 +418,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     for (const [col, cell] of cells) values[col] = cell.value;
     return { ...row, values };
   };
+  /// 还没回来的保存：这时按撤销要等它（保存回来才知道撤销哪一条）
+  const saving = useRef(new Set<Promise<unknown>>());
   const summaryReqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
@@ -599,8 +607,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if (!cells.size) unsaved.current.delete(rowId);
       return true;
     };
+    const request = Tables.updateRows(id, [{ id: rowId, values: { [colId]: value } }]);
+    saving.current.add(request);
     try {
-      const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value } }]);
+      const res = await request;
       settle();
       replaceRows(res.rows);
       pushUndo(res.logIds);
@@ -608,7 +618,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } catch (e) {
       if (shown !== undefined && settle()) void loadRows();
       toast(errorText(e), undefined, { error: true });
-    }
+    } finally { saving.current.delete(request); }
   };
   const saveStrict = async (rowId: string, colId: string, value: unknown, expectedRev?: number): Promise<{ row?: RowOut; seq?: number }> => {
     const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value }, ...(expectedRev !== undefined ? { expectedRev } : {}) }]);
@@ -662,14 +672,13 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     }
   };
   const undo = useCallback(async () => {
-    if (undoBusy || !undoStack.length) return;
-    const frame = undoStack[undoStack.length - 1];
+    if (steps.current.busy || !steps.current.undo.length) return;
+    const frame = steps.current.undo[steps.current.undo.length - 1];
     setUndoBusy(true);
     try {
       const res = await Tables.restoreLogs(id, frame.ids, frame.source);
       setUndoStack((s) => s.slice(0, -1));
       if (res.logIds.length) setRedoStack((s) => [...s.slice(-39), { source: frame.source, ids: res.logIds }]);
-      toast(t("已撤销"));
       void loadRows();
     } catch (e) {
       setUndoStack((s) => s.slice(0, -1));
@@ -678,16 +687,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } finally {
       setUndoBusy(false);
     }
-  }, [id, undoBusy, undoStack, loadRows]);
+  }, [id, loadRows]);
   const redo = useCallback(async () => {
-    if (undoBusy || !redoStack.length) return;
-    const frame = redoStack[redoStack.length - 1];
+    if (steps.current.busy || !steps.current.redo.length) return;
+    const frame = steps.current.redo[steps.current.redo.length - 1];
     setUndoBusy(true);
     try {
       const res = await Tables.restoreLogs(id, frame.ids, frame.source);
       setRedoStack((s) => s.slice(0, -1));
       if (res.logIds.length) setUndoStack((s) => [...s.slice(-39), { source: frame.source, ids: res.logIds }]);
-      toast(t("已重做"));
       void loadRows();
     } catch (e) {
       setRedoStack((s) => s.slice(0, -1));
@@ -696,28 +704,37 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } finally {
       setUndoBusy(false);
     }
-  }, [id, undoBusy, redoStack, loadRows]);
+  }, [id, loadRows]);
+  const undoRedo = useRef({ undo, redo });
+  undoRedo.current = { undo, redo };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.altKey) return;
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const el = e.target as HTMLElement | null;
-      if (el?.closest("input, textarea, select, [contenteditable='true'], .modal-scrim")) return;
+      // 回车、Tab 跳进下一格时输入框已经打开；还没在里面改过字的话，撤销的是表格上一步（和没打开输入框一样），
+      // 改过字就是输入框自己的撤销。
+      const editor = el?.closest<HTMLElement>(".dt-input[data-pristine]");
+      if (!editor && el?.closest("input, textarea, select, [contenteditable='true'], .modal-scrim")) return;
       const key = e.key.toLowerCase();
-      if (key === "z" && !e.shiftKey) {
-        if (!undoStack.length) return;
-        e.preventDefault();
-        void undo();
-      } else if ((key === "z" && e.shiftKey) || (key === "y" && !e.metaKey)) {
-        if (!redoStack.length) return;
-        e.preventDefault();
-        void redo();
+      const step = key === "z" && !e.shiftKey ? "undo" : (key === "z" && e.shiftKey) || (key === "y" && !e.metaKey) ? "redo" : null;
+      if (!step) return;
+      const waiting = [...saving.current];
+      if (!steps.current[step].length && !(step === "undo" && waiting.length)) return;
+      e.preventDefault();
+      if (editor) {
+        const cell = editor.closest<HTMLElement>("td");
+        editor.blur();
+        cell?.focus({ preventScroll: true });
       }
+      if (!waiting.length) { void undoRedo.current[step](); return; }
+      // 刚改的那一格还在保存：等它回来、记进撤销记录之后再撤销
+      void Promise.allSettled(waiting).then(() => undoRedo.current[step]());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, undoStack.length, redoStack.length]);
+  }, []);
 
   const creatingRow=useRef(false);
   const [deleting,setDeleting]=useState(false);
@@ -2603,6 +2620,7 @@ function InlineEditor({ col, value, seed, all, onDone }: { col: Column; value: C
   };
   const props = {
     ref:field, className:"dt-input", autoFocus:true, value:text,
+    "data-pristine":seed === undefined && text === initial ? "" : undefined,
     onChange:(e:React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>)=>setText(e.target.value),
     onBlur:()=>finish(),
     onKeyDown:(e:React.KeyboardEvent)=>{
