@@ -198,6 +198,28 @@ try {
   await page.reload();
   await gridCell(4,0).getByText("第二格",{exact:true}).waitFor();
   assert.equal(await gridCell(3,0).textContent(),"hello world");
+  // 回车跳进下一格后直接按撤销：输入框里还没改过字，撤销的是刚写的那一格，不用先按 Esc；不弹「已撤销」
+  await gridCell(6,0).focus();
+  await page.keyboard.type("undo me");
+  await input.press("Enter");
+  assert.deepEqual(await editingAt(),[7,0]);
+  await page.keyboard.press("Control+z");
+  await gridCell(6,0).getByText("记录 7",{exact:true}).waitFor();
+  assert.equal(await input.count(),0);
+  assert.equal(await page.locator("td.dt-cell:focus").evaluate(el=>Number(el.dataset.gridCol)),0);
+  assert.equal(await page.locator(".toast").count(),0);
+  await page.keyboard.press("Control+Shift+z");
+  await gridCell(6,0).getByText("undo me",{exact:true}).waitFor();
+  await page.keyboard.press("Control+z");
+  await gridCell(6,0).getByText("记录 7",{exact:true}).waitFor();
+  // 在输入框里改过字：撤销的是输入框里的字
+  await gridCell(7,0).focus();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Control+z");
+  assert.equal(await input.count(),1);
+  await input.press("Escape");
+  assert.equal(await gridCell(6,0).textContent(),"记录 7");
   await first.click();
   await input.press("Shift+Tab");
   assert.equal(await input.count(),0);
