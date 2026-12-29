@@ -6,6 +6,7 @@
 // 5. 手机上长按消息出菜单，不摆一排按钮
 // 7. 通讯录：部门一级一级点进去、部门群、名片、搜索；会话设置改群名
 // 8. 通话界面里的确认框（结束全员、接管共享）盖在通话界面上面，点得到
+// 9. 1:1 打出去、对方没接时有回铃音，接听、挂断后停
 // 6. App 里（window.ardelvaTeamEmbed）不显示网页自己的底部图标，把未读数告诉 App，切走时不标已读
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
@@ -253,6 +254,33 @@ try {
   await caller.locator(".huddle-overlay").waitFor({ state: "detached" });
   assert.equal((await api(OWNER, "GET", `/o/${org.id}/im/channels/${room.id}/meetings/active`)).meeting, null);
   console.log("✓ 通话界面里的确认框点得到，结束全员通话");
+
+  // 9. 1:1 打出去：对方没接时有回铃音，对方接了就停；自己挂断也停。媒体服务器的连接挂着不回答，停在「正在连接」
+  const dialer = await open(OWNER, `/team/${org.id}/c/${dm.id}`, {}, () => {
+    window.tones = { beeps: 0, open: 0 };
+    const start = OscillatorNode.prototype.start, close = AudioContext.prototype.close;
+    OscillatorNode.prototype.start = function (...a) { window.tones.beeps++; window.tones.open++; window.tones.hz = this.frequency.value; return start.apply(this, a); };
+    AudioContext.prototype.close = function () { window.tones.open = 0; return close.call(this); };
+  });
+  await dialer.routeWebSocket(/127\.0\.0\.1:9\//, () => {});
+  await dialer.reload(); // 拦截只对之后载入的页面有效
+  const dial = async () => {
+    await dialer.getByRole("button", { name: "语音通话" }).first().click();
+    await dialer.waitForFunction(() => window.tones.open > 0);
+  };
+  await dial();
+  assert.equal(await dialer.evaluate(() => window.tones.hz), 450);
+  await dialer.waitForFunction(() => window.tones.open >= 2, null, { timeout: 8000 });
+  const { meeting } = await api(BOB, "GET", `/o/${org.id}/im/channels/${dm.id}/meetings/active`);
+  await api(BOB, "POST", `/o/${org.id}/im/channels/${dm.id}/meetings/${meeting.id}/join`, { platform: "desktop" });
+  await dialer.waitForFunction(() => window.tones.open === 0);
+  assert.ok(await dialer.locator(".huddle-overlay").isVisible(), "接通后通话还在，只是不响了");
+  await dialer.locator(".huddle-overlay").getByRole("button", { name: "挂断" }).click();
+  await dialer.locator(".huddle-overlay").waitFor({ state: "detached" });
+  await dial();
+  await dialer.locator(".huddle-overlay").getByRole("button", { name: "挂断" }).click();
+  await dialer.waitForFunction(() => window.tones.open === 0);
+  console.log("✓ 回铃音：对方没接时响，接听、挂断后停");
 } finally {
   await browser?.close();
   await dev.stop();

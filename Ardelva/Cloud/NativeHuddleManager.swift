@@ -285,6 +285,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     /// 之前还没做完的连接、共享申请全部作废，返回新的一轮
     private func beginEpoch(error: String) -> Int {
         sessionEpoch += 1
+        CallAudio.shared.setRingback(false)
         activeRoomMeetingId = nil
         connectTask?.cancel()
         connectTask = nil
@@ -323,6 +324,8 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         if let names, !names.isEmpty { cur.names.merge(names) { $1 } }
         if let canEndAll { cur.canEndAll = canEndAll }
         session = cur
+        // 只在这里停：开始要等声音设好（performConnect）
+        if cur.status != "ringing" { CallAudio.shared.setRingback(false) }
     }
 
     func setMinimized(_ minimized: Bool, meetingId: String? = nil, notifyWeb: Bool = true) {
@@ -913,7 +916,10 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         let managed = next.isDirect ? await CallManager.shared.startInSystem(next) : CallManager.shared.answeredInSystem(next.meetingId)
         guard sessionEpoch == epoch, !Task.isCancelled else { return }
         await CallAudio.shared.begin(managed: managed)
+        guard sessionEpoch == epoch, !Task.isCancelled else { return }
         applyAudioRoute(audioRoute)
+        // 对方那边已经在响了，不等媒体连上
+        if next.isDirect, session?.status == "ringing" { CallAudio.shared.setRingback(true) }
 
         do {
             try await room.connect(url: next.rtcUrl, token: next.rtcToken)
@@ -981,6 +987,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     private func fail(_ active: NativeHuddleSession, _ message: String) {
         finishNotes()
         resetSharing()
+        CallAudio.shared.setRingback(false)
         connectionState = .error(message)
         emit(["type": "error", "meetingId": active.meetingId, "error": message])
     }
@@ -1077,7 +1084,10 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         }
 
         participants = nextSlots
-        if nextSlots.count > 1 { CallManager.shared.callConnected(meetingId: session.meetingId) }
+        if nextSlots.count > 1 {
+            CallAudio.shared.setRingback(false)
+            CallManager.shared.callConnected(meetingId: session.meetingId)
+        }
         screenShare = nextScreen
         if !micBusy { micEnabled = local.isMicrophoneEnabled() }
         if !cameraBusy { cameraEnabled = local.isCameraEnabled() }

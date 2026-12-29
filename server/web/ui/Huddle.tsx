@@ -34,6 +34,7 @@ import {
 import { MeetingsAPI, useRecorder } from "../lib/meetings";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
+import { startRingback } from "../lib/ringback";
 import { avatarLetter, avatarTone } from "./TeamPeople";
 import "./team.css"; // 头像颜色：不在团队页时接听也要有
 import "./huddle.css";
@@ -590,6 +591,10 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
 
   const participantCount = Math.max(slots.length, call.meeting.participants.filter((p) => p.state === "joined").length);
   const canEndAll = call.meeting.kind === "group_meeting" && call.meeting.startedBy === myActorId;
+
+  // 对方还没接：放回铃音。对方那边已经在响了，不等媒体连上
+  const calling = call.meeting.status === "ringing" && connState !== "error" && !slots.some((s) => !s.isLocal);
+  useEffect(() => (calling ? startRingback() : undefined), [calling]);
 
   return (
     <>
