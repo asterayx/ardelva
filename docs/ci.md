@@ -9,7 +9,7 @@
 | `server.yml` | PR、推送 master、每晚、手动 | 服务器和网页的全部检查，按改动挑组（见下）；每晚对 demo 跑全部组；手动勾选后发布正式站 | 2–5 分钟一组，并行 |
 | `demo.yml` | 推送 demo、手动 | 同一套分组检查（和 PR 的结果相同时复用），通过后发布 demo.ardelva.com | 4 分钟 |
 | `server-group.yml` | 被上面两个调用 | 跑一组：`server/scripts/ci-checks.sh <组>` | — |
-| `visual.yml` | PR 改了 `server/web` | 截图对比：目标分支和 PR 各截 186 张，出「旧 \| 新 \| 差」三联图。只报告，不拦合并。目标分支那一组按目标提交和截图脚本缓存，同一个提交只截一次 | 约 9 分钟（两组都截时） |
+| `visual.yml` | PR 改了 `server/web`；推送 demo（只截图存缓存） | 截图对比：目标分支和 PR 各截 186 张，出「旧 \| 新 \| 差」三联图。只报告，不拦合并。目标分支那一组按目标提交和截图脚本缓存：demo 每次更新后自己先截好，PR 只截自己的一组 | 两组都截约 11 分钟 |
 | `performance.yml` | PR 改了服务器或网页、每晚、手动 | 性能门槛：放大规模的服务器 p95、网页首屏和交互、助理首字 | 2 分钟 |
 | `logic.yml` | PR 改了 App 逻辑、`styles.css`、共用对照用例 | Linux 上 `swift test`（JavaScriptCore 规则包、设计刻度） | 1 分钟 |
 | `apple.yml` | PR 改了 App | macOS 上编译和测试 iOS、Mac App | 5 分钟 |

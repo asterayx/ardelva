@@ -10,6 +10,9 @@ on:
       - "server/test/visual-diff.mjs"
       - "server/scripts/visual-compare.sh"
       - ".github/workflows/visual.yml"
+  # demo 更新后先把它的那一组截好存进缓存：之后以它为目标的 PR 只用截自己的一组
+  push:
+    branches: [demo]
   workflow_dispatch:
     inputs:
       base:
@@ -46,7 +49,7 @@ jobs:
       - name: Resolve base revision
         id: base
         env:
-          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+          BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.sha) || inputs.base }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git rev-parse --verify --quiet "$BASE^{commit}" || git fetch --no-tags origin "$BASE"
@@ -60,9 +63,10 @@ jobs:
       - name: Compare screenshots
         env:
           BASE: ${{ steps.base.outputs.sha }}
+          VISUAL_BASE_ONLY: ${{ github.event_name == 'push' && '1' || '' }}
         run: |
           bash scripts/visual-compare.sh "$BASE" "$GITHUB_WORKSPACE/visual-out"
-          cat "$GITHUB_WORKSPACE/visual-out/diff/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$VISUAL_BASE_ONLY" != 1 ]]; then cat "$GITHUB_WORKSPACE/visual-out/diff/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
