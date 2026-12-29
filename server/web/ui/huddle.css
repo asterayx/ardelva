@@ -36,7 +36,8 @@
 .huddle-mini-btns { display: flex; align-items: center; gap: 4px; }
 
 .huddle-overlay {
-  position: fixed; inset: 0; z-index: var(--z-modal);
+  /* 和确认弹窗同一层：弹窗在页面里排在后面，会盖在上面。再高就把「接管共享」「结束全员」的确认框挡住 */
+  position: fixed; inset: 0; z-index: var(--z-dialog);
   background: var(--bg); display: flex; flex-direction: column;
   /* 让开手机的状态栏和底部横条，不然「收起小窗」被盖住点不到 */
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);

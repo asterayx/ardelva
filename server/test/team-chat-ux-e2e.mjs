@@ -5,13 +5,14 @@
 // 4. 输入法选字的回车不发送；点搜索结果跳到那条消息
 // 5. 手机上长按消息出菜单，不摆一排按钮
 // 7. 通讯录：部门一级一级点进去、部门群、名片、搜索；会话设置改群名
+// 8. 通话界面里的确认框（结束全员、接管共享）盖在通话界面上面，点得到
 // 6. App 里（window.ardelvaTeamEmbed）不显示网页自己的底部图标，把未读数告诉 App，切走时不标已读
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
 const OWNER = "team-ux-owner-token", BOB = "team-ux-bob-token", CAROL = "team-ux-carol-token";
 const dev = await startDevServer(19251, OWNER, { [BOB]: "bob", [CAROL]: "carol" },
-  "ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=sync\n");
+  "ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=sync\nDEFAULT_RTC_PROVIDER=livekit\nDEFAULT_RTC_URL=ws://127.0.0.1:9\nDEFAULT_RTC_API_KEY=devkey\nDEFAULT_RTC_API_SECRET=devsecret-devsecret-devsecret-devsecret\n");
 const api = async (token, method, path, body) => {
   const res = await fetch(`${dev.base}/api${path}`, {
     method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -222,6 +223,16 @@ try {
   assert.deepEqual(await app.evaluate(() => window.appMessages.filter(m => m.type === "browser")), [{ type: "browser", path: `/team/${org.id}/c/${dm.id}` }]);
   assert.deepEqual(started, []);
   console.log("✓ 手机长按菜单、App 内嵌：底部图标、未读数、切走不标已读、主菜单");
+
+  // 8. 没有媒体服务器也会打开通话界面（显示连不上），确认框必须点得到
+  const { channel: room } = await api(OWNER, "POST", `/o/${org.id}/im/channels`, { kind: "group", name: "通话群", memberIds: ["bob"] });
+  const caller = await open(OWNER, `/team/${org.id}/c/${room.id}`);
+  await caller.getByRole("button", { name: "发起群组通话" }).click();
+  await caller.getByRole("button", { name: "结束全员通话" }).click();
+  await caller.getByRole("button", { name: "结束通话", exact: true }).click();
+  await caller.locator(".huddle-overlay").waitFor({ state: "detached" });
+  assert.equal((await api(OWNER, "GET", `/o/${org.id}/im/channels/${room.id}/meetings/active`)).meeting, null);
+  console.log("✓ 通话界面里的确认框点得到，结束全员通话");
 } finally {
   await browser?.close();
   await dev.stop();

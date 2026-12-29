@@ -351,6 +351,8 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
       .on(RoomEvent.ParticipantDisconnected, refresh)
       .on(RoomEvent.TrackSubscribed, onSub)
       .on(RoomEvent.TrackUnsubscribed, onSub)
+      // 取消订阅的事件发出时，轨道还在列表里，那时重画会留下停在最后一帧的共享画面；撤下以后再画一次
+      .on(RoomEvent.TrackUnpublished, refresh)
       .on(RoomEvent.TrackMuted, refresh)
       .on(RoomEvent.TrackUnmuted, refresh)
       .on(RoomEvent.LocalTrackPublished, refresh)
