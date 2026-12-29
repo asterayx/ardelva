@@ -66,6 +66,11 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
     }).catch(e => { if (id === request.current) setError(errorText(e)); });
   }, []);
   useEffect(load, [load, version]);
+  /// 服务器返回的最新版本先用上，再拉列表：拉回来之前接着操作（删除、开关）不会拿旧版本去提交
+  const saved = (task: ScheduledTask) => {
+    setTasks(list => list && (list.some(x => x.id === task.id) ? list.map(x => x.id === task.id ? task : x) : [...list, task]));
+    load();
+  };
   const act = async (f: () => Promise<unknown>, deleting = false) => {
     try { await f(); load(); } catch (e) {
       setError(deleting && e instanceof APIError && e.status === 409
@@ -124,14 +129,14 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={async () => {
                     if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task), true);
                   }}><Trash2 size={15} /></button>
-                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v, base: { enabled: task.enabled } }))} />
+                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(async () => saved(await API.updateTask(task.id, { enabled: v, base: { enabled: task.enabled } })))} />
                 </div>
               </div>
             ))}
           </div>
         </div>
       </div>
-      {editing && <TaskEditor task={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {editing && <TaskEditor task={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={(task) => { setEditing(null); saved(task); }} />}
       {confirm.node}
     </>
   );
@@ -140,7 +145,7 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
 const pad = (n: number) => String(n).padStart(2, "0");
 const localInput = (ts: number) => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
-function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; onClose: () => void; onSaved: () => void }) {
+function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; onClose: () => void; onSaved: (task: ScheduledTask) => void }) {
   const [baseline, setBaseline] = useState<ScheduledTask | null>(task);
   const s0 = canonicalSchedule(baseline?.schedule ?? { type: "daily", time: "08:00", weekdays: null });
   const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -213,10 +218,9 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
             : JSON.stringify(next) !== JSON.stringify(s0)) && { schedule: next }),
         };
         const base = Object.fromEntries(Object.keys(patch).map(k => [k, baseline[k as keyof ScheduledTask]]));
-        await API.updateTask(baseline.id, { ...patch, base });
+        onSaved(await API.updateTask(baseline.id, { ...patch, base }));
       }
-      else await API.createTask({ title, prompt, notify, enabled: true, schedule: schedule(), timeZone });
-      onSaved();
+      else onSaved(await API.createTask({ title, prompt, notify, enabled: true, schedule: schedule(), timeZone }));
     } catch (e) {
       if (baseline && e instanceof APIError && e.status === 409) {
         try { setLatest(await API.task(baseline.id)); } catch { /* 保持错误提示 */ }
