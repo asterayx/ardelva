@@ -263,4 +263,46 @@ describe("RTC LiveKit adapter & grants", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("detects Apple native LiveKit Huddle bridge capabilities for Mac Catalyst vs iOS", async () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    try {
+      const posted: unknown[] = [];
+      (globalThis as { window?: unknown }).window = {
+        __ardelvaNativeHuddle: { supported: true, platform: "desktop", canScreenShare: true },
+        webkit: { messageHandlers: { ardelvaNativeHuddle: { postMessage: (m: unknown) => posted.push(m) } } },
+        addEventListener: () => undefined,
+      };
+      const huddleMod = await import("../web/lib/huddle");
+      assert.deepEqual(huddleMod.getNativeHuddleBridge(), {
+        supported: true,
+        platform: "desktop",
+        canScreenShare: true,
+      });
+      assert.equal(huddleMod.detectRtcPlatform(), "desktop");
+      assert.equal(huddleMod.canStartScreenShare(), true);
+      assert.equal(huddleMod.postNativeHuddle({ action: "maximize", meetingId: "mt-1" }), true);
+      assert.deepEqual(posted, [{ action: "maximize", meetingId: "mt-1" }]);
+
+      // iOS 原生桥：platform 为 mobile 且禁止发起屏幕共享（D4/D13）
+      (globalThis as { window?: unknown }).window = {
+        __ardelvaNativeHuddle: { supported: true, platform: "mobile", canScreenShare: false },
+        webkit: { messageHandlers: { ardelvaNativeHuddle: { postMessage: (m: unknown) => posted.push(m) } } },
+        addEventListener: () => undefined,
+      };
+      assert.equal(huddleMod.detectRtcPlatform(), "mobile");
+      assert.equal(huddleMod.canStartScreenShare(), false);
+
+      // Mac Catalyst 旧系统（< 18.2）：platform 为 desktop，但 canScreenShare 为 false
+      (globalThis as { window?: unknown }).window = {
+        __ardelvaNativeHuddle: { supported: true, platform: "desktop", canScreenShare: false },
+        addEventListener: () => undefined,
+      };
+      assert.equal(huddleMod.detectRtcPlatform(), "desktop");
+      assert.equal(huddleMod.canStartScreenShare(), false);
+    } finally {
+      if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = origWindow;
+    }
+  });
 });

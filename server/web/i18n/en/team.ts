@@ -476,6 +476,8 @@ export const team: Record<string, string> = {
   "静音": "Mute",
   "取消静音": "Unmute",
   "展开通话": "Expand call",
+  "连接中断": "Disconnected",
+  "连不上通话服务，请检查网络后重试": "Can't reach the call service. Check your network and try again.",
   "挂断": "Hang up",
   "音视频通话": "Audio & Video Call",
   "正在连接…": "Connecting…",

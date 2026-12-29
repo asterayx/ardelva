@@ -1,6 +1,6 @@
 // Huddle / WebRTC 通话状态与 API 封装（不静态引入 livekit-client，按需在 HuddleOverlay 中懒加载）
 import { create } from "zustand";
-import { api } from "./api";
+import { api, APIError } from "./api";
 import { t } from "./i18n";
 import { shellCallAlert, shellHuddle } from "./shell";
 import { postTeamEmbed, teamEmbed } from "./teamEmbed";
@@ -18,8 +18,39 @@ import type {
 const base = (orgId: string, path: string) => `/o/${encodeURIComponent(orgId)}/im${path}`;
 const channelPath = (orgId: string, chId: string) => `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(chId)}`;
 
+export interface NativeHuddleBridgeInfo {
+  supported: boolean;
+  platform: ImClientPlatform;
+  canScreenShare: boolean;
+}
+
+/** Apple 原生 LiveKit 媒体桥（Mac Catalyst 与 iOS App 注入），存在时媒体层由 Swift LiveKit 接管 */
+export function getNativeHuddleBridge(): NativeHuddleBridgeInfo | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as unknown as { __ardelvaNativeHuddle?: NativeHuddleBridgeInfo }).__ardelvaNativeHuddle;
+  if (!bridge || !bridge.supported) return null;
+  return bridge;
+}
+
+export function postNativeHuddle(message: Record<string, unknown>): boolean {
+  if (!getNativeHuddleBridge()) return false;
+  try {
+    const webkit = (window as unknown as {
+      webkit?: { messageHandlers?: { ardelvaNativeHuddle?: { postMessage(msg: unknown): void } } };
+    }).webkit;
+    const handler = webkit?.messageHandlers?.ardelvaNativeHuddle;
+    if (!handler) return false;
+    handler.postMessage(message);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function detectRtcPlatform(): ImClientPlatform {
   if (typeof window === "undefined") return "desktop";
+  const nativeBridge = getNativeHuddleBridge();
+  if (nativeBridge) return nativeBridge.platform;
   if (window.ardelvaShell?.platform === "android") return "mobile";
   if (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) return "mobile";
   if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 820px)").matches && window.matchMedia("(pointer: coarse)").matches) {
@@ -28,9 +59,10 @@ export function detectRtcPlatform(): ImClientPlatform {
   return "desktop";
 }
 
-/** 这里能不能通话。Mac App（Catalyst）的 WKWebView 没有 WebRTC：RTCPeerConnection、mediaDevices 都不存在，权限配置改变不了 */
+/** 这里能不能通话。App 里由原生 LiveKit 通话；Mac App（Catalyst）的 WKWebView 自己没有 WebRTC，
+ *  旧版 App 或没带原生模块的构建只能改用系统浏览器 */
 export function canCall(): boolean {
-  return typeof window === "undefined" || typeof window.RTCPeerConnection === "function";
+  return typeof window === "undefined" || !!getNativeHuddleBridge() || typeof window.RTCPeerConnection === "function";
 }
 
 /** 不能通话时在呼叫、接听之前拦下：不通知服务器，来电继续响。App 里改用系统浏览器打开这个会话 */
@@ -43,6 +75,8 @@ function requireCalls(orgId: string, chId: string): void {
 
 /** 仅桌面端支持发起纯画面屏幕/窗口共享（D4/D13） */
 export function canStartScreenShare(): boolean {
+  const nativeBridge = getNativeHuddleBridge();
+  if (nativeBridge) return nativeBridge.platform === "desktop" && nativeBridge.canScreenShare;
   if (detectRtcPlatform() !== "desktop") return false;
   return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 }
@@ -191,6 +225,8 @@ interface HuddleState {
   startCall(orgId: string, chId: string, channelName: string, kind: ImMeetingKind): Promise<void>;
   joinCall(orgId: string, chId: string, channelName: string, meetingId: string, initialVideo?: boolean, answerTicket?: string): Promise<void>;
   acceptIncoming(withVideo?: boolean): Promise<void>;
+  /** 断线以后重新加入同一个通话：服务器给新的凭证，参会状态从「离开」变回「在通话」 */
+  rejoinCall(): Promise<void>;
   declineIncoming(): Promise<void>;
   leaveCall(): Promise<void>;
   endCall(): Promise<void>;
@@ -249,6 +285,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       const prev = get().activeCall;
       if (prev && prev.channelId === chId) {
         set({ activeCall: { ...prev, minimized: false } });
+        postNativeHuddle({ action: "maximize", meetingId: prev.meeting.id });
         return;
       }
       requireCalls(orgId, chId);
@@ -288,6 +325,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       const prev = get().activeCall;
       if (prev && prev.meeting.id === meetingId) {
         set({ activeCall: { ...prev, minimized: false } });
+        postNativeHuddle({ action: "maximize", meetingId: prev.meeting.id });
         return;
       }
       requireCalls(orgId, chId);
@@ -321,6 +359,29 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
           meetingsByChannel: { ...s.meetingsByChannel, [chId]: res.meeting },
         };
       });
+    },
+
+    async rejoinCall() {
+      const cur = get().activeCall;
+      if (!cur) return;
+      let res: ImMeetingJoinResponse;
+      try {
+        res = await HuddleAPI.join(cur.orgId, cur.channelId, cur.meeting.id);
+      } catch (e) {
+        // 断线期间通话已经结束
+        if (e instanceof APIError && e.status === 404 && get().activeCall?.meeting.id === cur.meeting.id) get().clearActiveCall();
+        throw e;
+      }
+      if (get().activeCall?.meeting.id !== cur.meeting.id) {
+        // 等回答的时候用户挂断了
+        await HuddleAPI.leave(cur.orgId, cur.channelId, cur.meeting.id, res.rtc.identity).catch(() => undefined);
+        return;
+      }
+      set((s) => ({
+        screenShareRevoked: null,
+        activeCall: s.activeCall && { ...s.activeCall, meeting: res.meeting, rtc: res.rtc },
+        meetingsByChannel: { ...s.meetingsByChannel, [cur.channelId]: res.meeting },
+      }));
     },
 
     async acceptIncoming(withVideo) {
@@ -366,7 +427,12 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
     },
 
     setMinimized(minimized) {
-      set((s) => (s.activeCall ? { activeCall: { ...s.activeCall, minimized } } : s));
+      const cur = get().activeCall;
+      if (!cur) return;
+      set({ activeCall: { ...cur, minimized } });
+      if (!minimized) {
+        postNativeHuddle({ action: "maximize", meetingId: cur.meeting.id });
+      }
     },
 
     clearActiveCall() {

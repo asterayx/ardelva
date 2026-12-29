@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import os
+import UIKit
 
 #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
 import CallKit
@@ -65,6 +66,8 @@ final class CallManager: NSObject {
     /// P1-12 / R4-P1-05：由 TeamWebView 在真实完成 Huddle join/connect（或失败）后回调；失败/超时同步服务端作废一次性票据并通知 Web 撤回入房
     func completeAnswer(meetingId: String, ok: Bool) {
         #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        // 不是正在从系统来电界面接听的通话（App 里拨出、接听，或接听成功以后重连失败）：没有要收尾的接听，也不能当成取消
+        guard pendingAnswerActions[meetingId] != nil || pendingAnswerTickets[meetingId] != nil else { return }
         pendingAnswerTasks.removeValue(forKey: meetingId)?.cancel()
         let action = pendingAnswerActions.removeValue(forKey: meetingId)
         if ok {
@@ -106,6 +109,47 @@ final class CallManager: NSObject {
     }
     #endif
 
+    /// 这个通话是在系统来电界面接听的（声音由 CallKit 激活）
+    func answeredInSystem(_ meetingId: String) -> Bool {
+        meetingToUUID[meetingId].flatMap { activeCalls[$0]?.answered } ?? false
+    }
+
+    /// 通话在 App 里结束了（挂断、对方结束、退出登录）：系统的通话界面一起结束
+    func callEnded(meetingId: String) {
+        #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
+        guard let uuid = meetingToUUID[meetingId], activeCalls[uuid]?.answered == true else { return }
+        provider?.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        _ = cleanupRecord(uuid)
+        #endif
+    }
+
+    /// 现在能选的音频输出：iPad 没有听筒，没连蓝牙耳机时不列蓝牙
+    func availableAudioRoutes() -> [AudioRoute] {
+        #if targetEnvironment(macCatalyst)
+        return []
+        #else
+        var routes: [AudioRoute] = [.speaker]
+        if UIDevice.current.userInterfaceIdiom == .phone { routes.append(.earpiece) }
+        if bluetoothInput != nil { routes.append(.bluetooth) }
+        return routes
+        #endif
+    }
+
+    private var bluetoothInput: AVAudioSessionPortDescription? {
+        AVAudioSession.sharedInstance().availableInputs?.first {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+        }
+    }
+
+    /// 声音实际从哪里出
+    func currentAudioRoute() -> AudioRoute {
+        switch AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType {
+        case .builtInSpeaker: .speaker
+        case .bluetoothHFP, .bluetoothLE, .bluetoothA2DP: .bluetooth
+        default: .earpiece
+        }
+    }
+
     /// 登录后启动 PushKit VoIP 注册与 CallKit Provider（Mac Catalyst 自动跳过）
     func start() {
         #if canImport(PushKit) && canImport(CallKit) && !targetEnvironment(macCatalyst)
@@ -137,29 +181,15 @@ final class CallManager: NSObject {
             case .speaker:
                 try session.overrideOutputAudioPort(.speaker)
             case .earpiece:
+                // 连着蓝牙耳机时，选本机麦克风才会切回听筒
+                try session.setPreferredInput(session.availableInputs?.first { $0.portType == .builtInMic })
                 try session.overrideOutputAudioPort(.none)
             case .bluetooth:
                 try session.overrideOutputAudioPort(.none)
-                if let bt = session.availableInputs?.first(where: {
-                    $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE || $0.portType == .bluetoothA2DP
-                }) {
-                    try session.setPreferredInput(bt)
-                }
+                if let bt = bluetoothInput { try session.setPreferredInput(bt) }
             }
         } catch {
             Self.log.error("Audio route switch failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    private func configureAudioSession(isVideo: Bool) {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            var opts: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
-            if isVideo { opts.insert(.defaultToSpeaker) }
-            try session.setCategory(.playAndRecord, mode: isVideo ? .videoChat : .voiceChat, options: opts)
-            try session.setActive(true)
-        } catch {
-            Self.log.error("Audio session setup failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -390,7 +420,8 @@ extension CallManager: CXProviderDelegate {
                         return
                     }
                     self.pendingAnswerTickets[meetingId] = (orgId: latest.orgId, channelId: latest.channelId, ticket: ticketRes.ticket)
-                    self.configureAudioSession(isVideo: latest.isVideo)
+                    // 只设置，不激活：激活由 CallKit 在接听完成后做（didActivate）
+                    try? CallAudio.configure()
                     CloudPush.shared.openTeam(self.acceptDeepLink(for: latest, ticket: ticketRes.ticket))
                     try? await Task.sleep(nanoseconds: 12_000_000_000)
                     guard !Task.isCancelled else { return }
@@ -421,11 +452,11 @@ extension CallManager: CXProviderDelegate {
     }
 
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        Self.log.debug("CallKit audio session activated")
+        MainActor.assumeIsolated { CallAudio.shared.systemDidActivate() }
     }
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        Self.log.debug("CallKit audio session deactivated")
+        MainActor.assumeIsolated { CallAudio.shared.systemDidDeactivate() }
     }
 }
 #endif

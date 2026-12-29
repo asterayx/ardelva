@@ -306,6 +306,9 @@ struct ContentView: View {
             .animation(.snappy, value: watch.notice)
             .animation(.snappy, value: cloud.failure)
         }
+        .overlay {
+            NativeHuddleOverlay()
+        }
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)

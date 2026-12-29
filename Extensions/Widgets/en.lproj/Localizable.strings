@@ -11,9 +11,12 @@
 "%@ · Google 账号授权" = "%@ · Google account";
 "%@ · 点按打开" = "%@ · Tap to open";
 "%@ 会议 %@" = "%1$@ meeting %2$@";
+"%@ 已接管屏幕共享" = "%@ took over screen sharing";
 "%@ 来电" = "%@ is calling";
 "%@ 次" = "%@ times";
 "%@ 次 · 平均等待 %@" = "%1$@ times · avg. wait %2$@";
+"%@ 正在共享屏幕" = "%@ is sharing screen";
+"%@ 正在共享屏幕，是否接管共享？" = "%@ is currently sharing their screen. Take over screen sharing?";
 "%@ 秒" = "%@ s";
 "%@助理" = "%@ assistant";
 "%@失败（错误 %lld）。需要 macOS 14.4 或更新的系统" = "%1$@ failed (error %2$lld). Requires macOS 14.4 or later";
@@ -21,12 +24,14 @@
 "%@（%@）" = "%1$@ (%2$@)";
 "%@（HTTP %lld）" = "%@ (HTTP %lld)";
 "%@（从完成日算）" = "%@ (counted from completion)";
+"%@（我）" = "%@ (Me)";
 "%@：%@" = "%1$@: %2$@";
 "%@：用哪几问当素材" = "%@: pick the questions to use";
 "%lld 个对话在运行" = "%lld chats running";
 "%lld 个文件 · %@" = "%lld files · %@";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
 "%lld 人" = "%lld people";
+"%lld 人 · %@" = "%lld people · %@";
 "%lld 分 %lld 秒" = "%1$lldm %2$llds";
 "%lld 分钟" = "%lld min";
 "%lld 封" = "%lld emails";
@@ -289,6 +294,8 @@
 "你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; your original notes are in a collapsed block at the end. Timestamps link to the matching part of the transcript.";
 "你好，我是 Ardelva。今天有什么可以帮你的？" = "Hi, I'm Ardelva. What can I do for you today?";
 "你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。" = "Your changes to this template will be replaced with the default content. You can get them back from version history.";
+"你已被移出该通话" = "You've been removed from this call";
+"你正在共享屏幕" = "You are sharing your screen";
 "使用" = "Use";
 "使用访问令牌" = "Use an access token";
 "使用这个令牌" = "Use this token";
@@ -318,8 +325,10 @@
 "偏好" = "Preferences";
 "做什么" = "Action";
 "停止" = "Stop";
+"停止共享" = "Stop sharing";
 "停止原因" = "Stop reason";
 "停止失败：%@" = "Couldn't stop: %@";
+"停止并发送纪要" = "Stop & share notes";
 "停止录音" = "Stop recording";
 "停止朗读" = "Stop reading aloud";
 "停止语音输入" = "Stop dictation";
@@ -342,6 +351,7 @@
 "公司全称" = "Full company name";
 "公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
+"共享桌面/窗口" = "Share screen/window";
 "关于" = "About";
 "关于 Ardelva" = "About Ardelva";
 "关于人、组织、项目的事实默认直接写进知识库页面和表格（页面有历史版本、表格有修改记录，都可以退回）；关闭后会先放进待确认列表。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations, and projects are written directly to knowledge base pages and tables by default (pages keep version history and tables keep edit logs so you can roll back). Turn this off to review them first. Turns that read web pages or other outside content always wait for review.";
@@ -356,11 +366,13 @@
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。" = "With image input off, photos and scans are sent only as OCR text. Word / Excel / PPT / PDF files are converted to text by the server.";
 "关闭实时字幕" = "Turn off live captions";
 "关闭提示" = "Dismiss";
+"关闭摄像头" = "Turn off camera";
 "其中 %lld 项已过期" = "%lld overdue";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
 "其他想法或补充（选填）…" = "Other thoughts or details (optional)…";
+"其他成员" = "Another member";
 "其他笔记里指向它的 [[链接]] 会自动更新。" = "[[Links]] to it in other notes will be updated automatically.";
 "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" = "It will also be deleted on your other devices. Deleted items go to the Trash and can be restored.";
 "其他邮箱" = "other mailbox";
@@ -399,6 +411,8 @@
 "分享的内容" = "Shared content";
 "分析失败" = "Analysis failed";
 "切换模型" = "Switch model";
+"切换镜头" = "Switch camera";
+"切换音频输出" = "Switch audio output";
 "列表" = "List";
 "创建" = "Created";
 "创建定时任务" = "Create scheduled task";
@@ -549,6 +563,7 @@
 "听写时边说边出灰字，需要识别服务有实时接口（例如 vLLM 部署的 Qwen3-ASR）。关掉后灰字改用整段识别的回显" = "Show gray preview text while you dictate. Needs a speech service with a realtime endpoint (such as Qwen3-ASR on vLLM). When off, the preview comes from repeated whole-segment transcription";
 "听写被打断了" = "Dictation was interrupted";
 "听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
+"听筒" = "Earpiece";
 "启动失败" = "Failed to start";
 "启用" = "Enabled";
 "告诉模型你是做什么的、哪些邮件重要、哪些不用管，例如「我是做工业软件销售的；招聘和猎头邮件不用管；来自 @bigclient.com 的都算重要」。" = "Tell the model what you do, which emails matter and which to ignore, e.g. \"I sell industrial software; ignore recruiting and headhunter emails; everything from @bigclient.com is important\".";
@@ -700,6 +715,7 @@
 "少思考，回答最快" = "Minimal thinking, fastest answers";
 "尚未连接云端服务器" = "Not connected to cloud server";
 "展开" = "Expand";
+"展开通话" = "Expand call";
 "属性" = "Properties";
 "属性（点一下添加）" = "Properties (tap to add)";
 "工作" = "Work";
@@ -729,6 +745,7 @@
 "已取消" = "Cancelled";
 "已取消完成：%@" = "Marked not done: %@";
 "已同步" = "Synced";
+"已在别的设备上加入这个通话" = "You joined this call on another device";
 "已在笔记里新建「%@」，请打开填写（颜色、字体、Logo 和模板文件）。" = "Created \"%@\" in your notes. Open it and fill in your colors and fonts, and add your logo and template files.";
 "已填 Key" = "Key saved";
 "已复制" = "Copied";
@@ -739,6 +756,7 @@
 "已展开" = "Expanded";
 "已建立向量索引" = "Vector indexed";
 "已建立索引" = "Indexed";
+"已开启通话纪要录制" = "Call note recording started";
 "已拒绝" = "Declined";
 "已排队，下一步会看到" = "Queued, will be seen at the next step";
 "已接受" = "Accepted";
@@ -781,6 +799,7 @@
 "建议新建页面" = "Suggested new pages";
 "开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "In cloud mode, tasks run on your server and keep going when the phone is locked; phone-only actions such as calendar, reminders and location are done by the phone when needed.";
 "开启后，对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来：在网页上填的密钥只在服务器上使用，语音识别、朗读、翻译等在手机上直接调用的服务需要在手机上也填一次。\n云端模式和本机模式的对话分开保存。" = "When on, chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device: keys entered on the web are only used on the server, and services the phone calls directly, such as speech recognition, read-aloud and translation, need their keys entered on the phone too.\nCloud mode and on-device mode chats are stored separately.";
+"开启摄像头" = "Turn on camera";
 "开始" = "Start";
 "开始%@" = "Start %@";
 "开始会议记录" = "Start meeting notes";
@@ -793,6 +812,7 @@
 "强调色" = "Accents";
 "当前位置、附近地点、地址查询、路程时间" = "Current location, nearby places, address lookup, travel time";
 "当前服务商" = "Current provider";
+"当前构建未包含原生音视频模块" = "Native audio/video module is not included in this build";
 "录下来记进「%@」的会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。" = "Record into the meeting notes for “%@”: your voice is labeled “Me”, sound from your computer “Others”.";
 "录下来记进会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。" = "Record into the meeting notes: your voice is labeled “Me”, sound from your computer “Others”.";
 "录不了电脑播放的声音，这次只录麦克风：%@" = "Can't record your computer's audio, recording the microphone only this time: %@";
@@ -879,6 +899,7 @@
 "打断" = "Interrupt";
 "执行模式" = "Execution mode";
 "执行模式：%@" = "Execution mode: %@";
+"扬声器" = "Speaker";
 "批量补全客户资料" = "Batch enrich contacts";
 "找不到「%@」。" = "Couldn't find \"%@\".";
 "找不到声音输出设备" = "No audio output device found";
@@ -903,6 +924,7 @@
 "拖进来的文件里没有 Markdown 文件" = "None of the dropped files are Markdown";
 "拷贝" = "Copy";
 "拷贝标题" = "Copy title";
+"挂断" = "Hang up";
 "按名字筛选" = "Filter by name";
 "按问题自动" = "Automatic per question";
 "按问题自动选择，简单的少想、复杂的多想" = "Chosen per question: less thinking for simple ones, more for complex ones";
@@ -918,6 +940,8 @@
 "接收系统声音" = "Receiving system audio";
 "接着录" = "Resume";
 "接着录这场会议" = "Resume recording";
+"接管共享" = "Take over";
+"接管屏幕共享" = "Take over screen sharing";
 "推送" = "Push";
 "描述：告诉模型这个工具做什么、何时使用" = "Description: tell the model what this tool does and when to use it";
 "提交" = "Submit";
@@ -940,11 +964,13 @@
 "搜索潜在客户" = "Search prospects";
 "搜索笔记" = "Search notes";
 "搜索邮件" = "Search mail";
+"摄像头打不开，请重试" = "The camera couldn't be turned on. Try again.";
 "摘要" = "Summary";
 "撤销" = "Undo";
 "撤销这一批" = "Undo this batch";
 "支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。" = "Remote MCP servers that support Streamable HTTP transport. For servers that need OAuth sign-in, generate an access token in the provider's dashboard and enter it here.";
 "收起" = "Collapse";
+"收起小窗" = "Minimize";
 "收起键盘" = "Hide keyboard";
 "改写「%@」这一节" = "Rewrite the “%@” section";
 "改写这一节" = "Replace this section";
@@ -1025,6 +1051,7 @@
 "无效的地址：%@" = "Invalid URL: %@";
 "无日期" = "No date";
 "无法保存上传信息，录音已留在本机" = "Upload details could not be saved. The recording is on this device.";
+"无法启动屏幕共享，请重试" = "Couldn't start screen sharing. Try again.";
 "无法开始" = "Couldn't start";
 "无法开始录音（麦克风可能正被其他 App 占用）" = "Couldn't start recording (another app may be using the microphone)";
 "无法开始录音（麦克风可能正被其他 App 独占）：%@" = "Couldn't start recording (another app may be using the microphone exclusively): %@";
@@ -1223,10 +1250,12 @@
 "正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "正在听" = "Listening";
 "正在听…" = "Listening…";
+"正在呼叫对方…" = "Ringing…";
 "正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
 "正在导入「%@」…" = "Importing “%@”…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
 "正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
+"正在录另一场会议，先停止那边的录音" = "Another meeting is being recorded. Stop that recording first.";
 "正在找这一条所在的对话…" = "Finding the conversation this entry came from…";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
@@ -1246,9 +1275,11 @@
 "正在进行" = "Happening now";
 "正在进行 · %@" = "Now · %@";
 "正在连接…" = "Connecting…";
+"正在连接媒体房间…" = "Connecting to media room…";
 "正在通话：%@" = "In a call: %@";
 "正在重建工作知识…" = "Rebuilding work knowledge…";
 "正在重建索引…" = "Rebuilding index…";
+"正在重连…" = "Reconnecting…";
 "正文颜色" = "Body text";
 "正文（中文）" = "Body (CJK)";
 "正文（西文）" = "Body (Latin)";
@@ -1305,7 +1336,9 @@
 "没有可用的麦克风" = "No microphone available";
 "没有可翻译的文字。" = "There's no text to translate.";
 "没有找到" = "No results";
+"没有找到摄像头" = "No camera found";
 "没有找到麦克风" = "No microphone found";
+"没有摄像头权限：请在「设置 > Ardelva」里允许使用摄像头" = "No camera permission. Allow Ardelva to use the camera in Settings > Ardelva.";
 "没有收到文字。请先选中一段文字再使用翻译。" = "No text received. Select some text first, then use Translate.";
 "没有新邮件" = "No new email";
 "没有日历权限" = "No calendar access";
@@ -1414,6 +1447,7 @@
 "用记忆提升语音识别准确率" = "Use memory to improve speech recognition";
 "用账号登录" = "Sign in with account";
 "用选中的 Logo" = "Use selected logos";
+"申请屏幕共享超时，请重试" = "Screen sharing request timed out. Please try again.";
 "界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效。" = "Used for the interface, new-note templates and the assistant's replies, on all your devices.";
 "界面使用 Noto Sans，中文用系统的苹方；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (PingFang for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
 "留空放在最外层" = "Leave empty for top level";
@@ -1501,7 +1535,10 @@
 "组织模板" = "Organization templates";
 "组织管理中心" = "Organization admin center";
 "结束" = "End";
+"结束全员通话" = "End for all";
+"结束全员通话？所有参与者将被移出房间。" = "End call for everyone? All participants will be disconnected.";
 "结束听写" = "Stop dictation";
+"结束通话" = "End call";
 "结果" = "Result";
 "结果放哪" = "Where the result goes";
 "继续" = "Continue";
@@ -1562,6 +1599,7 @@
 "获取到 %lld 个模型（连接正常）" = "Found %lld models (connection OK)";
 "获取失败：%@" = "Couldn't fetch: %@";
 "获取当前日期、时间和时区" = "Get the current date, time and time zone";
+"蓝牙" = "Bluetooth";
 "补充说明" = "Additional instructions";
 "补充说明，助理下一步会看到" = "Add details; the assistant sees them at its next step";
 "补全客户资料" = "Enrich contact";
@@ -1596,6 +1634,7 @@
 "让助理添加行" = "Add rows with the assistant";
 "记住" = "Remember";
 "记到随手记" = "Add a quick note";
+"记录纪要" = "Record notes";
 "记忆" = "Memory";
 "记忆 · %@" = "Memory · %@";
 "记忆 · %@ · 核心" = "Memory · %@ · core";
@@ -1776,13 +1815,16 @@
 "进行中" = "Running";
 "连不上「%@」" = "Can't connect to %@";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";
+"连不上通话服务，请检查网络后重试" = "Can't reach the call service. Check your network and try again.";
 "连接" = "Connect";
 "连接 Gmail" = "Connect Gmail";
 "连接 MCP 服务器…" = "Connecting to MCP servers…";
 "连接%@" = "Connect %@";
 "连接与扩展" = "Connections";
 "连接中…" = "Connecting…";
+"连接中断" = "Disconnected";
 "连接失败：%@" = "Couldn't connect: %@";
+"连接异常" = "Connection error";
 "连接成功，共 %lld 个工具" = "Connected, %lld tools";
 "连接状态" = "Connection";
 "连接远程 MCP 服务器（Streamable HTTP），它提供的工具会自动加入助理。" = "Connect remote MCP servers (Streamable HTTP); their tools are added to the assistant automatically.";
@@ -1793,6 +1835,7 @@
 "追加到页面末尾" = "Add to the end of the page";
 "退出" = "Quit";
 "退出 Ardelva 再打开就是新的语言。" = "Quit Ardelva and open it again to use the new language.";
+"退出全屏" = "Exit full screen";
 "退出登录" = "Sign out";
 "退出登录？" = "Sign out?";
 "适度思考" = "Moderate thinking";
@@ -1807,6 +1850,8 @@
 "选日期…" = "Pick a date…";
 "通用" = "General";
 "通知未授权，打开设置" = "Notifications disabled. Open Settings";
+"通话已切换" = "Call switched";
+"通话已结束" = "Call ended";
 "通过 Parallel.ai 搜索网页。密钥可选。" = "Search the web with Parallel.ai. API key optional.";
 "通过 Parallel.ai 读取网页全文。密钥可选。" = "Read full web pages with Parallel.ai. API key optional.";
 "邀请 · %@" = "Invitation · %@";
@@ -1867,8 +1912,10 @@
 "需要开通 Places API (New) 和 Geocoding API。适合国外地点。" = "Needs Places API (New) and Geocoding API enabled. Best for places outside mainland China.";
 "需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许。" = "Microphone and speech recognition access is needed. Allow it in Settings > Privacy & Security.";
 "需要麦克风权限，请到 设置 > 隐私与安全性 > 麦克风 中允许。" = "Microphone access is needed. Allow it in Settings > Privacy & Security > Microphone.";
+"静音" = "Mute";
 "静音麦克风" = "Mute";
 "韩语" = "Korean";
+"音视频通话" = "Audio & Video Call";
 "页眉" = "Header";
 "页眉右边" = "Header right";
 "页眉左边" = "Header left";
@@ -1896,6 +1943,7 @@
 "高级" = "Advanced";
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
+"麦克风打不开，对方听不到你。可以点「取消静音」再试" = "The microphone couldn't be turned on, so others can't hear you. Tap Unmute to try again.";
 "麦克风：%@；输出：%@" = "Microphone: %1$@; output: %2$@";
 "默认" = "Default";
 "默认从第二页开始；第一页标题上面放大的 Logo（有浅色背景用的 Logo 时）。" = "By default the header starts on page 2; page 1 shows a larger logo above the title (when a light-background logo is set).";

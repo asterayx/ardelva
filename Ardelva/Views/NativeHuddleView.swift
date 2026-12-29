@@ -1,0 +1,762 @@
+import SwiftUI
+
+#if canImport(LiveKit)
+import LiveKit
+#endif
+
+/// 全局原生 Huddle 音视频浮层（挂在 App 根视图上，切换团队 / 资料库 / 助理 / 计划不断线）：
+/// - 展开时呈全屏通话舞台（支持多参会者宫格、Mac 桌面/窗口纯画面共享、移动端缩放观看共享屏幕）；
+/// - 收起时呈轻量悬浮条，随时静音、展开或挂断。
+struct NativeHuddleOverlay: View {
+    @State private var manager = NativeHuddleManager.shared
+    @State private var confirmEndAll = false
+
+    var body: some View {
+        if let session = manager.session {
+            Group {
+                if manager.isMinimized {
+                    NativeHuddleMiniBarDock(session: session, manager: manager)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    NativeHuddleStageView(
+                        session: session,
+                        manager: manager,
+                        onRequestEndAll: { confirmEndAll = true }
+                    )
+                    .transition(.opacity)
+                    // 通话界面盖住整个 App：旁白不再读到下面的页面
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
+                }
+            }
+            .animation(.snappy(duration: 0.2), value: manager.isMinimized)
+            .alert(
+                String(localized: "接管屏幕共享"),
+                isPresented: Binding(
+                    get: { manager.takeoverPrompt != nil },
+                    set: { if !$0 { manager.dismissScreenShareTakeover() } }
+                )
+            ) {
+                Button(String(localized: "接管共享")) {
+                    manager.confirmScreenShareTakeover()
+                }
+                Button(String(localized: "取消"), role: .cancel) {
+                    manager.dismissScreenShareTakeover()
+                }
+            } message: {
+                if let prompt = manager.takeoverPrompt {
+                    Text(String(localized: "\(prompt.sharerName) 正在共享屏幕，是否接管共享？"))
+                }
+            }
+            .confirmationDialog(
+                String(localized: "结束全员通话？所有参与者将被移出房间。"),
+                isPresented: $confirmEndAll,
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "结束通话"), role: .destructive) {
+                    manager.endCallForAll()
+                }
+                Button(String(localized: "取消"), role: .cancel) {}
+            }
+        }
+    }
+}
+
+// MARK: - 悬浮小窗
+
+/// 小窗默认放在顶栏下面，不挡标题和顶栏按钮；可以拖到别处，不会拖出屏幕
+private struct NativeHuddleMiniBarDock: View {
+    let session: NativeHuddleSession
+    let manager: NativeHuddleManager
+
+    @State private var drag: CGSize = .zero
+    @State private var barSize: CGSize = .zero
+    /// 顶栏的高度：小窗从它下面开始
+    private static let topBar: CGFloat = 56
+
+    var body: some View {
+        GeometryReader { geo in
+            let offset = clamp(manager.miniBarOffset, plus: drag, in: geo.size)
+            NativeHuddleMiniBar(session: session, manager: manager)
+                .background(GeometryReader { bar in
+                    Color.clear.onChange(of: bar.size, initial: true) { barSize = bar.size }
+                })
+                .padding(.horizontal, Theme.Space.lg)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, Self.topBar)
+                .offset(offset)
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { drag = $0.translation }
+                        .onEnded { value in
+                            manager.miniBarOffset = clamp(manager.miniBarOffset, plus: value.translation, in: geo.size)
+                            drag = .zero
+                        }
+                )
+        }
+    }
+
+    private func clamp(_ base: CGSize, plus move: CGSize, in area: CGSize) -> CGSize {
+        let side = max(0, (area.width - barSize.width) / 2 - Theme.Space.md)
+        let bottom = max(0, area.height - Self.topBar - barSize.height - Theme.Space.md)
+        return CGSize(
+            width: min(max(base.width + move.width, -side), side),
+            height: min(max(base.height + move.height, Theme.Space.md - Self.topBar), bottom)
+        )
+    }
+}
+
+private struct NativeHuddleMiniBar: View {
+    let session: NativeHuddleSession
+    let manager: NativeHuddleManager
+
+    var body: some View {
+        HStack(spacing: Theme.Space.md) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 8, height: 8)
+
+            Button {
+                manager.setMinimized(false)
+            } label: {
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text(session.channelName)
+                        .appFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Text(statusSummary(now: ctx.date))
+                            .appFont(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.secondaryInk)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: Theme.Space.sm) {
+                Button {
+                    manager.toggleMicrophone()
+                } label: {
+                    Image(systemName: manager.micEnabled ? "mic.fill" : "mic.slash.fill")
+                        .iconFont(.md, weight: .medium)
+                        .foregroundStyle(manager.micEnabled ? Theme.ink : Theme.danger)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.card, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(manager.micEnabled ? String(localized: "静音") : String(localized: "取消静音"))
+
+                Button {
+                    manager.setMinimized(false)
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .iconFont(.sm, weight: .medium)
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.card, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "展开通话"))
+
+                Button {
+                    manager.disconnect(notifyWeb: true, userInitiated: true)
+                } label: {
+                    Image(systemName: "phone.down.fill")
+                        .iconFont(.md, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Theme.danger, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "挂断"))
+            }
+        }
+        .padding(.horizontal, Theme.Space.lg)
+        .padding(.vertical, Theme.Space.md)
+        .frame(maxWidth: 460)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 12, y: 4)
+    }
+
+    private var statusColor: Color {
+        switch manager.connectionState {
+        case .connected: Theme.ok
+        case .connecting, .reconnecting: Theme.warn
+        case .error: Theme.danger
+        case .idle: Theme.tertiaryInk
+        }
+    }
+
+    private func statusSummary(now: Date) -> String {
+        switch manager.connectionState {
+        case .connecting:
+            return String(localized: "正在连接…")
+        case .reconnecting:
+            return String(localized: "正在重连…")
+        case .error:
+            return String(localized: "连接中断")
+        case .connected, .idle:
+            if session.status == "ringing" && manager.participants.count <= 1 {
+                return String(localized: "正在呼叫对方…")
+            }
+            let elapsed = formatHuddleElapsed(from: session.startedAt, to: now)
+            return String(localized: "\(manager.participantCount) 人 · \(elapsed)")
+        }
+    }
+}
+
+// MARK: - 全屏通话舞台
+
+private struct NativeHuddleStageView: View {
+    let session: NativeHuddleSession
+    let manager: NativeHuddleManager
+    let onRequestEndAll: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var screenFullscreen = false
+
+    var body: some View {
+        if screenFullscreen, let screen = manager.screenShare {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                NativeHuddleScreenStage(screen: screen, fullscreen: $screenFullscreen)
+            }
+            .persistentSystemOverlays(.hidden)
+        } else {
+            stage
+                // 对方停止共享后回到普通界面，下次共享不会突然又是全屏
+                .onAppear { screenFullscreen = false }
+        }
+    }
+
+    private var stage: some View {
+        ZStack {
+            Theme.canvas.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                headerBar
+
+                if case .error(let message) = manager.connectionState {
+                    errorBanner(message)
+                }
+
+                ForEach(manager.notices) { noticeBanner($0.text) }
+
+                stageContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, Theme.Space.lg)
+                    .padding(.vertical, Theme.Space.md)
+
+                controlDock
+            }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: Theme.Space.md) {
+            Circle()
+                .fill(headerDotColor)
+                .frame(width: 8, height: 8)
+
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(session.channelName)
+                    .appFont(.headline, weight: .semibold)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(headerSubtitle(now: ctx.date))
+                        .appFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.secondaryInk)
+                }
+            }
+
+            Spacer(minLength: Theme.Space.md)
+
+            Button {
+                manager.setMinimized(true)
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .iconFont(.sm, weight: .medium)
+                    Text(String(localized: "收起小窗"))
+                        .appFont(.subheadline, weight: .medium)
+                }
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, Theme.Space.lg)
+                .padding(.vertical, Theme.Space.sm)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, Theme.Space.xl)
+        .padding(.vertical, Theme.Space.lg)
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+        }
+    }
+
+    private var headerDotColor: Color {
+        switch manager.connectionState {
+        case .connected: Theme.ok
+        case .connecting, .reconnecting: Theme.warn
+        case .error: Theme.danger
+        case .idle: Theme.tertiaryInk
+        }
+    }
+
+    private func headerSubtitle(now: Date) -> String {
+        switch manager.connectionState {
+        case .connecting:
+            return String(localized: "正在连接…")
+        case .reconnecting:
+            return String(localized: "正在重连…")
+        case .error:
+            return String(localized: "连接异常")
+        case .connected, .idle:
+            if session.status == "ringing" && manager.participants.count <= 1 {
+                return String(localized: "正在呼叫对方…")
+            }
+            let elapsed = formatHuddleElapsed(from: session.startedAt, to: now)
+            return String(localized: "\(manager.participantCount) 人 · \(elapsed)")
+        }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: Theme.Space.md) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .iconFont(.md, weight: .semibold)
+                .foregroundStyle(Theme.danger)
+            Text(message)
+                .appFont(.subheadline)
+                .foregroundStyle(Theme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .lineLimit(2)
+            Button(String(localized: "重试")) {
+                manager.retryConnect()
+            }
+            .appFont(.subheadline, weight: .semibold)
+            .foregroundStyle(Theme.action)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, Theme.Space.xl)
+        .padding(.vertical, Theme.Space.md)
+        .background(Theme.card)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+        }
+    }
+
+    private func noticeBanner(_ message: String) -> some View {
+        Text(message)
+            .appFont(.caption, weight: .medium)
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, Theme.Space.lg)
+            .padding(.vertical, Theme.Space.sm)
+            .background(Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+            .padding(.top, Theme.Space.md)
+    }
+
+    @ViewBuilder
+    private var stageContent: some View {
+        if let screen = manager.screenShare {
+            VStack(spacing: Theme.Space.lg) {
+                NativeHuddleScreenStage(screen: screen, fullscreen: $screenFullscreen)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if !manager.participants.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Theme.Space.md) {
+                            ForEach(manager.participants) { slot in
+                                NativeHuddleParticipantTile(slot: slot, compact: true)
+                                    .frame(width: 156, height: 108)
+                            }
+                        }
+                    }
+                    .frame(height: 112)
+                }
+            }
+        } else if manager.participants.isEmpty, case .error = manager.connectionState {
+            // 上面已经写了原因和「重试」，不再转圈
+            Image(systemName: "phone.down.circle")
+                .iconFont(.xl)
+                .foregroundStyle(Theme.tertiaryInk)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
+        } else if manager.participants.isEmpty {
+            VStack(spacing: Theme.Space.lg) {
+                ProgressView()
+                    .controlSize(.large)
+                Text(String(localized: "正在连接媒体房间…"))
+                    .appFont(.subheadline)
+                    .foregroundStyle(Theme.secondaryInk)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GeometryReader { geo in
+                let count = manager.participants.count
+                let cols = gridColumns(count: count, width: geo.size.width)
+                let rows = max(1, Int(ceil(Double(count) / Double(cols))))
+                let spacing = Theme.Space.lg
+                let totalH = max(160, geo.size.height - spacing * CGFloat(rows - 1))
+                let tileH = max(140, min(totalH / CGFloat(rows), 440))
+
+                ScrollView(showsIndicators: false) {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols),
+                        spacing: spacing
+                    ) {
+                        ForEach(manager.participants) { slot in
+                            NativeHuddleParticipantTile(slot: slot, compact: false)
+                                .frame(height: count == 1 ? min(geo.size.height, 560) : tileH)
+                        }
+                    }
+                    .frame(minHeight: geo.size.height, alignment: .center)
+                }
+            }
+        }
+    }
+
+    private func gridColumns(count: Int, width: CGFloat) -> Int {
+        if count <= 1 { return 1 }
+        if count == 2 { return width >= 620 ? 2 : 1 }
+        if count <= 4 { return 2 }
+        return (sizeClass == .regular && width >= 900) ? 3 : 2
+    }
+
+    /// 放得下就居中排一行；放不下（手机）换行，不能横向滚动：挂断按钮会被藏在右边看不见
+    private var controlDock: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.Space.md) { controls }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: Theme.Space.sm)], spacing: Theme.Space.md) { controls }
+        }
+        .padding(.horizontal, Theme.Space.xl)
+        .padding(.vertical, Theme.Space.lg)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        HuddleControlButton(
+            icon: manager.micEnabled ? "mic.fill" : "mic.slash.fill",
+            label: manager.micEnabled ? String(localized: "静音") : String(localized: "取消静音"),
+            active: manager.micEnabled,
+            danger: false,
+            disabled: manager.micBusy || manager.connectionState != .connected
+        ) {
+            manager.toggleMicrophone()
+        }
+
+        HuddleControlButton(
+            icon: manager.cameraEnabled ? "video.fill" : "video.slash.fill",
+            label: manager.cameraEnabled ? String(localized: "关闭摄像头") : String(localized: "开启摄像头"),
+            active: manager.cameraEnabled,
+            danger: false,
+            disabled: manager.cameraBusy || manager.connectionState != .connected
+        ) {
+            manager.toggleCamera()
+        }
+
+        #if !targetEnvironment(macCatalyst)
+        if manager.cameraEnabled && manager.canSwitchCamera {
+            HuddleControlButton(
+                icon: "camera.rotate.fill",
+                label: String(localized: "切换镜头"),
+                active: false,
+                danger: false
+            ) {
+                manager.switchCameraPosition()
+            }
+        }
+
+        if manager.audioRoutes.count > 1 {
+            HuddleControlButton(
+                icon: audioRouteIcon,
+                label: audioRouteLabel,
+                active: manager.audioRoute != .earpiece,
+                danger: false
+            ) {
+                manager.cycleAudioRoute()
+            }
+            .accessibilityHint(String(localized: "切换音频输出"))
+        }
+        #endif
+
+        if NativeHuddleManager.platformSupportsScreenShare && session.canScreenShare {
+            HuddleControlButton(
+                icon: manager.screenShareEnabled ? "rectangle.inset.filled.on.rectangle" : "rectangle.on.rectangle",
+                label: manager.screenShareEnabled ? String(localized: "停止共享") : String(localized: "共享桌面/窗口"),
+                active: manager.screenShareEnabled,
+                danger: false,
+                disabled: manager.screenShareBusy || manager.connectionState != .connected
+            ) {
+                manager.toggleScreenShare()
+            }
+        }
+
+        HuddleControlButton(
+            icon: manager.notesRecording ? "record.circle" : "doc.text",
+            label: manager.notesRecording ? String(localized: "停止并发送纪要") : String(localized: "记录纪要"),
+            active: manager.notesRecording,
+            danger: false,
+            disabled: manager.notesBusy || (!manager.notesRecording && manager.connectionState != .connected)
+        ) {
+            manager.toggleNotes()
+        }
+
+        if session.canEndAll {
+            HuddleControlButton(
+                icon: "phone.down.circle.fill",
+                label: String(localized: "结束全员通话"),
+                active: false,
+                danger: false
+            ) {
+                onRequestEndAll()
+            }
+        }
+
+        HuddleControlButton(
+            icon: "phone.down.fill",
+            label: String(localized: "挂断"),
+            active: false,
+            danger: true
+        ) {
+            manager.disconnect(notifyWeb: true, userInitiated: true)
+        }
+    }
+
+    private var audioRouteIcon: String {
+        switch manager.audioRoute {
+        case .speaker: "speaker.wave.2.fill"
+        case .earpiece: "iphone"
+        case .bluetooth: "wave.3.right"
+        }
+    }
+
+    private var audioRouteLabel: String {
+        switch manager.audioRoute {
+        case .speaker: String(localized: "扬声器")
+        case .earpiece: String(localized: "听筒")
+        case .bluetooth: String(localized: "蓝牙")
+        }
+    }
+}
+
+// MARK: - 屏幕共享主舞台（移动端支持双指缩放观看）
+
+private struct NativeHuddleScreenStage: View {
+    let screen: NativeHuddleScreenSlot
+    @Binding var fullscreen: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                .fill(Color.black)
+
+            #if canImport(LiveKit)
+            SwiftUIVideoView(
+                screen.videoTrack,
+                layoutMode: .fit,
+                mirrorMode: .off,
+                pinchToZoomOptions: [.zoomIn, .zoomOut]
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+            #endif
+
+            HStack(spacing: Theme.Space.xs) {
+                Image(systemName: "rectangle.on.rectangle")
+                    .iconFont(.xs, weight: .semibold)
+                Text(
+                    screen.isLocal
+                        ? String(localized: "你正在共享屏幕")
+                        : String(localized: "\(screen.name) 正在共享屏幕")
+                )
+                .appFont(.caption, weight: .medium)
+                .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, Theme.Space.chipHorizontal)
+            .padding(.vertical, Theme.Space.chipVertical)
+            .background(Color.black.opacity(0.62), in: Capsule())
+            .padding(Theme.Space.md)
+        }
+        .overlay(alignment: .topTrailing) {
+            Button {
+                fullscreen.toggle()
+            } label: {
+                Image(systemName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .iconFont(.md, weight: .medium)
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.black.opacity(0.62), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(Theme.Space.md)
+            .accessibilityLabel(fullscreen ? String(localized: "退出全屏") : String(localized: "全屏"))
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - 参会者视频/头像卡片
+
+private struct NativeHuddleParticipantTile: View {
+    let slot: NativeHuddleParticipantSlot
+    let compact: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                .fill(Theme.card)
+
+            #if canImport(LiveKit)
+            if let videoTrack = slot.videoTrack {
+                SwiftUIVideoView(
+                    videoTrack,
+                    layoutMode: .fill,
+                    mirrorMode: slot.isLocal ? .auto : .off
+                )
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+            } else {
+                avatarPlaceholder
+            }
+            #else
+            avatarPlaceholder
+            #endif
+
+            HStack(spacing: Theme.Space.xs) {
+                if slot.micMuted {
+                    Image(systemName: "mic.slash.fill")
+                        .iconFont(.xs, weight: .semibold)
+                        .foregroundStyle(Theme.danger)
+                }
+                Text(slot.isLocal ? String(localized: "\(slot.name)（我）") : slot.name)
+                    .appFont(.caption, weight: .medium)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, Theme.Space.md)
+            .padding(.vertical, Theme.Space.xs)
+            .background(Color.black.opacity(0.56), in: Capsule())
+            .padding(Theme.Space.md)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                .strokeBorder(slot.isSpeaking ? Theme.ok : Theme.hairline, lineWidth: slot.isSpeaking ? 2 : 1)
+        )
+    }
+
+    private var avatarPlaceholder: some View {
+        let size: CGFloat = compact ? 44 : 72
+        return ZStack {
+            Circle()
+                .fill(avatarTone(for: slot.identity))
+                .frame(width: size, height: size)
+            Text(avatarInitial(for: slot.name))
+                .appFont(compact ? .headline : .title2, weight: .semibold)
+                .foregroundStyle(.white)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func avatarInitial(for name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "?" }
+        return String(first).uppercased()
+    }
+
+    private func avatarTone(for identity: String) -> Color {
+        let palette: [Color] = [Theme.action, Theme.lake, Theme.leaf, Theme.clay]
+        var hash = 0
+        for scalar in identity.unicodeScalars {
+            hash = (hash &* 31 &+ Int(scalar.value)) & 0x7FFF_FFFF
+        }
+        return palette[hash % palette.count]
+    }
+}
+
+// MARK: - 控制按钮
+
+private struct HuddleControlButton: View {
+    let icon: String
+    let label: String
+    let active: Bool
+    let danger: Bool
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: Theme.Space.xs) {
+                Image(systemName: icon)
+                    .iconFont(.lg, weight: .medium)
+                    .foregroundStyle(foreground)
+                    .frame(width: 44, height: 44)
+                    .background(background, in: Circle())
+                    .overlay(
+                        Circle().strokeBorder(borderColor, lineWidth: danger || active ? 0 : 1)
+                    )
+
+                Text(label)
+                    .appFont(.caption2, weight: .medium)
+                    .foregroundStyle(Theme.secondaryInk)
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 64)
+            .opacity(disabled ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private var foreground: Color {
+        if danger { return .white }
+        if active { return Theme.action }
+        return Theme.ink
+    }
+
+    private var background: Color {
+        if danger { return Theme.danger }
+        if active { return Theme.actionBackground }
+        return Theme.card
+    }
+
+    private var borderColor: Color {
+        Theme.hairline
+    }
+}
+
+// MARK: - 时间格式化
+
+private func formatHuddleElapsed(from start: Date, to now: Date) -> String {
+    let total = max(0, Int(now.timeIntervalSince(start)))
+    let hours = total / 3600
+    let minutes = (total % 3600) / 60
+    let seconds = total % 60
+    if hours > 0 {
+        return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+    }
+    return String(format: "%02d:%02d", minutes, seconds)
+}
