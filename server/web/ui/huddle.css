@@ -139,6 +139,11 @@
 .huddle-ctrl-btn.danger { background: var(--danger); border-color: var(--danger); color: var(--card); }
 .huddle-ctrl-btn.rec { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 
+.huddle-notes {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 16px;
+  background: var(--card); border-bottom: 1px solid var(--hairline); color: var(--ink-2); font-size: var(--fs-xs);
+}
+.huddle-notes-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .huddle-error {
   margin: 0 16px; padding: 8px 12px; border-radius: var(--r-md);
   background: var(--danger-soft); color: var(--danger); font-size: var(--fs-xs);

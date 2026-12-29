@@ -2,7 +2,7 @@
 // 1. 1:1 来电响铃卡片（多端接听/拒接即时同步停铃）
 // 2. 全局悬浮小窗（切换资料/助理/计划/会话不断会）
 // 3. 桌面端纯画面共享桌面/窗口（audio: false，冲突抢占提示），移动端隐藏共享发起并支持横屏全屏 + 双指缩放观看
-// 4. 一键会议纪要（复用 meetings.ts 分段录音 + 组织 ASR，会后回发纪要卡片到当前会话）
+// 4. 通话纪要：谁先点谁记录（复用 meetings.ts 的分段录音），服务器整理好后只分享给参会人
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
 import {
   Room,
@@ -31,7 +31,8 @@ import {
   useHuddleStore,
   type ActiveHuddle,
 } from "../lib/huddle";
-import { MeetingsAPI, useRecorder } from "../lib/meetings";
+import { useRecorder } from "../lib/meetings";
+import { callAudio, type CallAudio } from "../lib/callAudio";
 import { shell, shellAudioRoute, shellHuddle, type ShellAudioRoute } from "../lib/shell";
 import { errorText, toast, useConfirm } from "./common";
 import { startRingback } from "../lib/ringback";
@@ -232,19 +233,11 @@ function ScreenShareStage({ screen }: { screen: ScreenSlot }) {
   );
 }
 
-/** 给这个通话建一篇会议笔记（网页、App 共用） */
-const openCallNotes = (call: ActiveHuddle) => MeetingsAPI.open({
-  title: `${call.channelName} · ${t("通话纪要")}`,
-  start: Date.now(),
-  attendees: call.meeting.participants.map((p) => p.name),
-});
-
-/** 停止录音以后，把纪要卡片发到会话里 */
-const publishCallNotes = (call: ActiveHuddle, noteId: string) => HuddleAPI.publishSummary(call.orgId, call.channelId, call.meeting.id, {
-  title: `${call.channelName} · ${t("通话纪要")}`,
-  noteRef: `/notes/${noteId}`,
-  excerpt: t("已录制通话音频并开始自动转写，可在笔记中查看或进一步整理纪要。"),
-});
+/** 谁在记录纪要。所有参会人都看得到：声音正在被记下来，结束后自动分享，不用自己再记一份 */
+const notesNotice = (call: ActiveHuddle) => t("{name} 正在记录纪要，结束后自动分享给参会人", { name: call.meeting.notesByName ?? "" });
+const notesMine = () => t("你正在记录纪要，结束后自动分享给参会人");
+const notesStarted = () => t("已开始记录纪要，参会人都会看到提示");
+const notesStopped = () => t("正在整理纪要，完成后自动分享给参会人");
 
 function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   const leaveCall = useHuddleStore((s) => s.leaveCall);
@@ -273,22 +266,25 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
     setAudioRoute(applied ?? next);
   }, [audioRoute]);
 
-  // 一键会议纪要（复用 meetings.ts 客户端停顿切段 + 组织 ASR）
+  // 通话纪要：录双方的声音，用会议录音的切段和上传；谁先点谁记录，整理和分享在服务器上做
   const recorder = useRecorder();
   const [noteMeetingId, setNoteMeetingId] = useState<string | null>(null);
-  const [noteId, setNoteId] = useState<string | null>(null);
   const [noteBusy, setNoteBusy] = useState(false);
   const noteMeetingIdRef = useRef<string | null>(null);
+  const callAudioRef = useRef<CallAudio | null>(null);
   const callAliveRef = useRef(true);
   const noteRecording = !!noteMeetingId && recorder.meetingId === noteMeetingId;
+  const notesByOther = !noteRecording && !!call.meeting.notesBy;
 
+  /** 停止本机录音。通话结束、断线时服务器自己会接着整理，不用另外通知 */
   const stopBoundNoteRecorder = useCallback(() => {
     const boundId = noteMeetingIdRef.current;
     noteMeetingIdRef.current = null;
     setNoteMeetingId(null);
-    if (boundId) {
-      void useRecorder.getState().stop(boundId).catch(() => undefined);
-    }
+    const audio = callAudioRef.current;
+    callAudioRef.current = null;
+    // 先让录音收下最后一段，再撤声音
+    void (boundId ? useRecorder.getState().stop(boundId).catch(() => undefined) : Promise.resolve()).then(() => audio?.stop());
   }, []);
 
   const canShare = canStartScreenShare() && call.rtc.canScreenShare;
@@ -533,37 +529,38 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   };
 
   const toggleMeetingNotes = async () => {
-    if (noteBusy) return;
+    const room = roomRef.current;
+    if (noteBusy || !room) return;
     setNoteBusy(true);
+    const { orgId, channelId } = call, callId = call.meeting.id;
+    const alive = () => callAliveRef.current && useHuddleStore.getState().activeCall?.meeting.id === callId;
     try {
-      if (noteRecording && noteMeetingId && noteId) {
-        const targetNoteMeetingId = noteMeetingId;
-        noteMeetingIdRef.current = null;
-        await useRecorder.getState().stop(targetNoteMeetingId);
-        await publishCallNotes(call, noteId);
-        toast(t("通话纪要卡片已发送到会话"));
-        setNoteMeetingId(null);
-      } else {
-        const boundCallId = call.meeting.id;
-        const opened = await openCallNotes(call);
-        if (!callAliveRef.current || useHuddleStore.getState().activeCall?.meeting.id !== boundCallId) {
-          return;
-        }
-        noteMeetingIdRef.current = opened.meeting.id;
-        setNoteMeetingId(opened.meeting.id);
-        setNoteId(opened.meeting.noteId);
-        await useRecorder.getState().start(opened.meeting, false);
-        // P0-08：若启动录音的异步窗口内通话已远端结束/被踢/卸载，立刻停止刚启动的采集，且绝不误停其他录音
-        if (!callAliveRef.current || useHuddleStore.getState().activeCall?.meeting.id !== boundCallId) {
-          await useRecorder.getState().stop(opened.meeting.id).catch(() => undefined);
-          noteMeetingIdRef.current = null;
-          setNoteMeetingId(null);
-          return;
-        }
-        if (useRecorder.getState().meetingId === opened.meeting.id) {
-          toast(t("已开启通话纪要录制"));
-        }
+      if (noteRecording) {
+        stopBoundNoteRecorder();
+        await HuddleAPI.stopNotes(orgId, channelId, callId);
+        toast(notesStopped());
+        return;
       }
+      if (useRecorder.getState().meetingId) {
+        toast(t("正在录另一场会议，先停止那边的录音"));
+        return;
+      }
+      const { note, meeting } = await HuddleAPI.startNotes(orgId, channelId, callId, call.rtc.identity);
+      if (!alive()) return;
+      useHuddleStore.getState().setChannelMeeting(channelId, meeting);
+      noteMeetingIdRef.current = note.id;
+      setNoteMeetingId(note.id);
+      try {
+        const audio = callAudioRef.current = callAudio(room);
+        await useRecorder.getState().start(note, false, { call: audio });
+      } catch (e) {
+        stopBoundNoteRecorder();
+        await HuddleAPI.stopNotes(orgId, channelId, callId).catch(() => undefined);
+        throw e;
+      }
+      // 启动录音的时候通话已经结束、被移出
+      if (!alive()) { stopBoundNoteRecorder(); return; }
+      if (useRecorder.getState().meetingId === note.id) toast(notesStarted());
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -646,6 +643,13 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
             </div>
           )}
 
+          {(noteRecording || notesByOther) && (
+            <div className="huddle-notes" role="status">
+              <span className="huddle-notes-dot" />
+              {noteRecording ? notesMine() : notesNotice(call)}
+            </div>
+          )}
+
           <div className="huddle-stage">
             {screenSlot && <ScreenShareStage screen={screenSlot} />}
             <div className={`huddle-grid ${screenSlot ? "strip" : slots.length === 1 ? "one" : ""}`}>
@@ -700,12 +704,12 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
             <button
               type="button"
               className={`huddle-ctrl-btn ${noteRecording ? "rec" : ""}`}
-              disabled={noteBusy}
-              title={t("独立采集本机麦克风生成纪要，不受通话静音键影响，通话结束或断线时自动停止")}
+              disabled={noteBusy || notesByOther || (!noteRecording && (connState !== "connected" || call.meeting.status !== "active"))}
+              title={notesByOther ? notesNotice(call) : t("记录双方的声音，静音时不记自己的。停止或挂断后自动整理，只分享给参会人")}
               onClick={() => void toggleMeetingNotes()}
             >
               <FileText size={16} />
-              <span>{noteRecording ? t("停止并发送纪要") : t("记录纪要")}</span>
+              <span>{noteRecording ? t("停止并整理纪要") : notesByOther ? t("正在记录纪要") : t("记录纪要")}</span>
             </button>
             {canEndAll && (
               <button type="button" className="huddle-ctrl-btn" onClick={() => void handleEndAll()}>
@@ -744,8 +748,10 @@ function NativeHuddleBridgeSession({ call }: { call: ActiveHuddle }) {
   // 断线后原生那边没有名字可显示，由这里给；自己以前那次共享还没撤下时，不用问要不要接管自己
   const names = Object.fromEntries(call.meeting.participants.map((p) => [p.actorId, p.name]));
   const namesKey = JSON.stringify(names);
+  // 别人在记录纪要：原生界面显示提示，自己不能再开一份
+  const notesByOther = !!call.meeting.notesBy && call.meeting.notesBy !== myActorId;
+  const notesText = !call.meeting.notesBy ? "" : notesByOther ? notesNotice(call) : notesMine();
   const sharerName = call.meeting.screenSharerId === myActorId ? "" : call.meeting.screenSharerName ?? "";
-  const noteIdRef = useRef<string | null>(null);
 
   // 建立原生 LiveKit 会话并监听原生事件回传
   useEffect(() => {
@@ -781,7 +787,6 @@ function NativeHuddleBridgeSession({ call }: { call: ActiveHuddle }) {
       if (type === "error") {
         // 原因和「重试」由原生界面显示；停止续租，服务器过一会儿把这边标成离开
         stopHeartbeat();
-        noteIdRef.current = null;
         return;
       }
 
@@ -793,19 +798,18 @@ function NativeHuddleBridgeSession({ call }: { call: ActiveHuddle }) {
         return;
       }
 
+      // 录音在原生那边，开始、停止由服务器记着。停止后整理和分享也在服务器上
       if (type === "notesStart") {
-        void openCallNotes(latestCallRef.current).then((opened) => {
-          noteIdRef.current = opened.meeting.noteId;
-          postNativeHuddle({ action: "notesStart", meetingId: call.meeting.id, noteMeetingId: opened.meeting.id });
+        void HuddleAPI.startNotes(call.orgId, call.channelId, call.meeting.id, call.rtc.identity).then(({ note, meeting }) => {
+          useHuddleStore.getState().setChannelMeeting(call.channelId, meeting);
+          postNativeHuddle({ action: "notesStart", meetingId: call.meeting.id, noteMeetingId: note.id, message: notesStarted() });
         }).catch((e) => postNativeHuddle({ action: "notesResult", meetingId: call.meeting.id, error: errorText(e) }));
         return;
       }
 
       if (type === "notesStop") {
-        const noteId = noteIdRef.current;
-        noteIdRef.current = null;
-        void (noteId ? publishCallNotes(latestCallRef.current, noteId).then(() => t("通话纪要卡片已发送到会话")) : Promise.resolve(""))
-          .then((message) => postNativeHuddle({ action: "notesResult", meetingId: call.meeting.id, message }))
+        void HuddleAPI.stopNotes(call.orgId, call.channelId, call.meeting.id)
+          .then(() => postNativeHuddle({ action: "notesResult", meetingId: call.meeting.id, message: detail.silent ? "" : notesStopped() }))
           .catch((e) => postNativeHuddle({ action: "notesResult", meetingId: call.meeting.id, error: errorText(e) }));
         return;
       }
@@ -930,8 +934,10 @@ function NativeHuddleBridgeSession({ call }: { call: ActiveHuddle }) {
       screenSharerName: sharerName,
       canEndAll,
       names,
+      notesByOther,
+      notesNotice: notesText,
     });
-  }, [call.meeting.id, call.meeting.status, call.meeting.participants, sharerName, namesKey, joinedCount, canEndAll, myActorId]);
+  }, [call.meeting.id, call.meeting.status, call.meeting.participants, notesByOther, notesText, sharerName, namesKey, joinedCount, canEndAll, myActorId]);
 
   // 被他人抢占屏幕共享时通知原生立即停止采集并取消推流
   useEffect(() => {

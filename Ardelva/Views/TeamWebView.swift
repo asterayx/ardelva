@@ -412,6 +412,8 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let errorMsg = body?["error"] as? String
         let names = body?["names"] as? [String: String] ?? [:]
         let notice = body?["message"] as? String
+        let notesNotice = body?["notesNotice"] as? String
+        let notesByOther = body?["notesByOther"] as? Bool ?? false
         let callerName = body?["callerName"] as? String ?? ""
         let noteId = body?["id"] as? String ?? ""
         let noteMeetingId = body?["noteMeetingId"] as? String ?? ""
@@ -467,7 +469,9 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                         participantCount: participantCount,
                         screenSharerName: screenSharerName,
                         canEndAll: canEndAll,
-                        names: names
+                        names: names,
+                        notesNotice: notesNotice,
+                        notesByOther: notesByOther
                     )
                 case "incoming":
                     guard !meetingId.isEmpty else { return }
@@ -482,7 +486,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                 case "retryFailed":
                     NativeHuddleManager.shared.retryFailed(meetingId: meetingId, error: errorMsg ?? "")
                 case "notesStart":
-                    NativeHuddleManager.shared.startNotes(meetingId: meetingId, noteMeetingId: noteMeetingId)
+                    NativeHuddleManager.shared.startNotes(meetingId: meetingId, noteMeetingId: noteMeetingId, message: notice)
                 case "notesResult":
                     NativeHuddleManager.shared.notesResult(meetingId: meetingId, message: errorMsg ?? notice)
                 case "disconnect":

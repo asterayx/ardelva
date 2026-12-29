@@ -656,3 +656,99 @@ test("超过 100 场会议时 list() 按 <= 80 个绑定参数分批查询，不
   assert.equal(all.length, 110);
   assert.ok(all.every((x) => x.notePath && x.transcriptPath));
 });
+
+// MARK: 团队通话的纪要
+
+test("通话纪要：两轨写成真名，停止后等转写做完再整理、保存、分享；补传的录音重新整理", async () => {
+  const work: Promise<unknown>[] = [], ready: string[] = [];
+  let fail = 0;
+  const { m, notes, calls } = setup({
+    defer: (p) => { work.push(p); },
+    callReady: async (job, result) => { if (fail-- > 0) throw new Error("会话暂时连不上"); ready.push(`${job.call} ${result}`); },
+  });
+  const now = Date.now(), realNow = Date.now;
+  let offset = 0;
+  Date.now = () => now + offset;
+  const run = async () => { await m.runDue(); await Promise.all(work.splice(0)); };
+  try {
+    const { meeting } = await m.open({ eventKey: "call:c1", title: "Alice、Bob · 通话纪要", start: now - 60_000, attendees: ["Alice", "Bob"], speakers: { me: "Alice", others: "Bob" } }, null);
+    const head = notes.read({ id: meeting.noteId }).content!;
+    assert.match(head, /\n共享: 参会人可以查看\n/);
+    assert.doesNotMatch(head, /event:/);
+    const up = (track: string, seq: number, at: number, text: string) =>
+      m.addChunk(meeting.id, { session: "s", track, seq, at, start: now - 60_000, duration: 5_000 }, enc.encode(text), "audio/wav");
+    await up("me", 0, now - 60_000, "方案定了吗");
+    m.finishCall(meeting.id, { org: "o", channel: "ch", call: "c1", stopped: now, attendees: ["Alice", "Bob", "Carol"] });
+    await run();
+    assert.deepEqual(ready, [], "刚停止时等最后几段传完");
+    await up("others", 0, now - 40_000, "用新方案");
+    offset = 9_000;
+    fail = 1;
+    await run();
+    assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => `${e.speaker} ${e.text}`), ["Alice 方案定了吗", "Bob 用新方案"]);
+    assert.match(calls.prompts[0], /参会人：Alice、Bob、Carol/);
+    assert.match(notes.read({ id: meeting.noteId }).content!, /## 结论/);
+    assert.equal(m.enhanceState(meeting.id).status, "none", "直接存进笔记，不留待接受的结果");
+    assert.deepEqual(ready, []);
+    offset = 20_000;
+    await run();
+    assert.deepEqual(ready, ["c1 ready"], "通知失败后重试，不重新整理");
+    assert.equal(calls.prompts.length, 1);
+    m.finishCall(meeting.id, { org: "o", channel: "ch", call: "c1", stopped: now });
+    assert.equal(m.nextDueAt(), null, "重复通知没有副作用");
+    // 断网后补传的一段
+    await up("others", 1, now - 20_000, "下周上线");
+    offset = 30_000;
+    await run();
+    assert.equal(calls.prompts.length, 2);
+    assert.match(calls.prompts[1], /下周上线/);
+    // 以后在这篇笔记里自己接着录：不自动整理
+    await up("me", 9, now + 3600_000, "私下补充");
+    offset = 3700_000;
+    await run();
+    assert.equal(calls.prompts.length, 2);
+  } finally { Date.now = realNow; }
+});
+
+test("通话纪要：没录到说话内容、一直整理不成，都有结果；用户同时在改笔记时不覆盖", async () => {
+  const work: Promise<unknown>[] = [], ready: string[] = [];
+  let broken = true, edit: (() => Promise<unknown>) | null = null;
+  const { m, notes } = setup({
+    defer: (p) => { work.push(p); }, callReady: async (_job, result) => { ready.push(result); },
+    complete: async () => { if (broken) throw new Error("模型没有配置"); await edit?.(); edit = null; return "## 结论\n\n- 好"; },
+  });
+  const now = Date.now(), realNow = Date.now;
+  let offset = 0;
+  Date.now = () => now + offset;
+  const run = async (ms: number) => { offset += ms; await m.runDue(); await Promise.all(work.splice(0)); };
+  const speakers = { me: "A", others: "B" };
+  const quiet = console.error;
+  console.error = () => undefined;
+  try {
+    const a = (await m.open({ eventKey: "call:a", title: "空", start: now, speakers }, null)).meeting;
+    m.finishCall(a.id, { org: "o", channel: "c", call: "a", stopped: now });
+    await run(9_000);
+    assert.deepEqual(ready.splice(0), ["empty"]);
+    const open = async (call: string) => {
+      const { meeting } = await m.open({ eventKey: `call:${call}`, title: call, start: now, speakers }, null);
+      await m.addChunk(meeting.id, { session: "s", track: "others", seq: 0, at: now, start: now, duration: 1000 }, enc.encode("说话"), "audio/wav");
+      m.finishCall(meeting.id, { org: "o", channel: "c", call, stopped: now + offset });
+      return meeting;
+    };
+    const muted = await open("失败");
+    assert.equal(m.get(muted.id).chunks.pending, 1, "自己全程静音、只有对方一轨时也看得到进度");
+    assert.equal(m.list().find((x) => x.id === muted.id)!.chunks.pending, 1);
+    await run(9_000); await run(31_000);
+    assert.deepEqual(ready, []);
+    await run(61_000);
+    assert.deepEqual(ready.splice(0), ["failed"]);
+    broken = false;
+    const c = await open("同时在改");
+    edit = async () => { const n = notes.read({ id: c.noteId }); await notes.saveMd({ id: c.noteId, path: n.note.path, baseRev: n.note.rev, content: n.content + "- 我刚写的\n" }, "网页"); };
+    await run(9_000);
+    assert.deepEqual(ready, ["ready"]);
+    const text = notes.read({ id: c.noteId }).content!;
+    assert.match(text, /## 结论/);
+    assert.match(text, /> - 我刚写的/);
+  } finally { Date.now = realNow; console.error = quiet; }
+});

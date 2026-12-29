@@ -90,7 +90,7 @@ import { SkillsService } from "./skills";
 import { autoUsable, selectBrand, type BrandSource, type PublishedBrand } from "./notes/brandChoice";
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef } from "./notes/brand";
-import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
+import { DEFAULT_AUDIO_IMPORT_MB, MeetingService, type CallNotesJob, type CallNotesResult } from "./meetings";
 import { hydrateQuote, refreshQuote } from "./tables/rates";
 import { usesQuote } from "./tables/special";
 import { TablesService } from "./tables";
@@ -475,6 +475,8 @@ export class UserAgent extends DurableObject<Env> {
       } : null,
       maxAudioMB: () => Math.max(1, Number(env.MAX_AUDIO_IMPORT_MB) || DEFAULT_AUDIO_IMPORT_MB),
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
+      defer: (p) => { this.ctx.waitUntil(p); },
+      callReady: (job, result) => this.shareCallNotes(job, result),
       changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
       notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },
     }), () => ctx.storage.sql.exec("PRAGMA table_info(meetings)").toArray().length > 0);
@@ -1802,6 +1804,19 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: 登录（Worker 调用）
 
+  /// 通话纪要整理完了：只读分享给参会人，再让会话发一张卡片（标题和链接；内容不进卡片，没参会的群成员也看得到卡片）
+  private async shareCallNotes(job: CallNotesJob, result: CallNotesResult) {
+    const link = result === "empty" ? null : await this.shares.shareCall(job.note_id, job.org, { channel: job.channel, id: job.call });
+    const tr = (s: string) => this.trError(s);
+    const lines = [`**${tr("通话纪要")}**`, ""];
+    if (result === "empty") lines.push(tr("这次没有录到说话内容，没有生成纪要。"));
+    else if (!link) lines.push(tr("纪要已保存在录制人的笔记里，没有分享。"));
+    else lines.push(tr(result === "ready" ? "已整理好，只有参会人能查看。" : "自动整理没有成功，录制人整理后，参会人从这里查看。"), "", `[${tr("查看纪要")}](${link})`);
+    await call(imRoomStub(this.env, job.org, job.channel), "/internal/call-notes-ready", {
+      callId: job.call, userId: this.userId, noteMeetingId: job.meeting, link, card: lines.join("\n"),
+    });
+  }
+
   private async internal(req: Request, path: string): Promise<Response> {
     const b = await req.json<any>().catch(() => ({}));
     const saveProfile = (p?: Profile) => {
@@ -1814,6 +1829,26 @@ export class UserAgent extends DurableObject<Env> {
       this.ctx.waitUntil(this.membership.refresh().catch(() => undefined));
     };
     switch (path) {
+      case "/internal/call-notes-open": {
+        // 团队通话开始记录纪要：在自己的笔记库里建会议笔记（同一通电话接着用同一篇）
+        if (!this.userId) return fail("账号不存在", 404);
+        const names = (Array.isArray(b.attendees) ? b.attendees : []).map(String);
+        const en = this.lang === "en";
+        const title = `${b.channel ? String(b.channel) : names.join(en ? ", " : "、")} · ${this.trError("通话纪要")}`;
+        const { meeting } = await this.meetings.open({
+          eventKey: `call:${String(b.callId)}`, title, start: Number(b.start) || Date.now(), attendees: names,
+          speakers: { me: String(b.me), others: b.other ? String(b.other) : this.trError("其他参会人") },
+        }, null);
+        return json({ meeting });
+      }
+      case "/internal/call-notes-finish": {
+        if (!this.userId) return fail("账号不存在", 404);
+        this.meetings.finishCall(String(b.noteMeetingId), {
+          org: String(b.orgId), channel: String(b.channelId), call: String(b.callId), stopped: Number(b.stopped) || Date.now(),
+          attendees: Array.isArray(b.attendees) ? b.attendees.map(String) : [],
+        });
+        return json({ ok: true });
+      }
       case "/internal/open-link":
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);

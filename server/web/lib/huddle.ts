@@ -4,6 +4,7 @@ import { api, APIError } from "./api";
 import { t } from "./i18n";
 import { shellCallAlert, shellHuddle } from "./shell";
 import { postTeamEmbed, teamEmbed } from "./teamEmbed";
+import type { Meeting } from "./meetings";
 import type {
   ImClientPlatform,
   ImIncomingCall,
@@ -11,7 +12,6 @@ import type {
   ImMeetingKind,
   ImMeetingRtcJoin,
   ImMeetingSummary,
-  ImMessage,
   ImWsEvent,
 } from "../../src/im/types";
 
@@ -169,12 +169,16 @@ export const HuddleAPI = {
       base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/screen-share/release`),
       { ...(rtcIdentity ? { rtcIdentity } : {}) },
     ),
-  publishSummary: (orgId: string, chId: string, meetingId: string, body: { title: string; noteRef?: string | null; excerpt?: string }) =>
-    api<{ ok: boolean; message: ImMessage }>(
+  /** 开始记录纪要：服务器建好会议笔记，返回录音要传到哪个会议。已经有人在记录时返回 409 */
+  startNotes: (orgId: string, chId: string, meetingId: string, rtcIdentity: string) =>
+    api<{ meeting: ImMeetingSummary; note: Meeting }>(
       "POST",
-      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/summary`),
-      body,
+      base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/notes`),
+      { rtcIdentity },
     ),
+  /** 停止记录：转写、整理、分享给参会人由服务器接着做 */
+  stopNotes: (orgId: string, chId: string, meetingId: string) =>
+    api<{ ok: boolean }>("POST", base(orgId, `/channels/${encodeURIComponent(chId)}/meetings/${encodeURIComponent(meetingId)}/notes/stop`), {}),
 };
 
 export interface ActiveHuddle {
