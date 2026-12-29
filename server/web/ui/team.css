@@ -416,17 +416,11 @@ button.team-reply-quote:disabled { cursor: default; }
 .team-quick-card strong { display: block; font-size: var(--fs-sm); font-weight: 650; }
 .team-quick-card small { display: block; font-size: var(--fs-xs); color: var(--ink-3); margin-top: 2px; }
 
-.team-dept-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.team-dept-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
-  border-radius: var(--r-md); border: 1px solid var(--hairline); background: var(--bg); font-size: var(--fs-sm);
-}
 .team-admin-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 0; border-top: 1px solid var(--hairline);
 }
 .team-admin-row:first-of-type { border-top: 0; }
-.team-modal-list { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; margin: 8px 0; }
 .team-modal-check { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: var(--r-sm); cursor: pointer; }
 .team-modal-check:hover { background: var(--fill-hover); }
 
@@ -477,26 +471,7 @@ button.team-reply-quote:disabled { cursor: default; }
   background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-lg);
   padding: 10px 14px; display: flex; flex-direction: column; gap: 6px;
 }
-.team-bot-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px;
-}
-.team-bot-card {
-  display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
-  padding: 12px; border-radius: var(--r-md); border: 1px solid var(--hairline); background: var(--bg);
-}
-.team-bot-card-head { display: flex; align-items: center; gap: 8px; }
-.team-bot-card-title { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
-.team-bot-card-desc { font-size: var(--fs-xs); color: var(--ink-3); margin: 0; }
-.team-bot-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .team-assistant-form { display: flex; flex-direction: column; gap: 10px; }
-.team-assistant-toggles { display: flex; flex-direction: column; gap: 6px; }
-.team-inbox-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.team-inbox-item {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-  padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--hairline); background: var(--bg);
-}
-.team-inbox-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.team-inbox-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .team-space-checks {
   display: flex; flex-wrap: wrap; gap: 8px; padding: 8px;
   border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--bg);
@@ -520,15 +495,20 @@ button.team-reply-quote:disabled { cursor: default; }
   .team-add-people { display: none; }
   .team-bar-btn { width: 36px; padding: 0; justify-content: center; }
   .team-bar-btn span { display: none; }
+  .btn.team-bar-btn > svg { flex: none; width: 19px; height: 19px; }
   .team-desktop-only { display: none !important; }
   .team-org-select.mobile-only { display: block; max-width: 46vw; }
-  .team-home .team-section-card.team-home-list { padding: 12px 6px 6px; }
-  .team-home-list .team-section-head { padding-inline: 8px; margin-bottom: 6px; }
-  .team-home .team-ch-row { padding: 10px 8px; gap: 12px; }
+  /* 手机上会话列表铺满屏幕，不再套一层卡片 */
+  .team-home .team-section-card.team-home-list { margin: 0 -14px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .team-home-list .team-section-head { display: none; }
+  .team-home-list > .hint { padding: 24px 14px; text-align: center; }
+  .team-home .team-ch-list { gap: 0; }
+  .team-home .team-ch-row { min-height: 66px; padding: 10px 14px; gap: 12px; border-radius: 0; }
   .team-home .team-ch-avatar, .team-pick-list .team-ch-avatar { width: 40px; height: 40px; border-radius: var(--r-md); font-size: var(--fs-md); }
-  .team-home .team-ch-name { font-size: var(--fs-md); }
+  .team-home .team-ch-name { font-size: var(--fs-lg); }
+  .team-home .team-ch-preview { font-size: var(--fs-sm); }
+  .team-home .team-finder { height: 42px; border-radius: var(--r-lg); padding: 0 10px; margin-top: 0; }
   .team-finder input, .team-pick-box input { font-size: var(--fs-xl); }
-  .team-inbox-item { flex-direction: column; }
 }
 
 /* 触屏没有悬停：长按消息出操作菜单，不在每条消息旁边摆一排按钮 */
@@ -575,18 +555,106 @@ button.team-reply-quote:disabled { cursor: default; }
 }
 .team-pick-check.on { background: var(--action); border-color: var(--action); }
 .team-pick-name { margin-bottom: 4px; }
-.team-field-btn { justify-self: start; width: auto; margin-top: 4px; }
 
 /* 成员名片 */
-.team-card { display: flex; align-items: center; gap: 14px; margin: 8px 0 18px; }
-.team-card-avatar { width: 56px; height: 56px; border-radius: var(--r-xl); flex: none; display: flex; align-items: center; justify-content: center; font-size: var(--fs-2xl); font-weight: 700; }
-.team-card-avatar.ai { background: var(--action-bg); color: var(--action); }
-.team-card-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--ink-2); font-size: var(--fs-sm); }
-.team-card-info span { display: flex; align-items: center; gap: 6px; }
-.team-card-info i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
-.team-card-info .on i { background: var(--ok); }
-.team-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.team-card-actions .btn { flex: 1; justify-content: center; white-space: nowrap; }
+.person-card { display: flex; align-items: center; gap: 14px; margin: 8px 0 18px; }
+.person-card-avatar { width: 56px; height: 56px; border-radius: var(--r-xl); flex: none; display: flex; align-items: center; justify-content: center; font-size: var(--fs-2xl); font-weight: 700; }
+.person-card-avatar.ai { background: var(--action-bg); color: var(--action); }
+.person-card-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--ink-2); font-size: var(--fs-sm); }
+.person-card-info strong { color: var(--ink); font-size: var(--fs-xl); overflow-wrap: anywhere; }
+.person-card-info span { display: flex; align-items: center; gap: 6px; }
+.person-card-info .team-ai-tag { align-self: flex-start; }
+.person-card-info i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+.person-card-info .on i { background: var(--ok); }
+.person-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.person-card-actions .btn { flex: 1; justify-content: center; white-space: nowrap; }
+
+/* 名片里的资料、备注和管理入口 */
+.person-card-facts { margin: 0 0 18px; border-top: 1px solid var(--hairline); font-size: var(--fs-md); }
+.person-card-facts > div { display: flex; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+.person-card-facts dt { width: 4em; flex: none; color: var(--ink-3); }
+.person-card-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.person-card-note { margin: 0 0 16px; color: var(--ink-2); font-size: var(--fs-sm); }
+.person-card-more { width: 100%; justify-content: center; margin-top: 8px; }
+
+/* 一行一项的名单：通讯录、群聊与助手。人、部门、助手都用会话列表那一种行，右侧放数字和图标按钮 */
+.team-contacts > * { max-width: 760px; margin-inline: auto; }
+.team-contacts > .team-finder { height: 38px; margin-block: 0 16px; padding: 0 10px; border-radius: var(--r-lg); }
+.team-contacts > .team-finder input { font-size: var(--fs-md); }
+.team-list-section { margin-bottom: 22px; }
+.team-list-section > h3 { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 6px; padding: 0 12px; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 600; }
+.team-list-section > h3 small { color: var(--ink-3); font-size: var(--fs-xs); font-weight: 400; }
+.team-list-section > .hint { margin: 0 0 8px; padding: 0 12px; }
+.team-list { padding: 4px; background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-xl); }
+.team-list-item { position: relative; display: flex; align-items: center; border-radius: var(--r-lg); }
+@media (hover: hover) { .team-list-item:hover { background: var(--fill-hover); } }
+.team-list-item:active { background: var(--fill-hover); }
+.team-list-item + .team-list-item::before { content: ""; position: absolute; top: 0; left: 60px; right: 8px; border-top: 1px solid var(--hairline); }
+@media (hover: hover) { .team-list-item:hover::before, .team-list-item:hover + .team-list-item::before { opacity: 0; } }
+.team-list .team-ch-row { flex: 1; min-width: 0; min-height: 54px; gap: 12px; padding: 8px; font: inherit; color: var(--ink); }
+.team-list .team-ch-row:hover { background: none; }
+.team-list .team-ch-row.static { cursor: default; }
+.team-list .team-ch-avatar { width: 36px; height: 36px; border-radius: var(--r-md); font-size: var(--fs-md); }
+.team-list .team-ch-avatar svg { width: 18px; height: 18px; }
+.team-list .team-ch-avatar.dept { background: var(--action-bg); color: var(--action); }
+.team-list .team-ch-avatar.group { background: color-mix(in srgb, var(--leaf) 15%, var(--card)); color: var(--leaf); }
+.team-list .team-online-dot { border-color: var(--card); }
+.team-list .team-ch-name { font-size: var(--fs-md); }
+.team-list .team-ch-top .team-ch-name, .team-pick-list .team-ch-top .team-ch-name { flex: 0 1 auto; }
+.team-list-count { flex: none; color: var(--ink-3); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.team-list-chevron { flex: none; color: var(--ink-3); }
+.team-list-act { flex: none; width: 36px; height: 36px; margin-right: 6px; color: var(--ink-3); }
+.team-list-item:hover .team-list-act, .team-list-act:focus-visible { color: var(--action); }
+.team-list-empty { margin: 0; padding: 20px 12px; text-align: center; }
+.team-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin-block: 0 14px; padding: 0 12px; color: var(--ink-3); font-size: var(--fs-sm); }
+.team-crumbs span { display: inline-flex; align-items: center; gap: 2px; }
+.team-crumbs button { padding: 4px 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; }
+.team-crumbs button:hover { text-decoration: underline; }
+.team-crumbs b { color: var(--ink-2); font-weight: 500; }
+
+/* 同事转交给我、等我确认的待办和留言 */
+.team-inbox-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 8px; border-radius: var(--r-lg); }
+.team-inbox-row + .team-inbox-row { border-top: 1px solid var(--hairline); }
+.team-inbox-row.is-focused { background: var(--action-bg); }
+.team-inbox-body { flex: 1; min-width: 0; }
+.team-inbox-body strong { font-size: var(--fs-md); font-weight: 600; }
+.team-inbox-body p { margin: 2px 0; color: var(--ink-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.team-inbox-body small { color: var(--ink-3); font-size: var(--fs-xs); }
+.team-inbox-actions { display: flex; gap: 6px; flex: none; }
+
+/* 弹窗里的开关项 */
+.team-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--hairline); }
+.team-option b { display: block; font-size: var(--fs-md); font-weight: 500; }
+.team-option small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--fs-xs); line-height: var(--lh-snug); }
+.team-option:last-child { border-bottom: 0; }
+.team-option.off b { color: var(--ink-3); }
+.team-option + .field { margin-top: 14px; }
+/* 读消息时输入框留在底部，不先跳到上面 */
+.team-loading { flex: 1; }
+
+/* 会话设置 */
+.team-settings-save { margin: -4px 0 16px; }
+.modal .team-list-section { margin: 4px 0 12px; }
+.modal .team-list-section > h3 { margin: 0 0 6px; padding: 0; font-family: inherit; font-size: var(--fs-sm); }
+.team-settings-members { max-height: 240px; overflow-y: auto; }
+.team-settings-members .team-ch-row { min-height: 46px; }
+.team-settings-members .team-ch-avatar { width: 32px; height: 32px; font-size: var(--fs-sm); }
+.team-settings-members .team-list-item + .team-list-item::before { left: 52px; }
+.team-settings-leave { display: flex; gap: 8px; padding-top: 16px; }
+.team-settings-leave .btn { flex: 1; justify-content: center; }
+.team-return { padding: 12px 22px 0; }
+
+@media (max-width: 820px) {
+  .team-contacts > .team-finder { height: 42px; }
+  .team-contacts > .team-finder input { font-size: var(--fs-xl); }
+  .team-list .team-ch-row { min-height: 60px; }
+  .team-list .team-ch-avatar { width: 40px; height: 40px; }
+  .team-list-item + .team-list-item::before { left: 64px; }
+  .team-list-act { width: 44px; height: 44px; margin-right: 0; }
+  .team-inbox-row { flex-wrap: wrap; }
+  .team-inbox-actions { width: 100%; padding-left: 52px; }
+  .team-inbox-actions .btn { flex: 1; justify-content: center; }
+}
 
 /* 长按消息的操作菜单 */
 .team-sheet-emoji { display: flex; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid var(--hairline); }

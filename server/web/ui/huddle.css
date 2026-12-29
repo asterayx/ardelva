@@ -38,6 +38,8 @@
 .huddle-overlay {
   position: fixed; inset: 0; z-index: var(--z-modal);
   background: var(--bg); display: flex; flex-direction: column;
+  /* 让开手机的状态栏和底部横条，不然「收起小窗」被盖住点不到 */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 .huddle-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -66,6 +68,13 @@
   position: absolute; top: 10px; left: 10px; right: 10px;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   pointer-events: none;
+}
+/* 手机全屏时放到下面：上面是状态栏和系统的退出按钮，点不到 */
+@media (hover: none) and (pointer: coarse) {
+  .huddle-screen-wrap:fullscreen .huddle-screen-bar {
+    top: auto; bottom: calc(10px + env(safe-area-inset-bottom));
+    left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right));
+  }
 }
 .huddle-screen-tag, .huddle-screen-tools {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 6px;
@@ -136,6 +145,7 @@
   .huddle-mini {
     right: 12px; left: 12px; bottom: auto; top: calc(58px + env(safe-area-inset-top)); justify-content: space-between;
   }
+  .huddle-mini-info { flex: 1; }
   .huddle-mini-info strong { max-width: 45vw; }
   .huddle-ring { right: 12px; left: 12px; bottom: auto; top: calc(12px + env(safe-area-inset-top)); width: auto; }
   .huddle-stage { padding: 10px; }

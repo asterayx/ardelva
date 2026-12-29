@@ -1,13 +1,14 @@
 // 团队里「找人」相关的界面：组织名录、选人、发起聊天 / 建群、拉人入群、成员小卡片。
 // 做法和 Slack、飞书一致：同一个选人框，选一个人就是私聊，选多个人就是群聊，群名可以不填。
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Bot, Check, MessageSquare, Phone, Search, Users, Video, X } from "lucide-react";
+import { Bot, Check, MessageSquare, Phone, Search, UserCog, Video, X } from "lucide-react";
 import { auth } from "../lib/api";
 import { t } from "../lib/i18n";
 import { ImAPI, useImStore, type ImChannelSummary } from "../lib/im";
 import { Orgs, type OrgAssistantsState, type OrgGroup, type OrgMember } from "../lib/orgs";
 import { IM_MAX_GROUP_NAME, actorUserId, isBotActor, userActor } from "../../src/im/types";
 import { Modal, errorText } from "./common";
+import { memberRole } from "./MemberTree";
 
 /// 名录里能聊天的一个对象：同事、组织助手、同事的对外助理
 export interface TeamPerson {
@@ -18,6 +19,11 @@ export interface TeamPerson {
   detail: string;
   bot: boolean;
   search: string;
+  depts?: string[];
+  email?: string | null;
+  role?: OrgMember["role"];
+  /** 示例组织里的虚构成员：不能登录，也不能聊天 */
+  sample?: boolean;
 }
 
 export function avatarTone(seed: string): string {
@@ -39,18 +45,20 @@ export function teamPeople(members: OrgMember[], groups: OrgGroup[], assistants:
   const depts = new Map(groups.map(g => [g.id, g.name]));
   const people = members.map(m => {
     const name = m.name || m.email || m.userId;
-    const dept = m.groups.map(id => depts.get(id)).filter(Boolean).join(" · ");
+    const names = m.groups.flatMap(id => depts.get(id) ?? []);
+    const dept = names.join(" · ");
     return {
       actorId: userActor(m.userId), userId: m.userId, name, bot: false,
       detail: dept || (m.name ? m.email ?? "" : ""),
       search: [m.name, m.email, m.userId, dept].join(" ").toLowerCase(),
+      depts: names, email: m.email, role: m.role, sample: m.sample,
     };
   });
   const bots = [
     ...(assistants?.bots ?? []).filter(b => b.enabled)
       .map(b => ({ actorId: b.actorId, name: b.name, detail: b.description || t("组织助手") })),
     ...(assistants?.memberAssistants ?? []).filter(a => a.enabled)
-      .map(a => ({ actorId: a.actorId, name: a.displayName, detail: a.ownerName })),
+      .map(a => ({ actorId: a.actorId, name: a.displayName, detail: [a.ownerName, a.bio].filter(Boolean).join(" · ") })),
   ].map(b => ({ ...b, userId: null, bot: true, search: `${b.name} ${b.detail}`.toLowerCase() }));
   return [...people, ...bots];
 }
@@ -109,15 +117,16 @@ export async function openDirectChat(orgId: string, actorId: string): Promise<Im
 export function PersonAvatar({ person, online, self }: { person: Pick<TeamPerson, "actorId" | "name" | "bot">; online?: boolean; self?: boolean }) {
   return (
     <span className={`team-ch-avatar ${person.bot ? "ai" : self ? "self" : avatarTone(person.actorId)}`}>
-      {person.bot ? <Bot size={14} /> : avatarLetter(person.name)}
+      {person.bot ? <Bot size={14} /> : <span aria-hidden>{avatarLetter(person.name)}</span>}
       {online && <i className="team-online-dot" title={t("在线")} />}
     </span>
   );
 }
 
 /// 一行人名：头像、名字、部门，搜索结果和选人列表共用
-export function PersonRow({ person, online, self, active, onClick, onHover, disabled, trailing, option, selected }: {
-  person: TeamPerson; online?: boolean; self?: boolean; active?: boolean; disabled?: boolean;
+export function PersonRow({ person, online, self, mine, active, onClick, onHover, disabled, trailing, option, selected }: {
+  /** self：打开和自己的聊天；mine：名单里标出这是自己 */
+  person: TeamPerson; online?: boolean; self?: boolean; mine?: boolean; active?: boolean; disabled?: boolean;
   onClick: () => void; onHover?: () => void; trailing?: ReactNode; option?: boolean; selected?: boolean;
 }) {
   return (
@@ -127,7 +136,8 @@ export function PersonRow({ person, online, self, active, onClick, onHover, disa
       <span className="team-ch-body">
         <span className="team-ch-top">
           <span className="team-ch-name">{person.name}</span>
-          {self && <span className="team-self-tag">{t("我")}</span>}
+          {(self || mine) && <span className="team-self-tag">{t("我")}</span>}
+          {person.role && person.role !== "member" && <span className="team-self-tag">{memberRole(person.role)}</span>}
           {person.bot && <span className="team-ai-tag">AI</span>}
         </span>
         {(self || person.detail) && <span className="team-ch-sub"><span className="team-ch-preview">{self ? t("给自己发消息、草稿与文件") : person.detail}</span></span>}
@@ -229,7 +239,7 @@ export function StartChatModal({ orgId, group = false, withPeople = [], onClose,
   const [err, setErr] = useState("");
   const fromDm = withPeople.length > 0;
   const locked = useMemo(() => new Set(withPeople.map(p => p.actorId)), [withPeople]);
-  const candidates = useMemo(() => people.filter(p => p.userId !== auth.userId), [people]);
+  const candidates = useMemo(() => people.filter(p => p.userId !== auth.userId && !p.sample), [people]);
   const asGroup = group || fromDm || picked.length > 1;
   const ready = picked.length > (fromDm ? withPeople.length : 0);
   // 群名大家看到的一样，所以自己也用名录里的名字，不写「自己」
@@ -284,7 +294,7 @@ export function InviteModal({ orgId, channel, memberIds, onClose, onDone }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   // 部门群的同事跟着部门走，只能拉助手
-  const candidates = useMemo(() => people.filter(p => !memberIds.has(p.actorId) && (p.bot || channel.kind === "group")), [people, memberIds, channel.kind]);
+  const candidates = useMemo(() => people.filter(p => !memberIds.has(p.actorId) && !p.sample && (p.bot || channel.kind === "group")), [people, memberIds, channel.kind]);
   const submit = async () => {
     if (!picked.length || busy) return;
     setBusy(true); setErr("");
@@ -311,30 +321,45 @@ export function InviteModal({ orgId, channel, memberIds, onClose, onDone }: {
   );
 }
 
-/// 点消息里的头像：看是谁，直接私聊或呼叫
-export function PersonCard({ orgId, person, onClose, onChat, onCall }: {
-  orgId: string; person: { actorId: string; name: string }; onClose: () => void;
+/// 名片：点消息里的头像、通讯录里的人时打开，看是谁，直接发消息或呼叫
+export function PersonCard({ orgId, person, known: given, readOnly, onClose, onChat, onCall, onDetails }: {
+  orgId: string; person: { actorId: string; name: string }; known?: TeamPerson; readOnly?: boolean; onClose: () => void;
   onChat: () => void; onCall: (video: boolean) => void;
+  /** 管理员：看成员详情、改访问组 */
+  onDetails?: () => void;
 }) {
-  const { people } = useTeamPeople(orgId);
+  const { people } = useTeamPeople(orgId, !given);
   const bot = isBotActor(person.actorId);
   const uid = actorUserId(person.actorId);
+  const self = !!uid && uid === auth.userId;
   const online = useImStore(s => !!uid && s.onlineUserIds.includes(uid));
-  const known = people.find(p => p.actorId === person.actorId);
+  const known = given ?? people.find(p => p.actorId === person.actorId);
   return (
-    <Modal title={person.name} closeButton onClose={onClose}>
-      <div className="team-card">
-        <span className={`team-card-avatar ${bot ? "ai" : avatarTone(person.actorId)}`}>{bot ? <Bot size={26} /> : avatarLetter(person.name)}</span>
-        <div className="team-card-info">
-          {known?.detail && <span><Users size={13} />{known.detail}</span>}
-          {!bot && <span className={online ? "on" : ""}><i />{online ? t("在线") : t("离线")}</span>}
+    <Modal title={bot ? t("助手名片") : t("成员名片")} closeButton onClose={onClose}>
+      <div className="person-card">
+        <span className={`person-card-avatar ${bot ? "ai" : avatarTone(person.actorId)}`}>{bot ? <Bot size={26} /> : avatarLetter(person.name)}</span>
+        <div className="person-card-info">
+          <strong>{person.name}</strong>
+          {bot ? <span className="team-ai-tag">AI</span> : known?.sample ? <span>{t("示例成员")}</span>
+            : <span className={online ? "on" : ""}><i />{online ? t("在线") : t("离线")}</span>}
         </div>
       </div>
-      <div className="team-card-actions">
-        <button className="btn primary" onClick={onChat}><MessageSquare size={15} />{t("发消息")}</button>
-        {!bot && <button className="btn" onClick={() => onCall(false)}><Phone size={15} />{t("语音通话")}</button>}
-        {!bot && <button className="btn" onClick={() => onCall(true)}><Video size={15} />{t("视频通话")}</button>}
-      </div>
+      {bot ? known?.detail && <p className="person-card-note">{known.detail}</p> : known && (
+        <dl className="person-card-facts">
+          {!!known.depts?.length && <div><dt>{t("部门")}</dt><dd>{known.depts.join(t("、"))}</dd></div>}
+          {known.email && <div><dt>{t("邮箱")}</dt><dd><a href={`mailto:${known.email}`}>{known.email}</a></dd></div>}
+          {known.role && <div><dt>{t("角色")}</dt><dd>{memberRole(known.role)}</dd></div>}
+        </dl>
+      )}
+      {!readOnly && !known?.sample && (
+        <div className="person-card-actions">
+          <button className="btn primary" onClick={onChat}><MessageSquare size={18} />{self ? t("给自己发消息") : t("发消息")}</button>
+          {!bot && !self && <button className="btn" onClick={() => onCall(false)}><Phone size={18} />{t("语音通话")}</button>}
+          {!bot && !self && <button className="btn" onClick={() => onCall(true)}><Video size={18} />{t("视频通话")}</button>}
+        </div>
+      )}
+      {known?.sample && <p className="person-card-note">{t("示例成员仅供演示，不能聊天。")}</p>}
+      {onDetails && <button className="btn ghost person-card-more" onClick={onDetails}><UserCog size={16} />{t("成员详情与访问组")}</button>}
     </Modal>
   );
 }

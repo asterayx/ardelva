@@ -343,7 +343,11 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const visitorRow=membersNow.find(m=>m.userId===me.userId);
     assert.equal(visitorRow?.role,"member","Demo SSO 账号应以标准成员身份加入演示组织");
     await p.goto(base+"/team/"+encodeURIComponent(org.id)+"/contacts");
-    await p.getByRole("button",{name:"发消息",exact:true}).first().click();
+    const ownerId=membersNow.find(m=>m.role==="owner").userId;
+    const ownerSeen=(await (await api(o+"/members")).json()).find(m=>m.userId===ownerId);
+    const ownerName=ownerSeen.name||ownerSeen.email||ownerId;
+    await p.getByPlaceholder("搜索同事、部门或助手").fill(ownerName);
+    await p.getByRole("button",{name:"发消息 "+ownerName,exact:true}).click();
     const imComposer=p.locator(".team-composer textarea");
     await imComposer.waitFor();
     await imComposer.fill("Demo SSO 成员发送的实时消息");

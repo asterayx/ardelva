@@ -168,9 +168,10 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 
 // MARK: 组织管理页
 
-type Tab = "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit";
+type Tab = "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit" | "chat";
 
-export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
+/// extra：团队里打开时多一栏「群聊与助手」
+export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extra?: { label: string; node: ReactNode } }) {
   const [setup, openSetup]=useState(false);
   const configVersion = useStore(s => s.configVersion);
   const { data: info, setData: setInfo, load: reload, status } = useLoad(
@@ -182,6 +183,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
     ...(admin && info?.single ? [["overview", t("管理中心")]] as [Tab,string][] : []),
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
+    ...(extra ? [["chat", extra.label]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
     ...(admin ? [["config", t("模型和服务")], ["vocabulary", t("语音词库")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
@@ -239,6 +241,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
           {tab === "overview" && admin && <Center info={info}/>}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
+          {tab === "chat" && extra?.node}
           {tab === "invites" && <InvitesTab info={info} />}
           {tab === "vocabulary" && admin && <VocabularyTab key={id} id={id}/>}
           {tab === "config" && <ConfigTab info={info} />}
