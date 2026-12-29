@@ -575,6 +575,12 @@ const mail: Record<string, string> = {
   "紧急邮件：{title}": "Urgent email: {title}",
   "{n} 封紧急邮件": "{n} {n:urgent email:urgent emails}",
   // IMAP
+  "通话服务的地址、API Key 或 API Secret 不完整": "The call service's address, API key or API secret is incomplete",
+  "还没有设置通话服务，组织管理员可以在「管理 → 模型和服务 → 音视频通话」里设置": "Calls aren't set up yet. An organization admin can do it in Admin → Models & services → Audio & Video Call",
+  "音视频服务配置暂不可用，请重试": "Call settings are temporarily unavailable. Try again",
+  "API Key 或 API Secret 不对": "The API key or API secret is wrong",
+  "这个地址不是可用的 LiveKit 服务（HTTP {code}）": "This address isn't a working LiveKit service (HTTP {code})",
+  "连不上这个 LiveKit 地址，请检查地址是否正确、服务器能不能访问它": "Can't reach this LiveKit address. Check that it is correct and that the server can access it",
   "连不上 {host}：{error}": "Can't reach {host}: {error}",
   "服务器拒绝连接：{text}": "The server refused the connection: {text}",
   "登录失败：{text}": "Sign-in failed: {text}",

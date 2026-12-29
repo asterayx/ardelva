@@ -1,5 +1,5 @@
 // LiveKit 服务端适配（纯 Web Crypto HS256 JWT + Twirp HTTP API + Webhook 验签），零原生依赖，云端与私有化 workerd 通用
-import { safeFetch } from "../netguard";
+import { safeFetch, NetGuardError } from "../netguard";
 import {
   canPublishSourcesFor,
   type ResolvedRtcConfig,
@@ -281,7 +281,11 @@ export class LiveKitAdapter implements RtcAdapter {
       const res = await this.twirp<{ rooms?: unknown[] }>("ListRooms", {}, { roomList: true });
       return { ok: true, rooms: Array.isArray(res.rooms) ? res.rooms.length : 0 };
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      if (e instanceof LiveKitTwirpError) return { ok: false, error: e.status === 401 || e.status === 403
+        ? "API Key 或 API Secret 不对" : `这个地址不是可用的 LiveKit 服务（HTTP ${e.status}）` };
+      if (e instanceof NetGuardError) return { ok: false, error: e.message };
+      console.error("[livekit] test connection failed", e);
+      return { ok: false, error: "连不上这个 LiveKit 地址，请检查地址是否正确、服务器能不能访问它" };
     }
   }
 

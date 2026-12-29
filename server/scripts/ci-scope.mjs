@@ -56,6 +56,7 @@ const byPath = [
   [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed','team']],
   [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/BrandSettings\.tsx$/, ['web','embed','workflows','enterprise','sharing']], // brand-* 在 sharing 组
+  [/^server\/web\/(ui\/CallService\.tsx|lib\/livekitPaste\.ts)$/, ['organization','embed']],
   [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
