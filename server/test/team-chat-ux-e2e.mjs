@@ -4,6 +4,7 @@
 // 3. 发送后立刻上屏、可以接着写下一条；失败时留在会话里，能重试
 // 4. 输入法选字的回车不发送；点搜索结果跳到那条消息
 // 5. 手机上长按消息出菜单，不摆一排按钮
+// 7. 通讯录：部门一级一级点进去、部门群、名片、搜索；会话设置改群名
 // 6. App 里（window.ardelvaTeamEmbed）不显示网页自己的底部图标，把未读数告诉 App，切走时不标已读
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
@@ -123,6 +124,58 @@ try {
   await page.locator(".team-side .team-person").click();
   await page.locator(".team-channel-hero-title", { hasText: "carol" }).waitFor();
   console.log("✓ 发起私聊 / 群聊、搜索同事、发送与重试、跳到消息");
+
+  // 7. 通讯录
+  const dept = await api(OWNER, "POST", `/o/${org.id}/groups`, { name: "研发" });
+  const sub = await api(OWNER, "POST", `/o/${org.id}/groups`, { name: "前端" });
+  await api(OWNER, "PUT", `/o/${org.id}/groups/${dept.id}/members`, { userIds: ["tester", "carol"] });
+  // 上下级由企业名册维护（directory-edit.mjs 测），这里只看页面怎么走
+  await page.route(`**/o/${org.id}/groups`, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: (await response.json()).map(g => g.id === sub.id ? { ...g, parent: dept.id } : g) });
+  });
+  const contacts = page.locator(".team-contacts");
+  const row = (name, p = page) => p.locator(".team-contacts .team-ch-row", { hasText: name });
+  await page.goto(`${dev.base}/team/${org.id}/contacts?inbox=missing`);
+  await contacts.getByText("该审批条目已不存在或不属于当前账号与组织").waitFor();
+  await row("bob").waitFor();
+  assert.equal(await row("carol").count(), 0, "有部门的人不在最上级重复出现");
+  await row("研发").click();
+  await row("前端").waitFor();
+  await row("carol").click();
+  await page.getByRole("dialog", { name: "成员名片" }).getByText("研发").waitFor();
+  await page.keyboard.press("Escape");
+  await row("部门群").click();
+  await page.locator(".team-channel-hero-title", { hasText: "研发" }).waitFor();
+  await page.goBack();
+  await row("前端").click();
+  await contacts.getByText("没有成员").waitFor();
+  assert.equal(await contacts.getByText("部门群").count(), 0, "管理员不在这个部门，进不去部门群，不给入口");
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.waitForFunction(id => location.search === `?dept=${id}`, dept.id);
+  await contacts.getByPlaceholder("搜索同事、部门或助手").fill("bob");
+  await contacts.getByRole("button", { name: "发消息 bob" }).click();
+  await page.waitForFunction(id => location.pathname.endsWith(id), dm.id);
+  // 普通成员：不在的部门没有部门群入口，也没有管理用的成员详情
+  await bob.goto(`${dev.base}/team/${org.id}/contacts?dept=${dept.id}`);
+  await row("carol", bob).click();
+  await bob.getByRole("dialog").getByRole("button", { name: "发消息" }).waitFor();
+  assert.equal(await bob.getByRole("button", { name: "成员详情与访问组" }).count(), 0);
+  assert.equal(await bob.locator(".team-contacts").getByText("部门群").count(), 0);
+  // 会话设置：改过才能保存，开关直接生效
+  const trio = (await channelsOf(OWNER)).find(c => c.kind === "group");
+  await page.goto(`${dev.base}/team/${org.id}/c/${trio.id}`);
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const settings = page.getByRole("dialog", { name: "会话设置" });
+  assert.equal(await settings.getByRole("button", { name: "保存修改" }).count(), 0);
+  await settings.getByLabel("群名称").fill("改过的群名");
+  await settings.getByRole("button", { name: "保存修改" }).click();
+  await settings.getByRole("button", { name: "保存修改" }).waitFor({ state: "detached" });
+  await settings.locator(".team-option", { hasText: "消息免打扰" }).locator("label").click();
+  await page.waitForFunction(() => document.querySelector('.modal input[aria-label="消息免打扰"]:checked:not(:disabled)'));
+  const changed = (await channelsOf(OWNER)).find(c => c.id === trio.id);
+  assert.deepEqual([changed.name, changed.muted], ["改过的群名", true]);
+  console.log("✓ 通讯录：部门、部门群、名片、搜索、权限；会话设置");
 
   // 5、6. 手机，在 App 里
   const app = await open(OWNER, `/team/${org.id}/c/${dm.id}`, { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true }, () => {
