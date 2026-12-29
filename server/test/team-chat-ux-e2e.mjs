@@ -283,7 +283,7 @@ try {
   assert.ok(await dialer.locator(".huddle-overlay").isVisible(), "接通后通话还在，只是不响了");
   // 通话中打开纪要：在应用里切到笔记，页面不重新载入，通话缩在小窗里继续
   const note = (await api(OWNER, "POST", "/meetings", { title: "通话纪要", start: Date.now(), attendees: [] })).meeting;
-  await api(OWNER, "POST", `/o/${org.id}/im/channels/${dm.id}/meetings/${meeting.id}/summary`, { title: "通话纪要", noteRef: `/notes/${note.noteId}` });
+  await api(BOB, "POST", `/o/${org.id}/im/channels/${dm.id}/messages`, { clientMsgId: crypto.randomUUID(), content: `[查看完整纪要](/notes/${note.noteId})` });
   await dialer.getByRole("button", { name: "收起小窗" }).click();
   await dialer.evaluate(() => { window.samePage = true; });
   await feed(dialer).getByRole("link", { name: "查看完整纪要" }).click();

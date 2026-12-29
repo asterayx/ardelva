@@ -21,6 +21,8 @@ import { auth, api, apiResponse, APIError, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
+import { Link } from "wouter";
+import { openTeamNote } from "../lib/teamEmbed";
 import { peekMermaidImageUrl, renderMermaidImageUrl } from "../markdown/mermaid";
 
 type Source = { kind: ShareKind; source: string; appVersion?:number };
@@ -584,7 +586,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                     {x.title}
                   </strong>
                   <small>
-                    {label(x.mode)} · {x.recipient?t("仅指定接收者")+" · "+x.recipient:audience(x.public, x.org)} {x.mode === "publish" && "· v" + x.version} ·{" "}
+                    {label(x.mode)} · {x.recipient?t("仅指定接收者")+" · "+x.recipient:x.participants?t("仅参会人"):audience(x.public, x.org)} {x.mode === "publish" && "· v" + x.version} ·{" "}
                     {formatTime(x.updated)}
                   </small>
                   <small>
@@ -703,6 +705,15 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   );
 }
 
+/** 在应用里打开分享（团队会话里的通话纪要）：不离开这一页，通话不断 */
+export function SharedDialog({ token, onClose }: { token: string; onClose: () => void }) {
+  return (
+    <Modal title={t("通话纪要")} onClose={onClose} closeButton>
+      <ReadLink token={token} signedIn login={null} onClose={onClose} />
+    </Modal>
+  );
+}
+
 export function SharedReader({ signedIn, login }: { signedIn: boolean; login: ReactNode }) {
   const [key, change] = useState(location.hash.slice(1));
   useEffect(() => {
@@ -720,7 +731,9 @@ export function SharedReader({ signedIn, login }: { signedIn: boolean; login: Re
   return <ReadLink key={key} token={key} signedIn={signedIn} login={login} />;
 }
 
-function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean; login: ReactNode }) {
+/// onClose：在弹窗里打开，刷新时只重新读取，不重新载入整页
+function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn: boolean; login: ReactNode; onClose?: () => void }) {
+  const [denied, setDenied] = useState(false);
   const [view, setView] = useState<ShareView>();
   const [fileError, setFileError] = useState("");
   const [status, setStatus] = useState(0);
@@ -747,7 +760,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
       body: JSON.stringify(body),
     });
     if (r.status === 401 && signedIn) return apiResponse("POST", "/links/read", body, { signal });
-    if (!r.ok) throw new APIError("", r.status);
+    if (!r.ok) throw new APIError("", r.status, undefined, (await r.json().catch(() => ({})) as { code?: string }).code);
     return r;
   };
   useEffect(() => {
@@ -764,7 +777,9 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
         setPassword("");
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setStatus(e.status || 500);
+        if (controller.signal.aborted) return;
+        setDenied(e.code === "participants");
+        setStatus(e.status || 500);
       });
     return () => controller.abort();
   }, [token, signedIn, attempt]);
@@ -791,9 +806,11 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
   };
   if (status === 401 && !signedIn) return login;
   const locked = [403, 423, 429].includes(status);
+  const reload = () => (onClose ? submit({ password: "" }) : location.reload());
+  const Root = onClose ? "div" : "main";
   return (
-    <main
-      className="link-reader"
+    <Root
+      className={onClose ? "link-reader in-dialog" : "link-reader"}
       onScroll={(e) => {
         const el = e.currentTarget;
         const p = el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight);
@@ -802,14 +819,14 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
     >
       <div>
         <div ref={progressRef} className="link-progress" style={{ transform: "scaleX(0)" }} />
-        <header>
+        {!onClose && <header>
           <strong>Ardelva</strong>
           {view && (
             <span>
               {label(view.mode)} {view.mode === "publish" && "· v" + view.version}
             </span>
           )}
-        </header>
+        </header>}
         {locked ? (
           <form
             className="link-gate"
@@ -840,10 +857,10 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
         ) : !view ? (
           <section className="link-gate" role="alert">
             <Link2 />
-            <h2>{status === 410 ? t("链接已过期") : t("无法查看。链接可能已撤销，或你没有访问权限。")}</h2>
-            <button className="btn" onClick={() => location.reload()}>
+            <h2>{denied ? t("只有参会人能查看这份纪要") : status === 410 ? t("链接已过期") : t("无法查看。链接可能已撤销，或你没有访问权限。")}</h2>
+            {!denied && <button className="btn" onClick={reload}>
               {t("刷新")}
-            </button>
+            </button>}
           </section>
         ) : (
           <>
@@ -931,10 +948,16 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
               </Modal>
             )}
             <footer>
-              {view.mode !== "fixed" && <button className="btn" onClick={() => location.reload()}>
+              {view.mode !== "fixed" && <button className="btn" onClick={reload}>
                 <RefreshCw size={15} />
                 {t("刷新")}
               </button>}
+              {view.own && (
+                <Link className="btn primary" href={"/notes/" + view.own}
+                  onClick={(e) => { if (openTeamNote("/notes/" + view.own)) e.preventDefault(); onClose?.(); }}>
+                  {t("打开原笔记")}
+                </Link>
+              )}
               {signedIn && !view.content.app && !view.content.table && view.content.blocks[0]?.role !== "note" && (
                 <button
                   className="btn primary"
@@ -957,6 +980,6 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
           </>
         )}
       </div>
-    </main>
+    </Root>
   );
 }

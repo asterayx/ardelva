@@ -24,9 +24,11 @@ export interface ShareMeta {
   expires: number; locked: number; visits: number; lastVisit: number; policyRev: number;
   id: string; kind: ShareKind; source: string; mode: ShareMode; title: string;
   recipient?: string | null;
+  /** 通话纪要：只有参会人能打开 */
+  participants?: boolean;
   inactive?: boolean; org: string | null; public: boolean; version: number; updated: number;
 }
-export interface ShareView extends Pick<ShareMeta, "mode" | "version" | "updated"> { content: ShareContent; files?: ShareFile[]; ticket?: string }
+export interface ShareView extends Pick<ShareMeta, "mode" | "version" | "updated"> { content: ShareContent; /** 打开的人就是作者：原笔记的 id */ own?: string; files?: ShareFile[]; ticket?: string }
 export interface ShareOptions {
   links: ShareMeta[];
   orgs: { id: string; name: string }[];

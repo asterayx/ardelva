@@ -669,7 +669,7 @@
 "邀请你进行语音通话" = "Invited you to a voice call";
 "声音被其他电话占用，结束后自动恢复" = "Another call is using the audio. It will resume when that call ends.";
 "记录纪要" = "Record notes";
-"停止并发送纪要" = "Stop & share notes";
-"已开启通话纪要录制" = "Call note recording started";
+"停止并整理纪要" = "Stop & write up notes";
+"正在记录纪要" = "Recording notes";
 "退出全屏" = "Exit full screen";
 "音视频通话" = "Audio & Video Call";

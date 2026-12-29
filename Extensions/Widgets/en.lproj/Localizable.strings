@@ -328,7 +328,7 @@
 "停止共享" = "Stop sharing";
 "停止原因" = "Stop reason";
 "停止失败：%@" = "Couldn't stop: %@";
-"停止并发送纪要" = "Stop & share notes";
+"停止并整理纪要" = "Stop & write up notes";
 "停止录音" = "Stop recording";
 "停止朗读" = "Stop reading aloud";
 "停止语音输入" = "Stop dictation";
@@ -758,7 +758,6 @@
 "已展开" = "Expanded";
 "已建立向量索引" = "Vector indexed";
 "已建立索引" = "Indexed";
-"已开启通话纪要录制" = "Call note recording started";
 "已拒绝" = "Declined";
 "已排队，下一步会看到" = "Queued, will be seen at the next step";
 "已接受" = "Accepted";
@@ -1274,6 +1273,7 @@
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
 "正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
 "正在解析 %lld 个文件" = "Parsing %lld files";
+"正在记录纪要" = "Recording notes";
 "正在识别和整理…" = "Transcribing and tidying…";
 "正在说" = "Speaking";
 "正在读取…" = "Reading…";

@@ -210,6 +210,12 @@ private struct NativeHuddlePhoneStage: View {
                         .background(.white.opacity(0.18), in: Capsule())
                         .buttonStyle(.plain)
                 }
+                if !session.notesNotice.isEmpty {
+                    Label(session.notesNotice, systemImage: "record.circle")
+                        .appFont(.caption, weight: .medium)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                }
                 ForEach(manager.notices) { notice in
                     Text(notice.text)
                         .appFont(.caption, weight: .medium)
@@ -258,9 +264,9 @@ private struct NativeHuddlePhoneStage: View {
         #endif
         PhoneCallButton(icon: "video.fill", label: String(localized: "摄像头"), disabled: manager.cameraBusy || !connected) { manager.toggleCamera() }
         PhoneCallButton(icon: manager.notesRecording ? "record.circle" : "doc.text.fill",
-                        label: manager.notesRecording ? String(localized: "停止并发送纪要") : String(localized: "记录纪要"),
+                        label: manager.notesLabel,
                         tone: manager.notesRecording ? .on : .normal,
-                        disabled: manager.notesBusy || (!manager.notesRecording && !connected)) { manager.toggleNotes() }
+                        disabled: !manager.canToggleNotes) { manager.toggleNotes() }
         #if !targetEnvironment(macCatalyst)
         // 连着蓝牙耳机的手机：免提开关之外，再给一个能选听筒的菜单
         if manager.audioRoutes.count > 2 {
@@ -550,6 +556,7 @@ private struct NativeHuddleStageView: View {
                     errorBanner(message)
                 }
 
+                if !session.notesNotice.isEmpty { noticeBanner(session.notesNotice, icon: "record.circle") }
                 ForEach(manager.notices) { noticeBanner($0.text) }
 
                 stageContent
@@ -663,8 +670,11 @@ private struct NativeHuddleStageView: View {
         }
     }
 
-    private func noticeBanner(_ message: String) -> some View {
-        Text(message)
+    private func noticeBanner(_ message: String, icon: String? = nil) -> some View {
+        HStack(spacing: Theme.Space.sm) {
+            if let icon { Image(systemName: icon).foregroundStyle(Theme.danger) }
+            Text(message)
+        }
             .appFont(.caption, weight: .medium)
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, Theme.Space.lg)
@@ -832,10 +842,10 @@ private struct NativeHuddleStageView: View {
 
         HuddleControlButton(
             icon: manager.notesRecording ? "record.circle" : "doc.text",
-            label: manager.notesRecording ? String(localized: "停止并发送纪要") : String(localized: "记录纪要"),
+            label: manager.notesLabel,
             active: manager.notesRecording,
             danger: false,
-            disabled: manager.notesBusy || (!manager.notesRecording && manager.connectionState != .connected)
+            disabled: !manager.canToggleNotes
         ) {
             manager.toggleNotes()
         }

@@ -40,6 +40,10 @@ export interface MeetingDeps {
   splitAudio: ((src: { key: string; name: string; size: number }, outPrefix: string, signal: AbortSignal) => Promise<AudioSegment[]>) | null;
   /// 导入音频的大小上限（MB）
   maxAudioMB?: () => number;
+  /// 不等它做完（整理要几分钟，不能占着定时维护）
+  defer?: (p: Promise<unknown>) => void;
+  /// 团队通话的纪要整理完了：只读分享给参会人，并在会话里发卡片。抛错时稍后重试
+  callReady?: (job: CallNotesJob, result: CallNotesResult) => Promise<void>;
   /// 有失败的段要在 at 时重试：让 alarm 不晚于这个时间
   wakeAt: (at: number) => void;
   /// 转写状态变了（客户端刷新进度）
@@ -47,6 +51,11 @@ export interface MeetingDeps {
 }
 
 export interface AudioSegment { key: string; ms: number; duration: number; type: string }
+
+/// 团队通话的纪要：停止记录后在服务器上等转写、整理、分享（客户端已经挂断、退出也照样做完）
+export type CallNotesJob = { meeting: string; note_id: string; org: string; channel: string; call: string; state: string; stopped: number; next_try: number; attempts: number; result: string | null };
+/// ready：整理好了；failed：没整理成（录制人之后可以自己整理）；empty：没有录到说话内容
+export type CallNotesResult = "ready" | "failed" | "empty";
 
 type ImportRow = {
   id: string; meeting: string; name: string; key: string; type: string; size: number; status: string; error: string | null;
@@ -94,6 +103,8 @@ export interface MeetingInput {
   calendar?: string | null;
   location?: string | null;
   attendees?: string[] | null;
+  /// 团队通话：两轨各是谁
+  speakers?: { me: string; others: string } | null;
   /// 参会人的名字和邮箱（日历里有邮箱时客户端一起带上，用来认出知识库里的人页、组织页）；没有时按 attendees 的文字认
   people?: { name?: string | null; email?: string | null }[] | null;
 }
@@ -114,6 +125,14 @@ const ECHO_PAD = 3000;
 /// 「我」这一段结束后最多等「对方」同一时间的那一段多久
 const ECHO_WAIT = 60_000;
 const DAY = 86400_000;
+/// 通话停止记录后等这么久再整理：客户端最后几段还在上传
+const CALL_SETTLE = 8_000;
+/// 转写一直没做完（识别服务出错在重试）时，最多等这么久
+const CALL_WAIT = 15 * 60_000;
+/// 整理一次占用的时间（比整理的最长用时长）：服务中途重启时，过了这个时间重新做
+const CALL_LEASE = 6 * 60_000;
+const CALL_ATTEMPTS = 3;
+const NOTHING_TO_ENHANCE = "笔记和转写稿都是空的，先记一点或者录一段";
 /// 没转写成的段的录音至少留这么久（保留期设成「转写完就删」也留着），好在改好识别设置后重新转写
 const FAILED_KEEP_DAYS = 7;
 
@@ -185,6 +204,11 @@ export class MeetingService {
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS meeting_enhance (
         meeting TEXT PRIMARY KEY, status TEXT NOT NULL, result TEXT, error TEXT, started INTEGER NOT NULL, finished INTEGER
+      )`);
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meeting_calls (
+        meeting TEXT PRIMARY KEY, org TEXT NOT NULL, channel TEXT NOT NULL, call TEXT NOT NULL, state TEXT NOT NULL,
+        stopped INTEGER NOT NULL, next_try INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, result TEXT
       )`);
   }
 
@@ -425,9 +449,10 @@ export class MeetingService {
     const lang = s.lang ?? "zh";
     const name = title || existing?.title || `${lang === "en" ? "Meeting" : "会议"} ${this.hm(when)}`;
     const info: MeetingInfo = {
-      title: name, date, time, event: key ? name : null,
+      title: name, date, time, event: key && !input.speakers ? name : null,
       calendar: input.calendar?.trim() || null, location: input.location?.trim() || null,
       attendees: (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50),
+      ...(input.speakers ? { speakers: input.speakers } : {}),
     };
     const people = (Array.isArray(input.people) && input.people.length
       ? input.people.map((p) => ({ name: typeof p?.name === "string" ? p.name.trim() || null : null, email: typeof p?.email === "string" ? p.email.trim() || null : null }))
@@ -463,8 +488,8 @@ export class MeetingService {
   }
 
   /// 转写稿里的说话人（按账号语言：我 / 对方，Me / Others）
-  private speaker(track: string): string | null {
-    const n = speakerNames(this.d.settings().lang ?? "zh");
+  private speaker(r: MeetingRow, track: string): string | null {
+    const n = this.info(r).speakers ?? speakerNames(this.d.settings().lang ?? "zh");
     return track === "me" ? n.me : track === "others" ? n.others : null;
   }
 
@@ -512,6 +537,8 @@ export class MeetingService {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0)`,
       r.id, p.session, p.track, p.seq, Math.round(p.at), Math.max(0, Math.round(p.duration || 0)), key, type,
     );
+    // 断网后补传上来的通话录音：纪要已经整理过的，带上这一段重新整理
+    this.d.sql.exec("UPDATE meeting_calls SET state = 'waiting', attempts = 0, next_try = ? WHERE meeting = ? AND state != 'waiting' AND ? <= stopped + 5000", Date.now() + CALL_SETTLE, r.id, Math.round(p.at));
     return { status: "pending" };
   }
 
@@ -547,6 +574,9 @@ export class MeetingService {
     const end = c.at + c.duration;
     const until = end + ECHO_WAIT;
     if (c.attempts > 0 || Date.now() >= until) return null;
+    // 通话已经停止记录：对方不会再有新的声音，只等最后几段传完
+    const stopped = this.rows<{ stopped: number }>("SELECT stopped FROM meeting_calls WHERE meeting = ?", c.meeting)[0]?.stopped;
+    if (stopped && stopped >= end) return Date.now() >= stopped + CALL_SETTLE ? null : stopped + CALL_SETTLE;
     const later = this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = 'others' AND at + duration >= ?",
       c.meeting, c.session, end)[0]?.n ?? 0;
     return later ? null : until;
@@ -583,7 +613,7 @@ export class MeetingService {
       const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal, prevTail)).trim());
       line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
       // 先写进转写稿，写好了才算这一段完成（写失败按失败重试，不会显示完成了却没有字）
-      if (line && !isSpeechNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: line }]);
+      if (line && !isSpeechNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(r, c.track), text: line }]);
       this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -593,7 +623,7 @@ export class MeetingService {
       } else {
         // 重试也没用的错（识别服务没配置、选的是设备上识别……）马上报，不白等几分钟；录音留着，改好设置后可以重新转写
         this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', attempts = ?, error = ?, done_at = ? WHERE ${where}`, attempts, msg, Date.now(), ...ids);
-        try { await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: failedLineText(lang, msg) }]); } catch (e2) { console.error("meeting failed line", e2); }
+        try { await this.appendLines(r, [{ ms, speaker: this.speaker(r, c.track), text: failedLineText(lang, msg) }]); } catch (e2) { console.error("meeting failed line", e2); }
       }
       this.d.changed(r.id);
       return;
@@ -656,7 +686,100 @@ export class MeetingService {
   nextDueAt(): number | null {
     const a = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_chunks WHERE status = 'pending'")[0]?.t ?? null;
     const b = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_imports WHERE status = 'pending'")[0]?.t ?? null;
-    return a == null ? b : b == null ? a : Math.min(a, b);
+    const c = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_calls WHERE state != 'done'")[0]?.t ?? null;
+    const due = [a, b, c].filter((x): x is number => x != null);
+    return due.length ? Math.min(...due) : null;
+  }
+
+  // MARK: 团队通话的纪要
+
+  /// 停止记录了（录制人点了停止、挂断、断线，或通话结束）：等转写做完就整理、分享。重复通知没有副作用
+  finishCall(id: string, call: { org: string; channel: string; call: string; stopped: number; attendees?: string[] }) {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    // 开始记录以后才加入的人也算参会人
+    if (call.attendees?.length) this.d.sql.exec("UPDATE meetings SET info = ? WHERE id = ?", JSON.stringify({ ...this.info(r), attendees: call.attendees.slice(0, 50) }), r.id);
+    const at = Date.now() + CALL_SETTLE;
+    this.d.sql.exec(
+      `INSERT INTO meeting_calls (meeting, org, channel, call, state, stopped, next_try) VALUES (?, ?, ?, ?, 'waiting', ?, ?)
+       ON CONFLICT(meeting) DO UPDATE SET state = 'waiting', stopped = excluded.stopped, next_try = excluded.next_try, attempts = 0
+       WHERE excluded.stopped > meeting_calls.stopped`,
+      r.id, call.org, call.channel, call.call, Math.round(call.stopped), at);
+    this.d.wakeAt(at);
+  }
+
+  private callJob(id: string): CallNotesJob | undefined {
+    return this.rows<CallNotesJob>("SELECT c.*, m.note_id FROM meeting_calls c JOIN meetings m ON m.id = c.meeting WHERE c.meeting = ?", id)[0];
+  }
+
+  /// 到期的通话纪要：转写没做完就再等等；做完了整理、存进笔记，再分享
+  private runCalls() {
+    const now = Date.now();
+    for (const { meeting } of this.rows<{ meeting: string }>("SELECT meeting FROM meeting_calls WHERE state != 'done' AND next_try <= ?", now)) {
+      const job = this.callJob(meeting);
+      if (!job) { this.d.sql.exec("DELETE FROM meeting_calls WHERE meeting = ?", meeting); continue; }
+      const pending = this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND status = 'pending'", meeting)[0]?.n ?? 0;
+      if (job.state === "waiting" && pending && now < job.stopped + CALL_WAIT) {
+        this.d.sql.exec("UPDATE meeting_calls SET next_try = ? WHERE meeting = ?", now + 5_000, meeting);
+        continue;
+      }
+      // 先占住：服务中途重启时到时间重新做，正在做的不会再做一遍
+      this.d.sql.exec("UPDATE meeting_calls SET next_try = ? WHERE meeting = ?", now + CALL_LEASE, meeting);
+      const work = this.finishNotes(job).catch((e) => console.error("call notes", e));
+      if (this.d.defer) this.d.defer(work);
+    }
+  }
+
+  private async finishNotes(job: CallNotesJob) {
+    // 期间又有补传的录音、又接着记录：这一次的结果不算数，由新的一次写
+    const mine = "meeting = ? AND state = ? AND stopped = ? AND next_try = ?";
+    const lease = this.callJob(job.meeting)?.next_try ?? 0;
+    const key = [job.meeting, job.state, job.stopped, lease];
+    let result = job.result as CallNotesResult | null;
+    if (job.state === "waiting") {
+      result = await this.enhanceCall(job.meeting);
+      if (result === "failed" && job.attempts + 1 < CALL_ATTEMPTS) {
+        const at = Date.now() + 30_000 * 2 ** job.attempts;
+        this.d.sql.exec(`UPDATE meeting_calls SET attempts = attempts + 1, next_try = ? WHERE ${mine}`, at, ...key);
+        this.d.wakeAt(at);
+        return;
+      }
+      if (!this.d.sql.exec(`UPDATE meeting_calls SET state = 'sharing', result = ?, attempts = 0 WHERE ${mine} RETURNING meeting`, result, ...key).toArray().length) return;
+      key[1] = "sharing";
+    }
+    try {
+      await this.d.callReady?.({ ...job, state: "sharing", result }, result ?? "failed");
+      this.d.sql.exec(`UPDATE meeting_calls SET state = 'done' WHERE ${mine}`, ...key);
+    } catch (e) {
+      console.error("call notes share", e);
+      const n = this.callJob(job.meeting)?.attempts ?? 0;
+      const at = Date.now() + Math.min(3600_000, 10_000 * 2 ** n);
+      this.d.sql.exec(`UPDATE meeting_calls SET attempts = attempts + 1, next_try = ?, state = CASE WHEN attempts >= 20 THEN 'done' ELSE state END WHERE ${mine}`, at, ...key);
+      this.d.wakeAt(at);
+    }
+  }
+
+  /// 整理并直接存进笔记。整理期间笔记被改过：用新的内容再整理一次，不覆盖用户写的
+  private async enhanceCall(id: string): Promise<CallNotesResult> {
+    for (let i = 0; i < 2; i++) {
+      let deferred: Promise<unknown> = Promise.resolve();
+      try {
+        const out = JSON.parse(await this.enhanceJob(id, undefined, (p) => { deferred = p; }).promise) as { content: string; noteId: string; path: string; baseRev: number };
+        await this.d.notes.saveMd({ id: out.noteId, path: out.path, baseRev: out.baseRev, content: out.content, strictRev: true }, "会议纪要");
+        this.d.notes.notify();
+        return "ready";
+      } catch (e) {
+        if (e instanceof NoteError && e.status === 409) continue;
+        if (e instanceof MeetingError && e.message === NOTHING_TO_ENHANCE) return "empty";
+        console.error("call notes enhance", e);
+        return "failed";
+      } finally {
+        await deferred;
+        this.clearEnhance(id);
+        this.d.changed(id);
+      }
+    }
+    return "failed";
   }
 
   /// 最早一段录音过了保留期的时间（alarm 按它安排清理）；永久保留或没有录音时为 null
@@ -670,6 +793,7 @@ export class MeetingService {
   async runDue(): Promise<void> {
     await this.splitImports();
     await this.pump();
+    this.runCalls();
     if (Date.now() - this.lastCleanup < 3600_000) return;
     this.lastCleanup = Date.now();
     await this.cleanup();
@@ -816,7 +940,7 @@ export class MeetingService {
     const notes = rest.replace(/\[\[[^\]|\n]*#\^[\w-]+\|(\d{1,2}(?::\d{2}){1,2})\]\]/g, "[$1]");
     const transcript = transcriptForPrompt(entries, trMd.replace(TRANSCRIPT_INTRO, ""));
     const hasTranscript = entries.length > 0 || transcript.replace(/^#.*$/m, "").trim().length > 0;
-    if (!notes.trim() && !hasTranscript) throw new MeetingError("笔记和转写稿都是空的，先记一点或者录一段");
+    if (!notes.trim() && !hasTranscript) throw new MeetingError(NOTHING_TO_ENHANCE);
     const info = { ...this.info(r), title: title ?? this.info(r).title };
     const lang = this.d.settings().lang ?? "zh";
     emit({ meta: { step: "reading", transcriptChars: hasTranscript ? transcript.length : 0, lines: entries.length, noteChars: notes.trim().length } satisfies EnhanceProgress });

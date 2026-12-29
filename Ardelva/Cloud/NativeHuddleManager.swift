@@ -29,6 +29,9 @@ struct NativeHuddleSession: Equatable {
     let startedAt: Date
     var serverParticipantCount: Int
     var screenSharerName: String?
+    /// 有人在记录纪要时的提示（网页给的文字），没有时为空；是别人在记录时自己不能再开一份
+    var notesNotice = ""
+    var notesByOther = false
     /// 参会人的名字（actorId → 名字）：断线后 LiveKit 里没有名字，界面上不能显示内部编号
     var names: [String: String] = [:]
 
@@ -310,7 +313,9 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         participantCount: Int?,
         screenSharerName: String?,
         canEndAll: Bool?,
-        names: [String: String]? = nil
+        names: [String: String]? = nil,
+        notesNotice: String? = nil,
+        notesByOther: Bool = false
     ) {
         guard var cur = session, cur.meetingId == meetingId else { return }
         if let status, !status.isEmpty { cur.status = status }
@@ -323,6 +328,10 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         }
         if let names, !names.isEmpty { cur.names.merge(names) { $1 } }
         if let canEndAll { cur.canEndAll = canEndAll }
+        if let notesNotice {
+            cur.notesNotice = notesNotice
+            cur.notesByOther = notesByOther
+        }
         session = cur
         // 只在这里停：开始要等声音设好（performConnect）
         if cur.status != "ringing" { CallAudio.shared.setRingback(false) }
@@ -596,16 +605,27 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
 
     // MARK: - 通话纪要
 
-    /// 开始、停止都由网页做主（建会议笔记、发纪要卡片），这里只录本机麦克风
+    var notesLabel: String {
+        if notesRecording { return String(localized: "停止并整理纪要") }
+        return session?.notesByOther == true ? String(localized: "正在记录纪要") : String(localized: "记录纪要")
+    }
+
+    /// 接通以后才能记录；已经有人在记录时等着看分享就行
+    var canToggleNotes: Bool {
+        guard let cur = session, !notesBusy else { return false }
+        return notesRecording || (connectionState == .connected && cur.status == "active" && !cur.notesByOther)
+    }
+
+    /// 谁在记录由服务器定，停止后的整理和分享也在服务器上做；这里只录双方的声音
     func toggleNotes() {
-        guard let cur = session, !notesBusy, notesRecording || connectionState == .connected else { return }
+        guard let cur = session, !notesBusy, notesRecording || (connectionState == .connected && !cur.notesByOther) else { return }
         if !notesRecording, MeetingRecorder.shared.state != .idle {
             showNotice(String(localized: "正在录另一场会议，先停止那边的录音"))
             return
         }
         notesBusy = true
         let stopping = notesRecording
-        // 先收尾再通知网页：最后一段已经进了上传队列，纪要卡片才发出去
+        // 先收尾再通知网页：最后一段已经进了上传队列
         if stopping { finishNotes() }
         emit(["type": stopping ? "notesStop" : "notesStart", "meetingId": cur.meetingId])
         notesTimeout?.cancel()
@@ -617,18 +637,20 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     }
 
     /// 网页建好了会议笔记：开始录。返回是否真的开始了
-    func startNotes(meetingId: String, noteMeetingId: String) {
+    func startNotes(meetingId: String, noteMeetingId: String, message: String?) {
         guard session?.meetingId == meetingId, connectionState == .connected, !noteMeetingId.isEmpty else {
             notesResult(meetingId: meetingId, message: nil)
             return
         }
         guard notesRecorder == nil, let recorder = CallNotesRecorder(noteMeetingId: noteMeetingId) else {
             notesResult(meetingId: meetingId, message: String(localized: "无法开始录音（麦克风可能正被其他 App 占用）"))
+            // 没录成：让出来，别人可以记录
+            if notesRecorder == nil { emit(["type": "notesStop", "meetingId": meetingId, "silent": true]) }
             return
         }
         notesRecorder = recorder
         notesRecording = true
-        notesResult(meetingId: meetingId, message: String(localized: "已开启通话纪要录制"))
+        notesResult(meetingId: meetingId, message: message)
     }
 
     /// 网页那边做完了（成功或出错）

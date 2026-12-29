@@ -228,7 +228,11 @@ export interface ImMeetingSummary {
   createdAt: number;
   startedAt?: number | null;
   endedAt?: number | null;
+  /** 纪要的分享链接（只有参会人打得开） */
   summaryNoteRef?: string | null;
+  /** 正在记录纪要的人；一通电话同时只有一个人记录，结束后自动分享给所有参会人 */
+  notesBy?: string | null;
+  notesByName?: string | null;
   participants: ImMeetingParticipant[];
 }
 

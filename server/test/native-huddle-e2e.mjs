@@ -2,7 +2,7 @@
 // ardelva-native-huddle 事件）在真实 Chromium + 真实 Worker / DO 上检查两边的约定：
 // 1. 没有 WebRTC 的网页组件（Mac App）也能拨打，交给原生的 connect 带齐参数和参会人名字
 // 2. 断线后重试：重新加入服务器、换新凭证，不发 disconnect（否则通话界面和系统通话会被关掉）
-// 3. 纪要：网页建会议笔记、原生录音、停止后发纪要卡片
+// 3. 纪要：服务器建会议笔记、原生录音、停止后服务器整理、发卡片；别人在记录时提示是谁
 // 4. 共享申请有回音；挂断通知服务器；通话已经结束时重试给出原因
 // 5. 通话中的来电交给原生提示：拒绝、接听后换到新通话
 // 6. iPhone（incomingUI）：没在通话时的来电也交给原生，网页不画来电卡片
@@ -90,13 +90,22 @@ try {
   await emit({ type: "notesStart", meetingId });
   const notes = await next("notesStart", mark);
   assert.ok(notes.noteMeetingId);
+  assert.equal(notes.message, "已开始记录纪要，参会人都会看到提示");
   const { meetings } = await api(OWNER, "GET", "/meetings");
   assert.ok(meetings.some(m => m.id === notes.noteMeetingId && m.title.includes("通话纪要")));
+  await page.waitForFunction(f => window.native.slice(f).some(m => m.action === "updateMeta" && m.notesNotice.startsWith("你正在记录纪要") && !m.notesByOther), mark);
   await emit({ type: "notesStop", meetingId });
   const result = await next("notesResult", mark);
-  assert.equal(result.message, "通话纪要卡片已发送到会话");
-  await until("会话里有纪要卡片", async () => (await api(BOB, "GET", `/o/${org.id}/im/channels/${room.id}/state`)).messages.some(m => JSON.stringify(m).includes("通话纪要")));
-  console.log("✓ 纪要：建笔记、停止后发卡片");
+  assert.equal(result.message, "正在整理纪要，完成后自动分享给参会人");
+  // 别人在记录：原生显示是谁，自己不能再开一份
+  mark = await sentCount();
+  const roomPath = `/o/${org.id}/im/channels/${room.id}/meetings/${meetingId}`;
+  const bobIn = await api(BOB, "POST", `${roomPath}/join`, { platform: "desktop" });
+  await api(BOB, "POST", `${roomPath}/notes`, { rtcIdentity: bobIn.rtc.identity });
+  await page.waitForFunction(f => window.native.slice(f).some(m => m.action === "updateMeta" && m.notesByOther && m.notesNotice === "bob 正在记录纪要，结束后自动分享给参会人"), mark);
+  await api(BOB, "POST", `${roomPath}/leave`, {});
+  await page.waitForFunction(() => window.native.filter(m => m.action === "updateMeta").at(-1).notesNotice === "");
+  console.log("✓ 纪要：建笔记、停止后整理发卡片；别人在记录时提示是谁");
 
   // 4. 共享申请：媒体服务器连不上也要有回音，不能让原生一直等
   mark = await sentCount();
@@ -109,6 +118,7 @@ try {
   await emit({ type: "disconnected", meetingId, userInitiated: true });
   await until("群通话结束", async () => !(await active(room.id)));
   console.log("✓ 共享申请有回音，挂断通知服务器");
+  await until("会话里有纪要卡片", async () => (await api(BOB, "GET", `/o/${org.id}/im/channels/${room.id}/state`)).messages.some(m => JSON.stringify(m).includes("通话纪要")), 40_000);
 
   // 5. 群通话中 bob 打来：网页的来电卡片会被通话界面盖住，由原生提示
   await page.getByRole("button", { name: "发起群组通话" }).click();
