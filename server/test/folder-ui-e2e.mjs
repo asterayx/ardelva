@@ -50,10 +50,10 @@ try {
     assert.equal(await parent.locator(".file-date,.file-size").count(),0);
     const x=async loc=>(await loc.locator(".name").boundingBox()).x;
     assert.ok(Math.abs(await x(parent)-await x(home.locator('[title="说明.md"]')))<2);
-    await press(parent.locator(".folder-ico"));
+    await press(parent.locator(".chev"));
     await press(child.locator(".chev"));
     await file.waitFor();
-    assert.ok(await file.locator(".file-size").innerText());
+    assert.ok(await file.locator(width===390?".file-date":".file-size").innerText());
     assert.equal(await home.locator(".directory-back").count(),0);
     await press(other.locator(".folder-toggle"));
     await press(parent.locator(".chev"));

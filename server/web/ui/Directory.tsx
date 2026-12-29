@@ -16,12 +16,12 @@ export function useDirectoryOrder(){
   const header=(books=false)=><div className="directory-line directory-heading">
     {(["name","mtime","size"] as const).map((field,i)=>{
       const Icon=sort.sign===1?ArrowUp:ArrowDown;
-      return <button key={field} type="button" onClick={()=>set({field,sign:field===sort.field?-sort.sign:field==="name"?1:-1})}>
+      return <button key={field} type="button" className={sort.field===field?"on":undefined} onClick={()=>set({field,sign:field===sort.field?-sort.sign:field==="name"?1:-1})}>
         {[t("名称"),t("修改日期"),books?t("行数"):t("大小")][i]}{sort.field===field && <Icon size={13}/>}
       </button>;
     })}
   </div>;
-  return {compare,header};
+  return {compare,header,field:sort.field};
 }
 
 export function DirectoryBack({path,go}:{path:string;go:(folder:string)=>void}){

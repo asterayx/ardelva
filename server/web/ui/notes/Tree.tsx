@@ -521,7 +521,7 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
 
 export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:boolean }) {
   const [folder,go]=useState("");
-  const {compare,header}=useDirectoryOrder();
+  const {compare,header,field}=useDirectoryOrder();
   const tree = useMemo(() => buildTree(notes.filter(n=>!n.deleted)), [notes]);
   let current=tree;
   for (const part of folder.split("/").filter(Boolean)) {
@@ -534,7 +534,7 @@ export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:b
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
   const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);
   return (
-    <div className="home-tree file-directory" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, current.path, notes, treeActions.move)}>
+    <div className={"home-tree file-directory by-"+field} onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, current.path, notes, treeActions.move)}>
       {!current.path && <NewPageSuggestions onOpen={open} />}
       <DirectoryBack path={current.path} go={go}/>
       {header()}
@@ -665,7 +665,7 @@ function TreeRow(p: TreeLevelProps) {
       <ChevronRight size={13} className="chev" />
       {node.note?.icon
         ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
-        : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
+        : p.enter ? null : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
     </>;
     return (
       <div>
@@ -708,14 +708,17 @@ function TreeRow(p: TreeLevelProps) {
   // 不用 hook（上面文件夹那支提前返回了）：右键打开菜单时这一行会重画，读到的是当时的置顶
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
+  // 首页目录只留名字：笔记不带默认图标，附件把扩展名放到名字后面的小标签里
+  const ext = p.enter && n.kind !== "md" ? /^(.+)\.([a-z0-9]{1,5})$/i.exec(node.name) : null;
   return (
     <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
       <span className="chev-space" />
-      {n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
-      <span className="name" {...nameProps} aria-current={active?"page":undefined}>{n.kind === "md" ? baseName(n.path) : node.name}</span>
+      {p.enter ? n.kind === "md" && n.icon && <NoteIcon icon={n.icon} /> : n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
+      <span className="name" {...nameProps} aria-current={active?"page":undefined}>{n.kind === "md" ? baseName(n.path) : ext ? ext[1] : node.name}</span>
+      {ext && <span className="file-ext" aria-hidden="true">{ext[2]}</span>}
       {p.enter && <FileDetails node={node}/>}
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[

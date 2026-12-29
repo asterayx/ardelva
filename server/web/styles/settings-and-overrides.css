@@ -440,16 +440,33 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .directory-name b {font-weight:500}
 .directory-back {min-height:38px;overflow-wrap:anywhere;color:var(--accent)}
 .directory-heading {padding-block:4px;cursor:default}
-.file-directory .directory-heading {padding-right:44px}
-.file-directory .tree-row {min-height:42px;border-bottom:1px solid var(--hairline)}
+/* 首页文件目录：像 Obsidian 的文件列表，只有箭头和名字，行与行之间不画线；日期、大小是右边一列淡色小字。 */
+.file-directory {--dir-date:8rem;--dir-size:4.5rem;--dir-toggle:32px;--dir-chev:10px}
+.file-directory .directory-heading {margin-bottom:4px;gap:6px;padding:2px 14px 2px 6px;border-bottom:1px solid var(--hairline);font-size:var(--fs-xs)}
+.file-directory .directory-heading button.on {color:var(--ink-2)}
+.file-directory .tree-row {height:auto;min-height:34px;gap:6px;padding-right:8px;border-radius:var(--r-sm)}
+.file-directory .tree-row.dir .name {color:var(--ink);font-weight:500}
+.file-directory .tree-row:not(.dir) .name {flex:0 1 auto}
+.file-directory .tree-row .chev-space {width:calc(var(--dir-toggle) - 10px)}
 .file-directory .folder-toggle {
-  display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
-  width:46px;height:40px;margin-inline:-6px;padding:0;border:0;background:none;color:inherit;
-  border-radius:var(--r-md);cursor:pointer;touch-action:manipulation;
+  display:inline-flex;align-items:center;gap:6px;flex:none;align-self:stretch;
+  min-width:var(--dir-toggle);margin-inline:-6px -4px;padding:0 calc(var(--dir-toggle) - var(--dir-chev) - 13px) 0 var(--dir-chev);
+  border:0;background:none;color:inherit;border-radius:var(--r-sm);cursor:pointer;touch-action:manipulation;
 }
 .file-directory .folder-toggle:hover {background:var(--fill-hover)}
+.file-directory .tree-children::before {left:calc(var(--guide) - 12px + var(--dir-chev) + 6px);bottom:0;background:var(--hairline)}
+.file-directory .tree-children:hover::before {background:var(--hairline-strong)}
+.file-directory .file-ext {
+  flex:none;padding:1px 5px;border-radius:var(--r-xs);background:var(--fill-hover);color:var(--ink-3);
+  font-size:var(--fs-2xs);font-weight:600;line-height:1.4;letter-spacing:.03em;text-transform:uppercase;
+}
 .file-date {flex:0 0 var(--dir-date);margin-inline-start:auto}
 .file-size {flex:0 0 var(--dir-size);text-align:end}
+.file-directory :is(.file-date,.file-size) {font-size:var(--fs-xs);white-space:nowrap}
+@media (hover:hover) and (pointer:fine) {
+  .notes-home .file-directory .tree-row:has(> .row-menu) {min-height:34px}
+  .file-directory .tree-row:not(:hover,:focus-within) > .row-menu:not(:has(.pop-menu)) {opacity:0}
+}
 .directory-line:not(.directory-heading):hover {background:var(--tint);text-decoration:none}
 .dt-foot > span {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .dt-foot .fx-status {flex:none;margin-left:auto;padding:4px 0;line-height:var(--lh-snug);color:var(--ink-3);white-space:nowrap}
@@ -459,15 +476,13 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
   .directory-heading {padding-block:3px}
   .directory-name {width:100%}
   .directory-line > span:nth-child(2){margin-left:24px}
-  .file-directory .tree-row {flex-wrap:wrap;min-height:56px;height:auto;padding-block:6px;row-gap:2px}
-  .file-directory .tree-row.dir {min-height:48px;padding-block:2px}
-  .file-directory .folder-toggle {height:44px}
-  .file-directory .tree-row .name {flex:1 1 calc(100% - 100px)}
-  .file-directory .tree-row.dir .name {flex:1}
-  .file-directory .dir .file-size:empty {display:none}
-  .file-directory .dir .file-date {flex-basis:calc(100% - 40px)}
-  .file-directory .file-date {order:4;flex:auto;margin-inline-start:40px}
-  .file-directory .file-size {order:5;flex:auto}
+  /* 窄屏一行只放名字和一项信息：按大小排序时是大小，其余是修改日期。 */
+  .file-directory {--dir-toggle:38px;--dir-chev:13px}
+  .file-directory .directory-heading {gap:16px;border-bottom:0;margin-bottom:0}
+  .file-directory .tree-row {min-height:42px;padding-right:6px}
+  .file-directory :is(.file-date,.file-size) {flex:none;margin-inline-start:auto;padding-inline-start:6px}
+  .file-directory .file-size,.file-directory .dir .file-date,.file-directory.by-size .file-date {display:none}
+  .file-directory.by-size :not(.dir) > .file-size {display:block}
 }
 .file-directory:has(.directory-back) + .library-folder {display:none}
 
