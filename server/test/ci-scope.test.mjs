@@ -186,6 +186,10 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/test/document-attachments.mjs'),['core','library']);
  assert.deepEqual(groups('server/test/team-facts-web.mjs'),['core','sharing']);
  assert.deepEqual(groups('server/test/mobile-navigation.mjs'),['core','web']);
+ // 聊天和通话单独一组：放在 web 组里会超过它的 8 分钟上限
+ for(const name of ['im-web-e2e','team-chat-ux-e2e','native-huddle-e2e'])assert.deepEqual(groups(`server/test/${name}.mjs`),['core','team']);
+ assert.deepEqual(groups('server/web/ui/Huddle.tsx'),['core','organization','sharing','team']);
+ assert.deepEqual(groups('server/web/ui/huddle.css'),['library','team','web','ui']);
  assert.deepEqual(groups('server/test/web-english.mjs'),['core','web']);
  assert.deepEqual(groups('server/test/web-a11y.mjs'),['core','web']);
  assert.deepEqual(groups('server/test/web-campaigns.mjs'),['core','workflows']);

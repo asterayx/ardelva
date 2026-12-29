@@ -305,9 +305,11 @@ try{
  assert.deepEqual(await home.locator(".ent-tree .with-overview > button.dir .name").allTextContents(),["全员空间",...rooms.slice().sort(new Intl.Collator("zh-CN",{numeric:true}).compare)]);
  for(const width of [390,320]){
    await page.setViewportSize({width,height:670});
+   await page.waitForFunction(()=>{const el=document.querySelector(".notes-scroll");return el.scrollHeight>el.clientHeight+100;});
    for(const top of [130,10000]){
-     await scroll.evaluate((el,y)=>el.scrollTop=y,top);
-     assert.ok(await scroll.evaluate((el,atEnd)=>{
+     // 全员空间的内容单独加载，晚到时列表会变长、底部下移：每次检查前重新滚到位
+     const reachable=()=>scroll.evaluate((el,[y,atEnd])=>{
+       el.scrollTop=y;
        const tabs=el.querySelector(".library-tabs");
        const heading=document.querySelector(".main .topbar");
        const visible=node=>{
@@ -318,7 +320,12 @@ try{
        return el.scrollWidth<=el.clientWidth && heading.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top &&
          [...tabs.children,...heading.querySelectorAll("select")].every(visible) &&
          (!atEnd || visible([...el.querySelectorAll(".ent-tree .with-overview > button.dir")].at(-1)));
-     },top===10000),"Tabs, shortcuts and last space must remain reachable at "+width+"px, scroll "+top);
+     },[top,top===10000]);
+     const deadline=Date.now()+10000;
+     while(!await reachable()){
+       assert.ok(Date.now()<deadline,"Tabs, shortcuts and last space must remain reachable at "+width+"px, scroll "+top);
+       await page.waitForTimeout(100);
+     }
    }
  }
  await picker.selectOption("");

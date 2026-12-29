@@ -3826,7 +3826,7 @@ export class ImRoom extends DurableObject<Env> {
       const platform = detectClientPlatform(req, b.platform);
       const callerSessionId = (req.headers.get("x-session-id") ?? "").trim() || null;
       const cfg = await this.rtcConfig();
-      if (!cfg) return fail("管理员尚未配置音视频服务", 503);
+      if (!cfg) return fail("还没有设置通话服务，组织管理员可以在「管理 → 模型和服务 → 音视频通话」里设置", 503);
 
       const now = Date.now();
       let meeting = this.activeMeetingRow();
@@ -4109,7 +4109,7 @@ export class ImRoom extends DurableObject<Env> {
         requiredTicketHash = Array.from(d, (x) => x.toString(16).padStart(2, "0")).join("");
       }
       const cfg = await this.rtcConfig();
-      if (!cfg) return fail("管理员尚未配置音视频服务", 503);
+      if (!cfg) return fail("还没有设置通话服务，组织管理员可以在「管理 → 模型和服务 → 音视频通话」里设置", 503);
       const adapter = createRtcAdapter(cfg);
 
       const now = Date.now();
@@ -4418,7 +4418,7 @@ export class ImRoom extends DurableObject<Env> {
           console.error("[im-room] screen-share claim rtcConfig failed", e);
           return fail("音视频服务配置暂不可用，请重试", 503);
         }
-        if (!cfg) return fail("管理员尚未配置音视频服务", 503);
+        if (!cfg) return fail("还没有设置通话服务，组织管理员可以在「管理 → 模型和服务 → 音视频通话」里设置", 503);
 
         const adapter = createRtcAdapter(cfg);
         const roomName = this.roomNameFor(cur0.id);
@@ -4648,7 +4648,7 @@ export class ImRoom extends DurableObject<Env> {
           console.error("[im-room] screen-share release rtcConfig failed", e);
           return fail("音视频服务配置暂不可用，请重试", 503);
         }
-        if (!cfg) return fail("管理员尚未配置音视频服务", 503);
+        if (!cfg) return fail("还没有设置通话服务，组织管理员可以在「管理 → 模型和服务 → 音视频通话」里设置", 503);
 
         const roomName = this.roomNameFor(cur0.id);
         const curVersion = cur0.screen_share_version ?? 0;

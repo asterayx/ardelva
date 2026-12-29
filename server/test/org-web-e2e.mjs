@@ -1,8 +1,18 @@
 // 在隔离开发服务器上验证组织入口、网络错误、重试和剪贴板拒绝。
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import http from "node:http";
 
-const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\n");
+const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\nALLOW_PRIVATE_HOSTS=127.0.0.1\n");
+// 假的 LiveKit：只核对签名，返回空的房间列表
+const LK_SECRET = "org-web-livekit-secret-123456";
+const livekit = http.createServer((req, res) => {
+  const [head, body, sig] = (req.headers.authorization ?? "").replace(/^Bearer /, "").split(".");
+  const ok = sig === createHmac("sha256", LK_SECRET).update(`${head}.${body}`).digest("base64url");
+  res.writeHead(ok ? 200 : 401, { "content-type": "application/json" }).end(ok ? '{"rooms":[]}' : '{"code":"unauthenticated","msg":"invalid token"}');
+});
+await new Promise((resolve) => livekit.listen(18786, "127.0.0.1", resolve));
 let browser;
 try {
   browser = await launchBrowser();
@@ -151,6 +161,30 @@ try {
   await dialog.getByLabel(/Base URL/).fill("https://other.invalid/v1");
   assert.equal(await dialog.getByText("从服务器获取模型列表").count(),0);
   await click("取消");
+  // 通话服务：整段粘贴，测试通过才保存；不对时留在原地说明原因
+  const calls = page.locator("#org-calls");
+  const paste = calls.getByLabel("LiveKit 连接信息");
+  const env = (secret) => `LIVEKIT_URL=ws://127.0.0.1:18786\nLIVEKIT_API_KEY=orgkey\nLIVEKIT_API_SECRET=${secret}`;
+  await paste.fill("LIVEKIT_URL=ws://127.0.0.1:18786");
+  await calls.getByText("还缺：API Key、API Secret").waitFor();
+  assert.ok(await calls.getByRole("button", { name: "连接并启用" }).isDisabled());
+  await paste.fill(env("wrong-secret"));
+  await calls.getByText("已识别服务器地址、API Key 和 API Secret").waitFor();
+  await calls.getByRole("button", { name: "连接并启用" }).click();
+  await calls.getByRole("alert").getByText("API Key 或 API Secret 不对").waitFor();
+  assert.equal((await dev.api("GET", configPath)).config.services.length, saved.config.services.length);
+  await paste.fill(env(LK_SECRET));
+  if (process.env.ORG_CAPTURE) await page.screenshot({ path: process.env.ORG_CAPTURE + "-calls-form.png" });
+  await calls.getByRole("button", { name: "连接并启用" }).click();
+  await calls.getByText("已连接，成员可以打语音和视频通话了").waitFor();
+  if (process.env.ORG_CAPTURE) await page.screenshot({ path: process.env.ORG_CAPTURE + "-calls.png" });
+  assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).source, "org");
+  await calls.getByRole("button", { name: "测试连接" }).click();
+  await calls.getByText("连接正常", { exact: true }).waitFor();
+  await calls.getByRole("button", { name: "移除" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "移除" }).click();
+  await paste.waitFor();
+  assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).configured, false);
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
   // 语言属于账号：中文浏览器第一次登录定成了中文，改成英文要改账号设置（只改本机的会被账号语言盖掉）
@@ -196,4 +230,5 @@ try {
 } finally {
   await browser?.close();
   dev.stop();
+  livekit.close();
 }

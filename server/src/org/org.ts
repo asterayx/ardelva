@@ -2242,12 +2242,16 @@ export class Org extends DurableObject<Env> {
       }
       if (seg.length === 2 && seg[1] === "rtc-test" && m === "POST") {
         needAdmin();
-        const b = body<{ serviceId?: string }>();
-        const cfg = await this.resolveRtcConfig(typeof b.serviceId === "string" ? b.serviceId : undefined);
-        if (!cfg) return fail("音视频服务尚未配置完整（需填写 LiveKit URL、API Key 和 API Secret）", 400);
+        const b = body<{ serviceId?: string; url?: string; apiKey?: string; apiSecret?: string }>();
+        // 带着地址和密钥来的是保存前先试（不落库）；否则测试已保存的
+        const cfg = b.url !== undefined || b.apiSecret !== undefined
+          ? resolveDeploymentRtcConfig({ DEFAULT_RTC_URL: String(b.url ?? ""), DEFAULT_RTC_API_KEY: String(b.apiKey ?? ""), DEFAULT_RTC_API_SECRET: String(b.apiSecret ?? "") })
+          : await this.resolveRtcConfig(typeof b.serviceId === "string" ? b.serviceId : undefined);
+        if (!cfg) return fail("通话服务的地址、API Key 或 API Secret 不完整", 400);
         const result = await createRtcAdapter(cfg).testConnection();
         if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限", 403);
-        return json({ ...result, source: cfg.source, url: cfg.url });
+        if (!result.ok) return fail(result.error ?? "连接失败", 400);
+        return json({ ...result, source: b.url === undefined ? cfg.source : "org", url: cfg.url });
       }
       if (seg.length === 2 && seg[1] === "ops" && m === "POST") {
         needAdmin();
