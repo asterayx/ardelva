@@ -671,17 +671,16 @@ private struct NativeHuddleParticipantTile: View {
         )
     }
 
+    /// 大小、圆角、颜色和网页的 .huddle-tile-avatar、.av-0…5 一样
     private var avatarPlaceholder: some View {
-        let size: CGFloat = compact ? 44 : 72
-        return ZStack {
-            Circle()
-                .fill(avatarTone(for: slot.identity))
-                .frame(width: size, height: size)
-            Text(avatarInitial(for: slot.name))
-                .appFont(compact ? .headline : .title2, weight: .semibold)
-                .foregroundStyle(.white)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let size: CGFloat = compact ? 36 : 56
+        let tone = Self.avatarTone(for: slot.identity)
+        return Text(avatarInitial(for: slot.name))
+            .appFont(compact ? .subheadline : .title2, weight: .semibold)
+            .foregroundStyle(tone)
+            .frame(width: size, height: size)
+            .background(tone.opacity(0.15), in: RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func avatarInitial(for name: String) -> String {
@@ -690,13 +689,17 @@ private struct NativeHuddleParticipantTile: View {
         return String(first).uppercased()
     }
 
-    private func avatarTone(for identity: String) -> Color {
-        let palette: [Color] = [Theme.action, Theme.lake, Theme.leaf, Theme.clay]
-        var hash = 0
-        for scalar in identity.unicodeScalars {
-            hash = (hash &* 31 &+ Int(scalar.value)) & 0x7FFF_FFFF
-        }
-        return palette[hash % palette.count]
+    private static let avatarTones: [Color] = [
+        Theme.action, Theme.leaf, Theme.clay, Theme.lake,
+        Theme.dynamic(light: 0x8250DF, dark: 0xC59CFF), Theme.warn,
+    ]
+
+    /// 和网页 avatarTone 同一个算法：只看是谁，不看 # 后面每次通话都不同的设备编号
+    private static func avatarTone(for identity: String) -> Color {
+        let actor = identity.split(separator: "#").first ?? ""
+        var hash: Int32 = 0
+        for unit in actor.utf16 { hash = (hash &<< 5) &- hash &+ Int32(unit) }
+        return avatarTones[Int(hash.magnitude % 6)]
     }
 }
 
