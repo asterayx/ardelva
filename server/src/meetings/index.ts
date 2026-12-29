@@ -133,6 +133,8 @@ const CALL_WAIT = 15 * 60_000;
 const CALL_LEASE = 6 * 60_000;
 const CALL_ATTEMPTS = 3;
 const NOTHING_TO_ENHANCE = "笔记和转写稿都是空的，先记一点或者录一段";
+/// 进度和时长只数一轨（两轨同时录，不重复计）。通话里全程静音时只有「对方」一轨，就数它，不然看不到进度，也没法重新转写
+const COUNTED = "(track != 'others' OR NOT EXISTS (SELECT 1 FROM meeting_chunks o WHERE o.meeting = c.meeting AND o.track != 'others'))";
 /// 没转写成的段的录音至少留这么久（保留期设成「转写完就删」也留着），好在改好识别设置后重新转写
 const FAILED_KEEP_DAYS = 7;
 
@@ -304,7 +306,7 @@ export class MeetingService {
 
   private view(r: MeetingRow): Meeting {
     const c = this.rows<{ status: string; n: number; ms: number }>(
-      "SELECT status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms FROM meeting_chunks WHERE meeting = ? AND track != 'others' GROUP BY status", r.id);
+      `SELECT status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms FROM meeting_chunks c WHERE meeting = ? AND ${COUNTED} GROUP BY status`, r.id);
     const count = (s: string) => c.find((x) => x.status === s)?.n ?? 0;
     const last = this.rows<{ t: number | null }>("SELECT MAX(at + duration) AS t FROM meeting_chunks WHERE meeting = ?", r.id)[0]?.t ?? null;
     return {
@@ -313,7 +315,7 @@ export class MeetingService {
       transcriptId: r.transcript_id, transcriptPath: this.notePath(r.transcript_id),
       // recordedMs：已经转写出来的时长（还在转写、没转写成的不算）；retryable：没转写成、录音还在、可以重新转写的段
       chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.find((x) => x.status === "done")?.ms ?? 0,
-        retryable: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND track != 'others' AND status = 'failed' AND r2_key IS NOT NULL", r.id)[0]?.n ?? 0 },
+        retryable: this.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM meeting_chunks c WHERE meeting = ? AND ${COUNTED} AND status = 'failed' AND r2_key IS NOT NULL`, r.id)[0]?.n ?? 0 },
       captions: this.info(r).captions ?? null,
       lastAt: last,
       imports: {
@@ -349,7 +351,7 @@ export class MeetingService {
       for (const c of this.rows<{ meeting: string; status: string; n: number; ms: number; retryable: number }>(
         `SELECT meeting, status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms,
           SUM(CASE WHEN status = 'failed' AND r2_key IS NOT NULL THEN 1 ELSE 0 END) AS retryable
-         FROM meeting_chunks WHERE track != 'others' AND meeting IN (${ph}) GROUP BY meeting, status`, ...slice,
+         FROM meeting_chunks c WHERE ${COUNTED} AND meeting IN (${ph}) GROUP BY meeting, status`, ...slice,
       )) {
         const st = chunkMap.get(c.meeting) ?? { pending: 0, done: 0, failed: 0, recordedMs: 0, retryable: 0 };
         if (c.status === "pending") st.pending = c.n;

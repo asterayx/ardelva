@@ -735,7 +735,9 @@ test("通话纪要：没录到说话内容、一直整理不成，都有结果�
       m.finishCall(meeting.id, { org: "o", channel: "c", call, stopped: now + offset });
       return meeting;
     };
-    await open("失败");
+    const muted = await open("失败");
+    assert.equal(m.get(muted.id).chunks.pending, 1, "自己全程静音、只有对方一轨时也看得到进度");
+    assert.equal(m.list().find((x) => x.id === muted.id)!.chunks.pending, 1);
     await run(9_000); await run(31_000);
     assert.deepEqual(ready, []);
     await run(61_000);
