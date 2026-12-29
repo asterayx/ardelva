@@ -72,6 +72,17 @@ describe("Phase 2 security hardening (SEC-08 / SEC-09 / SEC-10)", () => {
     assert.match(headersFile, /X-Content-Type-Options:\s*nosniff/);
     assert.match(headersFile, /Referrer-Policy:\s*no-referrer/);
 
+    // 通话（LiveKit）的地址由组织或部署方自己填，页面事先不知道域名：connect-src 必须放行 https: 和 wss:，
+    // 否则浏览器会拦掉信令连接（could not establish signal connection: Failed to fetch）。脚本来源仍然只许同源。
+    const csp = headersFile.match(/Content-Security-Policy:\s*(.+)/)![1];
+    const directive = (name: string) => csp.split(";").map((d) => d.trim().split(/\s+/)).find((d) => d[0] === name)?.slice(1) ?? [];
+    for (const src of ["'self'", "https:", "wss:"]) assert.ok(directive("connect-src").includes(src), `connect-src 缺少 ${src}`);
+    assert.deepEqual(directive("script-src"), ["'self'", "'wasm-unsafe-eval'"]);
+    // 通话要用麦克风和摄像头，Permissions-Policy 不能把它们对本页禁用
+    const permissions = headersFile.match(/Permissions-Policy:\s*(.+)/)![1];
+    assert.match(permissions, /microphone=\(self\)/);
+    assert.match(permissions, /camera=\(self\)/);
+
     const printNote = readFileSync(resolve(import.meta.dirname, "../web/ui/PrintNote.tsx"), "utf8");
     assert.match(printNote, /rel="noopener noreferrer"/);
   });
