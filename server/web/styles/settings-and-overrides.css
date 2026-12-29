@@ -447,7 +447,9 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .file-directory .tree-row {height:auto;min-height:34px;gap:6px;padding-right:8px;border-radius:var(--r-sm)}
 .file-directory .tree-row.dir .name {color:var(--ink);font-weight:500}
 .file-directory .tree-row:not(.dir) .name {flex:0 1 auto}
-.file-directory .tree-row .chev-space {width:calc(var(--dir-toggle) - 10px)}
+/* 文件的图标放在箭头那一列，名字和文件夹的名字对齐 */
+.file-directory .tree-row > .file-ico {margin-inline:calc(var(--dir-chev) - 7px) calc(var(--dir-toggle) - var(--dir-chev) - 18px);color:var(--ink-3)}
+.file-directory .tree-row > .file-ico.note-icon-set {color:var(--accent)}
 .file-directory .folder-toggle {
   display:inline-flex;align-items:center;gap:6px;flex:none;align-self:stretch;
   min-width:var(--dir-toggle);margin-inline:-6px -4px;padding:0 calc(var(--dir-toggle) - var(--dir-chev) - 13px) 0 var(--dir-chev);
@@ -456,10 +458,6 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .file-directory .folder-toggle:hover {background:var(--fill-hover)}
 .file-directory .tree-children::before {left:calc(var(--guide) - 12px + var(--dir-chev) + 6px);bottom:0;background:var(--hairline)}
 .file-directory .tree-children:hover::before {background:var(--hairline-strong)}
-.file-directory .file-ext {
-  flex:none;padding:1px 5px;border-radius:var(--r-xs);background:var(--fill-hover);color:var(--ink-3);
-  font-size:var(--fs-2xs);font-weight:600;line-height:1.4;letter-spacing:.03em;text-transform:uppercase;
-}
 .file-date {flex:0 0 var(--dir-date);margin-inline-start:auto}
 .file-size {flex:0 0 var(--dir-size);text-align:end}
 .file-directory :is(.file-date,.file-size) {font-size:var(--fs-xs);white-space:nowrap}

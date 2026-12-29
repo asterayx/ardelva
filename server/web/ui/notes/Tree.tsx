@@ -17,7 +17,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
-  Sparkles, ExternalLink, ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
+  Sparkles, ExternalLink, ChevronDown, ChevronRight, File as FileIcon, FileArchive, FileAudio, FileCode, FilePlus, FileSpreadsheet, FileText, FileType, FileUp, FileVideo, Presentation, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
 import { MAX_ATTACHMENT_BYTES, MAX_IMPORT_BYTES, MAX_NOTE_BYTES, NotesAPI, isMarkdown, markdownTooLarge, baseName, importSizeLimit, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
@@ -708,17 +708,17 @@ function TreeRow(p: TreeLevelProps) {
   // 不用 hook（上面文件夹那支提前返回了）：右键打开菜单时这一行会重画，读到的是当时的置顶
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
-  // 首页目录只留名字：笔记不带默认图标，附件把扩展名放到名字后面的小标签里
+  // 首页目录：附件的扩展名换成开头的类型图标，名字里不再带扩展名（完整路径在 title 里）
   const ext = p.enter && n.kind !== "md" ? /^(.+)\.([a-z0-9]{1,5})$/i.exec(node.name) : null;
+  const HomeIcon = ext ? typeIcon(ext[2]) : Icon;
   return (
     <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
-      <span className="chev-space" />
-      {p.enter ? n.kind === "md" && n.icon && <NoteIcon icon={n.icon} /> : n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
+      {!p.enter && <span className="chev-space" />}
+      {n.kind === "md" ? <NoteIcon icon={n.icon} className={p.enter ? "file-ico" : undefined} /> : p.enter ? <HomeIcon size={15} className="file-ico" /> : <Icon size={15} />}
       <span className="name" {...nameProps} aria-current={active?"page":undefined}>{n.kind === "md" ? baseName(n.path) : ext ? ext[1] : node.name}</span>
-      {ext && <span className="file-ext" aria-hidden="true">{ext[2]}</span>}
       {p.enter && <FileDetails node={node}/>}
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
@@ -734,6 +734,19 @@ function TreeRow(p: TreeLevelProps) {
     </div>
   );
 }
+
+const TYPE_ICONS: [RegExp, typeof FileText][] = [
+  [/^(png|jpe?g|gif|webp|svg|heic|bmp|tiff?)$/, ImageIcon],
+  [/^(pptx?|key|odp)$/, Presentation],
+  [/^(xlsx?|csv|tsv|numbers|ods)$/, FileSpreadsheet],
+  [/^(docx?|pages|odt|rtf)$/, FileType],
+  [/^(pdf|txt|epub)$/, FileText],
+  [/^(zip|rar|7z|tar|gz|tgz)$/, FileArchive],
+  [/^(mp3|m4a|wav|aac|flac|ogg|opus)$/, FileAudio],
+  [/^(mp4|mov|m4v|webm|mkv|avi)$/, FileVideo],
+  [/^(json|ya?ml|xml|html?|css|jsx?|tsx?|py|sh|sql|swift|go|rs|java|c|cpp|h)$/, FileCode],
+];
+const typeIcon = (ext: string) => TYPE_ICONS.find(([re]) => re.test(ext.toLowerCase()))?.[1] ?? FileIcon;
 
 /// 记忆建议新建的页面（关于人、组织、项目的事实，知识库里还没有对应的页面）：放在文件树最上面，新建或忽略
 function NewPageSuggestions({ onOpen }: { onOpen: (noteId: string) => void }) {
