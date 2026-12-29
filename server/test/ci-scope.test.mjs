@@ -54,14 +54,14 @@ test('Demo feature changes keep build, login and relevant browser coverage witho
  const token='server/web/ui/DemoTokens.tsx',memory='server/web/ui/Memory.tsx',panel='server/web/ui/AgentPanel.tsx';
  const groups=(...paths)=>groupsFor(checkScope(paths));
  assert.deepEqual(groups(token),['session','ui']);
- assert.deepEqual(groups(memory),['embed','workflows','ui']);
- assert.deepEqual(groups(panel,'server/test/assistant-retry.mjs','server/web/styles.css'),['embed','library','enterprise','web','workflows','ui']);
- assert.deepEqual(groups('server/web/lib/outbox.ts','server/test/delivery.test.ts'),['embed','session','workflows','ui']);
- assert.deepEqual(groups(panel,token),['embed','enterprise','session','workflows','ui']);
+ assert.deepEqual(groups(memory),['embed','workflows','tables','ui']);
+ assert.deepEqual(groups(panel,'server/test/assistant-retry.mjs','server/web/styles.css'),['embed','library','enterprise','web','workflows','tables','ui']);
+ assert.deepEqual(groups('server/web/lib/outbox.ts','server/test/delivery.test.ts'),['embed','session','workflows','tables','ui']);
+ assert.deepEqual(groups(panel,token),['embed','enterprise','session','workflows','tables','ui']);
  assert.equal(checkScope([token,'server/src/sessions.ts']),'full');
  assert.equal(checkScope([memory,'server/src/memory/db.ts']),'full');
  assert.equal(checkScope([panel,'server/web/lib/sync.ts']),'full');
- assert.deepEqual(groups(memory,'server/src/rag/query.ts'),['core','api','embed','enterprise','web','workflows','upgrade']);
+ assert.deepEqual(groups(memory,'server/src/rag/query.ts'),['core','api','embed','enterprise','web','workflows','tables','upgrade']);
  assert.deepEqual(releaseScope(['server/demo/README.md']),{mode:'none',publish:false});
  assert.equal(releaseScope([token],{forceFull:true}).mode,'full');
  assert.equal(releaseScope([token],{scheduled:true}).mode,'full');
@@ -129,7 +129,7 @@ test('changes select a stable union of relevant groups and retain the upgrade ch
  assert.deepEqual(groupsFor(checkScope([rag])),['core','api','enterprise','web','upgrade']);
  assert.deepEqual(groupsFor(checkScope([session])),['core','session']);
  assert.deepEqual(groupsFor(checkScope(['server/web/markdown/Markdown.tsx'])),['core','embed','enterprise','sharing','web']);
- assert.deepEqual(groupsFor(checkScope(['server/web/ui/Settings.tsx'])),['core','embed','enterprise','web','session','workflows']);
+ assert.deepEqual(groupsFor(checkScope(['server/web/ui/Settings.tsx'])),['core','embed','enterprise','web','session','workflows','tables']);
  const combined=checkScope([session,rag,rag]);
  assert.equal(combined,checkScope([rag,session]));
  assert.deepEqual(groupsFor(combined),['core','api','enterprise','web','session','upgrade']);
@@ -177,7 +177,7 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/web/symbol.svg'),['core','site']);
  assert.deepEqual(groups('docs/images/home.png'),[]);
  assert.deepEqual(groups('server/web/ui/notes/ReplicaStatus.tsx'),['core','embed','library','web']);
- assert.deepEqual(groups('server/web/lib/device.ts'),['core','embed','library','enterprise','web','workflows']);
+ assert.deepEqual(groups('server/web/lib/device.ts'),['core','embed','library','enterprise','web','workflows','tables']);
  assert.deepEqual(groups('server/test/demo-sso.mjs'),['core']);
  assert.deepEqual(groups('server/test/org-web-e2e.mjs'),['core','organization']);
  assert.deepEqual(groups('server/test/links-e2e.mjs'),['core','api']);
@@ -193,10 +193,14 @@ test('site, sharing and account tests follow their dependencies',()=>{
  assert.deepEqual(groups('server/test/web-english.mjs'),['core','web']);
  assert.deepEqual(groups('server/test/web-a11y.mjs'),['core','web']);
  assert.deepEqual(groups('server/test/web-campaigns.mjs'),['core','workflows']);
+ // 表格的浏览器测试单独一组：和 workflows 放一起是最慢的一组，拖长整轮检查
+ for(const file of ['web-grid','tables-p1-e2e','tables-pin-e2e','team-sheet-constraints-web','light-apps-e2e'])
+  assert.deepEqual(groups('server/test/'+file+'.mjs'),['core','tables']);
+ assert.deepEqual(groups('server/src/tables/formula.ts'),['core','api','enterprise','organization','sharing','workflows','tables','upgrade']);
  assert.deepEqual(groups('server/test/compose-embed.mjs'),['core','embed']);
  assert.deepEqual(groups('server/test/visual-diff.mjs','server/scripts/visual-compare.sh','server/test/web-visual.mjs'),['core']);
  assert.deepEqual(groups('server/web/ui/LinkSharing.tsx'),['core','embed','sharing','web']);
- assert.deepEqual(groups('server/web/ui/MailSettings.tsx'),['core','embed','enterprise','web','workflows']);
+ assert.deepEqual(groups('server/web/ui/MailSettings.tsx'),['core','embed','enterprise','web','workflows','tables']);
  assert.deepEqual(groups('server/test/web-session.mjs','website/index.html'),['core','site','session']);
  assert.deepEqual(releaseScope(['website/index.html']),{mode:'none',publish:false});
 });
@@ -250,7 +254,7 @@ test('personal sync PR combines its runtime paths with the changed library and w
  const affected=changedCommands(before,commandSource);
  assert.deepEqual(affected,['library','web']);
  const mode=checkScope(paths,affected);
- assert.deepEqual(groupsFor(mode),['core','embed','library','enterprise','sharing','web','workflows']);
+ assert.deepEqual(groupsFor(mode),['core','embed','library','enterprise','sharing','web','workflows','tables']);
  assert.deepEqual(releaseScope(paths),{mode,publish:true});
  assert.equal(releaseScope(paths,{forceFull:true}).mode,'full');
 });

@@ -97,8 +97,11 @@ try {
 
   // 7. Frozen columns (2 列) + persistence across reload
   await page.getByRole("button", { name: "格式" }).click();
+  // 视图设置先存在本机，再同步到服务器；等带着这次改动的同步完成再刷新，不然刷新可能赶在本机写完之前
+  const viewSaved = page.waitForResponse((r) => r.url().endsWith("/api/personal/tables") && r.ok() && (r.request().postData() ?? "").includes("frozenCols"));
   await page.getByRole("button", { name: "2 列", exact: true }).click();
   assert.equal(await page.locator("thead th.dt-frozen").count(), 2);
+  await viewSaved;
   await page.reload();
   await page.locator("thead th.dt-frozen").nth(1).waitFor();
   assert.equal(await page.locator("thead th.dt-frozen").count(), 2);

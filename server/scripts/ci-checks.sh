@@ -6,7 +6,7 @@ set -euo pipefail
 export TZ="${CI_TZ:-Asia/Shanghai}"
 # 浏览器测试的本机服务器用构建好的产物启动（test/embed/host.mjs 的 startDevServer）：比 Vite 开发服务器
 # 快两三倍，机器忙时也不容易超时。页面里要取源码模块的脚本会自动退回开发服务器。
-if [[ " embed library enterprise organization sharing team web session workflows " == *" ${1:-} "* ]]; then
+if [[ " embed library enterprise organization sharing team web session workflows tables " == *" ${1:-} "* ]]; then
   npm run build
   export TEST_SERVER=built
 fi
@@ -127,12 +127,14 @@ case "${1:-}" in
     node --import tsx test/plan-web.mjs
     node test/plan-mail.mjs
     node --import tsx test/web-campaigns.mjs
-    node --import tsx test/web-grid.mjs
     npm run test:vocabulary-web
+    node test/mcp-settings-e2e.mjs
+    ;;
+  tables)
+    node --import tsx test/web-grid.mjs
     node test/light-apps-e2e.mjs
     node test/app-cases-e2e.mjs
     node test/table-activity-e2e.mjs
-    node test/mcp-settings-e2e.mjs
     node test/tables-p1-e2e.mjs
     node test/tables-pin-e2e.mjs
     node test/tables-p2-e2e.mjs

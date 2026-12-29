@@ -22,7 +22,7 @@ const siteOnly = path => path.startsWith('website/') || path==='server/test/prod
 // artifact for one selection can never stand in for a different selection.
 export const allGroups = [
   'core', 'api', 'site', 'embed', 'library', 'enterprise', 'organization',
-  'sharing', 'team', 'web', 'session', 'workflows', 'upgrade',
+  'sharing', 'team', 'web', 'session', 'workflows', 'tables', 'upgrade',
 ];
 // These components can use the UI build + login smoke test instead of the
 // self-host/Office core suite. Keep the feature-specific browser tests.
@@ -30,35 +30,35 @@ const focusedWeb = [
   [/^server\/test\/(chat-rows|delivery|device-assistant|demo-test-tokens)\.test\.ts$/, []],
   [/^server\/test\/assistant-retry\.mjs$/, ['workflows']],
   [/^server\/web\/ui\/DemoTokens\.tsx$/, ['session']],
-  [/^server\/web\/ui\/Memory\.tsx$/, ['embed','workflows']],
-  [/^server\/web\/(ui\/(AgentPanel|TableAgent|ComposerInput)\.tsx|lib\/(agentRequest|chatRows)\.ts)$/, ['embed','enterprise','workflows']],
-  [/^server\/web\/lib\/(delivery|outbox)\.ts$/, ['embed','session','workflows']],
+  [/^server\/web\/ui\/Memory\.tsx$/, ['embed','workflows','tables']],
+  [/^server\/web\/(ui\/(AgentPanel|TableAgent|ComposerInput)\.tsx|lib\/(agentRequest|chatRows)\.ts)$/, ['embed','enterprise','workflows','tables']],
+  [/^server\/web\/lib\/(delivery|outbox)\.ts$/, ['embed','session','workflows','tables']],
 ];
 const byPath = [
   // Exercise the PR orchestration with one real matrix cell. Changes to the
   // shared runner, dependencies or deployment workflow still get a full PR.
   [/^\.github\/workflows\/server\.yml$/, []],
   [/^server\/src\/(memory|rag|attach|export|tools)\//, ['api','enterprise','web','upgrade']],
-  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','workflows','upgrade']],
-  [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','upgrade']],
-  [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','upgrade']],
+  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','workflows','tables','upgrade']],
+  [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','tables','upgrade']],
+  [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','tables','upgrade']],
   [/^server\/web\/embed\//, ['embed']],
   // The enterprise suite exercises two accounts against the device library.
   // personalSync also handles publishing links and sending meeting inputs.
-  [/^server\/web\/lib\/personalSync\.ts$/, ['embed','library','enterprise','sharing','web','workflows']],
-  [/^server\/web\/lib\/(device\.ts|deviceService\.js|replicaNotes\.ts|sqlitePages\.ts|sqliteBrowser\.js)$/, ['embed','library','enterprise','web','workflows']],
+  [/^server\/web\/lib\/personalSync\.ts$/, ['embed','library','enterprise','sharing','web','workflows','tables']],
+  [/^server\/web\/lib\/(device\.ts|deviceService\.js|replicaNotes\.ts|sqlitePages\.ts|sqliteBrowser\.js)$/, ['embed','library','enterprise','web','workflows','tables']],
   [/^server\/web\/ui\/notes\/(ReplicaStatus|RecoveryDialog)\.tsx$/, ['embed','library','web']],
   [/^server\/web\/(lib\/links\.ts|ui\/(LinkSharing|TableLinks)\.tsx)$/, ['embed','sharing','web']],
   [/^server\/web\/(markdown\/|lib\/tools\.ts$|ui\/(Conversations|Chat|HtmlPreview|BrandLinkHost|AnswerReader)\.tsx$)/, ['embed','web','sharing','enterprise']],
-  [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows']],
+  [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows','tables']],
   // 知识库侧栏的文件树、文档附件（document-attachments 在 library 组）
   [/^server\/web\/ui\/Enterprise\.tsx$/, ['organization','enterprise','sharing','embed','library']],
   [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed','team']],
-  [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
-  [/^server\/web\/ui\/BrandSettings\.tsx$/, ['web','embed','workflows','enterprise','sharing']], // brand-* 在 sharing 组
+  [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','tables','enterprise']],
+  [/^server\/web\/ui\/BrandSettings\.tsx$/, ['web','embed','workflows','tables','enterprise','sharing']], // brand-* 在 sharing 组
   [/^server\/web\/(ui\/CallService\.tsx|lib\/livekitPaste\.ts)$/, ['organization','embed']],
-  [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
-  [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','tables','enterprise']],
+  [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','tables','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
   [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test|offline-cold-start)\.mjs$/, []],
   [/^server\/test\/(enterprise|enterprise-web|rag-web|directory-edit|device-library|local-chat-note|inspiration)\.mjs$/, ['enterprise']],
@@ -78,7 +78,8 @@ const byPath = [
   [/^server\/test\/(team-document-menu|team-facts-web|brand-default|brand-starter-web|app-sharing-e2e)\.mjs$/, ['sharing']],
   [/^server\/test\/(im-web-e2e|team-chat-ux-e2e|native-huddle-e2e)\.mjs$/, ['team']],
   [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e|chat-files-pane-e2e|web-english|web-a11y|android-shell-web)\.mjs$/, ['web']],
-  [/^server\/test\/(demo-review-web|plan-web|plan-mail|web-campaigns|web-grid|web-vocabulary|mcp-settings-e2e|light-apps-e2e|app-cases-e2e|table-activity-e2e|tables-p[1-6]-e2e)\.mjs$/, ['workflows']],
+  [/^server\/test\/(demo-review-web|plan-web|plan-mail|web-campaigns|web-vocabulary|mcp-settings-e2e)\.mjs$/, ['workflows']],
+  [/^server\/test\/(web-grid|light-apps-e2e|app-cases-e2e|table-activity-e2e|tables-p[1-6]-e2e|tables-pin-e2e|team-sheet-constraints-web)\.mjs$/, ['tables']],
   [/^server\/test\/compose-embed\.mjs$/, ['embed']],
   [/^server\/test\/(fact-clock|rag-index-workerd)\.mjs$/, ['api']],
   // 截图对比工具只在 .github/workflows/visual.yml 里跑
