@@ -258,7 +258,13 @@ try {
   await caller.getByRole("button", { name: "结束全员通话" }).click();
   await caller.getByRole("button", { name: "结束通话", exact: true }).click();
   await caller.locator(".huddle-overlay").waitFor({ state: "detached" });
-  assert.equal((await api(OWNER, "GET", `/o/${org.id}/im/channels/${room.id}/meetings/active`)).meeting, null);
+  // 界面不等服务器就收起（先回到会话），结束通话的请求可能还在路上：等服务器上的通话结束，不是收起后立刻查
+  let ended = false;
+  for (let i = 0; i < 50 && !ended; i++) {
+    ended = (await api(OWNER, "GET", `/o/${org.id}/im/channels/${room.id}/meetings/active`)).meeting === null;
+    if (!ended) await new Promise(r => setTimeout(r, 100));
+  }
+  assert.ok(ended, "结束全员通话后服务器上的通话没有结束");
   console.log("✓ 通话界面里的确认框点得到，结束全员通话");
 
   // 9. 1:1 打出去：对方没接时有回铃音，对方接了就停；自己挂断也停。媒体服务器的连接挂着不回答，停在「正在连接」
