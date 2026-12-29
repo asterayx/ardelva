@@ -274,7 +274,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         let nativePlatform = NativeHuddleManager.rtcPlatform
         let nativeScreenShare = NativeHuddleManager.platformSupportsScreenShare
         cfg.userContentController.addUserScript(WKUserScript(
-            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:\(NativeHuddleManager.isAvailable),platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare),callWaiting:true};",
+            source: "window.ardelvaTeamEmbed={menu:\(UIDevice.current.userInterfaceIdiom == .phone),focus:\(ProcessInfo.processInfo.isMacCatalystApp)};window.ardelvaTeamHidden=true;window.__ardelvaNativeHuddle={supported:\(NativeHuddleManager.isAvailable),platform:\"\(nativePlatform)\",canScreenShare:\(nativeScreenShare),callWaiting:true,incomingUI:\(NativeHuddleManager.ownsIncomingUI)};",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let wv = WKWebView(frame: UIScreen.main.bounds, configuration: cfg)
         wv.isOpaque = false
@@ -466,11 +466,14 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
                     )
                 case "incoming":
                     guard !meetingId.isEmpty else { return }
-                    NativeHuddleManager.shared.showIncoming(meetingId: meetingId, callerName: callerName, isVideo: kind == "direct_video")
+                    NativeHuddleManager.shared.showIncoming(NativeIncomingCall(
+                        meetingId: meetingId, orgId: orgId, channelId: channelId,
+                        callerName: callerName, isVideo: kind == "direct_video"
+                    ))
                 case "incomingEnded":
-                    NativeHuddleManager.shared.clearIncoming(meetingId: meetingId)
-                case "notice":
-                    NativeHuddleManager.shared.showNotice(notice ?? "")
+                    NativeHuddleManager.shared.incomingEnded(meetingId: meetingId)
+                case "incomingFailed":
+                    NativeHuddleManager.shared.answerFailed(meetingId: meetingId, message: notice ?? "")
                 case "retryFailed":
                     NativeHuddleManager.shared.retryFailed(meetingId: meetingId, error: errorMsg ?? "")
                 case "notesStart":

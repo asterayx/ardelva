@@ -24,6 +24,8 @@ export interface NativeHuddleBridgeInfo {
   canScreenShare: boolean;
   /** 通话中又有来电时由原生提示（旧版 App 没有） */
   callWaiting?: boolean;
+  /** 所有来电都由原生提示（iPhone / iPad 用系统的来电界面），网页不画来电卡片 */
+  incomingUI?: boolean;
 }
 
 /** Apple 原生 LiveKit 媒体桥（Mac Catalyst 与 iOS App 注入），存在时媒体层由 Swift LiveKit 接管 */

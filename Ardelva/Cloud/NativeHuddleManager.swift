@@ -31,6 +31,9 @@ struct NativeHuddleSession: Equatable {
     var screenSharerName: String?
     /// 参会人的名字（actorId → 名字）：断线后 LiveKit 里没有名字，界面上不能显示内部编号
     var names: [String: String] = [:]
+
+    /// 1:1 通话：交给系统的电话界面管理，语音通话用仿电话的界面
+    var isDirect: Bool { kind.hasPrefix("direct_") }
 }
 
 /// 一条提示：各自计时消失，后来的不盖掉前面的
@@ -39,9 +42,11 @@ struct NativeHuddleNotice: Identifiable, Equatable {
     let text: String
 }
 
-/// 通话中又打进来的电话
+/// 打进来的电话
 struct NativeIncomingCall: Equatable {
     let meetingId: String
+    let orgId: String
+    let channelId: String
     let callerName: String
     let isVideo: Bool
 }
@@ -116,8 +121,10 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     /// 正在切换麦克风、摄像头：期间不接受第二次点击
     private(set) var micBusy = false
     private(set) var cameraBusy = false
-    /// 通话中的来电：在通话界面和小窗上提示。系统来电界面已经在响的不重复提示
+    /// 来电：系统来电界面用不了时由 App 自己画（没在通话时全屏，通话中在顶上提示）
     private(set) var incoming: NativeIncomingCall?
+    /// 点了接听，网页正在加入
+    private(set) var answering = false
     /// 现在能选的音频输出（不足两种时不显示切换按钮）
     private(set) var audioRoutes: [CallManager.AudioRoute] = []
     /// 通话纪要：正在录、正在开始或发送
@@ -160,6 +167,15 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         #endif
     }
 
+    /// iPhone、iPad 的来电都由原生提示；Mac 上没在通话时仍是网页的来电卡片
+    static var ownsIncomingUI: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        isAvailable
+        #endif
+    }
+
     var canStartScreenShareNow: Bool {
         Self.platformSupportsScreenShare && (session?.canScreenShare == true) && connectionState == .connected
     }
@@ -189,6 +205,9 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     @ObservationIgnored private var retryTimeout: Task<Void, Never>?
     @ObservationIgnored private var notesTimeout: Task<Void, Never>?
     @ObservationIgnored private var incomingTone: Task<Void, Never>?
+    @ObservationIgnored private var answerTimeout: Task<Void, Never>?
+    /// 正在问系统能不能显示这个来电
+    @ObservationIgnored private var reportingIncoming: String?
     /// 用户想要的麦克风、摄像头状态：重连后恢复成这样，而不是一律打开麦克风
     @ObservationIgnored private var micWanted = true
     @ObservationIgnored private var cameraWanted = false
@@ -295,6 +314,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         guard var cur = session, cur.meetingId == meetingId else { return }
         if let status, !status.isEmpty { cur.status = status }
         if let participantCount, participantCount >= 0 { cur.serverParticipantCount = participantCount }
+        if cur.status == "active", participantCount ?? 0 > 1 { CallManager.shared.callConnected(meetingId: meetingId) }
         if let screenSharerName {
             cur.screenSharerName = screenSharerName.isEmpty ? nil : screenSharerName
             // 对方已经停止共享或离开：不用再问要不要接管
@@ -393,9 +413,23 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
     // MARK: - 媒体控制
 
     func toggleMicrophone() {
+        guard let session, connectionState == .connected, !micBusy else { return }
+        setMicrophone(!micEnabled)
+        // 锁屏、灵动岛上的静音按钮跟着变
+        CallManager.shared.syncMuted(meetingId: session.meetingId, muted: !micWanted)
+    }
+
+    /// 系统界面、耳机上按了静音
+    func systemSetMuted(_ muted: Bool, meetingId: String) {
+        guard session?.meetingId == meetingId, micWanted == muted else { return }
+        // 还没连上：记下来，连上后按这个来
+        guard connectionState == .connected else { micWanted = !muted; micEnabled = !muted; return }
+        setMicrophone(!muted)
+    }
+
+    private func setMicrophone(_ target: Bool) {
         #if canImport(LiveKit)
-        guard let room, session != nil, connectionState == .connected, !micBusy else { return }
-        let target = !micEnabled
+        guard let room else { return }
         let epoch = sessionEpoch
         micBusy = true
         micWanted = target
@@ -467,14 +501,23 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         applyAudioRoute(route)
     }
 
-    // MARK: - 通话中的来电
+    // MARK: - 来电
 
-    /// 网页收到来电、正在通话：通话界面盖住了网页，由这里提示
-    func showIncoming(meetingId: String, callerName: String, isVideo: Bool) {
-        guard session != nil, session?.meetingId != meetingId, incoming?.meetingId != meetingId,
-              !CallManager.shared.isRinging(meetingId) else { return }
-        incoming = NativeIncomingCall(meetingId: meetingId, callerName: callerName, isVideo: isVideo)
-        incomingTone?.cancel()
+    /// 网页收到来电：先交给系统的来电界面，系统显示不了时才自己画
+    func showIncoming(_ call: NativeIncomingCall) {
+        guard session?.meetingId != call.meetingId, incoming?.meetingId != call.meetingId,
+              reportingIncoming != call.meetingId else { return }
+        reportingIncoming = call.meetingId
+        CallManager.shared.reportIncoming(call) { [weak self] shown in
+            guard let self, self.reportingIncoming == call.meetingId else { return }
+            self.reportingIncoming = nil
+            if !shown { self.presentIncoming(call) }
+        }
+    }
+
+    private func presentIncoming(_ call: NativeIncomingCall) {
+        clearIncoming()
+        incoming = call
         incomingTone = Task { @MainActor in
             while !Task.isCancelled {
                 CallAudio.playWaitingTone()
@@ -483,19 +526,47 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         }
     }
 
+    /// 网页说这个来电不用再响了：对方取消、超时、在别处接听，或者正在这里接听
+    func incomingEnded(meetingId: String) {
+        if reportingIncoming == meetingId { reportingIncoming = nil }
+        CallManager.shared.incomingEnded(meetingId: meetingId)
+        if !answering { clearIncoming(meetingId: meetingId) }
+    }
+
+    /// 接听没成功（通话已经结束、断网）
+    func answerFailed(meetingId: String, message: String) {
+        clearIncoming(meetingId: meetingId)
+        if session == nil { CallManager.shared.cloud?.report(message) } else { showNotice(message) }
+    }
+
     /// 接听、拒绝、对方取消、超时，或系统来电界面接手
     func clearIncoming(meetingId: String? = nil) {
         if let meetingId, incoming?.meetingId != meetingId { return }
         incomingTone?.cancel()
         incomingTone = nil
+        answerTimeout?.cancel()
+        answerTimeout = nil
+        answering = false
         incoming = nil
     }
 
     /// 接听由网页做：先加入新通话，成功了才离开现在这个
     func answerIncoming(accept: Bool) {
-        guard let call = incoming else { return }
-        clearIncoming()
-        if !accept { CallManager.shared.handledInApp(meetingId: call.meetingId, accepted: false) }
+        guard let call = incoming, !answering else { return }
+        if accept {
+            // 界面留到新通话接上，不会先闪回原来的页面
+            incomingTone?.cancel()
+            incomingTone = nil
+            answering = true
+            answerTimeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled else { return }
+                self?.answerFailed(meetingId: call.meetingId, message: String(localized: "连不上通话服务，请检查网络后重试"))
+            }
+        } else {
+            clearIncoming()
+            CallManager.shared.handledInApp(meetingId: call.meetingId, accepted: false)
+        }
         emit(["type": accept ? "acceptIncoming" : "declineIncoming", "meetingId": call.meetingId])
     }
 
@@ -838,7 +909,10 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         guard sessionEpoch == epoch, !Task.isCancelled else { return }
 
         let room = getOrCreateRoom()
-        await CallAudio.shared.begin(managed: CallManager.shared.answeredInSystem(next.meetingId))
+        // 1:1 通话报给系统：锁屏、灵动岛上能看到和挂断，手机电话打进来时由系统协调
+        let managed = next.isDirect ? await CallManager.shared.startInSystem(next) : CallManager.shared.answeredInSystem(next.meetingId)
+        guard sessionEpoch == epoch, !Task.isCancelled else { return }
+        await CallAudio.shared.begin(managed: managed)
         applyAudioRoute(audioRoute)
 
         do {
@@ -851,6 +925,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
             activeRoomMeetingId = next.meetingId
             connectionState = .connected
             CallManager.shared.completeAnswer(meetingId: next.meetingId, ok: true)
+            CallAudio.shared.expectActivation()
             emit(["type": "connected", "meetingId": next.meetingId])
         } catch {
             guard sessionEpoch == epoch else { return }
@@ -1002,6 +1077,7 @@ struct NativeScreenShareTakeoverPrompt: Identifiable, Equatable {
         }
 
         participants = nextSlots
+        if nextSlots.count > 1 { CallManager.shared.callConnected(meetingId: session.meetingId) }
         screenShare = nextScreen
         if !micBusy { micEnabled = local.isMicrophoneEnabled() }
         if !cameraBusy { cameraEnabled = local.isCameraEnabled() }

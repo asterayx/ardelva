@@ -949,8 +949,8 @@ export function HuddleOverlay() {
   const [busy, setBusy] = useState(false);
   const native = getNativeHuddleBridge();
   const useNativeHuddle = !!native;
-  // App 的通话界面盖住整个网页：通话中的来电由原生画
-  const nativeWaiting = !!activeCall && !!native?.callWaiting;
+  // iPhone 上来电一律用系统的来电界面；Mac App 的通话界面盖住整个网页，通话中的来电也由原生画
+  const nativeWaiting = !!native?.incomingUI || (!!activeCall && !!native?.callWaiting);
 
   useEffect(() => {
     if (!nativeWaiting || !incomingCall) return;
@@ -960,11 +960,14 @@ export function HuddleOverlay() {
       if (detail?.meetingId !== meetingId) return;
       if (detail.type === "declineIncoming") void declineIncoming();
       if (detail.type === "acceptIncoming") {
-        void acceptIncoming().catch((e) => postNativeHuddle({ action: "notice", message: errorText(e) }));
+        void acceptIncoming().catch((e) => postNativeHuddle({ action: "incomingFailed", meetingId, message: errorText(e) }));
       }
     };
     window.addEventListener("ardelva-native-huddle", onNativeEvent);
-    postNativeHuddle({ action: "incoming", meetingId, callerName: incomingCall.callerName, kind: incomingCall.kind });
+    postNativeHuddle({
+      action: "incoming", meetingId, orgId: incomingCall.orgId, channelId: incomingCall.channelId,
+      callerName: incomingCall.callerName, kind: incomingCall.kind,
+    });
     return () => {
       window.removeEventListener("ardelva-native-huddle", onNativeEvent);
       postNativeHuddle({ action: "incomingEnded", meetingId });

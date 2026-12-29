@@ -662,6 +662,9 @@
 "切换音频输出" = "Switch audio output";
 "免提" = "Speaker";
 "挂断并接听" = "End & accept";
+"接听" = "Accept";
+"正在接听…" = "Answering…";
+"摄像头" = "Camera";
 "邀请你进行视频通话" = "Invited you to a video call";
 "邀请你进行语音通话" = "Invited you to a voice call";
 "声音被其他电话占用，结束后自动恢复" = "Another call is using the audio. It will resume when that call ends.";

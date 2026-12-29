@@ -46,16 +46,7 @@ final class CallAudio {
             setEngine(false)
             return
         }
-        AudioSessionQueue.later {
-            do {
-                try Self.configure()
-                try AVAudioSession.sharedInstance().setActive(true)
-            } catch {
-                Self.log.error("Call audio resume failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-        setEngine(true)
-        NativeHuddleManager.shared.reapplyAudioRoute()
+        resume()
         #endif
     }
 
@@ -81,6 +72,33 @@ final class CallAudio {
             Self.log.error("Call audio setup failed: \(error.localizedDescription, privacy: .public)")
         }
         #endif
+    }
+
+    /// 通话已经接上：系统一般马上激活声音。几秒了还没有（系统来电服务出错）就自己激活，不能一直没声音
+    func expectActivation() {
+        #if !targetEnvironment(macCatalyst)
+        guard managed, !systemActive else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard inCall, managed, !systemActive else { return }
+            Self.log.error("CallKit did not activate audio; activating directly")
+            managed = false
+            resume()
+        }
+        #endif
+    }
+
+    private func resume() {
+        AudioSessionQueue.later {
+            do {
+                try Self.configure()
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                Self.log.error("Call audio resume failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        setEngine(true)
+        NativeHuddleManager.shared.reapplyAudioRoute()
     }
 
     /// 媒体断开以后调用

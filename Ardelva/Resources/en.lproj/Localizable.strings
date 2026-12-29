@@ -940,6 +940,7 @@
 "授权码" = "Authorization code";
 "接受" = "Accept";
 "接口格式" = "API format";
+"接听" = "Accept";
 "接收系统声音" = "Receiving system audio";
 "接着录" = "Resume";
 "接着录这场会议" = "Resume recording";
@@ -967,6 +968,7 @@
 "搜索潜在客户" = "Search prospects";
 "搜索笔记" = "Search notes";
 "搜索邮件" = "Search mail";
+"摄像头" = "Camera";
 "摄像头打不开，请重试" = "The camera couldn't be turned on. Try again.";
 "摘要" = "Summary";
 "撤销" = "Undo";
@@ -1261,6 +1263,7 @@
 "正在录另一场会议，先停止那边的录音" = "Another meeting is being recorded. Stop that recording first.";
 "正在找这一条所在的对话…" = "Finding the conversation this entry came from…";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
+"正在接听…" = "Answering…";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
 "正在整理旧记忆…" = "Organizing old memories…";
 "正在整理记忆…" = "Consolidating memory…";
