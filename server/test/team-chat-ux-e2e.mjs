@@ -6,7 +6,7 @@
 // 5. 手机上长按消息出菜单，不摆一排按钮
 // 7. 通讯录：部门一级一级点进去、部门群、名片、搜索；会话设置改群名
 // 8. 通话界面里的确认框（结束全员、接管共享）盖在通话界面上面，点得到
-// 9. 1:1 打出去、对方没接时有回铃音，接听、挂断后停
+// 9. 1:1 打出去、对方没接时有回铃音，接听、挂断后停；通话中打开纪要，通话不断
 // 6. App 里（window.ardelvaTeamEmbed）不显示网页自己的底部图标，把未读数告诉 App，切走时不标已读
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
@@ -193,7 +193,7 @@ try {
 
   // 5、6. 手机，在 App 里
   const app = await open(OWNER, `/team/${org.id}/c/${dm.id}`, { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true }, () => {
-    window.ardelvaTeamEmbed = { menu: true };
+    window.ardelvaTeamEmbed = { menu: true, notes: true };
     window.appMessages = [];
     document.hasFocus = () => false; // App 里的网页没点到输入框就没有焦点，打开会话仍要标已读
     window.webkit = { messageHandlers: { ardelvaTeam: { postMessage: m => window.appMessages.push(m) } } };
@@ -213,6 +213,12 @@ try {
   await app.locator(".team-composer-banner").getByText("填充 69").waitFor();
 
   await app.waitForFunction(() => window.appMessages.some(m => m.type === "state"));
+  // 个人笔记的链接交给 App 的笔记页，团队网页留在原处
+  const noteId = "0A1B2C3D-0000-4000-8000-000000000001", teamUrl = app.url();
+  await api(OWNER, "POST", `/o/${org.id}/im/channels/${dm.id}/messages`, { content: `[纪要在这里](/notes/${noteId})` });
+  await feed(app).getByRole("link", { name: "纪要在这里" }).click();
+  await app.waitForFunction(id => window.appMessages.some(m => m.type === "note" && m.id === id), noteId);
+  assert.equal(app.url(), teamUrl);
   // 切到 App 的别的页面：新消息只增加未读，不标已读
   await app.evaluate(() => { window.ardelvaTeamHidden = true; window.dispatchEvent(new Event("ardelva-team-visible")); });
   await api(BOB, "POST", `/o/${org.id}/im/channels/${dm.id}/messages`, { content: "切走以后到的" });
@@ -275,12 +281,23 @@ try {
   await api(BOB, "POST", `/o/${org.id}/im/channels/${dm.id}/meetings/${meeting.id}/join`, { platform: "desktop" });
   await dialer.waitForFunction(() => window.tones.open === 0);
   assert.ok(await dialer.locator(".huddle-overlay").isVisible(), "接通后通话还在，只是不响了");
-  await dialer.locator(".huddle-overlay").getByRole("button", { name: "挂断" }).click();
-  await dialer.locator(".huddle-overlay").waitFor({ state: "detached" });
+  // 通话中打开纪要：在应用里切到笔记，页面不重新载入，通话缩在小窗里继续
+  const note = (await api(OWNER, "POST", "/meetings", { title: "通话纪要", start: Date.now(), attendees: [] })).meeting;
+  await api(OWNER, "POST", `/o/${org.id}/im/channels/${dm.id}/meetings/${meeting.id}/summary`, { title: "通话纪要", noteRef: `/notes/${note.noteId}` });
+  await dialer.getByRole("button", { name: "收起小窗" }).click();
+  await dialer.evaluate(() => { window.samePage = true; });
+  await feed(dialer).getByRole("link", { name: "查看完整纪要" }).click();
+  await dialer.waitForURL(`**/notes/${note.noteId}`);
+  assert.equal(await dialer.evaluate(() => window.samePage), true, "打开纪要不能重新载入页面，否则通话会断");
+  await dialer.locator(".huddle-mini").waitFor();
+  await dialer.goBack();
+  await feed(dialer).waitFor();
+  await dialer.locator(".huddle-mini").getByRole("button", { name: "挂断" }).click();
+  await dialer.locator(".huddle-mini").waitFor({ state: "detached" });
   await dial();
   await dialer.locator(".huddle-overlay").getByRole("button", { name: "挂断" }).click();
   await dialer.waitForFunction(() => window.tones.open === 0);
-  console.log("✓ 回铃音：对方没接时响，接听、挂断后停");
+  console.log("✓ 回铃音：对方没接时响，接听、挂断后停；通话中打开纪要不断");
 } finally {
   await browser?.close();
   await dev.stop();
