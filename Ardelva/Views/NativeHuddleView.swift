@@ -566,9 +566,12 @@ private struct NativeHuddleScreenStage: View {
     let screen: NativeHuddleScreenSlot
     @Binding var fullscreen: Bool
 
+    /// 全屏时铺满，不留圆角和边线
+    private var radius: CGFloat { fullscreen ? 0 : Theme.Radius.xl }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(Color.black)
 
             #if canImport(LiveKit)
@@ -578,7 +581,7 @@ private struct NativeHuddleScreenStage: View {
                 mirrorMode: .off,
                 pinchToZoomOptions: [.zoomIn, .zoomOut]
             )
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             #endif
 
             HStack(spacing: Theme.Space.xs) {
@@ -614,8 +617,8 @@ private struct NativeHuddleScreenStage: View {
             .accessibilityLabel(fullscreen ? String(localized: "退出全屏") : String(localized: "全屏"))
         }
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: fullscreen ? 0 : 1)
         )
     }
 }
