@@ -67,6 +67,228 @@ struct NativeHuddleOverlay: View {
                 }
                 Button(String(localized: "取消"), role: .cancel) {}
             }
+        } else if let call = manager.incoming {
+            NativeHuddleIncomingScreen(call: call, manager: manager)
+                .transition(.opacity)
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+        }
+    }
+}
+
+// MARK: - 仿电话的界面
+
+/// 电话样式的底板和上半部分：深色背景，头像、名字、一行状态
+private struct PhoneCallBackdrop<Status: View, Content: View>: View {
+    let name: String
+    @ViewBuilder let status: Status
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Theme.dynamic(light: 0x24414C, dark: 0x24414C), Theme.dynamic(light: 0x0E161B, dark: 0x0E161B)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                VStack(spacing: Theme.Space.lg) {
+                    Text(HuddleAvatar.initial(for: name))
+                        .appFont(.largeTitle, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .frame(width: 104, height: 104)
+                        .background(Theme.action.opacity(0.45), in: Circle())
+                        .accessibilityHidden(true)
+                    Text(name)
+                        .appFont(.title, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    status
+                        .appFont(.body)
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .padding(.horizontal, Theme.Space.xxxl)
+                .padding(.top, 72)
+
+                Spacer(minLength: Theme.Space.xxxl)
+                content
+            }
+            .padding(.bottom, Theme.Space.xxxl)
+        }
+        // 固定深色，和系统电话界面一样，不随浅色主题变
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// 电话样式的大圆按钮
+private struct PhoneCallButton: View {
+    enum Tone { case normal, on, hangUp, accept }
+    let icon: String
+    let label: String
+    var tone: Tone = .normal
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: Theme.Space.md) {
+                Image(systemName: icon)
+                    .iconFont(.xl, weight: .medium)
+                    .foregroundStyle(tone == .on ? .black : .white)
+                    .frame(width: 72, height: 72)
+                    .background(background, in: Circle())
+                Text(label)
+                    .appFont(.caption)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 88)
+            .contentShape(Rectangle())
+            .opacity(disabled ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityAddTraits(tone == .on ? .isSelected : [])
+    }
+
+    private var background: Color {
+        switch tone {
+        case .normal: .white.opacity(0.18)
+        case .on: .white
+        case .hangUp: Theme.dynamic(light: 0xC2382F, dark: 0xC2382F)
+        case .accept: Theme.dynamic(light: 0x2F7D4F, dark: 0x2F7D4F)
+        }
+    }
+}
+
+/// 全屏来电：系统来电界面用不了时才出现
+private struct NativeHuddleIncomingScreen: View {
+    let call: NativeIncomingCall
+    let manager: NativeHuddleManager
+
+    var body: some View {
+        PhoneCallBackdrop(name: call.callerName) {
+            Text(manager.answering
+                ? String(localized: "正在接听…")
+                : call.isVideo ? String(localized: "邀请你进行视频通话") : String(localized: "邀请你进行语音通话"))
+        } content: {
+            HStack {
+                PhoneCallButton(icon: "phone.down.fill", label: String(localized: "拒绝"), tone: .hangUp, disabled: manager.answering) {
+                    manager.answerIncoming(accept: false)
+                }
+                Spacer()
+                PhoneCallButton(icon: call.isVideo ? "video.fill" : "phone.fill", label: String(localized: "接听"), tone: .accept, disabled: manager.answering) {
+                    manager.answerIncoming(accept: true)
+                }
+            }
+            .frame(maxWidth: 320)
+            .padding(.horizontal, Theme.Space.xxxl)
+            .padding(.bottom, Theme.Space.xxxl)
+        }
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: String(localized: "\(call.callerName) 来电")) }
+    }
+}
+
+/// 1:1 语音通话：谁都没开摄像头、没共享屏幕时用
+private struct NativeHuddlePhoneStage: View {
+    let session: NativeHuddleSession
+    let manager: NativeHuddleManager
+
+    var body: some View {
+        PhoneCallBackdrop(name: session.channelName) {
+            VStack(spacing: Theme.Space.lg) {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in Text(status(now: ctx.date)).multilineTextAlignment(.center) }
+                if case .error = manager.connectionState {
+                    Button(String(localized: "重试")) { manager.retryConnect() }
+                        .appFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, Theme.Space.xl)
+                        .padding(.vertical, Theme.Space.md)
+                        .background(.white.opacity(0.18), in: Capsule())
+                        .buttonStyle(.plain)
+                }
+                ForEach(manager.notices) { notice in
+                    Text(notice.text)
+                        .appFont(.caption, weight: .medium)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, Theme.Space.lg)
+                        .padding(.vertical, Theme.Space.sm)
+                        .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                }
+            }
+        } content: {
+            VStack(spacing: Theme.Space.xxxl) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Space.md), count: 3), spacing: Theme.Space.xxl) { buttons }
+                PhoneCallButton(icon: "phone.down.fill", label: String(localized: "挂断"), tone: .hangUp) {
+                    manager.disconnect(notifyWeb: true, userInitiated: true)
+                }
+            }
+            .frame(maxWidth: 360)
+            .padding(.horizontal, Theme.Space.xl)
+        }
+        .overlay(alignment: .topLeading) {
+            Button { manager.setMinimized(true) } label: {
+                Image(systemName: "chevron.down")
+                    .iconFont(.lg, weight: .semibold)
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.18), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(Theme.Space.xl)
+            .accessibilityLabel(String(localized: "收起小窗"))
+        }
+    }
+
+    private var connected: Bool { manager.connectionState == .connected }
+
+    @ViewBuilder private var buttons: some View {
+        PhoneCallButton(icon: "mic.slash.fill", label: String(localized: "静音"), tone: manager.micEnabled ? .normal : .on,
+                        disabled: manager.micBusy || !connected) { manager.toggleMicrophone() }
+        #if !targetEnvironment(macCatalyst)
+        if manager.audioRoutes.count > 1 {
+            PhoneCallButton(icon: "speaker.wave.2.fill", label: String(localized: "免提"),
+                            tone: manager.audioRoute == .speaker ? .on : .normal) { manager.toggleSpeaker() }
+        }
+        #endif
+        PhoneCallButton(icon: "video.fill", label: String(localized: "摄像头"), disabled: manager.cameraBusy || !connected) { manager.toggleCamera() }
+        PhoneCallButton(icon: manager.notesRecording ? "record.circle" : "doc.text.fill",
+                        label: manager.notesRecording ? String(localized: "停止并发送纪要") : String(localized: "记录纪要"),
+                        tone: manager.notesRecording ? .on : .normal,
+                        disabled: manager.notesBusy || (!manager.notesRecording && !connected)) { manager.toggleNotes() }
+        #if !targetEnvironment(macCatalyst)
+        // 连着蓝牙耳机的手机：免提开关之外，再给一个能选听筒的菜单
+        if manager.audioRoutes.count > 2 {
+            Menu {
+                Picker("", selection: Binding(get: { manager.audioRoute }, set: { manager.selectAudioRoute($0) })) {
+                    ForEach(manager.audioRoutes, id: \.self) { Label($0.label, systemImage: $0.icon).tag($0) }
+                }
+            } label: {
+                PhoneCallButton(icon: manager.audioRoute.icon, label: manager.audioRoute.label) {}.allowsHitTesting(false)
+            }
+            .accessibilityHint(String(localized: "切换音频输出"))
+        }
+        #endif
+        if NativeHuddleManager.platformSupportsScreenShare && session.canScreenShare {
+            PhoneCallButton(icon: "rectangle.on.rectangle", label: String(localized: "共享桌面/窗口"),
+                            disabled: manager.screenShareBusy || !connected) { manager.toggleScreenShare() }
+        }
+    }
+
+    private func status(now: Date) -> String {
+        switch manager.connectionState {
+        case .connecting: manager.askingMicrophone ? String(localized: "请先允许使用麦克风") : String(localized: "正在连接…")
+        case .reconnecting: String(localized: "正在重连…")
+        case .error(let message): message
+        case .connected, .idle:
+            session.status == "ringing" && manager.participants.count <= 1
+                ? String(localized: "正在呼叫对方…")
+                : formatHuddleElapsed(from: session.startedAt, to: now)
         }
     }
 }
@@ -102,6 +324,8 @@ private struct NativeHuddleIncomingBanner: View {
                 button(String(localized: "拒绝"), color: Theme.danger) { manager.answerIncoming(accept: false) }
                 button(String(localized: "挂断并接听"), color: Theme.ok) { manager.answerIncoming(accept: true) }
             }
+            .disabled(manager.answering)
+            .opacity(manager.answering ? 0.5 : 1)
         }
         .padding(Theme.Space.lg)
         .frame(maxWidth: 460)
@@ -296,11 +520,23 @@ private struct NativeHuddleStageView: View {
                 NativeHuddleScreenStage(screen: screen, fullscreen: $screenFullscreen)
             }
             .persistentSystemOverlays(.hidden)
+        } else if session.isDirect && !hasPicture {
+            NativeHuddlePhoneStage(session: session, manager: manager)
         } else {
             stage
                 // 对方停止共享后回到普通界面，下次共享不会突然又是全屏
                 .onAppear { screenFullscreen = false }
         }
+    }
+
+    /// 有人开着摄像头或共享屏幕（包括正要打开的视频通话）
+    private var hasPicture: Bool {
+        if manager.screenShare != nil || manager.cameraEnabled || manager.cameraBusy { return true }
+        #if canImport(LiveKit)
+        return manager.participants.contains { $0.videoTrack != nil }
+        #else
+        return false
+        #endif
     }
 
     private var stage: some View {
@@ -572,11 +808,11 @@ private struct NativeHuddleStageView: View {
                     Button {
                         manager.selectAudioRoute(route)
                     } label: {
-                        Label(Self.label(route), systemImage: route == manager.audioRoute ? "checkmark" : Self.icon(route))
+                        Label(route.label, systemImage: route == manager.audioRoute ? "checkmark" : route.icon)
                     }
                 }
             } label: {
-                HuddleControlLabel(icon: Self.icon(manager.audioRoute), label: Self.label(manager.audioRoute), active: false, danger: false)
+                HuddleControlLabel(icon: manager.audioRoute.icon, label: manager.audioRoute.label, active: false, danger: false)
             }
             .accessibilityHint(String(localized: "切换音频输出"))
         }
@@ -625,16 +861,19 @@ private struct NativeHuddleStageView: View {
         }
     }
 
-    private static func icon(_ route: CallManager.AudioRoute) -> String {
-        switch route {
+}
+
+private extension CallManager.AudioRoute {
+    var icon: String {
+        switch self {
         case .speaker: "speaker.wave.2.fill"
         case .earpiece: "iphone"
         case .bluetooth: "wave.3.right"
         }
     }
 
-    private static func label(_ route: CallManager.AudioRoute) -> String {
-        switch route {
+    var label: String {
+        switch self {
         case .speaker: String(localized: "扬声器")
         case .earpiece: String(localized: "听筒")
         case .bluetooth: String(localized: "蓝牙")
@@ -756,16 +995,19 @@ private struct NativeHuddleParticipantTile: View {
     /// 大小、圆角、颜色和网页的 .huddle-tile-avatar、.av-0…5 一样
     private var avatarPlaceholder: some View {
         let size: CGFloat = compact ? 36 : 56
-        let tone = Self.avatarTone(for: slot.identity)
-        return Text(avatarInitial(for: slot.name))
+        let tone = HuddleAvatar.tone(for: slot.identity)
+        return Text(HuddleAvatar.initial(for: slot.name))
             .appFont(compact ? .subheadline : .title2, weight: .semibold)
             .foregroundStyle(tone)
             .frame(width: size, height: size)
             .background(tone.opacity(0.15), in: RoundedRectangle(cornerRadius: Theme.Radius.xxl, style: .continuous))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func avatarInitial(for name: String) -> String {
+/// 没有画面时的头像：名字的第一个字，颜色按人固定
+private enum HuddleAvatar {
+    static func initial(for name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = trimmed.first else { return "?" }
         return String(first).uppercased()
@@ -777,7 +1019,7 @@ private struct NativeHuddleParticipantTile: View {
     ]
 
     /// 和网页 avatarTone 同一个算法：只看是谁，不看 # 后面每次通话都不同的设备编号
-    private static func avatarTone(for identity: String) -> Color {
+    static func tone(for identity: String) -> Color {
         let actor = identity.split(separator: "#").first ?? ""
         var hash: Int32 = 0
         for unit in actor.utf16 { hash = (hash &<< 5) &- hash &+ Int32(unit) }

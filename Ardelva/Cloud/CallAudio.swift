@@ -22,6 +22,10 @@ final class CallAudio {
     /// 正在进行的通话是不是 CallKit 接听的
     private var managed = false
     private var inCall = false
+    /// 手机电话正占着声音
+    private var paused = false
+    private var ringbackTask: Task<Void, Never>?
+    private var ringbackPlayer: AVAudioPlayer?
     private var interruptionObserver: NSObjectProtocol?
 
     private init() {
@@ -41,21 +45,14 @@ final class CallAudio {
     private func interrupted(_ began: Bool) {
         #if !targetEnvironment(macCatalyst)
         guard inCall, !managed else { return }
+        paused = began
         if began {
+            ringbackPlayer?.stop()
             NativeHuddleManager.shared.showNotice(String(localized: "声音被其他电话占用，结束后自动恢复"))
             setEngine(false)
             return
         }
-        AudioSessionQueue.later {
-            do {
-                try Self.configure()
-                try AVAudioSession.sharedInstance().setActive(true)
-            } catch {
-                Self.log.error("Call audio resume failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-        setEngine(true)
-        NativeHuddleManager.shared.reapplyAudioRoute()
+        resume()
         #endif
     }
 
@@ -64,10 +61,50 @@ final class CallAudio {
         AudioServicesPlayAlertSound(1007)
     }
 
+    /// 对方还没接时的回铃音。每一声重新播一次：声音引擎启动、换听筒和扬声器打断了，下一声就恢复
+    func setRingback(_ on: Bool) {
+        guard on != (ringbackTask != nil) else { return }
+        guard on else {
+            ringbackTask?.cancel()
+            ringbackTask = nil
+            ringbackPlayer?.stop()
+            ringbackPlayer = nil
+            return
+        }
+        do {
+            ringbackPlayer = try AVAudioPlayer(data: RingbackTone.wav())
+        } catch {
+            Self.log.error("Ringback failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        ringbackTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                // 系统电话界面里的通话，等系统激活声音以后才能播
+                guard let self, self.canPlay else {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                self.ringbackPlayer?.currentTime = 0
+                let played = self.ringbackPlayer?.play() ?? false
+                Self.log.notice("Ringback played: \(played, privacy: .public)")
+                try? await Task.sleep(for: .seconds(played ? RingbackTone.cycleSeconds : 1))
+            }
+        }
+    }
+
+    private var canPlay: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
+        inCall && (managed ? systemActive : !paused)
+        #endif
+    }
+
     /// 连接之前调用。managed：这个通话是在系统来电界面接听的
     func begin(managed: Bool) async {
         #if canImport(LiveKit) && !targetEnvironment(macCatalyst)
         inCall = true
+        paused = false
         self.managed = managed
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
         let ready = !managed || systemActive
@@ -81,6 +118,33 @@ final class CallAudio {
             Self.log.error("Call audio setup failed: \(error.localizedDescription, privacy: .public)")
         }
         #endif
+    }
+
+    /// 通话已经接上：系统一般马上激活声音。几秒了还没有（系统来电服务出错）就自己激活，不能一直没声音
+    func expectActivation() {
+        #if !targetEnvironment(macCatalyst)
+        guard managed, !systemActive else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard inCall, managed, !systemActive else { return }
+            Self.log.error("CallKit did not activate audio; activating directly")
+            managed = false
+            resume()
+        }
+        #endif
+    }
+
+    private func resume() {
+        AudioSessionQueue.later {
+            do {
+                try Self.configure()
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                Self.log.error("Call audio resume failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        setEngine(true)
+        NativeHuddleManager.shared.reapplyAudioRoute()
     }
 
     /// 媒体断开以后调用

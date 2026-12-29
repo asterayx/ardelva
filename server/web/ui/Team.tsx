@@ -1,9 +1,6 @@
 // 团队一级模块：消息（1:1 / 自聊空间 / 群聊 / 部门群）、通讯录（复用 MemberTree / RosterEditor）与组织管理
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkCjkFriendly from "remark-cjk-friendly";
 import {
   Archive, ArrowDown, AtSign, BellOff, Bold, Bot, Building2, Check, ChevronDown, ChevronLeft,
   ChevronRight, Code, Copy, Edit3, FolderOpen, Hash, Inbox, Italic, MessageSquare, Paperclip,
@@ -30,6 +27,7 @@ import {
   InviteModal, PersonAvatar, PersonCard, PersonRow, StartChatModal, avatarLetter, avatarTone, matchPeople,
   openDirectChat, selfDisplayName, useTeamPeople, type TeamPerson,
 } from "./TeamPeople";
+import { TeamMarkdown } from "./TeamMarkdown";
 import { TeamContactsView } from "./TeamContacts";
 import { EnterpriseSetup } from "./Enterprise";
 import { OrgPage } from "./Org";
@@ -1881,7 +1879,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                         <span>{formatTime(msg.createdAt)}</span>
                       </div>
                       <div className="team-call-card-body">
-                        <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{msg.content}</ReactMarkdown>
+                        <TeamMarkdown text={msg.content} />
                       </div>
                     </div>
                   </div>
@@ -1899,7 +1897,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                         <span>{formatTime(msg.createdAt)}</span>
                       </div>
                       <div className="team-call-card-body">
-                        <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{msg.content}</ReactMarkdown>
+                        <TeamMarkdown text={msg.content} />
                       </div>
                     </div>
                   </div>
@@ -1955,7 +1953,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                               </button>
                             )}
                             {msg.content && (
-                              <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{msg.content}</ReactMarkdown>
+                              <TeamMarkdown text={msg.content} />
                             )}
                             {grouped && msg.editedAt && (
                               <span className="team-msg-edited"> ({t("已编辑")})</span>
@@ -2034,7 +2032,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                   </div>}
                   <div className="team-msg-bubble">
                     {m.replyTo && <div className="team-reply-quote"><strong>{m.replyTo.senderName}</strong><span>{m.replyTo.content}</span></div>}
-                    {m.content && <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{m.content}</ReactMarkdown>}
+                    {m.content && <TeamMarkdown text={m.content} />}
                     {m.attachments.length > 0 && (
                       <div className="team-attachments">{m.attachments.map(a => <span key={a.id} className="team-att-file"><Paperclip size={13} /><span>{a.name}</span></span>)}</div>
                     )}
@@ -2065,7 +2063,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                   </div>
                   <div className="team-msg-bubble streaming">
                     {botStream.text ? (
-                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{botStream.text}</ReactMarkdown>
+                      <TeamMarkdown text={botStream.text} />
                     ) : (
                       <span className="hint">{t("正在思考…")}</span>
                     )}

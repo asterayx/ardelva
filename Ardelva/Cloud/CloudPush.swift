@@ -109,6 +109,25 @@ final class CloudPush {
         }
     }
 
+    /// 按服务器上的编号打开笔记（团队消息里的通话纪要）：刚建好的还没同步下来时先同步，最多等 15 秒
+    func openNote(serverId id: String) {
+        guard let notes else { return }
+        linkWait?.cancel()
+        linkWait = nil
+        let find = { notes.path(forServerId: id) }
+        if let p = find() { openNote(p); return }
+        notes.scheduleSync(after: 0)
+        linkWait = Task { @MainActor in
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
+                if let p = find() { self.linkWait = nil; self.openNote(p); return }
+            }
+            self.linkWait = nil
+            self.cloud?.report(String(localized: "这篇笔记还没同步到这台设备，稍后再试"))
+        }
+    }
+
     /// 点紧急邮件的推送：到「笔记」打开那篇详情（还没同步下来时先同步）
     func openNote(_ path: String) {
         PerfMarks.mark("note.open")
