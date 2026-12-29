@@ -30,6 +30,8 @@ async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
     post("library",{id,...data});
   });
 }
+/// 页面是 App 里的内置网页（表格走本机库）。测试里没有 ardelva-embed:// 地址，用 window.ardelvaInApp 顶替。
+const inApp=()=>location.protocol==="ardelva-embed:"||(window as {ardelvaInApp?:boolean}).ardelvaInApp===true;
 let pending:Promise<unknown>=Promise.resolve();
 let pinnedAccount:string|undefined;
 export let deviceOnlyTables = false;
@@ -77,18 +79,47 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     await replicate();
     return new Response(null,{status:204});
   }
+  if(path===REPLICATE){
+    await refresh();
+    return new Response(null,{status:204});
+  }
   const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
   if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path)){
     await refresh(true);
     return null;
   }
-  if(read || !state.sqlite) await refresh(path==="/tables/_selected");
+  // 读：页面打开后的第一次先和服务器同步再回答（和以前一样）；之后直接用本机库回答，同步排在后面做。
+  // 同步带回了变化时 App 会通知页面（tables_changed → window.ardelva.changed），页面重新读一次就是新的。
+  // 以前每次读（翻页、汇总、保存后的刷新）都先等一趟网络，后面的请求全排在它后面。
+  // /tables/_selected 要把选中的行交给服务器，必须先同步成功。
+  const selected=path==="/tables/_selected";
+  const first=caughtUp!==state.account;
+  if(selected || !state.sqlite || (read && first)){
+    await refresh(selected);
+    caughtUp=state.account;
+  } else if(read && state.replica) replicateSoon();
   const response=await device.executeLocal(store,path,init);
-  if(!read && response.ok)await refresh();
+  // 改动已经存进本机库就回答，界面不用等和服务器的那一趟；同步排在后面做（连着改几格只同步一次）。
+  // 页面这时关掉也没关系：App 收到写入后自己会再安排一次同步（DeviceLibrary.scheduleTables）。
+  if(!read && response.ok && state.replica)replicateSoon();
   return response;
 }
+const REPLICATE="/tables/_replicate";
+/// 这个页面已经和服务器同步过一次的账号（见 nativeTables 里读的处理）
+let caughtUp:string|undefined;
+let trailing:ReturnType<typeof setTimeout>|undefined;
+function replicateSoon(){
+  clearTimeout(trailing);
+  trailing=setTimeout(()=>{ void queued(()=>nativeTables(REPLICATE,{method:"GET"})).catch(()=>{}); },300);
+}
+/// 表格请求一个接一个地做：每个请求都要读、写整个本机库
+function queued<T>(run:()=>Promise<T>):Promise<T>{
+  const result=pending.then(run,run);
+  pending=result.then(()=>{},()=>{});
+  return result;
+}
 export async function saveTable(path:string,filename:string){
-  if(location.protocol==="ardelva-embed:"){
+  if(inApp()){
     const result=await nativeTables(path,{method:"GET"});
     if(result){
       if(!result.ok)throw Error("导出失败");
@@ -112,14 +143,12 @@ export function installFetchShim() {
     const speechContext = headers.get("x-speech-context") ?? undefined;
     const stream = /application\/x-ndjson/.test(headers.get("accept") ?? "") || undefined;
     let raw = init?.body;
-    if(location.protocol==="ardelva-embed:"){
+    if(inApp()){
       const path=url.pathname.slice(4)+url.search;
       if(/^\/tables(?:[/?]|$)/.test(path)||path.endsWith("/copyTables")){
         const copy=path.endsWith("/copyTables");
         const run=()=>nativeTables(copy?"/tables/_selected":path,{...init,method});
-        const result=pending.then(run,run);
-        pending=result.then(()=>{},()=>{});
-        const local=await result;
+        const local=await queued(run);
         if(local){
           if(!copy||!local.ok)return local;
           raw=await local.text();

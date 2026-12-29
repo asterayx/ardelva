@@ -170,6 +170,34 @@ try {
   assert.equal(await grid.locator(".t-number .dt-input:focus").count(),1);
   await input.press("Enter");
   await grid.getByText("改名", { exact: true }).waitFor();
+  // 用 Tab 横着填过来的：回车回到下一行开始的那一列，接着输入
+  const editingAt=()=>grid.locator(".dt-cell.editing").evaluate(el=>[Number(el.parentElement.firstElementChild.dataset.gridRow),Number(el.dataset.gridCol)]);
+  assert.deepEqual(await editingAt(),[1,0]);
+  assert.equal(await grid.locator(".dt-input:focus").inputValue(),"记录 2");
+  await input.press("Escape");
+  // 直接打字开始编辑：第一个字不能跑到后面去
+  const gridCell=(y,x)=>grid.locator(`[data-grid-row="${y}"] ~ [data-grid-col="${x}"]`);
+  await gridCell(3,0).focus();
+  await page.keyboard.type("hello world");
+  assert.equal(await input.inputValue(),"hello world");
+  // 保存慢（App 里要读写整个本机库再同步）：新值马上显示，回车直接到下一行同一列
+  let release;
+  const held=new Promise(resolve=>{release=resolve});
+  const slow=async route=>{ if(route.request().method()==="PATCH")await held; await route.continue(); };
+  await page.route("**/api/tables/*/rows",slow);
+  await input.press("Enter");
+  assert.deepEqual(await editingAt(),[4,0]);
+  assert.equal(await gridCell(3,0).textContent(),"hello world");
+  await page.keyboard.type("第二格");
+  await input.press("Enter");
+  assert.deepEqual(await editingAt(),[5,0]);
+  await input.press("Escape");
+  assert.equal(await gridCell(4,0).textContent(),"第二格");
+  release();
+  await page.unroute("**/api/tables/*/rows",slow);
+  await page.reload();
+  await gridCell(4,0).getByText("第二格",{exact:true}).waitFor();
+  assert.equal(await gridCell(3,0).textContent(),"hello world");
   await first.click();
   await input.press("Shift+Tab");
   assert.equal(await input.count(),0);
