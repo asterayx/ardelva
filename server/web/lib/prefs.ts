@@ -1,5 +1,6 @@
 // 只存在这台浏览器上的偏好：主题、回复正文字体、编辑笔记时怎么露出 Markdown 原文、打开网页时先显示什么
 import { useSyncExternalStore } from "react";
+import { shellTheme } from "./shell";
 
 export type ThemePref = "system" | "light" | "dark";
 export type ReadingFont = "serif" | "sans";
@@ -38,6 +39,7 @@ export function apply() {
   root.dataset.theme = dark ? "dark" : "light";
   root.dataset.reading = prefs.reading;
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", dark ? "#121b21" : "#FBFAF7"));
+  shellTheme(dark);
   listeners.forEach((l) => l());
 }
 media.addEventListener("change", apply);

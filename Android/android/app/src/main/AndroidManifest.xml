@@ -37,6 +37,8 @@
 
         <!-- 设备工具 schedule_notification 到点发通知 -->
         <receiver android:name=".DeviceTools$Reminder" android:exported="false" />
+        <!-- 团队来电通知栏「拒绝」按钮回调 -->
+        <receiver android:name=".DeviceTools$CallActionReceiver" android:exported="false" />
 
         <!-- 会议录音前台服务：锁屏或切后台时保持麦克风采集 -->
         <service

@@ -17,6 +17,10 @@ import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
@@ -30,7 +34,8 @@ import java.util.Collections;
  *   设置后启动时把服务器地址作为 Capacitor 的 server.url，网页版本永远和服务器一致，换地址不改代码。
  * - 只有服务器那个源的页面注入 `window.ardelvaShell` 和 Capacitor 桥（见 {@link ShellPlugin}），
  *   站外链接由 Capacitor 交给系统浏览器打开。
- * - 返回键先在网页里后退，退到头时把 App 放到后台（不结束，WebSocket 能多保持一会儿）。
+ * - 返回键先询问网页关闭最顶层弹窗/菜单/抽屉或收起通话全屏，无浮层时再在网页里后退，退到头时把 App 放到后台。
+ * - 实时监听系统软键盘 IME Insets 并通过 `ardelva-ime` 同步给网页，避免 Edge-to-Edge 下遮挡输入框或底栏悬浮。
  * - `ardelva://auth`（登录回调）交给 {@link ShellPlugin}；`ardelva://reload`、`ardelva://change-server`
  *   来自连不上服务器时的提示页（`shell/offline.html`）和桌面快捷方式。
  */
@@ -48,6 +53,8 @@ public class MainActivity extends BridgeActivity {
     private String server;
     /** 仅注入顶层受信源页面的桥接凭证，防止 iframe 子帧借桥调用壳命令 */
     private String bridgeToken;
+    /** 上一次派发给网页的软键盘高度（dp），避免重复 eval */
+    private int lastImeDp = -1;
 
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -63,6 +70,15 @@ public class MainActivity extends BridgeActivity {
 
     String bridgeToken() {
         return bridgeToken;
+    }
+
+    /** 同步应用内深浅色主题到系统状态栏与导航栏图标明暗 */
+    void applySystemBarsTheme(boolean dark) {
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(!dark);
+            controller.setAppearanceLightNavigationBars(!dark);
+        }
     }
 
     /** 重新启动界面：change 为 true 时显示连接页，否则打开保存的服务器 */
@@ -88,6 +104,10 @@ public class MainActivity extends BridgeActivity {
         boolean browsable = intent != null && intent.hasCategory(Intent.CATEGORY_BROWSABLE);
         boolean change = intent != null && !browsable && intent.getBooleanExtra(EXTRA_CHANGE_SERVER, false);
         server = change ? null : savedServer(this);
+        // 若冷启动来自系统通知，提前取出目标路径并在首次文档执行前 replaceState，避免先加载首页再 loadUrl 双加载
+        String coldStartPath = (server != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+            ? ShellPlugin.consumeIntentOpenPath(intent)
+            : null;
         CapConfig.Builder b = new CapConfig.Builder(this)
             .setAppendedUserAgentString("Ardelva-Android/" + versionName(this))
             // 服务器连不上或返回错误时显示提示页（重试、更换服务器）
@@ -146,9 +166,15 @@ public class MainActivity extends BridgeActivity {
                   Shell.js(versionName(this)) +
                   "})});"
                 : "";
+            String initRoute = (server != null && coldStartPath != null)
+                ? "if(!window.__ardelvaInitPathApplied&&location.pathname==='/'&&!location.search){window.__ardelvaInitPathApplied=1;try{history.replaceState(null,''," +
+                  Shell.js(coldStartPath) +
+                  ");}catch(_){}}"
+                : "";
             String script =
                 "if(window===window.top){" +
                 shellProp +
+                initRoute +
                 "const b=window.androidBridge;" +
                 "if(b&&typeof b.postMessage==='function'){" +
                 "const raw=b.postMessage.bind(b),tok=" +
@@ -160,6 +186,25 @@ public class MainActivity extends BridgeActivity {
                 "}}";
             WebViewCompat.addDocumentStartJavaScript(webView, script, Collections.singleton(allowedOrigin));
         }
+
+        // 实时监听软键盘（IME）高度并通知网页（不消费 insets，保留 Capacitor SystemBars 注入 --safe-area-inset-*）
+        ViewCompat.setOnApplyWindowInsetsListener(getWindow().getDecorView(), (v, insets) -> {
+            if (server != null) {
+                int imePx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                float density = getResources().getDisplayMetrics().density;
+                int imeDp = density > 0 ? Math.round(imePx / density) : 0;
+                if (imeDp != lastImeDp) {
+                    lastImeDp = imeDp;
+                    if (server.equals(Shell.originOf(webView.getUrl()))) {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('ardelva-ime',{detail:{height:" + imeDp + "}}))",
+                            null
+                        );
+                    }
+                }
+            }
+            return insets;
+        });
 
         // 直链下载（Content-Disposition: attachment）交给系统 DownloadManager，仅同源携带 Cookie
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
@@ -180,10 +225,11 @@ public class MainActivity extends BridgeActivity {
                 DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
                 if (dm != null) {
                     dm.enqueue(req);
-                    Toast.makeText(this, "正在下载：" + filename, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, getString(R.string.downloading_file, filename), Toast.LENGTH_SHORT).show();
                 }
             } catch (Exception e) {
-                Toast.makeText(this, "下载失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()), Toast.LENGTH_SHORT).show();
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                Toast.makeText(this, getString(R.string.download_failed, msg), Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -192,13 +238,31 @@ public class MainActivity extends BridgeActivity {
             new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
-                    if (webView.canGoBack()) webView.goBack();
-                    else moveTaskToBack(true);
+                    if (server == null) {
+                        // 从「更换服务器」进来时按返回直接回到原服务器，不再卡在连接页
+                        if (savedServer(MainActivity.this) != null) {
+                            restart(MainActivity.this, false);
+                        } else {
+                            moveTaskToBack(true);
+                        }
+                        return;
+                    }
+                    if (!server.equals(Shell.originOf(webView.getUrl()))) {
+                        if (webView.canGoBack()) webView.goBack();
+                        else moveTaskToBack(true);
+                        return;
+                    }
+                    webView.evaluateJavascript(
+                        "(function(){return !!(window.__ardelvaHandleBack&&window.__ardelvaHandleBack())})()",
+                        (result) -> {
+                            if ("true".equals(result)) return;
+                            if (webView.canGoBack()) webView.goBack();
+                            else moveTaskToBack(true);
+                        }
+                    );
                 }
             }
         );
-
-        if (server != null) askNotificationPermission();
     }
 
     @Override
@@ -222,8 +286,8 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
-    /** Android 13 起发通知要用户同意；连上服务器后问一次 */
-    private void askNotificationPermission() {
+    /** Android 13 起发通知要用户同意；登录成功后由网页调用 shell_request_notifications 触发一次 */
+    void askNotificationPermission() {
         if (Build.VERSION.SDK_INT < 33) return;
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
         SharedPreferences p = prefs(this);

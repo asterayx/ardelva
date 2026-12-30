@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import { api, APIError } from "./api";
 import { t } from "./i18n";
-import { shellCallAlert, shellHuddle } from "./shell";
+import { onShellCallDecline, registerShellBusyProvider, shellCallAlert, shellCallDismiss, shellHuddle, syncShellBusy } from "./shell";
 import { postTeamEmbed, teamEmbed } from "./teamEmbed";
 import type { Meeting } from "./meetings";
 import type {
@@ -348,6 +348,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
         await HuddleAPI.leave(currentPrev.orgId, currentPrev.channelId, currentPrev.meeting.id, currentPrev.rtc.identity).catch(() => undefined);
       }
       markCallHandled(meetingId);
+      shellCallDismiss(meetingId);
       shellHuddle(true, { title: channelName, path: channelPath(orgId, chId) });
       set((s) => {
         const nextIncoming = s.incomingCall?.meetingId === meetingId ? null : s.incomingCall;
@@ -397,6 +398,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       if (!call) return;
       requireCalls(call.orgId, call.channelId);
       markCallHandled(call.meetingId);
+      shellCallDismiss(call.meetingId);
       clearIncomingExpireTimer();
       set((s) => ({ incomingCall: null, ringingVersion: s.ringingVersion + 1 }));
       await get().joinCall(
@@ -412,6 +414,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       const call = get().incomingCall;
       if (!call) return;
       markCallHandled(call.meetingId);
+      shellCallDismiss(call.meetingId);
       clearIncomingExpireTimer();
       set((s) => ({ incomingCall: null, ringingVersion: s.ringingVersion + 1 }));
       await HuddleAPI.decline(call.orgId, call.channelId, call.meetingId).catch(() => undefined);
@@ -429,6 +432,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       const cur = get().activeCall;
       if (!cur) return;
       markCallHandled(cur.meeting.id);
+      shellCallDismiss(cur.meeting.id);
       shellHuddle(false);
       set((s) => ({ activeCall: null, screenShareRevoked: null, ringingVersion: s.ringingVersion + 1 }));
       await HuddleAPI.end(cur.orgId, cur.channelId, cur.meeting.id).catch(() => undefined);
@@ -465,11 +469,13 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
           ev.call.callerName,
           ev.call.kind === "direct_video" ? t("邀请你进行视频通话") : t("邀请你进行语音通话"),
           channelPath(ev.call.orgId, ev.call.channelId),
+          ev.call.meetingId,
         );
         return;
       }
       if (ev.type === "call_handled") {
         markCallHandled(ev.meetingId);
+        shellCallDismiss(ev.meetingId);
         set((s) => {
           const nextIncoming = s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall;
           if (nextIncoming !== s.incomingCall) scheduleIncomingExpiry(nextIncoming);
@@ -483,6 +489,7 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
       }
       if (ev.type === "meeting_ended") {
         markCallHandled(ev.meetingId);
+        shellCallDismiss(ev.meetingId);
         if (get().activeCall?.meeting.id === ev.meetingId) shellHuddle(false);
         set((s) => {
           const nextIncoming = s.incomingCall?.meetingId === ev.meetingId ? null : s.incomingCall;
@@ -521,3 +528,15 @@ export const useHuddleStore = create<HuddleState>((set, get) => {
     },
   };
 });
+
+// Android 原生来电通知栏点击「拒绝」时，同步停铃并通知服务端拒接
+onShellCallDecline((meetingId) => {
+  markCallHandled(meetingId);
+  const s = useHuddleStore.getState();
+  if (s.incomingCall?.meetingId === meetingId) {
+    void s.declineIncoming();
+  }
+});
+
+registerShellBusyProvider("huddle", () => (useHuddleStore.getState().activeCall ? t("当前正在团队通话中") : null));
+useHuddleStore.subscribe(() => syncShellBusy());

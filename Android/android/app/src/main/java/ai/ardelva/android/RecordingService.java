@@ -79,16 +79,16 @@ public class RecordingService extends Service {
     private Notification buildNotification(String title) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_RECORDING) == null) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL_RECORDING, "会议录音", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_RECORDING, getString(R.string.channel_recording), NotificationManager.IMPORTANCE_LOW));
         }
         Intent open = new Intent(this, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_PATH, "/plan");
         PendingIntent pi = PendingIntent.getActivity(this, NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        String body = (title == null || title.isEmpty()) ? "正在后台保持会议录音，点此返回 Ardelva" : "正在录音：" + title;
+        String body = (title == null || title.isEmpty()) ? getString(R.string.recording_body_default) : getString(R.string.recording_body_named, title);
         return new NotificationCompat.Builder(this, CHANNEL_RECORDING)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Ardelva 正在录音")
+            .setContentTitle(getString(R.string.recording_title))
             .setContentText(body)
             .setOngoing(true)
             .setSilent(true)

@@ -510,12 +510,16 @@ export function previewType(blobType: string, filename: string): string | null {
 }
 
 export function openAppTab(url: string) {
-  if (shell || !window.open(url, "_blank")) location.assign(url);
+  if (shell?.platform === "android") {
+    location.assign(url);
+    return;
+  }
+  if (!window.open(url, "_blank")) location.assign(url);
 }
 
 export function openBlob(blob: Blob, filename: string) {
   const type = previewType(blob.type, filename);
-  if (!type || shell) return saveBlob(new Blob([blob], { type: type ?? "application/octet-stream" }), filename);
+  if (!type || shell?.platform === "android") return saveBlob(new Blob([blob], { type: type ?? "application/octet-stream" }), filename);
   const url = URL.createObjectURL(blob.type === type ? blob : new Blob([blob], { type }));
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   const w = window.open(url, "_blank");

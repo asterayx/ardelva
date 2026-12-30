@@ -656,4 +656,6 @@ export const team: Record<string, string> = {
   "不弹通知，未读只显示灰色数字。": "No notifications. Unread count stays gray.",
   "助手之间可以接力": "Assistants can hand off",
   "一个助手可以把问题转给群里另一个助手，最多两次。": "An assistant can pass a question to another assistant in this group, up to twice.",
+  "未连接蓝牙音频设备": "No Bluetooth audio device connected",
+  "当前正在团队通话中": "A team call is currently in progress",
 };

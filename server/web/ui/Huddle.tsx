@@ -259,10 +259,28 @@ function ActiveHuddleSession({ call }: { call: ActiveHuddle }) {
   const [elapsedMs, setElapsedMs] = useState(0);
   const isAndroidShell = shell?.platform === "android";
 
+  useEffect(() => {
+    if (!isAndroidShell) return;
+    let alive = true;
+    const preferred: ShellAudioRoute = call.initialVideo ? "speaker" : "earpiece";
+    void shellAudioRoute(preferred, { preferBluetooth: true }).then((applied) => {
+      if (alive && applied) setAudioRoute(applied);
+    });
+    return () => { alive = false; };
+  }, [isAndroidShell, call.meeting.id, call.initialVideo]);
+
   const cycleAudioRoute = useCallback(async () => {
     const order: ShellAudioRoute[] = ["speaker", "earpiece", "bluetooth"];
     const next = order[(order.indexOf(audioRoute) + 1) % order.length];
     const applied = await shellAudioRoute(next);
+    if (next === "bluetooth" && applied && applied !== "bluetooth") {
+      toast(t("未连接蓝牙音频设备"));
+      // 无蓝牙设备时在扬声器与听筒间切换，避免点一次“无变化”
+      const fallback: ShellAudioRoute = audioRoute === "speaker" ? "earpiece" : "speaker";
+      const second = await shellAudioRoute(fallback);
+      setAudioRoute(second ?? fallback);
+      return;
+    }
     setAudioRoute(applied ?? next);
   }, [audioRoute]);
 

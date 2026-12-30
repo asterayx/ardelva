@@ -6,11 +6,26 @@
   <title>Ardelva</title>
   <!-- 服务器连不上或返回错误时壳显示的提示页（Capacitor errorPath）。这里没有桥，按钮用 ardelva:// 链接交给壳 -->
   <style>
-    :root { color-scheme: light dark; --bg: #fcfbf8; --card: #ffffff; --fg: #1a2d34; --muted: #627176; --line: #dfe5e3; --accent: #14657a; --accent-fg: #ffffff; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #121b21; --card: #1e2b33; --fg: #edf2ef; --muted: #a6b7bd; --line: #2d3e46; --accent: #81d5da; --accent-fg: #121b21; } }
-    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
-      font: 15px/1.5 system-ui, "Noto Sans CJK SC", sans-serif; }
-    .card { width: min(420px, 88vw); text-align: center; }
+    :root {
+      color-scheme: light dark;
+      --bg: #fcfbf8; --card: #ffffff; --fg: #1a2d34; --muted: #627176; --line: #dfe5e3; --accent: #14657a; --accent-fg: #ffffff;
+      --sat: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+      --sar: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+      --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+      --sal: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #121b21; --card: #1e2b33; --fg: #edf2ef; --muted: #a6b7bd; --line: #2d3e46; --accent: #81d5da; --accent-fg: #121b21; }
+      img { filter: brightness(1.65) saturate(.8); }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+      padding: calc(16px + var(--sat)) calc(16px + var(--sar)) calc(16px + var(--sab)) calc(16px + var(--sal));
+      background: var(--bg); color: var(--fg);
+      font: 15px/1.5 system-ui, "Noto Sans CJK SC", sans-serif;
+    }
+    .card { width: min(420px, 100%); text-align: center; }
     img { width: 56px; height: 56px; }
     h1 { font-size: 20px; margin: 12px 0 4px; }
     p { color: var(--muted); margin: 0 0 20px; }
@@ -22,10 +37,19 @@
 <body>
   <div class="card">
     <img src="symbol.svg" alt="" />
-    <h1>连不上服务器</h1>
-    <p>检查一下网络；如果是公司内网的私有化服务器，要先连上公司网络或 VPN。</p>
-    <a class="button primary" href="ardelva://reload">重试</a>
-    <a class="button secondary" href="ardelva://change-server">更换服务器</a>
+    <h1 id="title">连不上服务器</h1>
+    <p id="desc">检查一下网络；如果是公司内网的私有化服务器，要先连上公司网络或 VPN。</p>
+    <a class="button primary" id="retry" href="ardelva://reload">重试</a>
+    <a class="button secondary" id="change" href="ardelva://change-server">更换服务器</a>
   </div>
+  <script>
+    if (!(navigator.language || "").toLowerCase().startsWith("zh")) {
+      document.documentElement.lang = "en";
+      document.getElementById("title").textContent = "Can't reach the server";
+      document.getElementById("desc").textContent = "Check your internet connection. If this is a self-hosted company server, connect to your corporate network or VPN first.";
+      document.getElementById("retry").textContent = "Retry";
+      document.getElementById("change").textContent = "Change server";
+    }
+  </script>
 </body>
 </html>

@@ -2,16 +2,17 @@
 //!
 //! - 第一次打开显示内置的连接页（`shell/index.html`），填服务器地址；之后直接打开服务器网页，
 //!   网页版本永远和服务器一致，私有化客户换地址不改代码。
+//! - 服务器不可达时自动切到内置离线页（`shell/offline.html`），支持重试与更换服务器。
 //! - 登录：内置网页里不能做 Google 等第三方登录，所以和 iOS 一样用系统浏览器走
 //!   `/auth/login?client=windows` + PKCE，服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，
-//!   在同源网页中立即换成 HttpOnly 会话。
-//! - 服务器网页只能调用 `shell_login`、`shell_notify`、`shell_device_tool`；连接页只能调用读写服务器地址的命令
+//!   在同源网页中立即换成 HttpOnly 会话；失败时通过 `ardelva-shell-auth-error` 交给网页展示。
+//! - 服务器网页只能调用 capability 授权的壳命令；连接页只能调用读写服务器地址的命令
 //!   （见 build.rs、capabilities/）。
-//! - 系统通知（任务完成、需要确认）点了回到对应对话；设备工具（剪贴板、本地通知、打开链接）见 `device` 模块。
-//! - 站外链接和新窗口一律交给系统浏览器打开。
-//! - 关窗口时缩到托盘，托盘菜单里可以重新载入、更换服务器、开机启动（启动时只在托盘）、退出。
+//! - 系统通知（任务完成、需要确认、来电）点了回到对应对话；设备工具（剪贴板、本地通知、打开链接）见 `device` 模块。
+//! - `/print/` 与 `blob:` 预览可在副窗口打开（不打断主窗口通话或录音），站外链接交给系统浏览器。
+//! - 默认关窗口时缩到托盘（首次弹出提示，托盘菜单可切换为直接退出），通话或录音时退出/换服前弹二次确认。
 //! - 关掉 WebView2 的浏览器快捷键（Ctrl+P 打印、Ctrl+L 等），让网页的 Ctrl 快捷键生效；Ctrl +/- 缩放保留。
-//! - 记住窗口大小和位置。
+//! - 记住窗口大小和位置，并按当前显示器工作区尺寸自动收敛（避免 1080p@150% DPI 底部裁切）。
 
 mod device;
 
@@ -26,8 +27,8 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     utils::config::BackgroundThrottlingPolicy,
-    webview::NewWindowResponse,
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    webview::{NewWindowResponse, PageLoadEvent},
+    AppHandle, LogicalSize, Manager, Size, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -36,6 +37,30 @@ use tauri_plugin_opener::OpenerExt;
 const MAIN: &str = "main";
 /// 开机启动时带这个参数：只在托盘里，不弹窗口
 const BACKGROUND_ARG: &str = "--background";
+
+fn is_chinese_lang_id(id: u16) -> bool {
+    (id & 0x03ff) == 0x04
+}
+
+#[cfg(windows)]
+pub(crate) fn is_zh() -> bool {
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    is_chinese_lang_id(unsafe { GetUserDefaultUILanguage() })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_zh() -> bool {
+    match std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")) {
+        Ok(v) if !v.trim().is_empty() => v.to_ascii_lowercase().starts_with("zh"),
+        _ => true,
+    }
+}
+
+pub(crate) fn loc(zh: &'static str, en: &'static str) -> &'static str {
+    if is_zh() { zh } else { en }
+}
 
 /// 每个页面加载前注入：网页据此知道自己在壳里（`server/web/lib/shell.ts`），仅注入顶层窗口
 fn init_script(version: &str) -> String {
@@ -49,6 +74,18 @@ fn init_script(version: &str) -> String {
 struct Config {
     /// 服务器的源（`https://host[:port]`），没设置时打开连接页
     server: Option<String>,
+    /// 首次关窗口缩到托盘的系统提示是否已经弹过
+    #[serde(default)]
+    tray_hint_shown: bool,
+    /// 关闭窗口时是否缩到托盘（None 视为 true）
+    #[serde(default)]
+    close_to_tray: Option<bool>,
+}
+
+impl Config {
+    fn minimize_to_tray(&self) -> bool {
+        self.close_to_tray.unwrap_or(true)
+    }
 }
 
 /// 发起登录时记下的 PKCE verifier，等 `ardelva://auth` 回调时兑换
@@ -62,6 +99,8 @@ struct PendingLogin {
 struct Shell {
     config: Mutex<Config>,
     pending: Mutex<Option<PendingLogin>>,
+    /// 当前是否处于通话或会议录音等关键任务中（由服务器网页通过 `shell_busy` 上报）
+    busy_reason: Mutex<Option<String>>,
 }
 
 fn config_path(app: &AppHandle) -> Option<PathBuf> {
@@ -76,7 +115,7 @@ fn load_config(app: &AppHandle) -> Config {
 }
 
 fn save_config(app: &AppHandle, config: &Config) -> Result<(), String> {
-    let path = config_path(app).ok_or("找不到配置目录")?;
+    let path = config_path(app).ok_or_else(|| loc("找不到配置目录", "Config directory unavailable").to_string())?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -87,16 +126,24 @@ fn server(app: &AppHandle) -> Option<String> {
     app.state::<Shell>().config.lock().unwrap().server.clone()
 }
 
+fn clear_busy(app: &AppHandle) {
+    *app.state::<Shell>().busy_reason.lock().unwrap() = None;
+}
+
+fn is_busy(app: &AppHandle) -> bool {
+    app.state::<Shell>().busy_reason.lock().unwrap().is_some()
+}
+
 /// 用户填的地址规范成源：补 https://，只保留协议、主机和端口（网页版的接口都是 /api、/auth 开头的绝对路径）
 fn normalize_server(input: &str) -> Result<String, String> {
     let s = input.trim();
     let s = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
-    let url = Url::parse(&s).map_err(|_| "地址格式不对".to_string())?;
+    let url = Url::parse(&s).map_err(|_| loc("地址格式不对", "Invalid server address").to_string())?;
     if url.scheme() != "https" && url.scheme() != "http" {
-        return Err("只支持 http 和 https 地址".into());
+        return Err(loc("只支持 http 和 https 地址", "Only http and https URLs are supported").into());
     }
     if url.host_str().is_none() {
-        return Err("地址里缺少主机名".into());
+        return Err(loc("地址里缺少主机名", "Server address is missing a hostname").into());
     }
     Ok(url.origin().ascii_serialization())
 }
@@ -105,7 +152,7 @@ fn same_origin(url: &Url, origin: &str) -> bool {
     url.origin().ascii_serialization() == origin
 }
 
-/// 壳内置页面（连接页）的地址：Windows 上是 http://tauri.localhost，其他平台是 tauri://localhost
+/// 壳内置页面（连接页 / 离线页）的地址：Windows 上是 http://tauri.localhost，其他平台是 tauri://localhost
 fn local_url(path: &str) -> Url {
     let base = if cfg!(windows) { "http://tauri.localhost/" } else { "tauri://localhost/" };
     Url::parse(base).unwrap().join(path).unwrap()
@@ -127,6 +174,10 @@ fn allow_server(app: &AppHandle, origin: &str) {
         .permission("allow-shell-login")
         .permission("allow-shell-notify")
         .permission("allow-shell-call-alert")
+        .permission("allow-shell-call-dismiss")
+        .permission("allow-shell-change-server")
+        .permission("allow-shell-busy")
+        .permission("allow-shell-quit")
         .permission("allow-shell-device-tool");
     // 已经添加过（例如切换回之前的服务器）时忽略
     let _ = app.add_capability(cap);
@@ -150,17 +201,66 @@ pub(crate) fn show_main(app: &AppHandle) {
     }
 }
 
+pub(crate) fn clear_attention(app: &AppHandle) {
+    if let Some(w) = main_window(app) {
+        let _ = w.request_user_attention(None);
+    }
+}
+
+/// 按当前显示器工作区尺寸收敛初始窗口大小（解决 1080p@150% DPI 下 1280×820 底部被任务栏裁切的问题）
+fn clamp_window_to_monitor(w: &WebviewWindow) {
+    let monitor = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    let Some(m) = monitor else { return };
+    let sf = m.scale_factor().max(1.0);
+    let wa = m.work_area();
+    let max_w = ((wa.size.width as f64) / sf - 24.0).max(720.0);
+    let max_h = ((wa.size.height as f64) / sf - 32.0).max(520.0);
+    if let Ok(phys) = w.inner_size() {
+        let cur_w = (phys.width as f64) / sf;
+        let cur_h = (phys.height as f64) / sf;
+        if cur_w > max_w || cur_h > max_h {
+            let _ = w.set_size(Size::Logical(LogicalSize::new(cur_w.min(max_w), cur_h.min(max_h))));
+        }
+    }
+}
+
+/// 启动加载配置服务器时并发探测连通性：若服务器不可达或返回 5xx，自动切到内置 `offline.html`，避免露出 WebView2 原生报错页
+fn probe_server_or_offline(app: AppHandle, origin: String) {
+    tauri::async_runtime::spawn(async move {
+        let reachable = http_with_timeout(Duration::from_secs(6))
+            .get(format!("{origin}/api/health"))
+            .send()
+            .await
+            .is_ok_and(|res| !res.status().is_server_error());
+        if reachable {
+            return;
+        }
+        if server(&app).as_deref() != Some(origin.as_str()) {
+            return;
+        }
+        if let Some(w) = main_window(&app) {
+            let already_local = w.url().ok().is_some_and(|u| is_local(&u));
+            if !already_local {
+                clear_busy(&app);
+                let _ = w.navigate(local_url("offline.html"));
+            }
+        }
+    });
+}
+
 fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let url = match server(app) {
-        Some(s) => WebviewUrl::External(Url::parse(&s).expect("配置里的服务器地址无效")),
+    let url = match server(app).and_then(|s| Url::parse(&s).ok()) {
+        Some(parsed) => WebviewUrl::External(parsed),
         None => WebviewUrl::App("index.html".into()),
     };
     let nav = app.clone();
     let popup = app.clone();
-    WebviewWindowBuilder::new(app, MAIN, url)
+    let load_app = app.clone();
+    let w = WebviewWindowBuilder::new(app, MAIN, url)
         .title("Ardelva")
         .inner_size(1280.0, 820.0)
         .min_inner_size(720.0, 520.0)
+        .prevent_overflow()
         .visible(!std::env::args().any(|a| a == BACKGROUND_ARG))
         // 网页的 Ctrl+P（命令面板）、Ctrl+O、Ctrl+L、Ctrl+J 等不被浏览器快捷键抢走；缩放快捷键保留
         .browser_accelerator_keys(false)
@@ -170,9 +270,13 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .initialization_script(init_script(&app.package_info().version.to_string()))
         // 缩到托盘时网页照常运行：WebSocket 保持连接，任务完成能弹通知、设备工具能执行
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
-        // 只在窗口里打开服务器和连接页，其他地址（含顶层 data: 页面）交给系统浏览器或拦截
+        // 只在窗口里打开服务器和内置页，其他地址（含顶层 data: 页面）交给系统浏览器或拦截
         .on_navigation(move |url| {
-            if is_local(url) || matches!(url.scheme(), "about" | "blob") {
+            if is_local(url) {
+                clear_busy(&nav);
+                return true;
+            }
+            if matches!(url.scheme(), "about" | "blob") {
                 return true;
             }
             if server(&nav).is_some_and(|s| same_origin(url, &s)) {
@@ -181,18 +285,34 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             open_external(&nav, url);
             false
         })
-        // target=_blank / window.open：同源站内页面留在主窗口打开（保留登录态与本地库），外部地址交给系统浏览器
+        // WebView2 导航失败落到 chrome-error:// 时立即切至内置离线兜底页
+        .on_page_load(move |window, payload| {
+            if payload.event() == PageLoadEvent::Finished && payload.url().scheme() == "chrome-error" {
+                clear_busy(&load_app);
+                let _ = window.navigate(local_url("offline.html"));
+            }
+        })
+        // target=_blank / window.open：
+        // - 同源 `/print/` 打印页与可预览 `blob:` 放行开副窗口（不打断主窗口通话与录音，且副窗口没有壳命令 capability）
+        // - 其他同源站内页面留在主窗口打开；外部地址交给系统浏览器
         .on_new_window(move |url, _| {
             if server(&popup).is_some_and(|s| same_origin(&url, &s)) {
+                if url.path().starts_with("/print/") {
+                    return NewWindowResponse::Allow;
+                }
                 if let Some(w) = popup.get_webview_window(MAIN) {
                     let _ = w.navigate(url);
                 }
-            } else if !matches!(url.scheme(), "blob" | "about" | "data") {
+            } else if url.scheme() == "blob" {
+                return NewWindowResponse::Allow;
+            } else if !matches!(url.scheme(), "about" | "data") {
                 open_external(&popup, &url);
             }
             NewWindowResponse::Deny
         })
-        .build()
+        .build()?;
+    clamp_window_to_monitor(&w);
+    Ok(w)
 }
 
 /// 站内路径（以 `/` 开头、不是 `//` 或 `/\`，且不含控制字符），防止 WHATWG URL 将 `/\evil.com` 解析为外部域名跳转
@@ -206,10 +326,10 @@ fn site_path(path: Option<&str>) -> Option<&str> {
 }
 
 fn ensure_server_caller(app: &AppHandle, webview: &tauri::Webview) -> Result<String, String> {
-    let configured = server(app).ok_or("还没有设置服务器地址")?;
+    let configured = server(app).ok_or_else(|| loc("还没有设置服务器地址", "Server address is not configured").to_string())?;
     let current = webview.url().map_err(|e| e.to_string())?;
     if !same_origin(&current, &configured) {
-        return Err("这个页面不能调用壳的命令".into());
+        return Err(loc("这个页面不能调用壳的命令", "This page cannot invoke shell commands").into());
     }
     Ok(configured)
 }
@@ -217,7 +337,7 @@ fn ensure_server_caller(app: &AppHandle, webview: &tauri::Webview) -> Result<Str
 fn ensure_local_caller(webview: &tauri::Webview) -> Result<(), String> {
     let current = webview.url().map_err(|e| e.to_string())?;
     if !is_local(&current) {
-        return Err("这个页面不能调用壳的命令".into());
+        return Err(loc("这个页面不能调用壳的命令", "This page cannot invoke shell commands").into());
     }
     Ok(())
 }
@@ -240,12 +360,35 @@ fn device_name() -> String {
         .unwrap_or_else(|| "Windows".into())
 }
 
-fn http() -> reqwest::Client {
+fn http_with_timeout(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .user_agent(concat!("Ardelva-Windows/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("HTTP 客户端初始化失败")
+}
+
+fn http() -> reqwest::Client {
+    http_with_timeout(Duration::from_secs(15))
+}
+
+/// 触发托盘的退出或更换服务器：若当前有进行中的通话/录音且主窗口在服务器页面上，先交由网页弹确认框
+fn request_guarded_action(app: &AppHandle, action: &str) -> bool {
+    if !is_busy(app) {
+        return false;
+    }
+    let (Some(w), Some(origin)) = (main_window(app), server(app)) else { return false };
+    let on_server = w.url().ok().is_some_and(|u| same_origin(&u, &origin));
+    if !on_server {
+        clear_busy(app);
+        return false;
+    }
+    show_main(app);
+    let _ = w.eval(format!(
+        "window.dispatchEvent(new CustomEvent('ardelva-shell-action',{{detail:{}}}))",
+        serde_json::to_string(action).unwrap()
+    ));
+    true
 }
 
 // MARK: 命令
@@ -272,7 +415,7 @@ fn shell_get_server(app: AppHandle, webview: tauri::Webview) -> Result<Option<St
     Ok(server(&app))
 }
 
-/// 连接页：检查地址上确实是 Ardelva 服务器（/api/health），保存后打开它
+/// 连接页 / 离线页：检查地址上确实是 Ardelva 服务器（/api/health），保存后打开它
 #[tauri::command]
 async fn shell_set_server(app: AppHandle, webview: tauri::Webview, url: String) -> Result<String, String> {
     ensure_local_caller(&webview)?;
@@ -281,11 +424,11 @@ async fn shell_set_server(app: AppHandle, webview: tauri::Webview, url: String) 
         .get(format!("{origin}/api/health"))
         .send()
         .await
-        .map_err(|e| format!("连不上服务器：{e}"))?;
+        .map_err(|e| format!("{}{e}", loc("连不上服务器：", "Can't reach server: ")))?;
     let ok = res.status().is_success()
         && res.json::<serde_json::Value>().await.ok().and_then(|v| v.get("ok").and_then(|b| b.as_bool())) == Some(true);
     if !ok {
-        return Err("这个地址不是 Ardelva 服务器".into());
+        return Err(loc("这个地址不是 Ardelva 服务器", "This URL is not an Ardelva server").into());
     }
     {
         let state = app.state::<Shell>();
@@ -315,7 +458,7 @@ pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
                 serde_json::to_string(path).unwrap()
             ));
         }
-        // 窗口里不是服务器网页（比如在连接页）：直接打开那个地址
+        // 窗口里不是服务器网页（比如在连接页/离线页）：直接打开那个地址
         _ => {
             if let Ok(url) = Url::parse(&server).and_then(|u| u.join(path)) {
                 if same_origin(&url, &server) {
@@ -323,6 +466,18 @@ pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
                 }
             }
         }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// 来电 Toast 点「拒绝」时通知网页同步拒接
+pub(crate) fn decline_call_in_page(app: &AppHandle, meeting_id: &str) {
+    let (Some(w), Some(server)) = (main_window(app), server(app)) else { return };
+    if w.url().ok().is_some_and(|current| same_origin(&current, &server)) {
+        let _ = w.eval(format!(
+            "window.dispatchEvent(new CustomEvent('ardelva-shell-call-decline',{{detail:{}}}))",
+            serde_json::to_string(meeting_id).unwrap()
+        ));
     }
 }
 
@@ -336,13 +491,66 @@ fn shell_notify(app: AppHandle, webview: tauri::Webview, title: String, body: St
 
 /// 团队 Huddle 来电高优先级提醒：任务栏闪烁提醒并弹出长驻来电 Toast，点了直达对应会话
 #[tauri::command]
-fn shell_call_alert(app: AppHandle, webview: tauri::Webview, title: String, body: String, path: Option<String>) -> Result<(), String> {
+fn shell_call_alert(
+    app: AppHandle,
+    webview: tauri::Webview,
+    title: String,
+    body: String,
+    path: Option<String>,
+    meeting_id: Option<String>,
+) -> Result<(), String> {
     let _ = ensure_server_caller(&app, &webview)?;
     let safe_path = site_path(path.as_deref()).map(str::to_string);
     if let Some(w) = main_window(&app) {
         let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
     }
-    device::notify_call(&app, &title, &body, safe_path)
+    device::notify_call(&app, &title, &body, safe_path, meeting_id.filter(|s| !s.trim().is_empty()))
+}
+
+/// 来电被接听、拒绝或挂断后停止任务栏闪烁
+#[tauri::command]
+fn shell_call_dismiss(
+    app: AppHandle,
+    webview: tauri::Webview,
+    meeting_id: Option<String>,
+) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    let _ = meeting_id;
+    clear_attention(&app);
+    Ok(())
+}
+
+/// 从应用内「设置」进入壳内置的「更换服务器」页
+#[tauri::command]
+fn shell_change_server(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    clear_busy(&app);
+    show_main(&app);
+    if let Some(w) = main_window(&app) {
+        w.navigate(local_url("index.html?change=1")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 网页同步当前是否处于通话/录音状态，用于托盘「退出」与「更换服务器」二次确认保护
+#[tauri::command]
+fn shell_busy(app: AppHandle, webview: tauri::Webview, busy: bool, reason: Option<String>) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    *app.state::<Shell>().busy_reason.lock().unwrap() = if busy {
+        Some(reason.unwrap_or_default())
+    } else {
+        None
+    };
+    Ok(())
+}
+
+/// 用户在通话/录音确认框里点击确认退出后结束进程
+#[tauri::command]
+fn shell_quit(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    clear_busy(&app);
+    app.exit(0);
+    Ok(())
 }
 
 /// 服务器交给这台设备的工具调用，返回给模型的结果文字
@@ -360,27 +568,47 @@ struct RedeemResponse {
     error: Option<String>,
 }
 
+fn dispatch_auth_error(w: &WebviewWindow, message: &str) {
+    let _ = w.eval(format!(
+        "window.dispatchEvent(new CustomEvent('ardelva-shell-auth-error',{{detail:{}}}))",
+        serde_json::to_string(message).unwrap()
+    ));
+}
+
 async fn redeem(app: AppHandle, code: String) -> Result<(), String> {
-    let pending = app.state::<Shell>().pending.lock().unwrap().take().ok_or("没有进行中的登录，请在 App 里重新点登录")?;
+    let pending = app
+        .state::<Shell>()
+        .pending
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| loc("没有进行中的登录，请在 App 里重新点登录", "No pending sign-in found. Please click Sign in again in the app.").to_string())?;
     let res = http()
         .post(format!("{}/auth/redeem", pending.server))
         .json(&serde_json::json!({ "code": code, "verifier": pending.verifier, "name": device_name(), "platform": "windows" }))
         .send()
         .await
-        .map_err(|e| format!("兑换登录失败：{e}"))?;
-    let body: RedeemResponse = res.json().await.map_err(|e| format!("兑换登录失败：{e}"))?;
-    let token = body.token.ok_or_else(|| body.error.unwrap_or_else(|| "兑换登录失败".into()))?;
-    let w = main_window(&app).ok_or("主窗口不在")?;
+        .map_err(|e| format!("{}{e}", loc("兑换登录失败：", "Sign-in failed: ")))?;
+    let body: RedeemResponse = res
+        .json()
+        .await
+        .map_err(|e| format!("{}{e}", loc("兑换登录失败：", "Sign-in failed: ")))?;
+    let token = body
+        .token
+        .ok_or_else(|| body.error.unwrap_or_else(|| loc("兑换登录失败", "Sign-in failed").into()))?;
+    let w = main_window(&app).ok_or_else(|| loc("主窗口不在", "Main window unavailable").to_string())?;
     // 只往服务器那个源的页面里写令牌
     let current = w.url().map_err(|e| e.to_string())?;
     if !same_origin(&current, &pending.server) {
-        return Err("窗口里打开的不是服务器网页".into());
+        return Err(loc("窗口里打开的不是服务器网页", "Active window is not on the configured server").into());
     }
+    let fail_msg = loc("登录失败，请重试", "Sign-in failed. Please try again.");
     let js = format!(
-        r#"if(location.origin==={})fetch('/api/me',{{headers:{{authorization:'Bearer '+{},'x-ardelva-browser':'1'}},redirect:'error',cache:'no-store'}}).then(r=>{{if(!r.ok)throw Error();localStorage.removeItem('ardelva.token');localStorage.removeItem('ardelva.signedOut');location.replace({})}}).catch(()=>alert('登录失败，请重试'))"#,
+        r#"if(location.origin==={})fetch('/api/me',{{headers:{{authorization:'Bearer '+{},'x-ardelva-browser':'1'}},redirect:'error',cache:'no-store'}}).then(r=>{{if(!r.ok)throw Error();localStorage.removeItem('ardelva.token');localStorage.removeItem('ardelva.signedOut');location.replace({})}}).catch(()=>window.dispatchEvent(new CustomEvent('ardelva-shell-auth-error',{{detail:{}}})))"#,
         serde_json::to_string(&current.origin().ascii_serialization()).unwrap(),
         serde_json::to_string(&token).unwrap(),
-        serde_json::to_string(&pending.return_to).unwrap()
+        serde_json::to_string(&pending.return_to).unwrap(),
+        serde_json::to_string(fail_msg).unwrap()
     );
     w.eval(&js).map_err(|e| e.to_string())
 }
@@ -397,7 +625,7 @@ fn handle_deep_link(app: &AppHandle, url: &Url) {
     tauri::async_runtime::spawn(async move {
         if let Err(e) = redeem(app.clone(), code).await {
             if let Some(w) = main_window(&app) {
-                let _ = w.eval(format!("alert({})", serde_json::to_string(&e).unwrap()));
+                dispatch_auth_error(&w, &e);
             }
         }
     });
@@ -406,14 +634,24 @@ fn handle_deep_link(app: &AppHandle, url: &Url) {
 // MARK: 托盘
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "打开 Ardelva", true, None::<&str>)?;
-    let reload = MenuItem::with_id(app, "reload", "重新载入", true, None::<&str>)?;
-    let server = MenuItem::with_id(app, "server", "更换服务器…", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", loc("打开 Ardelva", "Open Ardelva"), true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, "reload", loc("重新载入", "Reload"), true, None::<&str>)?;
+    let server_item = MenuItem::with_id(app, "server", loc("更换服务器…", "Change server…"), true, None::<&str>)?;
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
-    let autostart = CheckMenuItem::with_id(app, "autostart", "开机启动", true, autostart_on, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &reload, &server, &sep, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let autostart = CheckMenuItem::with_id(app, "autostart", loc("开机启动", "Launch at startup"), true, autostart_on, None::<&str>)?;
+    let tray_on = app.state::<Shell>().config.lock().unwrap().minimize_to_tray();
+    let close_tray = CheckMenuItem::with_id(
+        app,
+        "close_to_tray",
+        loc("关闭窗口时缩到托盘", "Minimize to tray on close"),
+        true,
+        tray_on,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, "quit", loc("退出", "Quit"), true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &reload, &server_item, &sep1, &autostart, &close_tray, &sep2, &quit])?;
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("缺少应用图标"))
         .tooltip("Ardelva")
@@ -433,13 +671,28 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = if on { manager.disable() } else { manager.enable() };
                 let _ = autostart.set_checked(manager.is_enabled().unwrap_or(!on));
             }
+            "close_to_tray" => {
+                let state = app.state::<Shell>();
+                let mut cfg = state.config.lock().unwrap();
+                let next = !cfg.minimize_to_tray();
+                cfg.close_to_tray = Some(next);
+                let _ = save_config(app, &cfg);
+                let _ = close_tray.set_checked(next);
+            }
             "server" => {
-                show_main(app);
-                if let Some(w) = main_window(app) {
-                    let _ = w.navigate(local_url("index.html?change=1"));
+                if !request_guarded_action(app, "change_server") {
+                    clear_busy(app);
+                    show_main(app);
+                    if let Some(w) = main_window(app) {
+                        let _ = w.navigate(local_url("index.html?change=1"));
+                    }
                 }
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                if !request_guarded_action(app, "quit") {
+                    app.exit(0);
+                }
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -473,12 +726,17 @@ pub fn run() {
             shell_set_server,
             shell_notify,
             shell_call_alert,
+            shell_call_dismiss,
+            shell_change_server,
+            shell_busy,
+            shell_quit,
             shell_device_tool
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let config = load_config(&handle);
-            if let Some(s) = &config.server {
+            let configured_server = config.server.clone().filter(|s| Url::parse(s).is_ok());
+            if let Some(s) = &configured_server {
                 allow_server(&handle, s);
             }
             *app.state::<Shell>().config.lock().unwrap() = config;
@@ -497,15 +755,47 @@ pub fn run() {
 
             create_main_window(&handle)?;
             setup_tray(&handle)?;
+            if let Some(origin) = configured_server {
+                probe_server_or_offline(handle.clone(), origin);
+            }
             device::restore_reminders(&handle);
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 关窗口只是缩到托盘，后台任务完成时还能收到通知；退出用托盘菜单
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == MAIN {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    let app = window.app_handle();
+                    let minimize = app.state::<Shell>().config.lock().unwrap().minimize_to_tray();
+                    if minimize {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let show_hint = {
+                            let state = app.state::<Shell>();
+                            let mut cfg = state.config.lock().unwrap();
+                            if !cfg.tray_hint_shown {
+                                cfg.tray_hint_shown = true;
+                                let _ = save_config(app, &cfg);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if show_hint {
+                            let _ = device::notify(
+                                app,
+                                loc("Ardelva 仍在后台运行", "Ardelva is still running in the background"),
+                                loc(
+                                    "任务通知和团队消息会继续接收，可在右下角托盘图标重新打开或退出。",
+                                    "Notifications and team messages stay active. Click the tray icon to reopen or quit.",
+                                ),
+                                None,
+                            );
+                        }
+                    } else if request_guarded_action(app, "quit") {
+                        api.prevent_close();
+                    } else {
+                        app.exit(0);
+                    }
                 }
             }
         })
@@ -541,6 +831,7 @@ mod tests {
     #[test]
     fn local_urls_are_local() {
         assert!(is_local(&local_url("index.html")));
+        assert!(is_local(&local_url("offline.html")));
         assert!(!is_local(&Url::parse("https://agent.ardelva.ai/").unwrap()));
     }
 
@@ -552,5 +843,14 @@ mod tests {
         assert_eq!(site_path(Some("/c/1\nSet-Cookie: x")), None);
         assert_eq!(site_path(Some("https://evil.example")), None);
         assert_eq!(site_path(None), None);
+    }
+
+    #[test]
+    fn detects_chinese_windows_lang_ids() {
+        assert!(is_chinese_lang_id(0x0804)); // zh-CN
+        assert!(is_chinese_lang_id(0x0404)); // zh-TW
+        assert!(is_chinese_lang_id(0x0c04)); // zh-HK
+        assert!(!is_chinese_lang_id(0x0409)); // en-US
+        assert!(!is_chinese_lang_id(0x0411)); // ja-JP
     }
 }

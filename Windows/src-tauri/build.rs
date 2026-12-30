@@ -8,6 +8,10 @@ fn main() {
             "shell_set_server",
             "shell_notify",
             "shell_call_alert",
+            "shell_call_dismiss",
+            "shell_change_server",
+            "shell_busy",
+            "shell_quit",
             "shell_device_tool",
         ]),
     ))

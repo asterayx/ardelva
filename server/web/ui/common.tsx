@@ -16,6 +16,13 @@ function onEscKey(e: KeyboardEvent) {
   escStack[escStack.length - 1].current();
 }
 
+/// 供 Android 返回手势调用：若有打开的弹窗 / 菜单 / 抽屉则关闭最顶层并返回 true
+export function dismissTopEscape(): boolean {
+  if (!escStack.length) return false;
+  escStack[escStack.length - 1].current();
+  return true;
+}
+
 /// 这一层打开期间按 Esc 调用 onClose；只有最上面一层会收到
 export function useEscape(onClose: () => void, active = true) {
   const ref = useRef(onClose);

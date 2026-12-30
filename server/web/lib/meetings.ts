@@ -10,7 +10,7 @@ import { PcmCapture, createSpeechAudioContext, speechAudio } from "./speechstrea
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
-import { shellRecording } from "./shell";
+import { registerShellBusyProvider, shellRecording, syncShellBusy } from "./shell";
 import { toast } from "../ui/common";
 
 export interface Meeting {
@@ -505,6 +505,12 @@ async function pump() {
 }
 
 if (typeof window !== "undefined") window.addEventListener("online", () => { for (const p of queue) p.notBefore = 0; void pump(); });
+
+registerShellBusyProvider("recording", () => {
+  const s = useRecorder.getState();
+  return s.meetingId || s.queued > 0 ? t("当前正在会议录音或上传音频分段") : null;
+});
+useRecorder.subscribe(() => syncShellBusy());
 
 /// 0:03:12
 export function elapsed(ms: number): string {

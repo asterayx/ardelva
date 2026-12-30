@@ -8,6 +8,7 @@ import android.os.Build;
 import android.provider.Settings;
 import android.webkit.WebView;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.app.NotificationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -30,17 +31,8 @@ import org.json.JSONObject;
  * 壳和网页之间的桥（Capacitor 插件 `ArdelvaShell`）。
  *
  * 服务器网页（只有服务器那个源）通过 `invoke({ cmd, args })` 调用壳的命令，
- * 协议见 server/PROTOCOL.md「App 壳与网页的桥接」，网页那一侧在 server/web/lib/shell.ts：
- * - `shell_login({ returnTo })`：系统浏览器（Custom Tab）走 `/auth/login?client=android` + PKCE，
- *   服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，在同源网页中立即换成 HttpOnly 会话。
- * - `shell_notify({ title, body, path })`：系统通知，点了打开 path。
- * - `shell_device_tool({ name, arguments })` → `{ value: 结果文字 }`：设备工具，见 {@link DeviceTools}。
- * - `shell_save_file({ filename, mime, base64 })` → `{ value: 文件名 }`：保存导出文件到手机 Downloads/Ardelva。
- * - `shell_print({ title })`：拉起 Android 系统打印（支持存为 PDF）。
- * - `shell_share({ title, text, url })`：拉起 Android 系统分享面板。
- * - `shell_recording({ active, title })`：启停会议录音前台服务，锁屏/切后台时保活麦克风采集。
- *
- * 内置连接页（https://localhost）只能调用 `getServer`、`setServer`。
+ * 协议见 server/PROTOCOL.md「App 壳与网页的桥接」，网页那一侧在 server/web/lib/shell.ts。
+ * 内置连接页（https://localhost）只能调用 `getServer`、`setServer`、`cancelChangeServer`。
  */
 @CapacitorPlugin(name = "ArdelvaShell")
 public class ShellPlugin extends Plugin {
@@ -99,6 +91,17 @@ public class ShellPlugin extends Plugin {
             JSObject r = new JSObject();
             r.put("server", MainActivity.savedServer(getContext()));
             call.resolve(r);
+        });
+    }
+
+    /** 取消「更换服务器」：返回此前已保存的服务器 */
+    @PluginMethod
+    public void cancelChangeServer(PluginCall call) {
+        fromPage(call, false, (s) -> {
+            call.resolve();
+            if (MainActivity.savedServer(getContext()) != null) {
+                MainActivity.restart(getContext(), false);
+            }
         });
     }
 
@@ -190,12 +193,19 @@ public class ShellPlugin extends Plugin {
                 }
                 case "shell_call_alert" -> {
                     String path = args.optString("path", "/team");
+                    String meetingId = args.optString("meetingId", "");
+                    String defaultBody = getContext().getString(R.string.incoming_call_default_body);
                     DeviceTools.notifyCall(
                         getContext(),
                         args.optString("title", "Ardelva"),
-                        args.optString("body", "收到团队通话邀请"),
-                        path.isEmpty() ? "/team" : path
+                        args.optString("body", defaultBody),
+                        path.isEmpty() ? "/team" : path,
+                        meetingId.isEmpty() ? null : meetingId
                     );
+                    call.resolve();
+                }
+                case "shell_call_dismiss" -> {
+                    DeviceTools.cancelCallNotification(getContext(), args.optString("meetingId", ""));
                     call.resolve();
                 }
                 case "shell_huddle" -> {
@@ -208,7 +218,11 @@ public class ShellPlugin extends Plugin {
                     call.resolve();
                 }
                 case "shell_audio_route" -> {
-                    String applied = HuddleCallService.setAudioRoute(getContext(), args.optString("route", "speaker"));
+                    String applied = HuddleCallService.setAudioRoute(
+                        getContext(),
+                        args.optString("route", "speaker"),
+                        args.optBoolean("preferBluetooth", false)
+                    );
                     JSObject r = new JSObject();
                     r.put("value", applied);
                     call.resolve(r);
@@ -217,6 +231,32 @@ public class ShellPlugin extends Plugin {
                     boolean active = args.optBoolean("active", false);
                     if (active) ImKeepAliveService.start(getContext(), args.optString("title", ""));
                     else ImKeepAliveService.stop(getContext());
+                    call.resolve();
+                }
+                case "shell_theme" -> {
+                    MainActivity act = activity();
+                    if (act != null) act.applySystemBarsTheme(args.optBoolean("dark", false));
+                    call.resolve();
+                }
+                case "shell_change_server" -> {
+                    call.resolve();
+                    MainActivity.restart(getContext(), true);
+                }
+                case "shell_request_notifications" -> {
+                    MainActivity act = activity();
+                    if (act != null) act.askNotificationPermission();
+                    call.resolve();
+                }
+                case "shell_notification_status" -> {
+                    boolean granted = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+                    JSObject status = new JSObject();
+                    status.put("granted", granted);
+                    JSObject r = new JSObject();
+                    r.put("value", status);
+                    call.resolve(r);
+                }
+                case "shell_open_notification_settings" -> {
+                    openNotificationSettings();
                     call.resolve();
                 }
                 case "shell_push_info" -> {
@@ -230,6 +270,27 @@ public class ShellPlugin extends Plugin {
         });
     }
 
+    private void openNotificationSettings() {
+        Context ctx = getContext();
+        Intent intent = new Intent();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+        } else {
+            intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", ctx.getPackageName(), null));
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", ctx.getPackageName(), null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(fallback);
+        }
+    }
+
     private static final String KEY_FCM_TOKEN = "fcmToken";
     private static final String KEY_SELFHOST_INSTALL_ID = "selfhostInstallId";
     private static volatile ShellPlugin activeInstance;
@@ -238,7 +299,7 @@ public class ShellPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = this;
-        // R3-P1-03：冷启动点击系统通知（含 FCM 后台/杀死态派发的 assistant_inbox / im / call_invite）直达目标站内路径
+        // 若冷启动在 MainActivity.onCreate 未走 DOCUMENT_START_SCRIPT 消费，这里兜底打开目标站内路径
         Intent launch = getActivity() == null ? null : getActivity().getIntent();
         String initialPath = consumeIntentOpenPath(launch);
         if (initialPath != null) openInPage(initialPath);
@@ -250,7 +311,7 @@ public class ShellPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    private static String consumeIntentOpenPath(Intent intent) {
+    static String consumeIntentOpenPath(Intent intent) {
         if (intent == null) return null;
         String resolved = Shell.intentOpenPath(
             intent.getStringExtra(MainActivity.EXTRA_OPEN_PATH),
@@ -269,6 +330,25 @@ public class ShellPlugin extends Plugin {
             intent.removeExtra("inboxId");
         }
         return resolved;
+    }
+
+    /** 来电通知栏点击「拒绝」按钮时通知正在运行的 WebView 同步拒接 */
+    static void dispatchCallDecline(String meetingId) {
+        if (meetingId == null || meetingId.trim().isEmpty()) return;
+        ShellPlugin plugin = activeInstance;
+        if (plugin == null || plugin.getBridge() == null) return;
+        plugin.getBridge().executeOnMainThread(() -> {
+            MainActivity act = plugin.activity();
+            WebView wv = plugin.getBridge() == null ? null : plugin.getBridge().getWebView();
+            if (act == null || wv == null) return;
+            String server = act.server();
+            if (server != null && server.equals(Shell.originOf(wv.getUrl()))) {
+                wv.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('ardelva-shell-call-decline',{detail:" + Shell.js(meetingId.trim()) + "}))",
+                    null
+                );
+            }
+        });
     }
 
     /** Play 构建写入 FCM 令牌后自动返回 fcm 通道；非 GMS / 国产机返回持久化 selfhost 安装 ID */
@@ -325,7 +405,7 @@ public class ShellPlugin extends Plugin {
             return;
         }
         if ("call_invite".equals(kind)) {
-            if (DeviceTools.isCallHandled(meetingId)) {
+            if (DeviceTools.isCallHandled(context, meetingId)) {
                 return;
             }
             String target = path;
@@ -334,7 +414,8 @@ public class ShellPlugin extends Plugin {
                 String video = "direct_video".equals(data.get("callKind")) ? "1" : "0";
                 target = path + sep + "acceptMeeting=" + Uri.encode(meetingId) + "&video=" + video;
             }
-            DeviceTools.notifyCallSilently(context, title, body.isEmpty() ? "收到团队通话邀请" : body, target, meetingId);
+            String defaultBody = DeviceTools.str(context, R.string.incoming_call_default_body, "收到团队通话邀请");
+            DeviceTools.notifyCallSilently(context, title, body.isEmpty() ? defaultBody : body, target, meetingId);
             return;
         }
         DeviceTools.notifySilently(context, title, body, path);
@@ -430,7 +511,7 @@ public class ShellPlugin extends Plugin {
         String returnTo = p.getString(KEY_PENDING_RETURN, "/");
         p.edit().remove(KEY_PENDING_VERIFIER).remove(KEY_PENDING_SERVER).remove(KEY_PENDING_RETURN).apply();
         if (verifier == null || server == null) {
-            alert("没有进行中的登录，请在 App 里重新点登录");
+            dispatchAuthError(getContext().getString(R.string.auth_no_pending));
             return;
         }
         String token;
@@ -444,13 +525,15 @@ public class ShellPlugin extends Plugin {
             JSONObject json = new JSONObject(res.body);
             token = json.optString("token", "");
             if (token.isEmpty()) {
-                alert(json.optString("error", "兑换登录失败"));
+                dispatchAuthError(json.optString("error", getContext().getString(R.string.auth_redeem_failed)));
                 return;
             }
         } catch (Exception e) {
-            alert("兑换登录失败：" + e.getMessage());
+            String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+            dispatchAuthError(getContext().getString(R.string.auth_redeem_failed_detail, msg));
             return;
         }
+        String failMsg = getContext().getString(R.string.auth_failed_retry);
         // 只往服务器那个源的页面里写令牌；页面还没加载好（冷启动）时稍后再试
         String js =
             "(function(){if(location.origin!==" +
@@ -460,7 +543,9 @@ public class ShellPlugin extends Plugin {
             ",'x-ardelva-browser':'1'},redirect:'error',cache:'no-store'}).then(r=>{if(!r.ok)throw Error();" +
             "localStorage.removeItem('ardelva.token');localStorage.removeItem('ardelva.signedOut');location.replace(" +
             Shell.js(returnTo) +
-            ");}).catch(()=>alert('登录失败，请重试'));return true})()";
+            ");}).catch(()=>window.dispatchEvent(new CustomEvent('ardelva-shell-auth-error',{detail:" +
+            Shell.js(failMsg) +
+            "})));return true})()";
         evalUntilTrue(js, 20);
     }
 
@@ -495,8 +580,9 @@ public class ShellPlugin extends Plugin {
             });
     }
 
-    private void alert(String message) {
-        getBridge().executeOnMainThread(() -> getBridge().getWebView().evaluateJavascript("alert(" + Shell.js(message) + ")", null));
+    private void dispatchAuthError(String message) {
+        String js = "window.dispatchEvent(new CustomEvent('ardelva-shell-auth-error',{detail:" + Shell.js(message) + "}))";
+        getBridge().executeOnMainThread(() -> getBridge().getWebView().evaluateJavascript(js, null));
     }
 
     // MARK: HTTP
