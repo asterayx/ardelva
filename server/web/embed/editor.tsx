@@ -26,7 +26,7 @@ import { Dictation } from "../ui/notes/dictation";
 import { nativeDictation, speechHooks } from "./nativeSpeech";
 import { ToastHost, toast } from "../ui/common";
 import { FormatBar } from "../ui/notes/FormatBar";
-import { t } from "../lib/i18n";
+import { initI18n, lang, t } from "../lib/i18n";
 
 installFetchShim();
 // 笔记里嵌入的表格（```view 块）：数据由 App 转给服务器取；点「打开表格」、关联的行交给 App
@@ -324,7 +324,9 @@ document.addEventListener("selectionchange", () => {
   post("domSelected", { on });
 });
 
-createRoot(document.getElementById("root")!).render(<App />);
+const mount = () => createRoot(document.getElementById("root")!).render(<App />);
+if (lang === "en") void initI18n().then(mount);
+else mount();
 
 Object.assign(window, {
   ardelva: {

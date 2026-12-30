@@ -206,25 +206,27 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   };
 
   // 快捷键（同 Google 日历）
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || typingTarget(e) || document.querySelector(".modal-scrim, .ctx-menu")) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (key === "d") setView("day");
+    else if (key === "w") setView("week");
+    else if (key === "m") setView("month");
+    else if (key === "t") setAnchor(startOfDay(Date.now()));
+    else if (key === "j" || key === "n" || key === "ArrowRight") step(1);
+    else if (key === "k" || key === "p" || key === "ArrowLeft") step(-1);
+    else if (key === "?") setHelp(true);
+    else if (key === "Escape" && open) setOpen(null);
+    else return;
+    e.preventDefault();
+  };
   useEffect(() => {
     if (compact) return;
-    const k = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typingTarget(e) || document.querySelector(".modal-scrim, .ctx-menu")) return;
-      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (key === "d") setView("day");
-      else if (key === "w") setView("week");
-      else if (key === "m") setView("month");
-      else if (key === "t") setAnchor(startOfDay(Date.now()));
-      else if (key === "j" || key === "n" || key === "ArrowRight") step(1);
-      else if (key === "k" || key === "p" || key === "ArrowLeft") step(-1);
-      else if (key === "?") setHelp(true);
-      else if (key === "Escape" && open) setOpen(null);
-      else return;
-      e.preventDefault();
-    };
+    const k = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  });
+  }, [compact]);
 
   const side = !narrow();
   const panel = open && setup && (
@@ -407,26 +409,42 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
     return Math.max(0, i);
   };
 
-  // 拖动：挪日程 / 拉长缩短
+  // 拖动：挪日程 / 拉长缩短（只在拖动开始/结束时绑定一次全局监听，避免每像素拆装）
+  const dragActive = !!drag;
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const dragHandlersRef = useRef<{ preview: typeof preview; onOpen: typeof onOpen; onMove: typeof onMove }>(null as never);
   useEffect(() => {
-    if (!drag) return;
+    if (!dragActive) return;
     const mv = (e: PointerEvent) => {
-      const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
-      setDrag({ ...drag, dx, dy, moved: drag.moved || Math.abs(dx) > 4 || Math.abs(dy) > 4 });
+      const cur = dragRef.current;
+      if (!cur) return;
+      const dx = e.clientX - cur.x0, dy = e.clientY - cur.y0;
+      setDrag({ ...cur, dx, dy, moved: cur.moved || Math.abs(dx) > 4 || Math.abs(dy) > 4 });
     };
     const up = (e: PointerEvent) => {
+      const cur = dragRef.current;
       setDrag(null);
-      if (!drag.moved) { onOpen(drag.ev); return; }
-      const p = preview(drag, e.clientX);
-      if (p) onMove(drag.ev, p.start, p.end);
+      if (!cur) return;
+      const { preview: pv, onOpen: openFn, onMove: moveFn } = dragHandlersRef.current;
+      if (!cur.moved) { openFn(cur.ev); return; }
+      const p = pv(cur, e.clientX);
+      if (p) moveFn(cur.ev, p.start, p.end);
       else toast(t("换时段内请切到日视图调整时间。"));
     };
+    const cancel = () => setDrag(null);
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setDrag(null); };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
     window.addEventListener("keydown", esc);
-    return () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc); };
-  });
+    return () => {
+      window.removeEventListener("pointermove", mv);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [dragActive]);
 
   /// 拖动中的日程挪到哪里
   const preview = (d: Drag, clientX?: number): { start: number; end: number } | null => {
@@ -452,6 +470,7 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
     if (start == null) return null;
     return {start,end:start+d.ev.end-d.ev.start};
   };
+  dragHandlersRef.current = { preview, onOpen, onMove };
   const moving = drag ? preview(drag) : null;
   const shownTimed = moving && drag ? timed.map((e) => (e.id === drag.ev.id ? { ...e, ...moving } : e)) : timed;
 

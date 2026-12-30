@@ -2,7 +2,7 @@ import { ConfigSections } from "../ui/ConfigEditors";
 import { categories } from "../lib/presets";
 import {useEffect,useState} from "react";
 import {api} from "../lib/api";
-import { t } from "../lib/i18n";
+import { initI18n, lang, t } from "../lib/i18n";
 import {type CalEvent, type CalSetup} from "../lib/calendar";
 import {defaultPrefs} from "../../src/calendar/slots";
 import {CalendarPage,EventDialog,newEventFromDraft} from "../ui/Calendar";
@@ -171,7 +171,9 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const mount = () => createRoot(document.getElementById("root")!).render(<App />);
+if (lang === "en") void initI18n().then(mount);
+else mount();
 
 /// 服务器推来的变化（和 web/lib/sync.ts 里同名的事件一样处理）
 const bump = (key: "memoryVersion" | "tasksVersion" | "calendarVersion" | "mailVersion" | "meetingsVersion" | "configVersion") =>

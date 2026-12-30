@@ -185,24 +185,25 @@ function orderedPath(item: TreeNode, doc: EditorState["doc"]): number[] {
 
 class CheckboxWidget extends WidgetType {
   constructor(readonly checked: boolean, readonly pos: number) { super(); }
-  eq(o: CheckboxWidget) { return o.checked === this.checked && o.pos === this.pos; }
+  eq(o: CheckboxWidget) { return o.checked === this.checked; }
   toDOM(view: EditorView) {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.className = "cm-task";
     box.checked = this.checked;
     // 读屏软件读出这条待办的内容（去掉日期、优先级这些标记）
-    const line = view.state.doc.lineAt(this.pos).text;
+    const line = view.state.doc.lineAt(Math.min(this.pos, view.state.doc.length)).text;
     box.setAttribute("aria-label", parseTaskLine(line)?.text.trim() || tr("完成"));
     box.addEventListener("mousedown", (e) => e.preventDefault());
     box.addEventListener("click", (e) => {
       // 不让浏览器自己切换勾选状态：重复待办在上面插入新行后，这个位置的勾选框仍是「未完成」，由文档决定
       e.preventDefault();
-      // 按 Obsidian Tasks 的规则：完成时加 ✅ 日期，有 🔁 的在上面生成下一次
-      const l = view.state.doc.lineAt(this.pos);
+      // 用实时 DOM 位置而非构造时快照 pos，避免上方打字后销毁重建所有下方复选框
+      const livePos = view.posAtDOM(box);
+      const l = view.state.doc.lineAt(livePos);
       const res = parseTaskLine(l.text) ? toggleTask(l.text, 0, todayStr()) : null;
       if (res) view.dispatch({ changes: { from: l.from, to: l.to, insert: res.text }, userEvent: "input.task" });
-      else view.dispatch({ changes: { from: this.pos + 1, to: this.pos + 2, insert: this.checked ? " " : "x" } });
+      else view.dispatch({ changes: { from: livePos + 1, to: livePos + 2, insert: this.checked ? " " : "x" } });
     });
     return box;
   }
@@ -215,8 +216,12 @@ const FIELD_TITLE: Record<DateField, string> = { due: "到期：{date}", schedul
 
 /// 待办里的日期：显示成小标签（今天 / 明天 / 12月10日 周四），过期标红；点到期、计划、开始日期弹出日期选择器
 class TaskDateWidget extends WidgetType {
-  constructor(readonly field: DateField, readonly date: string, readonly done: boolean, readonly from: number, readonly to: number) { super(); }
-  eq(o: TaskDateWidget) { return o.field === this.field && o.date === this.date && o.done === this.done && o.from === this.from && o.to === this.to; }
+  readonly rawLen: number;
+  constructor(readonly field: DateField, readonly date: string, readonly done: boolean, from: number, to: number) {
+    super();
+    this.rawLen = to - from;
+  }
+  eq(o: TaskDateWidget) { return o.field === this.field && o.date === this.date && o.done === this.done && o.rawLen === this.rawLen; }
   toDOM(view: EditorView) {
     const today = todayStr();
     const el = document.createElement("span");
@@ -233,9 +238,11 @@ class TaskDateWidget extends WidgetType {
       el.addEventListener("click", (e) => {
         e.preventDefault();
         pickDate(el, this.date, (v) => {
+          const liveFrom = view.posAtDOM(el);
+          const liveTo = Math.min(view.state.doc.length, liveFrom + this.rawLen);
           // 去掉时连同前面的空格
-          const from = !v && view.state.sliceDoc(this.from - 1, this.from) === " " ? this.from - 1 : this.from;
-          view.dispatch({ changes: { from, to: this.to, insert: v ? `${FIELD_SIGN[this.field]} ${v}` : "" }, userEvent: "input.task" });
+          const from = !v && liveFrom > 0 && view.state.sliceDoc(liveFrom - 1, liveFrom) === " " ? liveFrom - 1 : liveFrom;
+          view.dispatch({ changes: { from, to: liveTo, insert: v ? `${FIELD_SIGN[this.field]} ${v}` : "" }, userEvent: "input.task" });
         });
       });
     }
@@ -515,7 +522,7 @@ export function calloutStyle(type: string): { icon: string; color: string; name:
 
 class CalloutTitleWidget extends WidgetType {
   constructor(readonly type: string, readonly title: string, readonly fold: "" | "open" | "closed", readonly pos: number) { super(); }
-  eq(o: CalloutTitleWidget) { return o.type === this.type && o.title === this.title && o.fold === this.fold && o.pos === this.pos; }
+  eq(o: CalloutTitleWidget) { return o.type === this.type && o.title === this.title && o.fold === this.fold; }
   toDOM(view: EditorView) {
     const st = calloutStyle(this.type);
     const s = document.createElement("span");
@@ -529,7 +536,12 @@ class CalloutTitleWidget extends WidgetType {
       b.className = "cm-callout-fold";
       b.textContent = this.fold === "closed" ? "▸" : "▾";
       b.title = this.fold === "closed" ? tr("展开") : tr("收起");
-      b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); view.dispatch({ effects: toggleCallout.of(this.pos) }); });
+      b.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const lineFrom = view.state.doc.lineAt(view.posAtDOM(s)).from;
+        view.dispatch({ effects: toggleCallout.of(lineFrom) });
+      });
       s.prepend(b);
     }
     return s;

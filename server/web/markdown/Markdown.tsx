@@ -50,7 +50,8 @@ function useKatex(need: boolean): RehypePlugin | null {
   useEffect(() => {
     if (!need || katex) return;
     let live = true;
-    katexLoading ??= import("rehype-katex").then((m) => { katex = m.default; }, () => { katexLoading = null; });
+    katexLoading ??= Promise.all([import("rehype-katex"), import("katex/dist/katex.min.css")])
+      .then(([m]) => { katex = m.default; }, () => { katexLoading = null; });
     void katexLoading.then(() => { if (live && katex) bump((n) => n + 1); });
     return () => { live = false; };
   }, [need]);

@@ -116,7 +116,6 @@ body {
   line-height: var(--lh-normal);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
   /* chws：两个全角标点挨着时收掉中间一半空白（字体里没有这个特性时不起作用） */
   font-feature-settings: "kern", "liga", "chws";
 }

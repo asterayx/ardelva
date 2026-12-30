@@ -10,6 +10,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 /// 设置或附件变了，重新排版实时预览与块级组件
 export const refreshPreview = StateEffect.define<null>();
 import katex from "katex";
+import "katex/dist/katex.min.css";
 import { createRoot, type Root } from "react-dom/client";
 import { createElement } from "react";
 import { Markdown,MarkdownHost } from "../../markdown/Markdown";
@@ -22,9 +23,9 @@ import { Tables, useTablesVersion } from "../../lib/tables";
 import { plainCell } from "../../../src/tables/cells";
 import { viewSource, tableViewSpec } from "../../../src/views/protocol";
 import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
-import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
+import { jotActions, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
-import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, resolveNoteFast, useNotes, type NoteMeta } from "../../lib/notes";
 import { CodePreviewCard, HtmlCard, InlineSvgFigure, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
 import { cellToEditorText, deleteCol, deleteRow, insertCol, insertRow, MAX_PASTE_CELLS, MAX_PASTE_COLS, MAX_PASTE_ROWS, moveCol, parseTable, parseTsvGridResult, setAlign, setCellMultiline, splitRow, tableMarkdown, tryPasteTabularGrid, type ParsedGridResult, type PasteLimitReason } from "../../../src/notes/table";
@@ -474,9 +475,7 @@ async function embedContent(link: string, from: NoteMeta | null, depth: number):
   const hash = link.indexOf("#");
   const target = (hash >= 0 ? link.slice(0, hash) : link).trim();
   const sub = hash >= 0 ? link.slice(hash + 1) : undefined;
-  const notes = Object.values(useNotes.getState().notes);
-  const hit = resolveLink(target, notes.filter((n) => n.kind === "md").map((n) => n.path), from?.path);
-  const n = hit ? notes.find((x) => x.path === hit) : undefined;
+  const n = resolveNoteFast(useNotes.getState().notes, target, from?.path);
   if (!n) return null;
   const r = await NotesAPI.read(n.id);
   const part = extractSubpath(r.content ?? "", sub);
@@ -486,10 +485,7 @@ async function embedContent(link: string, from: NoteMeta | null, depth: number):
 
 function resolveEmbedTargetKey(link: string, host: NoteMeta | null, o: LiveOptions): string {
   const target = link.split("#")[0].trim();
-  const all = o.library ? o.library.list() : Object.values(useNotes.getState().notes);
-  const mds = all.filter((n) => n.kind === "md");
-  const hitPath = resolveLink(target, mds.map((n) => n.path), host?.path);
-  const hit = hitPath ? mds.find((x) => x.path === hitPath) : undefined;
+  const hit = resolveNoteFast(o.library ? o.library.list() : useNotes.getState().notes, target, host?.path);
   return hit ? `${hit.id}:${hit.rev}` : "missing";
 }
 
@@ -1490,7 +1486,7 @@ class JotActionsWidget extends WidgetType {
   toDOM() {
     const box = document.createElement("span");
     box.className = "cm-jot-actions";
-    for (const a of JOT_ACTIONS) {
+    for (const a of jotActions()) {
       const b = document.createElement("button");
       b.textContent = tl(a.label);
       b.title = tl(a.hint);

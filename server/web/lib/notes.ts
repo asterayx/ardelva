@@ -1,4 +1,4 @@
-import { sha256Hex } from "../../src/notes/paths";
+import { sha256Hex, baseName as pathBaseName, isMarkdown as pathIsMarkdown, linkKey as pathLinkKey, parentDir as pathParentDir, pathKey } from "../../src/notes/paths";
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
@@ -12,6 +12,8 @@ interface NotesState {
   notes: Record<string, NoteMeta>;
   seq: number;
   version: number;
+  /// 若最近一次 apply 仅更新了单篇已有笔记的正文/修订号（未改动路径、标题、类型、图标或增删），记录该笔记 id 以便编辑器跳过冗余的全量预览重建
+  lastApplyOnlyId: string | null;
   loaded: boolean;
   error: string | null;
   refresh(): Promise<void>;
@@ -25,6 +27,7 @@ export const useNotes = create<NotesState>((set, get) => ({
   notes: {},
   seq: 0,
   version: 0,
+  lastApplyOnlyId: null,
   loaded: false,
   error: null,
   async refresh() {
@@ -59,23 +62,111 @@ export const useNotes = create<NotesState>((set, get) => ({
     const prev = get().notes;
     const notes = { ...prev };
     let changed = false;
+    let onlyId: string | null = null;
+    let contentOnlySingle = true;
     for (const n of list) {
-      if (notes[n.id]?.seq > n.seq) continue;
+      const old = notes[n.id];
+      if (old && old.seq > n.seq) continue;
       if (n.deleted) {
-        if (n.id in notes) { delete notes[n.id]; changed = true; }
+        if (n.id in notes) {
+          delete notes[n.id];
+          changed = true;
+          contentOnlySingle = false;
+        }
       } else {
+        const sameMeta = !!old && old.path === n.path && old.kind === n.kind && old.title === n.title && old.icon === n.icon;
+        if (!sameMeta || (onlyId !== null && onlyId !== n.id)) contentOnlySingle = false;
+        else onlyId = n.id;
         notes[n.id] = n;
         changed = true;
       }
     }
-    if (changed) set((s) => ({ notes, version: s.version + 1 }));
+    if (changed) set((s) => ({ notes, version: s.version + 1, lastApplyOnlyId: contentOnlySingle ? onlyId : null }));
   },
 }));
+
+interface NoteLookupIndex {
+  mdByPathKey: Map<string, NoteMeta>;
+  mdByLinkKey: Map<string, NoteMeta[]>;
+  fileByPath: Map<string, NoteMeta>;
+  fileByBase: Map<string, NoteMeta>;
+}
+const noteIndexCache = new WeakMap<object, NoteLookupIndex>();
+
+function getNoteIndex(source: Record<string, NoteMeta> | NoteMeta[]): NoteLookupIndex {
+  const cached = noteIndexCache.get(source);
+  if (cached) return cached;
+  const mdByPathKey = new Map<string, NoteMeta>();
+  const mdByLinkKey = new Map<string, NoteMeta[]>();
+  const fileByPath = new Map<string, NoteMeta>();
+  const fileByBase = new Map<string, NoteMeta>();
+  const list = Array.isArray(source) ? source : Object.values(source);
+  for (const n of list) {
+    if (n.deleted) continue;
+    if (n.kind === "md") {
+      const pk = pathKey(n.path);
+      if (!mdByPathKey.has(pk)) mdByPathKey.set(pk, n);
+      const lk = pathLinkKey(n.path);
+      const bucket = mdByLinkKey.get(lk);
+      if (bucket) bucket.push(n);
+      else mdByLinkKey.set(lk, [n]);
+    } else if (n.kind === "file") {
+      const lp = n.path.toLowerCase();
+      if (!fileByPath.has(lp)) fileByPath.set(lp, n);
+      const lb = pathBaseName(n.path).toLowerCase();
+      if (!fileByBase.has(lb)) fileByBase.set(lb, n);
+    }
+  }
+  const index: NoteLookupIndex = { mdByPathKey, mdByLinkKey, fileByPath, fileByBase };
+  noteIndexCache.set(source, index);
+  return index;
+}
+
+/// O(1) 笔记双链解析（与 resolveLink 语义一致，按 notes 对象引用 WeakMap 缓存索引，避免编辑器每次按键 O(N) 扫描全库）
+export function resolveNoteFast(source: Record<string, NoteMeta> | NoteMeta[], target: string, from?: string): NoteMeta | null {
+  const t = target.replace(/^\/+/, "");
+  if (!t) return null;
+  const idx = getNoteIndex(source);
+  const withExt = pathIsMarkdown(t) ? t : `${t}.md`;
+  const exact = idx.mdByPathKey.get(pathKey(withExt)) ?? idx.mdByPathKey.get(pathKey(t));
+  if (exact) return exact;
+  const hits = idx.mdByLinkKey.get(pathLinkKey(t));
+  if (!hits || !hits.length) return null;
+  if (hits.length === 1) return hits[0];
+  const dir = from ? pathParentDir(from) : "";
+  let best = hits[0];
+  let bestSame = pathParentDir(best.path) === dir ? 1 : 0;
+  let bestDepth = best.path.split("/").length;
+  for (let i = 1; i < hits.length; i++) {
+    const cur = hits[i];
+    const same = pathParentDir(cur.path) === dir ? 1 : 0;
+    const depth = cur.path.split("/").length;
+    if (same > bestSame || (same === bestSame && (depth < bestDepth || (depth === bestDepth && cur.path.length < best.path.length)))) {
+      best = cur;
+      bestSame = same;
+      bestDepth = depth;
+    }
+  }
+  return best;
+}
+
+/// O(1) 附件文件查找（先按完整路径小写，再按文件名小写）
+export function findFileFast(source: Record<string, NoteMeta> | NoteMeta[], target: string): NoteMeta | null {
+  if (!target) return null;
+  const idx = getNoteIndex(source);
+  const k = target.toLowerCase();
+  const exact = idx.fileByPath.get(k);
+  if (exact) return exact;
+  const tail = k.split("/").pop();
+  return tail ? (idx.fileByBase.get(tail) ?? null) : null;
+}
 
 /// 对话关联的那篇笔记现在的 id：笔记删掉后又在同一路径新建了（比如今天的手帐），按路径找到新的那篇
 export function subjectNoteId(subject: { id: string; path: string }): string {
   const notes = useNotes.getState().notes;
   if (notes[subject.id]) return subject.id;
+  const hit = resolveNoteFast(notes, subject.path);
+  if (hit && hit.path.toLowerCase() === subject.path.toLowerCase()) return hit.id;
   const k = subject.path.toLowerCase();
   return Object.values(notes).find((n) => n.path.toLowerCase() === k)?.id ?? subject.id;
 }

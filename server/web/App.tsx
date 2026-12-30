@@ -3,7 +3,6 @@ import {listenForAlerts} from "./lib/planAlerts";
 import { useOriginMismatch } from "./ui/OriginNotice";
 import {toast as showPlanReminder} from "./ui/common";
 import { isAdmin } from "../src/org/model";
-import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Link, Redirect, Route, Switch, useLocation } from "wouter";
 import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
@@ -69,6 +68,7 @@ const HuddleOverlay = lazy(() => import("./ui/Huddle").then(m => ({ default: m.H
 const TasksPage = lazy(() => import("./ui/Tasks").then(m => ({ default: m.TasksPage })));
 const PlanPage = lazy(() => import("./ui/Plan").then(m => ({ default: m.PlanPage })));
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
+const SharedReader = lazy(() => import("./ui/LinkSharing").then((m) => ({ default: m.SharedReader })));
 
 /// 脚本文件没取到（刚发布了新版本、网络断了），和页面自己渲染出错是两回事，提示也不一样
 const isLoadError = (e: unknown) => /dynamically imported module|module script failed|ChunkLoadError|Unable to preload|Failed to fetch/i.test(String((e as Error)?.message ?? e));
@@ -269,7 +269,7 @@ export function App() {
     </div></div>
   );
 
-  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
+  if (readingLink) return <Suspense fallback={<div className="empty page-loading">{t("正在载入…")}</div>}><SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} /></Suspense>;
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">
       <img src={symbol} alt=""/><h1>Ardelva</h1>
@@ -409,21 +409,28 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   ) : teamEmbed && !teamEmbed.menu ? null : (
     <button className="icon-btn mobile-only menu-btn" onClick={() => teamEmbed ? postTeamEmbed({ type: "menu" }) : setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
-  // 打开时往左拖页面关上
-  const [drag, setDrag] = useState(0);
+  // 打开时往左拖页面关上（直接写 DOM CSS 变量，拖动过程不触发整棵 Shell 重渲染）
+  const shellRef = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; moved: boolean } | null>(null);
+  const resetDrag = () => {
+    start.current = null;
+    const el = shellRef.current;
+    if (el) { el.classList.remove("dragging"); el.style.removeProperty("--menu-drag"); }
+  };
   const down = (e: ReactPointerEvent) => { start.current = { x: e.clientX, moved: false }; (e.target as Element).setPointerCapture(e.pointerId); };
   const move = (e: ReactPointerEvent) => {
     const s = start.current;
     if (!s) return;
     const dx = Math.min(0, e.clientX - s.x);
     if (Math.abs(dx) > 8) s.moved = true;
-    if (s.moved) setDrag(dx);
+    if (s.moved && shellRef.current) {
+      shellRef.current.classList.add("dragging");
+      shellRef.current.style.setProperty("--menu-drag", `${dx}px`);
+    }
   };
   const up = (e: ReactPointerEvent) => {
     const s = start.current;
-    start.current = null;
-    setDrag(0);
+    resetDrag();
     if (!s) return;
     const width = Math.min(window.innerWidth * 0.82, 360);
     if (!s.moved || e.clientX - s.x < -width / 4) setOpen(false);
@@ -435,7 +442,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
 
   return (
     <LibraryDirectory mine={mine}>
-    <div className={`shell ${teamEmbed ? "team-embed" : ""} ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
+    <div ref={shellRef} className={`shell ${teamEmbed ? "team-embed" : ""} ${open ? "menu-open" : ""}`}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
       {appStart && <Suspense fallback={null}><LightApps start={appStart}/></Suspense>}
       <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} mine={mine} />
@@ -443,7 +450,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
       <MobileMenu open={open} />
       <main className="main">
         <ConnectionNotice />
-        {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
+        {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={resetDrag}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
           <Route path="/team">{() => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} /></PageBoundary>}</Route>

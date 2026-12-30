@@ -4,7 +4,7 @@
 import "../styles.css";
 import "./embed.css";
 import { useEffect, useState } from "react";
-import { lang } from "../lib/i18n";
+import { initI18n, lang } from "../lib/i18n";
 import { createRoot } from "react-dom/client";
 import { Route, Router, Switch } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
@@ -88,7 +88,9 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const mount = () => createRoot(document.getElementById("root")!).render(<App />);
+if (lang === "en") void initI18n().then(mount);
+else mount();
 
 Object.assign(window, {
   ardelva: {

@@ -5,6 +5,7 @@ import "../styles.css";
 import "./embed.css";
 import { useLayoutEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { initI18n, lang } from "../lib/i18n";
 import { Markdown, MarkdownFiles, MarkdownHost } from "../markdown/Markdown";
 import type { NamedFile } from "../lib/chatFiles";
 import { tableHost, useTablesVersion } from "../lib/tables";
@@ -51,7 +52,9 @@ function Reader() {
 
 const el = document.getElementById("root")!;
 const forceHeight = reportHeight(el);
-createRoot(el).render(<Reader />);
+const mount = () => createRoot(el).render(<Reader />);
+if (lang === "en") void initI18n().then(mount);
+else mount();
 interceptLinks();
 
 /// App 的原生视图不让网页接收触摸（长按菜单是原生的），点按由 App 转过来：点到按钮、链接就触发它

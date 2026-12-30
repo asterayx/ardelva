@@ -18,7 +18,7 @@ import {renderOrganizationTemplate,type OrganizationTemplate} from "./notes/Orga
 import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useLocation } from "wouter";
 import {
@@ -92,7 +92,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const openFolder = (dir: string) => (inFolder(dir, special.templates) ? navigate("/templates") : inFolder(dir, special.skills) ? navigate("/skills") : revealFolder(dir));
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
-  const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
+  const [saveState, setSaveStateRaw] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
+  const setSaveState = useCallback((s: SaveState, msg?: string) => {
+    setSaveStateRaw((prev) => (prev.s === s && prev.msg === msg ? prev : { s, msg }));
+  }, []);
   /// 笔记里点了网页附件的链接：在全屏网页预览里打开（脚本能运行）
   const [webFile, setWebFile] = useState<{ note: NoteMeta; html: string } | null>(null);
   const [nset] = useNoteSettings();
@@ -137,6 +140,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const confirm = useConfirm();
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
+  useEffect(() => {
+    setSaveStateRaw({ s: "saved" });
+    setOutline({ items: [], active: -1 });
+  }, [id]);
 
   // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文）。两种模式都可以连续双击扩大选区：词 → 段 → 全文
   const {showOutline,outlinePop,setOutlinePop,toggleOutline}=useNoteLayout(editor);
@@ -148,7 +155,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const lastFocusedPaneRef = useRef<"primary" | "secondary">("primary");
   const splitEditor = useRef<EditorHandle | null>(null);
   const [splitNoteId, setSplitNoteId] = useState<string | null>(null);
-  const [splitSaveState, setSplitSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
+  const [splitSaveState, setSplitSaveStateRaw] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
+  const setSplitSaveState = useCallback((s: SaveState, msg?: string) => {
+    setSplitSaveStateRaw((prev) => (prev.s === s && prev.msg === msg ? prev : { s, msg }));
+  }, []);
+  const splitOptions = useMemo(() => (
+    splitNoteId ? notes.filter((x) => x.kind === "md" && !x.deleted && x.id !== note?.id).sort((a, b) => b.mtime - a.mtime).slice(0, 80) : []
+  ), [splitNoteId, notes, note?.id]);
   const [wideSplit, setWideSplit] = useState(() => matchMedia("(min-width: 1081px)").matches);
   useEffect(() => {
     const mq = matchMedia("(min-width: 1081px)");
@@ -586,6 +599,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       if (!view || view.state.readOnly) return;
       if (!view.state.doc.toString().startsWith("---")) view.dispatch({ changes: { from: 0, insert: "---\n---\n" + (view.state.doc.length ? "\n" : "") } });
       view.scrollDOM.scrollTop = 0;
+      const scroller = view.dom.closest<HTMLElement>(".notes-scroll, .notes-split-scroll");
+      if (scroller) scroller.scrollTop = 0;
       setTimeout(() => window.dispatchEvent(new CustomEvent(PROPS_OPEN_EVENT, { detail: { noteId: targetNote.id } })), 0);
     }, 0);
   };
@@ -807,11 +822,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                           setSplitNoteId(e.target.value);
                         }}
                       >
-                        {notes
-                          .filter((x) => x.kind === "md" && !x.deleted && x.id !== note.id)
-                          .sort((a, b) => b.mtime - a.mtime)
-                          .slice(0, 80)
-                          .map((x) => (
+                        {splitOptions.map((x) => (
                             <option key={x.id} value={x.id}>{x.title || baseName(x.path)}</option>
                           ))}
                       </select>
@@ -833,7 +844,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                           onUpload={(file) => uploadFor(splitNote, file)}
                           onAI={(_view, instruction) => openAgent(instruction, "secondary")}
                           onAiDiffResolved={handleAiDiffResolved}
-                          onState={(s, msg) => setSplitSaveState({ s, msg })}
+                          onState={setSplitSaveState}
                           handle={(h) => { splitEditor.current = h; }}
                         />
                       </div>
@@ -846,7 +857,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                     onAiDiffResolved={handleAiDiffResolved}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
-                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => {
+                    onState={setSaveState} handle={(h) => {
                       editor.current = h;
                       const settings=writingSettings(h.view?.state.doc.toString()??"");
                       if(settings&&!inFolder(note.path,nset.templateFolder)){

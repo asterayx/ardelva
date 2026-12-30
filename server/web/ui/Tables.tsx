@@ -1948,7 +1948,17 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
         if(mod)return;
         e.preventDefault();
         if(e.key===" " && e.shiftKey && displayRows[row])handlers.toggle(displayRows[row].id);
-        else cell.click();
+        else if (columns[col]?.type === "rating" && displayRows[row] && editable(columns[col], displayRows[row])) {
+          const cur = Number(displayRows[row].values[columns[col].id] ?? 0);
+          void onSave(displayRows[row].id, columns[col].id, cur >= 5 ? null : cur + 1);
+        } else cell.click();
+        return;
+      case "0":case "1":case "2":case "3":case "4":case "5":
+        if(!mod && columns[col]?.type === "rating" && displayRows[row] && editable(columns[col], displayRows[row])){
+          e.preventDefault();
+          const n = Number(e.key);
+          void onSave(displayRows[row].id, columns[col].id, n === 0 ? null : n);
+        }
         return;
       case "Delete":case "Backspace":
         if(!mod && !painting){
@@ -2165,16 +2175,18 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
     const start=run && run.row===row && run.at===col ? run.from : col;
     tabRun.current=null;
     const maxRows = grouped ? displayRows.length : total;
+    const tabEditable = (t: string) => INLINE.includes(t) || t === "formula";
+    if(!columns.some(x=>tabEditable(x.type)))return;
     while(row>=0&&row<maxRows){
       col+=dir;
       if(col<0){row--;col=columns.length-1}
       if(col>=columns.length){row++;col=0}
+      if(row<0||row>=maxRows)return;
       const span=spans.get(row)?.get(col);
       if(span&&(row!==span.top||col!==span.left))continue;
-      if(["text","number","date","formula"].includes(columns[col].type) && editable(columns[col],displayRows[row])){
+      if(tabEditable(columns[col].type) && editable(columns[col],displayRows[row])){
         if(row===from)tabRun.current={row,from:start,at:col};
         go(row,col,true);return}
-      if(!columns.some(x=>["text","number","date"].includes(x.type)))return;
     }
   };
 
