@@ -24,7 +24,7 @@ if (typeof document !== "undefined") document.documentElement.lang = lang === "z
 let enDict: Record<string, string> = {};
 let enLoading: Promise<void> | null = null;
 
-/// 按需加载英文词典：中文环境跳过 286 KB 词典下载，英文环境在首绘前 await 一次后 t()/tx() 保持同步
+/// 按需加载英文词典：中文环境完全跳过 286 KB 词典下载；英文环境在入口导入业务模块前 await 一次，确保模块顶层 t() 也命中英文
 export function initI18n(): Promise<void> {
   if (lang === "zh") return Promise.resolve();
   return (enLoading ??= import("../i18n/en").then((m) => { enDict = m.en; }, () => { enLoading = null; }));

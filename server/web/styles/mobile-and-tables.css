@@ -722,7 +722,7 @@ button.dt-chip { cursor: pointer; }
 .dt-cal-undated { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-lg); }
 .dt-cal-undated-label { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); }
 .dt-cal-undated-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.messages, .team-feed, .notes-scroll, .dt-wrap { contain: layout style; }
+.messages, .team-feed, .notes-scroll, .dt-wrap { contain: style; }
 
 /* 卡片/画廊视图 */
 .dt-cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 12px; align-content: start; }
