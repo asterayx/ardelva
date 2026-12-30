@@ -1913,8 +1913,8 @@ private struct PhoneTabBar: View {
         }
         .frame(height: 46)
         .padding(.top, 6)
-        // 有主屏指示条时往下靠 4 点，离屏幕底边的距离和 Claude 一样
-        .padding(.bottom, bottomInset > 0 ? -4 : 3)
+        // 这一块画到屏幕最下沿，主屏指示条的高度要自己让出来；离底边的距离同 Claude（比安全区低 4 点）
+        .padding(.bottom, max(3, bottomInset - 4))
         .background(Theme.surface)
         .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
