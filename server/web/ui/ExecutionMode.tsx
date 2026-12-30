@@ -4,7 +4,7 @@ import { Check, ChevronDown, Compass, Shield, ShieldCheck, type LucideIcon } fro
 import type { ExecutionMode } from "../../src/protocol";
 import { t } from "../lib/i18n";
 
-export const EXECUTION_MODE_OPTIONS: { value: ExecutionMode; label: string; shortLabel: string; hint: string; icon: LucideIcon }[] = [
+const executionModeOptions = (): { value: ExecutionMode; label: string; shortLabel: string; hint: string; icon: LucideIcon }[] => [
   {
     value: "default",
     label: t("默认"),
@@ -34,7 +34,7 @@ export function useExecutionMode(): [ExecutionMode, (v: ExecutionMode) => void] 
   const [v, setV] = useState<ExecutionMode>(() => {
     try {
       const s = localStorage.getItem(KEY);
-      return EXECUTION_MODE_OPTIONS.some((o) => o.value === s) ? (s as ExecutionMode) : "default";
+      return executionModeOptions().some((o) => o.value === s) ? (s as ExecutionMode) : "default";
     } catch {
       return "default";
     }
@@ -53,7 +53,8 @@ export function executionModeToSend(value: ExecutionMode): ExecutionMode | null 
 export function ExecutionModePicker({ value, onChange }: { value: ExecutionMode; onChange: (v: ExecutionMode) => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const cur = EXECUTION_MODE_OPTIONS.find((o) => o.value === value) ?? EXECUTION_MODE_OPTIONS[0];
+  const options = executionModeOptions();
+  const cur = options.find((o) => o.value === value) ?? options[0];
 
   useEffect(() => {
     if (!open) return;
@@ -80,7 +81,7 @@ export function ExecutionModePicker({ value, onChange }: { value: ExecutionMode;
       {open && (
         <div className="effort-menu" role="menu">
           <div className="effort-menu-title">{t("执行模式")}</div>
-          {EXECUTION_MODE_OPTIONS.map((o) => (
+          {options.map((o) => (
             <button
               key={o.value}
               role="menuitemradio"
@@ -102,5 +103,5 @@ export function ExecutionModePicker({ value, onChange }: { value: ExecutionMode;
 /// 用户消息上的标记：非默认模式时显示
 export function executionModeLabel(m: string | null | undefined): string | null {
   if (!m || m === "default") return null;
-  return EXECUTION_MODE_OPTIONS.find((o) => o.value === m)?.label ?? null;
+  return executionModeOptions().find((o) => o.value === m)?.label ?? null;
 }

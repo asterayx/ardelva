@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, FileText, MessagesSquare, Plus, X } from "lucide-react";
 import type { JotChat } from "../lib/notes";
-import { JOT_ACTIONS, type JotAction } from "../lib/agentRequest";
+import { jotActions, type JotAction } from "../lib/agentRequest";
 import { t } from "../lib/i18n";
 
 const short = (s: string, n = 22) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -23,7 +23,7 @@ export function JotMaterial({ kind, items, picked, onPicked, target, onTarget, o
   onCancel: () => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const label = JOT_ACTIONS.find((a) => a.kind === kind)?.label ?? "";
+  const label = jotActions().find((a) => a.kind === kind)?.label ?? "";
   const chosen = useMemo(() => (items ?? []).filter((x) => picked.includes(x.id)), [items, picked]);
   const rest = useMemo(() => (items ?? []).filter((x) => !picked.includes(x.id)), [items, picked]);
   const convs = new Set(chosen.map((x) => x.convId)).size;

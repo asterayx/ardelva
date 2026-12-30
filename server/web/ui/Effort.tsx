@@ -9,7 +9,7 @@ import { t } from "../lib/i18n";
 
 export type EffortChoice = "auto" | EffortChoiceValue;
 
-export const EFFORT_OPTIONS: { value: EffortChoice; label: string; hint: string; icon: LucideIcon }[] = [
+const effortOptions = (): { value: EffortChoice; label: string; hint: string; icon: LucideIcon }[] => [
   { value: "auto", label: t("自动"), hint: t("按问题自动选择，简单的少想、复杂的多想"), icon: Sparkles },
   { value: "low", label: t("快速"), hint: t("少思考，回答最快"), icon: Zap },
   { value: "medium", label: t("均衡"), hint: t("适度思考"), icon: Gauge },
@@ -22,7 +22,7 @@ const KEY = "ardelva.effort";
 export function useEffortChoice(): [EffortChoice, (v: EffortChoice) => void] {
   const [v, setV] = useState<EffortChoice>(() => {
     const s = localStorage.getItem(KEY);
-    return EFFORT_OPTIONS.some((o) => o.value === s) ? (s as EffortChoice) : "auto";
+    return effortOptions().some((o) => o.value === s) ? (s as EffortChoice) : "auto";
   });
   return [v, (x) => { setV(x); localStorage.setItem(KEY, x); }];
 }
@@ -60,8 +60,9 @@ export function EffortPicker({ value: stored, choices, onChange }: { value: Effo
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const value = effortFor(stored, choices);
-  const options = EFFORT_OPTIONS.filter((o) => o.value === "auto" || choices.includes(o.value));
-  const cur = EFFORT_OPTIONS.find((o) => o.value === value)!;
+  const all = effortOptions();
+  const options = all.filter((o) => o.value === "auto" || choices.includes(o.value));
+  const cur = all.find((o) => o.value === value)!;
 
   useEffect(() => {
     if (!open) return;
@@ -97,5 +98,5 @@ export function EffortPicker({ value: stored, choices, onChange }: { value: Effo
 
 /// 用户消息上的标记：手动选了档位时显示
 export function effortLabel(e: string | null | undefined): string | null {
-  return e ? EFFORT_OPTIONS.find((o) => o.value === e)?.label ?? null : null;
+  return e ? effortOptions().find((o) => o.value === e)?.label ?? null : null;
 }

@@ -40,7 +40,7 @@ const RECENT = 5;
 /// 侧栏里列出的对话个数（其余的在「全部对话」页）
 const CONVS = 30;
 
-const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
+const modeItems = (): { mode: Mode; label: string; icon: LucideIcon }[] => [
   { mode: "notes", label: t("资料"), icon: NotebookPen },
   { mode: "chats", label: t("助理"), icon: MessagesSquare },
   { mode: "team", label: t("团队"), icon: Users },
@@ -131,7 +131,7 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
         <HistoryButtons />
       </div>
       <div className="mode-switch" role="tablist" aria-label={t("主菜单")}>
-        {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
+        {modeItems().map(({ mode: m, label, icon: Icon }) => (
           <button key={m} role="tab" aria-selected={mode === m && !outside} className={mode === m && !outside ? "on" : ""} title={label} aria-label={label}
             onClick={() => switchTo(m)}>
             <span className="mode-icon"><Icon size={17} strokeWidth={1.75} />

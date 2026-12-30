@@ -30,7 +30,7 @@ const EMPTY: ChatMessage[] = [];
 
 export { homeTarget, inNote, lastConversationHref, LAST_CONVERSATION } from "../lib/lastConversation";
 type Filter = "all" | "home" | "note" | "trash";
-const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }, { key: "trash", label: t("回收站") }];
+const filters = (): { key: Filter; label: string }[] => [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }, { key: "trash", label: t("回收站") }];
 
 export const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
 /// 在笔记的助理面板里开始的对话（其余都算随心聊）
@@ -195,7 +195,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜标题、内容或笔记名")} />
         {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label={t("清除")}><X size={13} /></button>}</label>
       <div className="convs-filter">
-        {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
+        {filters().map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       {searching && <div role="status" className="notes-empty">{t("正在加载…")}</div>}
       {result?.more && <div className="notes-empty">

@@ -23,7 +23,7 @@ import { Tables, useTablesVersion } from "../../lib/tables";
 import { plainCell } from "../../../src/tables/cells";
 import { viewSource, tableViewSpec } from "../../../src/views/protocol";
 import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
-import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
+import { jotActions, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, resolveNoteFast, useNotes, type NoteMeta } from "../../lib/notes";
 import { CodePreviewCard, HtmlCard, InlineSvgFigure, isHtmlFile } from "../HtmlPreview";
@@ -1486,7 +1486,7 @@ class JotActionsWidget extends WidgetType {
   toDOM() {
     const box = document.createElement("span");
     box.className = "cm-jot-actions";
-    for (const a of JOT_ACTIONS) {
+    for (const a of jotActions()) {
       const b = document.createElement("button");
       b.textContent = tl(a.label);
       b.title = tl(a.hint);
