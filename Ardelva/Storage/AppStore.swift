@@ -42,6 +42,8 @@ final class AppStore {
     var teamPath: String = "/team" { didSet { teamPathSerial += 1 } }
     /// 每次请求打开都加一：重复打开同一个会话时团队页也知道要跳过去
     private(set) var teamPathSerial = 0
+    /// 手机底部点「计划」时加一：计划页收起里面打开的笔记，回到首页
+    var planHome = 0
     /// 设置后对话页回到对话列表（iPad 侧栏的「全部对话…」）
     var showConversationList = false
     /// 正在显示的对话（聊天页出现时设置），用来决定刷新哪个对话、是否需要跳转去确认

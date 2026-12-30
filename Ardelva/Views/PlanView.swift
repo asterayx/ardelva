@@ -29,6 +29,7 @@ enum PlanTab: String, CaseIterable {
 }
 
 struct PlanView: View {
+    @Environment(AppStore.self) private var store
     @AppStorage("planTab") private var tab = PlanTab.today
     @State private var path: [NotesRoute] = []
 
@@ -111,6 +112,7 @@ struct PlanView: View {
         }
         .modifier(NoteSidePanelHost())
         .modifier(TaskUndoBar(active: path.isEmpty))
+        .onChange(of: store.planHome) { path = [] }
     }
 }
 
