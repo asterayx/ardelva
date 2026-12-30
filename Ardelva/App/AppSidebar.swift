@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 // 知识库是新建页面、新建表格、今日手帐、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
 // 打开不属于三块的页面（记忆、定时任务等）时停在原来那块。最下面是灵感、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
-// 手机上底部是知识库、助理、计划、今日手帐四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
+// 手机上底部是知识库、助理、团队、计划四个图标，左上角的菜单按钮滑出主菜单：置顶、工具、最近（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
 // 标题一律单行、末尾省略，右边的按钮不会被长标题挤走。
 
 /// 侧栏里的去处（详情栏显示哪个页面）
@@ -53,7 +53,7 @@ enum SidebarMode: String, CaseIterable {
 
     var icon: String {
         switch self {
-        // 和手机底部的图标一样（PhoneTabBar）
+        // 侧栏用系统的实心图标；手机底部（PhoneTabBar）用和网页一样的线条图标
         case .notes: return "rectangle.stack.fill"
         case .chats: return "bubble.left.and.bubble.right.fill"
         case .team: return "person.3.fill"
@@ -1797,7 +1797,7 @@ struct PhoneMenuRoot: View {
                             }
                             TeamCallBar(selection: selection) { navigate(.team) }
                             if !keyboard {
-                                PhoneTabBar(selection: selection, navigate: navigate)
+                                PhoneTabBar(selection: selection, bottomInset: insets.bottom, navigate: navigate)
                             }
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
@@ -1865,16 +1865,19 @@ struct PhoneMenuRoot: View {
     }
 }
 
-/// 手机底部导航（同网页手机版 MobileTabs）：知识库、助理、计划、今日手帐。
-/// 点一下回到那块上次停的地方，已经在那块时回到那块的首页（全部文档、全部对话）
+/// 手机底部导航（图标、位置、含义和网页手机版 MobileTabs 一致）：知识库、助理、团队、计划。
+/// 前三个点一下回到那块上次停的地方，已经在那块时回到那块的首页（全部文档、全部对话）；
+/// 计划的图标是写着今天几号的日历，点了总是到计划首页（今天）
 private struct PhoneTabBar: View {
     let selection: SidebarItem
+    /// 屏幕底部的安全区（有主屏指示条的手机才有）
+    let bottomInset: CGFloat
     let navigate: (SidebarItem) -> Void
     @Environment(AppStore.self) private var store
     @Environment(NotesStore.self) private var notes
     @Environment(AgentRunner.self) private var runner
     @AppStorage("sidebar.lastNote") private var lastNote = ""
-    @State private var errorText: String?
+    @AppStorage("planTab") private var planTab = PlanTab.today
 
     /// 今天的日记的路径（不新建）
     private var todayPath: String? {
@@ -1887,51 +1890,52 @@ private struct PhoneTabBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            tab("知识库", icon: "rectangle.stack.fill", active: selection.inKnowledge && !onToday, action: openKnowledge)
-            tab("助理", icon: "bubble.left.and.bubble.right.fill", active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
-                if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
+        // 位置同 Claude 手机版：左右各留一成，四个图标的中心在屏宽的 1/5、2/5、3/5、4/5
+        GeometryReader { geo in
+            let slot = geo.size.width / 5
+            HStack(spacing: 0) {
+                tab("知识库", slot, active: selection.inKnowledge, action: openKnowledge) { Image("TabNotes") }
+                tab("助理", slot, active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
+                    if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
+                } icon: { Image("TabChats") }
+                tab("团队", slot, active: selection == .team) {
+                    // 已经在团队：回到消息列表
+                    if selection == .team { store.teamPath = "/team" } else { navigate(.team) }
+                } icon: { Image("TabTeam") }
+                .overlay(alignment: .top) { TeamUnreadBadge().offset(x: 13, y: 4).allowsHitTesting(false) }
+                tab("计划", slot, active: selection == .plan) {
+                    planTab = .today
+                    store.planHome += 1
+                    navigate(.plan)
+                } icon: { TodayGlyph() }
             }
-            tab("团队", icon: "person.3.fill", active: selection == .team) {
-                // 已经在团队：回到消息列表
-                if selection == .team { store.teamPath = "/team" } else { navigate(.team) }
-            }
-            .overlay(alignment: .top) { TeamUnreadBadge().offset(x: 15, y: 1).allowsHitTesting(false) }
-            tab("计划", icon: "list.bullet.clipboard.fill", active: selection == .plan) { navigate(.plan) }
-            tab("今日手帐", icon: nil, active: onToday, action: openDaily)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .frame(height: 46)
+        .padding(.top, 6)
+        // 有主屏指示条时往下靠 4 点，离屏幕底边的距离和 Claude 一样
+        .padding(.bottom, bottomInset > 0 ? -4 : 3)
         .background(Theme.surface)
         .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
         .onChange(of: notes.visiblePath, initial: true) { _, p in
             if selection == .notes, let p, !onToday { lastNote = p }
         }
-        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(errorText ?? "") }
     }
 
-    /// icon 为 nil 时是「今日手帐」：日历上写着今天几号
-    private func tab(_ title: LocalizedStringKey, icon: String?, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
+    private func tab(_ title: LocalizedStringKey, _ slot: CGFloat, active: Bool, running: Bool = false,
+                     action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
         Button(action: action) {
-            Group {
-                if let icon {
-                    Image(systemName: icon).iconFont(.xl, weight: .medium)
-                } else {
-                    TodayGlyph()
+            icon()
+                .frame(width: min(68, slot * 0.84), height: 43)
+                .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
+                .overlay {
+                    if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: 13, y: -9) }
                 }
-            }
-            .frame(width: 48, height: 34)
-            .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
-            .overlay(alignment: .topTrailing) {
-                if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: -5, y: 4) }
-            }
-            .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
-            .animation(.easeOut(duration: 0.2), value: active)
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .contentShape(Rectangle())
+                .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
+                .animation(.easeOut(duration: 0.2), value: active)
+                .frame(width: slot, height: 46)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PhoneTabPress())
         .accessibilityLabel(title)
@@ -1950,17 +1954,6 @@ private struct PhoneTabBar: View {
             // 上次停的就是今日手帐（或已经删了）：回到全部文档
             notes.showRoot = true
             navigate(.notes)
-        }
-    }
-
-    private func openDaily() {
-        do {
-            let r = try notes.openDaily(NoteTemplates.settings(store.settings))
-            if let c = r.cursor { notes.pendingCursor[r.path] = c }
-            navigate(.notes)
-            notes.openPath = r.path
-        } catch {
-            errorText = error.localizedDescription
         }
     }
 }
@@ -2078,28 +2071,35 @@ private struct PhoneTabPress: ButtonStyle {
     }
 }
 
-/// 「今日手帐」的图标：实心的日历，上面镂空写着今天几号（和其他三个实心图标一致）
+/// 「计划」的图标：日历上写着今天几号（和网页 MobileTabs 的 TodayIcon 同一个图形，24×24 画布）
 private struct TodayGlyph: View {
-    var body: some View {
-        ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: Theme.Radius.xs, style: .continuous)
-                .frame(width: 20, height: 19)
-                .padding(.top, 2.5)
-            // 两个挂环
-            HStack(spacing: 7) { // 图形尺寸
-                Capsule().frame(width: 2.2, height: 5)
-                Capsule().frame(width: 2.2, height: 5)
+    @State private var day = Calendar.current.component(.day, from: Date())
+
+    private struct Outline: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path(roundedRect: CGRect(x: 3.5, y: 4.5, width: 17, height: 16), cornerRadius: 3.5) // 图形尺寸
+            for (from, to) in [((3.5, 9.0), (20.5, 9.0)), ((8.0, 2.75), (8.0, 6.25)), ((16.0, 2.75), (16.0, 6.25))] {
+                p.move(to: CGPoint(x: from.0, y: from.1))
+                p.addLine(to: CGPoint(x: to.0, y: to.1))
             }
-            // 顶上一道和日期镂空
-            Rectangle().frame(width: 20, height: 1.4).padding(.top, 7).blendMode(.destinationOut)
-            Text(verbatim: "\(Calendar.current.component(.day, from: Date()))")
-                .iconFont(.xs, weight: .bold, design: .rounded)
-                .monospacedDigit()
-                .padding(.top, 9)
-                .blendMode(.destinationOut)
+            return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
         }
-        .compositingGroup()
-        .frame(width: 22, height: 22)
+    }
+
+    var body: some View {
+        Outline()
+            .stroke(style: StrokeStyle(lineWidth: 1.6 * 22 / 24, lineCap: .round, lineJoin: .round))
+            .overlay {
+                Text(verbatim: "\(day)")
+                    .font(.system(size: 8, weight: .bold)) // 图形的一部分，不跟随字号
+                    .monospacedDigit()
+                    .offset(y: 2.4)
+            }
+            .frame(width: 22, height: 22)
+            // App 一直开着：过了零点换成新的日期
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+                day = Calendar.current.component(.day, from: Date())
+            }
     }
 }
 
@@ -2148,7 +2148,7 @@ enum PinnedEntry: Hashable, Identifiable {
 
 /// 手机主菜单（同 Claude 手机版、网页手机版 MobileMenu）：顶上是 Ardelva 和快速打开；
 /// 下面是置顶的笔记和对话、一排工具（灵感、记忆、定时任务、运行统计）、最近打开的笔记和对话（按打开时间混在一起）。
-/// 最下面左边设置，右边「新建」。知识库、助理、计划、今日手帐在页面底部的四个图标上
+/// 最下面左边设置，右边「新建」。知识库、助理、团队、计划在页面底部的四个图标上
 private struct PhoneMainMenu: View {
     let selection: SidebarItem
     let close: () -> Void

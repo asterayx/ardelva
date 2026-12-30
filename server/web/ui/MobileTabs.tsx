@@ -1,9 +1,10 @@
 import { accountKey } from "../lib/account";
-// 手机底部四个图标（同 Claude 手机版）：知识库、助理、计划、今日手帐，各自回到上次停的页面；再点一次回到那块的首页。
+// 手机底部四个图标（位置同 Claude 手机版，App 的 PhoneTabBar 与这里一致）：资料、助理、团队回到上次停的页面，再点一次回到那块的首页；
+// 计划的图标是写着今天几号的日历，点了总是到计划首页（今天）。
 // 放在页面最下面（和页面一起被主菜单推开），键盘弹出时收起。桌面上不显示（用左侧栏）。
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
-import { CalendarCheck, MessagesSquare, NotebookPen, Users, type LucideIcon, type LucideProps } from "lucide-react";
+import { MessagesSquare, NotebookPen, Users, type LucideIcon, type LucideProps } from "lucide-react";
 import { NotesAPI } from "../lib/notes";
 import { useStore } from "../lib/store";
 import { useImStore } from "../lib/im";
@@ -93,14 +94,14 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
     { key: "notes", label: t("资料"), icon: NotebookPen, active: here === "notes", run: () => go("notes") },
     { key: "chats", label: t("助理"), icon: MessagesSquare, active: here === "chats", run: () => go("chats"), dot: running > 0 },
     { key: "team", label: t("团队"), icon: Users, active: here === "team", run: () => go("team"), badge: teamUnread },
-    { key: "plan", label: t("计划"), icon: CalendarCheck, active: here === "plan", run: () => go("plan") },
+    { key: "plan", label: t("计划"), icon: TodayIcon, active: here === "plan", run: () => navigate("/plan") },
   ];
   return (
     <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
       {tabs.filter(tab => !libraryOnly || tab.key === "notes").map(({ key, label, icon: Icon, active, run, dot, badge }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon">
-            <Icon size={22} strokeWidth={active ? 1.8 : 1.5} />
+            <Icon size={22} strokeWidth={1.6} />
             {dot && <i className="live-dot" />}
             {!!badge && <span className="team-tab-badge">{badge > 99 ? "99+" : badge}</span>}
           </span>
@@ -110,9 +111,27 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   );
 }
 
-/// 「今日手帐」的图标：日历上写着今天几号（和 lucide 图标同样的线条）
-function TodayIcon({ size = 22, strokeWidth = 1.5 }: Pick<LucideProps, "size" | "strokeWidth">) {
-  const day = new Date().getDate();
+/// 今天几号。页面一直开着时，过了零点、从后台回来都会更新
+function useDayOfMonth() {
+  const [day, setDay] = useState(() => new Date().getDate());
+  useEffect(() => {
+    let timer = 0;
+    const update = () => {
+      const now = new Date();
+      setDay(now.getDate());
+      clearTimeout(timer);
+      timer = window.setTimeout(update, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1).getTime() - now.getTime());
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", update); };
+  }, []);
+  return day;
+}
+
+/// 「计划」的图标：日历上写着今天几号（和 lucide 图标同样的线条）
+function TodayIcon({ size = 22, strokeWidth = 1.6 }: Pick<LucideProps, "size" | "strokeWidth">) {
+  const day = useDayOfMonth();
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <rect x="3.5" y="4.5" width="17" height="16" rx="3.5" />

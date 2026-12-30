@@ -131,13 +131,27 @@ try {
       return copy.textContent.trim();
     }), "", path);
     assert.deepEqual(await tabs.locator("button.on").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),active?[active]:[],path);
+    // 计划的图标是写着今天几号的日历
+    assert.equal(await tabs.getByLabel("计划").locator("svg text").textContent(),String(await page.evaluate(() => new Date().getDate())),path);
     for (const width of [320,390,430]) {
       await page.setViewportSize({width,height:800});
+      // 位置同 Claude 手机版：四个图标的中心在屏宽的 1/5、2/5、3/5、4/5（App 的 PhoneTabBar 也是）
+      const centers = await tabs.locator(".mtabs-icon svg").evaluateAll(nodes => nodes.map(n => { const r = n.getBoundingClientRect(); return r.x + r.width / 2; }));
+      centers.forEach((x,i) => assert.ok(Math.abs(x - width*(i+1)/5) <= 1, `${path} ${width} 第 ${i+1} 个图标在 ${x}`));
       if (width === 390) await capture(path.split("/").slice(1).join("-"));
       assert.ok(await page.locator(".main").evaluate(n=>n.scrollWidth<=n.clientWidth),path+" "+width);
     }
     console.log("Checked",path);
   }
+  // 计划总是到首页（今天），不回到上次停的待办；在计划里再点一次也一样
+  await page.goto(dev.base + "/plan/todo");
+  await tabs.getByLabel("计划").click();
+  await page.waitForURL(dev.base + "/plan");
+  await page.goto(dev.base + "/plan/calendar");
+  await tabs.getByLabel("助理").click();
+  await tabs.locator("button.on[aria-label=助理]").waitFor();
+  await tabs.getByLabel("计划").click();
+  await page.waitForURL(dev.base + "/plan");
   await tabs.getByLabel("资料").click();
   // 旧翻译链接打开的灵感是最后一次访问的知识库页面。
   assert.ok(inspirationUrl);

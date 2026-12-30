@@ -599,11 +599,19 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
 }
 
 async function testPersonalTokens(browser, base, setUser, admin) {
-  const page = await browser.newPage({locale:"zh-CN",viewport:{width:375,height:812}});
+  // 手机浏览器登录的会话记成 web_mobile，和电脑网页一样能生成令牌
+  const page = await browser.newPage({locale:"zh-CN",viewport:{width:375,height:812},
+    userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"});
+  const desktop = await browser.newPage({locale:"zh-CN"});
   const url = path => base + "/api" + path;
   try {
     setUser({sub:"token-visitor",email:"tokens@ardelva.com",email_verified:true,name:"Token test"});
+    await desktop.goto(base+"/auth/login?return=/settings%23account");
+    await desktop.getByRole("button",{name:"生成令牌"}).waitFor();
+    assert.equal((await (await desktop.request.get(url("/sessions"))).json()).find(x=>x.current).platform,"web");
+    await desktop.close();
     await page.goto(base+"/auth/login?return=/settings%23account");
+    assert.equal((await (await page.request.get(url("/sessions"))).json()).find(x=>x.current).platform,"web_mobile");
     const name = page.getByLabel("令牌名称",{exact:true});
     await name.fill("记忆验收");
     await page.getByLabel("有效期",{exact:true}).selectOption("1");

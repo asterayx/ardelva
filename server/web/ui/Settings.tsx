@@ -246,7 +246,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
       {error && <p className="error-text">{error}</p>}
       {me?.demoOrg && !legacy && sessions && <DemoTokens key={me.userId}
         items={sessions.filter(s => s.expires != null)}
-        canCreate={sessions.some(s => s.current && s.platform === "web")} reload={load} />}
+        canCreate={sessions.some(s => s.current && (s.platform === "web" || s.platform === "web_mobile"))} reload={load} />}
       <OriginStatus />
       {devices && devices.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已登录的设备")}</h2></div>

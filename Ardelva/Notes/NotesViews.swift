@@ -297,6 +297,13 @@ struct NotesFolderView: View {
             if notes.isSyncing && !folder.isEmpty {
                 ToolbarSpinner()
             }
+            // 同手机网页：资料首页右上角一键打开今日手帐（iPad、Mac 在侧栏里）
+            if folder.isEmpty && UIDevice.current.userInterfaceIdiom == .phone {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: openDaily) { Image(systemName: "calendar") }
+                        .accessibilityLabel("今日手帐")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建页面", systemImage: "doc.badge.plus") { pickTemplate = true }
