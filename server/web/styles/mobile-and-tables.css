@@ -17,7 +17,7 @@
     box-shadow: var(--shadow-3);
   }
   .shell.dragging .main { transition: none; }
-  .page-scrim { position: absolute; inset: 0; z-index: var(--z-bar); background: rgba(0, 0, 0, 0.12); touch-action: none; }
+  .page-scrim { position: absolute; inset: 0; z-index: calc(var(--z-popover) + 1); background: rgba(0, 0, 0, 0.12); touch-action: none; }
 
   .mmenu-head { display: flex; align-items: center; gap: 4px; padding: 8px 12px 8px 20px; }
   @media (max-width: 380px) { .mmenu-head .mmenu-brand { font-size: var(--fs-3xl); } }

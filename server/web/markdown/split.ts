@@ -17,6 +17,7 @@ export function splitBlocks(source: string): string[] {
   const lines = source.split("\n");
   const out: string[] = [];
   let start = 0;
+  let paraStart = 0;                 // 当前连续非空段落的起始行（避免更早的列表/引用永久阻止后续段落切块）
   let fence: string | null = null;   // 正在围栏代码块里：记下开头的围栏
   let math = false;                  // 正在 $$ 公式块里
   let htmlComment = false;           // 正在 <!-- 多行注释 --> 里
@@ -68,11 +69,18 @@ export function splitBlocks(source: string): string[] {
     if (next >= lines.length) break;
     const after = lines[next];
     const closed = lastText === "```" || lastText === "$$";
-    if (!lastText || STICKY.test(after) || (!closed && STICKY.test(lastText))) continue;
-    // 这一段的开头也不能是列表、引用之类（段落可以「懒延续」在它们后面，属于同一个结构）
-    if (!closed && lines.slice(start, i).some((l) => l.trim() !== "" && STICKY.test(l) && !/^#{1,6}\s/.test(l))) continue;
+    if (!lastText || STICKY.test(after) || (!closed && STICKY.test(lastText))) {
+      paraStart = next;
+      continue;
+    }
+    // 当前这一小段（上一个空行之后）本身不能是列表、引用之类；更早已经结束的列表/引用不影响后续普通段落切块
+    if (!closed && lines.slice(paraStart, i).some((l) => l.trim() !== "" && STICKY.test(l) && !/^#{1,6}\s/.test(l))) {
+      paraStart = next;
+      continue;
+    }
     out.push(lines.slice(start, i).join("\n"));
     start = next;
+    paraStart = next;
     lastText = "";
   }
   out.push(lines.slice(start).join("\n"));
@@ -85,6 +93,27 @@ export interface IncrementalSplitState {
   stableCount: number;
   stableOffset: number;
   hasMath: boolean;
+}
+
+/// 在原文 raw 中定位末尾块 lastBlock 的起点（兼容 preprocessMath 改写行内公式/货币符号，且不跨越 \r\n）
+function findTailOffset(raw: string, lastBlock: string, minOffset: number, preprocess: (s: string) => string): number {
+  const direct = raw.lastIndexOf(lastBlock);
+  if (direct > minOffset && raw.slice(direct) === lastBlock && raw.slice(direct - 2, direct) === "\n\n") return direct;
+  if (raw.includes("\r")) return -1;
+  // 按末尾块的行数从 raw 末尾反推边界，验证预处理后完全一致
+  let breaksNeeded = 0;
+  for (let i = 0; i < lastBlock.length; i++) if (lastBlock.charCodeAt(i) === 10) breaksNeeded++;
+  let pos = raw.length;
+  for (let b = 0; b <= breaksNeeded; b++) {
+    const nl = raw.lastIndexOf("\n", pos - 1);
+    if (nl < 0) return -1;
+    pos = nl;
+  }
+  const idx = pos + 1;
+  if (idx > minOffset && idx >= 2 && raw.slice(idx - 2, idx) === "\n\n" && preprocess(raw.slice(idx)) === lastBlock) {
+    return idx;
+  }
+  return -1;
 }
 
 /// 流式追加时的增量切块：已封闭且后面隔着空行的前缀块不再重复 preprocessMath / splitBlocks。
@@ -109,10 +138,9 @@ export function splitBlocksIncremental(
       let stableOffset = prev.stableOffset;
       const blocks = prev.blocks.slice(0, prev.stableCount).concat(tailBlocks);
       if (tailBlocks.length > 1) {
-        // 找到 raw 中最后一个稳定块之后的偏移（仅在原始文本不含 \r 且预处理未改写前面空行结构时推进）
         const lastBlock = tailBlocks[tailBlocks.length - 1];
-        const idx = raw.lastIndexOf(lastBlock);
-        if (idx > prev.stableOffset && raw.slice(idx) === lastBlock && raw.slice(idx - 2, idx) === "\n\n") {
+        const idx = findTailOffset(raw, lastBlock, prev.stableOffset, preprocess);
+        if (idx > prev.stableOffset) {
           stableCount = blocks.length - 1;
           stableOffset = idx;
         }
@@ -132,8 +160,8 @@ export function splitBlocksIncremental(
   let stableOffset = 0;
   if (blocks.length > 1 && !DEFINITION.test(raw) && !raw.includes("[^")) {
     const lastBlock = blocks[blocks.length - 1];
-    const idx = raw.lastIndexOf(lastBlock);
-    if (idx > 1 && raw.slice(idx) === lastBlock && raw.slice(idx - 2, idx) === "\n\n") {
+    const idx = findTailOffset(raw, lastBlock, 1, preprocess);
+    if (idx > 1) {
       stableCount = blocks.length - 1;
       stableOffset = idx;
     }

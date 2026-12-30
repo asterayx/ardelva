@@ -1,6 +1,6 @@
 // 团队消息的正文。链接不能让整页重新载入：通话的连接就在这一页里，重新载入会断开通话。
 // 站内页面在应用里切换（通话缩在小窗里继续），其他地址开新标签页。
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
@@ -36,6 +36,6 @@ const components: Components = {
   },
 };
 
-export function TeamMarkdown({ text }: { text: string }) {
+export const TeamMarkdown = memo(function TeamMarkdown({ text }: { text: string }) {
   return <ReactMarkdown remarkPlugins={REMARK} components={components}>{text}</ReactMarkdown>;
-}
+});

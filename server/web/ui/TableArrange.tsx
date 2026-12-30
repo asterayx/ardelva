@@ -89,7 +89,14 @@ export function beginMove(e:ReactPointer<HTMLDivElement>,drop:Drop){
   if(!handle)return;
   const box=e.currentTarget,axis=handle.classList.contains("dt-num")?"row":"column";
   const tr=handle.closest("tr")!;
-  const from=axis==="row"?Number(handle.parentElement!.dataset.gridRow):Array.from(tr.querySelectorAll(".dt-th")).indexOf(handle);
+  const readColIdx=(el:HTMLElement|null)=>{
+    const raw=el?.dataset.colIdx;
+    return raw!==undefined&&raw!==""?Number(raw):-1;
+  };
+  const from=axis==="row"
+    ?Number(handle.parentElement!.dataset.gridRow)
+    :readColIdx(handle.closest<HTMLElement>("th[data-col-idx]"));
+  if(!Number.isFinite(from)||from<0)return;
   const touch=e.pointerType!=="mouse";
   let active=false,marker:HTMLElement|undefined,to=-1,after=false;
   const start=()=>{
@@ -118,10 +125,11 @@ export function beginMove(e:ReactPointer<HTMLDivElement>,drop:Drop){
     marker?.removeAttribute("data-drop");
     const b=box.getBoundingClientRect();
     const hit=document.elementFromPoint(axis==="row"?b.left+14:ev.clientX,axis==="row"?ev.clientY:b.top+12);
-    marker=hit?.closest<HTMLElement>(axis==="row"?"[data-grid-row]":"th")??undefined;
+    marker=hit?.closest<HTMLElement>(axis==="row"?"[data-grid-row]":"th[data-col-idx]")??undefined;
     if(!marker||!box.contains(marker)){to=-1;return}
     const r=marker.getBoundingClientRect();
-    to=axis==="row"?Number(marker.dataset.gridRow):Array.from(tr.querySelectorAll<HTMLElement>("th")).indexOf(marker)-1;
+    to=axis==="row"?Number(marker.dataset.gridRow):readColIdx(marker);
+    if(!Number.isFinite(to)||to<0){to=-1;return}
     after=axis==="row"?ev.clientY>r.top+r.height/2:ev.clientX>r.left+r.width/2;
     marker.dataset.drop=axis==="row"?(after?"bottom":"top"):(after?"right":"left");
     if(axis==="row")box.scrollTop+=ev.clientY>b.bottom-25?18:ev.clientY<b.top+50?-18:0;

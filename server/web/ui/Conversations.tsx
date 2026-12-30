@@ -337,7 +337,12 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   const convRef = useRef(conv);
   convRef.current = conv;
 
-  const files = useMemo(() => chatFiles(messages ?? EMPTY), [messages]);
+  // 流式输出时 messages 每帧都是新数组；文件列表未变化时保持原引用，避免 60fps 重绘右侧文件栏
+  const rawFiles = chatFiles(messages ?? EMPTY);
+  const filesKey = rawFiles.map((f) => `${f.id}:${f.filename}:${f.remoteKey}`).join("\n");
+  const filesRef = useRef({ key: filesKey, list: rawFiles });
+  if (filesRef.current.key !== filesKey) filesRef.current = { key: filesKey, list: rawFiles };
+  const files = filesRef.current.list;
   const wide = useWideDesktop();
   const [filesPref, setFilesPref] = useState<"auto" | "open" | "closed">(readFilesPref);
   const [narrowOpen, setNarrowOpen] = useState(false);
@@ -366,6 +371,9 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
       setNarrowOpen(next);
     }
   }, [wide]);
+
+  const closeFilesPane = useCallback(() => setPaneOpen(false), [setPaneOpen]);
+  const handleStop = useCallback(() => { if (id) void API.cancel(id); }, [id]);
 
   const openFileInPane = useCallback((file: ChatFile) => {
     setSelectedFileId(file.id);
@@ -478,7 +486,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
           {id && conv && <ConversationMenu id={id} title={conv.title} />}
         </TopBar>
         <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList onSend={send} onOpenFile={openFileInPane} id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
-        <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
+        <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={handleStop} placeholder={t("问点什么，或者记一笔…")} />
         {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
       </div>
       {id && filesOpen && (
@@ -486,7 +494,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
           files={files}
           selectedId={selectedFileId}
           onSelect={setSelectedFileId}
-          onClose={() => setPaneOpen(false)}
+          onClose={closeFilesPane}
         />
       )}
     </div>

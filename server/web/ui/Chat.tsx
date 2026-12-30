@@ -135,9 +135,9 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
+    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
   }, [open]);
   useEscape(() => { setOpen(false); triggerRef.current?.focus(); }, open);
 
@@ -313,16 +313,16 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id) && !outbox.some(e => e.message.id === q.id && e.waiting));
 
-  // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
-  const onScroll = () => {
+  // 在底部附近时跟随新内容滚动；用户往上翻时不打扰（12px 容差兼容 125%/150% 分数 DPI 与 Android 高 DPR 亚像素取整）
+  const onScroll = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     lastTop.current = el.scrollTop;
-    stick.current = distance <= 1;
+    stick.current = distance <= 12;
     // 滚动时只更新按钮，避免重新渲染长消息列表。
     if (jump.current && jump.current.hidden !== stick.current) jump.current.hidden = stick.current;
-  };
+  }, []);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && anchor.current && anchor.current.id === id) {
@@ -337,7 +337,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     const el = scroller.current, content = inner.current;
     if (!el || !content) return;
     const observer = new ResizeObserver(() => {
-      if (!stick.current || el.scrollTop < lastTop.current - 1) return;
+      if (!stick.current || el.scrollTop < lastTop.current - 2) return;
       if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight;
       lastTop.current = el.scrollTop;
     });
@@ -522,7 +522,7 @@ const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { 
 });
 
 /// 回答下面的小工具：复制、存为笔记
-function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
+const MessageTools = memo(function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
   function makeApp() {
     const messages = useStore.getState().messages[convId] ?? [];
     const end = messages.findIndex(x=>x.id===m.id);
@@ -531,7 +531,8 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   }
   const [saving, setSaving] = useState(false);
   const { result, copy } = useCopyFeedback();
-  const title = plainMarkdownTitle(m.text, 40);
+  // 仅在点击「存为笔记」打开弹窗时计算标题，避免流式输出期间每帧对全文跑 9 个正则
+  const title = useMemo(() => (saving ? plainMarkdownTitle(m.text, 40) : ""), [saving, m.text]);
   // 插入到笔记：这一轮生成的文件（图表、网页…）先复制进笔记附件，一起插入
   const insert = async () => {
     const names = await NotesAPI.chatFiles(convId, m.id).catch(() => [] as string[]);
@@ -551,7 +552,7 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>
   );
-}
+});
 
 /// 等用户点「允许」或回答提问卡片的调用（已经提交、还没收到服务器更新的不算）
 const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, true>) =>
@@ -560,17 +561,26 @@ const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, tru
 function QuietTime({ run, last }: { run: RunRecord; last?: ChatMessage }) {
   const [seconds, setSeconds] = useState(0);
   const done = Object.keys(run.results ?? {}).length;
+  const progressKey = `${run.convId}:${run.updatedAt}:${run.status ?? ""}:${done}:${last?.id ?? ""}:${last?.text.length ?? 0}:${last?.reasoning?.length ?? 0}`;
+  const lastKeyRef = useRef(progressKey);
+  const lastActiveRef = useRef(Date.now());
+  if (lastKeyRef.current !== progressKey) {
+    lastKeyRef.current = progressKey;
+    lastActiveRef.current = Date.now();
+    if (seconds !== 0) setSeconds(0);
+  }
   useEffect(() => {
-    setSeconds(0);
-    const start = Date.now();
-    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 5000);
+    const timer = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - lastActiveRef.current) / 1000);
+      setSeconds((prev) => (elapsed >= 15 ? elapsed : prev !== 0 ? 0 : prev));
+    }, 5000);
     return () => window.clearInterval(timer);
-  }, [run.convId, run.updatedAt, run.status, done, last?.id, last?.text.length, last?.reasoning?.length]);
+  }, []);
   if (seconds < 15) return null;
   return <div className="working"><span>{t("{n} 秒未收到新进度", { n: seconds })}{seconds >= 90 && <> · {t("可继续等待，或停止后重试")}</>}</span></div>;
 }
 
-function Reasoning({ steps, run, afterToggle }: { steps: ChatMessage[]; run: RunRecord | null; afterToggle: () => void }) {
+const Reasoning = memo(function Reasoning({ steps, run, afterToggle }: { steps: ChatMessage[]; run: RunRecord | null; afterToggle: () => void }) {
   const [open, setOpen] = useState(false);
   const handled = useStore((s) => s.handled);
   const toggled = useRef(false);
@@ -588,7 +598,7 @@ function Reasoning({ steps, run, afterToggle }: { steps: ChatMessage[]; run: Run
       {open && run && !asking && <div className="working" role="status"><i />{liveStatus(run)}</div>}
     </details>
   );
-}
+}, (a, b) => a.run === b.run && a.afterToggle === b.afterToggle && a.steps.length === b.steps.length && a.steps.every((s, i) => s === b.steps[i]));
 
 // 只显示本机真实存在的笔记。旧版对话中已成功新建的文章在首次查看时迁入，
 // 不从分享导入的对话执行写入，也不恢复用户已删除的笔记。
@@ -683,15 +693,23 @@ function Linkified({ text }: { text: string }) {
 
 const IMAGE_EXT = /\.(svg|png|jpe?g|gif|webp|bmp)$/i;
 
-/// 文件内容按文字读（同一个 key 只下载一次）
+/// 文件内容按文字读（同一个 key 只下载一次，LRU 上限避免长时间会话无限驻留大 HTML）
+const MAX_TEXT_CACHE = 16;
 const textCache = new Map<string, () => Promise<string>>();
 const loadText = (key: string) => {
   let f = textCache.get(key);
-  if (!f) {
-    let p: Promise<string> | null = null;
-    f = () => (p ??= API.blob(key).then((b) => b.text()).catch((e) => { p = null; throw e; }));
+  if (f) {
+    textCache.delete(key);
     textCache.set(key, f);
+    return f;
   }
+  if (textCache.size >= MAX_TEXT_CACHE) {
+    const oldest = textCache.keys().next().value;
+    if (oldest !== undefined) textCache.delete(oldest);
+  }
+  let p: Promise<string> | null = null;
+  f = () => (p ??= API.blob(key).then((b) => b.text()).catch((e) => { p = null; throw e; }));
+  textCache.set(key, f);
   return f;
 };
 
@@ -914,7 +932,7 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
 
 // MARK: 输入框
 
-export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
+export const Composer = memo(function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
   textOnly?: boolean; disabled?: boolean; maxLength?: number;
   running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"], executionMode?: ChatMessage["executionMode"]) => Promise<void | boolean>; onStop: () => void;
   draftId?: string;
@@ -934,7 +952,14 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
   const [text, setText] = useState(() => slot?.read() ?? "");
   const [editing, setEditing] = useState(false);
-  useEffect(() => slot?.write(text || undefined), [text, slot]);
+  const latestTextRef = useRef(text);
+  latestTextRef.current = text;
+  useEffect(() => {
+    if (!slot) return;
+    const timer = window.setTimeout(() => slot.write(text || undefined), 250);
+    return () => window.clearTimeout(timer);
+  }, [text, slot]);
+  useEffect(() => () => { slot?.write(latestTextRef.current || undefined); }, [slot]);
   /// 上一次点快捷提示填进去的那一段：再点别的提示时换掉它（不是一段段叠上去），自己打的字原样留着
   const started = useRef("");
   useImperativeHandle(starter, () => (prompt: string) => {
@@ -946,6 +971,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   }, []);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
+  const dragDepth = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState("");
   const [voice, setVoice] = useState<number | null>(null);
@@ -1022,6 +1048,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     const t = text.trim();
     const atts = ready.map((d) => d.attachment!);
     setText("");
+    latestTextRef.current = "";
     slot?.write(undefined);
     drafts.forEach(d => release(d.id));
     setDrafts([]);
@@ -1040,9 +1067,10 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     <div className="composer-wrap">
       <div
         className={`composer ${drag ? "drag" : ""}`}
-        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(e) => { e.preventDefault(); setDrag(false); add([...e.dataTransfer.files]); }}
+        onDragEnter={(e) => { if (e.dataTransfer?.types?.includes("Files")) { dragDepth.current += 1; setDrag(true); } }}
+        onDragOver={(e) => { e.preventDefault(); }}
+        onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (dragDepth.current === 0) setDrag(false); }}
+        onDrop={(e) => { e.preventDefault(); dragDepth.current = 0; setDrag(false); add([...e.dataTransfer.files]); }}
       >
         {top}
         {drafts.length > 0 && (
@@ -1114,4 +1142,4 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
       </div>
     </div>
   );
-}
+});

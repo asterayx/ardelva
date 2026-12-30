@@ -3,7 +3,7 @@ import { TeamAssistant } from "./TeamAssistant";
 import { useState, useEffect } from "react";
 import { History, X } from "lucide-react";
 import { api } from "../lib/api";
-import { Modal, formatTime, errorText, askConfirm } from "./common";
+import { Modal, formatTime, errorText, askConfirm, typingTarget } from "./common";
 import { t } from "../lib/i18n";
 import { diffLines } from "../../src/notes/merge";
 import type { Activity, Entry, SpaceData, Field, RecordData } from "../../src/org/spaceTypes";
@@ -20,6 +20,7 @@ export function TeamActivity(props: Props) {
         (e.metaKey || e.ctrlKey) &&
         e.shiftKey &&
         e.key.toLowerCase() === "e" &&
+        !typingTarget(e) &&
         !document.querySelector("[role=dialog]")
       ) {
         e.preventDefault();
@@ -164,22 +165,24 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
     const field = fields?.find(f => f.id === e.field);
     const display = (v: string) => !v ? "—" : field?.type === "number" && Number.isFinite(Number(v))
       ? formatNumber(Number(v), field.format) : v;
-    if (["cell", "rename"].includes(e.action))
-      return JSON.parse(e.body)
-        .map(display)
-        .join(" → ");
-    if (["acceptCell", "rejectCell", "propose"].includes(e.action)) {
-      const [author, value, reason] = JSON.parse(e.body);
-      return [who(author), display(value), reason].filter(Boolean).join(" · ");
-    }
-    if (e.action === "handover") {
-      const [from, to, n] = JSON.parse(e.body);
-      return who(from) + " → " + who(to) + " · " + t("共 {n} 行", { n });
-    }
-    if (e.action === "task") {
-      const [a, b, date, done] = JSON.parse(e.body);
-      return [who(a) + " → " + who(b), date, done ? t("已完成") : t("待办")].join(" · ");
-    }
+    try {
+      if (["cell", "rename"].includes(e.action)) {
+        const parsed = JSON.parse(e.body);
+        if (Array.isArray(parsed)) return parsed.map(display).join(" → ");
+      }
+      if (["acceptCell", "rejectCell", "propose"].includes(e.action)) {
+        const [author, value, reason] = JSON.parse(e.body);
+        return [who(author), display(value), reason].filter(Boolean).join(" · ");
+      }
+      if (e.action === "handover") {
+        const [from, to, n] = JSON.parse(e.body);
+        return who(from) + " → " + who(to) + " · " + t("共 {n} 行", { n });
+      }
+      if (e.action === "task") {
+        const [a, b, date, done] = JSON.parse(e.body);
+        return [who(a) + " → " + who(b), date, done ? t("已完成") : t("待办")].join(" · ");
+      }
+    } catch { /* 数据格式异常时回退显示原文，不崩溃 */ }
     return e.body;
   };
   const members = s.people.map((p) => (
