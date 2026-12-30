@@ -148,7 +148,7 @@ try {
   await page.goto(dev.base + "/plan");
   await page.locator(".plan-more").waitFor();
   assert.ok(await page.locator(".plan-more").evaluate(e => { const r = e.getBoundingClientRect(); return r.height < 30 && r.right <= innerWidth; }), "「全部待办」被挤变形");
-  // 两台设备同时第一次打开当天手帐：同步后只留一篇，两边都停在它上面，各自写的字都在
+  // 两台设备同时第一次打开当天手帐：同步后只留一篇，两边都停在它上面，合并前后打的字都在
   if (!direct) {
     const journals = async () => (await dev.api("GET", "/notes")).changes.filter(n => !n.deleted && /^日记\/\d{4}-\d\d-\d\d.*\.md$/.test(n.path));
     for (const n of await journals()) await dev.api("DELETE", `/notes/file?id=${n.id}&baseRev=${n.rev}`);
@@ -162,21 +162,35 @@ try {
     }));
     await Promise.all(devices.map(async ({ name, p }) => {
       await p.getByRole("button", { name: "进入", exact: true }).click();
-      await p.locator(".cm-content").first().click();
-      await p.keyboard.press("Control+End");
-      await p.keyboard.type("\n设备" + name + "写的", { delay: 20 });
+      await p.locator(".cm-content").first().waitFor();
+      // 每 40 毫秒写一段，写满 4 秒：同步、合并正好发生在两次保存之间也不能少字
+      await p.evaluate(name => new Promise(done => {
+        const typed = window.typed = [];
+        const timer = setInterval(() => {
+          const view = document.querySelector(".cm-content")?.cmTile?.view;
+          if (!view) return;
+          const mark = name + typed.length + "。";
+          view.dispatch({ changes: { from: view.state.doc.length, insert: mark }, userEvent: "input.type" });
+          typed.push(mark);
+        }, 40);
+        setTimeout(() => { clearInterval(timer); done(); }, 4000);
+      }), name);
     }));
-    let left = [], text = "";
-    for (let i = 0; i < 60; i++) {
+    const typed = (await Promise.all(devices.map(d => d.p.evaluate(() => window.typed)))).flat();
+    assert.ok(typed.length > 60, "没写进去几个字：" + typed.length);
+    let left = [], text = "", missing = typed;
+    for (let i = 0; i < 80; i++) {
       left = await journals();
-      text = left.length === 1 ? (await dev.api("GET", "/notes/file?id=" + left[0].id)).content : "";
-      if (text.includes("设备甲写的") && text.includes("设备乙写的") && devices.every(d => d.p.url().endsWith(left[0].id))) break;
+      text = (await Promise.all(left.map(async n => (await dev.api("GET", "/notes/file?id=" + n.id)).content))).join("\n");
+      missing = typed.filter(m => !text.includes(m));
+      if (!missing.length && devices.every(d => left.some(n => d.p.url().endsWith(n.id)))) break;
       await page.waitForTimeout(250);
     }
-    assert.equal(left.length, 1);
-    assert.ok(text.includes("设备甲写的") && text.includes("设备乙写的"), text);
+    assert.deepEqual(missing, [], "丢了字");
+    const daily = left.filter(n => /\/\d{4}-\d\d-\d\d\.md$/.test(n.path));
+    assert.equal(daily.length, 1);
     for (const { p } of devices) {
-      assert.ok(p.url().endsWith(left[0].id), "停在被合并掉的手帐上");
+      assert.ok(p.url().endsWith(daily[0].id), "停在被合并掉的手帐上");
       assert.equal(await p.getByText("笔记不存在").count(), 0);
       await p.context().close();
     }

@@ -40,7 +40,7 @@ import { useLibraryTab, useLibrarySelection, newPersonalTable, showPersonal } fr
 import { PdfExportsAPI, busyTip, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
-import { NoteEditor, waitPendingSave, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { NoteEditor, carryUnsaved, waitPendingSave, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { copyDocument } from "./notes/documentCopy";
 import { bodyRange } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
@@ -99,15 +99,17 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   useEffect(() => {
     if (!gone) return;
     const journal = id === todayJournalId();
-    const follow = (to: string) => {
+    if (!kept && !journal) return;
+    let live = true;
+    void (async () => {
+      // 这篇还没显示过就被并掉了：重新问今天的手帐是哪篇
+      const to = kept ?? (await NotesAPI.today()).id;
+      if (!live || to === id) return;
+      await carryUnsaved(id!, to).catch(() => {});
+      if (!live) return;
       if (journal) rememberTodayJournal(to);
       navigate(`/notes/${to}`, { replace: true });
-    };
-    if (kept) { follow(kept); return; }
-    if (!journal) return;
-    // 这篇还没显示过就被并掉了：重新问今天的手帐是哪篇
-    let live = true;
-    NotesAPI.today().then((n) => { if (live && n.id !== id) follow(n.id); }).catch(() => {});
+    })().catch(() => {});
     return () => { live = false; };
   }, [id, gone, kept, navigate]);
   // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
@@ -917,7 +919,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             </DocumentPreview>
           ) : note && note.kind === "file" ? (
             <FilePreview note={note} onMove={() => treeActions.moveTo(note)} onDelete={() => treeActions.remove(note)} onOpen={open} />
-          ) : id && loaded ? (
+          ) : id && kept ? null : id && loaded ? (
             <div className="welcome"><div><h2>{t("笔记不存在")}</h2><p>{t("它可能已经在其他设备上删除或改名了。")}</p></div></div>
           ) : home}
       </NotePage>
