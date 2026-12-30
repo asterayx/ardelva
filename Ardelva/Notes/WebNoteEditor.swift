@@ -142,11 +142,8 @@ struct WebNoteEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        // 离开时把还没保存的修改存下来（等网页存完再放回池里给下一篇用）
-        // 听写：离开这篇就停（还没插进去的不要了）
-        coordinator.dictation.stop()
-        coordinator.page.call("dictationCancel")
-        coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
+        // 等网页存完再放回池里给下一篇用
+        coordinator.leave { [coordinator] in
             coordinator.page.onMessage = nil
             coordinator.page.setInputAccessory(nil)
             (coordinator.page.webView as? EmbedWebView)?.editMenu = nil
@@ -158,6 +155,14 @@ struct WebNoteEditor: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UIEditMenuInteractionDelegate {
         var parent: WebNoteEditor
+
+        /// 离开这篇（切到别的页面、推进下一页、关掉）：停掉听写（还没插进去的不要了），把还没保存的修改马上存下来。
+        /// 手机上切换底部图标时编辑器留着不拆，网页自己的 0.8 秒自动保存在看不见时可能被系统暂停，不能等它
+        func leave(done: @escaping () -> Void = {}) {
+            dictation.stop()
+            page.call("dictationCancel")
+            page.callAsync("return await window.ardelva.saveNow()", done: done)
+        }
         /// 从池里拿一个已经加载好的编辑器网页：换一篇笔记时不用等网页加载（几百毫秒的空白、文字再跳出来）
         let page = EditorPool.take()
         /// 听写的实时识别连接（App 转发）
@@ -697,9 +702,17 @@ enum EditorPool {
 
     static func take() -> EmbedPage {
         let p = idle.popLast() ?? EmbedPage(page: "editor.html", scrolls: true)
-        DispatchQueue.main.async { warm() }
+        started = true
+        // 备用的等这一个加载好、排完版以后再建：同时加载两个会互相抢，正在打开的这篇反而慢，还多挡主线程一次
+        Task { @MainActor in
+            for _ in 0..<40 where !p.ready { try? await Task.sleep(for: .milliseconds(250)) }
+            try? await Task.sleep(for: .seconds(1))
+            warm()
+        }
         return p
     }
+    /// 这次启动已经建过编辑器（预建的、或打开笔记时建的）
+    private(set) static var started = false
 
     static func give(_ p: EmbedPage) {
         p.webView.removeFromSuperview()
@@ -709,6 +722,7 @@ enum EditorPool {
     }
 
     static func warm() {
+        started = true
         if idle.isEmpty { idle.append(EmbedPage(page: "editor.html", scrolls: true)) }
     }
 

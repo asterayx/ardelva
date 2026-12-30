@@ -144,7 +144,9 @@ final class NotesStore {
     @ObservationIgnored private var allowMassDelete = false
 
     private(set) var library = LibraryNavigation(account: "")
-    @ObservationIgnored private var state = SyncState()
+    @ObservationIgnored private var state = SyncState() { didSet { idIndex = nil } }
+    /// 路径（NotePaths.key）→ 服务器 id。笔记列表每一行都要问，不能每次把同步记录扫一遍
+    @ObservationIgnored private var idIndex: [String: String]?
     /// 这个笔记库是哪个账号的（服务器 + 用户）；还没登录过是空的。系统搜索的索引、小组件的数据按它区分
     var accountKey: String { state.account }
     /// 最近改名 / 移动过的路径（旧 → 新）：打开着的页面据此跟到新位置，不退回列表
@@ -207,14 +209,20 @@ final class NotesStore {
     private(set) var structureGeneration = 0
     @ObservationIgnored private var scanGeneration = 0
 
+    @ObservationIgnored private var scannedSession: UUID?
     private func setItems(_ found: [String: Item]) {
         let recovery = url(".ardelva-recovery")
         recoveryFiles = Self.scan(recovery).values.filter { !$0.isDir }
             .map { recovery.appendingPathComponent($0.path) }.sorted { $0.path < $1.path }
         pendingChanges = state.pending?.items ?? [:]
+        // 每次进知识库、每次同步完都会重扫：什么都没变就到这里为止，不重排、不让所有页面跟着刷新。
+        // 换了账号（session 变了）时缓存都清过，照常走一遍
+        if scannedSession == library.session, found.count == items.count, items.allSatisfy({ found[$0.path] == $0 }) { return }
+        scannedSession = library.session
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         structureGeneration &+= 1
         childIndex = nil
+        keyIndex = nil
         LocalNotesAPI.revision = scanGeneration
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
         refreshTagIndex()
@@ -454,7 +462,7 @@ final class NotesStore {
     /// 用服务器的列表重排本地的最近打开：服务器上的在前（笔记 id 按同步状态对应到本地路径），只在本机记过的接在后面
     func applyRecent(_ items: [RecentItem]) {
         guard cloud?.api != nil else { return }
-        serverRecent = items
+        if serverRecent != items { serverRecent = items }
         var paths: [String] = []
         var seen = Set<String>()
         for it in items where it.kind == "note" {
@@ -466,7 +474,10 @@ final class NotesStore {
             seen.insert(NotePaths.key(p))
             paths.append(p)
         }
-        UserDefaults.standard.set(Array(paths.prefix(60)), forKey: recentKey)
+        // 打开一篇笔记后服务器会把同样的列表再发回来：没变就不刷新界面
+        let list = Array(paths.prefix(60))
+        guard list != recent else { return }
+        UserDefaults.standard.set(list, forKey: recentKey)
         recentVersion += 1
     }
 
@@ -547,7 +558,7 @@ final class NotesStore {
     func openDaily(_ s: NoteTemplates.Settings) throws -> (path: String, cursor: Int?) {
         let d = NoteTemplates.now()
         guard let path = NotePaths.normalize(NoteTemplates.dailyPath(s, d)) else { throw NotesError.badPath }
-        if let hit = items.first(where: { NotePaths.key($0.path) == NotePaths.key(path) }) { return (hit.path, nil) }
+        if let hit = item(matching: path) { return (hit.path, nil) }
         let tpl = NoteTemplates.templatePath(s, s.dailyTemplate)
         var text = "", cursor: Int?
         if exists(tpl) { (text, cursor) = NoteTemplates.render(read(tpl), title: NotePaths.baseName(path), date: d) }
@@ -812,7 +823,18 @@ final class NotesStore {
 
     var folders: [String] { items.filter(\.isDir).map(\.path) }
 
-    func exists(_ path: String) -> Bool { items.contains { NotePaths.key($0.path) == NotePaths.key(path) } }
+    func exists(_ path: String) -> Bool { item(matching: path) != nil }
+
+    /// 按路径找（不分大小写）。整库的路径只规范化一次：以前每次都把全库重算一遍，
+    /// 网页接口第一次读全库时（每篇问一次）是笔记数的平方，196 篇就卡住主线程近 1 秒
+    private func item(matching path: String) -> Item? {
+        let all = items   // 读一下，界面才会在列表变了时刷新
+        if keyIndex == nil {
+            keyIndex = Dictionary(all.enumerated().map { (NotePaths.key($1.path), $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        return keyIndex?[NotePaths.key(path)].map { all[$0] }
+    }
+    @ObservationIgnored private var keyIndex: [String: Int]?
 
     func read(_ path: String) -> String {
         (try? String(contentsOf: url(path), encoding: .utf8)) ?? ""
@@ -971,8 +993,10 @@ final class NotesStore {
 
     /// 服务器上这篇笔记的 id（同步过才有；历史版本用）
     func serverId(for path: String) -> String? {
-        let k = NotePaths.key(path)
-        return state.entries.first { NotePaths.key($0.value.path) == k }?.key
+        if idIndex == nil {
+            idIndex = Dictionary(state.entries.map { (NotePaths.key($0.value.path), $0.key) }, uniquingKeysWith: { a, _ in a })
+        }
+        return idIndex?[NotePaths.key(path)]
     }
 
     /// 依赖个人库现状的服务端命令，先让本机提交得到确认。

@@ -107,6 +107,8 @@ struct NotesHomeView: View {
     /// 宽屏（iPad、Mac，左边有侧栏）从侧栏、链接打开的笔记直接换掉导航栈最底下这一页：不经过文件夹列表、
     /// 没有推入动画（Mac 上把 [A] 换成 [B] 导航栈有时不跳，先退回再进又会闪一下列表）。返回靠侧栏
     @State private var root: String?
+    /// 这一页正露在外面（手机上切到别的底部图标时还留着，但不算）
+    @State private var visible = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -160,8 +162,12 @@ struct NotesHomeView: View {
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) { root = p; path = [] }
-            } else {
-                path = [.note(p)]
+            } else if path.last != .note(p) || notes.pendingJump[p] != nil {
+                // 正停在这一篇（从别的页面切回来）：保持原样，返回还能回到上一篇。
+                // 这一页还没露面（刚启动、从别的页面过来）：直接就是这篇笔记，不先画一遍列表再滑进来
+                var t = Transaction()
+                t.disablesAnimations = !visible
+                withTransaction(t) { path = [.note(p)] }
             }
         }
         // iPad 侧栏点「知识库」：回到最外层
@@ -174,9 +180,20 @@ struct NotesHomeView: View {
             // 改名、移动了：跟到新位置；真的删掉了才回到列表
             if let r = root, !notes.exists(r) { root = notes.currentPath(r) }
         }
-        .onAppear { rescheduleReminders() }
+        .onDisappear { visible = false }
+        .onAppear {
+            visible = true
+            rescheduleReminders()
+            // 切到别的页面期间没了的笔记（没写字的空笔记离开时自动删掉）：回来时不再停在上面
+            if path.contains(where: gone) { path.removeAll(where: gone) }
+        }
         // 上次没传完的会议录音接着传
         .task { MeetingUploader.shared.kick() }
+    }
+
+    private func gone(_ r: NotesRoute) -> Bool {
+        if case .note(let p) = r { return !notes.exists(p) && notes.currentPath(p) == nil }
+        return false
     }
 
     @ViewBuilder private var rootView: some View {
@@ -1638,6 +1655,7 @@ struct NoteDetailView: View {
         }
         .onDisappear {
             stopInspirationJob()
+            editorActions.editor?.leave()
             save()
             if !detached && notes.visiblePath == path { notes.visiblePath = nil }
             if !detached { notes.leave(path) }
