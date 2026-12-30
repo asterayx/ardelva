@@ -103,14 +103,18 @@
 /* 缩进两个只在触屏上有（手机键盘没有 Tab 键） */
 .format-bar .touch-only { display: none; }
 @media (pointer: coarse) { .format-bar .touch-only { display: inline-flex; } }
-/* 手机上编辑栏可横向滑动，保证每个按钮达到 40×40px 触控热区（「标题」菜单已 portal 到 body 不会被裁切） */
+/* 手机上一行放下：按钮按个数平分宽度（满足 320px 全按钮不溢出，且高度 40px 保证触控热区；「标题」菜单已 portal 到 body 不会被裁切） */
 @media (max-width: 560px) {
-  .format-bar { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; padding: 4px 8px; gap: 4px; -webkit-overflow-scrolling: touch; }
-  .format-bar .fb-group { flex-wrap: nowrap; flex: none; justify-content: flex-start; gap: 2px; }
-  .format-bar .fb-hist { margin-left: 4px; padding-left: 6px; }
-  .format-bar .icon-btn, .format-bar .fb-menu-wrap { flex: none; width: 40px; min-width: 40px; }
-  .format-bar .fb-menu-wrap .icon-btn { width: 40px; }
+  .format-bar { flex-wrap: nowrap; padding-left: 4px; padding-right: 4px; gap: 0; }
+  .format-bar .fb-group { flex-wrap: nowrap; flex: var(--n) 1 0; justify-content: space-between; gap: 0; min-width: 0; }
+  .format-bar .fb-hist { margin-left: 4px; padding-left: 4px; }
+  .format-bar .icon-btn, .format-bar .fb-menu-wrap { width: auto; min-width: 24px; flex: 1 1 0; }
+  .format-bar .fb-menu-wrap .icon-btn { width: 100%; }
   .format-bar .icon-btn { height: 40px; }
+}
+/* 320px 触屏上最多有 12 个按钮，分隔线不能占用点击区域。 */
+@media (max-width: 380px) {
+  .format-bar .fb-hist { margin-left: 0; padding-left: 0; border: 0; box-shadow: inset 1px 0 var(--hairline); }
 }
 .backlinks { margin-top: auto; padding-top: 24px; }
 .backlinks.open { margin-top: 24px; padding: 10px 0 40px; border-top: 1px solid var(--hairline); }
