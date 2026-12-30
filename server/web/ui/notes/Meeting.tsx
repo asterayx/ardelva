@@ -9,6 +9,7 @@ import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Enh
 import { sha256Hex } from "../../../src/notes/paths";
 import { useStore } from "../../lib/store";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
+import { canShellSystemAudio } from "../../lib/shell";
 import { setPendingCursor, useNoteSettings } from "./Templates";
 import { Modal, errorText } from "../common";
 import type { EditorHandle } from "./NoteEditor";
@@ -190,7 +191,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const audioStat = audioUp && <><Loader2 size={12} className="spin" />{audioUp.pct < 1 ? t("正在上传音频 {pct}%", { pct: Math.round(audioUp.pct * 100) }) : t("正在上传音频…")} · </>;
   const mine = !!m && rec.meetingId === m.id;
   const other = rec.meetingId && !mine;
-  const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+  const nativeSysAudio = canShellSystemAudio();
+  const canShare = nativeSysAudio || (typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
   /// 还不是会议：先登记（建转写稿、写进属性），再录音或导入
   const ensure = async (): Promise<Meeting> => {
     if (m) return m;
@@ -215,9 +217,11 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {menu && (
         <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={() => void start(false)}><Mic size={15} /><span><b>{t("只录麦克风")}</b><small>{t("现场开会，或者会议声音从扬声器外放")}</small></span></button>
-          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{typeof window !== "undefined" && window.ardelvaShell?.platform === "windows"
-            ? t("共享会议所在的整个屏幕，并在弹窗底部勾选「分享系统音频」即可同时录下对方声音")
-            : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{nativeSysAudio
+            ? t("直接采集电脑播放的会议声音（腾讯会议、飞书、Zoom 等），无需共享屏幕")
+            : typeof window !== "undefined" && window.ardelvaShell?.platform === "windows"
+              ? t("共享会议所在的整个屏幕，并在弹窗底部勾选「分享系统音频」即可同时录下对方声音")
+              : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
         </div>
       )}
     </div>

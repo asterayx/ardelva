@@ -14,6 +14,7 @@
 //! - 关掉 WebView2 的浏览器快捷键（Ctrl+P 打印、Ctrl+L 等），让网页的 Ctrl 快捷键生效；Ctrl +/- 缩放保留。
 //! - 记住窗口大小和位置，并按当前显示器工作区尺寸自动收敛（避免 1080p@150% DPI 底部裁切）。
 
+mod audio;
 mod device;
 
 use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
@@ -65,7 +66,7 @@ pub(crate) fn loc(zh: &'static str, en: &'static str) -> &'static str {
 /// 每个页面加载前注入：网页据此知道自己在壳里（`server/web/lib/shell.ts`），仅注入顶层窗口
 fn init_script(version: &str) -> String {
     format!(
-        "if(window===window.top&&!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{{value:Object.freeze({{platform:'windows',version:{}}})}});",
+        "if(window===window.top&&!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{{value:Object.freeze({{platform:'windows',version:{},systemAudio:true}})}});",
         serde_json::to_string(version).unwrap_or_else(|_| "\"\"".into())
     )
 }
@@ -101,6 +102,8 @@ struct Shell {
     pending: Mutex<Option<PendingLogin>>,
     /// 当前是否处于通话或会议录音等关键任务中（由服务器网页通过 `shell_busy` 上报）
     busy_reason: Mutex<Option<String>>,
+    /// 会议录音正在进行的 WASAPI Loopback 系统音频采集线程
+    system_audio: Mutex<Option<audio::LoopbackCapture>>,
 }
 
 fn config_path(app: &AppHandle) -> Option<PathBuf> {
@@ -122,12 +125,20 @@ fn save_config(app: &AppHandle, config: &Config) -> Result<(), String> {
     fs::write(&path, serde_json::to_vec_pretty(config).unwrap()).map_err(|e| e.to_string())
 }
 
-fn server(app: &AppHandle) -> Option<String> {
+pub(crate) fn server(app: &AppHandle) -> Option<String> {
     app.state::<Shell>().config.lock().unwrap().server.clone()
+}
+
+fn stop_system_audio(app: &AppHandle) {
+    let cap = app.state::<Shell>().system_audio.lock().unwrap().take();
+    if let Some(mut c) = cap {
+        c.stop();
+    }
 }
 
 fn clear_busy(app: &AppHandle) {
     *app.state::<Shell>().busy_reason.lock().unwrap() = None;
+    stop_system_audio(app);
 }
 
 fn is_busy(app: &AppHandle) -> bool {
@@ -148,7 +159,7 @@ fn normalize_server(input: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
-fn same_origin(url: &Url, origin: &str) -> bool {
+pub(crate) fn same_origin(url: &Url, origin: &str) -> bool {
     url.origin().ascii_serialization() == origin
 }
 
@@ -178,7 +189,8 @@ fn allow_server(app: &AppHandle, origin: &str) {
         .permission("allow-shell-change-server")
         .permission("allow-shell-busy")
         .permission("allow-shell-quit")
-        .permission("allow-shell-device-tool");
+        .permission("allow-shell-device-tool")
+        .permission("allow-shell-system-audio");
     // 已经添加过（例如切换回之前的服务器）时忽略
     let _ = app.add_capability(cap);
 }
@@ -189,7 +201,7 @@ fn open_external(app: &AppHandle, url: &Url) {
     }
 }
 
-fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+pub(crate) fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(MAIN)
 }
 
@@ -285,9 +297,11 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             open_external(&nav, url);
             false
         })
-        // WebView2 导航失败落到 chrome-error:// 时立即切至内置离线兜底页
+        // WebView2 导航失败落到 chrome-error:// 时立即切至内置离线兜底页；刷新或整页导航时停掉残留的系统音频采集
         .on_page_load(move |window, payload| {
-            if payload.event() == PageLoadEvent::Finished && payload.url().scheme() == "chrome-error" {
+            if payload.event() == PageLoadEvent::Started {
+                stop_system_audio(&load_app);
+            } else if payload.event() == PageLoadEvent::Finished && payload.url().scheme() == "chrome-error" {
                 clear_busy(&load_app);
                 let _ = window.navigate(local_url("offline.html"));
             }
@@ -560,6 +574,18 @@ async fn shell_device_tool(app: AppHandle, webview: tauri::Webview, name: String
     device::run(&app, &name, &arguments).await
 }
 
+/// 会议录音启停 Windows 原生 WASAPI Loopback 系统音频直采（16 kHz 单声道 PCM 通过 `ardelva-shell-audio` 推送）
+#[tauri::command]
+fn shell_system_audio(app: AppHandle, webview: tauri::Webview, active: bool) -> Result<(), String> {
+    let _ = ensure_server_caller(&app, &webview)?;
+    stop_system_audio(&app);
+    if active {
+        let capture = audio::LoopbackCapture::start(app.clone())?;
+        *app.state::<Shell>().system_audio.lock().unwrap() = Some(capture);
+    }
+    Ok(())
+}
+
 // MARK: 登录回调
 
 #[derive(Deserialize)]
@@ -690,6 +716,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "quit" => {
                 if !request_guarded_action(app, "quit") {
+                    stop_system_audio(app);
                     app.exit(0);
                 }
             }
@@ -730,7 +757,8 @@ pub fn run() {
             shell_change_server,
             shell_busy,
             shell_quit,
-            shell_device_tool
+            shell_device_tool,
+            shell_system_audio
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -794,8 +822,13 @@ pub fn run() {
                     } else if request_guarded_action(app, "quit") {
                         api.prevent_close();
                     } else {
+                        stop_system_audio(app);
                         app.exit(0);
                     }
+                }
+            } else if let WindowEvent::Destroyed = event {
+                if window.label() == MAIN {
+                    stop_system_audio(window.app_handle());
                 }
             }
         })
@@ -852,5 +885,12 @@ mod tests {
         assert!(is_chinese_lang_id(0x0c04)); // zh-HK
         assert!(!is_chinese_lang_id(0x0409)); // en-US
         assert!(!is_chinese_lang_id(0x0411)); // ja-JP
+    }
+
+    #[test]
+    fn exposes_system_audio_capability_in_init_script() {
+        let s = init_script("0.1.0");
+        assert!(s.contains("platform:'windows'"));
+        assert!(s.contains("systemAudio:true"));
     }
 }
