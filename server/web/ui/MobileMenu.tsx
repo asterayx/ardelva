@@ -33,7 +33,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   }, [open]);
   return (
     <nav className={`mmenu ${open ? "open" : ""}`} aria-label={t("主菜单")} aria-hidden={!open} inert={!open}>
-      {mounted ? <MobileMenuBody open={open} /> : null}
+      {mounted ? <MobileMenuBody open={open} /> : <BuildVersions className="mmenu-ver" />}
     </nav>
   );
 }
