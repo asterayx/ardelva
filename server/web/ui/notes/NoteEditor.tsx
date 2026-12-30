@@ -1,6 +1,6 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, Text, Transaction, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
@@ -12,7 +12,8 @@ import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
-import { takeDiscardIfEmpty, takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
+import { takeDiscardIfEmpty, takePendingCursor, takePendingLine, takePendingSub, setPendingCursor } from "./Templates";
+import { merge3 } from "../../../src/notes/merge";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { livePreview, refreshPreview } from "./livePreview";
 import { headingSpec, linkSpec, toggleMarkSpec } from "./format";
@@ -181,6 +182,26 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
 /// 每篇笔记当前打开着几个编辑器（新建的空灵感离开时才删）
 const openEditors = new Map<string, number>();
 
+/// 关掉编辑器时没能存进去的内容（笔记在这期间被并进了另一篇）：base 是最后存好的那版，cursor 是光标位置（编辑器没有焦点时没有）
+const unsaved = new Map<string, { base: string; content: string; cursor?: number }>();
+/// 笔记 from 被并进了同一路径的 to（两台设备各自新建了同一篇）：把 from 里还没存的字合并进 to，打开 to 时接着保存；
+/// 合并不了就按原样交给保存去处理（另存冲突副本），不丢
+export async function carryUnsaved(from: string, to: string): Promise<void> {
+  await pendingSaves.get(`note:${from}`)?.catch(() => undefined);
+  const left = unsaved.get(from);
+  if (!left) return;
+  const { note, content } = await NotesAPI.read(to);
+  const merged = merge3(left.base, content ?? "", left.content);
+  const text = merged.ok ? merged.text : left.content;
+  draftSlot<NoteDraft>("note", to).write({ content: text, baseRev: merged.ok ? note.rev : 0 });
+  draftSlot<NoteDraft>("note", from).write(undefined);
+  unsaved.delete(from);
+  if (left.cursor === undefined) return;
+  // 光标留在刚才打的那段字后面
+  const before = left.content.slice(Math.max(0, left.cursor - 40), left.cursor);
+  const at = text.lastIndexOf(before);
+  setPendingCursor(to, at < 0 ? Math.min(left.cursor, text.length) : at + before.length);
+}
 /// 每篇笔记在途的保存（含切换离开后的卸载保存）：同一篇重新打开前先等它落库，避免读到旧 rev
 const pendingSaves = new Map<string, Promise<void>>();
 function trackSave(key: string, work: () => Promise<void>): Promise<void> {
@@ -449,6 +470,9 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     return outcome;
   };
 
+  // 关掉时有没有焦点：要在元素移出页面之前看
+  const hadFocus = useRef(false);
+  useLayoutEffect(() => () => { hadFocus.current = !!viewRef.current?.hasFocus; }, [note.id]);
   // 建立编辑器
   useEffect(() => {
     let disposed = false;
@@ -895,6 +919,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       // 切换笔记时把没保存的修改发出去：等正在进行的保存结束（它返回的合并结果会套到 detached 上），用它返回的版本号
       detached.current = v.state.doc.toString();
       const leaving = remember(detached.current);
+      const cursor = hadFocus.current ? v.state.selection.main.head : undefined;
       const discard = takeDiscardIfEmpty(note.id, pathOf()) && !current.current;
       v.destroy();
       void trackSave(saveKey, async () => {
@@ -916,7 +941,10 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         try {
           await data().save(body);
           if (draft.read() === snapshot) draft.write(undefined);
-        } catch { /* 草稿仍在，重新打开时从原 baseRev 合并 */ }
+        } catch (e) {
+          /* 草稿仍在，重新打开时从原 baseRev 合并 */
+          if (!source && e instanceof APIError && e.status === 409) unsaved.set(note.id, { base: saved.current, content, cursor });
+        }
       });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

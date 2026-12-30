@@ -21,6 +21,7 @@ import { QuickSwitcher } from "./notes/Palette";
 import { treeActions } from "./notes/Tree";
 import { NoteIcon } from "./notes/NoteIcon";
 import { BuildVersions } from "./BuildVersions";
+import { MobileTabs } from "./MobileTabs";
 import { useEscape, useFocusTrap } from "./common";
 
 const RECENT = 30;
@@ -102,6 +103,7 @@ function MobileMenuLists({ location, go }: { location: string; go: (href: string
         <div className="mmenu-label first" role="heading" aria-level={2}>{t("已置顶")}</div>
         {pinned.map(item)}
       </>}
+      <MobileTabs onGo={() => useSidebar.getState().setDrawer(false)} />
       <div className="mmenu-tools">
         <InspirationButton mobile />
         {tools.map(({ href, label, icon: Icon }) => (
