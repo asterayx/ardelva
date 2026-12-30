@@ -19,14 +19,11 @@ if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "Mac
 const el = document.getElementById("root")!;
 // 服务器导出 PDF：容器里的 Chromium 注入整理好的笔记，只渲染排版页（不登录、不连服务器），见 ui/PrintNote.tsx
 const printJob = (window as { __ARDELVA_PRINT__?: PrintJob }).__ARDELVA_PRINT__;
-const start = () => {
-  if (printJob) {
-    void Promise.all([import("react-dom/client"), import("./ui/PrintNote")]).then(([{ createRoot }, { PrintNote }]) => {
-      createRoot(el).render(<PrintNote job={printJob} />);
-    });
-  } else {
-    void import("./boot").then(({ mountApp }) => mountApp(el));
-  }
-};
-if (lang === "en") void initI18n().then(start);
-else start();
+if (lang === "en") await initI18n();
+if (printJob) {
+  const [{ createRoot }, { PrintNote }] = await Promise.all([import("react-dom/client"), import("./ui/PrintNote")]);
+  createRoot(el).render(<PrintNote job={printJob} />);
+} else {
+  const { mountApp } = await import("./boot");
+  mountApp(el);
+}

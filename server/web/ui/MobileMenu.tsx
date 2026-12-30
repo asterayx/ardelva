@@ -25,28 +25,46 @@ import { BuildVersions } from "./BuildVersions";
 const RECENT = 30;
 
 export function MobileMenu({ open }: { open: boolean }) {
+  const [location, navigate] = useLocation();
   const [mounted, setMounted] = useState(open);
+  const [search, setSearch] = useState(false);
   useEffect(() => {
     if (open) { setMounted(true); return; }
     const timer = window.setTimeout(() => setMounted(false), 320);
     return () => window.clearTimeout(timer);
   }, [open]);
+  const close = () => useSidebar.getState().setDrawer(false);
+  const go = (href: string) => { close(); navigate(href); };
   return (
     <nav className={`mmenu ${open ? "open" : ""}`} aria-label={t("主菜单")} aria-hidden={!open} inert={!open}>
-      {mounted ? <MobileMenuBody open={open} /> : <BuildVersions className="mmenu-ver" />}
+      <div className="mmenu-head">
+        <span className="mmenu-brand">Ardelva</span>
+        <BrowserFullscreen onMobileClose={close} />
+        <button className="mmenu-round" onClick={() => setSearch(true)} aria-label={t("快速打开")}><Search size={20} /></button>
+        <button className="mmenu-round mmenu-close" onClick={close} aria-label={t("关闭主菜单")}><X size={20} /></button>
+      </div>
+      <div className="mmenu-scroll">
+        {mounted ? <MobileMenuLists location={location} go={go} /> : null}
+      </div>
+      <div className="mmenu-foot">
+        <button className={`mmenu-round lg ${location.startsWith("/settings") ? "active" : ""}`} onClick={() => go("/settings")} aria-label={t("设置")}><Settings size={22} /></button>
+        <BuildVersions className="mmenu-ver" />
+        <NewMenu open={open} go={go} close={close} />
+      </div>
+      {/* 放到 body 下：菜单这一层在页面下面，弹框放在里面会被页面盖住 */}
+      {search && createPortal(<QuickSwitcher notes={Object.values(useNotes.getState().notes).filter((n) => !n.deleted)}
+        onOpen={(n) => { setSearch(false); go(`/notes/${n.id}`); }}
+        onCreate={() => { setSearch(false); close(); treeActions.newPage(); }}
+        onClose={() => setSearch(false)} />, document.body)}
     </nav>
   );
 }
 
-function MobileMenuBody({ open }: { open: boolean }) {
-  const [location, navigate] = useLocation();
+function MobileMenuLists({ location, go }: { location: string; go: (href: string) => void }) {
   const runs = useStore((s) => s.runs);
   const unread = useRunWatch((s) => s.unread);
   const recentItems = useRecent((s) => s.items);
   const pinItems = usePins((s) => s.items);
-  const [search, setSearch] = useState(false);
-  const close = () => useSidebar.getState().setDrawer(false);
-  const go = (href: string) => { close(); navigate(href); };
 
   const rowOf = useMenuRow();
   const pinned = useMemo(() => pinItems.map(rowOf).filter((x): x is Row => !!x), [pinItems, rowOf]);
@@ -76,37 +94,19 @@ function MobileMenuBody({ open }: { open: boolean }) {
 
   return (
     <>
-      <div className="mmenu-head">
-        <span className="mmenu-brand">Ardelva</span>
-        <BrowserFullscreen onMobileClose={close} />
-        <button className="mmenu-round" onClick={() => setSearch(true)} aria-label={t("快速打开")}><Search size={20} /></button>
-        <button className="mmenu-round mmenu-close" onClick={close} aria-label={t("关闭主菜单")}><X size={20} /></button>
+      {pinned.length > 0 && <>
+        <div className="mmenu-label first" role="heading" aria-level={2}>{t("已置顶")}</div>
+        {pinned.map(item)}
+      </>}
+      <div className="mmenu-tools">
+        <InspirationButton mobile />
+        {tools.map(({ href, label, icon: Icon }) => (
+          <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
+        ))}
       </div>
-      <div className="mmenu-scroll">
-        {pinned.length > 0 && <>
-          <div className="mmenu-label first" role="heading" aria-level={2}>{t("已置顶")}</div>
-          {pinned.map(item)}
-        </>}
-        <div className="mmenu-tools">
-          <InspirationButton mobile />
-          {tools.map(({ href, label, icon: Icon }) => (
-            <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
-          ))}
-        </div>
-        <div className="mmenu-label" role="heading" aria-level={2}>{t("最近")}</div>
-        {recent.length === 0 && <p className="mmenu-empty">{t("打开过的笔记和对话会列在这里")}</p>}
-        {recent.map(item)}
-      </div>
-      <div className="mmenu-foot">
-        <button className={`mmenu-round lg ${location.startsWith("/settings") ? "active" : ""}`} onClick={() => go("/settings")} aria-label={t("设置")}><Settings size={22} /></button>
-        <BuildVersions className="mmenu-ver" />
-        <NewMenu open={open} go={go} close={close} />
-      </div>
-      {/* 放到 body 下：菜单这一层在页面下面，弹框放在里面会被页面盖住 */}
-      {search && createPortal(<QuickSwitcher notes={Object.values(useNotes.getState().notes).filter((n) => !n.deleted)}
-        onOpen={(n) => { setSearch(false); go(`/notes/${n.id}`); }}
-        onCreate={() => { setSearch(false); close(); treeActions.newPage(); }}
-        onClose={() => setSearch(false)} />, document.body)}
+      <div className="mmenu-label" role="heading" aria-level={2}>{t("最近")}</div>
+      {recent.length === 0 && <p className="mmenu-empty">{t("打开过的笔记和对话会列在这里")}</p>}
+      {recent.map(item)}
     </>
   );
 }
