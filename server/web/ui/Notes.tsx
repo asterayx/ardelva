@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, buildDisambiguatedWikiLink, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, resolveValidatedMention, safeFileName, useNotes, type NoteMeta, type UnlinkedMentionMatch } from "../lib/notes";
+import { rememberTodayJournal, todayJournalId } from "./MobileTabs";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, openAppTab, saveBlob, saveBlobUrl } from "../lib/api";
 import { isInspiration, newNotePath } from "../lib/personalNote";
@@ -77,6 +78,8 @@ import {
 
 
 const AGENT_KEY = "ardelva.notes.agent";
+/// 最近显示过的笔记和它的路径（页面重新挂载后还在）
+let lastSeen: { id: string; path: string } | null = null;
 
 export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [, navigate] = useLocation();
@@ -87,6 +90,26 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   // 删除了的文档，写作助理里它的流程和内容也放掉
   useEffect(() => { if (loaded) pruneWriting((id) => !!notesMap[id] && !notesMap[id].deleted); }, [notesMap, loaded]);
   const note = id ? notesMap[id] : undefined;
+  // 两台设备各自新建了同一路径的笔记（最常见的是当天手帐），同步后只留服务器上那篇，内容已经合并进去：
+  // 正开着被并掉的那篇时，跟到同一路径现存的那篇，不停在「笔记不存在」
+  if (note) lastSeen = { id: note.id, path: note.path };
+  const gone = !!id && loaded && !note;
+  const kept = gone && lastSeen?.id === id ? notes.find((n) => n.path === lastSeen!.path)?.id : undefined;
+  // 只在「开着的这篇还在不在」变化时跑：问今天的手帐会更新清单，依赖清单会反复重来
+  useEffect(() => {
+    if (!gone) return;
+    const journal = id === todayJournalId();
+    const follow = (to: string) => {
+      if (journal) rememberTodayJournal(to);
+      navigate(`/notes/${to}`, { replace: true });
+    };
+    if (kept) { follow(kept); return; }
+    if (!journal) return;
+    // 这篇还没显示过就被并掉了：重新问今天的手帐是哪篇
+    let live = true;
+    NotesAPI.today().then((n) => { if (live && n.id !== id) follow(n.id); }).catch(() => {});
+    return () => { live = false; };
+  }, [id, gone, kept, navigate]);
   // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
   const special = useSpecialFolders();
   const openFolder = (dir: string) => (inFolder(dir, special.templates) ? navigate("/templates") : inFolder(dir, special.skills) ? navigate("/skills") : revealFolder(dir));

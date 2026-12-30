@@ -133,8 +133,56 @@ try {
   await page.locator(".cm-content").first().waitFor();
   await page.getByRole("button", { name: "翻译", exact: true }).first().click();
   await page.getByRole("button", { name: "生成译文" }).waitFor();
+  // 桌面窄窗口（键鼠）不显示底栏：四块主要去处在主菜单里
+  await page.setViewportSize({ width: 760, height: 800 });
+  await page.goto(dev.base + "/plan");
+  assert.equal(await page.locator(".mtabs").isVisible(), false);
+  for (const [label, path] of [["助理", /^\/(chat|c)/], ["团队", /^\/team/], ["计划", /^\/plan/], ["资料", /^\/(notes|spaces)/]]) {
+    await page.locator(".menu-btn:visible").first().click();
+    await page.locator(".mmenu.open .mmenu-modes").getByRole("button", { name: label }).click();
+    await page.waitForURL(u => path.test(u.pathname));
+    await page.locator(".mmenu.open").waitFor({ state: "detached" });
+  }
+  // 手机横屏的「今天」页很窄：「全部待办」不能被挤成竖排或出界
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto(dev.base + "/plan");
+  await page.locator(".plan-more").waitFor();
+  assert.ok(await page.locator(".plan-more").evaluate(e => { const r = e.getBoundingClientRect(); return r.height < 30 && r.right <= innerWidth; }), "「全部待办」被挤变形");
+  // 两台设备同时第一次打开当天手帐：同步后只留一篇，两边都停在它上面，各自写的字都在
+  if (!direct) {
+    const journals = async () => (await dev.api("GET", "/notes")).changes.filter(n => !n.deleted && /^日记\/\d{4}-\d\d-\d\d.*\.md$/.test(n.path));
+    for (const n of await journals()) await dev.api("DELETE", `/notes/file?id=${n.id}&baseRev=${n.rev}`);
+    const devices = await Promise.all(["甲", "乙"].map(async name => {
+      const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1280, height: 800 } });
+      const p = await context.newPage();
+      p.on("pageerror", e => errors.push(e.message));
+      await p.goto(dev.base + "/?login=token");
+      await p.getByPlaceholder("访问令牌").fill(dev.token);
+      return { name, p };
+    }));
+    await Promise.all(devices.map(async ({ name, p }) => {
+      await p.getByRole("button", { name: "进入", exact: true }).click();
+      await p.locator(".cm-content").first().click();
+      await p.keyboard.press("Control+End");
+      await p.keyboard.type("\n设备" + name + "写的", { delay: 20 });
+    }));
+    let left = [], text = "";
+    for (let i = 0; i < 60; i++) {
+      left = await journals();
+      text = left.length === 1 ? (await dev.api("GET", "/notes/file?id=" + left[0].id)).content : "";
+      if (text.includes("设备甲写的") && text.includes("设备乙写的") && devices.every(d => d.p.url().endsWith(left[0].id))) break;
+      await page.waitForTimeout(250);
+    }
+    assert.equal(left.length, 1);
+    assert.ok(text.includes("设备甲写的") && text.includes("设备乙写的"), text);
+    for (const { p } of devices) {
+      assert.ok(p.url().endsWith(left[0].id), "停在被合并掉的手帐上");
+      assert.equal(await p.getByText("笔记不存在").count(), 0);
+      await p.context().close();
+    }
+  }
   assert.deepEqual(errors, []);
-  console.log("✓ 最近编辑、窄屏导航和组件键");
+  console.log("✓ 最近编辑、窄屏导航、同时新建手帐和组件键");
 } finally {
   await browser?.close();
   dev.stop();
