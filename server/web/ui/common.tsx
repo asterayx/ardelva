@@ -35,8 +35,9 @@ export function useEscape(onClose: () => void, active = true) {
 const FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 /// 对话框：打开时把焦点移进来，Tab 不跑到后面的页面，关掉后焦点回到原来的地方
-export function useFocusTrap(ref: { current: HTMLElement | null }) {
+export function useFocusTrap(ref: { current: HTMLElement | null }, active = true) {
   useEffect(() => {
+    if (!active) return;
     const box = ref.current;
     if (!box) return;
     const before = document.activeElement as HTMLElement | null;
@@ -57,7 +58,7 @@ export function useFocusTrap(ref: { current: HTMLElement | null }) {
       box.removeEventListener("keydown", onKey);
       if (before && before.isConnected) before.focus({ preventScroll: true });
     };
-  }, [ref]);
+  }, [ref, active]);
 }
 
 export function Modal({ title, children, onClose, actions, protect = false, closeButton }: { closeButton?: boolean; protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
@@ -160,15 +161,20 @@ function withImageType(b: Blob, key: string): Blob {
 
 export function AuthImage({ k, className, alt, onClick }: { k: string; className?: string; alt?: string; onClick?: (url: string) => void }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
+    setFailed(false);
     // 这张图显示着的时候缓存不会放掉它（见 BlobCache），卸载、换图时归还
-    blobCache.acquire(k, () => API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k)))).then((u) => live && setUrl(u), () => {});
+    blobCache.acquire(k, () => API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k)))).then(
+      (u) => live && setUrl(u),
+      () => live && setFailed(true),
+    );
     return () => { live = false; blobCache.release(k); };
   }, [k]);
-  return url
-    ? <img src={url} className={className} alt={alt ?? ""} onClick={() => onClick?.(url)} />
-    : <div className={className} />;
+  if (url) return <img src={url} className={className} alt={alt ?? ""} onClick={() => onClick?.(url)} onError={() => setFailed(true)} />;
+  if (failed) return <div className={`${className ?? ""} auth-img-err`.trim()} role="img" aria-label={alt || t("图片加载失败")} title={t("图片加载失败")}>{t("图片加载失败")}</div>;
+  return <div className={className} />;
 }
 
 export function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {

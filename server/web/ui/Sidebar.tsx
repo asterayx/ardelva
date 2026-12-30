@@ -8,7 +8,7 @@ import { LibraryNav } from "./notes/LibraryNav";
 // 助理是新对话和最近的对话；计划是今天、日历、待办。打开不属于三块的页面（翻译、记忆、设置……）时侧栏停在原来那块。
 // 最下面固定灵感、记忆、定时任务、运行统计、设置。右边缘可以拖动调整宽度。
 // ⌥N（哪个页面都能用）打开新建页面框。
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
   Brain, History, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare, Users,
@@ -22,10 +22,11 @@ import { useRecent } from "../lib/recent";
 import {populateTemplates} from "./notes/Templates";
 import { useNotes } from "../lib/notes";
 import { usePins } from "../lib/pins";
-import { openTodayJournal } from "./MobileTabs";
+import { openTodayJournal, todayJournalId } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
 import { DEFAULT_WIDTH, clampWidth, modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
+import { useEscape, useFocusTrap } from "./common";
 import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 import { useImStore } from "../lib/im";
@@ -72,8 +73,12 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
     }).catch(()=>{ /* Retry the next time the library starts. */ });
     return ()=>{live=false};
   },[notesLoaded]);
-  // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪
-  useEffect(() => { useSidebar.getState().visit(location); }, [location]);
+  // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪（/spaces 与今日手帐不覆写「资料」上次落点，和手机底栏一致）
+  useEffect(() => {
+    const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
+    const skipLast = location === "/spaces" || (!!noteId && noteId === todayJournalId()?.toUpperCase());
+    useSidebar.getState().visit(location, { skipLast });
+  }, [location]);
   // 几个标签共用打开顺序，先跳过已删除的条目，再截取前五项。
   // 助理那块下面紧接着就是对话列表，「最近打开」里不再重复列对话。
   const recent = useMemo(() => recentItems.map(rowOf).filter((r) => r !== null).filter((r) => mode !== "chats" || r.kind === "note"), [recentItems, rowOf, mode]);
@@ -122,9 +127,12 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
   const openToday = () => openTodayJournal(navigate);
   const pins = usePins((s) => s.items);
   const pinnedNotes = useMemo(() => pins.filter((p) => p.kind === "note").map(rowOf).filter((r) => r !== null), [pins, rowOf]);
+  const asideRef = useRef<HTMLElement>(null);
+  useEscape(() => useSidebar.getState().setTree(false), open);
+  useFocusTrap(asideRef, open);
 
   return (
-    <aside className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
+    <aside ref={asideRef} tabIndex={open ? -1 : undefined} className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
       <div className="sidebar-head">
         <div className="brand"><img src={symbol} alt="" />{width >= 248 && "Ardelva"}</div>
         <span className="spacer" />

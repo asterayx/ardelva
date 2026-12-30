@@ -37,7 +37,7 @@ export function BrowserFullscreen({ onMobileClose }: { onMobileClose?: () => voi
   const standalone = matchMedia("(display-mode: standalone)").matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone;
   const canEnter = standard || safari;
-  if (embedded() || (!full && !canEnter && (!ios || standalone))) return null;
+  if (embedded() || (typeof window !== "undefined" && !!window.ardelvaShell) || (!full && !canEnter && (!ios || standalone))) return null;
 
   const label = full ? t("退出浏览器全屏") : canEnter ? t("浏览器全屏") : t("如何全屏显示");
   const Icon = full ? Minimize : Maximize;

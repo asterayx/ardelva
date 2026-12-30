@@ -16,9 +16,9 @@ export function useGridDensity(){
     } catch { /* session only */ }
     return "standard";
   });
-  const [touch,setTouch]=useState(()=>matchMedia("(max-width:820px), (pointer:coarse)").matches);
+  const [touch,setTouch]=useState(()=>matchMedia("(max-width:560px), (pointer:coarse)").matches);
   useEffect(()=>{
-    const media=matchMedia("(max-width:820px), (pointer:coarse)");
+    const media=matchMedia("(max-width:560px), (pointer:coarse)");
     const sync=()=>setTouch(media.matches);
     media.addEventListener("change",sync);
     return ()=>media.removeEventListener("change",sync);

@@ -2662,7 +2662,7 @@ function InlineEditor({ col, value, seed, all, onDone }: { col: Column; value: C
 function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLElement; onClose: () => void; children: ReactNode; width?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [sheet, setSheet] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches);
-  const [pos, setPos] = useState<{ left: number; top: number }>(() => place(anchor, width));
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight?: number }>(() => place(anchor, width));
   useEffect(() => {
     const down = (e: PointerEvent) => {
       const el = e.target as Node;
@@ -2690,10 +2690,23 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const a = anchor.getBoundingClientRect();
+    const below = Math.max(120, innerHeight - a.bottom - 12);
+    const above = Math.max(120, a.top - 12);
+    let nextTop = pos.top;
+    let nextMax = pos.maxHeight;
     if (r.bottom > innerHeight - 8) {
-      const a = anchor.getBoundingClientRect();
-      const top = Math.max(8, a.top - r.height - 4);
-      if (top !== pos.top) setPos((p) => ({ ...p, top }));
+      if (above > below) {
+        const clampedH = Math.min(r.height, above);
+        nextTop = Math.max(8, a.top - clampedH - 4);
+        nextMax = Math.floor(above);
+      } else {
+        nextTop = Math.min(Math.max(8, a.bottom + 4), innerHeight - 128);
+        nextMax = Math.floor(below);
+      }
+    }
+    if (nextTop !== pos.top || nextMax !== pos.maxHeight) {
+      setPos((p) => ({ ...p, top: nextTop, maxHeight: nextMax }));
     }
   });
   if (sheet) {
@@ -2709,7 +2722,7 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
     );
   }
   return createPortal(
-    <div ref={ref} className="dt-pop" style={{ left: pos.left, top: pos.top, width: Math.min(width, innerWidth - 16) }}>{children}</div>,
+    <div ref={ref} className="dt-pop" style={{ left: pos.left, top: pos.top, width: Math.min(width, innerWidth - 16), maxHeight: pos.maxHeight, overflowY: pos.maxHeight ? "auto" : undefined }}>{children}</div>,
     document.body,
   );
 }

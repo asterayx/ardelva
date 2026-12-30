@@ -387,6 +387,11 @@
   .agent-panel .agent-empty > svg, .agent-panel .agent-empty p { display: none; }
   .notes.with-agent .notes-scroll { padding-bottom: min(56vh, 520px); }
 }
+/* 矮横屏（如手机横屏 844×390 / 915×412）：半屏助理抽屉放大到 78dvh，避免消息区被压到不足 70px */
+@media (max-width: 820px) and (max-height: 500px) {
+  .agent-panel { height: min(78dvh, 420px); }
+  .notes.with-agent .notes-scroll { padding-bottom: min(78dvh, 420px); }
+}
 
 /* 附件页的按钮、「移动到…」的文件夹列表 */
 .file-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
@@ -399,7 +404,7 @@
 html.print-page { color-scheme: light; --bg: #f6f4ef; --panel: #faf9f6; --card: #ffffff; --ink: #1d1c1a; --ink-2: #52504b; --ink-3: #75716a; --hairline: #dcd8d0; }
 html.print-page, html.print-page body, html.print-page #root { height: auto; min-height: 100%; overflow: visible; background: #e8e6e1; color: #1d1c1a; }
 .print-shell { min-height: 100vh; }
-.print-bar { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; align-items: center; gap: 10px; padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); background: rgba(250, 249, 246, 0.94); border-bottom: 1px solid #dcd8d0; backdrop-filter: blur(8px); }
+.print-bar { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; align-items: center; gap: 10px; padding: 10px 16px; padding-top: max(10px, var(--sat)); background: rgba(250, 249, 246, 0.94); border-bottom: 1px solid #dcd8d0; backdrop-filter: blur(8px); }
 .print-bar-title { flex: 1; min-width: 0; font-weight: 600; font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
 .print-hint { max-width: 794px; margin: 12px auto; padding: 0 16px; font-size: var(--fs-sm); color: #75716a; line-height: var(--lh-normal); }
 .print-source { position: absolute; left: -10000px; top: 0; width: 172mm; }
@@ -414,9 +419,9 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 }
 
 /* 页面底部的临时提示（导出 PDF 等） */
-.float-tip { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: var(--z-top);
+.float-tip { position: fixed; left: 50%; bottom: calc(28px + var(--sab)); transform: translateX(-50%); z-index: var(--z-top);
   background: var(--ink); color: var(--bg); font-size: var(--fs-sm); padding: 8px 14px; border-radius: var(--r-md); box-shadow: var(--shadow-3); max-width: 86vw; }
-.float-tip.doc-notice { width:max-content; flex-wrap:wrap; bottom:calc(74px + env(safe-area-inset-bottom)); }
+.float-tip.doc-notice { width:max-content; flex-wrap:wrap; bottom:calc(74px + var(--sab)); }
 .doc-notice button { min-height:30px; white-space:nowrap; }
 .float-tip.error { background: var(--danger); color: var(--card); }
 /* 顶栏上的导出状态：生成中、下载 */
@@ -499,6 +504,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .conv-doc-reader:not(.expanded) .doc-stage:not(.zoomed) canvas { max-height: 100%; }
 .conv-doc-reader:not(.expanded) .doc-bar { border-top: 1px solid var(--hairline); background: var(--panel); flex: none; }
 @media (max-width: 1080px) {
+  .conv-files-scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.22); z-index: calc(var(--z-drawer) + 4); }
   .conv-files-pane { position: fixed; inset: 0 0 0 auto; width: min(440px, 100vw); z-index: calc(var(--z-drawer) + 5); box-shadow: var(--shadow); }
 }
 @media (max-width: 820px) {
@@ -506,10 +512,13 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .conv-files-pane.full { inset: 0; height: auto; border-radius: 0; }
   .conv-files-pane .conv-files-head { height: 40px; }
 }
+@media (max-width: 820px) and (max-height: 500px) {
+  .conv-files-pane { height: min(78dvh, 420px); }
+}
 
 /* 别的对话跑完时的提示 */
 /* 放在右上角、顶栏下面：以前在右下角，会盖住输入框、发送键和手机的底部标签栏 */
-.run-notices { position: fixed; right: 18px; top: calc(62px + env(safe-area-inset-top)); z-index: var(--z-top); display: flex; flex-direction: column; gap: 8px; max-width: min(340px, calc(100vw - 36px)); }
+.run-notices { position: fixed; right: 18px; top: calc(62px + var(--sat)); z-index: var(--z-top); display: flex; flex-direction: column; gap: 8px; max-width: min(340px, calc(100vw - 36px)); }
 .run-notice { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 4px; border-radius: var(--r-xl); background: var(--card); border: 1px solid var(--hairline-strong); box-shadow: var(--shadow); animation: notice-in 0.18s ease-out; }
 .run-notice-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; border: 0; background: none; padding: 6px 8px; cursor: pointer; font: inherit; color: var(--ink); text-align: left; }
 .run-notice-body b { font-size: var(--fs-md); font-weight: 550; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -563,8 +572,8 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .plan-input > svg { color: var(--action); flex: none; }
 .plan-input button { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: var(--action); color: var(--card); cursor: pointer; }
 .plan-input button:disabled { cursor: wait; }
-/* .shell 已留出 iOS 安全区。手机上输入框独占第二行，避免和页签争宽度。 */
-@media (max-width: 560px) {
+/* .shell 已留出安全区。<=820px 侧栏收起显示页签时，输入框独占第二行，避免 561–820px 把输入框压扁到不足 100px。 */
+@media (max-width: 820px) {
   .topbar:has(.plan-tabs) {
     height: auto; flex-wrap: wrap; gap: 8px;
     padding: 10px 16px 8px;
@@ -572,9 +581,11 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .topbar:has(.plan-tabs) h1 { flex: 1 1 0; }
   .topbar .plan-tabs { width: 100%; }
   .topbar .plan-tabs a { flex: 1; min-width: 0; padding-inline: 4px; }
-  .plan-tabs:lang(zh) svg, .plan-tabs:not(:lang(zh)) span { display: none; }
   .topbar .plan-input { flex: 0 0 100%; max-width: none; margin: 0; padding-right: 6px; }
   .shell .topbar .plan-input { min-height: 44px; }
+}
+@media (max-width: 560px) {
+  .plan-tabs:lang(zh) svg, .plan-tabs:not(:lang(zh)) span { display: none; }
 }
 
 /* 设置 → 技能 */

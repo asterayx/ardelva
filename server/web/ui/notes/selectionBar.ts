@@ -30,8 +30,9 @@ function compute(state: EditorState, ai?: (view: EditorView) => void, speechFix?
   if (r.empty || state.readOnly || f.down || !f.focus || state.selection.ranges.length > 1) return null;
   const selected = state.sliceDoc(r.from, r.to);
   const showFix = !!speechFix && isSpeechFixCandidate(selected);
+  const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   return {
-    pos: r.from, end: r.to, above: true, arrow: false,
+    pos: r.from, end: r.to, above: !touch, arrow: false,
     create: (view) => {
       const dom = document.createElement("div");
       dom.className = "cm-selbar";
@@ -39,11 +40,13 @@ function compute(state: EditorState, ai?: (view: EditorView) => void, speechFix?
       for (const b of selectionTools(ai)) {
         const el = document.createElement("button");
         el.type = "button";
+        el.tabIndex = -1;
         el.className = `cm-selbar-btn ${b.cls ?? ""}`;
         el.title = b.label;
         el.setAttribute("aria-label", b.label);
         el.textContent = b.text;
         // 不让按钮抢走焦点（选区留在编辑器里）
+        el.addEventListener("pointerdown", (e) => e.preventDefault());
         el.addEventListener("mousedown", (e) => e.preventDefault());
         el.addEventListener("click", () => { b.run(view); view.focus(); });
         dom.append(el);
@@ -51,15 +54,17 @@ function compute(state: EditorState, ai?: (view: EditorView) => void, speechFix?
       if (showFix) {
         const el = document.createElement("button");
         el.type = "button";
+        el.tabIndex = -1;
         el.className = "cm-selbar-btn fix";
         el.title = t("加入语音纠错：以后自动改成正确写法");
         el.setAttribute("aria-label", t("语音纠错"));
         el.textContent = t("纠错");
+        el.addEventListener("pointerdown", (e) => e.preventDefault());
         el.addEventListener("mousedown", (e) => e.preventDefault());
         el.addEventListener("click", () => speechFix(view));
         dom.append(el);
       }
-      return { dom, offset: { x: 0, y: 6 } };
+      return { dom, offset: { x: 0, y: touch ? 10 : 6 } };
     },
   };
 }

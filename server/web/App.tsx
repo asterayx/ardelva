@@ -448,16 +448,18 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
       <Sidebar open={tree} demoReader={!!demoOrg} userEmail={userEmail} mine={mine} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} />
-      <main className="main">
+      <main className="main" inert={open || tree}>
         <ConnectionNotice />
         {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={resetDrag}
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
-          <Route path="/team">{() => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} /></PageBoundary>}</Route>
-          <Route path="/team/:orgId/contacts">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} section="contacts" /></PageBoundary>}</Route>
-          <Route path="/team/:orgId/admin">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} section="admin" /></PageBoundary>}</Route>
-          <Route path="/team/:orgId/c/:chId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} channelId={decodeURIComponent(p.chId)} /></PageBoundary>}</Route>
-          <Route path="/team/:orgId">{(p) => <PageBoundary label={t("团队")} resetKey={location}><TeamPage menu={menu} orgId={decodeURIComponent(p.orgId)} /></PageBoundary>}</Route>
+          <Route path={/^\/team(?:\/|$)/}>{() => {
+            const parts = location.split("/").filter(Boolean);
+            const orgId = parts[1] ? decodeURIComponent(parts[1]) : undefined;
+            const section = parts[2] === "contacts" ? "contacts" : parts[2] === "admin" ? "admin" : undefined;
+            const channelId = parts[2] === "c" && parts[3] ? decodeURIComponent(parts[3]) : undefined;
+            return <PageBoundary label={t("团队")} resetKey="team"><TeamPage menu={menu} orgId={orgId} channelId={channelId} section={section} /></PageBoundary>;
+          }}</Route>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("资料")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/spaces"><PageBoundary label={t("团队空间")} resetKey={location}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>
           <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")} resetKey={location}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
@@ -512,8 +514,9 @@ function ConnectionNotice() {
   const library = useStore((s) => s.connection === "online");
   const team = useImStore((s) => !s.orgId || s.connection === "online");
   const [place] = useLocation();
-  // App 里的团队页不连个人资料库，看团队的连接
-  const online = teamEmbed && modeOf(place) === "team" ? team : library;
+  const inTeam = modeOf(place) === "team";
+  // App 里的团队页不连个人资料库；普通网页在团队页也应反映 OrgSync 断线状态
+  const online = inTeam ? (teamEmbed ? team : (library && team)) : library;
   // 地址不一致时永远连不上，顶部已经说明了原因，这里不再重复「正在重试」
   const mismatch = useOriginMismatch();
   const [shown, setShown] = useState(false);
@@ -522,5 +525,5 @@ function ConnectionNotice() {
     const timer = window.setTimeout(() => setShown(true), 5000);
     return () => window.clearTimeout(timer);
   }, [online]);
-  return shown && !mismatch ? <div className="conn-notice mobile-only" role="status"><i />{t("连接已断开，正在重试")}</div> : null;
+  return shown && !mismatch ? <div className={`conn-notice ${inTeam && !team ? "" : "mobile-only"}`} role="status"><i />{t("连接已断开，正在重试")}</div> : null;
 }

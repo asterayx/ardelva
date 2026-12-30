@@ -519,10 +519,17 @@ button.team-reply-quote:disabled { cursor: default; }
   .team-finder input, .team-pick-box input { font-size: var(--fs-xl); }
 }
 
-/* 触屏没有悬停：长按消息出操作菜单，不在每条消息旁边摆一排按钮 */
+@media (max-width: 560px) {
+  .team-chat-wrap .topbar { gap: 2px; padding-inline: 8px; }
+  .team-chat-wrap .topbar .icon-btn { min-width: 38px; margin-inline: 0; }
+}
+
+/* 触屏没有悬停：长按消息出操作菜单，不在每条消息旁边摆一排按钮；同时允许局部选词复制 */
 @media (hover: none) {
   .team-msg-actions { display: none; }
-  .team-msg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .team-msg { -webkit-touch-callout: none; }
+  .team-msg-head, .team-msg-avatar, .team-msg-time { -webkit-user-select: none; user-select: none; }
+  .team-msg-body { -webkit-user-select: text; user-select: text; }
 }
 
 /* 从搜索结果、引用跳过来时闪一下 */

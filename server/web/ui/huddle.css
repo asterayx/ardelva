@@ -7,7 +7,7 @@
   padding: 16px; display: flex; flex-direction: column; gap: 12px;
 }
 /* 通话中的来电：在通话界面上面，放右上角不挡挂断按钮 */
-.huddle-ring.waiting { top: calc(64px + env(safe-area-inset-top)); bottom: auto; }
+.huddle-ring.waiting { top: calc(64px + var(--sat)); bottom: auto; }
 .huddle-ring-head { display: flex; align-items: center; gap: 12px; }
 .huddle-ring-avatar {
   width: 42px; height: 42px; border-radius: var(--r-xl); flex: none;
@@ -42,7 +42,7 @@
   position: fixed; inset: 0; z-index: calc(var(--z-dialog) - 2);
   background: var(--bg); display: flex; flex-direction: column;
   /* 让开手机的状态栏和底部横条，不然「收起小窗」被盖住点不到 */
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
 }
 .huddle-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -75,8 +75,8 @@
 /* 手机全屏时放到下面：上面是状态栏和系统的退出按钮，点不到 */
 @media (hover: none) and (pointer: coarse) {
   .huddle-screen-wrap:fullscreen .huddle-screen-bar {
-    top: auto; bottom: calc(10px + env(safe-area-inset-bottom));
-    left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right));
+    top: auto; bottom: calc(10px + var(--sab));
+    left: calc(10px + var(--sal)); right: calc(10px + var(--sar));
   }
 }
 .huddle-screen-tag, .huddle-screen-tools {
@@ -152,11 +152,11 @@
 
 @media (max-width: 820px) {
   .huddle-mini {
-    right: 12px; left: 12px; bottom: auto; top: calc(58px + env(safe-area-inset-top)); justify-content: space-between;
+    right: 12px; left: 12px; bottom: auto; top: calc(58px + var(--sat)); justify-content: space-between;
   }
   .huddle-mini-info { flex: 1; }
   .huddle-mini-info strong { max-width: 45vw; }
-  .huddle-ring { right: 12px; left: 12px; bottom: auto; top: calc(12px + env(safe-area-inset-top)); width: auto; }
+  .huddle-ring { right: 12px; left: 12px; bottom: auto; top: calc(12px + var(--sat)); width: auto; }
   .huddle-stage { padding: 10px; }
   .huddle-controls { padding: 10px 12px; gap: 8px; }
   .huddle-ctrl-btn { padding: 0 12px; font-size: var(--fs-xs); }

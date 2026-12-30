@@ -41,23 +41,65 @@ export function rememberTodayJournal(id: string) {
   try { localStorage.setItem(accountKey(TODAY), JSON.stringify({ day: dayKey(), id })); } catch { /* 存储已满 */ }
 }
 
-/// 键盘弹出（可视区域比窗口矮很多）
+function isEditableFocused(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
+/// 键盘弹出：兼容 iOS visualViewport 覆盖、Android adjustResize 同步缩高与原生壳 ardelva-ime 注入
 function useKeyboardOpen() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     const vv = window.visualViewport;
-    if (!vv) return;
-    const on = () => {
-      const active = vv.scale === 1 && window.innerHeight - vv.height > 130;
-      setOpen(active);
+    let baseWidth = Math.round(vv?.width ?? window.innerWidth);
+    let baseHeight = Math.round(Math.max(window.innerHeight, vv?.height ?? 0));
+    let nativeIme = 0;
+
+    const apply = () => {
       const style = document.documentElement.style;
-      if (active) style.setProperty("--keyboard-height", Math.round(vv.height) + "px");
-      else style.removeProperty("--keyboard-height");
+      const w = Math.round(vv?.width ?? window.innerWidth);
+      const vh = Math.round(vv?.height ?? window.innerHeight);
+      if (Math.abs(w - baseWidth) > 40) {
+        baseWidth = w;
+        baseHeight = Math.max(window.innerHeight, vh);
+      } else if (!isEditableFocused() && Math.max(window.innerHeight, vh) > baseHeight) {
+        baseHeight = Math.max(window.innerHeight, vh);
+      }
+      const vvDiff = vv && vv.scale === 1 ? window.innerHeight - vv.height : 0;
+      const resizeDiff = isEditableFocused() ? baseHeight - vh : 0;
+      const active = nativeIme > 80 || vvDiff > 130 || resizeDiff > 130;
+      setOpen(active);
+      if (nativeIme > 80) {
+        // Android 15+ Edge-to-Edge 原生 IME 高度：直接从 100dvh 扣掉键盘高度
+        style.setProperty("--keyboard-height", `calc(100dvh - ${Math.round(nativeIme)}px)`);
+      } else if (vvDiff > 130 && vv) {
+        style.setProperty("--keyboard-height", Math.round(vv.height) + "px");
+      } else {
+        style.removeProperty("--keyboard-height");
+      }
     };
-    on();
-    vv.addEventListener("resize", on);
+
+    const onNativeIme = (e: Event) => {
+      const h = Number((e as CustomEvent<{ height?: number }>).detail?.height ?? 0);
+      nativeIme = Number.isFinite(h) && h > 0 ? h : 0;
+      apply();
+    };
+    const onFocusChange = () => window.setTimeout(apply, 50);
+
+    apply();
+    vv?.addEventListener("resize", apply);
+    window.addEventListener("resize", apply);
+    window.addEventListener("ardelva-ime", onNativeIme);
+    document.addEventListener("focusin", onFocusChange);
+    document.addEventListener("focusout", onFocusChange);
     return () => {
-      vv.removeEventListener("resize", on);
+      vv?.removeEventListener("resize", apply);
+      window.removeEventListener("resize", apply);
+      window.removeEventListener("ardelva-ime", onNativeIme);
+      document.removeEventListener("focusin", onFocusChange);
+      document.removeEventListener("focusout", onFocusChange);
       document.documentElement.style.removeProperty("--keyboard-height");
     };
   }, []);
@@ -66,15 +108,21 @@ function useKeyboardOpen() {
 
 export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
   const [location, navigate] = useLocation();
-  const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
+  const running = useStore((s) => {
+    let n = 0;
+    for (const k in s.runs) if (s.runs[k]) n++;
+    return n;
+  });
   const teamUnread = useImStore((s) => s.totalUnread);
   const keyboard = useKeyboardOpen();
   const here = modeOf(location);
   const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
-  // 记下资料库停在哪（今日手帐不算）
+  // 记下资料库停在哪（今日手帐不算），同时与 Sidebar 共享 useSidebar.lastHref
   useEffect(() => {
-    if (here === "notes" && location !== "/spaces" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
+    if (here === "notes" && location !== "/spaces" && !onToday) {
+      try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
+    }
   }, [here, onToday, location]);
   // App 里用 App 自己的底部图标
   if (keyboard || teamEmbed) return null;
@@ -86,7 +134,8 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
     plan: () => "/plan",
   };
   const go = (m: Mode) => {
-    const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
+    const sbLast = useSidebar.getState().lastHref[m];
+    const last = m === "notes" ? (sbLast ?? localStorage.getItem(accountKey(LAST_NOTES))) : sbLast;
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
     else navigate(last && modeOf(last) === m ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };

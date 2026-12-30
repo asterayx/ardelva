@@ -336,7 +336,7 @@
 .discussion-messages .team-message:first-child { border-top:0; }
 .discussion-messages .team-message p { font-size:var(--fs-md); }
 .discussion-messages .team-message small { font-size:var(--fs-2xs); color:var(--ink-3); }
-.discussion-composer { flex:none; display:flex; flex-direction:column; gap:10px; padding:14px 16px max(16px, env(safe-area-inset-bottom)); border-top:1px solid var(--hairline); max-height:60%; overflow-y:auto; }
+.discussion-composer { flex:none; display:flex; flex-direction:column; gap:10px; padding:14px 16px max(16px, var(--sab)); border-top:1px solid var(--hairline); max-height:60%; overflow-y:auto; }
 .discussion-composer .textarea { width:100%; min-height:84px; max-height:180px; resize:vertical; font-size:var(--fs-xl); }
 .discussion-composer > .btn { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
 .discussion-composer .team-line { gap:8px; flex-wrap:wrap; }
@@ -348,7 +348,7 @@
 }
 @media (max-width: 560px) {
   .discussion-pane { width:100%; border:0; box-shadow:none; }
-  .discussion-head { padding-top:max(8px, env(safe-area-inset-top)); }
+  .discussion-head { padding-top:max(8px, var(--sat)); }
   .discussion-composer .textarea { min-height:72px; }
   .notes:has(.discussion-pane).with-agent .notes-scroll { padding-bottom:0; }
 }
@@ -519,7 +519,8 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
   display:inline-flex;justify-content:center;align-items:center;width:100%;height:calc(var(--dt-height) - 2px);
   border:0;background:none;color:var(--action);padding:0;font:inherit;cursor:grab;
 }
-.dt-wrap .dt .dt-num,.dt-wrap .dt .dt-th {touch-action:none;user-select:none;-webkit-touch-callout:none}
+.dt-wrap .dt .dt-num,.dt-wrap .dt .dt-th {user-select:none;-webkit-touch-callout:none}
+.dt-wrap[data-moving] .dt .dt-num,.dt-wrap[data-moving] .dt .dt-th {touch-action:none}
 .dt-wrap .dt tbody tr:is(:hover,.sel) .dt-idx button.dt-num {width:26px;margin-left:16px}
 .dt-wrap .dt tbody .dt-idx .dt-check {position:absolute;left:2px;top:50%;transform:translateY(-50%);margin:0}
 .dt-wrap .dt tbody tr:is(:hover,.sel) .dt-idx .dt-check {margin:0}

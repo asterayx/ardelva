@@ -183,7 +183,10 @@ export function LinkChips({ col, links, onOpen = tableHost.open }: { table?: Tab
   return (
     <span className="dt-chips">
       {links.map((l) => (
-        <span key={l.id} className={`dt-link ${l.missing ? "missing" : ""}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.altKey) { e.stopPropagation(); open(l); } }}
+        <span key={l.id} className={`dt-link ${l.missing ? "missing" : ""}`} onClick={(e) => {
+          const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+          if (e.metaKey || e.ctrlKey || e.altKey || touch) { e.stopPropagation(); open(l); }
+        }}
           title={l.missing ? t("已删除") : t("⌘/Ctrl + 点击打开")}>
           {col.target && "note" in col.target ? <FileText size={11} /> : null}{l.missing ? t("（已删除）") : l.title || t("（未命名）")}
         </span>

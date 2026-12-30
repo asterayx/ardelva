@@ -376,7 +376,9 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       </div>
       <div className="print-hint">
         {error ? <span className="error-text">{error}</span>
-          : paged ? tr("点「存为 PDF」，在打印窗口里选「存储为 PDF」（手机上在打印预览里点分享 → 存储到「文件」）。电脑上的 Chrome 请在「更多设置」里关掉「页眉和页脚」，以免多出网址。")
+          : paged ? (typeof window !== "undefined" && window.ardelvaShell?.platform === "android"
+            ? tr("点「存为 PDF」，在系统打印窗口顶部的打印机列表里选择「保存为 PDF」即可导出。")
+            : tr("点「存为 PDF」，在打印窗口里选「存储为 PDF」（手机上在打印预览里点分享 → 存储到「文件」）。电脑上的 Chrome 请在「更多设置」里关掉「页眉和页脚」，以免多出网址。"))
           : tr("正在排版…")}
       </div>
       {/* 先按普通网页排好（看不见），再交给 paged.js 分页 */}

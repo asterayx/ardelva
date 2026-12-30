@@ -253,7 +253,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
         <div className="list">
           {devices.map((s) => (
             <div className="row" key={s.id} style={{ alignItems: "center" }}>
-              <span className="muted" style={{ display: "flex" }}>{s.platform === "ios" ? <Smartphone size={17} /> : s.platform === "mac" ? <Laptop size={17} /> : <Monitor size={17} />}</span>
+              <span className="muted" style={{ display: "flex" }}>{s.platform === "ios" || s.platform === "android" ? <Smartphone size={17} /> : s.platform === "mac" ? <Laptop size={17} /> : <Monitor size={17} />}</span>
               <div className="row-main">
                 <div className="row-title">{s.name}{s.current && <span className="chip accent" style={{ marginLeft: 8 }}>{t("当前设备")}</span>}</div>
                 <div className="row-meta">
