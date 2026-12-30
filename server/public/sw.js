@@ -2,6 +2,24 @@
 // 绝不缓存任何 /api/*、/auth/*、/ws 或分享接口响应（严格遵守 SSOT）。
 // 让 Android 壳、手机浏览器（PWA）和 Windows 壳在离线冷启动时也能打开并编辑本机 SQLite 个人库副本。
 const CACHE_NAME = "ardelva-shell-v1";
+const MAX_CACHE_ENTRIES = 160;
+
+async function pruneCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= MAX_CACHE_ENTRIES) return;
+  let excess = keys.length - MAX_CACHE_ENTRIES;
+  for (const req of keys) {
+    if (excess <= 0) break;
+    try {
+      const p = new URL(req.url).pathname;
+      if (p === "/" || p === "/manifest.webmanifest" || p === "/icon.png" || p === "/symbol.svg") continue;
+    } catch {
+      continue;
+    }
+    await cache.delete(req);
+    excess -= 1;
+  }
+}
 
 function isNeverCachedPath(pathname) {
   return (
@@ -52,6 +70,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) => Promise.all(keys.filter((k) => k.startsWith("ardelva-shell-") && k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => caches.open(CACHE_NAME).then(pruneCache).catch(() => undefined))
       .then(() => self.clients.claim()),
   );
 });
@@ -93,6 +112,7 @@ self.addEventListener("message", (event) => {
             }
           }),
         );
+        await pruneCache(cache).catch(() => undefined);
       }),
     );
   }
@@ -138,7 +158,7 @@ self.addEventListener("fetch", (event) => {
         if (hit) return hit;
         const res = await fetch(req);
         if (cacheableAsset(res)) {
-          void cache.put(req, res.clone()).catch(() => undefined);
+          void cache.put(req, res.clone()).then(() => pruneCache(cache)).catch(() => undefined);
         }
         return res;
       }),

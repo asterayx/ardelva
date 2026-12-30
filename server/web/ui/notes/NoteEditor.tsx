@@ -34,7 +34,7 @@ import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./
 import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/suggestions";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
-import { NotesAPI, TAB_CLIENT, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { NotesAPI, TAB_CLIENT, baseName, cachedRaw, findFileFast, resolveNoteFast, useNotes, type NoteMeta } from "../../lib/notes";
 import { draftSlot, type NoteDraft } from "../../lib/drafts";
 import { createPortal } from "react-dom";
 import { API, APIError } from "../../lib/api";
@@ -295,7 +295,15 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate, onAiDiffResolved };
   const notesVersion = useNotes((s) => (source ? 0 : s.version));
   const hostPath = useNotes((s) => (source ? note.path : s.notes[note.id]?.path ?? note.path));
+  const lastEmittedState = useRef<{ s: SaveState; msg?: string } | null>(null);
+  const emitState = (s: SaveState, msg?: string) => {
+    const prev = lastEmittedState.current;
+    if (prev && prev.s === s && prev.msg === msg) return;
+    lastEmittedState.current = { s, msg };
+    cb.current.onState(s, msg);
+  };
   useEffect(() => {
+    lastEmittedState.current = null;
     setLightboxUrl(null);
     setSpeechFix(null);
   }, [note.id, hidden]);
@@ -303,8 +311,11 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
   const sourceVersion = source?.version;
   useEffect(() => {
     const v = viewRef.current;
-    if (v && v.dom.isConnected) v.dispatch({ effects: refreshPreview.of(null) });
-  }, [notesVersion, hostPath, sourceKey, sourceVersion]);
+    if (!v || !v.dom.isConnected) return;
+    // 自己刚完成的 800ms 正文自动保存（路径/标题/类型未变）不需要整篇重扫装饰器
+    if (!source && useNotes.getState().lastApplyOnlyId === note.id) return;
+    v.dispatch({ effects: refreshPreview.of(null) });
+  }, [notesVersion, hostPath, sourceKey, sourceVersion, source, note.id]);
   const [speechFix, setSpeechFix] = useState<{ from: number; to: number; wrong: string; lead: string; trail: string; left: number; top: number } | null>(null);
   const openSpeechFix = (view: EditorView) => {
     const r = view.state.selection.main;
@@ -377,9 +388,9 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     if (saving.current) { await saving.current; return save(opts); }
     const content = view.state.doc.toString();
     const sent = remember(content);
-    if (!sent) { cb.current.onState("saved"); return { status: "unchanged", rev: rev.current, content }; }
+    if (!sent) { emitState("saved"); return { status: "unchanged", rev: rev.current, content }; }
     const path = pathOf();
-    cb.current.onState("saving");
+    emitState("saving");
     sinceSave.current = ChangeSet.empty(content.length);
     let outcome: SaveOutcome = { status: "error" };
     saving.current = trackSave(saveKey, async () => {
@@ -408,7 +419,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
             const now = view.state.doc.toString();
             if (now !== saved.current) remember(now);
             else draft.write(undefined);
-            cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
+            emitState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
           }
           outcome = { status: "conflict", rev: rev.current, content: saved.current, conflictPath: r.conflict.path };
           return;
@@ -418,12 +429,12 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           const now = view.state.doc.toString();
           if (now !== saved.current) remember(now);
           else draft.write(undefined);
-          cb.current.onState(now === saved.current ? "saved" : "dirty");
+          emitState(now === saved.current ? "saved" : "dirty");
         }
       } catch (e) {
         outcome = { status: "error" };
         if (viewRef.current !== view) return;
-        cb.current.onState("error", tr("保存失败：{error}", { error: errorText(e) }));
+        emitState("error", tr("保存失败：{error}", { error: errorText(e) }));
         // 网络或服务器暂时的问题：过一会儿自动再试（编辑器还开着时；关掉后的保存由卸载逻辑处理）
         const status = e instanceof APIError ? e.status : 0;
         if (status === 0 || status === 429 || status >= 500) {
@@ -455,13 +466,9 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       const initial = restored?.content ?? saved.current;
       if (prior && !restored) draft.write(undefined);
       const copySource = source ? source.copyBase ? {id:note.id,base:source.copyBase} : undefined : {id:note.id};
+      const noteSource = () => current.current?.list() ?? useNotes.getState().notes;
       const notes = () => current.current?.list() ?? Object.values(useNotes.getState().notes);
-      const mdPaths = () => notes().filter((x) => x.kind === "md").map((x) => x.path);
-      const fileByTarget = (target: string) => {
-        const all = notes().filter((x) => x.kind === "file");
-        const k = target.toLowerCase();
-        return all.find((x) => x.path.toLowerCase() === k) ?? all.find((x) => baseName(x.path).toLowerCase() === k.split("/").pop());
-      };
+      const fileByTarget = (target: string) => findFileFast(noteSource(), target);
       const complete = (ctx: CompletionContext): CompletionResult | null => {
         const m = ctx.matchBefore(/\[\[[^\[\]\n|#]*$/);
         if (!m) return null;
@@ -502,8 +509,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       const contentCache = new Map<string, { rev: number; content: string }>();
       const targetContent = async (target: string): Promise<{ note: NoteMeta | null; content: string } | null> => {
         if (!target) return { note: null, content: view.state.doc.toString() };
-        const hit = resolveLink(target, mdPaths(), note.path);
-        const n = hit ? notes().find((x) => x.path === hit) : undefined;
+        const n = resolveNoteFast(noteSource(), target, note.path);
         if (!n) return null;
         if (n.id === note.id) return { note: null, content: view.state.doc.toString() };
         const c = contentCache.get(n.id);
@@ -584,7 +590,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
                 if (!res || res.text === r.content) return;
                 await data().save({ id: tn.id, path: r.note.path, baseRev: r.note.rev, content: res.text });
                 contentCache.delete(tn.id);
-              }).catch((e) => cb.current.onState("error", tr("给「{name}」加段落 ID 失败：{error}", { name: baseName(tn.path), error: errorText(e) })));
+              }).catch((e) => emitState("error", tr("给「{name}」加段落 ID 失败：{error}", { name: baseName(tn.path), error: errorText(e) })));
             },
           })),
         };
@@ -593,7 +599,10 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         nativeCopy,
         reveal: () => prefs.reveal,
         openLink: (target) => cb.current.onOpen(target),
-        exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
+        exists: (target) => {
+          const src = noteSource();
+          return !!resolveNoteFast(src, target, note.path) || !!findFileFast(src, target);
+        },
         host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
         library:source ? {
           table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:(spec,offset)=>current.current!.table.load(spec,offset),open:id=>current.current!.table.open(id)},
@@ -703,7 +712,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           current.current?.changed?.(u.state.doc.toString());
           if (sinceSave.current) sinceSave.current = sinceSave.current.compose(u.changes);
           if (!checkpoint.current) checkpoint.current = window.setTimeout(() => remember(u.view.state.doc.toString()), 200);
-          cb.current.onState("dirty");
+          emitState("dirty");
           if (timer.current) clearTimeout(timer.current);
           timer.current = window.setTimeout(() => void save(), 800);
         }),
@@ -719,7 +728,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
           },
           copy: (e,view) => (!!copySource && copySelection(e,view,copySource,nativeDocumentCopy)) || nativeSelectionCopy(e,view,nativeCopy),
           cut: (e,view) => nativeSelectionCopy(e,view,nativeCopy,true),
-          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>cb.current.onState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteUrlOverSelection(e.clipboardData, view, e) || pasteHtml(e.clipboardData, view, e),
+          paste: (e, view) => (!!copySource && pasteDocument(e,view,copySource,cb.current.onUpload,msg=>emitState("error",msg),!!nativeDocumentCopy)) || pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteUrlOverSelection(e.clipboardData, view, e) || pasteHtml(e.clipboardData, view, e),
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences", "aria-label": tr("正文"), "aria-multiline": "true" }),
       ];

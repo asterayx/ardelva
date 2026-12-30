@@ -12,7 +12,7 @@ import { TeamInput, AddColumn } from "./TeamColumns";
 import { TeamInsights } from "./TeamInsights";
 import { TeamCalendar } from "./TeamCalendar";
 import { TYPE_ICON, CellView } from "./TableCells";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { isReadOnlyColumn } from "../../src/tables/types";
 import type { SpaceData, Entry, Field, Sheet } from "../../src/org/spaceTypes";
 import type { Send } from "./TeamSpaces";
@@ -20,6 +20,16 @@ import { api, APIError } from "../lib/api";
 import { Modal, errorText, formatTime, useConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { laneOrder } from "../lib/boardLanes";
+
+function parseMultiCell(raw?: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 type Draft = {
   row: string;
@@ -182,7 +192,8 @@ function SheetEditor({
       setDraft(undefined);
     } catch (e) {
       if (draft && e instanceof APIError && e.conflict?.version !== undefined) {
-        setDraft({ ...draft, latest: e.conflict.current, latestVersion: e.conflict.version });
+        const attempted = (data as { value?: string }).value;
+        setDraft({ ...draft, value: attempted ?? draft.value, latest: e.conflict.current, latestVersion: e.conflict.version });
       } else setError(errorText(e));
     } finally {
       setBusy(false);
@@ -194,13 +205,15 @@ function SheetEditor({
     </p>
   );
   const rows = sheet.rows;
+  const rowIndexMap = useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows]);
   const manage=!!item.directory&&s.manager&&!s.archived;
   const [roster,openRoster]=useState<string>();
   const [selectedId, selectRow] = useState<string>();
   const selected = item.directory && selectedId ? rows.find(row=>row.id===selectedId) : undefined;
-  const visibleFields = sheet.fields.filter(
-    (f) => !sheet.views.find((v) => v.id === params.view)?.hidden.includes(f.id),
-  );
+  const visibleFields = useMemo(() => {
+    const hidden = sheet.views.find((v) => v.id === params.view)?.hidden;
+    return hidden?.length ? sheet.fields.filter((f) => !hidden.includes(f.id)) : sheet.fields;
+  }, [sheet.fields, sheet.views, params.view]);
   const cell = (r: Sheet["rows"][number], f: Field) => r.display?.[f.id] ?? r.cells[f.id];
   const editable = (f: Field) => editor && !isReadOnlyColumn(f) && !f.reverse && (admin || f.access === "edit");
   const hasFieldDefault = (f: Field) =>
@@ -210,9 +223,9 @@ function SheetEditor({
     !(Array.isArray(f.defaultValue) && f.defaultValue.length === 0);
   const canFillOnAdd = (f: Field) =>
     editor && !isReadOnlyColumn(f) && !f.reverse && (admin || (!f.approval && f.access === "edit"));
-  const addRowFields = sheet.fields.filter(
+  const addRowFields = useMemo(() => sheet.fields.filter(
     (f) => canFillOnAdd(f) && ((f.required && !hasFieldDefault(f)) || (f.unique && hasFieldDefault(f))),
-  );
+  ), [sheet.fields, editor, admin]);
   const initialAddValue = (f: Field): string => {
     if (!hasFieldDefault(f)) return "";
     if (Array.isArray(f.defaultValue)) return JSON.stringify(f.defaultValue);
@@ -242,6 +255,16 @@ function SheetEditor({
   const density=useGridDensity();
   const [firstRow, scrolled]=useState(0);
   const grid = useRef<HTMLDivElement>(null);
+  const scrollRaf = useRef(0);
+  useEffect(() => () => { if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current); }, []);
+  const onGridScroll = (el: HTMLDivElement) => {
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const next = Math.floor(el.scrollTop / density.height);
+      scrolled((prev) => (prev === next ? prev : next));
+    });
+  };
   const dragged = useRef<Draft | null>(null);
   const [menu, context] = useState<Draft>();
   const [compact,setCompact]=useState(()=>window.matchMedia("(max-width:560px)").matches);
@@ -251,17 +274,18 @@ function SheetEditor({
     query.addEventListener("change",resize);
     return ()=>query.removeEventListener("change",resize);
   },[]);
-  const gridFields = compact && item.directory === "departments"
-    ? visibleFields.filter(f=>f.id!=="name") : visibleFields;
+  const gridFields = useMemo(() => (
+    compact && item.directory === "departments" ? visibleFields.filter(f=>f.id!=="name") : visibleFields
+  ), [compact, item.directory, visibleFields]);
   const selectedView=sheet.views.find(v=>v.id===params.view);
   const [widths,resize]=useState<Record<string,number>>(sheet.presentation?.widths??{});
   const [contentWidths, setContentWidths] = useState<Record<string, number>>({});
   // Compact defaults are display-only. Never save device widths into a shared view.
-  const displayWidths=compact?{
+  const displayWidths=useMemo(()=>compact?{
     ...Object.fromEntries(visibleFields.map(f=>[f.id,["number","formula"].includes(f.type)?94:118])),
     ...(item.directory==="departments"?{path:112,members:120}:{}),
     ...widths
-  }:{...contentWidths, ...widths};
+  }:{...contentWidths, ...widths},[compact,visibleFields,item.directory,widths,contentWidths]);
   const [layout, mode] = useState<string>(() => {
     if (item.directory === "people" && !sheet.presentation?.layout) return "tree";
     const initial=sheet.presentation?.layout??"grid";
@@ -299,8 +323,8 @@ function SheetEditor({
     void document.fonts.ready.then(() => { if (live) measure(); });
     return () => { live = false; observer.disconnect(); };
   }, [sheet, params.view, widths, compact, layout, manage, admin, item.directory]);
-  const bulkFields = visibleFields.filter((f) => editable(f) && f.type !== "relation");
-  const selectFields = visibleFields.filter((f) => ["number", "formula"].includes(f.type));
+  const bulkFields = useMemo(() => visibleFields.filter((f) => editable(f) && f.type !== "relation"), [visibleFields, editor, admin]);
+  const selectFields = useMemo(() => visibleFields.filter((f) => ["number", "formula"].includes(f.type)), [visibleFields]);
   const low = (r: Sheet["rows"][number], f: Field) =>
     !!r.cells[f.id] &&
     (highlight
@@ -334,16 +358,19 @@ function SheetEditor({
     visibleFields.find((f) => f.id === group) ??
     visibleFields.find((f) => (layout === "calendar" ? f.type === "date" : f.type === "select")) ??
     visibleFields[0];
-  const groups = new Map<string, Sheet["rows"]>();
-  if (groupField)
-    for (const r of rows)
-      if (!r.deleted) {
-        const key = cell(r, groupField) || "";
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key)!.push(r);
-      }
-  if (groupField?.type === "select" && layout === "board" && editable(groupField))
-    for (const option of groupField.choices ?? []) if (!groups.has(option.name)) groups.set(option.name, []);
+  const groups = useMemo(() => {
+    const map = new Map<string, Sheet["rows"]>();
+    if (groupField)
+      for (const r of rows)
+        if (!r.deleted) {
+          const key = cell(r, groupField) || "";
+          if (!map.has(key)) map.set(key, []);
+          map.get(key)!.push(r);
+        }
+    if (groupField?.type === "select" && layout === "board" && editable(groupField))
+      for (const option of groupField.choices ?? []) if (!map.has(option.name)) map.set(option.name, []);
+    return map;
+  }, [rows, groupField, layout, editor, admin]);
   const [hovered, hover] = useState<string>();
   const caption = visibleFields.find((f) => f.type === "number" && f.id !== groupField?.id);
   const drag = (r: Sheet["rows"][number], f: Field) => {
@@ -363,10 +390,10 @@ function SheetEditor({
     setDraft(undefined);
     setError("");
   };
-  const saveDraft = () => {
+  const saveDraft = (value: string) => {
     if (!draft || busy) return;
     void run("cell", {
-      row: draft.row, field: draft.field, value: draft.value,
+      row: draft.row, field: draft.field, value,
       version: draft.latestVersion ?? draft.version,
     });
   };
@@ -585,7 +612,7 @@ function SheetEditor({
                 <div className="team-line">
                   {/* 标题和看板一样用第一列；行归属放在下面的小字里 */}
                   <span className="team-card-title">
-                    <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + rows.indexOf(r) + 1)}</b>
+                    <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + (rowIndexMap.get(r.id) ?? 0) + 1)}</b>
                     {!item.directory&&<small title={t("行归属")}>{who(r.owner)}</small>}
                   </span>
                   <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />
@@ -681,7 +708,7 @@ function SheetEditor({
                         disabled={!groupField || !editable(groupField)}
                         onClick={() => edit(r, groupField)}
                       >
-                        <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + rows.indexOf(r) + 1)}</b>
+                        <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + (rowIndexMap.get(r.id) ?? 0) + 1)}</b>
                         {caption && cell(r, caption) && (
                           <span>
                             {caption.name} · {cell(r, caption)}
@@ -701,7 +728,7 @@ function SheetEditor({
           data-density={density.mode}
           ref={grid}
           style={{"--dt-height":density.height+"px"} as React.CSSProperties}
-          onScroll={(e) => scrolled(Math.floor(e.currentTarget.scrollTop/density.height))}
+          onScroll={(e) => onGridScroll(e.currentTarget)}
           onKeyDown={(e) => {
             if(e.nativeEvent.isComposing)return;
             if(e.key==="F2" && (e.target as HTMLElement).matches("td[data-kind] button")){
@@ -715,7 +742,16 @@ function SheetEditor({
             const delta = ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : 1;
             const horizontal = ["ArrowLeft", "ArrowRight"].includes(e.key);
             const row = cell.parentElement as HTMLTableRowElement;
-            const next = (horizontal ? row : row.parentElement?.children[row.sectionRowIndex + delta])?.children[
+            let targetRow: Element | undefined = row;
+            if (!horizontal) {
+              const siblings = row.parentElement?.children;
+              let idx = row.sectionRowIndex + delta;
+              while (siblings && idx >= 0 && idx < siblings.length && siblings[idx].getAttribute("aria-hidden") === "true") {
+                idx += delta;
+              }
+              targetRow = siblings?.[idx];
+            }
+            const next = targetRow?.children[
               cell.cellIndex + (horizontal ? delta : 0)
             ]?.querySelector("button");
             if (next && !next.disabled) {
@@ -774,7 +810,7 @@ function SheetEditor({
                                     f.type === "checkbox"
                                       ? r.cells[f.id] === "true"
                                       : f.type === "multi"
-                                        ? JSON.parse(r.cells[f.id] || "[]")
+                                        ? parseMultiCell(r.cells[f.id])
                                         : (r.cells[f.id] ?? null),
                                 },
                               }}
@@ -969,38 +1005,18 @@ function SheetEditor({
         })}
       </details>}
       {draft && column(draft.field) && editable(column(draft.field)) && (
-        <Modal protect title={column(draft.field).name} onClose={closeDraft} actions={<>
-          <button className="btn ghost" disabled={busy} onClick={closeDraft}>{t("取消")}</button>
-          <button className="btn primary" disabled={busy} onClick={saveDraft}>
-            {draft.latest === undefined ? t("保存") : t("确认覆盖")}
-          </button>
-        </>}>
-          <div className="modal-scroll sheet-cell-editor" onKeyDown={e=>{
-            if(e.nativeEvent.isComposing || e.key!=="Enter" || draft.latest!==undefined)return;
-            if((e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
-               ((e.metaKey||e.ctrlKey)&&(e.target as HTMLElement).matches("textarea"))){
-              e.preventDefault();
-              saveDraft();
-            }
-          }}>
-            <small>{t("第 {n} 行",{n:sheet.offset+rows.findIndex(r=>r.id===draft.row)+1})}</small>
-            {draft.latest !== undefined && (
-              <>
-                <strong>{t("当前值")}</strong>
-                <pre>{draft.latest || "—"}</pre>
-                <small>{t("请核对后再覆盖当前值，取消将保留当前值。")}</small>
-              </>
-            )}
-            <TeamInput
-              base={base}
-              field={column(draft.field)}
-              value={draft.value}
-              change={(value) => setDraft({ ...draft, value })}
-            />
-            {column(draft.field).approval && !admin && <small>{t("修改需审批")}</small>}
-            {failure}
-          </div>
-        </Modal>
+        <TeamDraftModal
+          key={`${draft.row}:${draft.field}:${draft.latestVersion ?? draft.version}`}
+          base={base}
+          field={column(draft.field)}
+          draft={draft}
+          rowNumber={sheet.offset + (rowIndexMap.get(draft.row) ?? 0) + 1}
+          busy={busy}
+          admin={admin}
+          failure={failure}
+          onClose={closeDraft}
+          onSave={saveDraft}
+        />
       )}
       {adding && (
         <Modal
@@ -1055,5 +1071,55 @@ function SheetEditor({
         </Modal>
       )}
     </section>
+  );
+}
+
+function TeamDraftModal({
+  base, field, draft, rowNumber, busy, admin, failure, onClose, onSave,
+}: {
+  base: string;
+  field: Field;
+  draft: Draft;
+  rowNumber: number;
+  busy: boolean;
+  admin: boolean;
+  failure: React.ReactNode;
+  onClose: () => void;
+  onSave: (value: string) => void;
+}) {
+  const [value, setValue] = useState(draft.value);
+  return (
+    <Modal protect title={field.name} onClose={onClose} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy} onClick={() => onSave(value)}>
+        {draft.latest === undefined ? t("保存") : t("确认覆盖")}
+      </button>
+    </>}>
+      <div className="modal-scroll sheet-cell-editor" onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.key !== "Enter" || draft.latest !== undefined) return;
+        if ((e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
+           ((e.metaKey || e.ctrlKey) && (e.target as HTMLElement).matches("textarea"))) {
+          e.preventDefault();
+          onSave(value);
+        }
+      }}>
+        <small>{t("第 {n} 行", { n: rowNumber })}</small>
+        {draft.latest !== undefined && (
+          <>
+            <strong>{t("当前值")}</strong>
+            <pre>{draft.latest || "—"}</pre>
+            <small>{t("请核对后再覆盖当前值，取消将保留当前值。")}</small>
+          </>
+        )}
+        <TeamInput
+          base={base}
+          field={field}
+          value={value}
+          change={setValue}
+        />
+        {field.approval && !admin && <small>{t("修改需审批")}</small>}
+        {failure}
+      </div>
+    </Modal>
   );
 }

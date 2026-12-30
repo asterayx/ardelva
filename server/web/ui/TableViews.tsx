@@ -88,18 +88,25 @@ export function BoardView({
   const [hoveredLane, setHoveredLane] = useState<string | null>(null);
   const today = useMemo(() => localTodayIso(), []);
 
+  const canDrag = !!groupCol && (groupCol.type === "select" || groupCol.type === "checkbox");
+  const groups = useMemo(() => (
+    groupCol
+      ? groupTableRows(rows, groupCol, {
+          includeEmptyChoices: true,
+          emptyLabel: t("未分组"),
+          checkedLabel: t("已勾选"),
+          uncheckedLabel: t("未勾选"),
+        })
+      : []
+  ), [rows, groupCol]);
+  const cardFields = useMemo(
+    () => (groupCol ? columns.filter((c) => c.id !== columns[0]?.id && c.id !== groupCol.id).slice(0, 3) : []),
+    [columns, groupCol],
+  );
+
   if (!groupCol) {
     return <div className="dt-view-empty">{t("这张表还没有可用于看板分组的列。")}</div>;
   }
-
-  const canDrag = groupCol.type === "select" || groupCol.type === "checkbox";
-  const groups = groupTableRows(rows, groupCol, {
-    includeEmptyChoices: true,
-    emptyLabel: t("未分组"),
-    checkedLabel: t("已勾选"),
-    uncheckedLabel: t("未勾选"),
-  });
-  const cardFields = columns.filter((c) => c.id !== columns[0]?.id && c.id !== groupCol.id).slice(0, 3);
 
   const dropToLane = (targetKey: string) => {
     const d = dragged.current;
@@ -153,10 +160,12 @@ export function BoardView({
               }}
             >
               <header className="dt-lane-head">
-                {g.color ? <span className={`dt-chip c-${g.color}`}>{g.label}</span> : <strong>{g.label}</strong>}
-                <span className="dt-lane-count">{g.rows.length}</span>
+                <span className="dt-lane-title">
+                  {g.color ? <span className={`dt-chip c-${g.color}`}>{g.label}</span> : <strong>{g.label}</strong>}
+                  <span className="dt-lane-count">{g.rows.length}</span>
+                </span>
                 {metricCol && laneSum !== null && (
-                  <span className="dt-lane-sum">{formatNumber(laneSum, metricCol.format)}</span>
+                  <span className="dt-lane-sub">{formatNumber(laneSum, metricCol.format)}</span>
                 )}
               </header>
               <div className="dt-lane-cards">
@@ -176,15 +185,15 @@ export function BoardView({
                     >
                       <div className="dt-bcard-title">{titleOf(r, columns)}</div>
                       {cardFields.length > 0 && (
-                        <div className="dt-bcard-fields">
+                        <div className="dt-bcard-meta">
                           {cardFields.map((f) => {
                             const v = r.values[f.id];
                             const hasLink = f.type === "relation" && (r.links[f.id]?.length ?? 0) > 0;
                             if (!hasLink && (v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length))) return null;
                             return (
                               <div key={f.id} className={`dt-bcard-field${cond.cellColors[f.id] ? ` cf-${cond.cellColors[f.id]}` : ""}`}>
-                                <span className="dt-bcard-label">{f.name}</span>
-                                <span className="dt-bcard-val"><CellView table={table} col={f} row={r} /></span>
+                                <span className="dt-bcard-k">{f.name}</span>
+                                <span className="dt-bcard-v"><CellView table={table} col={f} row={r} /></span>
                               </div>
                             );
                           })}
@@ -245,20 +254,40 @@ export function CalendarView({
 }) {
   const dateCols = useMemo(() => table.columns.filter((c) => c.type === "date"), [table.columns]);
   const dateCol = dateCols.find((c) => c.id === view.groupBy) ?? dateCols[0];
-  const initialMonth = useMemo(() => {
-    if (!dateCol) return localTodayIso().slice(0, 7);
-    const firstDate = rows
-      .map((r) => (typeof r.values[dateCol.id] === "string" ? String(r.values[dateCol.id]).slice(0, 10) : ""))
-      .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s))
-      .sort()[0];
-    return (firstDate || localTodayIso()).slice(0, 7);
-  }, [dateCol?.id]);
-  const [month, setMonth] = useState(initialMonth);
+  const today = useMemo(() => localTodayIso(), []);
+  const firstDataMonth = useMemo(() => {
+    if (!dateCol) return null;
+    let earliest: string | null = null;
+    for (const r of rows) {
+      const raw = r.values[dateCol.id];
+      if (typeof raw !== "string") continue;
+      const iso = raw.slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(iso) && (!earliest || iso < earliest)) earliest = iso;
+    }
+    return earliest ? earliest.slice(0, 7) : null;
+  }, [dateCol?.id, rows]);
+  const [month, setMonth] = useState(() => firstDataMonth ?? today.slice(0, 7));
+  const manualMonthRef = useRef(false);
+  const syncedColRef = useRef<string | undefined>(firstDataMonth ? dateCol?.id : undefined);
+  useEffect(() => {
+    if (!dateCol) return;
+    if (syncedColRef.current !== dateCol.id && firstDataMonth) {
+      syncedColRef.current = dateCol.id;
+      if (!manualMonthRef.current) setMonth(firstDataMonth);
+    }
+  }, [dateCol?.id, firstDataMonth]);
+  const pickMonth = (next: string | ((m: string) => string)) => {
+    manualMonthRef.current = true;
+    setMonth(next);
+  };
   const dragged = useRef<{ rowId: string; prev: unknown } | null>(null);
   const [hoverDay, setHoverDay] = useState<string | null>(null);
-  const today = useMemo(() => localTodayIso(), []);
+  const cal = useMemo(() => (dateCol ? buildCalendarMonth(rows, dateCol, month) : null), [rows, dateCol, month]);
+  const weekdays = useMemo(() => Array.from({ length: 7 }, (_, i) =>
+    new Intl.DateTimeFormat(lang === "en" ? "en-US" : "zh-CN", { weekday: "short", timeZone: "UTC" }).format(Date.UTC(2024, 0, i + 1)),
+  ), []);
 
-  if (!dateCol) {
+  if (!dateCol || !cal) {
     return (
       <div className="dt-view-empty">
         <CalIcon size={20} />
@@ -267,24 +296,19 @@ export function CalendarView({
     );
   }
 
-  const cal = buildCalendarMonth(rows, dateCol, month);
-  const weekdays = Array.from({ length: 7 }, (_, i) =>
-    new Intl.DateTimeFormat(lang === "en" ? "en-US" : "zh-CN", { weekday: "short", timeZone: "UTC" }).format(Date.UTC(2024, 0, i + 1)),
-  );
-
   return (
     <div className="dt-alt-view">
       <div className="dt-alt-bar">
         <div className="dt-cal-nav">
-          <button type="button" className="icon-btn xs" aria-label={t("上个月")} onClick={() => setMonth((m) => shiftYearMonth(m, -1))}><ChevronLeft size={15} /></button>
+          <button type="button" className="icon-btn xs" aria-label={t("上个月")} onClick={() => pickMonth((m) => shiftYearMonth(m, -1))}><ChevronLeft size={15} /></button>
           <strong className="dt-cal-month">{month}</strong>
-          <button type="button" className="icon-btn xs" aria-label={t("下个月")} onClick={() => setMonth((m) => shiftYearMonth(m, 1))}><ChevronRight size={15} /></button>
-          <button type="button" className="btn sm ghost" onClick={() => setMonth(today.slice(0, 7))}>{t("今天")}</button>
+          <button type="button" className="icon-btn xs" aria-label={t("下个月")} onClick={() => pickMonth((m) => shiftYearMonth(m, 1))}><ChevronRight size={15} /></button>
+          <button type="button" className="btn sm ghost" onClick={() => pickMonth(today.slice(0, 7))}>{t("今天")}</button>
         </div>
         {dateCols.length > 1 && (
           <label className="dt-alt-pick">
             <span>{t("日期列")}</span>
-            <select className="select sm" value={dateCol.id} onChange={(e) => onChangeGroupBy(e.target.value)}>
+            <select className="select sm" value={dateCol.id} onChange={(e) => { manualMonthRef.current = false; syncedColRef.current = undefined; onChangeGroupBy(e.target.value); }}>
               {dateCols.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </label>
@@ -292,14 +316,14 @@ export function CalendarView({
         <PartialBanner loaded={rows.length} total={total} more={more} paging={paging} onLoadMore={onLoadMore} />
       </div>
       <div className="dt-cal-grid">
-        {weekdays.map((w, i) => <div key={i} className="dt-cal-wday">{w}</div>)}
+        {weekdays.map((w, i) => <div key={i} className="dt-cal-wd">{w}</div>)}
         {Array.from({ length: cal.days }, (_, i) => {
           const dayStr = `${month}-${String(i + 1).padStart(2, "0")}`;
           const items = cal.byDay.get(dayStr) ?? [];
           return (
             <div
               key={dayStr}
-              className={`dt-cal-day${dayStr === today ? " today" : ""}${hoverDay === dayStr ? " drop-over" : ""}`}
+              className={`dt-cal-cell${dayStr === today ? " today" : ""}${hoverDay === dayStr ? " drop-over" : ""}`}
               style={i === 0 ? { gridColumnStart: cal.offset + 1 } : undefined}
               onDragOver={(e) => { if (dragged.current) { e.preventDefault(); setHoverDay(dayStr); } }}
               onDragLeave={() => { if (hoverDay === dayStr) setHoverDay(null); }}
@@ -313,9 +337,9 @@ export function CalendarView({
                 if (nextDate !== d.prev) void onSave(d.rowId, dateCol.id, nextDate);
               }}
             >
-              <div className="dt-cal-day-head">
-                <span className="dt-cal-day-num">{i + 1}</span>
-                <button type="button" className="dt-cal-day-add" aria-label={t("在 {day} 新建记录", { day: dayStr })}
+              <div className="dt-cal-cell-head">
+                <span className="dt-cal-day">{i + 1}</span>
+                <button type="button" className="icon-btn xs dt-cal-add" aria-label={t("在 {day} 新建记录", { day: dayStr })}
                   onClick={() => void onAddRowWith({ [dateCol.id]: dayStr })}>
                   <Plus size={12} />
                 </button>

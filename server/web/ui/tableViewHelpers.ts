@@ -29,6 +29,16 @@ function rowEvalValue(col: Column, row: RowOut): Val {
   return v as Val;
 }
 
+const colMapCache = new WeakMap<Column[], Map<string, Column>>();
+function columnMap(columns: Column[]): Map<string, Column> {
+  let map = colMapCache.get(columns);
+  if (!map) {
+    map = new Map(columns.map((c) => [c.id, c]));
+    colMapCache.set(columns, map);
+  }
+  return map;
+}
+
 export function evalCondFormats(
   rules: CondFormatRule[] | undefined,
   columns: Column[],
@@ -38,7 +48,7 @@ export function evalCondFormats(
   const cellColors: Record<string, CondColor> = {};
   let rowColor: CondColor | undefined;
   if (!rules?.length) return { cellColors };
-  const colById = new Map(columns.map((c) => [c.id, c]));
+  const colById = columnMap(columns);
   for (const rule of rules) {
     const col = colById.get(rule.column);
     if (!col) continue;

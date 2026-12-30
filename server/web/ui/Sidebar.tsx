@@ -24,7 +24,7 @@ import { useNotes } from "../lib/notes";
 import { usePins } from "../lib/pins";
 import { openTodayJournal } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
-import { DEFAULT_WIDTH, modeOf, useSidebar, type Mode } from "../lib/sidebar";
+import { DEFAULT_WIDTH, clampWidth, modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
@@ -95,7 +95,11 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
     return () => window.removeEventListener("keydown", onKey);
   }, [newPage]);
 
-  const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
+  const running = useStore((s) => {
+    let n = 0;
+    for (const k in s.runs) if (s.runs[k]) n++;
+    return n;
+  });
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools = [
@@ -301,11 +305,17 @@ function ResizeHandle() {
     e.preventDefault();
     const startX = e.clientX, startW = useSidebar.getState().width;
     const el = e.currentTarget;
+    const aside = el.closest<HTMLElement>(".sidebar");
+    let latestW = startW;
     el.setPointerCapture(e.pointerId);
     document.body.classList.add("sidebar-resizing");
-    const move = (ev: PointerEvent) => useSidebar.getState().setWidth(startW + ev.clientX - startX);
+    const move = (ev: PointerEvent) => {
+      latestW = clampWidth(startW + ev.clientX - startX);
+      if (aside) aside.style.setProperty("--sidebar-w", `${latestW}px`);
+    };
     const up = (ev: PointerEvent) => {
-      useSidebar.getState().setWidth(startW + ev.clientX - startX, true);
+      latestW = clampWidth(startW + ev.clientX - startX);
+      useSidebar.getState().setWidth(latestW, true);
       document.body.classList.remove("sidebar-resizing");
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);

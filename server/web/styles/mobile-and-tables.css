@@ -11,7 +11,7 @@
     opacity: 0; visibility: hidden; transition: opacity 0.3s ease, visibility 0s linear 0.3s;
   }
   .mmenu.open { opacity: 1; visibility: visible; transition: opacity 0.3s ease; }
-  .main { z-index: 2; background: var(--bg); transition: transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 0.32s, box-shadow 0.32s; }
+  .main { z-index: 2; background: var(--bg); transition: transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1); }
   .shell.menu-open .main {
     transform: translateX(calc(var(--menu-w) + var(--menu-drag, 0px))); border-radius: 28px; overflow: hidden;
     box-shadow: var(--shadow-3);
@@ -719,6 +719,10 @@ button.dt-chip { cursor: pointer; }
 .dt-cal-events { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .dt-cal-ev { border: 1px solid var(--hairline); background: var(--accent-soft); color: var(--ink); border-radius: var(--r-sm); padding: 2px 6px; font-size: var(--fs-xs); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-cal-ev:hover { border-color: var(--accent); }
+.dt-cal-undated { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-lg); }
+.dt-cal-undated-label { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); }
+.dt-cal-undated-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.messages, .team-feed, .notes-scroll, .dt-wrap { contain: layout style; }
 
 /* 卡片/画廊视图 */
 .dt-cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 12px; align-content: start; }

@@ -37,7 +37,7 @@ export function apply() {
   const root = document.documentElement;
   root.dataset.theme = dark ? "dark" : "light";
   root.dataset.reading = prefs.reading;
-  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", dark ? "#161618" : "#FBFAF7"));
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", dark ? "#121b21" : "#FBFAF7"));
   listeners.forEach((l) => l());
 }
 media.addEventListener("change", apply);

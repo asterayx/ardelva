@@ -6,9 +6,9 @@ import "@fontsource-variable/noto-serif";
 import "@fontsource-variable/noto-serif/wght-italic.css";
 import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-serif-sc";
-import "katex/dist/katex.min.css";
 import "./styles.css";
 import { apply } from "./lib/prefs";
+import { initI18n, lang } from "./lib/i18n";
 import { App, RootBoundary } from "./App";
 import { OriginNotice } from "./ui/OriginNotice";
 import { registerOfflineShell } from "./lib/offlineShell";
@@ -25,8 +25,12 @@ if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "Mac
 const root = createRoot(document.getElementById("root")!);
 // 服务器导出 PDF：容器里的 Chromium 注入整理好的笔记，只渲染排版页（不登录、不连服务器），见 ui/PrintNote.tsx
 const printJob = (window as { __ARDELVA_PRINT__?: PrintJob }).__ARDELVA_PRINT__;
-if (printJob) void import("./ui/PrintNote").then(({ PrintNote }) => root.render(<PrintNote job={printJob} />));
-else {
-  registerOfflineShell();
-  root.render(<RootBoundary><OriginNotice /><App /><ConfirmHost /></RootBoundary>);
-}
+const mount = () => {
+  if (printJob) void import("./ui/PrintNote").then(({ PrintNote }) => root.render(<PrintNote job={printJob} />));
+  else {
+    registerOfflineShell();
+    root.render(<RootBoundary><OriginNotice /><App /><ConfirmHost /></RootBoundary>);
+  }
+};
+if (lang === "en") void initI18n().then(mount);
+else mount();

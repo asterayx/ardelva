@@ -13,7 +13,7 @@ import { accountKey } from "../../lib/account";
 // 重命名、新建文件夹、移动、删除确认、回收站、笔记设置这些对话框由 TreeDialogs（侧栏里一直挂着）统一显示，
 // 笔记页的菜单和命令面板也通过 treeActions 打开同一套。新建页面发给笔记页（useNewPageRequest），那里有模板和类型。
 // 这个文件跟着侧栏一起加载，不要引入编辑器（CodeMirror）等大的模块。
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
@@ -531,10 +531,12 @@ export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:b
     if (!next) break;
     current=next;
   }
-  const key=(c:TreeNode)=>({name:c.name,dir:c.dir,mtime:c.note?.mtime??0,size:c.note?.size??0});
-  const order=(a:TreeNode,b:TreeNode)=>compare(key(a),key(b));
+  const order = useCallback((a: TreeNode, b: TreeNode) => compare(
+    { name: a.name, dir: a.dir, mtime: a.note?.mtime ?? 0, size: a.note?.size ?? 0 },
+    { name: b.name, dir: b.dir, mtime: b.note?.mtime ?? 0, size: b.note?.size ?? 0 },
+  ), [compare]);
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
-  const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);
+  const open = useCallback((n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`), []);
   return (
     <div className="home-tree file-directory" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, current.path, notes, treeActions.move)}>
       {!current.path && <NewPageSuggestions onOpen={open} />}
@@ -553,10 +555,11 @@ function FileDetails({node}:{node:TreeNode}){
 
 export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}){
   const node=useMemo(()=>buildTree(notes),[notes]);
-  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} filter="" onOpen={n=>{
+  const open=useCallback((n:NoteMeta)=>{
     useSidebar.getState().setDrawer(false);
     navigate("/notes/"+n.id);
-  }}/>;
+  },[]);
+  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} filter="" onOpen={open}/>;
 }
 
 type TreeProps = { order?:(a:TreeNode,b:TreeNode)=>number; enter?:(folder:string)=>void; groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
@@ -593,7 +596,7 @@ function TreeLevel(p: TreeLevelProps) {
   </>;
 }
 
-function TreeRow(p: TreeLevelProps) {
+const TreeRow = memo(function TreeRow(p: TreeLevelProps) {
   const { node, depth } = p;
   // 这一页上有待确认的页面修改建议：名字后面一个小圆点
   const suggested = useSuggestions((s) => (node.note ? s.counts[node.note.id] ?? 0 : 0));
@@ -611,7 +614,7 @@ function TreeRow(p: TreeLevelProps) {
     el.classList.add("flash");
     const timer = setTimeout(() => el.classList.remove("flash"), 1600);
     return () => clearTimeout(timer);
-  });
+  }, [reveal]);
   const active = !node.dir && node.note!.id === p.activeId;
   // 打开的笔记滚到看得见的地方
   useEffect(() => { if (active) rowRef.current?.scrollIntoView({ block: "nearest" }); }, [active]);
@@ -732,7 +735,7 @@ function TreeRow(p: TreeLevelProps) {
       ]} />
     </div>
   );
-}
+});
 
 /// 记忆建议新建的页面（关于人、组织、项目的事实，知识库里还没有对应的页面）：放在文件树最上面，新建或忽略
 function NewPageSuggestions({ onOpen }: { onOpen: (noteId: string) => void }) {

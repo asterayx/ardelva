@@ -163,7 +163,7 @@
   isolation:isolate;max-width:100%;overflow:auto;overflow-anchor:none;
   border:1px solid var(--hairline-strong);border-radius:var(--r-lg);
   background:var(--card);box-shadow:var(--soft-shadow);
-  overscroll-behavior-x:contain;scroll-padding:40px 0 4px 46px;
+  overscroll-behavior-x:contain;scroll-padding:40px 0 34px 46px;
   scrollbar-color:var(--hairline-strong) transparent;scrollbar-width:thin;
 }
 .dt-wrap {scroll-padding-top:var(--pinned-top,36px);scroll-padding-left:var(--pinned,44px)}
@@ -209,7 +209,7 @@
 .team-table .dt td:first-child,.team-table .dt th:first-child {
   padding-inline:6px;z-index:1;left:0;position:sticky;white-space:nowrap;text-overflow:ellipsis;font-size:var(--fs-xs);color:var(--ink-3);text-align:center
 }
-.team-table .dt th:first-child {z-index:3}
+.team-table .dt th:first-child {z-index:6}
 .team-table .dt td .btn.sm {height:calc(var(--dt-height) - 3px);border-radius:var(--r-sm);padding:0 6px;font-size:var(--fs-sm)}
 .team-table .dt td:first-child .btn {width:26px;vertical-align:middle}
 .team-table .dt td[data-kind="checkbox"] button {text-align:center}
