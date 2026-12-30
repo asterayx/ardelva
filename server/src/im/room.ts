@@ -234,8 +234,8 @@ export interface OrgAccessResult {
 
 function previewText(kind: ImMessageKind, content: string, attachments: ImAttachment[], recalled: boolean): string {
   if (recalled) return "撤回了一条消息";
-  // 一行预览不排版，加粗记号不显示出来
-  const text = content.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+  // 一行预览不排版：加粗记号和链接地址不显示出来，只留文字
+  const text = content.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\[([^\[\]]+)\]\([^()\s]+\)/g, "$1").replace(/\s+/g, " ").trim();
   if (text) return text.slice(0, 120);
   if (attachments.length) return `[文件] ${attachments[0].name}`.slice(0, 120);
   if (kind === "call_card") return "通话记录";
