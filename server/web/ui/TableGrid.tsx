@@ -206,7 +206,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
         key={c.id}
         className={thClass}
         style={thStyle}
-        scope="col" data-kind={c.type}
+        scope="col" data-kind={c.type} data-col-idx={i}
         aria-sort={sorted?(sorted.desc?"descending":"ascending"):undefined}
         title={c.description || (formulaTitle ? formulaTitle(c) : c.formula) || c.name}
       >

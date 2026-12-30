@@ -15,6 +15,40 @@ class OrgSync {
   private pingTimer?: number;
   private lastHeard = 0;
   private registeredPushToken: string | null = null;
+  private pendingBotStreams = new Map<string, { orgId: string; ev: ImWsEvent }>();
+  private streamRaf = 0;
+  private streamTimer?: number;
+
+  private clearStreamFlush() {
+    if (this.streamRaf) { cancelAnimationFrame(this.streamRaf); this.streamRaf = 0; }
+    if (this.streamTimer !== undefined) { clearTimeout(this.streamTimer); this.streamTimer = undefined; }
+    this.pendingBotStreams.clear();
+  }
+
+  private flushBotStreams = () => {
+    this.streamRaf = 0;
+    this.streamTimer = undefined;
+    if (!this.pendingBotStreams.size) return;
+    const batch = Array.from(this.pendingBotStreams.values());
+    this.pendingBotStreams.clear();
+    const im = useImStore.getState();
+    for (const { orgId, ev } of batch) {
+      if (this.stopped || this.orgId !== orgId) continue;
+      im.applyEvent(orgId, ev);
+    }
+  };
+
+  private scheduleBotStream(orgId: string, ev: ImWsEvent & { channelId: string }) {
+    this.pendingBotStreams.set(`${orgId}:${ev.channelId}`, { orgId, ev });
+    if (this.streamRaf || this.streamTimer !== undefined) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      this.streamTimer = window.setTimeout(this.flushBotStreams, 200);
+    } else if (typeof requestAnimationFrame === "function") {
+      this.streamRaf = requestAnimationFrame(this.flushBotStreams);
+    } else {
+      this.streamTimer = window.setTimeout(this.flushBotStreams, 16);
+    }
+  }
 
   private async syncShellPush() {
     const info = await shellPushInfo();
@@ -42,6 +76,7 @@ class OrgSync {
   private onVisibility = () => {
     this.sendFocus();
     if (!document.hidden && this.orgId && !this.stopped) {
+      this.flushBotStreams();
       void this.syncShellPush();
       if (!this.ws || this.ws.readyState > WebSocket.OPEN) this.open();
       else {
@@ -91,6 +126,7 @@ class OrgSync {
     this.orgId = null;
     this.retry = 0;
     this.registeredPushToken = null;
+    this.clearStreamFlush();
     clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
     document.removeEventListener("visibilitychange", this.onVisibility);
@@ -162,6 +198,11 @@ class OrgSync {
       try {
         const ev = JSON.parse(e.data) as ImWsEvent;
         if (ev.type === "pong") return;
+        if (ev.type === "bot_stream" && (ev.status === "running" || ev.status === "queued")) {
+          this.scheduleBotStream(orgId, ev);
+          return;
+        }
+        if (this.pendingBotStreams.size) this.flushBotStreams();
         useImStore.getState().applyEvent(orgId, ev);
         useHuddleStore.getState().applyWsEvent(orgId, ev);
         if (ev.type === "message_new") {
@@ -182,6 +223,7 @@ class OrgSync {
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
       this.ws = undefined;
+      this.clearStreamFlush();
       clearInterval(this.pingTimer);
       clearTimeout(this.retryTimer);
       useImStore.getState().setConnection("offline");

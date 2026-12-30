@@ -78,7 +78,7 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
   const tree = useMemo(() => directoryTree({ members: data?.members ?? [], groups: data?.groups ?? [] }), [data]);
   const people = useMemo(() => data ? teamPeople(data.members, data.groups, data.assistants) : [], [data]);
   const byUser = useMemo(() => new Map(people.filter(p => p.userId).map(p => [p.userId!, p])), [people]);
-  const bots = people.filter(p => p.bot && p.actorId !== data?.assistants?.myAssistant.actorId);
+  const bots = useMemo(() => people.filter(p => p.bot && p.actorId !== data?.assistants?.myAssistant.actorId), [people, data?.assistants?.myAssistant.actorId]);
 
   // 从最上级到当前部门。部门刚被删掉时回到最上级
   const trail = useMemo(() => {
@@ -131,8 +131,8 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
   const dept = (b: Branch, detail?: string) => (
     <DeptRow key={b.id} dept={b} detail={detail} onOpen={() => openDept(b.id)} />
   );
-  const byName = (list: OrgMember[]) => [...list].sort((a, b) =>
-    Number(b.userId === auth.userId) - Number(a.userId === auth.userId) || (a.name || a.email || a.userId).localeCompare(b.name || b.email || b.userId, "zh"));
+  const byName = useCallback((list: OrgMember[]) => [...list].sort((a, b) =>
+    Number(b.userId === auth.userId) - Number(a.userId === auth.userId) || (a.name || a.email || a.userId).localeCompare(b.name || b.email || b.userId, "zh")), []);
 
   const needle = query.trim().toLowerCase();
   const foundDepts = useMemo(() => {
@@ -145,10 +145,11 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
     walk(tree.roots, []);
     return out;
   }, [tree, needle]);
-  const foundPeople = needle ? matchPeople(people, query) : [];
+  const foundPeople = useMemo(() => needle ? matchPeople(people, query) : [], [needle, people, query]);
 
-  const roots = tree.roots.filter(b => b.id);
-  const loose = tree.roots.find(b => !b.id)?.direct ?? [];
+  const roots = useMemo(() => tree.roots.filter(b => b.id), [tree]);
+  const looseSorted = useMemo(() => byName(tree.roots.find(b => !b.id)?.direct ?? []), [tree, byName]);
+  const hereDirectSorted = useMemo(() => here ? byName(here.direct) : [], [here, byName]);
   const selected = details ? data?.members.find(m => m.userId === details) : undefined;
   const mine = data?.assistants?.myAssistant;
 
@@ -193,13 +194,13 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
           </Section>}
           {here.children.length > 0 && <Section title={t("下级部门")}>{here.children.map(b => dept(b))}</Section>}
           {(here.direct.length > 0 || !here.children.length) && <Section title={t("成员")} side={t("{n} 人", { n: here.direct.length })}>
-            {here.direct.length ? byName(here.direct).map(member) : <p className="hint team-list-empty">{t("没有成员")}</p>}
+            {hereDirectSorted.length ? hereDirectSorted.map(member) : <p className="hint team-list-empty">{t("没有成员")}</p>}
           </Section>}
         </> : <>
           {!demoReader && <AssistantInbox orgId={orgId} focusId={inboxId} />}
           <Section title={orgName} side={<>{t("{n} 人", { n: data.members.length })}{online.size > 0 && <> · {t("{n} 人在线", { n: online.size })}</>}</>}>
             {roots.map(b => dept(b))}
-            {byName(loose).map(member)}
+            {looseSorted.map(member)}
           </Section>
           {bots.length > 0 && <Section title={t("AI 助手")}>{bots.map(p => person(p))}</Section>}
           {mine && <Section title={t("我的")}>

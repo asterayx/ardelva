@@ -250,12 +250,12 @@ function MermaidPreview({ code }: { code: string }) {
     setErr(null);
     const timer = setTimeout(() => {
       renderMermaid(code)
-        .then((out) => { if (live) setSvg(out); })
-        .catch((e) => { if (live) { setSvg(null); setErr(e instanceof Error ? e.message.split("\n")[0] : String(e)); } });
-    }, 180);
+        .then((out) => { if (live) { setSvg(out); setErr(null); } })
+        .catch((e) => { if (live) { setErr(e instanceof Error ? e.message.split("\n")[0] : String(e)); } });
+    }, 320);
     return () => { live = false; clearTimeout(timer); };
   }, [code]);
-  if (err) return <div className="cm-mermaid error">{t("Mermaid 图有错误：{error}", { error: err })}</div>;
+  if (err && !svg) return <div className="cm-mermaid error">{t("Mermaid 图有错误：{error}", { error: err })}</div>;
   if (!svg) return <div className="cm-mermaid">{t("正在绘制图表…")}</div>;
   return <div className="cm-mermaid" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
@@ -281,6 +281,8 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
     let live = true;
     const hit = cachedHighlight(code, lang);
     if (hit) { setHtml(hit); return; }
+    // 代码内容变了且未命中缓存：立刻切回最新纯文本，避免流式输出时画面卡死在旧的高亮 HTML 上
+    setHtml(null);
     // 流式输出时代码还在变化：稍等一下再高亮，避免每个字都重新高亮
     const t = setTimeout(() => {
       highlight(code, lang).then((h) => { if (live) setHtml(h); }).catch(() => { /* 不认识的语言：保持纯文本 */ });

@@ -2,8 +2,17 @@
 import { prepareMermaidPrintSvg, svgToDataUrl } from "../../src/notes/safeHtml";
 
 const MERMAID_IMG_FONT = "'Noto Sans Variable', 'Noto Sans SC Variable', 'Noto Sans CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif";
+const MAX_MERMAID_CACHE = 100;
 const mermaidCache = new Map<string, string>();
 const mermaidImgCache = new Map<string, string>();
+function cacheSet(map: Map<string, string>, key: string, value: string) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= MAX_MERMAID_CACHE) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 let mermaidSeq = 0;
 let mermaidLoad: Promise<typeof import("mermaid").default> | null = null;
 let mermaidQueue: Promise<unknown> = Promise.resolve();
@@ -47,7 +56,7 @@ export async function renderMermaid(code: string): Promise<string> {
     const mermaid = await mermaidLoad;
     mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default", fontFamily: "inherit" });
     const { svg } = await withMermaidSandbox((box) => mermaid.render(`mmd-${++mermaidSeq}`, code, box));
-    mermaidCache.set(key, svg);
+    cacheSet(mermaidCache, key, svg);
     return svg;
   });
 }
@@ -73,7 +82,7 @@ export async function renderMermaidImageUrl(code: string, theme?: "default" | "n
     mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: resolved, fontFamily: MERMAID_IMG_FONT });
     const { svg } = await withMermaidSandbox((box) => mermaid.render(`mmd-img-${++mermaidSeq}`, code, box));
     const url = svgToDataUrl(prepareMermaidPrintSvg(svg) ?? svg);
-    mermaidImgCache.set(key, url);
+    cacheSet(mermaidImgCache, key, url);
     return url;
   });
 }

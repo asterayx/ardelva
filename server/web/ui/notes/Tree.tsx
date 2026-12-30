@@ -14,6 +14,7 @@ import { accountKey } from "../../lib/account";
 // 笔记页的菜单和命令面板也通过 treeActions 打开同一套。新建页面发给笔记页（useNewPageRequest），那里有模板和类型。
 // 这个文件跟着侧栏一起加载，不要引入编辑器（CodeMirror）等大的模块。
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
@@ -305,21 +306,22 @@ export function TreeDialogs() {
       onMove={(dir) => { const m = ui.moving!; useTreeUI.setState({ moving: null }); void treeActions.move(m, dir); }} />}
     {ui.trash && <TrashModal onClose={() => useTreeUI.setState({ trash: false })} onOpen={(nid) => navigate(`/notes/${nid}`)} />}
     {ui.settings && <NoteSettingsModal onClose={() => useTreeUI.setState({ settings: false })} />}
-    {ui.importing && (
+    {ui.importing && createPortal(
       <div className="float-tip" role="status">
         <Loader2 size={13} className="spin" /> {ui.importing.count > 1 ? `${ui.importing.index + 1}/${ui.importing.count} · ` : ""}
         {ui.importing.pct < 1 ? t("正在上传「{name}」{pct}%", { name: ui.importing.name, pct: Math.round(ui.importing.pct * 100) }) : t("正在导入「{name}」…", { name: ui.importing.name })}
-      </div>
+      </div>,
+      document.body,
     )}
-    {ui.notice && <div role="status" className="float-tip doc-notice">
+    {ui.notice && createPortal(<div role="status" className="float-tip doc-notice">
       <span>{t("已导入 {n} 个文件",{n:ui.notice.count})}</span>
       <button className="float-tip-action" onClick={treeActions.recent}>{t("查看结果")}</button>
       <button className="float-tip-action" onClick={()=>treeActions.importDocs()}>{t("继续导入")}</button>
-    </div>}
+    </div>, document.body)}
     {ui.organizer && <Suspense fallback={null}><DocumentOrganizer onClose={()=>useTreeUI.setState({organizer:false})}/></Suspense>}
     {ui.recent && <RecentDocuments onClose={()=>useTreeUI.setState({recent:false})} />}
     {ui.imported && <ImportResultModal r={ui.imported} onClose={() => useTreeUI.setState({ imported: null })} />}
-    {ui.error && <div className="float-tip error" role="alert" onClick={() => useTreeUI.setState({ error: null })}>{ui.error}</div>}
+    {ui.error && createPortal(<div className="float-tip error" role="alert" onClick={() => useTreeUI.setState({ error: null })}>{ui.error}</div>, document.body)}
     {confirm.node}
   </>;
 }
@@ -327,12 +329,12 @@ export function TreeDialogs() {
 function FolderAgent({ folder, onClose }: { folder: NoteMeta; onClose: () => void }) {
   const current = useNotes((s) => s.notes[folder.id]);
   useEscape(onClose);
-  return <div className="folder-agent-host" role="region" aria-label={t("文件夹助理")}>
+  return createPortal(<div className="folder-agent-host" role="region" aria-label={t("文件夹助理")}>
     {!current || current.deleted ? <div className="folder-agent-scope"><p>{t("工作文件夹已不存在，请重新选择文件夹。")}</p><button className="btn" onClick={onClose}>{t("关闭")}</button></div> :
       <Suspense fallback={<div className="folder-agent-scope"><Loader2 className="spin" size={18} /><button className="btn ghost" onClick={onClose}>{t("关闭")}</button></div>}>
         <FolderAgentPanel key={current.id} subject={{ kind: "folder", id: current.id, path: current.path, title: baseName(current.path) }} selection="" onClose={onClose} />
       </Suspense>}
-  </div>;
+  </div>, document.body);
 }
 
 function RecentDocuments({onClose}:{onClose:()=>void}) {

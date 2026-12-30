@@ -1,6 +1,6 @@
 // 助理对话页右侧的「本对话文件」面板：上半部列出本会话的文件，下半部复用现有能力预览选中文件。
 // 宽度与知识库主页面上的助理面板（.agent-panel）保持一致。
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileSpreadsheet,
@@ -35,7 +35,7 @@ function fileIcon(file: ChatFile): ReactNode {
   return <FileIcon size={15} strokeWidth={1.7} />;
 }
 
-export function ConversationFilesPane({
+export const ConversationFilesPane = memo(function ConversationFilesPane({
   files,
   selectedId,
   onSelect,
@@ -48,6 +48,7 @@ export function ConversationFilesPane({
 }) {
   const [full, setFull] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
+  const [ownedZoom, setOwnedZoom] = useState<string | null>(null);
   const [mdModal, setMdModal] = useState<ChatFile | null>(null);
   const [htmlModal, setHtmlModal] = useState<{ title: string; html: string; file: ChatFile } | null>(null);
   const [docExpanded, setDocExpanded] = useState(false);
@@ -63,9 +64,9 @@ export function ConversationFilesPane({
   useEffect(() => { setDocExpanded(false); }, [selected?.id]);
 
   // 给预览里的 Markdown 提供同会话文件上下文（内嵌图片原位显示、文件链接切到该文件）
-  const ownZoom = useRef(true);
-  const openCachedZoom = (url: string) => { ownZoom.current = false; setZoom(url); };
-  const closeZoom = () => { if (ownZoom.current && zoom) URL.revokeObjectURL(zoom); ownZoom.current = true; setZoom(null); };
+  const openCachedZoom = (url: string) => { setOwnedZoom(null); setZoom(url); };
+  const closeZoom = () => { setOwnedZoom(null); setZoom(null); };
+  useEffect(() => () => { if (ownedZoom) URL.revokeObjectURL(ownedZoom); }, [ownedZoom]);
 
   const mdHost = useMemo(() => ({
     files,
@@ -93,8 +94,9 @@ export function ConversationFilesPane({
     }
     if (kind === "image") {
       void API.blob(selected.remoteKey).then((b) => {
-        ownZoom.current = true;
-        setZoom(URL.createObjectURL(/\.svg$/i.test(selected.filename) ? new Blob([b], { type: "image/svg+xml" }) : b));
+        const url = URL.createObjectURL(/\.svg$/i.test(selected.filename) ? new Blob([b], { type: "image/svg+xml" }) : b);
+        setOwnedZoom(url);
+        setZoom(url);
       }, (e) => toast(errorText(e)));
       return;
     }
@@ -219,7 +221,7 @@ export function ConversationFilesPane({
       {zoom && <Lightbox url={zoom} onClose={closeZoom} />}
     </aside>
   );
-}
+});
 
 function FilePreviewBody({
   file,

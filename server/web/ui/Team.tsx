@@ -1,5 +1,5 @@
 // 团队一级模块：消息（1:1 / 自聊空间 / 群聊 / 部门群）、通讯录（复用 MemberTree / RosterEditor）与组织管理
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type PointerEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Archive, ArrowDown, AtSign, BellOff, Bold, Bot, Building2, Check, ChevronDown, ChevronLeft,
@@ -22,7 +22,7 @@ import { getNativeHuddleBridge, reportNativeCallResult, useHuddleStore } from ".
 import { orgSync } from "../lib/orgSync";
 import { discardOutgoing, outgoingValid, retryOutgoing, sendOutgoing, useImOutbox } from "../lib/imOutbox";
 import { isTeamPageActive, onTeamPageActive } from "../lib/teamEmbed";
-import { Modal, Toggle, TopBar, askConfirm, errorText, formatTime, toast, useConfirm } from "./common";
+import { Lightbox, Modal, Toggle, TopBar, askConfirm, errorText, formatTime, toast, useConfirm } from "./common";
 import {
   InviteModal, PersonAvatar, PersonCard, PersonRow, StartChatModal, avatarLetter, avatarTone, matchPeople,
   openDirectChat, selfDisplayName, useTeamPeople, type TeamPerson,
@@ -869,6 +869,306 @@ function OrgBotEditorModal({ orgId, bot, spaces, models, onClose, onSaved }: {
 
 // MARK: 会话聊天面板
 
+interface TeamFeedActions {
+  startPress: (e: PointerEvent<HTMLElement>, msg: ImMessage) => void;
+  movePress: (e: PointerEvent<HTMLElement>) => void;
+  cancelPress: () => void;
+  openContext: (msg: ImMessage) => void;
+  openCard: (actorId: string, name: string) => void;
+  jumpTo: (id: string, seq?: number) => void;
+  openImage: (url: string) => void;
+  react: (msg: ImMessage, emoji: string) => void;
+  startReply: (msg: ImMessage) => void;
+  copyText: (content: string) => void;
+  startEdit: (msg: ImMessage) => void;
+  recall: (msg: ImMessage) => void;
+}
+
+const TeamBotStreamBubble = memo(function TeamBotStreamBubble({ orgId, channelId, onScrollNeeded }: {
+  orgId: string;
+  channelId: string;
+  onScrollNeeded: () => void;
+}) {
+  const botStream = useImStore(s => s.botStreams[channelId] ?? null);
+  const onScrollRef = useRef(onScrollNeeded);
+  onScrollRef.current = onScrollNeeded;
+  useEffect(() => {
+    if (botStream) onScrollRef.current();
+  }, [botStream?.text, botStream?.runId]);
+  if (!botStream) return null;
+  return (
+    <div className="team-msg">
+      <div className="team-msg-gutter">
+        <div className="team-msg-avatar ai"><Bot size={16} /></div>
+      </div>
+      <div className="team-msg-content">
+        <div className="team-msg-meta">
+          <strong>{botStream.botName || t("AI 助手")}</strong>
+          <span className="team-ai-tag">AI</span>
+          <span>{t("正在回复…")}</span>
+        </div>
+        <div className="team-msg-bubble streaming">
+          {botStream.text ? (
+            <TeamMarkdown text={botStream.text} />
+          ) : (
+            <span className="hint">{t("正在思考…")}</span>
+          )}
+          <div className="team-stream-foot">
+            <span>{t("流式生成中")}</span>
+            <button
+              className="btn xs ghost"
+              onClick={() => void ImAPI.abortBotRun(orgId, channelId).catch(e => toast(errorText(e)))}
+            >
+              <Square size={11} />{t("停止生成")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const TeamMessageRow = memo(function TeamMessageRow({
+  msg, orgId, channelId, showDateDivider, showUnreadDivider, grouped,
+  meActor, selfDm, archived, demoReader, isGroupAdmin, composerPending, flash, actionsRef,
+}: {
+  msg: ImMessage;
+  orgId: string;
+  channelId: string;
+  showDateDivider: boolean;
+  showUnreadDivider: boolean;
+  grouped: boolean;
+  meActor: string;
+  selfDm: boolean;
+  archived: boolean;
+  demoReader: boolean;
+  isGroupAdmin: boolean;
+  composerPending: boolean;
+  flash: boolean;
+  actionsRef: MutableRefObject<TeamFeedActions>;
+}) {
+  const dividers = (
+    <>
+      {showDateDivider && (
+        <div className="team-date-divider" role="separator">
+          <span className="team-date-pill">{formatDateDivider(msg.createdAt)}</span>
+        </div>
+      )}
+      {showUnreadDivider && (
+        <div className="team-unread-divider" role="separator">
+          <span>{t("新消息")}</span>
+        </div>
+      )}
+    </>
+  );
+
+  if (msg.kind === "system") {
+    return (
+      <div style={{ display: "contents" }}>
+        {dividers}
+        <div className="team-sys-msg">{msg.content}</div>
+      </div>
+    );
+  }
+  if (msg.kind === "call_card") {
+    return (
+      <div style={{ display: "contents" }}>
+        {dividers}
+        <div className="team-call-card">
+          <div className="team-call-card-head">
+            <Phone size={13} />
+            <span>{formatTime(msg.createdAt)}</span>
+          </div>
+          <div className="team-call-card-body">
+            <TeamMarkdown text={msg.content} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (msg.kind === "ai_card") {
+    return (
+      <div style={{ display: "contents" }}>
+        {dividers}
+        <div className="team-ai-card">
+          <div className="team-call-card-head">
+            <Bot size={13} />
+            <span>{msg.senderName}</span>
+            <span className="team-ai-tag">AI</span>
+            <span>{formatTime(msg.createdAt)}</span>
+          </div>
+          <div className="team-call-card-body">
+            <TeamMarkdown text={msg.content} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const mine = msg.senderId === meActor;
+  const isAiMsg = msg.senderType !== "user";
+  const canRecall = !msg.recalledAt && (isGroupAdmin || (mine && Date.now() - msg.createdAt <= IM_RECALL_WINDOW_MS));
+  const toneClass = isAiMsg ? "ai" : avatarTone(msg.senderId);
+
+  return (
+    <div style={{ display: "contents" }}>
+      {dividers}
+      <div data-msg={msg.id} className={`team-msg ${mine ? "mine" : ""} ${grouped ? "grouped" : ""} ${flash ? "flash" : ""}`}
+        onPointerDown={e => actionsRef.current.startPress(e, msg)}
+        onPointerMove={e => actionsRef.current.movePress(e)}
+        onPointerUp={() => actionsRef.current.cancelPress()}
+        onPointerCancel={() => actionsRef.current.cancelPress()}
+        onContextMenu={e => {
+          // 没有悬停但接了鼠标 / 触控板的 iPad：右键也能打开
+          if (msg.recalledAt || archived || demoReader || !window.matchMedia("(hover: none)").matches) return;
+          e.preventDefault();
+          actionsRef.current.openContext(msg);
+        }}>
+        <div className="team-msg-gutter">
+          {grouped ? (
+            <span className="team-msg-gutter-time" title={formatTime(msg.createdAt)}>{formatClockTime(msg.createdAt)}</span>
+          ) : (
+            <button type="button" className={`team-msg-avatar ${toneClass}`} title={msg.senderName} aria-label={t("查看 {name}", { name: msg.senderName })}
+              disabled={mine || demoReader} onClick={() => actionsRef.current.openCard(msg.senderId, msg.senderName)}>
+              {isAiMsg ? <Bot size={16} /> : avatarLetter(msg.senderName)}
+            </button>
+          )}
+        </div>
+        <div className="team-msg-content">
+          {!grouped && (
+            <div className="team-msg-meta">
+              <strong>{msg.senderName}</strong>
+              {mine && selfDm && <span className="team-self-tag">{t("我")}</span>}
+              {isAiMsg && <span className="team-ai-tag">AI</span>}
+              {msg.senderOwnerName && <span>· {msg.senderOwnerName}</span>}
+              <span className="team-msg-time" title={formatTime(msg.createdAt)}>{formatClockTime(msg.createdAt)}</span>
+              {msg.editedAt && !msg.recalledAt && <span className="team-msg-edited">({t("已编辑")})</span>}
+            </div>
+          )}
+          {msg.recalledAt ? (
+            <div className="team-msg-recalled">{t("撤回了一条消息")}</div>
+          ) : (
+            <>
+              <div className="team-msg-bubble">
+                {msg.replyTo && (
+                  <button type="button" className="team-reply-quote" disabled={msg.replyTo.recalled} onClick={() => actionsRef.current.jumpTo(msg.replyTo!.id)}>
+                    <strong>{msg.replyTo.senderName}</strong>
+                    <span>{msg.replyTo.recalled ? t("原消息已不可见") : msg.replyTo.content}</span>
+                  </button>
+                )}
+                {msg.content && (
+                  <TeamMarkdown text={msg.content} />
+                )}
+                {grouped && msg.editedAt && (
+                  <span className="team-msg-edited"> ({t("已编辑")})</span>
+                )}
+                {msg.attachments.length > 0 && (
+                  <div className="team-attachments">
+                    {msg.attachments.map(att => INLINE_IMG_MIMES.has(att.mime.toLowerCase()) ? (
+                      <button
+                        key={att.id}
+                        type="button"
+                        className="team-att-img-btn"
+                        aria-label={att.name}
+                        onClick={() => actionsRef.current.openImage(ImAPI.fileUrl(orgId, channelId, att.id, false))}
+                      >
+                        <img className="team-att-img" loading="lazy" src={ImAPI.fileUrl(orgId, channelId, att.id, true)} alt={att.name} />
+                      </button>
+                    ) : (
+                      <a key={att.id} className="team-att-file" href={ImAPI.fileUrl(orgId, channelId, att.id, false)} download={att.name}>
+                        <Paperclip size={13} /><span>{att.name}</span>
+                        <small>{formatFileSize(att.size)}</small>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {msg.reactions.length > 0 && (
+                <div className="team-reactions">
+                  {msg.reactions.map(r => (
+                    <button
+                      key={r.emoji}
+                      className={`team-react-pill ${r.actors.includes(meActor) ? "on" : ""}`}
+                      onClick={() => actionsRef.current.react(msg, r.emoji)}
+                    >
+                      <span>{r.emoji}</span>
+                      <span>{r.actors.length}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        {!msg.recalledAt && !archived && !demoReader && (
+          <div className="team-msg-actions">
+            {QUICK_EMOJIS.slice(0, 3).map(em => (
+              <button key={em} className="icon-btn xs" title={em} onClick={() => actionsRef.current.react(msg, em)}>{em}</button>
+            ))}
+            <button className="icon-btn xs" title={t("回复")} disabled={composerPending} onClick={() => actionsRef.current.startReply(msg)}><Reply size={13} /></button>
+            {msg.content && (
+              <button className="icon-btn xs" title={t("复制")} onClick={() => actionsRef.current.copyText(msg.content)}><Copy size={13} /></button>
+            )}
+            {mine && msg.kind === "text" && (
+              <button className="icon-btn xs" title={t("编辑")} disabled={composerPending} onClick={() => actionsRef.current.startEdit(msg)}><Edit3 size={13} /></button>
+            )}
+            {canRecall && (
+              <button className="icon-btn xs" title={t("撤回")} onClick={() => actionsRef.current.recall(msg)}><RotateCcw size={13} /></button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const TeamMessageList = memo(function TeamMessageList({
+  messages, orgId, channelId, firstUnreadMsgId, meActor, selfDm, archived, demoReader, isGroupAdmin, composerPending, flashId, actionsRef,
+}: {
+  messages: ImMessage[];
+  orgId: string;
+  channelId: string;
+  firstUnreadMsgId: string | null;
+  meActor: string;
+  selfDm: boolean;
+  archived: boolean;
+  demoReader: boolean;
+  isGroupAdmin: boolean;
+  composerPending: boolean;
+  flashId: string;
+  actionsRef: MutableRefObject<TeamFeedActions>;
+}) {
+  return (
+    <>
+      {messages.map((msg, idx) => {
+        const prev = idx > 0 ? messages[idx - 1] : undefined;
+        const showDateDivider = !prev || calendarDayKey(prev.createdAt) !== calendarDayKey(msg.createdAt);
+        const showUnreadDivider = firstUnreadMsgId === msg.id;
+        const grouped = !showDateDivider && !showUnreadDivider && isGroupedWithPrev(prev, msg);
+        return (
+          <TeamMessageRow
+            key={msg.id}
+            msg={msg}
+            orgId={orgId}
+            channelId={channelId}
+            showDateDivider={showDateDivider}
+            showUnreadDivider={showUnreadDivider}
+            grouped={grouped}
+            meActor={meActor}
+            selfDm={selfDm}
+            archived={archived}
+            demoReader={demoReader}
+            isGroupAdmin={isGroupAdmin}
+            composerPending={composerPending}
+            flash={flashId === msg.id}
+            actionsRef={actionsRef}
+          />
+        );
+      })}
+    </>
+  );
+});
+
 function TeamChatView({ menu, orgId, channelId, demoReader }: {
   menu: ReactNode; orgId: string; channelId: string; demoReader: boolean;
 }) {
@@ -890,8 +1190,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const hasMore = useImStore(s => s.hasMore[channelId] ?? false);
   const contiguousSeq = useImStore(s => s.contiguousSeq[channelId] ?? 0);
   const syncGap = useImStore(s => s.syncGap[channelId] ?? false);
-  const onlineUserIds = useImStore(s => s.onlineUserIds);
-  const onlineSet = useMemo(() => new Set(onlineUserIds), [onlineUserIds]);
+  const peerUserId = channel?.kind === "dm" ? (channel.peerUserId ?? null) : null;
+  const peerOnline = useImStore(s => !!peerUserId && s.onlineUserIds.includes(peerUserId));
 
   const savedInit = channelHydrated ? imDrafts.get(draftKey) : undefined;
   const [loading, setLoading] = useState(true);
@@ -915,6 +1215,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const [adding, setAdding] = useState(false);
   const [card, setCard] = useState<{ actorId: string; name: string } | null>(null);
   const [sheet, setSheet] = useState<ImMessage | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [flashId, setFlashId] = useState("");
   const [pendingCallPrompt, setPendingCallPrompt] = useState<{ meetingId: string; withVideo: boolean } | null>(null);
   const [emojiPopOpen, setEmojiPopOpen] = useState(false);
@@ -925,6 +1226,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const emojiWrapRef = useRef<HTMLDivElement>(null);
+  const mentionRangeRef = useRef<{ start: number; end: number } | null>(null);
+  const pendingPrependRef = useRef<number | null>(null);
+  const scrollingToBottomRef = useRef(false);
+  const scrollGuardTimerRef = useRef<number>(0);
   const dragDepthRef = useRef(0);
   const activeKeyRef = useRef(channelKey);
   const loadSeqRef = useRef(0);
@@ -944,13 +1250,34 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
 
   const composerPending = !channelHydrated || restoredKey !== draftRestoreKey;
 
-  // Slack 风格自动撑高输入框（单行起步，随换行平滑增长至 180px）
-  useEffect(() => {
+  // Slack 风格自动撑高输入框（单行起步，随换行平滑增长至 180px；用 layoutEffect 避免首帧高度跳动）
+  useLayoutEffect(() => {
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = "auto";
     ta.style.height = `${Math.min(180, Math.max(24, ta.scrollHeight))}px`;
   }, [draft, channelKey]);
+
+  // 读更早消息后在绘制前同步恢复滚动位置，避免 WebKit/Chromium 首帧闪顶
+  useLayoutEffect(() => {
+    const fromBottom = pendingPrependRef.current;
+    if (fromBottom === null) return;
+    const el = feedRef.current;
+    if (el) el.scrollTop = Math.max(0, el.scrollHeight - fromBottom);
+    pendingPrependRef.current = null;
+  }, [messages]);
+
+  // 点击表情面板外部时自动关闭
+  useEffect(() => {
+    if (!emojiPopOpen) return;
+    const onDown = (e: globalThis.PointerEvent) => {
+      if (emojiWrapRef.current && !emojiWrapRef.current.contains(e.target as Node)) {
+        setEmojiPopOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [emojiPopOpen]);
 
   // R11-P1-02：实时跟踪标签页可见性与窗口焦点，后台/失焦状态下不自动推进已读水位，恢复前台时再补交
   useEffect(() => {
@@ -959,10 +1286,23 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     return onTeamPageActive(syncActive);
   }, []);
 
+  const clearScrollGuard = () => {
+    scrollingToBottomRef.current = false;
+    if (scrollGuardTimerRef.current) {
+      window.clearTimeout(scrollGuardTimerRef.current);
+      scrollGuardTimerRef.current = 0;
+    }
+  };
+  useEffect(() => () => clearScrollGuard(), []);
+
   const onFeedScroll = () => {
     const el = feedRef.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+    if (scrollingToBottomRef.current) {
+      if (near) clearScrollGuard();
+      else return;
+    }
     if (isNearBottomRef.current !== near) {
       isNearBottomRef.current = near;
       setIsNearBottom(near);
@@ -991,11 +1331,15 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   useEffect(() => {
     activeKeyRef.current = channelKey;
     uploadingRef.current = false;
+    pendingPrependRef.current = null;
+    mentionRangeRef.current = null;
+    clearScrollGuard();
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setSearchOpen(false);
     setSearchQ("");
     setSearchHits(null);
+    setLightboxUrl(null);
     if (!channelHydrated) {
       setDraft("");
       setReplyTo(null);
@@ -1176,24 +1520,61 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         }
       });
     }
+  }, [pageActive, isNearBottom, channelHydrated, lastSeq, contiguousSeq, syncGap, channel, deniedInfo, orgId, channelId, channelKey]);
+
+  // 仅当尾部消息序号或待发队列增长且用户位于底部时才自动贴底，避免 channel 元数据更新（如 markRead 回包）拽动滚动条
+  useEffect(() => {
     const el = feedRef.current;
     if (el && isNearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [pageActive, isNearBottom, channelHydrated, lastSeq, contiguousSeq, syncGap, channel, deniedInfo, orgId, channelId, channelKey]);
+  }, [lastSeq, outgoing.length]);
 
-  const onDraftChange = (val: string) => {
+  const onStreamScroll = () => {
+    const el = feedRef.current;
+    if (el && isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
+  const onDraftChange = (val: string, cursorPos?: number) => {
     if (composerPending) return;
     setDraft(val);
-    const m = /(?:^|\s)@([^\s@]{0,20})$/.exec(val);
-    setMentionQuery(m ? m[1] : null);
+    const pos = cursorPos ?? textareaRef.current?.selectionStart ?? val.length;
+    const before = val.slice(0, pos);
+    const m = /(?:^|\s)@([^\s@]{0,20})$/.exec(before);
+    if (m) {
+      mentionRangeRef.current = { start: pos - m[1].length - 1, end: pos };
+      setMentionQuery(m[1]);
+    } else {
+      mentionRangeRef.current = null;
+      setMentionQuery(null);
+    }
   };
 
   const insertMention = (actorId: string, label: string) => {
     if (composerPending) return;
-    setDraft(d => d.replace(/(^|\s)@[^\s@]{0,20}$/, `$1@${label} `));
+    const range = mentionRangeRef.current;
+    const inserted = `@${label} `;
+    let nextCursor = -1;
+    setDraft(d => {
+      if (range && range.start >= 0 && range.end <= d.length && d[range.start] === "@") {
+        nextCursor = range.start + inserted.length;
+        return d.slice(0, range.start) + inserted + d.slice(range.end);
+      }
+      return d.replace(/(^|\s)@[^\s@]{0,20}$/, `$1${inserted}`);
+    });
+    mentionRangeRef.current = null;
     setPickedMentions(prev => [...new Set([...prev, actorId])]);
     setMentionQuery(null);
+    if (nextCursor >= 0) {
+      requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.focus();
+        ta.setSelectionRange(nextCursor, nextCursor);
+      });
+    }
   };
 
   const handleSend = async () => {
@@ -1237,8 +1618,14 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       return;
     }
     if (!content && !pendingFiles.length) return;
+    // 发送前过滤掉草稿里已被用户删掉的 @提及，避免幽灵提醒
+    const activeMentions = pickedMentions.filter(id => {
+      if (id === "@all") return content.includes(`@${t("所有人")}`) || content.includes("@all");
+      const m = members.find(x => x.actorId === id);
+      return !m || content.includes(`@${m.name}`);
+    });
     // 立刻显示在会话里、清空输入框；发送、失败重试由发件箱负责（lib/imOutbox.ts）
-    sendOutgoing({ orgId, channelId, content, replyTo, mentions: pickedMentions, attachments: pendingFiles });
+    sendOutgoing({ orgId, channelId, content, replyTo, mentions: activeMentions, attachments: pendingFiles });
     imDrafts.delete(reqDraftKey);
     setDraft("");
     setReplyTo(null);
@@ -1252,7 +1639,6 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     });
   };
 
-  const botStream = useImStore(s => s.botStreams[channelId] ?? null);
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
@@ -1354,10 +1740,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     const start = ta.selectionStart ?? draft.length;
     const end = ta.selectionEnd ?? draft.length;
     const next = draft.slice(0, start) + text + draft.slice(end);
-    onDraftChange(next);
+    const pos = start + text.length;
+    onDraftChange(next, pos);
     requestAnimationFrame(() => {
       ta.focus();
-      const pos = start + text.length;
       ta.setSelectionRange(pos, pos);
     });
   };
@@ -1463,13 +1849,22 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     }
   };
 
-  /// 读更早的消息：读完停在原来看的那条（WebKit 不会自己保持位置）
+  /// 读更早的消息：读完在 useLayoutEffect 里同步停在原来看的那条（避免 WebKit/Chromium 首帧闪顶）
   const loadEarlier = async () => {
     const el = feedRef.current;
     const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
-    await useImStore.getState().loadMore(orgId, channelId);
-    await new Promise(r => requestAnimationFrame(r));
-    if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight - fromBottom;
+    const prevFirstId = useImStore.getState().messages[channelId]?.[0]?.id;
+    pendingPrependRef.current = fromBottom;
+    try {
+      await useImStore.getState().loadMore(orgId, channelId);
+    } catch (e) {
+      pendingPrependRef.current = null;
+      throw e;
+    }
+    const nextFirstId = useImStore.getState().messages[channelId]?.[0]?.id;
+    if (nextFirstId === prevFirstId) {
+      pendingPrependRef.current = null;
+    }
   };
 
   /// 跳到某一条（搜索结果、引用）：还没读到的先往前读
@@ -1482,10 +1877,12 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         const oldest = st.messages[channelId]?.[0]?.seq ?? 0;
         if (activeKeyRef.current !== key || !st.hasMore[channelId] || (seq !== undefined && oldest <= seq)) break;
         await loadEarlier();
+        await new Promise(r => requestAnimationFrame(r));
       }
     } catch (e) { toast(errorText(e)); return; }
     const el = activeKeyRef.current === key ? find() : null;
     if (!el) { toast(t("原消息已不可见")); return; }
+    clearScrollGuard();
     isNearBottomRef.current = false;
     el.scrollIntoView({ block: "center" });
     setFlashId(id);
@@ -1524,18 +1921,40 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   };
   useEffect(() => cancelPress, []);
 
+  const isGroupAdmin = !!(channel && channel.kind !== "dm" && (channel.myRole === "owner" || channel.myRole === "admin"));
   const canRecallMsg = (msg: ImMessage) => {
-    const admin = channel && channel.kind !== "dm" && (channel.myRole === "owner" || channel.myRole === "admin");
-    return !msg.recalledAt && (admin || (msg.senderId === meActor && Date.now() - msg.createdAt <= IM_RECALL_WINDOW_MS));
+    return !msg.recalledAt && (isGroupAdmin || (msg.senderId === meActor && Date.now() - msg.createdAt <= IM_RECALL_WINDOW_MS));
   };
   const react = (msg: ImMessage, emoji: string) => void ImAPI.react(orgId, channelId, msg.id, emoji).catch(e => toast(errorText(e)));
   const startReply = (msg: ImMessage) => { if (composerPending) return; setEditing(null); setReplyTo(msg); textareaRef.current?.focus(); };
   const startEdit = (msg: ImMessage) => { if (composerPending) return; setReplyTo(null); setEditing(msg); setDraft(msg.content); textareaRef.current?.focus(); };
   const recall = (msg: ImMessage) => void ImAPI.recall(orgId, channelId, msg.id).catch(e => toast(errorText(e)));
 
+  const feedActionsRef = useRef<TeamFeedActions>(null as unknown as TeamFeedActions);
+  feedActionsRef.current = {
+    startPress,
+    movePress,
+    cancelPress,
+    openContext: msg => { if (!sheet) openSheet(msg, false); },
+    openCard: (actorId, name) => setCard({ actorId, name }),
+    jumpTo: (id, seq) => void jumpTo(id, seq),
+    openImage: url => setLightboxUrl(url),
+    react,
+    startReply,
+    copyText: content => void copyMessageText(content),
+    startEdit,
+    recall,
+  };
+
   const scrollToBottom = () => {
     const el = feedRef.current;
     if (!el) return;
+    clearScrollGuard();
+    scrollingToBottomRef.current = true;
+    scrollGuardTimerRef.current = window.setTimeout(() => {
+      scrollingToBottomRef.current = false;
+      scrollGuardTimerRef.current = 0;
+    }, 650);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -1580,7 +1999,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       : botDm
         ? (channel.peerActorType === "org_bot" ? t("组织助手") : t("对外助理"))
         : channel.kind === "dm"
-          ? (channel.peerUserId && onlineSet.has(channel.peerUserId) ? t("在线") : t("离线"))
+          ? (peerOnline ? t("在线") : t("离线"))
           : "")
     : "";
 
@@ -1749,7 +2168,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
               className="input"
               value={searchQ}
               onChange={e => setSearchQ(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) void runSearch(); }}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") void runSearch();
+                else if (e.key === "Escape") { e.preventDefault(); setSearchOpen(false); setSearchHits(null); }
+              }}
               placeholder={t("搜索当前会话消息…")}
               autoFocus
             />
@@ -1782,313 +2205,129 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
             <span>{t("松开即可上传附件")}</span>
           </div>
         )}
-        {displayError ? (
-          <div className="empty">
-            <p role="alert">{displayError}</p>
-            <div style={{ display: "inline-flex", gap: 8, marginTop: 12 }}>
-              <button className="btn sm" onClick={() => navigate(`/team/${encodeURIComponent(orgId)}`, { replace: true })}>
-                {t("返回消息列表")}
-              </button>
-              <button className="btn sm ghost" onClick={() => { setError(""); setRetryNonce(n => n + 1); }}>
-                {t("重试")}
-              </button>
+        <div className="team-feed-wrap">
+          {displayError ? (
+            <div className="empty">
+              <p role="alert">{displayError}</p>
+              <div style={{ display: "inline-flex", gap: 8, marginTop: 12 }}>
+                <button className="btn sm" onClick={() => navigate(`/team/${encodeURIComponent(orgId)}`, { replace: true })}>
+                  {t("返回消息列表")}
+                </button>
+                <button className="btn sm ghost" onClick={() => { setError(""); setRetryNonce(n => n + 1); }}>
+                  {t("重试")}
+                </button>
+              </div>
             </div>
-          </div>
-        ) : loading && !messages.length ? (
-          <div className="empty team-loading">{t("正在加载…")}</div>
-        ) : (
-          <div className="team-feed" ref={feedRef} onScroll={onFeedScroll}>
-            {hasMore ? (
-              <button className="btn sm ghost team-load-more" onClick={() => void loadEarlier().catch(e => toast(errorText(e)))}>
-                {t("加载更早消息")}
-              </button>
-            ) : channel && (
-              <div className="team-channel-hero">
-                <div className="team-channel-hero-top">
-                  <span className={`team-channel-hero-icon ${selfDm ? "self" : botDm ? "ai" : channel.kind === "dm" ? avatarTone(channel.peerActorId || channel.id) : ""}`}>
-                    {botDm ? <Bot size={22} /> : channel.kind === "dm" ? avatarLetter(title) : channel.kind === "dept" ? <Building2 size={22} /> : <Hash size={22} />}
-                  </span>
-                  <div>
-                    <h2 className="team-channel-hero-title">
-                      <span>{title}</span>
-                      {selfDm && <span className="team-self-tag">{t("我")}</span>}
-                      {botDm && <span className="team-ai-tag">AI</span>}
-                    </h2>
+          ) : loading && !messages.length ? (
+            <div className="empty team-loading">{t("正在加载…")}</div>
+          ) : (
+            <div className="team-feed" ref={feedRef} onScroll={onFeedScroll} onWheel={clearScrollGuard} onTouchStart={clearScrollGuard}>
+              {hasMore ? (
+                <button className="btn sm ghost team-load-more" onClick={() => void loadEarlier().catch(e => toast(errorText(e)))}>
+                  {t("加载更早消息")}
+                </button>
+              ) : channel && (
+                <div className="team-channel-hero">
+                  <div className="team-channel-hero-top">
+                    <span className={`team-channel-hero-icon ${selfDm ? "self" : botDm ? "ai" : channel.kind === "dm" ? avatarTone(channel.peerActorId || channel.id) : ""}`}>
+                      {botDm ? <Bot size={22} /> : channel.kind === "dm" ? avatarLetter(title) : channel.kind === "dept" ? <Building2 size={22} /> : <Hash size={22} />}
+                    </span>
+                    <div>
+                      <h2 className="team-channel-hero-title">
+                        <span>{title}</span>
+                        {selfDm && <span className="team-self-tag">{t("我")}</span>}
+                        {botDm && <span className="team-ai-tag">AI</span>}
+                      </h2>
+                    </div>
                   </div>
+                  <p className="team-channel-hero-desc">
+                    {selfDm
+                      ? t("这是只属于你的空间。可以随时记录灵感、保存草稿、给自己发文件或链接，并在所有登录设备间实时同步。")
+                      : botDm
+                        ? t("直接发送消息即可向 {name} 提问。", { name: title })
+                        : channel.kind === "dm"
+                          ? t("这是你与 {name} 的 1:1 私聊起点。", { name: title })
+                          : t("欢迎来到 #{name}，当前共有 {n} 位成员。", { name: title, n: channel.memberCount })}
+                  </p>
+                  {channel.kind === "group" && !channel.archivedAt && !demoReader && (
+                    <div className="team-channel-hero-tips">
+                      <button type="button" className="btn sm" onClick={() => setAdding(true)}><UserPlus size={14} />{t("添加成员")}</button>
+                    </div>
+                  )}
+                  {selfDm && (
+                    <div className="team-channel-hero-tips">
+                      <span className="team-channel-hero-tip">{t("支持 Markdown 与代码块")}</span>
+                      <span className="team-channel-hero-tip">{t("支持粘贴截图与拖拽文件")}</span>
+                      <span className="team-channel-hero-tip">{t("跨设备实时同步")}</span>
+                    </div>
+                  )}
                 </div>
-                <p className="team-channel-hero-desc">
-                  {selfDm
-                    ? t("这是只属于你的空间。可以随时记录灵感、保存草稿、给自己发文件或链接，并在所有登录设备间实时同步。")
-                    : botDm
-                      ? t("直接发送消息即可向 {name} 提问。", { name: title })
-                      : channel.kind === "dm"
-                        ? t("这是你与 {name} 的 1:1 私聊起点。", { name: title })
-                        : t("欢迎来到 #{name}，当前共有 {n} 位成员。", { name: title, n: channel.memberCount })}
-                </p>
-                {channel.kind === "group" && !channel.archivedAt && !demoReader && (
-                  <div className="team-channel-hero-tips">
-                    <button type="button" className="btn sm" onClick={() => setAdding(true)}><UserPlus size={14} />{t("添加成员")}</button>
-                  </div>
-                )}
-                {selfDm && (
-                  <div className="team-channel-hero-tips">
-                    <span className="team-channel-hero-tip">{t("支持 Markdown 与代码块")}</span>
-                    <span className="team-channel-hero-tip">{t("支持粘贴截图与拖拽文件")}</span>
-                    <span className="team-channel-hero-tip">{t("跨设备实时同步")}</span>
-                  </div>
-                )}
-              </div>
-            )}
+              )}
 
-            {messages.map((msg, idx) => {
-              const prev = idx > 0 ? messages[idx - 1] : undefined;
-              const showDateDivider = !prev || calendarDayKey(prev.createdAt) !== calendarDayKey(msg.createdAt);
-              const showUnreadDivider = firstUnreadMsgId === msg.id;
-              const grouped = !showDateDivider && !showUnreadDivider && isGroupedWithPrev(prev, msg);
+              <TeamMessageList
+                messages={messages}
+                orgId={orgId}
+                channelId={channelId}
+                firstUnreadMsgId={firstUnreadMsgId}
+                meActor={meActor}
+                selfDm={selfDm}
+                archived={!!channel?.archivedAt}
+                demoReader={demoReader}
+                isGroupAdmin={isGroupAdmin}
+                composerPending={composerPending}
+                flashId={flashId}
+                actionsRef={feedActionsRef}
+              />
 
-              const dividers = (
-                <>
-                  {showDateDivider && (
-                    <div className="team-date-divider" role="separator">
-                      <span className="team-date-pill">{formatDateDivider(msg.createdAt)}</span>
-                    </div>
-                  )}
-                  {showUnreadDivider && (
-                    <div className="team-unread-divider" role="separator">
-                      <span>{t("新消息")}</span>
-                    </div>
-                  )}
-                </>
-              );
-
-              if (msg.kind === "system") {
+              {outgoing.map((m, i) => {
+                // 接着自己上一条的，和已发出的消息一样不重复头像，发出去以后不跳动
+                const last = messages[messages.length - 1];
+                const grouped = !m.replyTo && (i > 0 || (!!last
+                  && isGroupedWithPrev(last, { ...last, kind: "text", senderId: meActor, createdAt: m.createdAt, replyTo: null })));
+                const newDay = i === 0 && (!last || calendarDayKey(last.createdAt) !== calendarDayKey(m.createdAt));
                 return (
-                  <div key={msg.id} style={{ display: "contents" }}>
-                    {dividers}
-                    <div className="team-sys-msg">{msg.content}</div>
+                <div key={m.clientMsgId}>
+                {newDay && <div className="team-date-divider" role="separator"><span className="team-date-pill">{formatDateDivider(m.createdAt)}</span></div>}
+                <div className={`team-msg mine outgoing ${m.status} ${grouped ? "grouped" : ""}`}>
+                  <div className="team-msg-gutter">
+                    {!grouped && <span className={`team-msg-avatar ${avatarTone(meActor)}`}>{avatarLetter(members.find(x => x.actorId === meActor)?.name ?? selfDisplayName())}</span>}
                   </div>
-                );
-              }
-              if (msg.kind === "call_card") {
-                return (
-                  <div key={msg.id} style={{ display: "contents" }}>
-                    {dividers}
-                    <div className="team-call-card">
-                      <div className="team-call-card-head">
-                        <Phone size={13} />
-                        <span>{formatTime(msg.createdAt)}</span>
-                      </div>
-                      <div className="team-call-card-body">
-                        <TeamMarkdown text={msg.content} />
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-              if (msg.kind === "ai_card") {
-                return (
-                  <div key={msg.id} style={{ display: "contents" }}>
-                    {dividers}
-                    <div className="team-ai-card">
-                      <div className="team-call-card-head">
-                        <Bot size={13} />
-                        <span>{msg.senderName}</span>
-                        <span className="team-ai-tag">AI</span>
-                        <span>{formatTime(msg.createdAt)}</span>
-                      </div>
-                      <div className="team-call-card-body">
-                        <TeamMarkdown text={msg.content} />
-                      </div>
-                    </div>
-                  </div>
-                );
-              }
-
-              const mine = msg.senderId === meActor;
-              const isAiMsg = msg.senderType !== "user";
-              const canRecall = canRecallMsg(msg);
-              const toneClass = isAiMsg ? "ai" : avatarTone(msg.senderId);
-
-              return (
-                <div key={msg.id} style={{ display: "contents" }}>
-                  {dividers}
-                  <div data-msg={msg.id} className={`team-msg ${mine ? "mine" : ""} ${grouped ? "grouped" : ""} ${flashId === msg.id ? "flash" : ""}`}
-                    onPointerDown={e => startPress(e, msg)} onPointerMove={movePress} onPointerUp={cancelPress} onPointerCancel={cancelPress}
-                    onContextMenu={e => {
-                      // 没有悬停但接了鼠标 / 触控板的 iPad：右键也能打开
-                      if (msg.recalledAt || channel?.archivedAt || demoReader || !window.matchMedia("(hover: none)").matches) return;
-                      e.preventDefault();
-                      if (!sheet) openSheet(msg, false);
-                    }}>
-                    <div className="team-msg-gutter">
-                      {grouped ? (
-                        <span className="team-msg-gutter-time" title={formatTime(msg.createdAt)}>{formatClockTime(msg.createdAt)}</span>
-                      ) : (
-                        <button type="button" className={`team-msg-avatar ${toneClass}`} title={msg.senderName} aria-label={t("查看 {name}", { name: msg.senderName })}
-                          disabled={mine || demoReader} onClick={() => setCard({ actorId: msg.senderId, name: msg.senderName })}>
-                          {isAiMsg ? <Bot size={16} /> : avatarLetter(msg.senderName)}
-                        </button>
+                  <div className="team-msg-content">
+                    {!grouped && <div className="team-msg-meta">
+                      <strong>{members.find(x => x.actorId === meActor)?.name ?? selfDisplayName()}</strong>
+                      {m.status === "sending" && <span role="status">{t("正在发送…")}</span>}
+                    </div>}
+                    <div className="team-msg-bubble">
+                      {m.replyTo && <div className="team-reply-quote"><strong>{m.replyTo.senderName}</strong><span>{m.replyTo.content}</span></div>}
+                      {m.content && <TeamMarkdown text={m.content} />}
+                      {m.attachments.length > 0 && (
+                        <div className="team-attachments">{m.attachments.map(a => <span key={a.id} className="team-att-file"><Paperclip size={13} /><span>{a.name}</span></span>)}</div>
                       )}
                     </div>
-                    <div className="team-msg-content">
-                      {!grouped && (
-                        <div className="team-msg-meta">
-                          <strong>{msg.senderName}</strong>
-                          {mine && selfDm && <span className="team-self-tag">{t("我")}</span>}
-                          {isAiMsg && <span className="team-ai-tag">AI</span>}
-                          {msg.senderOwnerName && <span>· {msg.senderOwnerName}</span>}
-                          <span className="team-msg-time" title={formatTime(msg.createdAt)}>{formatClockTime(msg.createdAt)}</span>
-                          {msg.editedAt && !msg.recalledAt && <span className="team-msg-edited">({t("已编辑")})</span>}
-                        </div>
-                      )}
-                      {msg.recalledAt ? (
-                        <div className="team-msg-recalled">{t("撤回了一条消息")}</div>
-                      ) : (
-                        <>
-                          <div className="team-msg-bubble">
-                            {msg.replyTo && (
-                              <button type="button" className="team-reply-quote" disabled={msg.replyTo.recalled} onClick={() => void jumpTo(msg.replyTo!.id)}>
-                                <strong>{msg.replyTo.senderName}</strong>
-                                <span>{msg.replyTo.recalled ? t("原消息已不可见") : msg.replyTo.content}</span>
-                              </button>
-                            )}
-                            {msg.content && (
-                              <TeamMarkdown text={msg.content} />
-                            )}
-                            {grouped && msg.editedAt && (
-                              <span className="team-msg-edited"> ({t("已编辑")})</span>
-                            )}
-                            {msg.attachments.length > 0 && (
-                              <div className="team-attachments">
-                                {msg.attachments.map(att => INLINE_IMG_MIMES.has(att.mime.toLowerCase()) ? (
-                                  <a key={att.id} href={ImAPI.fileUrl(orgId, channelId, att.id, false)} target="_blank" rel="noreferrer">
-                                    <img className="team-att-img" src={ImAPI.fileUrl(orgId, channelId, att.id, true)} alt={att.name} />
-                                  </a>
-                                ) : (
-                                  <a key={att.id} className="team-att-file" href={ImAPI.fileUrl(orgId, channelId, att.id, false)} download={att.name}>
-                                    <Paperclip size={13} /><span>{att.name}</span>
-                                    <small>{formatFileSize(att.size)}</small>
-                                  </a>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                          {msg.reactions.length > 0 && (
-                            <div className="team-reactions">
-                              {msg.reactions.map(r => (
-                                <button
-                                  key={r.emoji}
-                                  className={`team-react-pill ${r.actors.includes(meActor) ? "on" : ""}`}
-                                  onClick={() => void ImAPI.react(orgId, channelId, msg.id, r.emoji).catch(e => toast(errorText(e)))}
-                                >
-                                  <span>{r.emoji}</span>
-                                  <span>{r.actors.length}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                    {!msg.recalledAt && !channel?.archivedAt && !demoReader && (
-                      <div className="team-msg-actions">
-                        {QUICK_EMOJIS.slice(0, 3).map(em => (
-                          <button key={em} className="icon-btn xs" title={em} onClick={() => react(msg, em)}>{em}</button>
-                        ))}
-                        <button className="icon-btn xs" title={t("回复")} disabled={composerPending} onClick={() => startReply(msg)}><Reply size={13} /></button>
-                        {msg.content && (
-                          <button className="icon-btn xs" title={t("复制")} onClick={() => void copyMessageText(msg.content)}><Copy size={13} /></button>
-                        )}
-                        {mine && msg.kind === "text" && (
-                          <button className="icon-btn xs" title={t("编辑")} disabled={composerPending} onClick={() => startEdit(msg)}><Edit3 size={13} /></button>
-                        )}
-                        {canRecall && (
-                          <button className="icon-btn xs" title={t("撤回")} onClick={() => recall(msg)}><RotateCcw size={13} /></button>
-                        )}
+                    {m.status === "failed" && (
+                      <div className="team-send-failed" role="alert">
+                        <span>{t("没有发出去：{error}", { error: m.error ?? "" })}</span>
+                        <button className="btn xs" onClick={() => retryOutgoing(m.clientMsgId)}>{t("重试")}</button>
+                        <button className="btn xs ghost" onClick={() => discardOutgoing(m.clientMsgId)}>{t("删除")}</button>
                       </div>
                     )}
                   </div>
                 </div>
-              );
-            })}
+                </div>
+                );
+              })}
 
-            {outgoing.map((m, i) => {
-              // 接着自己上一条的，和已发出的消息一样不重复头像，发出去以后不跳动
-              const last = messages[messages.length - 1];
-              const grouped = !m.replyTo && (i > 0 || (!!last
-                && isGroupedWithPrev(last, { ...last, kind: "text", senderId: meActor, createdAt: m.createdAt, replyTo: null })));
-              const newDay = i === 0 && (!last || calendarDayKey(last.createdAt) !== calendarDayKey(m.createdAt));
-              return (
-              <div key={m.clientMsgId}>
-              {newDay && <div className="team-date-divider" role="separator"><span className="team-date-pill">{formatDateDivider(m.createdAt)}</span></div>}
-              <div className={`team-msg mine outgoing ${m.status} ${grouped ? "grouped" : ""}`}>
-                <div className="team-msg-gutter">
-                  {!grouped && <span className={`team-msg-avatar ${avatarTone(meActor)}`}>{avatarLetter(members.find(x => x.actorId === meActor)?.name ?? selfDisplayName())}</span>}
-                </div>
-                <div className="team-msg-content">
-                  {!grouped && <div className="team-msg-meta">
-                    <strong>{members.find(x => x.actorId === meActor)?.name ?? selfDisplayName()}</strong>
-                    {m.status === "sending" && <span role="status">{t("正在发送…")}</span>}
-                  </div>}
-                  <div className="team-msg-bubble">
-                    {m.replyTo && <div className="team-reply-quote"><strong>{m.replyTo.senderName}</strong><span>{m.replyTo.content}</span></div>}
-                    {m.content && <TeamMarkdown text={m.content} />}
-                    {m.attachments.length > 0 && (
-                      <div className="team-attachments">{m.attachments.map(a => <span key={a.id} className="team-att-file"><Paperclip size={13} /><span>{a.name}</span></span>)}</div>
-                    )}
-                  </div>
-                  {m.status === "failed" && (
-                    <div className="team-send-failed" role="alert">
-                      <span>{t("没有发出去：{error}", { error: m.error ?? "" })}</span>
-                      <button className="btn xs" onClick={() => retryOutgoing(m.clientMsgId)}>{t("重试")}</button>
-                      <button className="btn xs ghost" onClick={() => discardOutgoing(m.clientMsgId)}>{t("删除")}</button>
-                    </div>
-                  )}
-                </div>
-              </div>
-              </div>
-              );
-            })}
+              <TeamBotStreamBubble orgId={orgId} channelId={channelId} onScrollNeeded={onStreamScroll} />
+            </div>
+          )}
 
-            {botStream && (
-              <div className="team-msg">
-                <div className="team-msg-gutter">
-                  <div className="team-msg-avatar ai"><Bot size={16} /></div>
-                </div>
-                <div className="team-msg-content">
-                  <div className="team-msg-meta">
-                    <strong>{botStream.botName || t("AI 助手")}</strong>
-                    <span className="team-ai-tag">AI</span>
-                    <span>{t("正在回复…")}</span>
-                  </div>
-                  <div className="team-msg-bubble streaming">
-                    {botStream.text ? (
-                      <TeamMarkdown text={botStream.text} />
-                    ) : (
-                      <span className="hint">{t("正在思考…")}</span>
-                    )}
-                    <div className="team-stream-foot">
-                      <span>{t("流式生成中")}</span>
-                      <button
-                        className="btn xs ghost"
-                        onClick={() => void ImAPI.abortBotRun(orgId, channelId).catch(e => toast(errorText(e)))}
-                      >
-                        <Square size={11} />{t("停止生成")}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {!isNearBottom && !displayError && !loading && messages.length > 0 && (
-          <button type="button" className="team-jump-bottom" onClick={scrollToBottom}>
-            <ArrowDown size={13} />
-            <span>{t("跳到最新")}</span>
-          </button>
-        )}
+          {!isNearBottom && !displayError && !loading && messages.length > 0 && (
+            <button type="button" className="team-jump-bottom" onClick={scrollToBottom}>
+              <ArrowDown size={13} />
+              <span>{t("跳到最新")}</span>
+            </button>
+          )}
+        </div>
 
         {displayError ? null : channel?.archivedAt ? (
           <div className="team-composer"><small className="hint">{t("该群组已归档，无法发送新消息。")}</small></div>
@@ -2140,7 +2379,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                   value={draft}
                   disabled={composerPending}
                   aria-busy={composerPending}
-                  onChange={e => onDraftChange(e.target.value)}
+                  onChange={e => onDraftChange(e.target.value, e.target.selectionStart)}
                   onKeyDown={onKeyDown}
                   onPaste={onPaste}
                   placeholder={composerPlaceholder}
@@ -2177,30 +2416,32 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
                       <AtSign size={15} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="icon-btn sm"
-                    disabled={composerPending}
-                    title={t("插入表情")}
-                    aria-label={t("插入表情")}
-                    onClick={() => setEmojiPopOpen(v => !v)}
-                  >
-                    <Smile size={16} />
-                  </button>
-                  {emojiPopOpen && (
-                    <div className="team-emoji-pop" role="menu">
-                      {QUICK_EMOJIS.map(em => (
-                        <button
-                          key={em}
-                          type="button"
-                          className="icon-btn xs"
-                          onClick={() => { insertAtCursor(em); setEmojiPopOpen(false); }}
-                        >
-                          {em}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div ref={emojiWrapRef} style={{ position: "relative", display: "inline-flex" }}>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      disabled={composerPending}
+                      title={t("插入表情")}
+                      aria-label={t("插入表情")}
+                      onClick={() => setEmojiPopOpen(v => !v)}
+                    >
+                      <Smile size={16} />
+                    </button>
+                    {emojiPopOpen && (
+                      <div className="team-emoji-pop" role="menu">
+                        {QUICK_EMOJIS.map(em => (
+                          <button
+                            key={em}
+                            type="button"
+                            className="icon-btn xs"
+                            onClick={() => { insertAtCursor(em); setEmojiPopOpen(false); }}
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <span className="team-composer-sep team-composer-fmt" />
                   <button
                     type="button"
@@ -2289,6 +2530,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
           </div>
           </div>
         </Modal>
+      )}
+
+      {lightboxUrl && (
+        <Lightbox url={lightboxUrl} onClose={() => setLightboxUrl(null)} />
       )}
 
       {settingsOpen && channel && (

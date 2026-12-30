@@ -1,4 +1,4 @@
-import {useContext,useState,type ReactNode} from "react";
+import {useContext,useMemo,useRef,useState,type ReactNode} from "react";
 import {MarkdownHost} from "../markdown/Markdown";
 import {api} from "../lib/api";
 import {t} from "../lib/i18n";
@@ -43,7 +43,10 @@ export function BrandLinkHost({children,personalScope=false}:{children:ReactNode
       await personal();
     }catch(e){fail(e);}
   };
-  return <MarkdownHost.Provider value={{...parent,openNote:target=>{void open(target);}}}>
+  const openRef=useRef(open);
+  openRef.current=open;
+  const hostValue=useMemo(()=>({...parent,openNote:(target:string)=>{void openRef.current(target);}}),[parent]);
+  return <MarkdownHost.Provider value={hostValue}>
     {children}{node}
     {choices && <Modal title={t("选择品牌规范所在的知识库")} onClose={()=>setChoices(null)}>
       <div className="list">{choices.map(page=><button className="btn" key={page.org} onClick={()=>void company(page)}>{page.company} · {t("全员空间")}</button>)}</div>

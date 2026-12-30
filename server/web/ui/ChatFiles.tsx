@@ -53,6 +53,11 @@ export function ChatFilesHost({ messages, onOpen, children }: { messages: ChatMe
   if (kept.current.key !== key) kept.current = { key, list };
   const files = kept.current.list;
   const hasCustomOpen = !!onOpen;
+  // AuthImage 的地址归图片缓存管，关掉时不能释放；上面自己建的才释放
+  const [ownedZoom, setOwnedZoom] = useState<string | null>(null);
+  const setZoomCopy = (url: string) => { setOwnedZoom(null); setZoom(url); };
+  const close = () => { setOwnedZoom(null); setZoom(null); };
+  useEffect(() => () => { if (ownedZoom) URL.revokeObjectURL(ownedZoom); }, [ownedZoom]);
   const host = useMemo(() => ({
     files,
     inlinePreview: hasCustomOpen,
@@ -63,15 +68,15 @@ export function ChatFilesHost({ messages, onOpen, children }: { messages: ChatMe
       API.blob(file.remoteKey).then((b) => {
         if (!isImageFile(file.filename)) openBlob(b, file.filename);
         // 放大用 <img> 显示，SVG 里的脚本不会运行
-        else setZoom(URL.createObjectURL(/\.svg$/i.test(file.filename) ? new Blob([b], { type: "image/svg+xml" }) : b));
+        else {
+          const url = URL.createObjectURL(/\.svg$/i.test(file.filename) ? new Blob([b], { type: "image/svg+xml" }) : b);
+          setOwnedZoom(url);
+          setZoom(url);
+        }
       }, (e) => toast(errorText(e), undefined, { error: true }));
     },
     image: (f: NamedFile, alt: string) => <AuthImage k={(f as ChatFile).remoteKey} alt={alt || f.filename} onClick={setZoomCopy} />,
   }), [files, hasCustomOpen]);
-  // AuthImage 的地址归图片缓存管，关掉时不能释放；上面自己建的才释放
-  const own = useRef(true);
-  function setZoomCopy(url: string) { own.current = false; setZoom(url); }
-  const close = () => { if (own.current && zoom) URL.revokeObjectURL(zoom); own.current = true; setZoom(null); };
   return (
     <MarkdownFiles.Provider value={host}>
       {children}
