@@ -106,7 +106,8 @@ function useKeyboardOpen() {
   return open;
 }
 
-export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
+/// onGo：放在主菜单里的那一份（底栏不显示的窄窗口用，见 mobile-and-tables.css 的 .mmenu-modes），点了要关上菜单
+export function MobileTabs({libraryOnly = false, onGo}: {libraryOnly?: boolean; onGo?: () => void}) {
   const [location, navigate] = useLocation();
   const running = useStore((s) => {
     let n = 0;
@@ -146,14 +147,15 @@ export function MobileTabs({libraryOnly = false}: {libraryOnly?: boolean}) {
     { key: "plan", label: t("计划"), icon: TodayIcon, active: here === "plan", run: () => navigate("/plan") },
   ];
   return (
-    <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
+    <nav className={onGo ? "mmenu-modes" : "mtabs mobile-only"} aria-label={onGo ? undefined : t("主菜单")}>
       {tabs.filter(tab => !libraryOnly || tab.key === "notes").map(({ key, label, icon: Icon, active, run, dot, badge }) => (
-        <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
+        <button key={key} className={active ? "on" : ""} onClick={() => { onGo?.(); run(); }} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
           <span className="mtabs-icon">
             <Icon size={22} strokeWidth={1.6} />
             {dot && <i className="live-dot" />}
             {!!badge && <span className="team-tab-badge">{badge > 99 ? "99+" : badge}</span>}
           </span>
+          {onGo && <span>{label}</span>}
         </button>
       ))}
     </nav>
