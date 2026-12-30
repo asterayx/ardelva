@@ -2091,8 +2091,9 @@ private struct TodayGlyph: View {
             .stroke(style: StrokeStyle(lineWidth: 1.6 * 22 / 24, lineCap: .round, lineJoin: .round))
             .overlay {
                 Text(verbatim: "\(day)")
-                    .font(.system(size: 8, weight: .bold)) // 图形的一部分，不跟随字号
+                    .iconFont(.xxs, weight: .bold)
                     .monospacedDigit()
+                    .dynamicTypeSize(.large) // 数字是图形的一部分，不跟随系统字号放大
                     .offset(y: 2.4)
             }
             .frame(width: 22, height: 22)
