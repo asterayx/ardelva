@@ -131,6 +131,9 @@ try {
     await page.getByPlaceholder("访问令牌").fill(token);
     await page.getByRole("button", { name: "进入", exact: true }).click();
     await page.evaluate(() => { window.samePage = true; });
+    // 会话列表的预览只留文字，不露出链接地址
+    const preview = (await api(D, "GET", `/o/${org.id}/im/channels`)).channels.find(c => c.id === channel.id).lastPreview;
+    assert.match(preview, /查看纪要$/); assert.doesNotMatch(preview, /[[\]]|\/l\//);
     await page.locator(".team-feed").getByRole("link", { name: "查看纪要" }).click();
     return page;
   };
