@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { imDrafts, useImStore, type ImWsEvent } from "./im";
 import { useHuddleStore } from "./huddle";
 import { isTeamPageActive } from "./teamEmbed";
-import { shellKeepAlive, shellNotifyIfAway, shellPushInfo } from "./shell";
+import { getKeepAlivePref, shellKeepAlive, shellNotifyIfAway, shellPushInfo } from "./shell";
 
 class OrgSync {
   private ws?: WebSocket;
@@ -54,7 +54,7 @@ class OrgSync {
     const info = await shellPushInfo();
     if (!info) return;
     if (info.channel === "selfhost") {
-      shellKeepAlive(true);
+      shellKeepAlive(getKeepAlivePref());
     }
     const origin = typeof location !== "undefined" ? location.origin : "";
     const uid = auth.userId || "";

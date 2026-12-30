@@ -5,4 +5,38 @@
     <string name="package_name">ai.ardelva.android</string>
     <string name="custom_url_scheme">ardelva</string>
     <string name="change_server">更换服务器</string>
+
+    <string name="channel_runs">任务和确认</string>
+    <string name="channel_reminders">提醒</string>
+    <string name="channel_downloads">文件下载</string>
+    <string name="channel_im">团队消息</string>
+    <string name="channel_calls">团队通话来电</string>
+    <string name="channel_huddle">团队通话</string>
+    <string name="channel_recording">会议录音</string>
+    <string name="channel_keepalive">团队消息连接</string>
+
+    <string name="downloading_file">正在下载：%1$s</string>
+    <string name="download_failed">下载失败：%1$s</string>
+    <string name="saved_file_title">已保存文件</string>
+    <string name="share_title">分享</string>
+    <string name="no_notification_permission">没有通知权限：请在系统设置里允许 Ardelva 发通知</string>
+
+    <string name="incoming_call_default_body">收到团队通话邀请</string>
+    <string name="huddle_title">Ardelva 团队通话</string>
+    <string name="huddle_body_default">正在团队通话中，点此返回会话</string>
+    <string name="huddle_body_named">通话中：%1$s</string>
+
+    <string name="recording_title">Ardelva 正在录音</string>
+    <string name="recording_body_default">正在后台保持会议录音，点此返回 Ardelva</string>
+    <string name="recording_body_named">正在录音：%1$s</string>
+
+    <string name="keepalive_title">Ardelva 团队在线</string>
+    <string name="keepalive_body_default">后台保持团队消息与通话连接在线</string>
+    <string name="keepalive_timeout_title">后台团队连接已暂停</string>
+    <string name="keepalive_timeout_body">点击重新打开 Ardelva 恢复实时团队消息与来电提醒</string>
+
+    <string name="auth_no_pending">没有进行中的登录，请在 App 里重新点登录</string>
+    <string name="auth_redeem_failed">兑换登录失败</string>
+    <string name="auth_redeem_failed_detail">兑换登录失败：%1$s</string>
+    <string name="auth_failed_retry">登录失败，请重试</string>
 </resources>

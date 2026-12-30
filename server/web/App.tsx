@@ -28,10 +28,10 @@ import { restorePins } from "./lib/pins";
 import { modeOf, restoreSidebar, useSidebar } from "./lib/sidebar";
 import { postTeamEmbed, teamEmbed } from "./lib/teamEmbed";
 import { ChevronLeft } from "lucide-react";
-import { onShellOpen } from "./lib/shell";
+import { getShellBusyReason, onShellAction, onShellAuthError, onShellOpen, shell, shellChangeServer, shellQuit, shellRequestNotifications } from "./lib/shell";
 import { warmOfflineShell } from "./lib/offlineShell";
 import symbol from "./symbol.svg";
-import { ToastHost, TopBar } from "./ui/common";
+import { ToastHost, TopBar, dismissTopEscape, useConfirm } from "./ui/common";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
 // 部署后文件名会变：开着的旧页面再去加载旧文件会失败，这时自动刷新一次换成新版本（10 秒内只刷一次，免得反复刷新）。
@@ -300,6 +300,7 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(new URLSearchParams(location.search).get("login")==="token");
   const [error, setError] = useState<string | null>(initialError ?? null);
+  useEffect(() => onShellAuthError((msg) => setError(msg)), []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -382,8 +383,63 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(()=>listenForAlerts(showPlanReminder),[demoOrg]);
   useEffect(() => { return watchRuns(); }, [demoOrg]);
+  const { ask: askShell, node: shellConfirmNode } = useConfirm();
   // App 壳：点系统通知打开对应页面
   useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
+  // App 壳：登录兑换失败时用页内提示替代原生 alert()
+  useEffect(() => onShellAuthError((msg) => showPlanReminder(msg, undefined, { error: true })), []);
+  // Android 壳：登录成功后再请求一次系统通知权限
+  useEffect(() => {
+    if (shell?.platform === "android") shellRequestNotifications();
+  }, []);
+  // Android 壳：系统返回键 / 侧滑手势先关最顶层弹窗/菜单/抽屉或收起通话全屏，无浮层时再退页/退后台
+  useEffect(() => {
+    if (shell?.platform !== "android") return;
+    window.__ardelvaHandleBack = () => {
+      if (dismissTopEscape()) return true;
+      const huddle = useHuddleStore.getState();
+      if (huddle.activeCall && !huddle.activeCall.minimized) {
+        huddle.setMinimized(true);
+        return true;
+      }
+      const sb = useSidebar.getState();
+      if (sb.drawer) { sb.setDrawer(false); return true; }
+      if (sb.tree) { sb.setTree(false); return true; }
+      return false;
+    };
+    return () => { delete window.__ardelvaHandleBack; };
+  }, []);
+  // Windows 壳：恢复 F5 / Ctrl+R 刷新快捷键；通话或录音时拦截托盘「退出」「更换服务器」并弹二次确认
+  useEffect(() => {
+    if (shell?.platform !== "windows") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return;
+      const isF5 = e.key === "F5" && !e.ctrlKey && !e.altKey && !e.metaKey;
+      const isCtrlR = (e.key === "r" || e.key === "R") && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+      if (isF5 || isCtrlR) {
+        e.preventDefault();
+        window.location.reload();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    const offAction = onShellAction((action) => {
+      const reason = getShellBusyReason();
+      const title = action === "quit" ? t("确定退出 Ardelva？") : t("确定更换服务器？");
+      const body = reason
+        ? t("{reason}，现在操作会中断当前任务。", { reason })
+        : (action === "quit" ? t("退出后将断开后台连接与通知。") : t("切换后将离开当前服务器页面。"));
+      const confirm = action === "quit" ? t("退出") : t("更换服务器");
+      void askShell(title, { body, confirm, danger: true }).then((ok) => {
+        if (!ok) return;
+        if (action === "quit") void shellQuit();
+        else void shellChangeServer();
+      });
+    });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      offAction();
+    };
+  }, [askShell]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
   useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion, demoOrg]);
@@ -489,6 +545,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
       {hasHuddle && <Suspense fallback={null}><HuddleOverlay /></Suspense>}
       <RunNotices />
       <ToastHost />
+      {shellConfirmNode}
     </div>
     </LibraryDirectory>
   );

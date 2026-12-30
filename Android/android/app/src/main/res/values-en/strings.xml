@@ -1,4 +1,38 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="change_server">Change server</string>
+
+    <string name="channel_runs">Tasks &amp; confirmations</string>
+    <string name="channel_reminders">Reminders</string>
+    <string name="channel_downloads">Downloads</string>
+    <string name="channel_im">Team messages</string>
+    <string name="channel_calls">Incoming team calls</string>
+    <string name="channel_huddle">Ongoing team call</string>
+    <string name="channel_recording">Meeting recording</string>
+    <string name="channel_keepalive">Team background connection</string>
+
+    <string name="downloading_file">Downloading: %1$s</string>
+    <string name="download_failed">Download failed: %1$s</string>
+    <string name="saved_file_title">File saved</string>
+    <string name="share_title">Share</string>
+    <string name="no_notification_permission">Notifications are disabled. Allow Ardelva to send notifications in system settings.</string>
+
+    <string name="incoming_call_default_body">Incoming team call</string>
+    <string name="huddle_title">Ardelva Team Call</string>
+    <string name="huddle_body_default">Call in progress. Tap to return.</string>
+    <string name="huddle_body_named">In call: %1$s</string>
+
+    <string name="recording_title">Ardelva Recording</string>
+    <string name="recording_body_default">Recording meeting in background. Tap to return to Ardelva.</string>
+    <string name="recording_body_named">Recording: %1$s</string>
+
+    <string name="keepalive_title">Ardelva Team Online</string>
+    <string name="keepalive_body_default">Keeping team messages and calls connected in the background</string>
+    <string name="keepalive_timeout_title">Background team connection paused</string>
+    <string name="keepalive_timeout_body">Tap to reopen Ardelva and resume real-time team messages and calls</string>
+
+    <string name="auth_no_pending">No pending sign-in found. Please tap Sign in again in the app.</string>
+    <string name="auth_redeem_failed">Sign-in failed</string>
+    <string name="auth_redeem_failed_detail">Sign-in failed: %1$s</string>
+    <string name="auth_failed_retry">Sign-in failed. Please try again.</string>
 </resources>

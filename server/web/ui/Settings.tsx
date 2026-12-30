@@ -19,7 +19,17 @@ import { BuildVersions } from "./BuildVersions";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
-import { TopBar, errorText, formatTime, useConfirm } from "./common";
+import {
+  getKeepAlivePref,
+  getShellBusyReason,
+  setKeepAlivePref,
+  shell,
+  shellChangeServer,
+  shellNotificationStatus,
+  shellOpenNotificationSettings,
+  shellPushInfo,
+} from "../lib/shell";
+import { Toggle, TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
@@ -248,6 +258,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
         items={sessions.filter(s => s.expires != null)}
         canCreate={sessions.some(s => s.current && (s.platform === "web" || s.platform === "web_mobile"))} reload={load} />}
       <OriginStatus />
+      {shell && <ShellClientSection ask={ask} onError={setError} />}
       {devices && devices.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已登录的设备")}</h2></div>
         <div className="list">
@@ -269,5 +280,92 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
       </>}
       {node}
     </div>
+  );
+}
+
+function ShellClientSection({
+  ask,
+  onError,
+}: {
+  ask: ReturnType<typeof useConfirm>["ask"];
+  onError: (msg: string | null) => void;
+}) {
+  const isAndroid = shell?.platform === "android";
+  const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
+  const [selfhostPush, setSelfhostPush] = useState(false);
+  const [keepAlive, setKeepAlive] = useState(() => getKeepAlivePref());
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    let alive = true;
+    const refresh = () => {
+      void shellNotificationStatus().then((r) => { if (alive && r) setNotifGranted(r.granted); });
+      void shellPushInfo().then((info) => { if (alive) setSelfhostPush(info?.channel === "selfhost"); });
+    };
+    refresh();
+    window.addEventListener("ardelva-app-active", refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener("ardelva-app-active", refresh);
+    };
+  }, [isAndroid]);
+
+  const changeServer = async () => {
+    const reason = getShellBusyReason();
+    if (reason) {
+      const ok = await ask(t("确定更换服务器？"), {
+        body: t("{reason}，现在操作会中断当前任务。", { reason }),
+        confirm: t("更换服务器"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await shellChangeServer();
+    } catch (e) {
+      onError(errorText(e));
+    }
+  };
+
+  return (
+    <>
+      <div className="section-head" style={{ marginTop: 22 }}><h2>{t("客户端")}</h2></div>
+      <div className="list">
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">
+            <div className="row-title">{t("当前服务器")}</div>
+            <div className="row-meta"><span className="mono">{location.origin}</span></div>
+          </div>
+          <button className="btn sm" onClick={() => void changeServer()}>{t("更换服务器")}</button>
+        </div>
+        {isAndroid && notifGranted !== null && (
+          <div className="row" style={{ alignItems: "center" }}>
+            <div className="row-main">
+              <div className="row-title">{t("系统通知权限")}</div>
+              <div className="row-meta">{notifGranted ? t("已开启，可接收任务完成、团队消息与来电提醒") : t("未开启，将无法收到后台消息与来电提醒")}</div>
+            </div>
+            <button className="btn sm" onClick={() => void shellOpenNotificationSettings().catch((e) => onError(errorText(e)))}>
+              {notifGranted ? t("系统设置") : t("前往开启")}
+            </button>
+          </div>
+        )}
+        {isAndroid && selfhostPush && (
+          <div className="row" style={{ alignItems: "center" }}>
+            <div className="row-main">
+              <div className="row-title">{t("后台保持团队在线")}</div>
+              <div className="row-meta">{t("在无 Google 推送服务的设备上通过常驻通知保持团队消息与来电连接")}</div>
+            </div>
+            <Toggle
+              label={t("后台保持团队在线")}
+              checked={keepAlive}
+              onChange={(on) => {
+                setKeepAlive(on);
+                setKeepAlivePref(on);
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </>
   );
 }

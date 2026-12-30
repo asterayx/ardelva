@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
 /**
@@ -22,6 +23,7 @@ public class ImKeepAliveService extends Service {
 
     private static final String CHANNEL_KEEPALIVE = "keepalive";
     private static final int NOTIFICATION_ID = 4203;
+    private static final int TIMEOUT_NOTIFICATION_ID = 4204;
     private static final String EXTRA_TITLE = "title";
 
     public static void start(Context context, String title) {
@@ -50,12 +52,14 @@ public class ImKeepAliveService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        return START_STICKY;
+        // START_NOT_STICKY：进程被系统回收后不再自动拉起无 WebView 的空服务，避免假在线僵尸通知
+        return START_NOT_STICKY;
     }
 
     @Override
     public void onTimeout(int startId, int fgsType) {
-        // P1-14：遵守 Android 15 dataSync 前台服务时限，到期主动停止避免 ForegroundServiceDidNotStopInTimeException
+        // P1-14：遵守 Android 15 dataSync 前台服务时限，到期主动停止并发一条低打扰提示方便用户点开恢复
+        notifyTimeout();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf(startId);
     }
@@ -71,21 +75,45 @@ public class ImKeepAliveService extends Service {
         return null;
     }
 
-    private Notification buildNotification(String title) {
+    private void ensureChannel() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_KEEPALIVE) == null) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL_KEEPALIVE, "团队消息连接", NotificationManager.IMPORTANCE_MIN);
+            NotificationChannel ch = new NotificationChannel(CHANNEL_KEEPALIVE, getString(R.string.channel_keepalive), NotificationManager.IMPORTANCE_MIN);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
+    }
+
+    private void notifyTimeout() {
+        ensureChannel();
+        Intent open = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_PATH, "/team");
+        PendingIntent pi = PendingIntent.getActivity(this, TIMEOUT_NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification n = new NotificationCompat.Builder(this, CHANNEL_KEEPALIVE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.keepalive_timeout_title))
+            .setContentText(getString(R.string.keepalive_timeout_body))
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(pi)
+            .build();
+        try {
+            NotificationManagerCompat.from(this).notify(TIMEOUT_NOTIFICATION_ID, n);
+        } catch (SecurityException ignored) {}
+    }
+
+    private Notification buildNotification(String title) {
+        ensureChannel();
         Intent open = new Intent(this, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_PATH, "/team");
         PendingIntent pi = PendingIntent.getActivity(this, NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        String body = (title == null || title.isEmpty()) ? "后台保持团队消息与通话连接在线" : title;
+        String body = (title == null || title.isEmpty()) ? getString(R.string.keepalive_body_default) : title;
         return new NotificationCompat.Builder(this, CHANNEL_KEEPALIVE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Ardelva 团队在线")
+            .setContentTitle(getString(R.string.keepalive_title))
             .setContentText(body)
             .setOngoing(true)
             .setSilent(true)

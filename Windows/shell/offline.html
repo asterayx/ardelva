@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ardelva</title>
+  <!-- 服务器连不上或返回错误时 Windows 壳显示的离线兜底页（支持重试与更换服务器） -->
+  <style>
+    :root { color-scheme: light dark; --bg: #fcfbf8; --card: #ffffff; --fg: #1a2d34; --muted: #627176; --line: #dfe5e3; --accent: #14657a; --accent-fg: #ffffff; --danger: #c2382f; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #121b21; --card: #1e2b33; --fg: #edf2ef; --muted: #a6b7bd; --line: #2d3e46; --accent: #81d5da; --accent-fg: #121b21; --danger: #e86e63; }
+      img { filter: brightness(1.65) saturate(.8); }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
+      font: 15px/1.5 "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
+    .card { width: min(420px, 88vw); text-align: center; }
+    img { width: 56px; height: 56px; }
+    h1 { font-size: 20px; margin: 12px 0 4px; }
+    p { color: var(--muted); margin: 0 0 18px; }
+    .server { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--muted); margin: -10px 0 16px; word-break: break-all; }
+    .button { display: block; width: 100%; margin-top: 10px; height: 40px; line-height: 40px; border-radius: 8px; text-decoration: none; font: inherit; font-weight: 600; cursor: pointer; border: 0; }
+    .primary { background: var(--accent); color: var(--accent-fg); }
+    .secondary { border: 1px solid var(--line); background: var(--card); color: var(--fg); font-weight: 500; }
+    .button:disabled { opacity: .5; cursor: default; }
+    .error { color: var(--danger); font-size: 13px; margin-top: 12px; min-height: 1.5em; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="symbol.svg" alt="" />
+    <h1 id="title">连不上服务器</h1>
+    <p id="desc">检查一下网络；如果是公司内网的私有化服务器，要先连上公司网络或 VPN。</p>
+    <div class="server" id="server"></div>
+    <button class="button primary" id="retry" type="button">重试</button>
+    <a class="button secondary" id="change" href="index.html?change=1">更换服务器</a>
+    <div class="error" id="error" role="alert" aria-live="polite"></div>
+  </div>
+  <script>
+    const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+    const $ = (id) => document.getElementById(id);
+    const isEn = !(navigator.language || "").toLowerCase().startsWith("zh");
+    const L = isEn
+      ? {
+          lang: "en",
+          title: "Can't reach the server",
+          desc: "Check your internet connection. If this is a self-hosted company server, connect to your corporate network or VPN first.",
+          retry: "Retry",
+          retrying: "Retrying…",
+          change: "Change server",
+        }
+      : {
+          lang: "zh-CN",
+          title: "连不上服务器",
+          desc: "检查一下网络；如果是公司内网的私有化服务器，要先连上公司网络或 VPN。",
+          retry: "重试",
+          retrying: "正在重试…",
+          change: "更换服务器",
+        };
+    document.documentElement.lang = L.lang;
+    $("title").textContent = L.title;
+    $("desc").textContent = L.desc;
+    $("retry").textContent = L.retry;
+    $("change").textContent = L.change;
+
+    let savedServer = null;
+    invoke("shell_get_server").then((s) => {
+      savedServer = s;
+      if (s) $("server").textContent = s;
+    });
+
+    $("retry").onclick = async () => {
+      if (!savedServer) {
+        location.replace("index.html");
+        return;
+      }
+      $("retry").disabled = true;
+      $("retry").textContent = L.retrying;
+      $("error").textContent = "";
+      try {
+        await invoke("shell_set_server", { url: savedServer });
+      } catch (err) {
+        $("error").textContent = String(err);
+        $("retry").disabled = false;
+        $("retry").textContent = L.retry;
+      }
+    };
+  </script>
+</body>
+</html>

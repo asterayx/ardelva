@@ -21,7 +21,7 @@ import java.util.List;
 /**
  * 团队 Huddle 音视频通话前台服务（FOREGROUND_SERVICE_MICROPHONE）：
  * 1. 切后台 / 锁屏时保活 WebView 内的 WebRTC 麦克风采集与实时音频链路；
- * 2. 提供原生 AudioManager 音频路由切换（扬声器 / 听筒 / 蓝牙），兼容 Android 12+ CommunicationDevice API；
+ * 2. 提供原生 AudioManager 音频路由切换（扬声器 / 听筒 / 蓝牙），支持入房时自动优先匹配蓝牙耳机；
  * 3. 常驻通话通知栏，点击直达当前通话所在的团队会话页面。
  */
 public class HuddleCallService extends Service {
@@ -68,6 +68,11 @@ public class HuddleCallService extends Service {
 
     /** 切换通话音频输出（speaker / earpiece / bluetooth），返回实际生效的路由名 */
     public static String setAudioRoute(Context context, String rawRoute) {
+        return setAudioRoute(context, rawRoute, false);
+    }
+
+    /** 切换通话音频输出；preferBluetooth=true 时若已连接蓝牙通话耳机则优先走蓝牙 */
+    public static String setAudioRoute(Context context, String rawRoute, boolean preferBluetooth) {
         String route = Shell.normalizeAudioRoute(rawRoute);
         AudioManager am = (AudioManager) context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
         if (am == null) return route;
@@ -75,6 +80,12 @@ public class HuddleCallService extends Service {
 
         if (Build.VERSION.SDK_INT >= 31) {
             List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+            if (preferBluetooth) {
+                AudioDeviceInfo bt = findDevice(devices, "bluetooth");
+                if (bt != null && am.setCommunicationDevice(bt)) {
+                    return "bluetooth";
+                }
+            }
             AudioDeviceInfo target = findDevice(devices, route);
             if (target == null && "bluetooth".equals(route)) {
                 route = "speaker";
@@ -88,8 +99,15 @@ public class HuddleCallService extends Service {
         }
 
         // Android 8–11 兼容路径
+        boolean hasBt = hasConnectedBluetooth(am);
+        if (preferBluetooth && hasBt && am.isBluetoothScoAvailableOffCall()) {
+            am.setSpeakerphoneOn(false);
+            am.startBluetoothSco();
+            am.setBluetoothScoOn(true);
+            return "bluetooth";
+        }
         if ("bluetooth".equals(route)) {
-            if (am.isBluetoothScoAvailableOffCall()) {
+            if (hasBt && am.isBluetoothScoAvailableOffCall()) {
                 am.setSpeakerphoneOn(false);
                 am.startBluetoothSco();
                 am.setBluetoothScoOn(true);
@@ -101,6 +119,18 @@ public class HuddleCallService extends Service {
         am.setBluetoothScoOn(false);
         am.setSpeakerphoneOn("speaker".equals(route));
         return route;
+    }
+
+    private static boolean hasConnectedBluetooth(AudioManager am) {
+        AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+        if (outputs == null) return false;
+        for (AudioDeviceInfo d : outputs) {
+            int type = d.getType();
+            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static AudioDeviceInfo findDevice(List<AudioDeviceInfo> devices, String route) {
@@ -187,16 +217,16 @@ public class HuddleCallService extends Service {
     private Notification buildNotification(String title, String path) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null && nm.getNotificationChannel(CHANNEL_HUDDLE) == null) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL_HUDDLE, "团队通话", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_HUDDLE, getString(R.string.channel_huddle), NotificationManager.IMPORTANCE_LOW));
         }
         Intent open = new Intent(this, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_PATH, path);
         PendingIntent pi = PendingIntent.getActivity(this, NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        String body = (title == null || title.isEmpty()) ? "正在团队通话中，点此返回会话" : "通话中：" + title;
+        String body = (title == null || title.isEmpty()) ? getString(R.string.huddle_body_default) : getString(R.string.huddle_body_named, title);
         return new NotificationCompat.Builder(this, CHANNEL_HUDDLE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Ardelva 团队通话")
+            .setContentTitle(getString(R.string.huddle_title))
             .setContentText(body)
             .setOngoing(true)
             .setSilent(true)

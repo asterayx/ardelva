@@ -209,32 +209,60 @@ fn parse_local_time(s: &str) -> Option<DateTime<Local>> {
 /// 系统通知；path 不为空时点通知打开服务器网页上的这个页面
 #[cfg(windows)]
 pub fn notify(app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
-    show_toast(app, title, body, path, false)
+    show_toast(app, title, body, path, None, false)
 }
 
-/// 团队 Huddle 来电高优先级通知（IncomingCall 场景 + 长驻），点击拉起主窗口并直达对应会话
+/// 团队 Huddle 来电高优先级通知（IncomingCall 场景 + 长驻 + 查看/拒绝按钮），点击拉起主窗口并直达对应会话
 #[cfg(windows)]
-pub fn notify_call(app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
-    show_toast(app, title, body, path, true)
+pub fn notify_call(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    path: Option<String>,
+    meeting_id: Option<String>,
+) -> Result<(), String> {
+    show_toast(app, title, body, path, meeting_id, true)
 }
 
 #[cfg(windows)]
-fn show_toast(app: &AppHandle, title: &str, body: &str, path: Option<String>, incoming_call: bool) -> Result<(), String> {
+fn show_toast(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    path: Option<String>,
+    meeting_id: Option<String>,
+    incoming_call: bool,
+) -> Result<(), String> {
     use tauri_winrt_notification::{Duration as ToastDuration, Scenario, Toast};
     // 安装后开始菜单快捷方式带着应用标识（AUMID）；开发时借用 PowerShell 的标识，否则通知不显示
     let app_id = if tauri::is_dev() { Toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
     let handle = app.clone();
     let mut toast = Toast::new(&app_id).title(title).text1(body);
     if incoming_call {
-        toast = toast.scenario(Scenario::IncomingCall).duration(ToastDuration::Long);
+        toast = toast
+            .scenario(Scenario::IncomingCall)
+            .duration(ToastDuration::Long)
+            .add_button(crate::loc("查看来电", "View call"), "open")
+            .add_button(crate::loc("拒绝", "Decline"), "decline");
     }
     toast
-        .on_activated(move |_| {
+        .on_activated(move |action| {
             let h = handle.clone();
             let p = path.clone();
-            let _ = handle.run_on_main_thread(move || match p {
-                Some(p) => crate::open_in_page(&h, &p),
-                None => crate::show_main(&h),
+            let mid = meeting_id.clone();
+            let declined = action.as_deref() == Some("decline");
+            let _ = handle.run_on_main_thread(move || {
+                crate::clear_attention(&h);
+                if declined {
+                    if let Some(id) = mid {
+                        crate::decline_call_in_page(&h, &id);
+                    }
+                    return;
+                }
+                match p {
+                    Some(p) => crate::open_in_page(&h, &p),
+                    None => crate::show_main(&h),
+                }
             });
             Ok(())
         })
@@ -251,7 +279,13 @@ pub fn notify(_app: &AppHandle, title: &str, body: &str, path: Option<String>) -
 }
 
 #[cfg(not(windows))]
-pub fn notify_call(_app: &AppHandle, title: &str, body: &str, path: Option<String>) -> Result<(), String> {
+pub fn notify_call(
+    _app: &AppHandle,
+    title: &str,
+    body: &str,
+    path: Option<String>,
+    _meeting_id: Option<String>,
+) -> Result<(), String> {
     eprintln!("[来电通知] {title}：{body} {}", path.unwrap_or_default());
     Ok(())
 }
