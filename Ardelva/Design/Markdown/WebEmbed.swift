@@ -220,6 +220,7 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// scrolls：网页自己滚动（编辑器整页）；否则高度由外面按内容定（对话回复）
     init(page: String, scrolls: Bool = false) {
         self.page = page
+        PerfMarks.mark("embed.create \(page)")
         let cfg = WKWebViewConfiguration()
         cfg.processPool = Self.sharedProcessPool
         cfg.setURLSchemeHandler(EmbedSchemeHandler.shared, forURLScheme: WebEmbed.scheme)
@@ -267,6 +268,7 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         if type == "ready" {
             ready = true
+            PerfMarks.mark("embed.ready \(page)")
             for s in sticky { webView.evaluateJavaScript(s.js, completionHandler: nil) }
         }
         if type == "library" {

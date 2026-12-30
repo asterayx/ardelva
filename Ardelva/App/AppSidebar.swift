@@ -1709,6 +1709,15 @@ private struct MainMenuButton: ViewModifier {
     let enabled: Bool
     @Environment(\.mainMenu) private var menu
 
+    /// 按钮上的 Ardelva 图标，按用到的大小只画一次。原图是 476 点的渐变矢量图：直接放进导航栏，
+    /// 系统每次更新导航栏都按原尺寸重画一遍，切一次页面要多花几十毫秒
+    private static let mark: UIImage = {
+        let size = CGSize(width: 26, height: 26)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIImage(named: "ArdelvaSymbol")?.draw(in: CGRect(origin: .zero, size: size))
+        }.withRenderingMode(.alwaysOriginal)
+    }()
+
     func body(content: Content) -> some View {
         if enabled, let menu {
             content
@@ -1719,7 +1728,7 @@ private struct MainMenuButton: ViewModifier {
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button { menu.open() } label: {
-                        Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 26, height: 26)
+                        Image(uiImage: Self.mark)
                     }
                         .accessibilityLabel("主菜单")
                 }
@@ -1780,8 +1789,9 @@ struct PhoneMenuRoot: View {
                         .accessibilityAction(.escape) { close() }
                 }
 
-                SidebarDetail(item: selection, navigate: navigate)
-                    .id(selection)
+                PhonePages(selection: selection, navigate: navigate)
+                    // 换了账号：上个账号的页面不留
+                    .id(notesStore.library.session)
                     .environment(\.mainMenu, MainMenuAction { showMenu() })
                     .environment(search)
                     // 页面在自己的导航栈里只避开了主屏指示条，没有避开底部这一块：把盖住的高度告诉页面，
@@ -1865,6 +1875,32 @@ struct PhoneMenuRoot: View {
     }
 }
 
+/// 手机上的各个页面。底部四个图标的页面第一次打开后就留着：来回切换不重新搭页面、不重新载入编辑器，停在原来的位置
+///（以前每点一次图标都把旧页面整个拆掉、新页面从头搭，要卡 0.1–0.2 秒）。
+/// 用系统的标签容器（不显示它自己的标签栏）：只有正在看的那一页算「出现」，切走、切回时照常有 onDisappear、onAppear，
+/// 登记「正在看哪篇笔记、哪个对话」的地方不用改。记忆、设置等从主菜单打开的页面离开就拆掉
+private struct PhonePages: View {
+    let selection: SidebarItem
+    let navigate: (SidebarItem) -> Void
+    private static let kept: [SidebarItem] = [.notes, .chats, .team, .plan]
+
+    var body: some View {
+        let shown = Self.kept.contains(selection)
+        TabView(selection: .constant(shown ? selection : .settings)) {
+            ForEach(Self.kept, id: \.self) { item in
+                SidebarDetail(item: item, navigate: navigate)
+                    .toolbar(.hidden, for: .tabBar)
+                    .tag(item)
+            }
+            Group {
+                if shown { Color.clear } else { SidebarDetail(item: selection, navigate: navigate).id(selection) }
+            }
+            .toolbar(.hidden, for: .tabBar)
+            .tag(SidebarItem.settings)
+        }
+    }
+}
+
 /// 手机底部导航（图标、位置、含义和网页手机版 MobileTabs 一致）：知识库、助理、团队、计划。
 /// 前三个点一下回到那块上次停的地方，已经在那块时回到那块的首页（全部文档、全部对话）；
 /// 计划的图标是写着今天几号的日历，点了总是到计划首页（今天）
@@ -1878,6 +1914,8 @@ private struct PhoneTabBar: View {
     @Environment(AgentRunner.self) private var runner
     @AppStorage("sidebar.lastNote") private var lastNote = ""
     @AppStorage("planTab") private var planTab = PlanTab.today
+    /// 知识库那一页这次打开过、还留在原处：切回来直接露出它（列表就还是列表），不用按 lastNote 重新打开
+    @State private var libraryKept = false
 
     /// 今天的日记的路径（不新建）
     private var todayPath: String? {
@@ -1919,8 +1957,12 @@ private struct PhoneTabBar: View {
         .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
         .onChange(of: notes.visiblePath, initial: true) { _, p in
-            if selection == .notes, let p, !onToday { lastNote = p }
+            guard selection == .notes else { return }
+            // 停在今日手帐时不算：从手帐点「知识库」要去别处
+            libraryKept = !onToday
+            if let p, !onToday { lastNote = p }
         }
+        .onChange(of: notes.library.session) { libraryKept = false }
     }
 
     private func tab(_ title: LocalizedStringKey, _ slot: CGFloat, active: Bool, running: Bool = false,
@@ -1945,6 +1987,8 @@ private struct PhoneTabBar: View {
     private func openKnowledge() {
         if selection.inKnowledge && !onToday {
             notes.showRoot = true
+            navigate(.notes)
+        } else if libraryKept && !selection.inKnowledge {
             navigate(.notes)
         } else if !lastNote.isEmpty, let p = notes.currentPath(lastNote) ?? (notes.exists(lastNote) ? lastNote : nil),
                   todayPath.map({ NotePaths.key($0) != NotePaths.key(p) }) ?? true {

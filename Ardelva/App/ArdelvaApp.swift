@@ -21,10 +21,25 @@ enum PerfMarks {
     nonisolated(unsafe) private static var once = Set<String>()
     static func mark(_ name: String, once: Bool = false) {
         if once { guard Self.once.insert(name).inserted else { return } }
-        log.notice("\(name, privacy: .public) \(Int(Date().timeIntervalSince(start) * 1000), privacy: .public) ms")
+        note("\(name) \(Int(Date().timeIntervalSince(start) * 1000)) ms")
     }
+    /// 记一行。给了 ARDELVA_PERF_LOG 时同时写进那个文件（系统日志一条最长 1 KB，放不下调用栈）
+    static func note(_ text: String) {
+        log.notice("\(text, privacy: .public)")
+        guard let file else { return }
+        writer.async {
+            file.seekToEndOfFile()
+            file.write(Data((text + "\n").utf8))
+        }
+    }
+    private static let writer = DispatchQueue(label: "ardelva.perf-log")
+    private static let file: FileHandle? = {
+        guard let path = ProcessInfo.processInfo.environment["ARDELVA_PERF_LOG"] else { return nil }
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        return FileHandle(forWritingAtPath: path)
+    }()
     #else
-    @inline(__always) static func mark(_ name: String, once: Bool = false) {}
+    @inline(__always) static func mark(_ name: @autoclosure () -> String, once: Bool = false) {}
     #endif
 }
 
@@ -39,6 +54,7 @@ struct ArdelvaApp: App {
     @State private var notes: NotesStore
 
     init() {
+        PerfMarks.mark("app.init")
         // 第一次建 WebSocket 时系统要加载网络组件，在主线程上会卡一两秒（启动时连云端）：先在后台建一个不用的，让它在后台加载
         DispatchQueue.global(qos: .userInitiated).async {
             if let u = URL(string: "wss://localhost/") { _ = URLSession.shared.webSocketTask(with: u) }
@@ -72,6 +88,7 @@ struct ArdelvaApp: App {
         _runner = State(initialValue: r)
         _cloud = State(initialValue: c)
         _tts = State(initialValue: t)
+        PerfMarks.mark("app.init.done")
     }
 
     var body: some Scene {
@@ -88,13 +105,16 @@ struct ArdelvaApp: App {
                 .environment(notes)
                 .task {
                     HangWatch.start()
+                    #if DEBUG
+                    PerfProbe.start()
+                    #endif
                     cloud.start()
                     // 预先建好网页（第一次打开笔记、第一条回复不用等网页加载）。每个网页是一个单独的进程，
                     // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建。
                     // 新建网页时要等网页进程起来，主线程会被挡住（启动时网页进程要好几秒才起来，曾经卡住界面 6 秒多）：
                     // 阅读页等编辑器的网页加载好（网页进程已经起来）、界面再空闲两秒以后才建
                     try? await Task.sleep(for: .milliseconds(800))
-                    EditorPool.warm()
+                    if !EditorPool.started { EditorPool.warm() }
                     for _ in 0..<40 where !EditorPool.warmReady { try? await Task.sleep(for: .milliseconds(500)) }
                     try? await Task.sleep(for: .seconds(2))
                     ReaderPool.warm()
@@ -312,6 +332,7 @@ struct ContentView: View {
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)
+        .onChange(of: store.selectedTab) { _, tab in PerfMarks.mark("tab.\(tab)") }
         // 界面语言属于账号：别的设备改了时，下次打开 App 用新的语言
         .onChange(of: store.settings.language, initial: true) {
             AppLanguage.apply(store.settings.language)

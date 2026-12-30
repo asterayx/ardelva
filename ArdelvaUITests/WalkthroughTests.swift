@@ -71,6 +71,8 @@ final class WalkthroughTests: XCTestCase {
         // ARDELVA_UITEST_ATTACH=1：不重新启动，接着用已经开着的 App（Mac 上先手动登录好再走查）
         // ARDELVA_UITEST_KEYCHAIN=memory：App 把登录信息只放在内存里（本机签名的 Mac 测试包写不进钥匙串，见 Keychain.swift）
         if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        // ARDELVA_PERF=1：App 量点按响应和掉帧，写到 ARDELVA_PERF_LOG（见 PerfProbe）
+        for k in ["ARDELVA_PERF", "ARDELVA_PERF_LOG"] { if let v = env[k] { app.launchEnvironment[k] = v } }
         if env["ARDELVA_UITEST_ATTACH"] == "1" { app.activate() } else { app.launch() }
         if env["ARDELVA_UITEST_ATTACH"] != "1" { try signInIfNeeded(config) }
         snap("00-start")
@@ -314,6 +316,7 @@ final class WalkthroughTests: XCTestCase {
         let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
         app = XCUIApplication()
         if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        for k in ["ARDELVA_PERF", "ARDELVA_PERF_LOG"] { if let v = env[k] { app.launchEnvironment[k] = v } }
         app.launch()
         try signInIfNeeded(config)
         XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")

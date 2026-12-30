@@ -147,6 +147,8 @@ struct ConversationsView: View {
     /// 上次停在对话列表（而不是某个对话里）：再进来、重新打开 App 时还是列表
     @AppStorage(LastPlace.chatListKey) private var atList = false
     @State private var openedRecent = false
+    /// 这一页正露在外面（手机上切到别的底部图标时还留着，但不算）
+    @State private var visible = false
     @State private var deleting: [UUID]?
 
     private var sorted: [Conversation] {
@@ -182,7 +184,10 @@ struct ConversationsView: View {
             }
         }
         // 进来时回到上次停的地方：上次在列表就留在列表；不然进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
-        .task {
+        // 用 onAppear（不用 task）：这一页露面之前就定下来，不先闪一下列表
+        .onDisappear { visible = false }
+        .onAppear {
+            defer { visible = true }
             guard !openedRecent else { return }
             openedRecent = true
             guard path.isEmpty, root == nil, store.openConversationID == nil, !atList else { return }
@@ -214,12 +219,13 @@ struct ConversationsView: View {
 
     /// 宽屏换掉最底下一页；手机推进去
     private func open(_ id: UUID) {
+        var t = Transaction()
         if hsize == .regular {
-            var t = Transaction()
             t.disablesAnimations = true
             withTransaction(t) { root = id; path = [] }
         } else if path != [id] {
-            path = [id]
+            t.disablesAnimations = !visible
+            withTransaction(t) { path = [id] }
         }
     }
 
