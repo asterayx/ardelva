@@ -149,7 +149,6 @@
 .shell .row-main { overflow-wrap: anywhere; }
 .settings-page .segmented .on { color: var(--action); font-weight: 600; }
 @media (max-width: 820px) {
-  .shell { height: var(--keyboard-height, 100dvh); padding-top: env(safe-area-inset-top); }
   .shell .home-welcome { padding: 18px 16px 5vh; }
   .starters { gap: 6px; margin-top: 22px; }
   .starters button { flex-direction: column; min-width: 0; flex: 1; padding: 10px 2px; font-size: var(--fs-sm); gap: 6px; }
@@ -236,7 +235,7 @@
 .speech-panel .row-title { overflow-wrap: anywhere; }
 .memory-tabs { flex-wrap: wrap; row-gap: 0; }
 @media (max-width: 560px) {
-  .modal-scrim { padding: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .modal-scrim { padding: 12px; padding-bottom: max(12px, var(--sab)); }
   .modal { max-height: 100%; padding: 18px 16px 16px; }
   .modal .modal-scroll { margin-inline: -16px; padding-inline: 16px; }
   .modal .input, .modal .textarea, .modal .select { font-size: var(--fs-xl); max-width: 100%; }
@@ -390,7 +389,7 @@
 .link-preview details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .link-preview + .link-actions { justify-content: flex-end; }
 .link-reader { height: 100%; overflow: auto; }
-.link-reader > div { max-width: 776px; margin: auto; padding: max(20px,env(safe-area-inset-top)) clamp(18px,5vw,44px) 64px; }
+.link-reader > div { max-width: 776px; margin: auto; padding: max(20px,var(--sat)) clamp(18px,5vw,44px) 64px; }
 .link-reader :is(header,footer) { justify-content: space-between; color: var(--ink-3); font-size: var(--fs-sm); }
 .link-reader header { padding: 12px 0 20px; border-bottom: 1px solid var(--hairline); margin-bottom: clamp(24px,6vw,54px); }
 .link-reader header strong { font: 600 var(--fs-3xl) var(--serif); color: var(--ink); }
@@ -524,7 +523,7 @@
 .team-track p { white-space:pre-wrap; line-height:var(--lh-normal); margin:6px 0; }
 @media(max-width:560px){
  .modal-scrim:has(.team-log){place-items:end center}
- .modal:has(.team-log){width:100vw;max-height:92dvh;border-radius:var(--r-3xl) var(--r-3xl) 0 0;padding:20px 14px calc(18px + env(safe-area-inset-bottom))}
+ .modal:has(.team-log){width:100vw;max-height:92dvh;border-radius:var(--r-3xl) var(--r-3xl) 0 0;padding:20px 14px calc(18px + var(--sab))}
 }
 .team-record button:not(.btn) { display:grid; grid-template-columns: minmax(70px,1fr) 2fr; gap:8px; text-align:left; align-items:baseline; padding:6px 0; border:none; border-bottom:1px solid var(--hairline); font:inherit; color:var(--ink); background:transparent; }
 .team-record button.team-low span { font-weight:600;color:var(--danger); }

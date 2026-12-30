@@ -3,7 +3,7 @@ import {Planner} from "./Planner";
 // 今天：左边是今天和之后 7 天的日程（会议点「记笔记」开始会议记录，「临时会议」不在日历里），右边是已过期、今天、明天的待办和今天完成的；
 // 日历：周 / 日视图（Calendar.tsx）；待办和邮件分别按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总。
 // 待办和日程以前在笔记页侧栏，现在都在这里；笔记里的 ```tasks / ```calendar 查询块照旧。
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUp, CalendarDays, CircleCheck, ChevronRight, ExternalLink, Mail, ListTodo, Loader2, Sparkles, Sun } from "lucide-react";
 import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
@@ -168,17 +168,29 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
 
 function PlanTodo({mail}: {mail:boolean}) {
   const [, navigate] = useLocation();
+  const hostRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(() => matchMedia("(min-width: 960px)").matches);
   const [task, select] = useState<TaskItem>();
   useEffect(() => {
-    const media = matchMedia("(min-width: 960px)");
-    const changed = () => setWide(media.matches);
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
+    const el = hostRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      const media = matchMedia("(min-width: 960px)");
+      const changed = () => setWide(media.matches);
+      media.addEventListener("change", changed);
+      return () => media.removeEventListener("change", changed);
+    }
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 0) setWide(w >= 760);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
   const open = useCallback((item: TaskItem) => openTask(navigate, item),[navigate]);
   return (
-    <div className={wide && task ? "plan-split" : "plan-single"}>
+    <div ref={hostRef} className={wide && task ? "plan-split" : "plan-single"}>
       <TodoPanel mail={mail} onSelection={wide ? select : undefined} onOpen={wide ? select : open} />
       {wide && task && <PlanDetail task={task} open={open} />}
     </div>

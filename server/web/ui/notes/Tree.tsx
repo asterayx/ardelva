@@ -629,7 +629,7 @@ const TreeRow = memo(function TreeRow(p: TreeLevelProps) {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       cancelHold();
       held.current = false;
-      if (e.pointerType === "mouse" || !e.isPrimary || !e.currentTarget.closest(".notes-home") ||
+      if (e.pointerType === "mouse" || !e.isPrimary || !e.currentTarget.closest(".notes-home, .sidebar") ||
           (e.target as Element).closest(".row-menu")) return;
       hold.current = { x: e.clientX, y: e.clientY, timer: window.setTimeout(() => {
         held.current = true;

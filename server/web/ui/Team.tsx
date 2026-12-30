@@ -1794,7 +1794,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       }
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+    if (e.key === "Enter" && !e.shiftKey && !coarse && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (sending || uploading || uploadingRef.current || demoReader) return;
       void handleSend();

@@ -98,7 +98,7 @@ const colorExceptions: [file: string, selector: RegExp, reason: string][] = [
   ["styles.css", /^(:root\[data-theme="dark"\] )?\.c-(red|orange|yellow|green|teal|blue|purple|pink)$/, "标签和高亮的八色色板，深色有自己的一组"],
   ["styles.css", /\.cm-(selbar-btn\.h|hl|searchMatch)$|^\.cm-table-w mark, \.md mark$/, "荧光笔高亮、搜索命中：固定的黄色"],
   ["styles.css", /\.cm-callout(-fold|-title-w, .*)?$/, "提示块：颜色来自每种提示自己的 --c（rgb 三元组）"],
-  ["styles.css", /^\.(scrim|modal-scrim|page-scrim|palette-backdrop|lightbox)$/, "遮罩和看大图：盖在页面上的半透明黑"],
+  ["styles.css", /^\.(scrim|modal-scrim|page-scrim|conv-files-scrim|palette-backdrop|lightbox)$/, "遮罩和看大图：盖在页面上的半透明黑"],
   ["styles.css", /^\.lightbox img$|^\.file-image \.file-preview$|^\.html-frame(-box)?$|^\.svg-preview$|^\.attachment-image \[data-background="(light|dark|grid)"\]$/, "图片、网页、SVG 预览的底：白底（或用户选的透明格子 / 深底）才看得清内容本来的颜色"],
   ["styles.css", /^\.switch span::after$/, "开关滑块：白色圆点和它的阴影"],
   ["styles.css", /^\.chart-share-bar em$/, "条形图里的百分比：压在彩色条上的白字"],
@@ -149,8 +149,11 @@ test("用到的 CSS 变量都有定义", () => {
     ...[...text.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)].map((m) => m[1]),                 // CSS 里定义，或 style={{ "--x": … }}
     ...[...text.matchAll(/["'`](--[a-zA-Z0-9-]+)["'`]/g)].map((m) => m[1]),            // style={{ ["--x" as string]: … }}、setProperty("--x")
   ]);
-  // 第三方在元素上设置的变量
-  const external = new Set(["--shiki-light", "--shiki-dark"]);
+  // 第三方或宿主在元素上设置的变量（Shiki 代码配色、Capacitor SystemBars 安全区）
+  const external = new Set([
+    "--shiki-light", "--shiki-dark",
+    "--safe-area-inset-top", "--safe-area-inset-right", "--safe-area-inset-bottom", "--safe-area-inset-left",
+  ]);
   const missing = new Set<string>();
   for (const f of cssFiles()) for (const m of readCss(f).matchAll(/var\(\s*(--[a-zA-Z0-9-]+)/g))
     if (!defined.has(m[1]) && !external.has(m[1])) missing.add(`${relative(web, f)} ${m[1]}`);

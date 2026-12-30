@@ -46,7 +46,7 @@ interface SidebarState {
   /// 每块上次停在的地址：点顶上的图标回到那里
   lastHref: Partial<Record<Mode, string>>;
   /// 地址变了：记下它属于的那块和停在哪
-  visit(path: string): void;
+  visit(path: string, opts?: { skipLast?: boolean }): void;
   /// 侧栏切到某一组的列表（例如在文件树里定位文件夹时切到知识库）
   expand(s: Section): void;
   recentOpen: boolean;
@@ -67,12 +67,12 @@ export const useSidebar = create<SidebarState>((set, get) => ({
     set({ mode });
   },
   lastHref: {},
-  visit(path) {
+  visit(path, opts) {
     const m = modeOf(path);
     // 「/」只是打开网页时的跳板（马上换成对话或今日手帐），不记
     if (!m || path === "/") return;
     get().setMode(m);
-    if (get().lastHref[m] === path) return;
+    if (opts?.skipLast || get().lastHref[m] === path) return;
     const lastHref = { ...get().lastHref, [m]: path };
     write(accountKey(LAST_HREF), lastHref);
     set({ lastHref });

@@ -7,7 +7,7 @@
   .shell { --menu-w: min(82vw, 360px); position: relative; overflow: hidden; background: var(--bg); }
   .mmenu {
     display: flex; flex-direction: column; position: fixed; inset: 0 auto 0 0; width: var(--menu-w); z-index: 1;
-    background: var(--bg); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    background: var(--bg); padding: var(--sat) 0 var(--sab) var(--sal);
     opacity: 0; visibility: hidden; transition: opacity 0.3s ease, visibility 0s linear 0.3s;
   }
   .mmenu.open { opacity: 1; visibility: visible; transition: opacity 0.3s ease; }
@@ -47,7 +47,7 @@
   /* 底部四个图标（资料、助理、团队、计划）：页面最下面一条，和页面一起被主菜单推开。
      位置同 Claude 手机版：左右各留一成，四个图标的中心在屏宽的 1/5、2/5、3/5、4/5；选中的衬一个浅色胶囊。App 的 PhoneTabBar 用同一组数 */
   .mtabs {
-    flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 6px 10% max(3px, calc(env(safe-area-inset-bottom) - 4px));
+    flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 6px 10% max(3px, calc(var(--sab) - 4px));
     background: color-mix(in srgb, var(--bg) 84%, transparent); backdrop-filter: saturate(1.6) blur(20px); -webkit-backdrop-filter: saturate(1.6) blur(20px);
     box-shadow: inset 0 0.5px 0 var(--hairline);
   }
@@ -68,7 +68,7 @@
   .mmenu-unread { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
   .mmenu-foot {
     position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: space-between;
-    padding: 30px 20px calc(8px + env(safe-area-inset-bottom));
+    padding: 30px 20px calc(8px + var(--sab));
     background: linear-gradient(to bottom, transparent, var(--bg) 45%);
   }
   .mmenu-new {
@@ -202,7 +202,8 @@
 .cal-dayhead:disabled { cursor: default; }
 .cal-dayhead:not(:disabled):hover .dn { background: var(--fill-active); }
 .cal-dayhead.today:not(:disabled):hover .dn { background: var(--accent); }
-.cal-ev { user-select: none; touch-action: none; }
+.cal-ev { user-select: none; }
+.cal-ev.moving, .cal-resize { touch-action: none; }
 .cal-ev.draggable { cursor: grab; }
 .cal-grid.dragging, .cal-grid.dragging * { cursor: grabbing !important; }
 .cal-ev.selected { background: color-mix(in srgb, var(--c) 34%, var(--card)); box-shadow: 0 0 0 1.5px var(--c); z-index: 2; }
@@ -240,7 +241,7 @@
 
 /* 计划 → 今天：左边今天的时间网格 */
 .plan-today { max-width: 1240px; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
-.plan-timeline .cal-wrap.compact { height: min(560px, calc(100vh - 220px)); margin-bottom: 22px; }
+.plan-timeline .cal-wrap.compact { height: clamp(240px, calc(100dvh - 220px), 560px); margin-bottom: 22px; }
 .plan-timeline .cal-wrap.compact .cal-page { padding: 0; }
 .plan-timeline .cal-wrap.compact .cal-title { font-size: var(--fs-3xl); }
 .plan-timeline .cal-wrap.compact .cal-side { width: 300px; }
@@ -249,6 +250,10 @@
   .cal-month-grid { min-height: 300px; }
   .cal-mitem .tm, .cal-mitem i { display: none; }
   .cal-mcell { padding: 1px; }
+}
+/* 桌面键鼠半屏窗口（561–820px）：不展示手机底部四图标栏，节省 520px 矮窗的纵向空间 */
+@media (min-width: 561px) and (max-width: 820px) and (hover: hover) and (pointer: fine) {
+  .shell .mtabs { display: none; }
 }
 @media (max-width: 820px) { .desktop-only { display: none !important; } }
 .cal-side .cal-times { grid-template-columns: 1fr 1fr; display: grid; gap: 8px; }
@@ -978,7 +983,7 @@ button.dt-chip { cursor: pointer; }
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
-  padding: 10px 14px calc(14px + env(safe-area-inset-bottom));
+  padding: 10px 14px calc(14px + var(--sab));
   box-shadow: var(--shadow-4);
   z-index: calc(var(--z-popover) + 1);
 }
@@ -997,7 +1002,8 @@ button.dt-chip { cursor: pointer; }
   .dt-toolbar .icon-btn { min-width: 36px; min-height: 36px; }
   .dt-tool-label { display: none; }
   .dt-search { min-width: 110px; flex: 1; }
-  .dt-layout-switch { display: none; }
+  .dt-layout-switch { display: inline-flex; flex: none; }
+  .dt-layout-switch button { min-width: 36px; min-height: 36px; padding: 4px 6px; justify-content: center; }
 }
 
 /* Phase 6: 公开收集表单（Form View）与自动化弹窗 */
@@ -1045,5 +1051,31 @@ button.dt-chip { cursor: pointer; }
 .dt-extra-logs { border-top: 1px solid var(--hairline); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .dt-auto-log { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); padding: 4px 8px; border-radius: var(--r-sm); background: var(--fill-hover); color: var(--ink); }
 .dt-auto-log.err { color: var(--danger); }
+
+/* 图片加载失败占位，不再渲染静默空框 */
+.auth-img-err {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 96px; min-height: 64px; padding: 8px 12px;
+  border-radius: var(--r-md); border: 1px dashed var(--hairline-strong);
+  background: var(--panel); color: var(--ink-3); font-size: var(--fs-xs);
+}
+
+/* 触屏无悬停：让仅 hover 显现的功能按钮可见 */
+@media (hover: none) {
+  .note-editor .cm-details-edit,
+  .dt-sum-add,
+  .dt-cal-add { opacity: 0.8; }
+}
+
+/* 触屏粗指针：补足高频小控件的 44px 点击热区 */
+@media (pointer: coarse) {
+  .plan-input button { width: 38px; height: 38px; }
+  .cal-days-pick { flex-wrap: wrap; gap: 6px; }
+  .cal-days-pick button { min-width: 38px; min-height: 38px; }
+  .cal-nav .icon-btn { min-width: 40px; min-height: 40px; }
+  .agent-head .icon-btn { min-width: 40px; min-height: 40px; }
+  .todo-resched { min-width: 40px; min-height: 40px; }
+  .switch::before { content: ""; position: absolute; inset: -11px -4px; }
+}
 
 

@@ -65,6 +65,11 @@
 
   /* 正文栏宽：对话、笔记、设置页同一个宽度 */
   --col: 760px;
+  /* 安全区统一变量：同时兼容浏览器 env(safe-area-inset-*) 与 Capacitor 9 SystemBars 注入的 --safe-area-inset-* */
+  --sat: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --sar: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+  --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --sal: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
   color-scheme: light;
 }
 
@@ -127,7 +132,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------- 布局 ---------- */
 
-.shell { display: flex; height: 100%; }
+.shell { display: flex; height: 100%; height: var(--keyboard-height, 100dvh); padding: var(--sat) var(--sar) 0 var(--sal); }
 .sidebar {
   width: var(--sidebar-w, 272px); flex: none; display: flex; flex-direction: column; position: relative;
   background: var(--panel); border-right: 1px solid var(--hairline);
@@ -159,12 +164,12 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .conn i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; }
 .conn.offline i { background: var(--danger); }
 .conn.connecting i { background: var(--warn); }
-.conn-notice { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 58px); left: 50%; transform: translateX(-50%); z-index: var(--z-toast);
+.conn-notice { position: fixed; top: calc(var(--sat) + 58px); left: 50%; transform: translateX(-50%); z-index: var(--z-toast);
   align-items: center; gap: 6px; padding: 6px 12px; border-radius: var(--r-full); background: var(--card); border: 1px solid var(--hairline);
   box-shadow: var(--shadow); color: var(--ink-2); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; }
 .conn-notice i { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
 /* 访问地址和 PUBLIC_URL 不一致：顶部一条，不挡住登录框和侧栏的操作 */
-.origin-notice { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 50%; transform: translateX(-50%); z-index: var(--z-top);
+.origin-notice { position: fixed; top: calc(var(--sat) + 8px); left: 50%; transform: translateX(-50%); z-index: var(--z-top);
   display: flex; align-items: center; gap: 12px; width: min(720px, calc(100vw - 24px)); padding: 10px 12px 10px 14px; box-sizing: border-box;
   border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--hairline)); border-radius: var(--r-xl); background: var(--card); box-shadow: var(--shadow-3);
   color: var(--ink); font-size: var(--fs-sm); line-height: var(--lh-snug); overflow-wrap: anywhere; }

@@ -246,13 +246,13 @@
 .knowledge-source-content .library-note .notes-page {padding:12px;min-width:0}
 @media(max-width:900px){
   .knowledge-workspace.with-source {grid-template-columns:minmax(0,1fr)}
-  .knowledge-source-pane {position:fixed;inset:12px 12px calc(12px + env(safe-area-inset-bottom));height:auto;min-height:0;z-index:var(--z-popover);box-shadow:var(--shadow)}
+  .knowledge-source-pane {position:fixed;inset:12px 12px calc(12px + var(--sab));height:auto;min-height:0;z-index:var(--z-popover);box-shadow:var(--shadow)}
 }
 
 /* Measure the space left after navigation, not just the browser window. */
 @container knowledge-home (max-width:720px){
   .knowledge-workspace.with-source {grid-template-columns:minmax(0,1fr)}
-  .knowledge-source-pane {position:fixed;inset:12px 12px calc(12px + env(safe-area-inset-bottom));height:auto;min-height:0;z-index:var(--z-popover);box-shadow:var(--shadow)}
+  .knowledge-source-pane {position:fixed;inset:12px 12px calc(12px + var(--sab));height:auto;min-height:0;z-index:var(--z-popover);box-shadow:var(--shadow)}
 }
 
 /* One utility row, then the directory title and lightweight section navigation. */

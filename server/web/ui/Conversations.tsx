@@ -343,7 +343,21 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   const filesRef = useRef({ key: filesKey, list: rawFiles });
   if (filesRef.current.key !== filesKey) filesRef.current = { key: filesKey, list: rawFiles };
   const files = filesRef.current.list;
+  const convsRef = useRef<HTMLDivElement>(null);
   const wide = useWideDesktop();
+  const [autoWide, setAutoWide] = useState(true);
+  useEffect(() => {
+    const el = convsRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const w = el.clientWidth;
+      if (w > 0) setAutoWide(w >= 1020);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [filesPref, setFilesPref] = useState<"auto" | "open" | "closed">(readFilesPref);
   const [narrowOpen, setNarrowOpen] = useState(false);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
@@ -359,7 +373,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   }, [lastFileId]);
 
   const filesOpen = wide
-    ? (filesPref === "open" || (filesPref === "auto" && files.length > 0))
+    ? (filesPref === "open" || (filesPref === "auto" && autoWide && files.length > 0))
     : narrowOpen;
 
   const setPaneOpen = useCallback((next: boolean) => {
@@ -373,6 +387,12 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   }, [wide]);
 
   const closeFilesPane = useCallback(() => setPaneOpen(false), [setPaneOpen]);
+  useEffect(() => {
+    if (wide || !filesOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeFilesPane(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [wide, filesOpen, closeFilesPane]);
   const handleStop = useCallback(() => { if (id) void API.cancel(id); }, [id]);
 
   const openFileInPane = useCallback((file: ChatFile) => {
@@ -462,7 +482,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   );
 
   return (
-    <div className={`convs ${filesOpen ? "with-files" : ""}`}>
+    <div ref={convsRef} className={`convs ${filesOpen ? "with-files" : ""}`}>
       <div className="convs-main">
         <TopBar menu={back} title={id ? conv?.title ?? "" : ""} bordered={!!id}>
           {conv?.subject?.kind === "folder" && <FolderScopeLink subject={conv.subject} />}
@@ -489,6 +509,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
         <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={handleStop} placeholder={t("问点什么，或者记一笔…")} />
         {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
       </div>
+      {id && filesOpen && !wide && <div className="conv-files-scrim" aria-hidden="true" onClick={closeFilesPane} />}
       {id && filesOpen && (
         <ConversationFilesPane
           files={files}

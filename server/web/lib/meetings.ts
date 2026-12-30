@@ -338,7 +338,10 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
     if (!sys.getAudioTracks().length) {
       sys.getTracks().forEach((t) => t.stop());
       sys = null;
-      warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
+      const isWin = typeof window !== "undefined" && (window.ardelvaShell?.platform === "windows" || /Windows/i.test(navigator.userAgent));
+      warning = isWin
+        ? t("共享里没有声音，这次只录麦克风：要同时录下会议声音，请共享整个屏幕并勾选底部的「分享系统音频」。")
+        : t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
     }
   }
   if (ending || gen !== captureGeneration) {

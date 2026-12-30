@@ -215,7 +215,9 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {menu && (
         <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={() => void start(false)}><Mic size={15} /><span><b>{t("只录麦克风")}</b><small>{t("现场开会，或者会议声音从扬声器外放")}</small></span></button>
-          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{typeof window !== "undefined" && window.ardelvaShell?.platform === "windows"
+            ? t("共享会议所在的整个屏幕，并在弹窗底部勾选「分享系统音频」即可同时录下对方声音")
+            : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
         </div>
       )}
     </div>

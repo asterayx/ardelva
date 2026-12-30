@@ -72,6 +72,13 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   const [open, setOpen] = useState<CalEvent | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [help, setHelp] = useState(false);
+  const [sidePanel, setSidePanel] = useState(() => !window.matchMedia("(max-width: 960px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 960px)");
+    const sync = () => setSidePanel(!mq.matches);
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
   const ctx = useContextMenu();
   const confirm = useConfirm();
   // 月视图：从这个月第一天所在的周一，到最后一天所在的周日
@@ -228,7 +235,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
     return () => window.removeEventListener("keydown", k);
   }, [compact]);
 
-  const side = !narrow();
+  const side = sidePanel;
   const panel = open && setup && (
     <EventDialog key={open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
       onDone={(msg) => { setOpen(null); if (msg) toast(msg); loadEvents(); loadSetup(); }} />
@@ -474,10 +481,51 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
   const moving = drag ? preview(drag) : null;
   const shownTimed = moving && drag ? timed.map((e) => (e.id === drag.ev.id ? { ...e, ...moving } : e)) : timed;
 
+  const longPressRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { longPressRef.current?.(); }, []);
+
   const startDrag = (ev: React.PointerEvent, e: CalEvent, kind: "move" | "resize", col: number) => {
     if (ev.button !== 0) return;
     ev.stopPropagation();
     if (!canDrag(e, calById.get(e.calendar))) { if (kind === "move") return; }
+    if (ev.pointerType === "touch" && kind === "move") {
+      longPressRef.current?.();
+      const x0 = ev.clientX, y0 = ev.clientY, pointerId = ev.pointerId;
+      let moved = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        if (longPressRef.current === cleanup) longPressRef.current = null;
+      };
+      const onMove = (me: PointerEvent) => {
+        if (me.pointerId !== pointerId) return;
+        if (Math.abs(me.clientX - x0) > 8 || Math.abs(me.clientY - y0) > 8) {
+          moved = true;
+          cleanup();
+        }
+      };
+      const onUp = (ue: PointerEvent) => {
+        if (ue.pointerId !== pointerId) return;
+        const wasMoved = moved;
+        cleanup();
+        if (!wasMoved) dragHandlersRef.current.onOpen(e);
+      };
+      const onCancel = (ce: PointerEvent) => {
+        if (ce.pointerId !== pointerId) return;
+        cleanup();
+      };
+      const timer = window.setTimeout(() => {
+        cleanup();
+        setDrag({ kind, ev: e, x0, y0, dx: 0, dy: 0, col0: col, moved: true });
+      }, 350);
+      longPressRef.current = cleanup;
+      window.addEventListener("pointermove", onMove, { passive: true });
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      return;
+    }
     ev.preventDefault();
     setDrag({ kind, ev: e, x0: ev.clientX, y0: ev.clientY, dx: 0, dy: 0, col0: col, moved: false });
   };

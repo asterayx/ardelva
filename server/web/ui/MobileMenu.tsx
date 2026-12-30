@@ -21,6 +21,7 @@ import { QuickSwitcher } from "./notes/Palette";
 import { treeActions } from "./notes/Tree";
 import { NoteIcon } from "./notes/NoteIcon";
 import { BuildVersions } from "./BuildVersions";
+import { useEscape, useFocusTrap } from "./common";
 
 const RECENT = 30;
 
@@ -28,6 +29,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   const [location, navigate] = useLocation();
   const [mounted, setMounted] = useState(open);
   const [search, setSearch] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (open) { setMounted(true); return; }
     const timer = window.setTimeout(() => setMounted(false), 320);
@@ -35,8 +37,10 @@ export function MobileMenu({ open }: { open: boolean }) {
   }, [open]);
   const close = () => useSidebar.getState().setDrawer(false);
   const go = (href: string) => { close(); navigate(href); };
+  useEscape(close, open);
+  useFocusTrap(navRef, open);
   return (
-    <nav className={`mmenu ${open ? "open" : ""}`} aria-label={t("主菜单")} aria-hidden={!open} inert={!open}>
+    <nav ref={navRef} tabIndex={-1} className={`mmenu ${open ? "open" : ""}`} aria-label={t("主菜单")} aria-hidden={!open} inert={!open}>
       <div className="mmenu-head">
         <span className="mmenu-brand">Ardelva</span>
         <BrowserFullscreen onMobileClose={close} />

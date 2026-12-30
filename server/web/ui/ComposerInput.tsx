@@ -60,7 +60,8 @@ export function ComposerInput({ inputRef, editing, onEditing, value, onChange, o
       onCompositionEnd={() => (composing.current = false)}
       onKeyDown={e => {
         if (!editing && /^(Arrow|Home|End)/.test(e.key)) onEditing(true);
-        if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
+        const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+        if (e.key === "Enter" && !e.shiftKey && !coarse && !composing.current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           onSubmit();
         }
