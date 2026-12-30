@@ -544,4 +544,6 @@ export const settings: Record<string, string> = {
   "后台保持团队在线": "Keep team connected in background",
   "在无 Google 推送服务的设备上通过常驻通知保持团队消息与来电连接": "Keep team messages and incoming calls connected via a quiet notification on devices without Google push",
   "当前正在会议录音或上传音频分段": "A meeting recording or audio upload is in progress",
+  "查找页内文字": "Find on page",
+  "未找到匹配": "No matches",
 };

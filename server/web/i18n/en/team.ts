@@ -658,4 +658,6 @@ export const team: Record<string, string> = {
   "一个助手可以把问题转给群里另一个助手，最多两次。": "An assistant can pass a question to another assistant in this group, up to twice.",
   "未连接蓝牙音频设备": "No Bluetooth audio device connected",
   "当前正在团队通话中": "A team call is currently in progress",
+  "显示更早的 {n} 条消息": "Show {n} earlier messages",
+  "{n} 条未读消息": "{n} unread messages",
 };

@@ -117,6 +117,10 @@ export function BoardView({
     void onSave(d.rowId, groupCol.id, val);
   };
 
+  const [laneLimits, setLaneLimits] = useState<Record<string, number>>({});
+  useEffect(() => { setLaneLimits({}); }, [table.id, view.id, groupCol?.id]);
+  const LANE_STEP = 60;
+
   return (
     <div className="dt-alt-view">
       <div className="dt-alt-bar">
@@ -142,6 +146,9 @@ export function BoardView({
           const laneSum = metricCol
             ? g.rows.reduce((acc, r) => (typeof r.values[metricCol.id] === "number" ? acc + (r.values[metricCol.id] as number) : acc), 0)
             : null;
+          const limit = laneLimits[g.key] ?? LANE_STEP;
+          const shown = g.rows.length > limit ? g.rows.slice(0, limit) : g.rows;
+          const remaining = g.rows.length - shown.length;
           return (
             <section
               key={g.key}
@@ -169,7 +176,7 @@ export function BoardView({
                 )}
               </header>
               <div className="dt-lane-cards">
-                {g.rows.map((r) => {
+                {shown.map((r) => {
                   const cond = evalCondFormats(view.condFormats, table.columns, r, today);
                   return (
                     <article
@@ -202,6 +209,16 @@ export function BoardView({
                     </article>
                   );
                 })}
+                {remaining > 0 && (
+                  <button
+                    type="button"
+                    className="btn xs ghost"
+                    style={{ alignSelf: "center", marginTop: 4 }}
+                    onClick={() => setLaneLimits((prev) => ({ ...prev, [g.key]: limit + 80 }))}
+                  >
+                    {t("显示更多（剩余 {n} 条）", { n: remaining })}
+                  </button>
+                )}
               </div>
               {canDrag && (
                 <button
@@ -267,6 +284,8 @@ export function CalendarView({
     return earliest ? earliest.slice(0, 7) : null;
   }, [dateCol?.id, rows]);
   const [month, setMonth] = useState(() => firstDataMonth ?? today.slice(0, 7));
+  const [undatedLimit, setUndatedLimit] = useState(30);
+  useEffect(() => { setUndatedLimit(30); }, [table.id, view.id, dateCol?.id]);
   const manualMonthRef = useRef(false);
   const syncedColRef = useRef<string | undefined>(firstDataMonth ? dateCol?.id : undefined);
   useEffect(() => {
@@ -373,7 +392,7 @@ export function CalendarView({
         <div className="dt-cal-undated">
           <span className="dt-cal-undated-label">{t("未设日期")} ({cal.undated.length})</span>
           <div className="dt-cal-undated-list">
-            {cal.undated.slice(0, 30).map((r) => (
+            {cal.undated.slice(0, undatedLimit).map((r) => (
               <button
                 key={r.id}
                 type="button"
@@ -389,6 +408,15 @@ export function CalendarView({
                 {titleOf(r, columns)}
               </button>
             ))}
+            {cal.undated.length > undatedLimit && (
+              <button
+                type="button"
+                className="btn xs ghost"
+                onClick={() => setUndatedLimit((n) => n + 60)}
+              >
+                {t("显示更多（剩余 {n} 条）", { n: cal.undated.length - undatedLimit })}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -427,6 +455,10 @@ export function CardsView({
 }) {
   const today = useMemo(() => localTodayIso(), []);
   const detailCols = columns.slice(1, 7);
+  const [cardLimit, setCardLimit] = useState(80);
+  useEffect(() => { setCardLimit(80); }, [table.id, view.id]);
+  const shownRows = rows.length > cardLimit ? rows.slice(0, cardLimit) : rows;
+  const remaining = rows.length - shownRows.length;
   const toggle = (id: string) => {
     const s = new Set(selected);
     if (s.has(id)) s.delete(id); else s.add(id);
@@ -440,7 +472,7 @@ export function CardsView({
         </div>
       )}
       <div className="dt-cards-grid">
-        {rows.map((r) => {
+        {shownRows.map((r) => {
           const cond = evalCondFormats(view.condFormats, table.columns, r, today);
           return (
             <article key={r.id} className={`dt-card-item${selected.has(r.id) ? " sel" : ""}${cond.rowColor ? ` cf-${cond.rowColor}` : ""}`}
@@ -461,6 +493,11 @@ export function CardsView({
             </article>
           );
         })}
+        {remaining > 0 && (
+          <button type="button" className="dt-card-add" onClick={() => setCardLimit((n) => n + 80)}>
+            <span>{t("显示更多（剩余 {n} 条）", { n: remaining })}</span>
+          </button>
+        )}
         <button type="button" className="dt-card-add" onClick={onAddRow}>
           <Plus size={18} /><span>{t("新建行")}</span>
         </button>

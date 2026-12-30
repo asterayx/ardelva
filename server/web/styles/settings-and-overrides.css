@@ -538,3 +538,19 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
   .dt-wrap[data-selecting=true] .dt tbody tr:is(:hover,.sel) .dt-idx button.dt-num,
   .dt-wrap[data-selecting=true] .dt tbody .dt-idx button.dt-num {width:22px;margin-left:20px}
 }
+
+/* Windows 壳普通阅读页的 Ctrl+F 页内查找条 */
+.page-find-bar {
+  position: fixed; top: 52px; right: 16px; z-index: var(--z-popover);
+  display: flex; align-items: center; gap: 4px;
+  padding: 6px 8px; border-radius: var(--r-lg);
+  background: var(--card); border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-3);
+}
+.page-find-icon { color: var(--ink-3); flex: none; margin-left: 2px; }
+.page-find-input {
+  width: 200px; height: 28px; border: 0; background: transparent;
+  color: var(--ink); font: inherit; font-size: var(--fs-sm); outline: none;
+}
+.page-find-miss { color: var(--danger); font-size: var(--fs-xs); white-space: nowrap; padding: 0 4px; }
+

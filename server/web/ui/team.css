@@ -314,6 +314,27 @@ button.team-reply-quote:disabled { cursor: default; }
 .team-msg:hover .team-msg-actions, .team-msg:focus-within .team-msg-actions { opacity: 1; pointer-events: auto; }
 .team-msg-actions .icon-btn.xs { width: 26px; height: 26px; border-radius: var(--r-sm); }
 
+/* 顶部的未读消息跳转胶囊 */
+.team-jump-unread {
+  position: absolute; top: 10px; right: 20px; z-index: 10;
+  display: inline-flex; align-items: center;
+  border-radius: var(--r-full);
+  background: var(--card); border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-3); overflow: hidden;
+}
+.team-jump-unread-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px 6px 12px; border: 0; background: none;
+  color: var(--action); font-size: var(--fs-xs); font-weight: 600; cursor: pointer;
+}
+.team-jump-unread-btn:hover { background: var(--action-bg); }
+.team-jump-unread-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border: 0; border-left: 1px solid var(--hairline);
+  background: none; color: var(--ink-3); cursor: pointer;
+}
+.team-jump-unread-close:hover { background: var(--fill-hover); color: var(--ink); }
+
 /* 跳回底部浮动提示胶囊 */
 .team-jump-bottom {
   position: absolute; right: 24px; bottom: 12px; z-index: 10;
