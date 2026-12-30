@@ -4,10 +4,9 @@ import "@fontsource-variable/noto-sans";
 import "@fontsource-variable/noto-sans/wght-italic.css";
 import "@fontsource-variable/noto-serif";
 import "@fontsource-variable/noto-serif/wght-italic.css";
-import "@fontsource-variable/noto-sans-sc";
-import "@fontsource-variable/noto-serif-sc";
 import "./styles.css";
-import { apply } from "./lib/prefs";
+import { apply, onPrefsChange, prefs } from "./lib/prefs";
+import { loadCjkFonts } from "./lib/cjkFonts";
 import { initI18n, lang } from "./lib/i18n";
 import { App, RootBoundary } from "./App";
 import { OriginNotice } from "./ui/OriginNotice";
@@ -24,9 +23,18 @@ if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "Mac
 const root = createRoot(document.getElementById("root")!);
 // 服务器导出 PDF：容器里的 Chromium 注入整理好的笔记，只渲染排版页（不登录、不连服务器），见 ui/PrintNote.tsx
 const printJob = (window as { __ARDELVA_PRINT__?: PrintJob }).__ARDELVA_PRINT__;
+if (!printJob) {
+  void loadCjkFonts({ needSerif: prefs.reading === "serif" });
+  onPrefsChange(() => {
+    if (prefs.reading === "serif") void loadCjkFonts({ needSerif: true });
+  });
+}
 const mount = () => {
-  if (printJob) void import("./ui/PrintNote").then(({ PrintNote }) => root.render(<PrintNote job={printJob} />));
-  else {
+  if (printJob) {
+    void Promise.all([loadCjkFonts({ force: true }), import("./ui/PrintNote")]).then(([, { PrintNote }]) =>
+      root.render(<PrintNote job={printJob} />),
+    );
+  } else {
     registerOfflineShell();
     root.render(<RootBoundary><OriginNotice /><App /><ConfirmHost /></RootBoundary>);
   }

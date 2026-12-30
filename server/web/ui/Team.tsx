@@ -2,7 +2,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type PointerEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import {
-  Archive, ArrowDown, AtSign, BellOff, Bold, Bot, Building2, Check, ChevronDown, ChevronLeft,
+  Archive, ArrowDown, ArrowUp, AtSign, BellOff, Bold, Bot, Building2, Check, ChevronDown, ChevronLeft,
   ChevronRight, Code, Copy, Edit3, FolderOpen, Hash, Inbox, Italic, MessageSquare, Paperclip,
   Phone, Pin, Plus, Reply, RotateCcw, Search, Send, Settings, Shield, Smile, Sparkles, Square,
   Trash2, Upload, UserMinus, UserPlus, Users, Video, X,
@@ -1221,6 +1221,10 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const [emojiPopOpen, setEmojiPopOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [unreadAnchorSeq, setUnreadAnchorSeq] = useState<number | null>(null);
+  const [unreadBannerDismissed, setUnreadBannerDismissed] = useState(false);
+  // 限制单频道首帧挂入 DOM 的消息上限（默认最近 100 条），长频道上滑或点击按钮按 100 条步进展开
+  const TEAM_RENDER_WINDOW = 100;
+  const [renderLimit, setRenderLimit] = useState(TEAM_RENDER_WINDOW);
 
   const [restoredKey, setRestoredKey] = useState(channelHydrated ? draftRestoreKey : "");
   const feedRef = useRef<HTMLDivElement>(null);
@@ -1248,6 +1252,18 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   const outgoing = outbox.filter(m => m.orgId === orgId && m.channelId === channelId && outgoingValid(m)
     && !messages.some(x => x.senderId === meActor && x.clientMsgId === m.clientMsgId));
 
+  const hiddenAbove = Math.max(0, messages.length - renderLimit);
+  const visibleMessages = useMemo(
+    () => (hiddenAbove > 0 ? messages.slice(hiddenAbove) : messages),
+    [messages, hiddenAbove],
+  );
+
+  const expandRenderWindow = (step = TEAM_RENDER_WINDOW) => {
+    const el = feedRef.current;
+    if (el) pendingPrependRef.current = el.scrollHeight - el.scrollTop;
+    setRenderLimit(n => n + step);
+  };
+
   const composerPending = !channelHydrated || restoredKey !== draftRestoreKey;
 
   // Slack 风格自动撑高输入框（单行起步，随换行平滑增长至 180px；用 layoutEffect 避免首帧高度跳动）
@@ -1258,14 +1274,14 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     ta.style.height = `${Math.min(180, Math.max(24, ta.scrollHeight))}px`;
   }, [draft, channelKey]);
 
-  // 读更早消息后在绘制前同步恢复滚动位置，避免 WebKit/Chromium 首帧闪顶
+  // 读更早消息或展开本地窗口后在绘制前同步恢复滚动位置，避免 WebKit/Chromium 首帧闪顶
   useLayoutEffect(() => {
     const fromBottom = pendingPrependRef.current;
     if (fromBottom === null) return;
     const el = feedRef.current;
     if (el) el.scrollTop = Math.max(0, el.scrollHeight - fromBottom);
     pendingPrependRef.current = null;
-  }, [messages]);
+  }, [messages, renderLimit]);
 
   // 点击表情面板外部时自动关闭
   useEffect(() => {
@@ -1306,6 +1322,9 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     if (isNearBottomRef.current !== near) {
       isNearBottomRef.current = near;
       setIsNearBottom(near);
+    }
+    if (el.scrollTop < 120 && hiddenAbove > 0 && pendingPrependRef.current === null) {
+      expandRenderWindow(TEAM_RENDER_WINDOW);
     }
   };
 
@@ -1410,6 +1429,8 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     setSearchHits(null);
     setEmojiPopOpen(false);
     setUnreadAnchorSeq(null);
+    setUnreadBannerDismissed(false);
+    setRenderLimit(TEAM_RENDER_WINDOW);
     useImStore.getState().openChannel(orgId, channelId)
       .then(res => {
         if (cancelled || loadSeqRef.current !== reqId) return;
@@ -1850,10 +1871,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
     }
   };
 
-  /// 读更早的消息：读完在 useLayoutEffect 里同步停在原来看的那条（避免 WebKit/Chromium 首帧闪顶）
+  /// 读更早的消息：先展开本地窗口，再向服务器拉更早分页；读完在 useLayoutEffect 里同步停在原来看的那条
   const loadEarlier = async () => {
     const el = feedRef.current;
     const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
+    const prevLen = useImStore.getState().messages[channelId]?.length ?? 0;
     const prevFirstId = useImStore.getState().messages[channelId]?.[0]?.id;
     pendingPrependRef.current = fromBottom;
     try {
@@ -1862,22 +1884,38 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
       pendingPrependRef.current = null;
       throw e;
     }
-    const nextFirstId = useImStore.getState().messages[channelId]?.[0]?.id;
-    if (nextFirstId === prevFirstId) {
+    const nextList = useImStore.getState().messages[channelId] ?? [];
+    if (nextList.length > prevLen) {
+      setRenderLimit(n => n + (nextList.length - prevLen));
+    }
+    if (nextList[0]?.id === prevFirstId) {
       pendingPrependRef.current = null;
     }
   };
 
-  /// 跳到某一条（搜索结果、引用）：还没读到的先往前读
+  /// 跳到某一条（搜索结果、引用、未读起点）：若已在本地列表中先展开窗口，还没读到的再往前拉分页
   const jumpTo = async (id: string, seq?: number) => {
     const key = channelKey;
     const find = () => feedRef.current?.querySelector<HTMLElement>(`[data-msg="${CSS.escape(id)}"]`);
+    const ensureRendered = async () => {
+      const list = useImStore.getState().messages[channelId] ?? [];
+      const idx = list.findIndex(m => m.id === id);
+      if (idx >= 0) {
+        const needed = list.length - idx + 12;
+        setRenderLimit(n => Math.max(n, needed));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return true;
+      }
+      return false;
+    };
     try {
+      if (!find()) await ensureRendered();
       for (let i = 0; i < 60 && !find(); i++) {
         const st = useImStore.getState();
         const oldest = st.messages[channelId]?.[0]?.seq ?? 0;
         if (activeKeyRef.current !== key || !st.hasMore[channelId] || (seq !== undefined && oldest <= seq)) break;
         await loadEarlier();
+        await ensureRendered();
         await new Promise(r => requestAnimationFrame(r));
       }
     } catch (e) { toast(errorText(e)); return; }
@@ -2051,10 +2089,17 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
         ? t("发消息给 {name}…", { name: title })
         : t("发消息到 #{name}…（@ 提及成员或助手）", { name: title });
 
-  const firstUnreadMsgId = useMemo(() => {
-    if (!unreadAnchorSeq) return null;
-    const hit = messages.find(m => m.seq > unreadAnchorSeq && m.senderId !== meActor);
-    return hit?.id ?? null;
+  const { firstUnreadMsgId, unreadCount } = useMemo(() => {
+    if (!unreadAnchorSeq) return { firstUnreadMsgId: null as string | null, unreadCount: 0 };
+    let firstId: string | null = null;
+    let count = 0;
+    for (const m of messages) {
+      if (m.seq > unreadAnchorSeq && m.senderId !== meActor) {
+        if (!firstId) firstId = m.id;
+        count += 1;
+      }
+    }
+    return { firstUnreadMsgId: firstId, unreadCount: count };
   }, [messages, unreadAnchorSeq, meActor]);
 
   return (
@@ -2223,7 +2268,11 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
             <div className="empty team-loading">{t("正在加载…")}</div>
           ) : (
             <div className="team-feed" ref={feedRef} onScroll={onFeedScroll} onWheel={clearScrollGuard} onTouchStart={clearScrollGuard}>
-              {hasMore ? (
+              {hiddenAbove > 0 ? (
+                <button type="button" className="btn sm ghost team-load-more" onClick={() => expandRenderWindow(TEAM_RENDER_WINDOW)}>
+                  {t("显示更早的 {n} 条消息", { n: Math.min(hiddenAbove, TEAM_RENDER_WINDOW) })}
+                </button>
+              ) : hasMore ? (
                 <button className="btn sm ghost team-load-more" onClick={() => void loadEarlier().catch(e => toast(errorText(e)))}>
                   {t("加载更早消息")}
                 </button>
@@ -2266,7 +2315,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
               )}
 
               <TeamMessageList
-                messages={messages}
+                messages={visibleMessages}
                 orgId={orgId}
                 channelId={channelId}
                 firstUnreadMsgId={firstUnreadMsgId}
@@ -2319,6 +2368,30 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
               })}
 
               <TeamBotStreamBubble orgId={orgId} channelId={channelId} onScrollNeeded={onStreamScroll} />
+            </div>
+          )}
+
+          {firstUnreadMsgId && unreadCount >= 5 && !unreadBannerDismissed && !displayError && !loading && (
+            <div className="team-jump-unread">
+              <button
+                type="button"
+                className="team-jump-unread-btn"
+                onClick={() => {
+                  setUnreadBannerDismissed(true);
+                  void jumpTo(firstUnreadMsgId, unreadAnchorSeq ? unreadAnchorSeq + 1 : undefined);
+                }}
+              >
+                <ArrowUp size={13} />
+                <span>{t("{n} 条未读消息", { n: unreadCount })}</span>
+              </button>
+              <button
+                type="button"
+                className="team-jump-unread-close"
+                aria-label={t("关闭")}
+                onClick={() => setUnreadBannerDismissed(true)}
+              >
+                <X size={12} />
+              </button>
             </div>
           )}
 

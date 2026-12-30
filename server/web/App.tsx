@@ -33,6 +33,8 @@ import { warmOfflineShell } from "./lib/offlineShell";
 import symbol from "./symbol.svg";
 import { ToastHost, TopBar, dismissTopEscape, useConfirm } from "./ui/common";
 
+const PageFindBar = lazy(() => import("./ui/PageFindBar").then((m) => ({ default: m.PageFindBar })));
+
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
 // 部署后文件名会变：开着的旧页面再去加载旧文件会失败，这时自动刷新一次换成新版本（10 秒内只刷一次，免得反复刷新）。
 const RELOAD_KEY = "ardelva.chunkReload";
@@ -543,6 +545,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
         <MobileTabs />
       </main>
       {hasHuddle && <Suspense fallback={null}><HuddleOverlay /></Suspense>}
+      {shell?.platform === "windows" && <Suspense fallback={null}><PageFindBar /></Suspense>}
       <RunNotices />
       <ToastHost />
       {shellConfirmNode}

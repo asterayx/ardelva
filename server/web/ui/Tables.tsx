@@ -1523,9 +1523,20 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
   const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => { dragCleanupRef.current?.(); dragCleanupRef.current = null; }, []);
   const cellCtx = useContextMenu();
+  const cellPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const longPressedRef = useRef(false);
+  const cancelCellPress = () => {
+    if (cellPressRef.current) {
+      window.clearTimeout(cellPressRef.current.timer);
+      cellPressRef.current = null;
+    }
+  };
+  useEffect(() => () => cancelCellPress(), []);
   const today = useMemo(() => localTodayIso(), []);
+  const GROUP_ROW_STEP = 60;
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
-  useEffect(() => { setCollapsedGroups(new Set()); }, [table.id, view.id, view.groupBy]);
+  const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
+  useEffect(() => { setCollapsedGroups(new Set()); setGroupLimits({}); }, [table.id, view.id, view.groupBy]);
   const groupCol = view.groupBy ? table.columns.find((c) => c.id === view.groupBy) : undefined;
   const grouped = useMemo(
     () => groupCol
@@ -2225,9 +2236,37 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
     onPointerDown: (e) => {
       if ((e.target as HTMLElement | null)?.closest("[data-fill-handle]")) return;
       const hit = resolveCell(e.target);
-      if (hit && !hit.isEditing) events.current.startRangeDrag(e, hit.span?.top ?? hit.rowIdx, hit.colIdx);
+      if (hit && !hit.isEditing) {
+        if (e.pointerType === "touch") {
+          cancelCellPress();
+          longPressedRef.current = false;
+          const { cell, rowIdx, colIdx, record, c, span } = hit;
+          const topRow = span?.top ?? rowIdx;
+          const x = e.clientX, y = e.clientY;
+          cellPressRef.current = {
+            x, y,
+            timer: window.setTimeout(() => {
+              cellPressRef.current = null;
+              longPressedRef.current = true;
+              events.current.openCellMenu(cell, topRow, colIdx, record, c);
+            }, 450),
+          };
+        }
+        events.current.startRangeDrag(e, hit.span?.top ?? hit.rowIdx, hit.colIdx);
+      }
     },
+    onPointerMove: (e) => {
+      const p = cellPressRef.current;
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) cancelCellPress();
+    },
+    onPointerUp: () => cancelCellPress(),
+    onPointerCancel: () => cancelCellPress(),
     onClick: (e) => {
+      if (longPressedRef.current) {
+        longPressedRef.current = false;
+        e.preventDefault();
+        return;
+      }
       if ((e.target as HTMLElement | null)?.closest("[data-fill-handle]")) return;
       const hit = resolveCell(e.target);
       if (hit && !hit.isEditing) events.current.clickCell(hit.cell, hit.record, hit.c, hit.span?.top ?? hit.rowIdx, hit.colIdx, e.shiftKey);
@@ -2381,18 +2420,40 @@ const GridWindow=memo(function GridWindow({ density,narrow,total,paging,painting
                 </button>
               </td>
             </tr>
-            {!collapsed && g.rows.map((r) => {
-              const rowIdx = rowIdxMap?.get(r.id) ?? 0;
-              const pinnedTop = frozenRows.topById.get(r.id);
-              const isPinned = pinnedTop !== undefined;
-              const isPinnedEdge = isPinned && (rowIdx === frozenRows.lastIndex || !frozenRows.topByIndex.has(rowIdx + 1));
-              const cls = [selected.has(r.id) ? "sel" : "", isPinned ? "dt-row-pinned" : ""].filter(Boolean).join(" ");
+            {!collapsed && (() => {
+              const limit = groupLimits[g.key] ?? GROUP_ROW_STEP;
+              const shown = g.rows.length > limit ? g.rows.slice(0, limit) : g.rows;
+              const remaining = g.rows.length - shown.length;
               return (
-                <tr key={r.id} className={cls} data-pinned-row={isPinned ? "1" : undefined}>
-                  {renderGridRow(r, rowIdx, false, pinnedTop, isPinnedEdge)}
-                </tr>
+                <>
+                  {shown.map((r) => {
+                    const rowIdx = rowIdxMap?.get(r.id) ?? 0;
+                    const pinnedTop = frozenRows.topById.get(r.id);
+                    const isPinned = pinnedTop !== undefined;
+                    const isPinnedEdge = isPinned && (rowIdx === frozenRows.lastIndex || !frozenRows.topByIndex.has(rowIdx + 1));
+                    const cls = [selected.has(r.id) ? "sel" : "", isPinned ? "dt-row-pinned" : ""].filter(Boolean).join(" ");
+                    return (
+                      <tr key={r.id} className={cls} data-pinned-row={isPinned ? "1" : undefined}>
+                        {renderGridRow(r, rowIdx, false, pinnedTop, isPinnedEdge)}
+                      </tr>
+                    );
+                  })}
+                  {remaining > 0 && (
+                    <tr className="dt-group-more-row">
+                      <td colSpan={count} className="dt-group-cell">
+                        <button
+                          type="button"
+                          className="btn xs ghost"
+                          onClick={() => setGroupLimits((prev) => ({ ...prev, [g.key]: limit + 100 }))}
+                        >
+                          {t("显示更多（剩余 {n} 行）", { n: remaining })}
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </>
               );
-            })}
+            })()}
           </Fragment>
         );
       })}
