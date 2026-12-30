@@ -16,6 +16,12 @@ const NOW = 1_797_000_000_000;
 const CLOCK = new Date(2026, 11, 21, 10, 0, 0);
 async function steady(page) {
   await page.evaluate(() => {
+    // 服务器写的修改时间是真实时间（「12/29 13:28」），不在下面那几种元素里的也要统一：
+    // 两组截图不在同一分钟截（旧版那组可能来自缓存）时，不能因此每张都算有变化
+    const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = all.nextNode(); n; n = all.nextNode()) {
+      if (/\d:\d{2}/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/\b\d{1,2}\/\d{1,2},? \d{1,2}:\d{2}(\s?[AP]M)?/g, "12/21 10:00");
+    }
     for (const el of document.querySelectorAll("small, time, dd, .doc-meta")) {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {

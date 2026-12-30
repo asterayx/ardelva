@@ -26,5 +26,6 @@ git config --local branch.feature/member-search.gh-merge-base demo
 
 ## 提交与发布
 
+- 推送前在 `server/` 下运行 `npm run precheck`（约半分钟：类型检查、设计刻度、三端英文、测试登记、App 构建产物没过期）。这几项在 CI 里要等几分钟才报错，再修再等一轮。
 - 根据改动运行相关测试。获准推送时只推送任务分支，创建 PR 时明确选择 `demo`，例如 `gh pr create --base demo --head feature/member-search`。核对 PR 的 base，避免工具默认选中 `master`。
 - 不直接推送到 `demo` 或 `master`。合入 `demo` 会自动测试并更新演示站。仅在用户明确批准正式发布时，才从 `demo` 向 `master` 提交发布 PR 或执行生产部署。

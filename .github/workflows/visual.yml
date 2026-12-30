@@ -10,6 +10,9 @@ on:
       - "server/test/visual-diff.mjs"
       - "server/scripts/visual-compare.sh"
       - ".github/workflows/visual.yml"
+  # demo 更新后先把它的那一组截好存进缓存：之后以它为目标的 PR 只用截自己的一组
+  push:
+    branches: [demo]
   workflow_dispatch:
     inputs:
       base:
@@ -43,15 +46,29 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - name: Compare screenshots
+      - name: Resolve base revision
+        id: base
         env:
-          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+          BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.sha) || inputs.base }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git rev-parse --verify --quiet "$BASE^{commit}" || git fetch --no-tags origin "$BASE"
-          base=$(git rev-parse --verify --quiet "$BASE^{commit}" || git rev-parse "origin/$BASE")
-          bash scripts/visual-compare.sh "$base" "$GITHUB_WORKSPACE/visual-out"
-          cat "$GITHUB_WORKSPACE/visual-out/diff/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$(git rev-parse --verify --quiet "$BASE^{commit}" || git rev-parse "origin/$BASE")" >> "$GITHUB_OUTPUT"
+          echo "day=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+      # 目标分支的那一组截图只跟目标提交和截图脚本有关：同一个 PR 再推送、或别的 PR 基于同一个提交时直接复用，
+      # 只截当前代码。浏览器和字体由上面的镜像固定，镜像升级时改这里的 v1。
+      # 只用当天截的：页面上有服务器写的真实日期，隔天的两组会因为日期不同而有差异。
+      - uses: actions/cache@v4
+        with:
+          path: visual-out/before
+          key: visual-before-v1-pw1.63.0-${{ steps.base.outputs.day }}-${{ steps.base.outputs.sha }}-${{ hashFiles('server/test/web-visual.mjs') }}
+      - name: Compare screenshots
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+          VISUAL_BASE_ONLY: ${{ github.event_name == 'push' && '1' || '' }}
+        run: |
+          bash scripts/visual-compare.sh "$BASE" "$GITHUB_WORKSPACE/visual-out"
+          if [[ "$VISUAL_BASE_ONLY" != 1 ]]; then cat "$GITHUB_WORKSPACE/visual-out/diff/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

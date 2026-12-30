@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
 process.env.BUILD_HASH = "1234567890abcdef";
-const dev = await startDevServer(19654, "review-regression", {}, "PERSONAL_STORAGE=server\n");
+// 页面版本号在构建时写进 HTML：这里要指定版本号，只能用开发服务器
+const dev = await startDevServer(19654, "review-regression", {}, "PERSONAL_STORAGE=server\n", { source: true });
 let browser;
 try {
   browser = await launchBrowser();

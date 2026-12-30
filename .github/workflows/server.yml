@@ -1,4 +1,5 @@
 # 服务端（Worker + 网页版）：PR 和推送时只测试。发布需要从 master 手动触发并明确选择部署。
+# 正式发布时，同一棵代码树在 demo → master 的发布 PR 上已经通过全部检查的，推送和手动发布不再重跑（scripts/ci-scope.mjs 的 releaseReuse）。
 # 私有化部署的测试在 selfhost.yml，需要时手动运行。
 # iOS 的协议结构（CloudModels.swift）改动时也跑：test/protocol.test.ts 检查它与 src/protocol.ts 一致。
 # App 内置网页（server/web/embed → Ardelva/Resources/WebEmbed）：检查提交的构建产物没过期，并用浏览器加假的 App 一侧跑一遍（test/embed-e2e.mjs）。
@@ -26,6 +27,10 @@ on:
         required: true
         type: boolean
         default: false
+      force_full:
+        description: "强制重跑全部检查，不复用发布 PR 的检查结果"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,8 +46,13 @@ defaults:
 jobs:
   scope:
     runs-on: ubuntu-latest
+    # actions: read 用来查同一棵代码树已有的验证记录（正式发布复用发布 PR 的检查结果）
+    permissions:
+      contents: read
+      actions: read
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
+      reused: ${{ steps.scope.outputs.reused }}
       tree: ${{ steps.scope.outputs.tree }}
       revision: ${{ steps.scope.outputs.revision }}
       matrix: ${{ steps.scope.outputs.matrix }}
@@ -56,12 +66,15 @@ jobs:
         with:
           node-version: 24
       - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_FULL: ${{ inputs.force_full || false }}
         run: node scripts/ci-scope.mjs --pull-request
       - run: node --test test/ci-scope.test.mjs
 
   checks:
     needs: scope
-    if: needs.scope.outputs.mode != 'policy'
+    if: needs.scope.outputs.mode != 'policy' && needs.scope.outputs.reused != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -87,16 +100,17 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           MODE: ${{ needs.scope.outputs.mode }}
           TREE: ${{ needs.scope.outputs.tree }}
+          REUSED: ${{ needs.scope.outputs.reused }}
         run: |
           [[ "$SCOPE" == success ]]
-          if [[ "$MODE" == policy ]]; then
+          if [[ "$MODE" == policy || "$REUSED" == true ]]; then
             [[ "$CHECKS" == skipped ]]
             exit 0
           fi
           [[ "$CHECKS" == success ]]
           printf '%s\n' "$TREE" > verified-tree.txt
       - uses: actions/upload-artifact@v4
-        if: needs.scope.outputs.mode != 'policy'
+        if: needs.scope.outputs.mode != 'policy' && needs.scope.outputs.reused != 'true'
         with:
           name: verified-tree-${{ needs.scope.outputs.tree }}-${{ needs.scope.outputs.mode }}
           path: verified-tree.txt

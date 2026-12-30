@@ -95,7 +95,7 @@ npm run deploy                     # 构建、检查云端配置与两个模型�
 
 ### 测试与手动发布（GitHub Actions）
 
-`.github/workflows/server.yml`：PR 和推送只执行检查、构建和升级回退演练。发布前先核对 [统一部署清单](../docs/unified-deployment.md)，在 Actions → server → Run workflow 选择 master 并勾选 `deploy_production`。完成以下准备后再执行发布。
+`.github/workflows/server.yml`：PR 和推送只执行检查、构建和升级回退演练。发布前先核对 [统一部署清单](../docs/unified-deployment.md)，在 Actions → server → Run workflow 选择 master 并勾选 `deploy_production`。完成以下准备后再执行发布。 发布 PR 的 server 检查通过后再合并：合并后的推送和手动发布会复用同一棵代码树的全量检查结果，不再重跑（见 [CI 说明](../docs/ci.md#正式发布不重跑同一棵树)）。
 
 0. 按[域名切换清单](../docs/domains.md)准备两个区域、网关和登录回调。`wrangler.jsonc` 把 `app.ardelva.com` 和 `agent.ardelva.ai` 绑定到同一个 Worker。API 令牌的「区域 → Workers 路由 → 编辑」权限应覆盖两个区域。
 1. 在本机按上面的步骤 `wrangler login`、建 R2 桶、`wrangler secret put` 设置好运行时密钥（只需一次，之后部署不会覆盖）。
