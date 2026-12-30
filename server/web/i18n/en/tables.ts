@@ -559,4 +559,6 @@ export const tables: Record<string, string> = {
   "最多锁定 {n} 行": "Pin up to {n} rows",
   "取消全部锁定行（{n}）": "Unpin all rows ({n})",
   "也可点表头或行号单独锁定任意列、行": "Tap any column header or row number to pin specific columns or rows",
+  "显示更多（剩余 {n} 行）": "Show more ({n} remaining)",
+  "显示更多（剩余 {n} 条）": "Show more ({n} remaining)",
 };

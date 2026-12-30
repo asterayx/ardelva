@@ -7,6 +7,8 @@
 export interface ShellInfo {
   platform: "windows" | "android";
   version: string;
+  /** Windows 壳支持原生 WASAPI Loopback 系统音频直采（无需共享屏幕） */
+  systemAudio?: boolean;
 }
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -219,6 +221,47 @@ export async function shellShare(data: { title?: string; text?: string; url?: st
 export function shellRecording(active: boolean, title?: string): void {
   if (currentShell()?.platform !== "android") return;
   void shellInvoke("shell_recording", { active, title: title ?? "" }).catch(() => undefined);
+}
+
+/// 当前壳是否支持原生系统音频直采（Windows WASAPI Loopback，无需共享屏幕）
+export function canShellSystemAudio(): boolean {
+  const s = currentShell();
+  return s?.platform === "windows" && s.systemAudio === true;
+}
+
+/// 启停 Windows 原生 WASAPI Loopback 系统音频直采；不支持时返回 false
+export async function shellSystemAudio(active: boolean): Promise<boolean> {
+  if (!canShellSystemAudio()) return false;
+  await shellInvoke("shell_system_audio", { active });
+  return true;
+}
+
+/// 订阅 Windows 壳推送的 16 kHz 单声道 16-bit LE PCM 系统音频块（`ardelva-shell-audio`）
+export function onShellAudio(cb: (pcm16: Int16Array) => void): () => void {
+  const h = (e: Event) => {
+    const b64 = (e as CustomEvent<unknown>).detail;
+    if (typeof b64 !== "string" || !b64) return;
+    try {
+      const bin = atob(b64);
+      const len = bin.length & ~1;
+      if (!len) return;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, len);
+      const pcm = new Int16Array(len >> 1);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = view.getInt16(i * 2, true);
+      cb(pcm);
+    } catch { /* 忽略格式异常的分片 */ }
+  };
+  window.addEventListener("ardelva-shell-audio", h);
+  return () => window.removeEventListener("ardelva-shell-audio", h);
+}
+
+/// 订阅 Windows 壳系统音频采集异常结束事件（如输出设备全部不可用）
+export function onShellAudioEnded(cb: () => void): () => void {
+  const h = () => cb();
+  window.addEventListener("ardelva-shell-audio-ended", h);
+  return () => window.removeEventListener("ardelva-shell-audio-ended", h);
 }
 
 export type ShellAudioRoute = "speaker" | "earpiece" | "bluetooth";

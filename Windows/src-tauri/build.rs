@@ -13,6 +13,7 @@ fn main() {
             "shell_busy",
             "shell_quit",
             "shell_device_tool",
+            "shell_system_audio",
         ]),
     ))
     .expect("tauri-build 失败");

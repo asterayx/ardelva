@@ -4,6 +4,8 @@ export const notes: Record<string, string> = {
   "点「存为 PDF」，在系统打印窗口顶部的打印机列表里选择「保存为 PDF」即可导出。": "Tap “Save as PDF”, then pick “Save as PDF” from the printer dropdown at the top of the system print dialog.",
   "共享会议所在的整个屏幕，并在弹窗底部勾选「分享系统音频」即可同时录下对方声音": "Share the screen with the meeting and check “Share system audio” at the bottom of the picker to record both sides",
   "共享里没有声音，这次只录麦克风：要同时录下会议声音，请共享整个屏幕并勾选底部的「分享系统音频」。": "No audio in the shared screen—recording microphone only. To capture meeting audio, share the entire screen and check “Share system audio” at the bottom.",
+  "直接采集电脑播放的会议声音（腾讯会议、飞书、Zoom 等），无需共享屏幕": "Capture computer playback audio directly (Tencent Meeting, Feishu, Zoom, etc.) without screen sharing",
+  "无法直接采集系统音频，这次只录麦克风：请确认电脑已有默认音频输出设备。": "Unable to capture system audio directly—recording microphone only. Please verify a default audio output device is available.",
   "已导入 {n} 个文件": "Imported {n} {n:file:files}",
   "查看结果": "View result",
   "最近导入": "Recent imports",

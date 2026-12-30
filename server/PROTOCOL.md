@@ -62,13 +62,14 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 
 Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）都直接加载用户设置的服务器上的网页版，桥接接口只有这几样，改动时几边一起改：
 
-- 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows" | "android", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
+- 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows" | "android", version, systemAudio? }`（Windows 壳附带 `systemAudio: true`）；网页用 `web/lib/shell.ts` 判断是否在壳里及能力支持。
 - 壳向网页派发的自定义事件（均在 `web/lib/shell.ts` 模块加载时缓冲或监听，避免挂起前丢事件）：
   - `ardelva-shell-open`（`detail` 为站内路径）：点击通知后在 SPA 内跳转。
   - `ardelva-shell-auth-error`（`detail` 为错误信息）：OIDC 兑换登录失败时由登录页错误区或 Toast 展示，替代原生 `alert()`。
   - `ardelva-shell-call-decline`（`detail` 为 `meetingId`）：Android / Windows 来电通知点「拒绝」时同步拒接并停铃。
   - `ardelva-ime`（`detail: { height }`，Android）：系统软键盘 IME Insets 高度变化（CSS dp），供移动端底栏与 `--keyboard-height` 适配。
   - `ardelva-shell-action`（`detail: "quit" | "change_server"`，Windows）：通话或会议录音期间托盘触发「退出」「更换服务器」时由网页弹二次确认框。
+  - `ardelva-shell-audio` / `ardelva-shell-audio-ended`（Windows）：原生 WASAPI Loopback 采集期间每 100 ms 推送 16 kHz 单声道 16-bit LE PCM（Base64）到会议录音的 `others` 轨；音频输出设备持续不可用时派发结束事件。
   - `window.__ardelvaHandleBack()`（Android 返回键 / 侧滑手势调用）：网页按优先级关闭最顶层 `escStack` 浮层 → 收起全屏 Huddle → 关闭主菜单 / 文件树抽屉，消费返回 `true`，否则交回壳执行后退或退后台。
 - 只有服务器那个源的页面能调用壳的命令。Windows 用 `window.__TAURI_INTERNALS__.invoke(cmd, args)`；Android 用 `window.Capacitor.Plugins.ArdelvaShell.invoke({ cmd, args })`，结果在返回值的 `value` 里（插件检查 WebView 当前页面的源）。命令列表：
   - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，核对当前页面与服务器同源后，用 Bearer 和 `x-ardelva-browser: 1` 请求 `GET /api/me`。成功设置 HttpOnly 会话后清除旧令牌并跳到 `returnTo`。
@@ -78,6 +79,7 @@ Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）
   - `shell_print({ title })`（Android）：拉起系统 `PrintManager`（支持「另存为 PDF」），替代 Android WebView 不响应的 `window.print()`。
   - `shell_share({ title, text, url })`（Android）：拉起系统分享面板（`Intent.ACTION_SEND`），替代 Android WebView 缺失的 `navigator.share`。
   - `shell_recording({ active, title })`（Android）：会议录音开始/结束时启停 `FOREGROUND_SERVICE_MICROPHONE` 前台服务，防止锁屏或切后台时麦克风采集被系统中断。
+  - `shell_system_audio({ active })`（Windows）：会议录音启停原生 WASAPI Loopback 系统音频直采（无需屏幕共享弹窗），实时通过 `ardelva-shell-audio` 推送 16 kHz PCM。
   - `shell_call_alert({ title, body, path, meetingId? })`（Windows、Android）：团队 Huddle 来电高优先级系统提醒（Windows 弹出带「查看来电 / 拒绝」按钮的 `IncomingCall` 长驻 Toast 并闪烁任务栏；Android 使用 `CallStyle` 原生来电通知与铃声通道），点击拉起窗口并直达 `path`。
   - `shell_call_dismiss({ meetingId? })`（Windows、Android）：来电被接听、拒绝、挂断或他端接听后，清除 Android 来电通知并停止 Windows 任务栏闪烁。
   - `shell_huddle({ active, title, path })`（Android）：启停 `HuddleCallService`（`FOREGROUND_SERVICE_MICROPHONE`）前台服务，切后台/锁屏时保活 WebRTC 通话音频。
