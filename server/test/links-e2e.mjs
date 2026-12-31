@@ -176,6 +176,101 @@ try {
   await read(live, null, 404);
   console.log("✓ note deletion permanently revokes live links and preserves snapshots");
 
+  // 个人库 blog/ 目录发布：仅限 blog/ 目录、index.md 首页、目录开关 + 单篇覆盖、draft 刹车、301 防断链、OG 卡片与 UV/PV
+  await request("/sites/blog/pages/" + note.id + "/publish", {}, "test-owner", 403);
+  const blogHome = await api("PUT", "/notes/file", {
+    path: "blog/index.md",
+    baseRev: 0,
+    content: "---\ntitle: 小林的博客\n---\n欢迎阅读我在 Ardelva 的公开文章。",
+  });
+  const blogPost1 = await api("PUT", "/notes/file", {
+    path: "blog/first-post.md",
+    baseRev: 0,
+    content: "---\ntitle: 第一篇博客\nsummary: 这是第一篇博客摘要\ndate: 2026-12-30\n---\n阅读 [[second-post|第二篇]] 与 [[内部目录/计划]]。",
+  });
+  const blogPost2 = await api("PUT", "/notes/file", {
+    path: "blog/second-post.md",
+    baseRev: 0,
+    content: "---\ntitle: 第二篇博客\ncover: \"![[hero-cover.png]]\"\ndate: 2026-12-29\n---\n第二篇带明确封面图。",
+  });
+  const blogDraft = await api("PUT", "/notes/file", {
+    path: "blog/wip.md",
+    baseRev: 0,
+    content: "---\ntitle: 草稿\ndraft: true\n---\n不能发布",
+  });
+  await request("/sites/blog/pages/" + blogDraft.note.id + "/publish", {}, "test-owner", 409);
+
+  // 认领自定义短名 /b/alice-blog，其他用户抢注返回 409
+  await api("POST", "/sites/blog/config", { enabled: false, handle: "alice-blog", title: "小林博客", description: "个人写作与思考" });
+  await request("/sites/blog/config", { enabled: false, handle: "alice-blog" }, "test-other", 409);
+  const pubAll = await api("POST", "/sites/blog/publish-all", {});
+  assert.equal(pubAll.publishedCount, 3);
+  assert.deepEqual(pubAll.skippedDrafts, ["草稿"]);
+
+  // 目录开关关闭：首页 404，继承文章 404；单篇设为强制公开后直链可访问
+  await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 404);
+  await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "first-post" }, null, 404);
+  await api("POST", "/sites/blog/pages/" + blogPost1.note.id + "/visibility", { visibility: "public" });
+  const forcedRead = await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "first-post", visitor: "blog-reader-001" }, null, 200);
+  assert.equal(forcedRead.mode, "article");
+  assert.equal(forcedRead.page.readers, 1);
+  assert.equal(forcedRead.page.visits, 1);
+  // 目录关闭时，未强制公开的 second-post 在文章里保持纯文本，不泄漏链接
+  assert.doesNotMatch(forcedRead.page.content.blocks[0].text, /\/b\/alice-blog\/second-post/);
+  await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 404);
+
+  // 开启整个 blog 目录：index.md 成为首页，文章列表可见，站内双链自动打通
+  await api("POST", "/sites/blog/config", { enabled: true });
+  const homeRes = await request("/site/read", { kind: "blog", handle: "alice-blog", visitor: "blog-reader-001" }, null, 200);
+  assert.equal(homeRes.mode, "home");
+  assert.ok(homeRes.home.content.blocks[0].text.includes("欢迎阅读我在 Ardelva 的公开文章"));
+  assert.deepEqual(homeRes.posts.map((p) => p.slug), ["first-post", "second-post"]);
+
+  // OG 爬虫抓取首页和文章不增加计数，且返回合法 PNG / 显式封面图
+  const blogOgHtml = await (await fetch(base + "/b/alice-blog/first-post")).text();
+  assert.match(blogOgHtml, /property="og:title" content="第一篇博客"/);
+  assert.match(blogOgHtml, /property="og:description" content="这是第一篇博客摘要"/);
+  assert.match(blogOgHtml, /name="twitter:card" content="summary_large_image"/);
+  const autoBlogPng = await fetch(base + "/b/og/alice-blog/first-post.png");
+  assert.equal(autoBlogPng.status, 200);
+  assert.equal(autoBlogPng.headers.get("content-type"), "image/png");
+  const coverBlogImg = await fetch(base + "/b/og/alice-blog/second-post.png");
+  assert.equal(coverBlogImg.status, 200);
+  assert.deepEqual(Buffer.from(await coverBlogImg.arrayBuffer()), coverPng);
+
+  // 同读者再读 first-post：readers 仍为 1，visits 增至 2；且 second-post 公开后站内双链生效
+  const post1Again = await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "first-post", visitor: "blog-reader-001" }, null, 200);
+  assert.equal(post1Again.page.readers, 1);
+  assert.equal(post1Again.page.visits, 2);
+  assert.match(post1Again.page.content.blocks[0].text, /\[第二篇\]\(\/b\/alice-blog\/second-post\)/);
+  assert.doesNotMatch(post1Again.page.content.blocks[0].text, /内部目录/);
+
+  // 单篇强制隐藏覆盖目录开关：second-post 从首页消失、直链 404，站内双链立刻降级为纯文本
+  await api("POST", "/sites/blog/pages/" + blogPost2.note.id + "/visibility", { visibility: "private" });
+  const homeAfterHide = await request("/site/read", { kind: "blog", handle: "alice-blog", visitor: "blog-reader-002" }, null, 200);
+  assert.deepEqual(homeAfterHide.posts.map((p) => p.slug), ["first-post"]);
+  await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "second-post" }, null, 404);
+  const post1AfterHide = await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "first-post", visitor: "blog-reader-002" }, null, 200);
+  assert.equal(post1AfterHide.page.readers, 2);
+  assert.equal(post1AfterHide.page.visits, 3);
+  assert.doesNotMatch(post1AfterHide.page.content.blocks[0].text, /\/b\/alice-blog\/second-post/);
+
+  // 改 slug 后旧地址自动 301 防断链
+  await api("PUT", "/notes/file", {
+    id: blogPost1.note.id,
+    path: "blog/first-post.md",
+    baseRev: blogPost1.note.rev,
+    content: "---\ntitle: 第一篇博客（改名）\nslug: renamed-post\n---\n更新后的内容",
+  });
+  await api("POST", "/sites/blog/pages/" + blogPost1.note.id + "/publish", {});
+  const redir = await fetch(base + "/b/alice-blog/first-post", { redirect: "manual" });
+  assert.equal(redir.status, 301);
+  assert.equal(redir.headers.get("location"), "/b/alice-blog/renamed-post");
+  const apiRedir = await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "first-post" }, null, 200);
+  assert.equal(apiRedir.mode, "redirect");
+  assert.equal(apiRedir.location, "/b/alice-blog/renamed-post");
+  console.log("✓ personal blog/ directory publishing, index.md home, overrides, draft guard, 301 slug redirects, OG & UV/PV");
+
   const { org } = await api("POST", "/orgs", { name: "编辑部" });
   const prefix = "/o/" + org.id;
   const { code } = await api("POST", prefix + "/invite-links", { role: "member", days: 1, maxUses: 2 });
@@ -203,10 +298,15 @@ try {
   await read(external);
   await api("PUT", prefix + "/policies", { publicLinks: "off" });
   await read(external, null, 404);
+  await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 404);
   await api("PUT", prefix + "/policies", { publicLinks: "on" });
   await read(external);
+  await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 200);
   await api("POST", "/orgs", { name: "不开启公开分享的团队" });
   await read(external, null, 404);
+  await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 404);
   assert.equal((await api("GET", "/links")).publicAllowed, false);
+  await api("POST", "/sites/blog/unpublish-all", {});
+  assert.equal((await api("GET", "/sites/blog")).site.enabled, false);
   console.log("✓ membership checks, removal, administrator revocation and public policy");
 } finally { dev.stop(); }

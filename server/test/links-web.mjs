@@ -251,6 +251,38 @@ try {
     await dev.api("DELETE", "/links/" + shared.id);
     await anon.reload();
     await anon.getByText(/链接可能已撤销/).waitFor();
+
+    // 个人库 blog/ 目录发布：index.md 首页 + 文章列表 + 点击进正文 + 底部统计与社媒转发
+    const blogSlug = "web-blog-" + engine;
+    const bHome = await dev.api("PUT", "/notes/file", {
+      path: "blog/index.md",
+      baseRev: 0,
+      content: "---\ntitle: 测试博客首页\n---\n这里是博客目录首页正文。",
+    }).catch(async () => {
+      const existing = (await dev.api("GET", "/notes")).notes.find(n => n.path === "blog/index.md");
+      return { note: existing };
+    });
+    const bPost = await dev.api("PUT", "/notes/file", {
+      path: `blog/article-${engine}.md`,
+      baseRev: 0,
+      content: `---\ntitle: 博客正文-${engine}\nsummary: 博客文章摘要\n---\n正文第一段内容。`,
+    });
+    await dev.api("POST", "/sites/blog/config", { enabled: true, handle: blogSlug, title: "测试博客", description: "个人博客简介" });
+    await dev.api("POST", "/sites/blog/publish-all", {});
+    await anon.goto(dev.base + "/b/" + blogSlug);
+    await anon.getByText("这里是博客目录首页正文。").waitFor();
+    await anon.locator(".blog-post-card").getByRole("link", { name: `博客正文-${engine}` }).click();
+    await anon.locator(".link-document").getByText("正文第一段内容。").waitFor();
+    await anon.locator(".link-stats").waitFor();
+    assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*1 次访问/s);
+    await anon.locator(".link-reshare").getByRole("link", { name: "X" }).waitFor();
+    await anon.locator(".link-reshare").getByRole("link", { name: "LinkedIn" }).waitFor();
+    await anon.locator(".link-reshare").getByRole("link", { name: "Telegram" }).waitFor();
+    await fits(anon, ".link-reader");
+    await dev.api("POST", "/sites/blog/unpublish-all", {});
+    if (bHome?.note?.id) await dev.api("DELETE", "/notes/file?id=" + bHome.note.id).catch(() => {});
+    if (bPost?.note?.id) await dev.api("DELETE", "/notes/file?id=" + bPost.note.id).catch(() => {});
+    console.log("✓", engine, "个人库 blog/ 首页、文章阅读、底部统计与社媒转发");
     console.log("✓", engine, "表格预览、匿名阅读、作者、知识库导航和撤销");
     console.log("✓", engine, "删除笔记时可选择撤销快照，取消后原链接保留");
     assert.deepEqual(errors, []);

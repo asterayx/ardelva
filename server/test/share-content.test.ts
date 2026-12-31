@@ -14,6 +14,14 @@ import {
   shareText,
 } from "../src/shareContent";
 import { detectImageMime, injectOgMeta, OG_HEIGHT, OG_WIDTH, parsePngDimensions, renderServerOgCardPng } from "../src/ogCard";
+import {
+  extractSiteFrontmatter,
+  inSiteFolder,
+  isSiteHomePath,
+  resolveSiteContentLinks,
+  siteNoteContent,
+  validSiteHandle,
+} from "../src/siteContent";
 
 test("笔记公开正文隐藏内部批注和双链路径，代码保留原文", () => {
   assert.equal(noteContent("文档", "可见 %%批注含 `代码` 与内容%% 结尾").blocks[0].text, "可见  结尾");
@@ -131,4 +139,39 @@ test("服务端兜底生成的动态卡片是合法的 1200x630 PNG", async () =
   });
   assert.equal(detectImageMime(png), "image/png");
   assert.deepEqual(parsePngDimensions(png), { width: OG_WIDTH, height: OG_HEIGHT });
+});
+
+test("博客发布严格限定在 blog/（兼容 博客/）目录，识别 index.md 首页与 draft 刹车", () => {
+  assert.equal(inSiteFolder("blog/hello.md", "blog"), true);
+  assert.equal(inSiteFolder("博客/2026/记录.md", "blog"), true);
+  assert.equal(inSiteFolder("日记/2026-12-31.md", "blog"), false);
+  assert.equal(inSiteFolder("blog/../secret.md", "blog"), false);
+  assert.equal(isSiteHomePath("blog/index.md", "blog"), true);
+  assert.equal(isSiteHomePath("博客/INDEX.md", "blog"), true);
+  assert.equal(isSiteHomePath("blog/sub/index.md", "blog"), false);
+
+  const draftFm = extractSiteFrontmatter("blog/wip.md", "---\ntitle: 未完成\ndraft: true\nslug: custom-wip\n---\n内容", "blog");
+  assert.equal(draftFm.draft, true);
+  assert.equal(draftFm.title, "未完成");
+  assert.equal(draftFm.slug, "custom-wip");
+
+  assert.equal(validSiteHandle("roccen-blog"), true);
+  assert.equal(validSiteHandle("admin"), false);
+  assert.equal(validSiteHandle("a--b"), false);
+  assert.equal(validSiteHandle("ab"), false);
+});
+
+test("博客站内双链仅对当前公开目标生效，隐藏或越界目标自动降级为纯文本", () => {
+  const snap = siteNoteContent("第一篇", "参考 [[第二篇|下篇]] 与 [[私密笔记]] 以及 `[[代码里]]`", (target) =>
+    target === "第二篇" ? "note-2" : null,
+  );
+  const visible = resolveSiteContentLinks(snap, "/b/roccen", new Map([["note-2", "second-post"]]));
+  assert.match(visible.blocks[0].text, /\[下篇\]\(\/b\/roccen\/second-post\)/);
+  assert.ok(visible.blocks[0].text.includes("私密笔记"));
+  assert.doesNotMatch(visible.blocks[0].text, /ardelva-site|ARDELVA_SITE_REF/);
+
+  // 目标后来被设为隐藏或下架：无需重新发布当前文章，立即降级为纯文本
+  const hidden = resolveSiteContentLinks(snap, "/b/roccen", new Map());
+  assert.doesNotMatch(hidden.blocks[0].text, /\/b\/roccen\/second-post/);
+  assert.ok(hidden.blocks[0].text.includes("下篇"));
 });

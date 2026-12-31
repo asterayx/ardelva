@@ -10,6 +10,12 @@ import type { OrgRole, OrgSummary, PendingInvite } from "./model";
 import { call, normEmail, orgStub, randomId } from "./stubs";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
+const RESERVED_HANDLES = new Set([
+  "admin", "api", "app", "auth", "blog", "docs", "help", "home", "index",
+  "l", "b", "d", "f", "c", "s", "og", "org", "settings", "static", "assets",
+  "www", "support", "about", "login", "logout", "register", "new", "edit",
+  "share", "shares", "ardelva",
+]);
 
 export interface DirectoryUser { userId: string; email: string | null; emailVerified: boolean; name: string | null }
 
@@ -31,6 +37,11 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS example_orgs(org_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS creations(user_id TEXT, request_id TEXT, name TEXT, org_id TEXT, created INTEGER,
         PRIMARY KEY(user_id, request_id));
+      CREATE TABLE IF NOT EXISTS published_sites (
+        kind TEXT NOT NULL, handle TEXT NOT NULL, user_id TEXT NOT NULL, address TEXT NOT NULL, updated INTEGER NOT NULL,
+        PRIMARY KEY (kind, handle)
+      );
+      CREATE INDEX IF NOT EXISTS published_sites_owner ON published_sites(kind, user_id);
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
   }
@@ -127,6 +138,50 @@ export class Directory extends DurableObject<Env> {
         case "/internal/sync":
           this.ctx.storage.transactionSync(() => applyChanges(this.sql, b.orgId, b.changes));
           return json({ ok: true });
+        // 个人站点（博客 / 未来文档）短名全局唯一映射
+        case "/internal/site-claim": {
+          const kind = String(b.kind ?? "").trim().toLowerCase();
+          const handle = String(b.handle ?? "").trim().toLowerCase();
+          const userId = String(b.userId ?? "").trim();
+          const address = String(b.address ?? "").trim();
+          if (!/^[a-z]{2,16}$/.test(kind) || !userId || !/^[0-9a-f]{64}$/.test(address)) {
+            return json({ error: "无效请求" }, 400);
+          }
+          if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(handle) || handle.includes("--") || RESERVED_HANDLES.has(handle)) {
+            return json({ error: "站点短名需为 3 至 32 位小写字母、数字或连字符，且不能使用保留词" }, 400);
+          }
+          const ok = this.ctx.storage.transactionSync(() => {
+            const existing = this.sql.exec<{ user_id: string }>(
+              "SELECT user_id FROM published_sites WHERE kind = ? AND handle = ?",
+              kind,
+              handle,
+            ).toArray()[0];
+            if (existing && existing.user_id !== userId) return false;
+            this.sql.exec("DELETE FROM published_sites WHERE kind = ? AND user_id = ? AND handle != ?", kind, userId, handle);
+            this.sql.exec(
+              "INSERT INTO published_sites (kind, handle, user_id, address, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind, handle) DO UPDATE SET address = excluded.address, updated = excluded.updated",
+              kind,
+              handle,
+              userId,
+              address,
+              Date.now(),
+            );
+            return true;
+          });
+          if (!ok) return json({ error: "这个地址已被占用，请换一个短名" }, 409);
+          return json({ handle });
+        }
+        case "/internal/site-resolve": {
+          const kind = String(b.kind ?? "").trim().toLowerCase();
+          const handle = String(b.handle ?? "").trim().toLowerCase();
+          if (!kind || !handle) return json({ error: "站点不存在" }, 404);
+          const row = this.sql.exec<{ address: string; user_id: string }>(
+            "SELECT address, user_id FROM published_sites WHERE kind = ? AND handle = ?",
+            kind,
+            handle,
+          ).toArray()[0];
+          return row ? json({ address: row.address, userId: row.user_id }) : json({ error: "站点不存在" }, 404);
+        }
       }
       return json({ error: "接口不存在" }, 404);
     } catch (e) {

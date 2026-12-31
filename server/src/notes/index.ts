@@ -1002,6 +1002,19 @@ export class NotesService {
     return file?.blob_key ? { kind: "file", key: file.blob_key, name: file.path.split("/").pop()! } : null;
   }
 
+  /** 列出指定根目录集合（例如 blog / 博客，未来可扩展 docs / 文档）下所有未删除的 Markdown 笔记。 */
+  siteNotes(folders: readonly string[]): { id: string; path: string; content: string; updated: number; hash: string }[] {
+    const prefixes = folders.map((f) => f.normalize("NFC").toLowerCase().replace(/^\/+|\/+$/g, "") + "/").filter((p) => p.length > 1);
+    if (!prefixes.length) return [];
+    const rows = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md'");
+    return rows
+      .filter((r) => {
+        const k = r.path_key || r.path.normalize("NFC").toLowerCase();
+        return prefixes.some((p) => k.startsWith(p));
+      })
+      .map((r) => ({ id: r.id, path: r.path, content: r.content ?? "", updated: r.mtime, hash: r.hash }));
+  }
+
   // MARK: 附件解析
 
   /// 附件的解析结果（同一内容只解析一次）

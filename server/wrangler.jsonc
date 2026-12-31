@@ -24,7 +24,7 @@
 	],
 	"workers_dev": false,
 	"preview_urls": false,
-	// 网页（web/，Vite 构建）作为静态资源由同一个 Worker 提供；/api/*、/auth/*、/l/* 先交给 Worker，其余路径找不到时回退到 index.html
+	// 网页（web/，Vite 构建）作为静态资源由同一个 Worker 提供；/api/*、/auth/*、/l/*、/b/* 先交给 Worker，其余路径找不到时回退到 index.html
 	"assets": {
 		"binding": "ASSETS",
 		"not_found_handling": "single-page-application",
@@ -32,6 +32,7 @@
 			"/api/*",
 			"/auth/*",
 			"/l/*",
+			"/b/*",
 			"/.well-known/caldav"
 		]
 	},
