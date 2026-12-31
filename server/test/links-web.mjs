@@ -102,7 +102,16 @@ try {
       return { leftOk: ir.left >= pr.left - 1, rightOk: ir.right <= pr.right + 1, width: ir.width };
     });
     assert.ok(expiryBounds && expiryBounds.leftOk && expiryBounds.rightOk && expiryBounds.width > 120);
-    assert.equal(await page.locator(".link-policy").getByRole("button", { name: "永久", exact: true }).getAttribute("aria-pressed"), "true");
+    const policyBox = page.locator("div.link-policy");
+    assert.equal(await policyBox.getByRole("button", { name: "永久", exact: true }).getAttribute("aria-pressed"), "true");
+    // 选中「7 天」后返回再进入预览，快捷按钮仍保持选中态
+    await policyBox.getByRole("button", { name: "7 天", exact: true }).click();
+    assert.equal(await policyBox.getByRole("button", { name: "7 天", exact: true }).getAttribute("aria-pressed"), "true");
+    await click("返回");
+    await click("预览分享内容");
+    await policyBox.waitFor();
+    assert.equal(await policyBox.getByRole("button", { name: "7 天", exact: true }).getAttribute("aria-pressed"), "true");
+    await policyBox.getByRole("button", { name: "永久", exact: true }).click();
     await click("创建链接");
     const url = await page.getByLabel("分享地址").inputValue();
     assert.ok(new URL(url).pathname.startsWith("/l/") && !new URL(url).hash);
@@ -171,10 +180,10 @@ try {
     await anon.getByText(/v2/).waitFor();
     // 同一浏览器刷新后：阅读人数保持 1，访问次数增至 2
     assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*2 次访问/s);
-    // 手机浏览器点微信图标优先直呼系统分享（可在系统分享面板直接点微信），不强制弹二维码
+    // 手机浏览器点微信图标优先直呼系统分享，且 360px/320px 窄屏下 6 个图标保持单行
     const mobileCtx = await browser.newContext({
       locale: "zh-CN",
-      viewport: { width: 390, height: 844 },
+      viewport: { width: 360, height: 844 },
       userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const mobileReader = await mobileCtx.newPage();
@@ -182,11 +191,66 @@ try {
       navigator.share = async (data) => { window.__shared = data; };
     });
     await mobileReader.goto(url);
+    await mobileReader.locator(".link-reshare").waitFor();
+    for (const width of [360, 320]) {
+      await mobileReader.setViewportSize({ width, height: 844 });
+      const rows = await mobileReader.evaluate(() => {
+        const btns = [...document.querySelectorAll(".link-reshare .link-reshare-btn")];
+        const tops = btns.map((el) => Math.round(el.getBoundingClientRect().top));
+        return { count: btns.length, spread: Math.max(...tops) - Math.min(...tops) };
+      });
+      assert.equal(rows.count, 6);
+      assert.ok(rows.spread <= 2, `${width}px 下转发图标不应换行（spread=${rows.spread}）`);
+    }
     await mobileReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
     const mobileShared = await mobileReader.evaluate(() => window.__shared);
     assert.equal(mobileShared?.url, url);
     assert.equal(await mobileReader.getByRole("dialog").count(), 0);
     await mobileCtx.close();
+    // iPadOS 桌面模式（Macintosh UA + MacIntel + maxTouchPoints > 1）仍应识别为移动设备并直呼系统分享
+    const ipadCtx = await browser.newContext({
+      locale: "zh-CN",
+      viewport: { width: 820, height: 1180 },
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+    });
+    const ipadReader = await ipadCtx.newPage();
+    await ipadReader.addInitScript(() => {
+      Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+      Object.defineProperty(navigator, "maxTouchPoints", { value: 5, configurable: true });
+      navigator.share = async (data) => { window.__ipadShared = data; };
+    });
+    await ipadReader.goto(url);
+    await ipadReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
+    assert.equal((await ipadReader.evaluate(() => window.__ipadShared))?.url, url);
+    assert.equal(await ipadReader.getByRole("dialog").count(), 0);
+    await ipadCtx.close();
+    // 系统分享失败且剪贴板被拒时：微信降级弹窗和行内复制都应提示失败并给出可选中的分享地址
+    const failCtx = await browser.newContext({
+      locale: "zh-CN",
+      viewport: { width: 390, height: 844 },
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    });
+    const failReader = await failCtx.newPage();
+    await failReader.addInitScript(() => {
+      navigator.share = async () => { throw new Error("NotAllowedError"); };
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async () => { throw new Error("Permission denied"); } },
+        configurable: true,
+      });
+      document.execCommand = () => false;
+    });
+    await failReader.goto(url);
+    await failReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
+    const failDialog = failReader.getByRole("dialog");
+    await failDialog.waitFor();
+    assert.equal(await failDialog.getByLabel("分享地址").inputValue(), url);
+    await failDialog.getByRole("button", { name: "复制链接" }).click();
+    await failDialog.getByRole("alert").getByText("复制失败，请手动复制").waitFor();
+    await failDialog.getByRole("button", { name: "关闭" }).click();
+    await failReader.locator(".link-reshare").getByRole("button", { name: "复制链接" }).click();
+    await failReader.locator(".link-reshare").getByRole("alert").getByText("复制失败，请手动复制").waitFor();
+    assert.equal(await failReader.locator(".link-reshare").getByLabel("分享地址").inputValue(), url);
+    await failCtx.close();
     await page.setViewportSize({ width: 1200, height: 800 });
     await settle();
     await page.goto(dev.base + "/settings");

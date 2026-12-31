@@ -50,7 +50,9 @@ function isWeChatBrowser(): boolean {
 }
 
 function isMobileBrowser(): boolean {
-  return typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 
 function hasNativeShare(): boolean {
@@ -114,10 +116,24 @@ export function ReshareBar({ url, title }: { url: string; title: string }) {
                 </details>
               </>
             )}
+            {(wechatModal === "mobile-fallback" || copyState === "failed") && (
+              <input
+                className="input"
+                aria-label={t("分享地址")}
+                readOnly
+                value={url}
+                onFocus={(e) => e.target.select()}
+              />
+            )}
             <button type="button" className="btn primary" onClick={() => void copy(url)}>
               {copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}
               {copyState === "copied" ? t("已复制") : t("复制链接")}
             </button>
+            {copyState === "failed" && (
+              <p role="alert" className="error-text">
+                {t("复制失败，请手动复制")}
+              </p>
+            )}
           </div>
         </Modal>
       )}
@@ -188,6 +204,20 @@ export function ReshareBar({ url, title }: { url: string; title: string }) {
           <span className="link-reshare-feedback" role="status">
             {t("已复制")}
           </span>
+        )}
+        {!wechatModal && copyState === "failed" && (
+          <>
+            <span className="link-reshare-feedback error" role="alert">
+              {t("复制失败，请手动复制")}
+            </span>
+            <input
+              className="input sm link-reshare-manual"
+              aria-label={t("分享地址")}
+              readOnly
+              value={url}
+              onFocus={(e) => e.target.select()}
+            />
+          </>
         )}
       </nav>
     </>

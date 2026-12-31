@@ -450,10 +450,17 @@
 .link-reshare-btn[data-copied="true"] { border-color:var(--action); background:var(--action-bg); color:var(--action); }
 .link-reshare-sep { width:1px; height:16px; background:var(--hairline); margin:0 2px; flex:none; }
 .link-reshare-feedback { color:var(--action); font-size:var(--fs-xs); font-weight:500; }
+.link-reshare-feedback.error { color:var(--danger); }
+.link-reshare-manual { flex:1 0 100%; }
+@media(max-width:380px) {
+  .link-reshare { gap:6px; }
+  .link-reshare-label { display:none; }
+}
 .link-stats { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--ink-3); font-size:var(--fs-sm); padding-top:12px; border-top:1px solid var(--hairline); }
 .link-og-panel .select { margin-top:6px; width:100%; min-width:0; }
 .link-og-preview { display:block; width:100%; height:auto; border-radius:var(--r-lg); border:1px solid var(--hairline); }
 .link-wechat-qr { display:grid; justify-items:center; gap:14px; padding:8px 0; text-align:center; }
+.link-wechat-qr .input { width:100%; }
 .link-wechat-qr details { display:grid; justify-items:center; gap:10px; }
 .link-wechat-qr summary { cursor:pointer; color:var(--ink-2); font-size:var(--fs-sm); }
 .blog-brand { text-decoration:none; color:inherit; }

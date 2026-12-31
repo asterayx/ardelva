@@ -137,9 +137,12 @@ export function ShareDialog({ target, close }: { target?: Source; close: () => v
   );
 }
 
+type ExpiryPreset = 0 | 1 | 7 | 30 | null;
+
 function Policy({
   nativeCopy,
   expires,
+  expiryPreset,
   password,
   setExpires,
   setPassword,
@@ -147,16 +150,16 @@ function Policy({
 }: {
   nativeCopy?: (text: string) => void;
   expires: number;
+  expiryPreset: ExpiryPreset;
   password?: string;
-  setExpires: (n: number) => void;
+  setExpires: (n: number, preset?: ExpiryPreset) => void;
   setPassword: (s: string | undefined) => void;
   locked?: boolean;
 }) {
   const { copy, result } = useCopyFeedback();
-  const [preset, setPreset] = useState<0 | 1 | 7 | 30 | null>(() => (expires ? null : 0));
   const local = new Date(expires);
   const value = expires ? new Date(expires - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
-  const activePreset = expires === 0 ? 0 : preset;
+  const activePreset = expires === 0 ? 0 : expiryPreset;
   return (
     <div className="link-policy">
       <label className="link-policy-field">
@@ -172,8 +175,7 @@ function Policy({
             value={value}
             onChange={(e) => {
               const next = Date.parse(e.target.value) || 0;
-              setPreset(next ? null : 0);
-              setExpires(next);
+              setExpires(next, next ? null : 0);
             }}
           />
           {!value && (
@@ -190,10 +192,7 @@ function Policy({
             type="button"
             className="btn sm"
             aria-pressed={activePreset === d}
-            onClick={() => {
-              setPreset(d);
-              setExpires(d ? Date.now() + d * 86400000 : 0);
-            }}
+            onClick={() => setExpires(d ? Date.now() + d * 86400000 : 0, d)}
           >
             {d ? t("{n} 天", { n: d }) : t("永久")}
           </button>
@@ -258,7 +257,12 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   const [ogCard, setOgCard] = useState<RenderedOgCard | null>(null);
   const [policy, setPolicy] = useState<ShareMeta>();
   const [password, setPassword] = useState<string>();
-  const [expires, setExpires] = useState(0);
+  const [expires, setExpiresState] = useState(0);
+  const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>(0);
+  const setExpires = (next: number, preset: ExpiryPreset = next ? null : 0) => {
+    setExpiresState(next);
+    setExpiryPreset(preset);
+  };
   const [filter, setFilter] = useState("");
   const [qr, setQr] = useState(false);
   const [url, setUrl] = useState("");
@@ -398,7 +402,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       {policy ? (
         <>
           <strong>{policy.title}</strong>
-          <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} locked={!!policy.locked} />
+          <Policy {...{ nativeCopy, expires, expiryPreset, setExpires, password, setPassword }} locked={!!policy.locked} />
           <div className="link-actions">
             <button
               className="btn"
@@ -518,7 +522,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
           )}
           {preview.content.app && <small>{t("请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。")}</small>}
           {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {direct?t("我已核对副本内容和接收码"):t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
-          {!preview.existing && <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} />}
+          {!preview.existing && <Policy {...{ nativeCopy, expires, expiryPreset, setExpires, password, setPassword }} />}
           <div className="link-actions">
             <button
               className="btn"
