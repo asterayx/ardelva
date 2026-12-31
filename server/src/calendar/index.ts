@@ -51,6 +51,8 @@ export interface CalendarDeps {
   pushReachable?(): boolean;
   /// 账号的界面语言（工具结果、确认卡片给用户看的文字）
   lang?(): Lang;
+  /// 删除日程后清理关联的空会议记录等衍生状态
+  onEventDeleted?(eventKeys: string[]): void;
 }
 
 export interface CalAccount {
@@ -903,7 +905,13 @@ export class CalendarService {
 
   async remove(id: string, opt: { scope?: "single" | "series"; agent?: boolean; notify?: boolean } = {}): Promise<void> {
     if(id.startsWith("internal:")){
+      const { entry, key } = this.writeInternal(opt.agent).current(id);
       await this.writeInternal(opt.agent).change(id,null,opt);
+      const encodedUid = encodeURIComponent(entry.uid);
+      const meetingKey = `internal:${encodedUid}${entry.rrule ? `:${key}` : ""}`;
+      const keys = [...new Set([`cal:${meetingKey}`, `cal:${id}`, meetingKey, id])];
+      const prefix = opt.scope === "series" && entry.rrule ? `cal:internal:${encodedUid}:` : undefined;
+      this.cleanupDeletedEventMeetings(keys, prefix);
       this.d.changed();return;
     }
     const r = this.row(id);
@@ -926,8 +934,59 @@ export class CalendarService {
       await g.delete(cal.remoteId, target, target === r.ref ? r.etag : null, !!opt.notify);
     }
     this.log(opt.agent ? "助理" : "我", scope === "series" && r.recurring ? "删除整个系列" : "删除", cal.id, r.title);
+    this.cleanupDeletedEventMeetings([`cal:${id}`, id]);
     await this.syncAccount(account.id, cal.id);
     this.d.changed();
+  }
+
+  /// 日程删除后清理未录音、无转写内容的空会议记录（已有录音/导入/转写条目的保留，避免误删会议资料）
+  private cleanupDeletedEventMeetings(eventKeys: string[], keyPrefix?: string) {
+    this.d.onEventDeleted?.(eventKeys);
+    const hasTable = (name: string) => this.sql.exec(`PRAGMA table_info(${name})`).toArray().length > 0;
+    if (!hasTable("meetings")) return;
+    const candidates: { id: string; transcript_id: string; rec_start: number | null }[] = [];
+    const seen = new Set<string>();
+    const addRows = (rows: { id: string; transcript_id: string; rec_start: number | null }[]) => {
+      for (const row of rows) {
+        if (!seen.has(row.id)) { seen.add(row.id); candidates.push(row); }
+      }
+    };
+    if (eventKeys.length) {
+      const ph = eventKeys.map(() => "?").join(",");
+      addRows(this.sql.exec<{ id: string; transcript_id: string; rec_start: number | null }>(
+        `SELECT id, transcript_id, rec_start FROM meetings WHERE event_key IN (${ph})`, ...eventKeys,
+      ).toArray());
+    }
+    if (keyPrefix) {
+      const escaped = keyPrefix.replace(/[\\%_]/g, "\\$&");
+      addRows(this.sql.exec<{ id: string; transcript_id: string; rec_start: number | null }>(
+        "SELECT id, transcript_id, rec_start FROM meetings WHERE event_key LIKE ? ESCAPE '\\'", `${escaped}%`,
+      ).toArray());
+    }
+    if (!candidates.length) return;
+    const hasChunks = hasTable("meeting_chunks");
+    const hasImports = hasTable("meeting_imports");
+    const hasLocalTranscripts = hasTable("meeting_local_transcripts");
+    const hasEnhance = hasTable("meeting_enhance");
+    const hasNotes = hasTable("notes");
+    const hasTranscriptEntry = (md: string | null | undefined) => !!md && /\*\*\[\d+:\d{2}:\d{2}\]/.test(md);
+
+    for (const m of candidates) {
+      if (m.rec_start != null) continue;
+      if (hasChunks && this.sql.exec("SELECT 1 FROM meeting_chunks WHERE meeting = ? LIMIT 1", m.id).toArray().length) continue;
+      if (hasImports && this.sql.exec("SELECT 1 FROM meeting_imports WHERE meeting = ? LIMIT 1", m.id).toArray().length) continue;
+      if (hasLocalTranscripts) {
+        const lt = this.sql.exec<{ content: string }>("SELECT content FROM meeting_local_transcripts WHERE meeting = ?", m.id).toArray()[0];
+        if (hasTranscriptEntry(lt?.content)) continue;
+      }
+      if (hasNotes && m.transcript_id) {
+        const tr = this.sql.exec<{ content: string | null }>("SELECT content FROM notes WHERE id = ? AND deleted = 0", m.transcript_id).toArray()[0];
+        if (hasTranscriptEntry(tr?.content)) continue;
+      }
+      this.sql.exec("DELETE FROM meetings WHERE id = ?", m.id);
+      if (hasEnhance) this.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", m.id);
+      if (hasLocalTranscripts) this.sql.exec("DELETE FROM meeting_local_transcripts WHERE meeting = ?", m.id);
+    }
   }
 
   /// 回复邀请

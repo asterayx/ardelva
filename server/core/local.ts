@@ -11,7 +11,7 @@ import { localHits, localTerms } from "../src/notes/deviceEvidence";
 // 和服务器不一样的地方：笔记的 id 就是路径；没有版本历史和三方合并（本机只有一个写的人，和服务器的同步由 App 的 NotesStore 做）。
 import type { NoteMeta, NoteSaveResult } from "../src/protocol";
 import {
-  baseName, isMarkdown, linkKey, normalizePath, noteTitle, parseAliases, parseIconProp, parseLinks, parseTags, pathKey,
+  baseName, isMarkdown, linkKey, normalizePath, normalizeStoredPath, noteTitle, parseAliases, parseIconProp, parseLinks, parseTags, pathKey,
 } from "../src/notes/paths";
 import {
   dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, taskUndo, undoTaskChange, type TaskUndo, type DateField, type NoteTask,
@@ -258,7 +258,7 @@ export class LocalNotes {
   private mds(): Cached[] { return this.live().filter((c) => this.kind(c.file) === "md"); }
 
   private find(ref: { id?: string | null; path?: string | null }): Cached | null {
-    const p = normalizePath(ref.id ?? ref.path ?? "");
+    const p = normalizeStoredPath(ref.id ?? ref.path ?? "");
     if (!p) return null;
     const hit = this.cache.get(p);
     if (hit) return hit;
@@ -268,7 +268,7 @@ export class LocalNotes {
   }
 
   private exists = (path: string): boolean => {
-    const p = normalizePath(path);
+    const p = normalizeStoredPath(path);
     if (!p) return false;
     const k = pathKey(p);
     for (const c of this.cache.values()) { const ck = pathKey(c.file.path); if (ck === k || ck.startsWith(k + "/")) return true; }
@@ -276,7 +276,7 @@ export class LocalNotes {
   };
 
   private under(folder: string | null | undefined, path: string): boolean {
-    const f = folder ? normalizePath(folder) : null;
+    const f = folder ? normalizeStoredPath(folder) : null;
     return !!f && pathKey(path).startsWith(pathKey(f) + "/");
   }
 
@@ -576,9 +576,10 @@ export class LocalNotes {
       }
       if (m === "PUT") {
         const b = body<{ id?: string | null; path?: string; content?: string }>();
-        const p = normalizePath(b.id ?? b.path ?? "");
+        const raw = b.id ?? b.path ?? "";
+        const p = this.find({path:raw})?.file.path ?? normalizePath(raw);
         if (!p || !isMarkdown(p)) throw new LocalError("路径不合法");
-        return this.save(this.find({ path: p })?.file.path ?? p, String(b.content ?? ""));
+        return this.save(p, String(b.content ?? ""));
       }
     }
     if (route === "/notes/today" && m === "POST") return { note: this.ensureToday() };

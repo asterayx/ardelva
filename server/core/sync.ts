@@ -10,7 +10,7 @@
 //
 // JavaScriptCore 里没有事件循环，所以写成一步一步的：每一步交出一个请求，App 发完把回答送回来（sync.start / sync.resume）。
 import type { NoteMeta, NoteSaveResult } from "../src/protocol";
-import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, isMarkdown, normalizePath, pathKey } from "../src/notes/paths";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, isMarkdown, normalizePath, normalizeStoredPath, pathKey } from "../src/notes/paths";
 import { merge3 } from "../src/notes/merge";
 import { planChanges } from "./syncPlan";
 import { host } from "./host";
@@ -173,8 +173,11 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   /// 扫描笔记库：路径 → 文件（不合规的路径不同步）
   const scan = () => {
     const m = new Map<string, SyncFile>();
+    const legacy = new Set(Object.values(state.entries).filter(e => /[\[\]]/.test(e.path)).map(e => pathKey(e.path)));
     for (const f of files.list()) {
-      const p = normalizePath(f.path);
+      // 老版本同步过的路径不能因命名规则收紧而被判定为本机删除；先按 NFC/斜杠规范化再比对。
+      const stored = normalizeStoredPath(f.path);
+      const p = stored && legacy.has(pathKey(stored)) ? stored : normalizePath(f.path);
       if (p) m.set(p, { ...f, path: p });
     }
     for (const [path,id] of Object.entries(start.state.identities ?? {})) {
@@ -553,7 +556,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
 export function forgetMissing(files: SyncFiles, state: SyncState): SyncState {
   const have = new Set<string>();
   for (const f of files.list()) {
-    const p = normalizePath(f.path);
+    const p = normalizeStoredPath(f.path);
     if (p) have.add(pathKey(p));
   }
   const entries: Record<string, SyncEntry> = {};

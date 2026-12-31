@@ -494,7 +494,7 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 .paint-head {display:flex;align-items:center;justify-content:space-between}
 @container sheet (max-width: 820px) {
   .dt-controls {display:flex;flex-wrap:wrap;gap:4px;padding:2px 0 6px}
-  .dt-controls .dt-views {max-width:100%;padding:0;order:-3;flex:1 1 170px}
+  .dt-controls .dt-views {max-width:100%;padding:0;order:-3;flex:1 0 100%}
   .dt-controls .dt-toolbar {display:contents}
   .dt-controls .dt-toolbar .dt-search {order:-2;flex:1 1 86px;margin:0}
   .dt-controls .dt-toolbar .dt-add-row {order:-1}

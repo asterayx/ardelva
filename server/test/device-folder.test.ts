@@ -47,3 +47,39 @@ test("device import creates local tables; folder operations are bounded, idempot
   assert.ok(tools.every(t=>t.where==="client" && !t.run));
   assert.ok(tools.find(t=>t.name==="folder_note_edit")!.needsApproval!({}));
 });
+
+test("#580: local transcript writes bind to an ID, never overwrite a namesake or manual edit", async () => {
+  const sql=fakeSql();
+  async function post(path:string,body:object,method="POST") {
+    const res=await deviceRequest(new Request("https://device"+path,{method,body:JSON.stringify(body)}),sql,{} as R2Bucket,()=>{},"UTC");
+    assert.equal(res.status,200,await res.clone().text());
+    return res.json<any>();
+  }
+  const path="会议/转写/周会.md";
+  const other=await post("/notes/file",{path,baseRev:0,content:"另一篇笔记"},"PUT");
+  const id=crypto.randomUUID().toUpperCase(), meeting=crypto.randomUUID();
+  const sync=(content:string)=>post("/notes/_transcript",{meeting,id,path,content});
+  const first=await sync("初稿");
+  assert.equal(first.note.id,id);
+  assert.notEqual(first.note.path,path);
+  const second=await sync("更新");
+  assert.equal(second.note.rev,first.note.rev+1);
+  await post("/notes/file",{id,path:second.note.path,baseRev:second.note.rev,content:"手动校对"},"PUT");
+  assert.equal((await sync("更新")).localEdits,false);
+  assert.equal((await sync("追加")).localEdits,true);
+  const content=(key:string)=>sql.exec<{content:string}>("SELECT content FROM notes WHERE id=?",key).one().content;
+  assert.equal(content(id),"手动校对");
+  assert.equal(content(other.note.id),"另一篇笔记");
+  // 小写 UUID 应规范化一致，且删除后后台自动同步仍拒绝复活，仅显式打开（restore:true）可恢复
+  const lowId = crypto.randomUUID().toLowerCase(), lowMeeting = crypto.randomUUID();
+  const created = await post("/notes/_transcript",{meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第一版"});
+  assert.equal(created.note.id, lowId.toUpperCase());
+  const updated = await post("/notes/_transcript",{meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第二版"});
+  assert.equal(updated.note.rev, created.note.rev + 1);
+  await post("/notes/file?id="+encodeURIComponent(created.note.id),{},"DELETE");
+  const bg = await deviceRequest(new Request("https://device/notes/_transcript",{method:"POST",body:JSON.stringify({meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第三版"})}),sql,{} as R2Bucket,()=>{},"UTC");
+  assert.equal(bg.status, 409);
+  const restored = await post("/notes/_transcript",{meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第三版",restore:true});
+  assert.equal(restored.note.id, lowId.toUpperCase());
+  assert.equal(content(lowId.toUpperCase()), "第三版");
+});

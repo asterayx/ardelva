@@ -35,7 +35,7 @@ const nm = (pkgs: string) => new RegExp(`[\\\\/]node_modules[\\\\/](?:${pkgs})[\
 
 export default defineConfig({
   plugins: [react(), cloudflare(process.env.ARDELVA_TEST_NO_INSPECTOR==="1"?{inspectorPort:false}:{}), versionFile()],
-  build: { chunkSizeWarningLimit: 1500 },
+  build: { chunkSizeWarningLimit: 1500, cssTarget: ["chrome100", "safari15"] },
   environments: {
     client: {
       build: {

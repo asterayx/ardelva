@@ -1,6 +1,6 @@
 import type { ImportResult } from "./importer";
 
-const text = (s: string) => s.replace(/[\r\n]/g, " ").replace(/[\\`*_<>\[\]]/g, "\\$&");
+const text = (s: string) => s.replace(/[\r\n]/g, " ").replace(/[\\`*<>\[\]]/g, "\\$&");
 
 /** A durable manifest, also used as the scope for the follow-up conversation.
  * Wiki links follow subsequent renames through NotesService.move(). */

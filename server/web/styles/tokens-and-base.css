@@ -245,11 +245,13 @@ input:is([type="date"], [type="time"], [type="datetime-local"]).input::-webkit-d
   text-align: left; min-height: 1.2em;
 }
 .input:focus, .textarea:focus, .select:focus { border-color: var(--action); box-shadow: 0 0 0 3px var(--focus-ring); }
+input[aria-invalid="true"], .input[aria-invalid="true"] { border-color: var(--danger); }
+input[aria-invalid="true"]:focus, .input[aria-invalid="true"]:focus { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .input:disabled, .textarea:disabled, .select:disabled { opacity: 0.55; cursor: default; }
 .textarea { resize: vertical; min-height: 90px; line-height: var(--lh-normal); }
-/* 下拉框不用系统自带的样子（各系统、各浏览器都不一样），自己画箭头；行高正常，否则 iOS 上 16px 的中文会被截掉下半截 */
+/* 下拉框不用系统自带的样子（各系统、各浏览器都不一样），自己画箭头；行高用 --lh-tight 居中且不截断 iOS 上 16px 的中文 */
 .select, select.input {
-  appearance: none; -webkit-appearance: none; line-height: normal; padding-right: 30px; text-overflow: ellipsis; cursor: pointer;
+  -webkit-appearance: none; appearance: none; line-height: var(--lh-tight); padding-block: 0; vertical-align: middle; padding-right: 30px; text-overflow: ellipsis; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23627176' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 10px center; background-size: 12px;
 }

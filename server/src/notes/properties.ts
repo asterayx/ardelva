@@ -26,7 +26,7 @@ const LIST_KEYS = new Set(["tags", "aliases", "alias", "cssclasses"]);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$/;
 const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
-const KEY = /^([^\s:#\-'"[{][^:]*?|"[^"]*"|'[^']*'):(?:[ \t]+(.*?))?[ \t]*$/;
+const KEY = /^([^\s:#\-'"[{][^:]*?|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'):(?:[ \t]+(.*?))?[ \t]*$/;
 
 function unquote(s: string): string {
   const t = s.trim();
@@ -148,7 +148,8 @@ function needsQuote(s: string): boolean {
 }
 
 const yamlString = (s: string) => (needsQuote(s) ? JSON.stringify(s) : s);
-const yamlKey = (k: string) => (/^[^\s:#\-'"[{][^:]*$/.test(k) && k === k.trim() ? k : JSON.stringify(k));
+const yamlKey = (k: string) =>
+  (k !== "" && k === k.trim() && !/^[-?:,[\]{}#&*!|>'"%@`]/.test(k) && !/[\r\n\t:#'"[\]{},&*?|>!%@`]/.test(k) ? k : JSON.stringify(k));
 
 /// 一个属性写成 YAML 行
 export function serializeProp(p: Prop): string {

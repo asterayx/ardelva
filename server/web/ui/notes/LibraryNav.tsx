@@ -6,7 +6,7 @@ import { locateTreeRow } from "./locateTreeRow";
 import { LibraryMatches } from "./LibrarySearch";
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Table2, Search, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Cloud, FolderPlus, HardDrive, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { useNotes, type NoteMeta } from "../../lib/notes";
@@ -15,7 +15,7 @@ import { useSidebar } from "../../lib/sidebar";
 import { LibraryTabs } from "./LibraryTabs";
 import { chooseLibrary, useLibrarySelection, useLibraryTab } from "../../lib/libraryNavigation";
 import { CompanyRooms, TagFolder } from "../Enterprise";
-import { HomeTree, KnowledgeTree, UnfiledTree } from "./Tree";
+import { HomeTree, KnowledgeTree, UnfiledTree, onDropTo, treeActions } from "./Tree";
 import { TagsPanel } from "./Templates";
 import { documentsOnly, useSpecialFolders } from "./special";
 import { KnowledgeShortcuts } from "./KnowledgeShortcuts";
@@ -62,6 +62,7 @@ export function LibraryNav({
   const tab = useLibraryTab();
   const [location] = useLocation();
   const [query, search] = useState("");
+  const [rootDrop, setRootDrop] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const locate = useSidebar(s => sidebar ? s.locate : undefined);
   const filter = query.trim();
@@ -88,8 +89,28 @@ export function LibraryNav({
   return (
     <div ref={root} className={sidebar ? "side-kb library-nav" : "library-nav"}>
       <div className="library-switcher library-root">
-        {sidebar && <div data-tree-key="library" className="library-heading">
+        {sidebar && <div
+          data-tree-key="library"
+          className={`library-heading${rootDrop ? " drop" : ""}`}
+          onDragOver={!org ? (e) => {
+            if (!e.dataTransfer.types.includes("application/x-note")) return;
+            e.preventDefault();
+            setRootDrop(true);
+          } : undefined}
+          onDragLeave={!org ? (e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRootDrop(false);
+          } : undefined}
+          onDrop={!org ? (e) => {
+            setRootDrop(false);
+            onDropTo(e, "", Object.values(useNotes.getState().notes), treeActions.move);
+          } : undefined}
+        >
           <LibraryChoice />
+          {!org && (
+            <button type="button" className="icon-btn sm" title={t("新建文件夹")} aria-label={t("新建文件夹")} onClick={() => treeActions.newFolder("")}>
+              <FolderPlus size={16} />
+            </button>
+          )}
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
         </div>}

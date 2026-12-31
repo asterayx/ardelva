@@ -14,10 +14,15 @@ function column(tables:TablesService,b:Binding,names:RegExp,field:"name"|"value"
     (number?c.type==="number":c.type==="text"));
 }
 
-export function catalog(tables:TablesService,b:Binding,lines?:QuoteLine[]):Product[] {
+export function catalogColumns(tables:TablesService,b:Binding) {
   const title=column(tables,b,/^(产品名称|产品名|产品|商品名称|名称|product|product name|name)$/i,"name");
   const price=column(tables,b,/^(目录价|单价|价格|售价|list price|price)$/i,"value",true);
   check(title && price,"产品表需要可见的名称文本列和目录价数字列");
+  return {title,price};
+}
+
+export function catalog(tables:TablesService,b:Binding,lines?:QuoteLine[]):Product[] {
+  const {title,price}=catalogColumns(tables,b);
   const products:Product[]=[];
   const selected=Array.isArray(lines)?new Set(lines.map(line=>line?.product)):undefined;
   const ids=selected?[...selected].filter(id=>!b.rows.length || b.rows.includes(id)):b.rows;

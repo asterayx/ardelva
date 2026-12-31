@@ -112,4 +112,5 @@ export const lightApps: Record<string,string> = {
   "前往对话": "Go to Chats",
   "前往表格": "Go to Tables",
   "前往设置 → 模型服务商": "Go to Settings → Model Providers",
+  "打开应用": "Open app",
 };

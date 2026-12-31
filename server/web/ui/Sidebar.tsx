@@ -12,10 +12,11 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { Link, useLocation } from "wouter";
 import {
   Brain, History, AlarmClock, BarChart3, Settings, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare, Users,
-  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo, Mail,
+  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo, Mail, Pencil,
   type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
+import { API, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { useMenuRow } from "./useMenuRow";
 import { useRecent } from "../lib/recent";
@@ -26,7 +27,7 @@ import { openTodayJournal, todayJournalId } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
 import { DEFAULT_WIDTH, clampWidth, modeOf, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
-import { useEscape, useFocusTrap } from "./common";
+import { Modal, errorText, toast, useConfirm, useEscape, useFocusTrap } from "./common";
 import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 import { useImStore } from "../lib/im";
@@ -267,6 +268,7 @@ function dayGroup(ts: number): string {
 
 /// 侧栏「助理」下面：最近的对话（正在运行的带脉冲点，跑完没看的带未读点），最后一行进全部对话
 function SideConversations({ activeId }: { activeId?: string }) {
+  const [, navigate] = useLocation();
   const all = useStore((s) => s.conversations);
   const pins = usePins((s) => s.items);
   // 置顶的对话单独一组放最上面，下面按天分组时不再重复
@@ -276,6 +278,42 @@ function SideConversations({ activeId }: { activeId?: string }) {
   const loaded = useStore((s) => s.listLoaded);
   const runs = useStore((s) => s.runs);
   const unread = useRunWatch((s) => s.unread);
+  const [renaming, setRenaming] = useState<{ conv: ConversationSummary; title: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
+
+  const saveRename = async () => {
+    if (!renaming || !renaming.title.trim() || busy) return;
+    setBusy(true);
+    try {
+      const nextTitle = renaming.title.trim();
+      await API.rename(renaming.conv.id, nextTitle);
+      useStore.getState().upsertConversation({ ...renaming.conv, title: nextTitle });
+      setRenaming(null);
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const removeConv = async (c: ConversationSummary) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const linked = (await API.tasks().catch(() => [])).find((task) => task.convId === c.id);
+      let pause = !!linked?.enabled;
+      const body = <>
+        {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
+        {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
+        {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={(e) => { pause = e.target.checked; }} />
+          {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
+      </>;
+      if (!(await confirm.ask(t("永久删除这个对话？"), { body, confirm: t("永久删除"), danger: true }))) return;
+      await API.remove(c.id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
+      useStore.getState().removeConversation(c.id);
+      if (c.id.toUpperCase() === activeId) navigate("/", { replace: true });
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
   const groups = useMemo(() => {
     const out: { label: string; items: typeof conversations }[] = pinned.length ? [{ label: t("已置顶"), items: pinned }] : [];
     for (const c of conversations.slice(0, CONVS)) {
@@ -292,16 +330,34 @@ function SideConversations({ activeId }: { activeId?: string }) {
         <section key={g.label}>
           <div className="side-group">{g.label}</div>
           {g.items.map((c) => (
-            <Link key={c.id} href={`/c/${c.id}`} className={`side-conv ${c.id.toUpperCase() === activeId ? "active" : ""}`}
-              title={inNote(c) ? t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path }) : c.title || t("新对话")}>
-              {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : <span className="dot-space" />}
-              <span className="side-conv-title">{c.title || t("新对话")}</span>
-              {inNote(c) && (c.subject!.kind === "table" ? <Table2 size={12} className="side-conv-note" aria-label={c.subject!.path} /> : <FileText size={12} className="side-conv-note" aria-label={noteTitle(c.subject!.path)} />)}
-            </Link>
+            <div key={c.id} className={`nav-row side-conv-row ${c.id.toUpperCase() === activeId ? "active" : ""}`}>
+              <Link href={`/c/${c.id}`} className={`side-conv ${c.id.toUpperCase() === activeId ? "active" : ""}`}
+                title={inNote(c) ? t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path }) : c.title || t("新对话")}>
+                {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : <span className="dot-space" />}
+                <span className="side-conv-title">{c.title || t("新对话")}</span>
+                {inNote(c) && (c.subject!.kind === "table" ? <Table2 size={12} className="side-conv-note" aria-label={c.subject!.path} /> : <FileText size={12} className="side-conv-note" aria-label={noteTitle(c.subject!.path)} />)}
+              </Link>
+              <span className="nav-actions side-conv-actions">
+                <RowMenu items={[
+                  { label: t("重命名"), icon: Pencil, run: () => setRenaming({ conv: c, title: c.title || "" }) },
+                  { label: t("永久删除"), icon: Trash2, danger: true, run: () => void removeConv(c) },
+                ]} />
+              </span>
+            </div>
           ))}
         </section>
       ))}
       {loaded && all.length > 0 && <Link href="/chats" className="side-more">{t("全部对话…")}</Link>}
+      {renaming && (
+        <Modal title={t("重命名")} onClose={() => { if (!busy) setRenaming(null); }} actions={<>
+          <button className="btn ghost" disabled={busy} onClick={() => setRenaming(null)}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy || !renaming.title.trim()} onClick={() => void saveRename()}>{t("保存")}</button>
+        </>}>
+          <input className="input" autoFocus disabled={busy} value={renaming.title} onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void saveRename(); } }} />
+        </Modal>
+      )}
+      {confirm.node}
     </div>
   );
 }

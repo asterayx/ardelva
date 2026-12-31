@@ -3,15 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, Calendar as CalIcon, ChevronLeft, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { formatNumber } from "../../src/tables/engine";
-import { COND_COLORS, Tables, type Column, type ColumnSummaryValue, type CondColor, type CondFormatRule, type DashboardChart, type FilterOp, type RowOut, type SummaryFn, type TableMeta, type TableView } from "../lib/tables";
+import { COND_COLORS, Tables, useTablesVersion, type Column, type ColumnSummaryValue, type CondColor, type CondFormatRule, type DashboardChart, type FilterOp, type RowOut, type SummaryFn, type TableMeta, type TableView } from "../lib/tables";
+import type { ViewResultV1 } from "../../src/views/protocol";
 import { CellView } from "./TableCells";
+import { ChartView } from "../views/ChartRenderer";
 import { DataView } from "../views/DataView";
-import { Modal } from "./common";
+import { Modal, errorText } from "./common";
 import { t, lang } from "../lib/i18n";
 import {
   applyCalendarDate,
   buildCalendarMonth,
   dashboardChartToViewSpec,
+  type DashboardViewSpec,
   evalCondFormats,
   groupTableRows,
   localTodayIso,
@@ -508,6 +511,43 @@ export function CardsView({
 
 // MARK: 仪表盘视图（Stats / Dashboard）
 
+function DashboardSearchChart({ spec }: { spec: DashboardViewSpec }) {
+  const version = useTablesVersion((s) => s.list);
+  const specJson = JSON.stringify(spec);
+  const key = `${specJson}\n${version}`;
+  const [state, setState] = useState<{ key: string; data?: ViewResultV1; error?: string }>({ key: "" });
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    setState({ key });
+    const timer = setTimeout(() => {
+      Tables.view(spec, 0)
+        .then((data) => { if (live) setState({ key, data }); })
+        .catch((e) => { if (live) setState({ key, error: t(errorText(e)) }); });
+    }, 200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [key, retry]);
+
+  const current = state.key === key ? state : null;
+  const data = current?.data;
+  const error = current?.error;
+  const title = spec.presentation.title || (data?.data.kind === "aggregate" ? data.data.chart.title : data?.source.table.name) || t("表格");
+
+  return (
+    <div className="todo-query dt-embed data-view">
+      <div className="todo-query-head"><span>{title}</span><span className="spacer" /></div>
+      {error ? (
+        <div className="todo-err" role="alert">{error}<button onClick={() => setRetry((x) => x + 1)}>{t("重试")}</button></div>
+      ) : !data ? (
+        <div className="muted">{t("正在载入…")}</div>
+      ) : data.data.kind === "aggregate" ? (
+        <ChartView data={data.data.chart} />
+      ) : null}
+    </div>
+  );
+}
+
 export function StatsView({
   table,
   view,
@@ -532,9 +572,10 @@ export function StatsView({
   const numCols = useMemo(() => columns.filter((c) => c.type === "number" || c.type === "formula").slice(0, 3), [columns]);
   const [autoSummaries, setAutoSummaries] = useState<Record<string, ColumnSummaryValue>>({});
   const kpiReqRef = useRef(0);
+  const trimmedSearch = search?.trim() || undefined;
   const filterKey = useMemo(
-    () => JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", search?.trim() ?? "", table.seq, total]),
-    [view.filters, view.filterGroups, view.match, search, table.seq, total],
+    () => JSON.stringify([view.filters, view.filterGroups ?? [], view.match ?? "all", trimmedSearch ?? "", table.seq, total]),
+    [view.filters, view.filterGroups, view.match, trimmedSearch, table.seq, total],
   );
   const missingKey = useMemo(
     () => numCols.filter((c) => !summaries[c.id]).map((c) => c.id).join(","),
@@ -549,7 +590,7 @@ export function StatsView({
       filters: view.filters,
       filterGroups: view.filterGroups,
       match: view.match,
-      search: search?.trim() || undefined,
+      search: trimmedSearch,
       summaries: spec,
     }).then((res) => {
       if (req === kpiReqRef.current) setAutoSummaries(res.summaries);
@@ -597,6 +638,20 @@ export function StatsView({
     }];
   }, [savedCharts, columns, numCols]);
 
+  const chartSpecs = useMemo(
+    () =>
+      defaultCharts.map((ch) => ({
+        chart: ch,
+        spec: dashboardChartToViewSpec(table.id, undefined, ch, table.columns, {
+          filters: view.filters,
+          filterGroups: view.filterGroups,
+          match: view.match,
+          search: trimmedSearch,
+        }),
+      })),
+    [defaultCharts, table.id, table.columns, view.filters, view.filterGroups, view.match, trimmedSearch],
+  );
+
   return (
     <div className="dt-alt-view dt-stats-view">
       <div className="dt-alt-bar">
@@ -611,19 +666,14 @@ export function StatsView({
           </div>
         ))}
       </div>
-      {defaultCharts.length === 0 ? (
+      {chartSpecs.length === 0 ? (
         <div className="dt-view-empty">
           <BarChart3 size={20} />
           <span>{t("点击「添加图表」创建仪表盘卡片。")}</span>
         </div>
       ) : (
         <div className="dt-dash-grid">
-          {defaultCharts.map((ch) => {
-            const spec = dashboardChartToViewSpec(table.id, undefined, ch, table.columns, {
-              filters: view.filters,
-              filterGroups: view.filterGroups,
-              match: view.match,
-            });
+          {chartSpecs.map(({ chart: ch, spec }) => {
             const isSaved = savedCharts.some((x) => x.id === ch.id);
             return (
               <section key={ch.id} className="dt-dash-card">
@@ -635,7 +685,7 @@ export function StatsView({
                     </button>
                   )}
                 </header>
-                <DataView source={JSON.stringify(spec)} />
+                {trimmedSearch ? <DashboardSearchChart spec={spec} /> : <DataView source={JSON.stringify(spec)} />}
               </section>
             );
           })}

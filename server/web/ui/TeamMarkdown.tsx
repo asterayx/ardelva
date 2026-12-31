@@ -5,11 +5,12 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import { Link } from "wouter";
+import { remarkCjkAutolink } from "../markdown/cjkAutolink";
 import { linkKind } from "../markdown/links";
 import { appPath } from "../lib/appPath";
 import { openTeamNote, teamEmbed } from "../lib/teamEmbed";
 
-const REMARK = [remarkGfm, remarkCjkFriendly];
+const REMARK = [remarkGfm, remarkCjkAutolink, remarkCjkFriendly];
 
 const SharedDialog = lazy(() => import("./LinkSharing").then((m) => ({ default: m.SharedDialog })));
 

@@ -69,7 +69,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
   const [events, setEvents] = useState<CalEvent[]>([]);
   const [syncedAt, setSyncedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<CalEvent | null>(null);
+  const [open, setOpen] = useState<CalEvent | NewEvent | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [help, setHelp] = useState(false);
   const [sidePanel, setSidePanel] = useState(() => !window.matchMedia("(max-width: 960px)").matches);
@@ -180,9 +180,20 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
     // 重复的、有参与人的：在详情里问删哪些、要不要通知
     if (e.recurring || (e.isOrganizer && e.attendees.length > 1 && account?.kind === "google")) { setOpen(e); return; }
     if (!(await confirm.ask(t("删除「{title}」？", { title: e.title || t("无标题") }), { body: t("会从「{calendar}」里删除。", { calendar: cal?.name ?? "" }), confirm: t("删除"), danger: true }))) return;
-    try { await CalAPI.remove(e.id, "single", false); toast(t("已删除「{title}」", { title: e.title || t("无标题") })); if (open?.id === e.id) setOpen(null); }
+    try { await CalAPI.remove(e.id, "single", false); toast(t("已删除「{title}」", { title: e.title || t("无标题") })); if (open && !("new" in open) && open.id === e.id) setOpen(null); }
     catch (x) { toast(errorText(x)); }
     loadEvents();
+  };
+
+  const openNewEvent = () => {
+    const now = Date.now();
+    let start: number;
+    if (startOfDay(now) === anchor) {
+      start = Math.ceil(now / 3600_000) * 3600_000;
+    } else {
+      try { start = wall(ymd(anchor), "09:00", clock().main); } catch { start = anchor + 9 * 3600_000; }
+    }
+    setOpen({ new: true, start, end: start + 3600_000 });
   };
 
   const eventMenu = (ev: React.MouseEvent | HTMLElement, e: CalEvent) => {
@@ -221,6 +232,7 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
     else if (key === "w") setView("week");
     else if (key === "m") setView("month");
     else if (key === "t") setAnchor(startOfDay(Date.now()));
+    else if (key === "c") openNewEvent();
     else if (key === "j" || key === "n" || key === "ArrowRight") step(1);
     else if (key === "k" || key === "p" || key === "ArrowLeft") step(-1);
     else if (key === "?") setHelp(true);
@@ -237,10 +249,10 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
 
   const side = sidePanel;
   const panel = open && setup && (
-    <EventDialog key={open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
+    <EventDialog key={"new" in open ? `new:${open.start}:${open.allDay ? 1 : 0}` : open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
       onDone={(msg) => { setOpen(null); if (msg) toast(msg); loadEvents(); loadSetup(); }} />
   );
-  const selectedId = open?.id ?? null;
+  const selectedId = open && !("new" in open) ? open.id : null;
   const today = () => setAnchor(startOfDay(Date.now()));
   const settings = () => navigate("/settings#calendar");
   const syncLabel = syncedAt ? t("上次同步 {time}", { time: formatTime(syncedAt) }) : t("同步");
@@ -312,9 +324,9 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
           )}
           {(!setup || accounts.length > 0 || dues.length > 0 || taskRange===rangeKey || compact) && (view === "month"
             ? <MonthBoard from={from} days={days} month={civil(anchor).getUTCMonth()} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
-                onOpen={setOpen} onMenu={eventMenu} onDay={openDay} onDropDue={dropDue} />
+                onOpen={setOpen} onCreate={setOpen} onMenu={eventMenu} onDay={openDay} onDropDue={dropDue} />
             : <Grid from={from} days={days} events={shown} calById={calById} dues={dues} today={todayStr} selected={selectedId}
-                onOpen={setOpen} onMenu={eventMenu} onMove={move} onDropDue={dropDue} onDay={compact ? undefined : openDay} />)}
+                onOpen={setOpen} onCreate={setOpen} onMenu={eventMenu} onMove={move} onDropDue={dropDue} onDay={compact ? undefined : openDay} />)}
         </div>
         {side && panel}
       </div>
@@ -328,8 +340,10 @@ export function CalendarPage({ compact }: { compact?: boolean }) {
 
 function ShortcutHelp({ onClose }: { onClose: () => void }) {
   const rows: [string, string][] = [
+    ["C", t("新建日程")],
     ["D / W / M", t("日 / 周 / 月视图")], ["T", t("回到今天")], ["J / K  ·  → / ←", t("下一段 / 上一段")],
-    ["Esc", t("关闭详情")], [t("拖动日程 / 底边"), t("改时间 / 改时长（可以撤销）")],
+    ["Esc", t("关闭详情")], [t("双击空白时段"), t("新建日程")],
+    [t("拖动日程 / 底边"), t("改时间 / 改时长（可以撤销）")],
     [t("右键日程"), t("加入会议、记笔记、回复、删除")], [t("拖待办到全天 / 月历"), t("改到期日")],
     ["⌘Z / Ctrl+Z", t("撤销刚才的改动")],
   ];
@@ -363,9 +377,9 @@ const hasTask = (e: React.DragEvent) => e.dataTransfer.types.includes(TASK_MIME)
 
 type Drag = { kind: "move" | "resize"; ev: CalEvent; x0: number; y0: number; dx: number; dy: number; col0: number; moved: boolean };
 
-function Grid({ from, days, events, calById, dues, today: todayStr, selected, onOpen, onMenu, onMove, onDropDue, onDay }: {
+function Grid({ from, days, events, calById, dues, today: todayStr, selected, onOpen, onCreate, onMenu, onMove, onDropDue, onDay }: {
   from: number; days: number; events: CalEvent[]; calById: Map<string, CalCalendar>; dues: TaskItem[]; today: string; selected: string | null;
-  onOpen: (e: CalEvent) => void; onMenu: (ev: React.MouseEvent, e: CalEvent) => void;
+  onOpen: (e: CalEvent) => void; onCreate?: (slot: NewEvent) => void; onMenu: (ev: React.MouseEvent, e: CalEvent) => void;
   onMove: (e: CalEvent, start: number, end: number) => void; onDropDue: (day: number, raw: string) => void;
   onDay?: (d: number) => void;
 }) {
@@ -550,6 +564,10 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
           const day = ymd(d);
           return (
             <div key={d} className={`cal-allday-cell ${dropDay === d ? "drop" : ""}`}
+              onDoubleClick={(ev) => {
+                if (!onCreate || (ev.target as HTMLElement).closest("button, .cal-chip")) return;
+                onCreate({ new: true, start: d, end: addDays(d, 1), allDay: true });
+              }}
               onDragOver={(e) => { if (hasTask(e)) { e.preventDefault(); setDropDay(d); } }} onDragLeave={() => setDropDay(null)}
               onDrop={(e) => { setDropDay(null); const raw = e.dataTransfer.getData(TASK_MIME); if (raw) { e.preventDefault(); onDropDue(d, raw); } }}>
               {list.map((e) => (
@@ -577,7 +595,16 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
             }));
             const y = (t: number) => axes[ci].position(t) * HOUR / 60;
             return (
-              <div key={d} className={`cal-col ${d === today ? "today" : ""}`}>
+              <div key={d} className={`cal-col ${d === today ? "today" : ""}`}
+                onDoubleClick={(ev) => {
+                  if (!onCreate || (ev.target as HTMLElement).closest(".cal-ev")) return;
+                  const rect = ev.currentTarget.getBoundingClientRect();
+                  const relY = Math.max(0, ev.clientY - rect.top);
+                  const mins = Math.max(0, Math.min(axis.minutes - 60, Math.floor(relY / HOUR) * 60));
+                  const choices = axis.choices(mins);
+                  const start = choices[0] ?? (d + mins * 60_000);
+                  onCreate({ new: true, start, end: start + 3600_000 });
+                }}>
                 {axes[ci].exceptions.map(slot => <div key={slot.start} className="cal-transition"
                   style={{ top: slot.start * HOUR / 60, height: slot.length * HOUR / 60 }}>
                   {slot.repeated ? t("时刻重复") : t("时刻跳过")}
@@ -622,9 +649,9 @@ function Grid({ from, days, events, calById, dues, today: todayStr, selected, on
 
 /// 铺满的月历（同 Google 日历）：格子里列出日程和到期待办，放不下的显示「还有 N 项」（点了进那一天）；
 /// 点日期进日视图，待办拖进格子改到期日
-function MonthBoard({ from, days, month, events, calById, dues, today, selected, onOpen, onMenu, onDay, onDropDue }: {
+function MonthBoard({ from, days, month, events, calById, dues, today, selected, onOpen, onCreate, onMenu, onDay, onDropDue }: {
   from: number; days: number; month: number; events: CalEvent[]; calById: Map<string, CalCalendar>; dues: TaskItem[]; today: string; selected: string | null;
-  onOpen: (e: CalEvent) => void; onMenu: (ev: React.MouseEvent, e: CalEvent) => void; onDay: (d: number) => void;
+  onOpen: (e: CalEvent) => void; onCreate?: (slot: NewEvent) => void; onMenu: (ev: React.MouseEvent, e: CalEvent) => void; onDay: (d: number) => void;
   onDropDue: (day: number, raw: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -657,6 +684,12 @@ function MonthBoard({ from, days, month, events, calById, dues, today, selected,
           const other = civil(d).getUTCMonth() !== month;
           return (
             <div key={d} className={`cal-mcell ${other ? "other" : ""} ${d === todayTs ? "today" : ""} ${drop === d ? "drop" : ""}`}
+              onDoubleClick={(ev) => {
+                if (!onCreate || (ev.target as HTMLElement).closest("button, .cal-chip")) return;
+                let start: number;
+                try { start = wall(day, "09:00", clock().main); } catch { start = d + 9 * 3600_000; }
+                onCreate({ new: true, start, end: start + 3600_000 });
+              }}
               onDragOver={(e) => { if (hasTask(e)) { e.preventDefault(); setDrop(d); } }} onDragLeave={() => setDrop(null)}
               onDrop={(e) => { setDrop(null); const raw = e.dataTransfer.getData(TASK_MIME); if (raw) { e.preventDefault(); onDropDue(d, raw); } }}>
               <button className="cal-mday" onClick={() => onDay(d)} title={t("看这一天")}>{civil(d).getUTCDate() === 1 ? fmtMonthShort(d) + " " : ""}{civil(d).getUTCDate()}</button>

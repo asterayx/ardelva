@@ -62,6 +62,13 @@ export function TeamInsights({
   }, [ask, key]);
   const max = Math.max(1, ...(summary?.groups.map((g) => Math.abs(Number(g.value))) ?? []));
   const fmt = (n: number | null) => (typeof n === "number" ? n.toLocaleString() : "—");
+  const colName = numbers.find((f) => f.id === field)?.name;
+  const metricLabel = fn === "count" || !colName
+    ? (fn === "count" ? t("行数") : fn === "sum" ? t("合计") : fn === "avg" ? t("平均值") : fn === "min" ? t("最小值") : t("最大值"))
+    : fn === "sum" ? t("{col}合计", { col: colName })
+    : fn === "avg" ? t("{col}平均", { col: colName })
+    : fn === "min" ? t("{col}最小", { col: colName })
+    : t("{col}最大", { col: colName });
   return (
     <section className="team-card">
       <div className="team-line">
@@ -107,7 +114,10 @@ export function TeamInsights({
       {summary && (
         <>
           <div className="team-line">
-            <h2>{fmt(summary.total)}</h2>
+            <div className="team-insight-total">
+              <small className="muted">{metricLabel}</small>
+              <h2>{fmt(summary.total)}</h2>
+            </div>
             <small>{t("共 {n} 行", { n: summary.count })}</small>
           </div>
           {group &&

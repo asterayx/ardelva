@@ -19,11 +19,12 @@ import { clearDictationDraft, loadDictationDraft } from "../lib/dictationSession
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
 import { ExecutionModePicker, executionModeLabel, executionModeToSend, useExecutionMode } from "./ExecutionMode";
 import { QuestionCard } from "./QuestionCard";
-import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import { API, auth, markFreshConversation, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
 import { callKey, runClock, touchedSince, useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
+import { isLocalReadTool, localReadMode } from "../lib/localRead";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
 import { runShellTool, shellExecutable } from "../lib/shellTools";
@@ -115,6 +116,7 @@ export async function sendChat(o: {
         }
       }
     }
+    if (shown === "new") markFreshConversation(convId);
     await deliver({ convId, message: msg, localEvidence: o.localEvidence, fresh: shown === "new" }, o.onAccepted);
   } catch (e) {
     failedMessage({ convId, message: msg, fresh: shown! === "new" }, e);
@@ -158,7 +160,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
         {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={e => { pause = e.target.checked; }} />
           {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
       </>;
-      if (!(await confirm.ask(t("删除这个对话？"), { body, confirm: t("删除"), danger: true }))) return;
+      if (!(await confirm.ask(t("永久删除这个对话？"), { body, confirm: t("永久删除"), danger: true }))) return;
       await API.remove(id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
       useStore.getState().removeConversation(id);
       navigate("/", { replace: true });
@@ -185,7 +187,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("删除")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("永久删除")}</button>
         </div>
       )}
       {renaming !== null && (
@@ -228,6 +230,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const retry = failed[0];
   const resend = async () => {
     for (const entry of failed) {
+      if (entry.fresh) markFreshConversation(entry.convId);
       if (!await deliver(entry)) break;
     }
   };
@@ -547,6 +550,12 @@ const MessageTools = memo(function MessageTools({ convId, m, onInsert }: { convI
       <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {m.appRun?.filename && m.role==="assistant" && <button className="icon-btn" title={m.appRun.filename} aria-label={t("下载应用成果")}
         onClick={()=>void downloadRun(m.appRun!.run).catch(e=>toast(errorText(e)))}><Download size={14}/></button>}
+      {m.appRun && m.role === "assistant" && canMakeApp() && (
+        <button className="btn ghost sm" title={t("打开应用")} aria-label={t("打开应用")}
+          onClick={() => openApps({ kind: "library", id: m.appRun!.id })}>
+          <AppWindow size={14} />{t("打开应用")}
+        </button>
+      )}
       {canMakeApp() && <button className="icon-btn" title={t("做成小应用")} aria-label={t("做成小应用")} onClick={makeApp}><AppWindow size={14}/></button>}
       <span className={`copy-status ${result}`} role="status">{result === "copied" ? t("已复制") : result === "failed" ? t("复制失败，请手动复制") : ""}</span>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
@@ -825,15 +834,49 @@ function localizeRunStatus(status: string): string {
 
 function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
-  const pending = run.pending.filter(p => !handled[callKey(run, p)] &&
-    (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
+  const [batchBusy, setBatchBusy] = useState(false);
+  const pending = run.pending.filter(p => {
+    if (handled[callKey(run, p)]) return false;
+    if (auth.localLibrary && isLocalReadTool(p.name)) {
+      return localReadMode(p.name, run.localLibraryId, auth.localLibraryId, p.confirm) === "confirm";
+    }
+    return !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) ||
+      (p.confirm && !!run.localLibraryId && run.localLibraryId === auth.localLibraryId);
+  });
+  const pendingApprovals = pending.filter((p) => p.kind === "approval");
+  const answerAll = async (approved: boolean) => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    try {
+      for (const p of pendingApprovals) {
+        const key = callKey(run, p);
+        if (useStore.getState().handled[key]) continue;
+        await API.approve(convId, p.callId, approved, p.requestId);
+        useStore.getState().markHandled(key);
+      }
+    } catch (e) {
+      toast(errorText(e));
+      void useStore.getState().loadConversation(convId).catch(() => undefined);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
   return (
     <>
+      {pendingApprovals.length >= 2 && (
+        <div className="call-card approval-batch">
+          <span className="hint">{t("共 {n} 项待确认操作", { n: pendingApprovals.length })}</span>
+          <div className="actions">
+            <button className="btn sm" disabled={batchBusy} onClick={() => void answerAll(false)}>{t("全部拒绝")}</button>
+            <button className="btn primary sm" disabled={batchBusy} onClick={() => void answerAll(true)}>{t("全部允许（{n}）", { n: pendingApprovals.length })}</button>
+          </div>
+        </div>
+      )}
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
         : p.name === "ask_user_question"
           ? <QuestionCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
-          : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
+          : <ClientCallCard library={run.localLibraryId} key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
       {showStatus && pending.length === 0 && <div className="working"><i />{liveStatus(run)}</div>}
     </>
   );
@@ -885,14 +928,15 @@ function callHint(p: PendingCall, canRun: boolean): string {
   return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
 
-function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCall; identity: string }) {
+function ClientCallCard({ convId, p, identity, library }: { library?: string; convId: string; p: PendingCall; identity: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
   const inShell = shellExecutable(p.name);
   const localNote = NotesAPI.isLocalNoteWrite(p.name);
   const localFolder = NotesAPI.isLocalFolderTool(p.name);
-  const canRun = localFolder || localNote || inShell || webExecutable.has(p.name);
+  const localRead = localReadMode(p.name, library, auth.localLibraryId, p.confirm) === "confirm";
+  const canRun = localRead || localFolder || localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError, p.requestId);
     useStore.getState().markHandled(identity);
@@ -901,7 +945,13 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
     setBusy(true);
     setError(null);
     try {
-      if (localFolder) {
+      if (localRead) {
+        const { runLocalReadTool } = await import("../lib/device");
+        if (!library || library !== auth.localLibraryId) return;
+        const text = await runLocalReadTool(p.name, p.arguments);
+        if (library !== auth.localLibraryId) return;
+        await finish(text, false);
+      } else if (localFolder) {
         await finish(await NotesAPI.runFolderTool(convId,p.requestId ?? p.callId,p.name,p.arguments),false);
       } else if (localNote) {
         await NotesAPI.saveAssistantNote(convId, p.requestId ?? p.callId, p.name, p.arguments);
@@ -913,7 +963,7 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
   const skip = async () => {
     setBusy(true);
     setError(null);
-    try { await finish(localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); }
+    try { await finish(localRead ? "用户拒绝了本机查询，请勿重试。" : localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); }
     catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   return (

@@ -536,7 +536,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/skills"><PageBoundary label={t("技能")} resetKey={location}><SkillsPage menu={menu} /></PageBoundary></Route>
           <Route path="/chats"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="list" menu={menu} /></PageBoundary></Route>
           <Route path="/chat"><PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="new" menu={menu} /></PageBoundary></Route>
-          <Route path="/translate"><LegacyTranslateLink /></Route>
+          <Route path="/translate"><PageBoundary label={t("灵感")} resetKey={location}><LegacyTranslateLink /></PageBoundary></Route>
           <Route path="/memory"><PageBoundary label={t("记忆")} resetKey={location}><MemoryPage menu={menu} /></PageBoundary></Route>
           <Route path="/plan"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
           <Route path="/plan/calendar"><PageBoundary label={t("计划")} resetKey={location}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>

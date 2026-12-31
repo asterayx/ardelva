@@ -44,3 +44,16 @@ test("an explicit history recall cannot replace an independent document query",(
   assert.equal(recallsConversation("合同中我之前用的别名是什么？"),false);
   assert.equal(recallsConversation("刚才的项目，保洁费是多少？"),false);
 });
+
+import {localReadMode} from "../web/lib/localRead";
+test("#541: automatic and confirmed local reads require the originating library",()=>{
+  for(const name of ["table_list","table_query","note_list","note_search","note_read"]){
+    for(const confirm of [false,true]){
+      assert.equal(localReadMode(name,undefined,"A",confirm),null);
+      assert.equal(localReadMode(name,"A","B",confirm),null);
+      assert.equal(localReadMode(name,"A",undefined,confirm),null);
+      assert.equal(localReadMode(name,"A","A",confirm),confirm?"confirm":"auto");
+    }
+  }
+  assert.equal(localReadMode("note_create","A","A",true),null);
+});

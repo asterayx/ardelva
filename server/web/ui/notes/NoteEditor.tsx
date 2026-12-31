@@ -369,16 +369,19 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     return active;
   };
   // 文档改动时重新解析大纲；仅光标移动时复用缓存的大纲列表，避免全篇 doc.toString() + parseStructure()
-  const reparseOutline = (view: EditorView, target?: number) => {
+  const reparseOutline = (view: EditorView, target?: number, immediate = false) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
-    outlineTimer.current = window.setTimeout(() => {
+    const run = () => {
+      outlineTimer.current = null;
       if (!cb.current.onOutline || !view.dom.isConnected) return;
       const items = parseStructure(view.state.doc.toString()).headings.map((h) => ({ level: h.level, text: h.text, from: h.from }));
       const active = computeActiveOutline(items, target ?? view.state.selection.main.head);
       outlineItemsRef.current = items;
       outlineActiveRef.current = active;
       cb.current.onOutline(items, active);
-    }, 150);
+    };
+    if (immediate) run();
+    else outlineTimer.current = window.setTimeout(run, 150);
   };
   const syncOutlineActive = (view: EditorView, target?: number) => {
     if (!cb.current.onOutline || !view.dom.isConnected) return;
@@ -761,17 +764,33 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       const view: EditorView = new EditorView({ state: EditorState.create({ doc: initial, extensions, selection: { anchor: bodyStart(initial) } }), parent: host.current });
       viewRef.current = view;
       if (suggestions.current.length) view.dispatch({ effects: setSuggestions.of(suggestions.current) });
-      reparseOutline(view);
+      reparseOutline(view, undefined, true);
       scheduleStats(view, true);
+      const readHashSub = () => {
+        const raw = typeof window !== "undefined" ? window.location.hash.replace(/^#/, "") : "";
+        if (!raw) return "";
+        try { return decodeURIComponent(raw).trim(); } catch { return raw.trim(); }
+      };
       const jumpToSub = (sub: string) => {
         const pos = subpathPos(view.state.doc.toString(), sub);
         if (pos === null) return false;
         scrollToPos(view, pos);
         return true;
       };
-      if (jumpRef.current) { const sub = jumpRef.current.sub; requestAnimationFrame(() => jumpToSub(sub)); }
+      const jumpWithSettle = (sub: string) => {
+        requestAnimationFrame(() => {
+          if (!view.dom.isConnected) return;
+          if (!jumpToSub(sub)) return;
+          window.setTimeout(() => {
+            if (!view.dom.isConnected) return;
+            const p = subpathPos(view.state.doc.toString(), sub);
+            if (p !== null) view.dispatch({ effects: EditorView.scrollIntoView(p, { y: "start", yMargin: 80 }) });
+          }, 120);
+        });
+      };
       const ps = source ? undefined : takePendingSub(note.id);
-      if (ps) requestAnimationFrame(() => jumpToSub(ps));
+      const initialSub = jumpRef.current?.sub || ps || (!source ? readHashSub() : "");
+      if (initialSub) jumpWithSettle(initialSub);
       const replaceAll = (text: string, cursor: number) => {
         const old = view.state.doc.toString();
         // 只替换变了的部分，撤销时更准确
@@ -780,6 +799,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         let b = 0;
         while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
         view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) }, selection: { anchor: Math.min(cursor, text.length) }, scrollIntoView: true });
+        reparseOutline(view, undefined, true);
         view.focus();
       };
       handle?.({
@@ -843,21 +863,35 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         },
         list: (kind) => { toggleListCommand(view, kind); view.focus(); },
         setDue: (anchor) => {
-          let l = view.state.doc.lineAt(view.state.selection.main.head);
-          if (!parseTaskLine(l.text)) {
-            // 普通列表项「- 文字」→「- [ ] 文字」；其他行前面加「- [ ] 」
-            const lm = /^(\s*)([-*+]|\d+[.)]) (?!\[.\] )/.exec(l.text);
-            const at = lm ? l.from + lm[0].length : l.from + (/^\s*/.exec(l.text)?.[0].length ?? 0);
-            view.dispatch({ changes: { from: at, insert: lm ? "[ ] " : "- [ ] " } });
-            l = view.state.doc.lineAt(view.state.selection.main.head);
+          if (view.state.readOnly) return;
+          const l = view.state.doc.lineAt(view.state.selection.main.head);
+          if (/^\s*#{1,6}\s/.test(l.text)) {
+            toast(tr("请先将光标放在待办或正文行上"));
+            return;
           }
           const cur = parseTaskLine(l.text)?.due ?? null;
           const lineNo = l.number;
-          // 还没有日期就让选择器空着（它自己会停在今天）：预先填上今天的话，点「今天」值没变、不触发 change，等于没选（#171）
+          // 先弹出可见的日期选择浮层，用户真正选中日期后再把普通行转为待办并写入 📅，取消时不改动原文
           pickDate(anchor, cur, (v) => {
+            if (view.state.readOnly || !view.dom.isConnected) return;
             const ln = view.state.doc.line(Math.min(lineNo, view.state.doc.lines));
-            if (!parseTaskLine(ln.text)) return;
-            view.dispatch({ changes: { from: ln.from, to: ln.to, insert: setTaskDate(ln.text, "due", v) }, userEvent: "input.task" });
+            if (/^\s*#{1,6}\s/.test(ln.text)) return;
+            let text = ln.text;
+            if (!parseTaskLine(text)) {
+              if (!v) return;
+              // 普通列表项「- 文字」→「- [ ] 文字」；其他行前面加「- [ ] 」
+              const lm = /^(\s*)([-*+]|\d+[.)]) (?!\[.\] )/.exec(text);
+              if (lm) {
+                text = text.slice(0, lm[0].length) + "[ ] " + text.slice(lm[0].length);
+              } else {
+                const ws = /^\s*/.exec(text)?.[0] ?? "";
+                text = ws + "- [ ] " + text.slice(ws.length);
+              }
+            }
+            const next = setTaskDate(text, "due", v);
+            if (next !== ln.text) {
+              view.dispatch({ changes: { from: ln.from, to: ln.to, insert: next }, userEvent: "input.task" });
+            }
             view.focus();
           });
         },
@@ -902,12 +936,25 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     document.addEventListener("visibilitychange", onHidden);
     const online = () => { if (draft.read()) void save(); };
     window.addEventListener("online", online);
+    const onHashChange = () => {
+      if (source || jumpRef.current) return;
+      const v = viewRef.current;
+      if (!v || !v.dom.isConnected) return;
+      const raw = window.location.hash.replace(/^#/, "");
+      if (!raw) return;
+      let sub = raw;
+      try { sub = decodeURIComponent(raw); } catch { /* keep raw */ }
+      const pos = subpathPos(v.state.doc.toString(), sub.trim());
+      if (pos !== null) scrollToPos(v, pos);
+    };
+    if (!source) window.addEventListener("hashchange", onHashChange);
     // 设置里改了「露出原文的方式」：重新排版
     const offPrefs = onPrefsChange(() => viewRef.current?.dispatch({ effects: refreshPreview.of(null) }));
     return () => {
       disposed = true;
       openEditors.set(note.id, (openEditors.get(note.id) ?? 1) - 1);
       window.removeEventListener("online", online);
+      if (!source) window.removeEventListener("hashchange", onHashChange);
       offPrefs();
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
@@ -982,7 +1029,15 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
     const view = viewRef.current;
     if (!view || !jump) return;
     const pos = subpathPos(view.state.doc.toString(), jump.sub);
-    if (pos !== null) scrollToPos(view, pos);
+    if (pos !== null) {
+      scrollToPos(view, pos);
+      const t = window.setTimeout(() => {
+        if (!view.dom.isConnected) return;
+        const p = subpathPos(view.state.doc.toString(), jump.sub);
+        if (p !== null) view.dispatch({ effects: EditorView.scrollIntoView(p, { y: "start", yMargin: 80 }) });
+      }, 120);
+      return () => clearTimeout(t);
+    }
   }, [jump?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 别处修改了这篇：没有未保存的修改就重新载入
@@ -995,6 +1050,7 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
       rev.current = n.rev;
       saved.current = content ?? "";
       replaceDoc(view, saved.current, view.state.doc.toString());
+      reparseOutline(view, undefined, true);
     }).catch(() => undefined);
   }, [live?.rev, note.id, live]);
 

@@ -8,7 +8,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { newPersonalTable } from "../lib/libraryNavigation";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, FilePlus, Table2, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
+import { AppWindow, Brain, AlarmClock, BarChart3, FilePlus, Table2, ListPlus, Settings, MessageSquare, Plus, Search, X, SquarePen, type LucideIcon } from "lucide-react";
+import { canMakeApp, openApps } from "../lib/lightApps";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useMenuRow, type MenuRow as Row } from "./useMenuRow";
@@ -110,6 +111,11 @@ function MobileMenuLists({ location, go }: { location: string; go: (href: string
           <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
         ))}
       </div>
+      {canMakeApp() && (
+        <button className="mmenu-row" onClick={() => { useSidebar.getState().setDrawer(false); openApps(); }}>
+          <AppWindow size={20} strokeWidth={1.6} /><span>{t("我的应用")}</span>
+        </button>
+      )}
       <div className="mmenu-label" role="heading" aria-level={2}>{t("最近")}</div>
       {recent.length === 0 && <p className="mmenu-empty">{t("打开过的笔记和对话会列在这里")}</p>}
       {recent.map(item)}

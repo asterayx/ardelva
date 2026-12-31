@@ -109,10 +109,10 @@ try {
   const task=await api("POST","/tasks",{title:"定时提醒",prompt:"喝水",schedule:{type:"interval",minutes:60}});
   await go("/c/"+task.convId);
   await button("更多").click();
-  await button("删除").click();
+  await button("永久删除").click();
   await modal.getByText(/定时提醒/).waitFor();
   assert.ok(await modal.getByRole("checkbox").isChecked());
-  await button("删除",modal).click();
+  await button("永久删除",modal).click();
   await modal.waitFor({state:"hidden"});
   await page.waitForURL(url=>url.pathname!=="/c/"+task.convId);
   const [paused]=await api("GET","/tasks");
@@ -127,11 +127,11 @@ try {
 
   await go("/c/"+paused.convId);
   await button("更多").click();
-  await button("删除").click();
+  await button("永久删除").click();
   await modal.waitFor();
   await api("PATCH","/tasks/"+task.id,{enabled:true});
   const stale=page.waitForResponse(r=>r.request().method()==="DELETE" && r.url().includes(paused.convId));
-  await button("删除",modal).click();
+  await button("永久删除",modal).click();
   assert.equal((await stale).status(),409);
   const readTask=async ()=>(await api("GET","/tasks")).find(t=>t.id===task.id);
   assert.equal((await readTask()).enabled,true);
@@ -202,9 +202,16 @@ try {
   await foot.locator("button").waitFor({state:"hidden"});
   await page.locator(".dt-wrap").evaluate(el=>el.scrollTop=el.scrollHeight);
   await page.getByText("合同2099",{exact:true}).waitFor();
-  const lastPage=page.waitForResponse(r=>r.url().endsWith("/query") && r.request().postDataJSON().offset===1000);
+  const deltaPage=page.waitForResponse(r=>{
+    if (!r.url().endsWith("/query")) return false;
+    const body=r.request().postDataJSON();
+    return body.offset===1000 || typeof body.since==="number";
+  });
   await api("PATCH",path+"/rows/"+first.id,{values:{客户:"合同1000更新"}});
-  await lastPage;
+  const deltaRes=await deltaPage;
+  assert.equal(deltaRes.status(),200);
+  const deltaBody=await deltaRes.json();
+  if (deltaBody.positions) assert.ok(deltaBody.rows.some(r=>r.id===first.id && Object.values(r.values ?? {}).includes("合同1000更新")));
   await page.getByText("合同2099",{exact:true}).waitFor();
   assert.ok(await page.locator(".dt-wrap").evaluate(el=>el.scrollTop>0));
   await page.route("**/query",r=>r.fulfill({status:503,json:{error:"offline"}}));

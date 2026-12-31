@@ -24,7 +24,7 @@ export interface ListLine {
   contentCol: number;
 }
 
-const LIST_RE = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))([ \t]+)(\[[^\]]\](?:[ \t]+|$))?/;
+const LIST_RE = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))(?:([ \t]+)(\[[^\]]\](?:[ \t]+|$))?|$)/;
 const HR_RE = /^[ \t]*([-*_])([ \t]*\1){2,}[ \t]*$/;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 
@@ -47,8 +47,8 @@ export function parseListLine(text: string): ListLine | null {
   const indent = columns(m[1]);
   const markerEnd = m[1].length + (m[2] ? 1 : m[3].length + 1);
   const markCol = columns(text.slice(m[1].length, markerEnd), indent);
-  // 标记后面超过 4 个空格时算作缩进代码，正文从标记后一个空格开始
-  const spaceCols = columns(m[5], markCol) - markCol;
+  // 标记后面超过 4 个空格时算作缩进代码，正文从标记后一个空格开始；行尾只有裸标记（如 "-" / "1."）按 1 格计算
+  const spaceCols = m[5] ? columns(m[5], markCol) - markCol : 1;
   const contentCol = markCol + (spaceCols > 4 ? 1 : spaceCols);
   return {
     indent,

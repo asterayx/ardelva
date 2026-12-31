@@ -112,11 +112,11 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
         <div className="page-inner">
           <div className="stats-heading">
             <div style={{ flex: 1 }}><h1 className="page-title">{t("运行统计")}</h1><p className="page-sub">{t("按本账号的任务统计，包含任务中调用组织模型的步骤。空间助理仅在使用组织模型时计入组织用量。")}</p></div>
-            <div className="segmented" style={{ marginBottom: 22 }}>
-              {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setPeriod(periodFor(d))}>{t("{n} 天", { n: d })}</button>)}
+            <div className="segmented" role="group" aria-label={t("统计周期")} style={{ marginBottom: 22 }}>
+              {[7, 30].map((d) => <button key={d} aria-pressed={days === d} className={days === d ? "on" : ""} onClick={() => setPeriod(periodFor(d))}>{t("{n} 天", { n: d })}</button>)}
             </div>
           </div>
-          {loading && <p role="status">{t("正在加载…")}</p>}
+          {loading && !tot && <p role="status">{t("正在加载…")}</p>}
           {failed.length > 0 && <div role="alert" className="error-text">{failed.join(" · ")}
             <button className="btn sm" onClick={() => setPeriod(periodFor(days))}>{t("重试")}</button></div>}
           {tot && (
@@ -153,6 +153,12 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               )}
             </>
           )}
+          {loading && tot && apis === null && (
+            <div className="section">
+              <div className="section-head"><h2>{t("外部 API 调用")}</h2></div>
+              <p className="hint" role="status">{t("正在加载…")}</p>
+            </div>
+          )}
           {apis && apis.length > 0 && (
             <div className="section">
               <div className="section-head">
@@ -165,23 +171,32 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                     <th>{t("服务")}</th><th className="num">{t("次数")}</th><th className="num">{t("出错")}</th><th className="num">{t("平均")}</th><th className="num">P95</th>
                     <th className="num">{t("首字节")}</th><th className="num">{t("用量")}</th>
                   </tr></thead>
-                  <tbody>{apis.map((a, i) => (
+                  <tbody>{apis.map((a, i) => {
+                    const serviceName = displayService(a.service);
+                    return (
                     <tr key={i} className="clickable" onClick={() => setApiDetail(a)}>
                       <td>
                         <button type="button" className="api-service" aria-haspopup="dialog"
-                          aria-label={[a.service, a.model, a.kind, a.note].filter(Boolean).join(" · ")}
-                          onClick={e => { e.stopPropagation(); setApiDetail(a); }}>{a.service}</button>
-                        <div className="muted" style={{ fontSize: 12 }}>{[kindLabel[a.kind] ?? a.kind, a.model, a.note && a.note !== a.service ? toolTitle(a.note) : null].filter(Boolean).join(" · ")}</div>
+                          aria-label={[serviceName, a.model, a.kind, a.note && !isInternalHost(a.note) ? a.note : null].filter(Boolean).join(" · ")}
+                          onClick={e => { e.stopPropagation(); setApiDetail(a); }}>{serviceName}</button>
+                        <div className="muted" style={{ fontSize: 12 }}>{[kindLabel[a.kind] ?? a.kind, a.model, a.note && a.note !== a.service && !isInternalHost(a.note) ? toolTitle(a.note) : null].filter(Boolean).join(" · ")}</div>
                       </td>
                       <td className="num">{num(a.calls)}</td>
                       <td className="num" style={{ color: a.errors ? "var(--danger)" : undefined }}>{a.errors ? t("{n}（{pct}%）", { n: a.errors, pct: Math.round((a.errors / a.calls) * 100) }) : "—"}</td>
                       <td className="num">{ms(a.avgMs)}</td><td className="num">{ms(a.p95Ms)}</td><td className="num">{ms(a.avgTtfbMs)}</td>
                       <td className="num">{a.inputTokens || a.outputTokens ? `${num(a.inputTokens)} / ${num(a.outputTokens)} tok` : bytes(a.bytesIn)}</td>
                     </tr>
-                  ))}</tbody>
+                    );
+                  })}</tbody>
                 </table>
               </div>
               <p className="hint">{t("服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；云端模式下的语音识别、朗读、翻译也经过服务端，记录在这里；本机模式下手机直接调用的服务、Apple 系统识别和朗读不在这里。保留 30 天。")}</p>
+            </div>
+          )}
+          {loading && tot && sandbox === null && (
+            <div className="section">
+              <div className="section-head"><h2>{t("代码沙盒")}</h2></div>
+              <p className="hint" role="status">{t("正在加载…")}</p>
             </div>
           )}
           {sandbox && sandbox.runs > 0 && <SandboxSection s={sandbox} days={days} />}
@@ -308,6 +323,17 @@ function phaseLabel(name: string): string {
   return t(name);
 }
 
+const INTERNAL_HOST_RE = /^(?:internal|localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|\[?::1\]?)(?::\d+)?$/i;
+const isInternalHost = (host: string | undefined | null) => !!host && INTERNAL_HOST_RE.test(host.trim());
+const displayService = (service: string) => (isInternalHost(service) ? t("内置服务") : service);
+const localizeApiError = (err: string): string => {
+  const s = err.trim();
+  if (/^RequestFailed\b/i.test(s)) return t("请求失败（连接中断或服务不可达）");
+  if (/^TimeoutError\b/i.test(s)) return t("请求超时");
+  if (/^AbortError\b/i.test(s)) return t("已取消");
+  return err;
+};
+
 const kindLabel: Record<string, string> = {
   llm: t("模型"), embedding: t("向量化"), rerank: t("重排"), speech: t("语音识别"), search: t("搜索"), extract: t("网页提取"), maps: t("地图"),
   mcp: "MCP", custom: t("自定义工具"), http: t("HTTP 请求"), push: t("推送"), auth: t("登录"), sandbox: t("代码沙盒"), other: t("其他"),
@@ -326,7 +352,7 @@ function ApiCalls({ of, since, onClose }: { since: number; of: ApiServiceStats |
     return () => { current = false; };
   }, [of, since]);
   return (
-    <Modal title={of === "errors" ? t("最近出错的 API 调用") : t("{service} 的最近请求", { service: of.service })} onClose={onClose}
+    <Modal title={of === "errors" ? t("最近出错的 API 调用") : t("{service} 的最近请求", { service: displayService(of.service) })} onClose={onClose}
       actions={<button className="btn primary" onClick={onClose}>{t("完成")}</button>}>
       <div className="modal-scroll">
         {error && <p className="error-text">{error}</p>}
@@ -338,18 +364,18 @@ function ApiCalls({ of, since, onClose }: { since: number; of: ApiServiceStats |
                 <div className="row-title" style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}>
                   <span className={`chip ${c.ok ? "ok" : "danger"}`}>{c.status || t("失败")}</span>
                   <span>{formatTime(c.ts)}</span>
-                  {of === "errors" && <span className="muted">{c.service}</span>}
+                  {of === "errors" && <span className="muted">{displayService(c.service)}</span>}
                 </div>
                 <div className="row-meta">
-                  <span className="mono">{c.method} {c.host}{c.path}</span>
+                  <span className="mono">{c.method} {isInternalHost(c.host) ? `${t("内置服务")} ${c.path}` : `${c.host}${c.path}`}</span>
                 </div>
                 <div className="row-meta">
                   <span>{t("首字节 {t}", { t: ms(c.ttfbMs) })}</span><span>{t("共 {t}", { t: ms(c.durationMs) })}</span>
                   <span>↑ {bytes(c.bytesOut)} ↓ {bytes(c.bytesIn)}</span>
                   {c.inputTokens != null && <span>{num(c.inputTokens)} / {num(c.outputTokens ?? 0)} tokens{c.cacheReadTokens ? t("（缓存 {n}）", { n: num(c.cacheReadTokens) }) : ""}</span>}
-                  {c.note && <span>{toolTitle(c.note)}</span>}
+                  {c.note && !isInternalHost(c.note) && <span>{toolTitle(c.note)}</span>}
                 </div>
-                {c.error && <div className="error-text" style={{ marginTop: 4, fontSize: 12.5 }}>{c.error}</div>}
+                {c.error && <div className="error-text" style={{ marginTop: 4, fontSize: 12.5 }}>{localizeApiError(c.error)}</div>}
               </div>
             </div>
           ))}

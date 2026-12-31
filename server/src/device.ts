@@ -2,7 +2,7 @@ import {PersonalCalendar} from "./calendar/library";
 import {PlanError,zone as validZone} from "./calendar/personal";
 import {NoteError} from "./notes/errors";
 import { writeAssistantNote } from "./notes/tools";
-import { baseName, parentDir, normalizePath, pathKey } from "./notes/paths";
+import { baseName, parentDir, normalizePath, pathKey, sha256Hex } from "./notes/paths";
 import {localTerms,localHits} from "./notes/deviceEvidence";
 import {noteSettings} from "./notes/template";
 // Shared personal library engine. The browser supplies a device-only database
@@ -25,6 +25,40 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     view:async spec=>tables.view(spec), viewVersion:()=>`${tables.seq()}:${notes.seq()}`,
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
+  if (url.pathname === "/notes/_transcript" && req.method === "POST") {
+    // 绑定和正文在同一次本机事务中提交。只有本机上次写入的版本可以被转写缓冲更新。
+    const { meeting, id, path, content, restore } = await req.json<{meeting:string; id:string; path:string; content:string; restore?:boolean}>();
+    const noteId = typeof id === "string" ? id.trim().toUpperCase() : "";
+    const key = "meeting.transcript." + meeting;
+    const last = sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k=?", key).toArray()[0]?.v;
+    let existing = noteId ? notes.find({id: noteId}) : null;
+    if (existing?.deleted && restore && last?.startsWith(noteId + ":")) {
+      try {
+        await notes.restoreNote(noteId, "转写");
+        existing = notes.find({id: noteId});
+      } catch (e) {
+        if (e instanceof NoteError) return Response.json({error:e.message}, {status:e.status});
+        throw e;
+      }
+    }
+    if (existing && (existing.deleted || existing.kind !== "md" || !last || !last.startsWith(noteId + ":"))) {
+      return Response.json({error:"转写笔记已删除或绑定已变化"}, {status:409});
+    }
+    if (existing && last !== noteId + ":" + existing.hash) {
+      const changed = last !== noteId + ":" + await sha256Hex(content);
+      return Response.json({note:notes.read({id: noteId}).note, localEdits:changed});
+    }
+    try {
+      const target = existing?.path ?? (notes.occupied(path) ? notes.freePath(parentDir(path),baseName(path)) : path);
+      const {note} = await notes.saveMd({id: noteId, path:target, content, baseRev:existing?.rev ?? 0, strictRev:true}, "转写");
+      sql.exec("INSERT OR REPLACE INTO notes_meta(k,v) VALUES(?,?)", key, note.id + ":" + note.hash);
+      notes.notify();
+      return Response.json({note});
+    } catch (e) {
+      if (e instanceof NoteError) return Response.json({error:e.message}, {status:e.status});
+      throw e;
+    }
+  }
   if(url.pathname==="/notes/_events"){
     const calendar=new PersonalCalendar(sql,()=>notes,timeZone);
     try {
@@ -65,7 +99,6 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     if ((name !== "note_create" && name !== "note_append") || typeof args?.content !== "string" ||
         !args.content.trim() || typeof args.path !== "string" || !args.path.trim())
       return Response.json({error:"缺少笔记路径或正文"}, {status:400});
-    if (name === "note_append" && !args.path.endsWith(".md")) args.path += ".md";
     if (restore && name === "note_create") {
       const path = normalizePath(args.path.endsWith(".md") ? args.path : args.path + ".md");
       if (path && notes.find({path})) args.path = notes.freePath(parentDir(path), baseName(path));

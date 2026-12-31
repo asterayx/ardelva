@@ -113,8 +113,10 @@ export interface SearchOptions {
   stageTimeoutMs?: { embed: number; rerank: number };
 }
 
-/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在十几秒内返回关键词结果
-export const TOOL_SEARCH_TIMEOUT = { embed: 8000, rerank: 10000 };
+/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在几秒内返回关键词结果
+export const TOOL_SEARCH_TIMEOUT = { embed: 5000, rerank: 6000 };
+const RERANK_BREAKER_THRESHOLD = 2;
+const RERANK_BREAKER_MS = 60_000;
 
 function stageSignal(outer: AbortSignal | undefined, ms: number | undefined): AbortSignal | undefined {
   if (!ms) return outer;
@@ -259,6 +261,9 @@ export class MemoryService {
   deriveDelayMs = KNOWLEDGE.deriveDelayMs;
   /// 用户停手多久后从修改里找识别纠错（测试里改短）
   speechEditDelayMs = 180_000;
+  /// 重排连续超时熔断状态
+  private rerankTimeouts = 0;
+  private rerankOpenUntil = 0;
 
   constructor(private readonly deps: MemoryDeps) {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
@@ -612,27 +617,42 @@ export class MemoryService {
     let top = ordered.slice(0, poolSize);
 
     if (useRerank && top.length > 0) {
-      const r = await this.reranker();
-      if (r) {
-        const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
-        try {
-          if (this.invalidating.size) await this.settled();
-          const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
-          const valid = () => {
-            if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
-          };
-          const ranked = eligible.length ? await span("重排",
-            () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
-            () => `${eligible.length} 条`) : [];
-          for (const { index, score } of ranked) {
-            if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
+      if (Date.now() < this.rerankOpenUntil) {
+        degraded = (degraded ? degraded + "；" : "") + "重排服务近期多次超时，已暂时跳过重排，按融合排序返回";
+      } else {
+        const r = await this.reranker();
+        if (r) {
+          const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
+          try {
+            if (this.invalidating.size) await this.settled();
+            const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
+            const valid = () => {
+              if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
+            };
+            const ranked = eligible.length ? await span("重排",
+              () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
+              () => `${eligible.length} 条`) : [];
+            this.rerankTimeouts = 0;
+            this.rerankOpenUntil = 0;
+            for (const { index, score } of ranked) {
+              if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
+            }
+            if (ranked.length) top = orderPersonalHits(eligible,byCode,
+              !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
+          } catch (err) {
+            const timedOut = (signal?.aborted && !opts.signal?.aborted)
+              || (err instanceof Error && (err.name === "TimeoutError" || /超时/.test(err.message)));
+            if (timedOut) {
+              this.rerankTimeouts += 1;
+              if (this.rerankTimeouts >= RERANK_BREAKER_THRESHOLD) {
+                this.rerankOpenUntil = Date.now() + RERANK_BREAKER_MS;
+                this.rerankTimeouts = 0;
+              }
+            }
+            degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
+              ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
+              : `重排服务不可用（${errText(err)}）`);
           }
-          if (ranked.length) top = orderPersonalHits(eligible,byCode,
-            !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
-        } catch (err) {
-          degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
-            ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
-            : `重排服务不可用（${errText(err)}）`);
         }
       }
     }
@@ -2425,7 +2445,8 @@ export class MemoryService {
           const scope: SearchScope = (["all", "memories", "conversations", "documents"] as const).find((x) => x === s) ?? "all";
           const limit = Math.min(Math.max(Math.trunc(argNumber(args, "limit") ?? 8), 1), 20);
           const { hits, degraded } = await this.search(q, { scope, limit, signal: ctx.signal, stageTimeoutMs: TOOL_SEARCH_TIMEOUT });
-          if (hits.length === 0) return { text: "没有找到相关内容。" };
+          if (degraded) ctx.reportStatus?.(`检索已降级：${degraded}`);
+          if (hits.length === 0) return { text: degraded ? `（${degraded}）\n没有找到相关内容。` : "没有找到相关内容。" };
           const readable = hits.some(h => h.chunk?.source === "document" && h.chunk.convID === ctx.convId)
             ? { convId: ctx.convId, uploads: new Set(ctx.attachments().filter(a => isChatUpload(a, ctx.userId)).map(a => a.id)) }
             : undefined;

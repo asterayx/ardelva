@@ -705,3 +705,9 @@
 /* 团队页放在 App 里：主菜单、账号由 App 提供，侧栏只留团队的会话列表 */
 .shell.team-embed .sidebar-head, .shell.team-embed .mode-switch, .shell.team-embed .sidebar-nav, .shell.team-embed .sidebar > .conn { display: none; }
 .shell.team-embed .sidebar { padding-top: 8px; }
+
+.space-code-fallback { font-size: var(--fs-sm); color: var(--ink-2); }
+.space-code-fallback summary { color: var(--ink-2); }
+.team-insight-total { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.team-insight-total h2 { margin: 0; }
+

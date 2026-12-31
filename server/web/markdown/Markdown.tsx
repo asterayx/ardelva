@@ -17,6 +17,7 @@ import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
 import { rehypeTableCells } from "./tableCells";
 import { remarkSafeHtml } from "./safeHtml";
+import { remarkCjkAutolink } from "./cjkAutolink";
 import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
 import { linkKind } from "./links";
 import { renderMermaid } from "./mermaid";
@@ -75,7 +76,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   );
 });
 
-const REMARK = [remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks, remarkSafeHtml] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+const REMARK = [remarkGfm, remarkCjkAutolink, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks, remarkSafeHtml] as NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
 const REHYPE_PLAIN = [rehypeListNumbers, rehypeTableCells] as NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>;
 
 const Block = memo(function Block({ text, math }: { text: string; math: RehypePlugin | null }) {

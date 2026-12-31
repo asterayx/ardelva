@@ -21,6 +21,8 @@ import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
 import { probeProof } from "./originCheck";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
+import { trError, type Lang } from "./i18n";
+import { langFromAcceptLanguage } from "./notes/lang";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
 export { Directory } from "./org/directory";
@@ -28,6 +30,13 @@ export { Org } from "./org/org";
 export { OrgHub } from "./im/hub";
 export { ImRoom } from "./im/room";
 export { RetrievalShard } from "./rag/retrievalShard";
+
+export function reqLang(req: Request): Lang {
+  const hdr = req.headers.get("x-ardelva-lang")?.trim().toLowerCase();
+  if (hdr === "en" || hdr?.startsWith("en-")) return "en";
+  if (hdr === "zh" || hdr?.startsWith("zh-")) return "zh";
+  return langFromAcceptLanguage(req.headers.get("accept-language")) === "en" ? "en" : "zh";
+}
 
 const SHARE_HTML_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
@@ -344,19 +353,20 @@ export default {
       return Response.json({ ok: true });
     }
 
+    const lang = reqLang(req);
     const exchange = url.pathname === "/api/me" && req.method === "GET" && req.headers.get("x-ardelva-browser") === "1";
     if (exchange && (!req.headers.get("authorization")?.startsWith("Bearer ") ||
         (req.headers.has("origin") && req.headers.get("origin") !== url.origin) ||
         (req.headers.has("sec-fetch-site") && req.headers.get("sec-fetch-site") !== "same-origin")))
-      return Response.json({error:"登录请求无效"},{status:403});
+      return Response.json({ error: trError(lang, "登录请求无效") }, { status: 403 });
     const auth = await authenticate(req, env, url);
-    if ("error" in auth) return Response.json({ error: auth.error }, { status: auth.status });
+    if ("error" in auth) return Response.json({ error: trError(lang, auth.error) }, { status: auth.status });
 
     // 浏览器在其他标签页切换 cookie 会话后，旧页面不能把写操作投递给新账号。
     const expected = req.headers.get("x-ardelva-user");
     const socketOwner = req.headers.get("upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("expectedUser") : null;
     if ((expected !== null && expected !== encodeURIComponent(auth.userId)) || (socketOwner !== null && socketOwner !== auth.userId)) {
-      return Response.json({ error: "登录账号已切换" }, { status: 401 });
+      return Response.json({ error: trError(lang, "登录账号已切换") }, { status: 401 });
     }
     const headers = new Headers(req.headers);
     headers.delete("x-demo-read");
@@ -373,9 +383,9 @@ export default {
     const imWs = /^\/api\/o\/([^/]+)\/ws$/.exec(url.pathname);
     const imApi = /^\/api\/o\/([^/]+)\/im(?:\/(.*))?$/.exec(url.pathname);
     if (imWs || imApi) {
-      if (!imEnabled(env)) return Response.json({ error: "团队通信未启用" }, { status: 404 });
+      if (!imEnabled(env)) return Response.json({ error: trError(lang, "团队通信未启用") }, { status: 404 });
       const orgId = decodeURIComponent((imWs ?? imApi)![1]);
-      if (!ORG_ID.test(orgId)) return Response.json({ error: "组织不存在" }, { status: 404 });
+      if (!ORG_ID.test(orgId)) return Response.json({ error: trError(lang, "组织不存在") }, { status: 404 });
       const verified = await call<{
         ok: boolean;
         caller: Caller;
@@ -388,7 +398,7 @@ export default {
         { userId: auth.userId, sessionId: auth.sessionId, secret: auth.secret }
       ).catch(() => null);
       if (!verified?.ok || !verified.caller?.userId) {
-        return Response.json({ error: "登录已失效，请重新登录" }, { status: 401 });
+        return Response.json({ error: trError(lang, "登录已失效，请重新登录") }, { status: 401 });
       }
       if (verified.demoVisitor) {
         const ensured = await call<{ id: string; joined: boolean }>(
@@ -397,7 +407,7 @@ export default {
           { user: verified.caller },
         ).catch(() => null);
         if (!ensured?.joined || ensured.id !== orgId) {
-          return Response.json({ error: "组织不存在或无权访问" }, { status: 403 });
+          return Response.json({ error: trError(lang, "组织不存在或无权访问") }, { status: 403 });
         }
       }
       const fwd = new Headers(headers);
@@ -419,7 +429,7 @@ export default {
     // build. Enforce the storage boundary before forwarding any private body.
     const local = env.PERSONAL_STORAGE === "local";
     if (local && /^\/api\/(notes|tables)(?:\/|$)/.test(url.pathname)) {
-      return Response.json({error:"请使用本机个人知识库"}, {
+      return Response.json({ error: trError(lang, "请使用本机个人知识库") }, {
         status:403, headers:{"cache-control":"private, no-store"},
       });
     }
@@ -790,11 +800,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
 
   // 退出：吊销当前会话
   if (path === "/auth/logout" && req.method === "POST") {
+    const lang = reqLang(req);
     const raw = cookies(req)[COOKIE] ?? (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
     if (cookies(req)[COOKIE]) {
-      if (req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
+      if (req.headers.get("x-ardelva") !== "1") return Response.json({ error: trError(lang, "缺少请求头 x-ardelva") }, { status: 403 });
       const origin = req.headers.get("origin");
-      if (origin && origin !== url.origin) return Response.json({ error: "跨站请求被拒绝" }, { status: 403 });
+      if (origin && origin !== url.origin) return Response.json({ error: trError(lang, "跨站请求被拒绝") }, { status: 403 });
     }
     const t = await browserSession(env, raw);
     if (t) {

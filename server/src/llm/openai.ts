@@ -15,6 +15,7 @@ const learnedResponseFormatFallback = new Map<string, "schema" | "all">();
 const OPENAI_SCHEMA_BUG_RE = /invalid schema for response_format|additionalProperties.*required|must have ['"]?additionalProperties|schema.*must be/i;
 const OPENAI_RF_MENTION_RE = /response_format|json_schema|json_object|structured[_ ]output/i;
 const OPENAI_RF_UNSUPPORTED_RE = /not supported|unsupported|unrecognized|unknown|does not support|doesn't support|not allowed|invalid value|extra inputs are not permitted|unexpected keyword|cannot be used|is not a valid/i;
+const OPENAI_STREAM_REQUIRED_RE = /\bstream(?:ing)?\b.*(?:required|must|only|true|enabled)|(?:only|must|require[ds]?)\b.*\bstream(?:ing)?\b/i;
 
 function classifyOpenAIResponseFormatFallback(message: string, curType: string | undefined): "schema" | "all" | null {
   if (!curType || OPENAI_SCHEMA_BUG_RE.test(message)) return null;
@@ -49,7 +50,7 @@ export class OpenAIClient implements LLMClient {
 
   async complete(o: CompleteOptions): Promise<LLMResult> {
     const p = this.p;
-    const stream = p.stream && !o.noStream;
+    let stream = p.stream && !o.noStream;
     const settings: Record<string, any> = { model: p.model };
     if (p.maxTokens) settings.max_tokens = p.maxTokens;
     // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
@@ -84,13 +85,14 @@ export class OpenAIClient implements LLMClient {
       { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
     let resp: Response;
     let pendingFallback: "schema" | "all" | undefined;
+    let retriedWithoutRF = false;
     for (let retryRound = 0; ; retryRound++) {
       try {
         resp = await request();
         if (pendingFallback) learnedResponseFormatFallback.set(effortKey, pendingFallback);
         break;
       } catch (error) {
-        if (retryRound >= 2 || !(error instanceof LLMError) || (error.status !== 400 && error.status !== 422)) throw error;
+        if (retryRound >= 3 || !(error instanceof LLMError) || (error.status !== 400 && error.status !== 422)) throw error;
         // 1. 兼容服务只接受某几档 reasoning_effort：记下来换成最接近的一档重发
         const allowed = error.status === 400
           ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
@@ -102,7 +104,15 @@ export class OpenAIClient implements LLMClient {
           body.reasoning_effort = retryEffort;
           continue;
         }
-        // 2. 第三方网关不支持 json_schema 或 response_format：自动降级，降级请求成功后再写入缓存
+        // 2. 兼容网关要求流式响应（非流式请求被 400 拒绝）：改用流式重发
+        if (!stream && error.status === 400 && OPENAI_STREAM_REQUIRED_RE.test(error.message)) {
+          stream = true;
+          body.stream = true;
+          if (!mistral) body.stream_options = { include_usage: true };
+          continue;
+        }
+        // 3. 第三方网关不支持 json_schema 或 response_format：自动降级，明确不支持时成功后再写入缓存；
+        //    其他 400/422（非 schema 编写错误）也去掉 response_format 重试一次，避免上游文案不标准导致失败
         const curRF = body.response_format as { type?: string } | undefined;
         const nextFallback = classifyOpenAIResponseFormatFallback(error.message, curRF?.type);
         if (nextFallback) {
@@ -114,7 +124,12 @@ export class OpenAIClient implements LLMClient {
           }
           continue;
         }
-        // 3. 兼容网关不支持 tool_choice="none"：去掉 tool_choice 保留 tools，依靠注入提示要求模型直接回答
+        if (curRF && !retriedWithoutRF && !OPENAI_SCHEMA_BUG_RE.test(error.message)) {
+          retriedWithoutRF = true;
+          delete body.response_format;
+          continue;
+        }
+        // 4. 兼容网关不支持 tool_choice="none"：去掉 tool_choice 保留 tools，依靠注入提示要求模型直接回答
         if (body.tool_choice !== undefined && /tool_choice/i.test(error.message)) {
           delete body.tool_choice;
           continue;

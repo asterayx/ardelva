@@ -660,4 +660,12 @@ export const team: Record<string, string> = {
   "当前正在团队通话中": "A team call is currently in progress",
   "显示更早的 {n} 条消息": "Show {n} earlier messages",
   "{n} 条未读消息": "{n} unread messages",
+  "{col}合计": "{col} total",
+  "{col}平均": "{col} average",
+  "{col}最大": "{col} max",
+  "{col}最小": "{col} min",
+  "按空间名称搜索": "Search by space name",
+  "暂无可申请的空间": "No spaces available to request",
+  "输入空间编号": "Enter space code",
+  "重命名空间": "Rename space",
 };

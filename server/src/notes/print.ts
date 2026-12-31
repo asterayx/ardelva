@@ -13,11 +13,19 @@ const CALLOUT_NAMES: Record<string, string> = {
   fail: "失败", missing: "缺失", danger: "危险", error: "错误", bug: "缺陷", example: "示例", quote: "引用", cite: "引用",
   abstract: "摘要", summary: "摘要", tldr: "摘要", todo: "待办",
 };
-const QUERY_LANGS = new Set(["tasks", "pages", "calendar"]);
+export type QueryBlockLang = "tasks" | "pages" | "calendar";
+const QUERY_LANGS = new Set<string>(["tasks", "pages", "calendar"]);
+const QUERY_FALLBACK: Record<QueryBlockLang, string> = {
+  tasks: "（待办查询块未展开，请在应用内查看实时结果）",
+  pages: "（页面查询块未展开，请在应用内查看实时结果）",
+  calendar: "（日程查询块仅在应用内实时展示）",
+};
 export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
 
 export interface PrintSources {
   view?: (spec: ViewSpecV1) => Promise<ViewResultV1>;
+  /// 展开动态查询块（tasks / pages / calendar）；返回 Markdown 或 null（回退为提示）
+  query?: (lang: QueryBlockLang, body: string) => Promise<string | null> | string | null;
   /// 全部笔记和附件的路径（解析链接用）
   paths: string[];
   /// 读一篇笔记的内容（嵌入用）；读不到返回 null
@@ -37,8 +45,26 @@ const linkText = (target: string, alias?: string) => alias?.trim() || baseName(t
 
 export async function printableMarkdown(md: string, path: string, src: PrintSources, depth = 0): Promise<string> {
   let body = splitFrontmatter(md)[1];
-  // 查询块是应用里的动态内容，导出时去掉
-  body = body.replace(/^(```|~~~)[ \t]*(\w+)[^\n]*\n[\s\S]*?^\1[ \t]*$\n?/gm, (all, _f, lang: string) => (QUERY_LANGS.has(lang.toLowerCase()) ? "" : all));
+  // 展开查询块（tasks / pages / calendar）；未提供查询器或无法求值时给出温和提示，不默默留空标题
+  const queryRe = /^(```|~~~)[ \t]*(\w+)[^\n]*\n([\s\S]*?)^\1[ \t]*$\n?/gm;
+  let expanded = "";
+  let lastIdx = 0;
+  for (const m of body.matchAll(queryRe)) {
+    const lang = m[2].toLowerCase();
+    if (!QUERY_LANGS.has(lang)) continue;
+    const at = m.index!;
+    expanded += body.slice(lastIdx, at);
+    const qLang = lang as QueryBlockLang;
+    const result = src.query ? await src.query(qLang, m[3]) : null;
+    if (result != null) {
+      const trimmed = result.trimEnd();
+      expanded += trimmed ? trimmed + "\n\n" : "";
+    } else {
+      expanded += `> *${QUERY_FALLBACK[qLang]}*\n\n`;
+    }
+    lastIdx = at + m[0].length;
+  }
+  if (lastIdx > 0) body = expanded + body.slice(lastIdx);
   body = outsideCode(body, (t) => t
     .replace(/%%[\s\S]*?%%/g, "")
     .replace(/==([^=\n]+)==/g, "**$1**")

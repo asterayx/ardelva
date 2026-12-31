@@ -26,6 +26,12 @@ export const MAX_PATH = 300;
 /// 规范化并校验路径：NFC、用 / 分隔、不以 / 开头、没有 . / .. / 空段 / 隐藏段 / 非法字符。
 /// 不合法返回 null
 export function normalizePath(raw: string): string | null {
+  const path = normalizeStoredPath(raw);
+  return path && !/[\[\]]/.test(path) ? path : null;
+}
+
+/// 旧版允许方括号。读取旧路径时仍检查其余约束，新建和移动目标用 normalizePath。
+export function normalizeStoredPath(raw: string): string | null {
   if (typeof raw !== "string") return null;
   const p = raw.normalize("NFC").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "").trim();
   if (!p || p.length > MAX_PATH) return null;
@@ -884,7 +890,7 @@ export function parseTags(md: string): string[] {
   if (single) single.split(/[,\s]+/).forEach((t) => add(t));
   // 行首或空白后的 #，后面不是空格、不是 #（排除标题）
   const visible=stripCode(body).replace(/^([ \t]*(?:[-*+]|\d+[.)])\s+\[.\]\s+.*)$/gm,line=>line.replace(/\s#gtd\/(inbox|next|waiting|someday|reference)(?=\s|$)/g,""));
-  for (const m of visible.matchAll(/(?:^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) add(m[1]);
+  for (const m of visible.matchAll(/(?:^|[\s(（，,。：；、！？「『【《])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) add(m[1]);
   return [...tags];
   function add(t: string) {
     const v = t.trim().replace(/^["'#]+|["']+$/g, "");

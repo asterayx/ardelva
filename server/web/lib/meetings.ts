@@ -9,7 +9,10 @@ import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers 
 import { PcmCapture, createSpeechAudioContext, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
-import { t } from "./i18n";
+import { meetingNoteContent, type MeetingInfo } from "../../src/meetings/transcript";
+import { existsIn, localName } from "../../src/notes/lang";
+import { NotesAPI, safeFileName, useNotes, type NoteMeta } from "./notes";
+import { lang, t } from "./i18n";
 import { canShellSystemAudio, onShellAudio, onShellAudioEnded, registerShellBusyProvider, shellRecording, shellSystemAudio, syncShellBusy } from "./shell";
 import { toast } from "../ui/common";
 
@@ -22,6 +25,7 @@ export interface Meeting {
   notePath: string | null;
   transcriptId: string;
   transcriptPath: string | null;
+  local?: boolean;
   chunks: { pending: number; done: number; failed: number; recordedMs: number; retryable?: number };
   /// 这个会议显示不显示实时字幕：null 跟着设置
   captions?: boolean | null;
@@ -34,6 +38,13 @@ export interface Meeting {
 export interface MeetingInput {
   eventKey?: string | null;
   noteId?: string | null;
+  notePath?: string | null;
+  local?: boolean;
+  localNoteId?: string | null;
+  replaceLocalNoteId?: string;
+  localNotePath?: string | null;
+  transcriptNoteId?: string | null;
+  transcriptPath?: string | null;
   title?: string | null;
   start?: number | null;
   end?: number | null;
@@ -51,14 +62,137 @@ const qs = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]
 
 export type EnhancedNote = { content: string; noteId: string; path: string; baseRev: number; sourceHash?: string };
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const meetingFileName = (title: string) => safeFileName(title.replace(/(\d{1,2}):(\d{2})/g, "$1.$2"));
+
+function freeLocalPath(folder: string, stem: string, taken: Set<string>): string {
+  const prefix = folder ? `${folder}/` : "";
+  let candidate = `${prefix}${stem}.md`;
+  for (let i = 2; taken.has(candidate.toLowerCase()); i++) candidate = `${prefix}${stem} ${i}.md`;
+  return candidate;
+}
+
+async function prepareLocalMeetingInput(input: MeetingInput): Promise<{ payload: MeetingInput; createdLocalNoteId?: string }> {
+  if (!useNotes.getState().loaded) await useNotes.getState().refresh().catch(() => undefined);
+  const notesMap = useNotes.getState().notes;
+  const allNotes = Object.values(notesMap).filter((n) => !n.deleted);
+
+  let previous: Meeting | undefined;
+  if (input.eventKey) {
+    previous = (await MeetingsAPI.list()).find((m) => m.eventKey === input.eventKey);
+    if (previous) {
+      try {
+        const {note} = await NotesAPI.read(previous.noteId);
+        return { payload: {...input, local:true, noteId:note.id, localNoteId:note.id, localNotePath:note.path} };
+      } catch (e) {
+        if (!(e instanceof APIError && e.status === 404)) throw e;
+      }
+    }
+  }
+
+  // 已有本机笔记（例如从会议模板新建后点「开始录音」）
+  if (input.noteId) {
+    let localNote: NoteMeta | undefined = notesMap[input.noteId];
+    if (!localNote) {
+      localNote = (await NotesAPI.read(input.noteId)).note;
+    }
+    return {
+      payload: {
+        ...input,
+        local: true,
+        noteId: localNote.id,
+        localNoteId: localNote.id,
+        localNotePath: localNote.path,
+      },
+    };
+  }
+
+  // 日历日程或「临时会议」：先在本机库创建会议笔记，再把真实 noteId 和 path 交给 /api/meetings
+  const when = Number.isFinite(Number(input.start)) && input.start ? Number(input.start) : Date.now();
+  const dt = new Date(when);
+  const date = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const startHm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  const endDt = Number.isFinite(Number(input.end)) && input.end ? new Date(Number(input.end)) : null;
+  const endHm = endDt ? `${pad2(endDt.getHours())}:${pad2(endDt.getMinutes())}` : null;
+  const time = input.start && !input.allDay ? `${startHm}${endHm ? `–${endHm}` : ""}` : null;
+  const noteLang = lang === "en" ? "en" : "zh";
+  const title = (input.title ?? "").trim().slice(0, 120) || (noteLang === "en" ? `Meeting ${startHm}` : `会议 ${startHm}`);
+
+  const paths = allNotes.map((n) => n.path);
+  const taken = new Set(paths.map((p) => p.toLowerCase()));
+  const folder = localName("meetings", noteLang, existsIn(paths));
+  const trDir = localName("transcripts", noteLang, existsIn(paths), folder);
+  const safeTitle = meetingFileName(title);
+  const notePath = freeLocalPath(folder, `${date} ${safeTitle}`, taken);
+  const trPath = previous?.transcriptPath || freeLocalPath(`${folder}/${trDir}`, `${date} ${safeTitle} · ${noteLang === "en" ? "Transcript" : "转写"}`, taken);
+  const attendees = (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50);
+  const info: MeetingInfo = {
+    title,
+    date,
+    time,
+    event: input.eventKey ? title : null,
+    calendar: input.calendar?.trim() || null,
+    location: input.location?.trim() || null,
+    attendees,
+  };
+  const content = meetingNoteContent(info, trPath.replace(/\.md$/i, ""), noteLang);
+  const saved = await NotesAPI.save({ path: notePath, baseRev: 0, content, strictRev:true });
+  return {
+    createdLocalNoteId: saved.note.id,
+    payload: {
+      ...input,
+      title,
+      local: true,
+      replaceLocalNoteId: previous?.noteId,
+      noteId: saved.note.id,
+      localNoteId: saved.note.id,
+      localNotePath: saved.note.path,
+      transcriptPath: trPath,
+    },
+  };
+}
+
+/// 本机知识库模式：把服务端转写缓冲（GET /meetings/:id/transcript）同步到本机知识库的转写笔记，返回该本机笔记
+const transcriptWrites = new Map<string, Promise<NoteMeta | null>>();
+export async function syncLocalTranscript(meeting: Meeting, restore = false): Promise<NoteMeta | null> {
+  const library = auth.localLibraryId;
+  if (!library) return null;
+  const key = library + ":" + meeting.id;
+  const work = (transcriptWrites.get(key) ?? Promise.resolve()).catch(() => null).then(async () => {
+    if (library !== auth.localLibraryId) return null;
+    const r = await MeetingsAPI.transcript(meeting.id);
+    const path = (r.transcriptPath ?? meeting.transcriptPath ?? "").trim();
+    if (!path || library !== auth.localLibraryId) return null;
+    const result = await api<{note:NoteMeta; localEdits?:boolean}>("POST", "/notes/_transcript", {
+      meeting:meeting.id, id:r.transcriptId, path, content:r.transcript, ...(restore ? { restore: true } : {}),
+    });
+    if (library !== auth.localLibraryId) return null;
+    useNotes.getState().apply([result.note]);
+    if (result.localEdits) toast(t("已保留本机编辑的转写稿，未写入新转写。"), undefined, {error:true});
+    return result.note;
+  });
+  transcriptWrites.set(key, work);
+  try { return await work; }
+  finally { if (transcriptWrites.get(key) === work) transcriptWrites.delete(key); }
+}
+
 export const MeetingsAPI = {
   list: () => api<{ meetings: Meeting[] }>("GET", "/meetings").then((r) => r.meetings),
   open: async (input: MeetingInput) => {
-    const r = await api<{ meeting: Meeting; created: boolean }>("POST", "/meetings", input);
-    void useMeetings.getState().refresh();
-    return r;
+    const prepared = auth.localLibrary ? await prepareLocalMeetingInput(input) : { payload: input };
+    try {
+      const r = await api<{ meeting: Meeting; created: boolean }>("POST", "/meetings", prepared.payload);
+      void useMeetings.getState().refresh();
+      return r;
+    } catch (e) {
+      if (prepared.createdLocalNoteId) {
+        await NotesAPI.remove({ id: prepared.createdLocalNoteId }, 1).catch(() => undefined);
+      }
+      throw e;
+    }
   },
   get: (id: string) => api<{ meeting: Meeting }>("GET", `/meetings/${id}`).then((r) => r.meeting),
+  transcript: (id: string) => api<{ transcript: string; transcriptId: string; transcriptPath: string | null }>("GET", `/meetings/${id}/transcript`),
   chunk: (id: string, p: { session: string; track: Track; seq: number; at: number; start: number; duration: number }, audio: Blob) =>
     api<{ status: string }>("POST", `/meetings/${id}/chunks?${qs(p)}`, audio, { signal: AbortSignal.timeout(90_000), headers: { "content-type": audio.type || "audio/wav" } }),
   importText: (id: string, text: string) => api<{ lines: number }>("POST", `/meetings/${id}/import`, { text }),

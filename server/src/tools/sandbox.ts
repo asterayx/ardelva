@@ -224,18 +224,20 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
   ctx.signal.throwIfAborted();
 
   // 统计：每次 run_python 记一条（外部 API 调用统计里的「Cloudflare 沙盒」）
-  const stat = { start: Date.now(), prepMs: 0, cold: undefined as boolean | undefined, bytesIn: 0, bytesOut: 0, status: 0, error: null as string | null };
+  const stat = { start: Date.now(), prepMs: 0, cold: undefined as boolean | undefined, bytesIn: 0, bytesOut: 0, status: 0, error: null as string | null, scriptExitCode: null as number | null };
   try {
     return await runPythonInner();
   } catch (e) {
     if (!stat.error) { stat.status = ctx.signal.aborted ? 499 : 0; stat.error = errMsg(e).slice(0, 300); }
     throw e;
   } finally {
+    const baseNote = stat.cold === undefined ? "run_python" : stat.cold ? "冷启动" : "热启动";
+    const note = stat.scriptExitCode != null && stat.scriptExitCode !== 0 ? `${baseNote} · 脚本退出码 ${stat.scriptExitCode}` : baseNote;
     currentSink()?.record({
       ts: stat.start, kind: "sandbox", service: "Cloudflare 沙盒", model: null, method: "RUN", host: "sandbox", path: "/run_python",
       status: stat.status, ok: stat.status === 200, ttfbMs: stat.prepMs, durationMs: Date.now() - stat.start,
       bytesIn: stat.bytesIn, bytesOut: stat.bytesOut, error: stat.error, inputTokens: null, outputTokens: null, cacheReadTokens: null,
-      note: stat.cold === undefined ? "run_python" : stat.cold ? "冷启动" : "热启动",
+      note,
     });
   }
 
@@ -304,8 +306,13 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
       produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
     }
 
-    stat.status = result.timedOut ? 504 : result.exitCode === 0 ? 200 : 500;
-    if (stat.status !== 200) stat.error = result.timedOut ? `超时（${timeout} 秒）` : `退出码 ${result.exitCode}：${result.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""}`;
+    if (result.timedOut) {
+      stat.status = 504;
+      stat.error = `超时（${timeout} 秒）`;
+    } else {
+      stat.status = 200;
+      stat.scriptExitCode = result.exitCode;
+    }
 
     // 4. 组织返回给模型的文字
     const lines: string[] = [];

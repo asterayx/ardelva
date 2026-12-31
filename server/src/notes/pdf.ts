@@ -1,4 +1,4 @@
-import type { PrintSources } from "./print";
+import type { PrintSources, QueryBlockLang } from "./print";
 // 服务器导出 PDF：笔记整理成通用 Markdown（和网页同一套 print.ts），在沙盒容器里用 Chromium 打开网页端的排版页
 // （镜像里的 /opt/print-web，构建时从 dist/client 复制，见 sandbox/copy-web.mjs），paged.js 按 A4 分页后存成 PDF。
 // 容器不联网：页面、字体、脚本都从镜像里读，图片附件作为文件写进容器。网页、iOS 都调这一个接口，各端结果一致。
@@ -7,6 +7,9 @@ import { baseName } from "./paths";
 import { IMAGE_EXT, printableMarkdown, withTitle } from "./print";
 import { LOGO_TYPES, printBrand, type BrandConfig, type LogoRef, type PrintBrand } from "./brand";
 import { inSandbox, type SandboxDeps } from "../attach";
+import { PRIORITY_SIGN, runTaskQuery, type NoteTask } from "./todo";
+import { pageResultText, type PageQueryResult } from "./pages";
+import type { NoteLang } from "./lang";
 
 /// 排版页读到的数据（和 web/ui/PrintNote.tsx 的 PrintJob 一致）。brand：设置里打开了「导出 PDF 时套用品牌」时才有（Logo 是任务文件的地址）
 export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: PrintBrand }
@@ -14,9 +17,55 @@ export interface PrintJob { md: string; title: string; path: string; updated: nu
 /// 容器里给排版页用的虚拟地址（请求被 Chromium 拦下，从镜像和这次的任务目录里读文件）
 export const PRINT_ORIGIN = "https://print.local";
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_PDF_QUERY_TASKS = 200;
+
+/// 供服务端 PDF 导出展开 tasks / pages 查询块的最小笔记库接口（与 NotesService 兼容）
+export interface PrintQueryNotes {
+  allTasks(): (NoteTask & { path: string })[];
+  queryPages(src: string, self?: { path: string; content: string } | null): PageQueryResult;
+  lang?: () => NoteLang;
+}
+
+/// 为 PDF 导出构造查询块求值器：将 tasks 块展开为 Markdown 待办列表，将 pages 块展开为页面列表
+export function createPrintQuery(
+  notes: PrintQueryNotes,
+  self: { path: string; content: string },
+  today: string,
+): NonNullable<PrintSources["query"]> {
+  const lang: NoteLang = notes.lang?.() ?? "zh";
+  const en = lang === "en";
+  return (kind: QueryBlockLang, body: string) => {
+    const src = body.trim();
+    if (kind === "tasks") {
+      const r = runTaskQuery(notes.allTasks(), src, today);
+      if (!r.tasks.length) return en ? "*(No matching tasks)*" : "*（没有符合条件的待办）*";
+      const shown = r.tasks.slice(0, MAX_PDF_QUERY_TASKS);
+      const lines = shown.map((t) => {
+        const mark = t.done ? "x" : t.cancelled ? "-" : " ";
+        const due = t.due ? ` 📅 ${t.due}` : "";
+        const prio = t.priority ? ` ${PRIORITY_SIGN[t.priority]}` : "";
+        const from = t.path !== self.path ? ` — ${baseName(t.path)}` : "";
+        return `- [${mark}] ${t.text}${due}${prio}${from}`;
+      });
+      if (r.total > shown.length) {
+        lines.push(en ? `…${r.total} tasks in total, showing first ${shown.length}` : `…共 ${r.total} 条，仅展示前 ${shown.length} 条`);
+      }
+      return lines.join("\n");
+    }
+    if (kind === "pages") {
+      const r = notes.queryPages(src, self);
+      if (!r.pages.length) return en ? "*(No matching pages)*" : "*（没有符合条件的页面）*";
+      return pageResultText(r, lang);
+    }
+    return null;
+  };
+}
 
 export interface PrintSource {
   view?: PrintSources["view"];
+  query?: PrintSources["query"];
+  /// 传入 NotesService 时自动展开 tasks / pages 查询块
+  notes?: PrintQueryNotes;
   content: string;
   path: string;
   updated: number;
@@ -48,7 +97,8 @@ export async function buildPrintJob(src: PrintSource): Promise<{ job: PrintJob; 
     byPath.set(p, url);
     return url;
   };
-  const md = await printableMarkdown(src.content, src.path, { paths: src.paths, today: src.today, read: src.read, image, view: src.view });
+  const query = src.query ?? (src.notes ? createPrintQuery(src.notes, { path: src.path, content: src.content }, src.today) : undefined);
+  const md = await printableMarkdown(src.content, src.path, { paths: src.paths, today: src.today, read: src.read, image, view: src.view, query });
   const t = withTitle(md, src.path);
   // 公司的品牌（颜色、字体、Logo、页眉页脚）：设置里的品牌，浅色背景用的 Logo 写成任务文件 logo-light.<扩展名>
   let brand: PrintBrand | null = null;

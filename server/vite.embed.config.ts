@@ -41,6 +41,7 @@ export default defineConfig({
     outDir: dir("../Ardelva/Resources/WebEmbed"),
     emptyOutDir: true,
     chunkSizeWarningLimit: 3000,
+    cssTarget: ["chrome100", "safari15"],
     reportCompressedSize: false,
     rolldownOptions: {
       input: { speech: dir("./web/embed/speech.html"), replica: dir("./web/embed/replica.html"), reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html"), tables: dir("./web/embed/tables.html"), screen: dir("./web/embed/screen.html") },

@@ -178,7 +178,7 @@ export abstract class TableReader {
     return Object.keys(out).length ? out : undefined;
   }
 
-  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }): QueryResult {
+  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }): QueryResult & { tableRows: number } {
     const t = this.need(tableId);
     const eng = this.engine();
     const view = q.view ? t.views.find((v) => v.id === q.view) : null;
@@ -196,7 +196,7 @@ export abstract class TableReader {
         const summaries = summarySpec && Object.keys(summarySpec).length
           ? this.computeSummaries(t, eng, eng.select(t, {}), summarySpec)
           : undefined;
-        return {total:t.rows,rows:page.map(row=>eng.out(t,row)),...(summaries?{summaries}:{})};
+        return {total:t.rows,tableRows:t.rows,rows:page.map(row=>eng.out(t,row)),...(summaries?{summaries}:{})};
       }
     }
     // SQLite pushdown for pure stored-column filter/search/sort/pagination queries
@@ -211,7 +211,7 @@ export abstract class TableReader {
         limit,
       });
       if (pushed) {
-        return { total: pushed.total, rows: pushed.rows.map((r) => eng.out(t, r)) };
+        return { total: pushed.total, tableRows: t.rows, rows: pushed.rows.map((r) => eng.out(t, r)) };
       }
     }
     let rows = eng.select(t, {
@@ -221,7 +221,7 @@ export abstract class TableReader {
     const summaries = summarySpec && Object.keys(summarySpec).length
       ? this.computeSummaries(t, eng, rows, summarySpec)
       : undefined;
-    return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)), ...(summaries ? { summaries } : {}) };
+    return { total: rows.length, tableRows: t.rows, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)), ...(summaries ? { summaries } : {}) };
   }
 
   columnSummaries(tableId: string, q: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }): Record<string, ColumnSummaryValue> {
@@ -237,7 +237,39 @@ export abstract class TableReader {
     return this.computeSummaries(t, eng, rows, spec) ?? {};
   }
 
-  view(spec: unknown, page?: unknown) { return new ViewService(this, this.language() === 'en').execute(spec, page); }
+  view(spec: unknown, page?: unknown) {
+    let cleanSpec = spec;
+    let search = "";
+    if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+      const s = spec as Record<string, unknown>;
+      if (s.query && typeof s.query === "object" && !Array.isArray(s.query) && "search" in s.query) {
+        const q = s.query as Record<string, unknown>;
+        if (q.search !== undefined) {
+          if (typeof q.search !== "string" || q.search.length > 500) {
+            throw new ViewError("INVALID_SPEC", "query.search");
+          }
+          search = q.search.trim();
+        }
+        const { search: _search, ...restQuery } = q;
+        cleanSpec = { ...s, query: restQuery };
+      }
+    }
+    if (!search) return new ViewService(this, this.language() === "en").execute(cleanSpec, page);
+    const baseEng = this.engine();
+    const searchEng = Object.assign(Object.create(baseEng), {
+      select: (t: TableMeta, opt: Parameters<Engine["select"]>[1]) =>
+        baseEng.select(t, { ...opt, search: opt.search ?? search }),
+      matches: baseEng.matches.bind(baseEng),
+      out: baseEng.out.bind(baseEng),
+    }) as Engine;
+    const reader = Object.assign(Object.create(this), {
+      get: (id: string) => this.get(id),
+      seq: () => this.seq(),
+      summarize: (id: string, q: Parameters<TableReader["summarize"]>[1]) => this.summarize(id, q),
+      engine: () => searchEng,
+    }) as TableReader;
+    return new ViewService(reader, this.language() === "en").execute(cleanSpec, page);
+  }
   get(id: string) { const t = this.find(id); return t?.id === id ? t : null; }
   seq(): number { return 0; }
 
@@ -775,6 +807,43 @@ export class TablesService extends TableReader {
     for(const sheet of group)this.restoreSheet(sheet);
     if(book)this.relinkSheets(this.sheets(t),new Set(group.map(s=>s.id)));
     return this.need(id);
+  }
+
+  /// 永久删除回收站里的表（仅允许删已在回收站的表）
+  purgeTable(id: string): void {
+    const selected = this.d.sql.exec<TableRowDB>(
+      "SELECT *,0 AS row_count FROM tbl_tables WHERE deleted=1 AND id=?", id,
+    ).toArray()[0];
+    const t = selected && strip(this.parseTable(selected));
+    if (!t) throw new TableError("回收站里没有这张表", 404);
+    const book = t.workbook;
+    const group = book?.trashBatch
+      ? this.d.sql.exec<TableRowDB>(
+          `SELECT *,0 AS row_count FROM tbl_tables WHERE deleted=1 AND json_extract(workbook,'$.id')=?
+            AND json_extract(workbook,'$.trashBatch')=?`,
+          book.id,
+          book.trashBatch,
+        ).toArray().map((r) => strip(this.parseTable(r)))
+      : [t];
+    this.runAtomic(() => {
+      for (const sheet of group) {
+        this.d.sql.exec("DELETE FROM tbl_removed WHERE owner=?", sheet.id);
+        this.d.sql.exec("INSERT OR REPLACE INTO tbl_removed(id,owner,seq) VALUES(?,NULL,?)", sheet.id, this.nextSeq());
+        this.d.sql.exec("DELETE FROM tbl_rows WHERE table_id = ?", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_row_log WHERE table_id = ?", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_suggestions WHERE table_id = ?", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_form_submissions WHERE form_id IN (SELECT id FROM tbl_forms WHERE table_id = ?)", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_forms WHERE table_id = ?", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_automation_dedup WHERE rule_id IN (SELECT id FROM tbl_automations WHERE table_id = ?)", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_automation_logs WHERE table_id = ?", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_automations WHERE table_id = ?", sheet.id);
+        this.d.sql.exec("DELETE FROM tbl_meta WHERE k LIKE ? OR k LIKE ?", `autonum:${sheet.id}:%`, `form_day:${sheet.id}:%`);
+        this.d.sql.exec("DELETE FROM tbl_tables WHERE id = ?", sheet.id);
+        this.cache.delete(sheet.id);
+      }
+    });
+    this.metaCache = null;
+    this.d.changed(null, this.seq());
   }
 
   private relinkSheets(sheets:TableMeta[],restored:Set<string>) {
@@ -2338,6 +2407,25 @@ export class TablesService extends TableReader {
         } catch { /* 这一格不合格：丢掉 */ }
       }
       const same = (r: TableRow) => Object.entries(norm).every(([k, v]) => JSON.stringify(r.values[k] ?? null) === JSON.stringify(v));
+      // 新增建议如果标题列唯一命中了已有行，则自动转为对该行的 update（避免重复建行）
+      if (!rowId && t.columns[0] && norm[t.columns[0].id] !== undefined) {
+        const titleColId = t.columns[0].id;
+        const suggestedTitle = eng.title(t, { id: "", rev: 0, seq: 0, created: 0, mtime: 0, values: norm }).trim().toLowerCase();
+        if (suggestedTitle) {
+          const matches: TableRow[] = [];
+          for (const r of rows.values()) {
+            if (eng.title(t, r).trim().toLowerCase() === suggestedTitle) {
+              matches.push(r);
+              if (matches.length > 1) break;
+            }
+          }
+          if (matches.length === 1) {
+            rowId = matches[0].id;
+            delete vals[titleColId];
+            delete norm[titleColId];
+          }
+        }
+      }
       if (rowId) {
         // 修改：和现在一样的格不用提
         const cur = rows.get(rowId)!;
@@ -2443,6 +2531,26 @@ export class TablesService extends TableReader {
     const eng = this.engine();
     const r = this.liveRow(t.id,rowId);
     return r ? eng.out(t, r) : null;
+  }
+
+  /// 普通网格只返回变化行及其当前下标。顺序由客户端和已显示的行 ID 再核对。
+  rowDelta(tableId: string, since: number) {
+    const seq = this.seq();
+    if (!Number.isSafeInteger(since) || since < 0 || seq <= since || seq - since > 64) return null;
+    const t = this.need(tableId);
+    if (t.seq > since || t.columns.some(c => c.type === "relation" || c.type === "lookup" ||
+        c.type === "rollup" || c.type === "formula" || c.choiceRange || c.sheetOps)) return null;
+    const changed = this.d.sql.exec<RowDB>(
+      "SELECT * FROM tbl_rows WHERE table_id=? AND seq>? ORDER BY seq LIMIT 17", t.id, since,
+    ).toArray();
+    if (!changed.length || changed.length > 16 || changed.some(r => r.deleted || r.rev <= 1)) return null;
+    if (this.d.sql.exec("SELECT 1 FROM tbl_removed WHERE owner=? AND seq>? LIMIT 1", t.id, since).toArray().length) return null;
+    const eng = this.engine();
+    const positions = changed.map(r => this.d.sql.exec<{n:number}>(
+      "SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0 AND (ord,created)<(?,?)",
+      t.id, r.ord, r.created,
+    ).one().n);
+    return {seq, total:t.rows, tableRows:t.rows, positions, rows:changed.map(r => eng.out(t, parseRow(r)))};
   }
 
   /// 按 seq 增量拉取（给以后的 iOS 用）：变化的表（含删除）和行（含删除），行最多 2000 条
@@ -4113,19 +4221,8 @@ export class TablesService extends TableReader {
         throw e;
       }
     };
-    const tableArg = { type: "string", description: "表格名字或 id" };
-    const filterSchema = {
-      type: "array", description: "筛选条件（全部满足；match 为 any 时满足任一）",
-      items: {
-        type: "object",
-        properties: {
-          column: { type: "string", description: "列名" },
-          op: { type: "string", enum: FILTER_OPS, description: "eq 等于、ne 不等于、gt/gte/lt/lte 比大小（数字、日期）、contains 包含文字、not_contains、empty 为空、not_empty、in 等于其中之一（value 是数组）。多选和关联列：eq 表示含有这一项" },
-          value: { description: "比较的值。日期写 YYYY-MM-DD，也可以写 today、today-7、today+30" },
-        },
-        required: ["column", "op"],
-      },
-    };
+    const tableArg = TABLE_ARG_SCHEMA;
+    const filterSchema = TABLE_FILTER_SCHEMA;
     const parseFilters = (a: Record<string, unknown>): ViewFilter[] => {
       const raw = Array.isArray(a.filters) ? a.filters : [];
       return raw.map((f: any) => {
@@ -4169,7 +4266,7 @@ export class TablesService extends TableReader {
       {
         name: "table_list",
         description: `用户的表格（结构化数据：客户、订单、开销、库存、读书清单等，一行一条记录，列有类型）。列出全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。要在笔记里显示表格时，写一个 \`\`\`table 代码块：第一行是表格名，可以再加 view: 视图名、columns: 列1, 列2、limit: 行数。\n${empty ? "用户还没有表格。" : this.catalog()}`,
-        schema: { type: "object", properties: { table: tableArg } },
+        schema: TABLE_LIST_SCHEMA,
         where: "server",
         run: (a) => wrap(() => {
           const name = argString(a, "table");
@@ -4182,23 +4279,7 @@ export class TablesService extends TableReader {
       {
         name: "table_query",
         description: "查询表格：按条件筛选、排序，返回行（带 id，修改、删除时用）；给出 group_by 或 aggregates 时返回分组汇总（计数、求和、平均、最大最小），统计数字一律用它算。",
-        schema: {
-          type: "object",
-          properties: {
-            ids: { type: "array", items: { type: "string" }, description: "只查询或汇总指定的行 id" },
-            table: tableArg,
-            filters: filterSchema,
-            match: { type: "string", enum: ["all", "any"] },
-            search: { type: "string", description: "在所有列里搜索文字" },
-            sort: { type: "array", items: { type: "object", properties: { column: { type: "string" }, desc: { type: "boolean" } }, required: ["column"] } },
-            columns: { type: "array", items: { type: "string" }, description: "只返回这些列（默认全部）" },
-            group_by: { type: "array", items: { type: "string" }, description: "按这些列分组；日期列可以写「列名:month」按月（也可以 year、quarter、week、day）" },
-            aggregates: { type: "array", items: { type: "object", properties: { fn: { type: "string", enum: AGG_FNS }, column: { type: "string" } }, required: ["fn"] }, description: "汇总：count 不用 column；sum、avg、min、max、count_distinct、count_empty、count_filled 要 column" },
-            limit: { type: "number", description: "最多返回多少行，默认 50，最多 200" },
-            offset: { type: "number" },
-          },
-          required: ["table"],
-        },
+        schema: TABLE_QUERY_SCHEMA,
         where: "server",
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
@@ -4556,7 +4637,11 @@ export class TablesService extends TableReader {
     if (seg.length === 2) {
       if (m === "GET") return json(this.need(id));
       if (m === "PATCH") { const b = await body(); return json(this.updateTable(id, b)); }
-      if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
+      if (m === "DELETE") {
+        if (url.searchParams.get("permanent") === "1") this.purgeTable(id);
+        else this.deleteTable(id);
+        return json({ ok: true });
+      }
     }
     if (seg.length===4 && seg[2]==="choices" && m==="GET") {
       const c=needColumn(this.need(id),seg[3]);
@@ -4597,6 +4682,11 @@ export class TablesService extends TableReader {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
+      if (b.since !== undefined && !b.view && !b.ids && !b.offset && !b.search &&
+          !b.filters?.length && !b.filterGroups?.length && !b.sorts?.length && !b.summaries) {
+        const delta = this.rowDelta(id, b.since);
+        if (delta) return json(delta);
+      }
       return json({...this.query(id, { view: b.view, filters: b.filters, filterGroups: b.filterGroups, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids, summaries: b.summaries }),seq:this.seq()});
     }
     if (seg[2] === "summaries" && m === "POST") {
@@ -4760,4 +4850,56 @@ function safeJSON<T>(s: string | null | undefined, fallback: T): T {
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+}
+
+const TABLE_ARG_SCHEMA = { type: "string", description: "表格名字或 id" };
+const TABLE_FILTER_SCHEMA = {
+  type: "array", description: "筛选条件（全部满足；match 为 any 时满足任一）",
+  items: {
+    type: "object",
+    properties: {
+      column: { type: "string", description: "列名" },
+      op: { type: "string", enum: FILTER_OPS, description: "eq 等于、ne 不等于、gt/gte/lt/lte 比大小（数字、日期）、contains 包含文字、not_contains、empty 为空、not_empty、in 等于其中之一（value 是数组）。多选和关联列：eq 表示含有这一项" },
+      value: { description: "比较的值。日期写 YYYY-MM-DD，也可以写 today、today-7、today+30" },
+    },
+    required: ["column", "op"],
+  },
+};
+const TABLE_LIST_SCHEMA = { type: "object", properties: { table: TABLE_ARG_SCHEMA } };
+const TABLE_QUERY_SCHEMA = {
+  type: "object",
+  properties: {
+    ids: { type: "array", items: { type: "string" }, description: "只查询或汇总指定的行 id" },
+    table: TABLE_ARG_SCHEMA,
+    filters: TABLE_FILTER_SCHEMA,
+    match: { type: "string", enum: ["all", "any"] },
+    search: { type: "string", description: "在所有列里搜索文字" },
+    sort: { type: "array", items: { type: "object", properties: { column: { type: "string" }, desc: { type: "boolean" } }, required: ["column"] } },
+    columns: { type: "array", items: { type: "string" }, description: "只返回这些列（默认全部）" },
+    group_by: { type: "array", items: { type: "string" }, description: "按这些列分组；日期列可以写「列名:month」按月（也可以 year、quarter、week、day）" },
+    aggregates: { type: "array", items: { type: "object", properties: { fn: { type: "string", enum: AGG_FNS }, column: { type: "string" } }, required: ["fn"] }, description: "汇总：count 不用 column；sum、avg、min、max、count_distinct、count_empty、count_filled 要 column" },
+    limit: { type: "number", description: "最多返回多少行，默认 50，最多 200" },
+    offset: { type: "number" },
+  },
+  required: ["table"],
+};
+
+// 本机个人知识库（PERSONAL_STORAGE=local）的只读表格工具：由客户端直接读取本机表格，不访问服务器个人库。
+export function localTableTools(): AgentToolDef[] {
+  return [
+    {
+      name: "table_list",
+      description: "列出用户当前设备本机个人知识库中的全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。",
+      schema: TABLE_LIST_SCHEMA,
+      where: "client",
+      sideEffect: false,
+    },
+    {
+      name: "table_query",
+      description: "查询用户当前设备本机个人知识库中的表格：按条件筛选、排序，返回行；给出 group_by 或 aggregates 时返回分组汇总（计数、求和、平均、最大最小），统计数字一律用它算。",
+      schema: TABLE_QUERY_SCHEMA,
+      where: "client",
+      sideEffect: false,
+    },
+  ];
 }

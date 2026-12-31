@@ -53,6 +53,10 @@ export function indentListCommand(dir: 1 | -1) {
     const [a, b] = selectedLines(view.state);
     const next = indentList(lines, a, b, dir);
     if (!next) return false;
+    // 回车后立刻 Tab 缩进空列表项（含裸标记 `-` / `1.`）：确保标记后带空格，避免继续输入得到 `  -text`
+    if (dir > 0 && a === b && /^[ \t]*(?:[-*+]|\d+[.)])$/.test(next[a])) {
+      next[a] += " ";
+    }
     applyLines(view, lines, next, dir > 0 ? "input.indent" : "delete.dedent");
     return true;
   };
@@ -97,6 +101,21 @@ function renumberAfter(tr: Transaction) {
 
 const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false });
 
+/// 确保续写出来的新列表标记末尾带有空格，且光标位于空格之后（例如 `- `）
+function ensureTrailingListSpace(tr: Transaction): Transaction {
+  const sel = tr.state.selection.main;
+  if (!sel.empty) return tr;
+  const l = tr.state.doc.lineAt(sel.head);
+  if (sel.head !== l.to || !/^[ \t]*(?:[-*+]|\d+[.)])$/.test(l.text)) return tr;
+  const space = tr.state.changes({ from: l.to, insert: " " });
+  return tr.startState.update({
+    changes: tr.changes.compose(space),
+    selection: { anchor: l.to + 1 },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+}
+
 /// 回车续写列表。光标在 [[双链]] 中间（不含两端）时先挪到链接后面：双链不能跨行，回车只会把它拆坏
 /// （点行尾的链接时原文展开、折行，手机上光标常落在折行处）
 export const enterContinueList: StateCommand = (target) => {
@@ -108,12 +127,40 @@ export const enterContinueList: StateCommand = (target) => {
       if (sel.head > a && sel.head < b) {
         const state = target.state.update({ selection: { anchor: b } }).state;
         const send = (spec: TransactionSpec) => target.dispatch(target.state.update({ ...spec, scrollIntoView: true, userEvent: "input" }));
-        if (!continueMarkup({ state, dispatch: (tr) => send({ changes: tr.changes, selection: tr.selection }) })) send({ changes: { from: b, insert: "\n" }, selection: { anchor: b + 1 } });
+        if (!continueMarkup({ state, dispatch: (tr) => { const fixed = ensureTrailingListSpace(tr); send({ changes: fixed.changes, selection: fixed.selection }); } })) {
+          send({ changes: { from: b, insert: "\n" }, selection: { anchor: b + 1 } });
+        }
         return true;
       }
     }
+    // 裸空列表标记（如 `-` 或 `  -`）回车时退回一级或退出列表
+    if (!target.state.readOnly && sel.head === line.to && /^[ \t]*(?:[-*+]|\d+[.)])$/.test(line.text)) {
+      const lines = docLines(target.state.doc);
+      const idx = line.number - 1;
+      const p = parseListLine(line.text);
+      if (p && p.indent > 0) {
+        const next = indentList(lines, idx, idx, -1);
+        if (next) {
+          const ins = next[idx] + " ";
+          target.dispatch(target.state.update({
+            changes: { from: line.from, to: line.to, insert: ins },
+            selection: { anchor: line.from + ins.length },
+            scrollIntoView: true,
+            userEvent: "delete",
+          }));
+          return true;
+        }
+      }
+      target.dispatch(target.state.update({
+        changes: { from: line.from, to: line.to, insert: "" },
+        selection: { anchor: line.from },
+        scrollIntoView: true,
+        userEvent: "delete",
+      }));
+      return true;
+    }
   }
-  return continueMarkup(target);
+  return continueMarkup({ state: target.state, dispatch: (tr) => target.dispatch(ensureTrailingListSpace(tr)) });
 };
 
 export function listExtensions(): Extension {

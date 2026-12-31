@@ -77,21 +77,25 @@ try {
   await page.keyboard.press("Control+l");
   await page.locator(".notes-outline").waitFor();
 
-  // #171 还没有日期的待办：日期选择器空着打开，选今天能写进去
+  // #171 / #572 / #621 还没有日期的待办：日期选择器空着打开，选今天能写进去
   await side.getByText("待办", { exact: true }).first().click();
   await page.locator(".cm-content").getByText("第一").click();
-  await page.evaluate(() => { HTMLInputElement.prototype.showPicker = function () { window.__picker = this; }; });
   await page.locator(".format-bar .due-btn").click();
   const today = await page.evaluate(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   });
-  assert.equal(await page.evaluate(() => window.__picker.value), "", "预先填了日期，点「今天」不会触发 change");
-  await page.evaluate((d) => { window.__picker.value = d; window.__picker.dispatchEvent(new Event("change")); }, today);
+  const dueInput = page.locator('.date-popover input[type="date"]');
+  await dueInput.waitFor();
+  assert.equal(await dueInput.inputValue(), "", "预先填了日期，点「今天」不会触发 change");
+  await dueInput.fill(today);
   await page.waitForFunction((d) => document.querySelector(".cm-content").innerText.includes("第一 📅 " + d), today);
   // 已有日期的待办：打开时带着原来的日期
   await page.locator(".format-bar .due-btn").click();
-  assert.equal(await page.evaluate(() => window.__picker.value), today);
+  await dueInput.waitFor();
+  assert.equal(await dueInput.inputValue(), today);
+  await page.keyboard.press("Escape");
+  await page.locator(".date-popover").waitFor({ state: "detached" });
 
   // 新建空白页：输标题、回车，接着打字写进标题下面的正文（光标不能停在开头，把字打到「# 标题」前面）
   await page.goto(dev.base + "/notes");

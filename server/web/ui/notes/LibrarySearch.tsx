@@ -4,24 +4,29 @@ import { FileText, Table2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { Tables, type TableMeta } from "../../lib/tables";
 import { t } from "../../lib/i18n";
+import { errorText } from "../common";
 
 type Name = { id: string; space: string; room: string; filename: string; kind: string; tags?: string[] };
 export function LibraryMatches({ query, org, noNotes }: { query: string; org?: string; noNotes?: boolean }) {
   const [items, set] = useState<Name[]>();
   const [tables, list] = useState<TableMeta[]>();
-  const [error, fail] = useState(false);
+  const [error, fail] = useState<string | null>(null);
+  const [attempt, retry] = useState(0);
   const [limit, more] = useState(50);
   useEffect(() => {
     const c = new AbortController();
+    fail(null);
     if (org) {
+      list(undefined);
       api<Name[]>("GET", "/o/" + org + "/spaces/names", undefined, { signal: c.signal })
         .then(rows => { if (!c.signal.aborted) set(rows); })
-        .catch(() => { if (!c.signal.aborted) fail(true); });
+        .catch(e => { if (!c.signal.aborted) fail(errorText(e)); });
     } else {
-      Tables.list().then(r => { if (!c.signal.aborted) list(r.tables); }).catch(() => { if (!c.signal.aborted) fail(true); });
+      set(undefined);
+      Tables.list().then(r => { if (!c.signal.aborted) list(r.tables); }).catch(e => { if (!c.signal.aborted) fail(errorText(e)); });
     }
     return () => c.abort();
-  }, [org]);
+  }, [org, attempt]);
   const q = query.toLowerCase().replace(/^#|^tag:/, "");
   const hits =
     items?.filter(
@@ -55,7 +60,12 @@ export function LibraryMatches({ query, org, noNotes }: { query: string; org?: s
           {t("显示更多（剩余 {n} 项）", { n: hits.length - limit })}
         </button>
       )}
-      {error && <p className="hint">{org ? t("无法加载组织目录") : t("无法加载表格列表")}</p>}
+      {error && (
+        <div className="hint library-search-error" role="alert">
+          <span>{org ? t("无法加载组织目录：{error}", { error }) : t("无法加载表格列表：{error}", { error })}</span>
+          <button type="button" className="btn ghost sm" onClick={() => retry((n) => n + 1)}>{t("重试")}</button>
+        </div>
+      )}
     </div>
   );
 }

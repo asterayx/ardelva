@@ -48,18 +48,41 @@ export function formatValue(col: Column, v: CellValue): string {
   return String(v);
 }
 
+function chipWeight(label: string): number {
+  let w = 4;
+  for (const ch of label) w += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+  return w;
+}
+
+function visibleChipCount(labels: string[], maxChips = 3, charBudget = 24): number {
+  if (labels.length <= 1) return labels.length;
+  let used = 0;
+  let count = 0;
+  for (let i = 0; i < labels.length && i < maxChips; i++) {
+    const w = chipWeight(labels[i]);
+    const remaining = labels.length - (i + 1);
+    const reserve = remaining > 0 ? 5 : 0;
+    if (count > 0 && used + w + reserve > charBudget) break;
+    used += w;
+    count++;
+  }
+  return Math.max(1, count);
+}
+
 export function CellView({
   table,
   col,
   row,
   onOpen,
   onQuickSave,
+  expanded = false,
 }: {
   table?: TableMeta;
   col: Column;
   row: RowOut;
   onOpen?: (href: string) => void;
   onQuickSave?: (value: unknown) => void;
+  expanded?: boolean;
 }) {
   const v = row.values[col.id];
   if (row.errors?.[col.id]) return <span className="dt-err" title={t("公式出错")}>{row.errors[col.id]}</span>;
@@ -68,10 +91,21 @@ export function CellView({
       return <span className={`dt-box ${v === true ? "on" : ""}`}>{v === true && <Check size={12} strokeWidth={3} />}</span>;
     case "select":
       return v ? <span className={`dt-chip c-${choiceColor(col, String(v))}`}>{String(v)}</span> : null;
-    case "multi":
-      return <span className="dt-chips">{(Array.isArray(v) ? v : []).map((x) => <span key={x} className={`dt-chip c-${choiceColor(col, x)}`}>{x}</span>)}</span>;
+    case "multi": {
+      const items = Array.isArray(v) ? v.map(String) : [];
+      if (!items.length) return null;
+      const shown = expanded ? items.length : visibleChipCount(items, 3, 24);
+      const hiddenCount = items.length - shown;
+      const allLabels = items.join(", ");
+      return (
+        <span className="dt-chips" title={hiddenCount > 0 ? allLabels : undefined}>
+          {items.slice(0, shown).map((x) => <span key={x} className={`dt-chip c-${choiceColor(col, x)}`}>{x}</span>)}
+          {hiddenCount > 0 && <span className="dt-chip dt-chip-more" title={allLabels}>+{hiddenCount}</span>}
+        </span>
+      );
+    }
     case "relation":
-      return <LinkChips table={table} col={col} links={row.links[col.id] ?? []} onOpen={onOpen} />;
+      return <LinkChips table={table} col={col} links={row.links[col.id] ?? []} onOpen={onOpen} expanded={expanded} />;
     case "url": {
       const s = typeof v === "string" ? v.trim() : "";
       if (!s) return null;
@@ -165,7 +199,16 @@ export function CellView({
     case "lookup": {
       if (Array.isArray(v)) {
         if (!v.length) return null;
-        return <span className="dt-chips">{v.map((x, idx) => <span key={idx} className="dt-chip c-gray">{String(x)}</span>)}</span>;
+        const labels = v.map(String);
+        const shown = expanded ? labels.length : visibleChipCount(labels, 3, 24);
+        const hiddenCount = labels.length - shown;
+        const allLabels = labels.join(", ");
+        return (
+          <span className="dt-chips" title={hiddenCount > 0 ? allLabels : undefined}>
+            {labels.slice(0, shown).map((x, idx) => <span key={idx} className="dt-chip c-gray">{x}</span>)}
+            {hiddenCount > 0 && <span className="dt-chip dt-chip-more" title={allLabels}>+{hiddenCount}</span>}
+          </span>
+        );
       }
       return v !== null && v !== undefined ? <span className="dt-text">{formatValue(col, v)}</span> : null;
     }
@@ -174,23 +217,31 @@ export function CellView({
   }
 }
 
-export function LinkChips({ col, links, onOpen = tableHost.open }: { table?: TableMeta; col: Column; links: LinkRef[]; onOpen?: (href: string) => void }) {
+export function LinkChips({ col, links, onOpen = tableHost.open, expanded = false }: {
+  table?: TableMeta; col: Column; links: LinkRef[]; onOpen?: (href: string) => void; expanded?: boolean;
+}) {
   const open = (l: LinkRef) => {
     if (l.missing || !col.target) return;
     if ("note" in col.target) onOpen(`/notes/${l.id}`);
     else onOpen(`/tables/${col.target.table}?row=${encodeURIComponent(l.id)}`);
   };
+  const labelOf = (l: LinkRef) => (l.missing ? t("（已删除）") : l.title || t("（未命名）"));
+  const labels = links.map(labelOf);
+  const shown = expanded ? links.length : visibleChipCount(labels, 3, 22);
+  const hiddenCount = links.length - shown;
+  const allLabels = labels.join(", ");
   return (
-    <span className="dt-chips">
-      {links.map((l) => (
+    <span className="dt-chips" title={hiddenCount > 0 ? allLabels : undefined}>
+      {links.slice(0, shown).map((l) => (
         <span key={l.id} className={`dt-link ${l.missing ? "missing" : ""}`} onClick={(e) => {
           const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
           if (e.metaKey || e.ctrlKey || e.altKey || touch) { e.stopPropagation(); open(l); }
         }}
           title={l.missing ? t("已删除") : t("⌘/Ctrl + 点击打开")}>
-          {col.target && "note" in col.target ? <FileText size={11} /> : null}{l.missing ? t("（已删除）") : l.title || t("（未命名）")}
+          {col.target && "note" in col.target ? <FileText size={11} /> : null}{labelOf(l)}
         </span>
       ))}
+      {hiddenCount > 0 && <span className="dt-chip dt-chip-more" title={allLabels}>+{hiddenCount}</span>}
     </span>
   );
 }

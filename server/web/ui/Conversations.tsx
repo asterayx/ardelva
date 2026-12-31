@@ -7,19 +7,19 @@ import { accountKey } from "../lib/account";
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { Folder, Files, ListChecks, PenLine, ScanText, MessagesSquare, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
+import { Folder, Files, ListChecks, PenLine, Pencil, ScanText, MessagesSquare, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
 import { loadConfirmed, useOutbox } from "../lib/outbox";
 import { APIError, API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { useRunWatch } from "../lib/runWatch";
 import { useRecent } from "../lib/recent";
-import { treeActions } from "./notes/Tree";
+import { RowMenu, treeActions } from "./notes/Tree";
 import { NotesAPI, useNotes, subjectNoteId, type NoteMeta } from "../lib/notes";
 import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
 import { chatFiles, type ChatFile } from "./ChatFiles";
 import { ConversationFilesPane } from "./ConversationFilesPane";
-import { Lightbox, TopBar, errorText, useConfirm } from "./common";
+import { Lightbox, Modal, TopBar, errorText, toast, useConfirm } from "./common";
 import { worthJotting } from "../../src/notes/journal";
 import { lang, locale, t, tx } from "../lib/i18n";
 import { prefs } from "../lib/prefs";
@@ -171,6 +171,18 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>(() => (localStorage.getItem("ardelva.convFilter") as Filter) || "all");
   useEffect(() => localStorage.setItem("ardelva.convFilter", filter), [filter]);
+  const [managing, setManaging] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [renaming, setRenaming] = useState<{ conv: ConversationSummary; title: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
+
+  useEffect(() => {
+    if (filter === "trash") {
+      setManaging(false);
+      setSelected(new Set());
+    }
+  }, [filter]);
 
   const complete = useStore(s => s.listComplete);
   const failed = useStore(s => s.listFailed);
@@ -182,22 +194,127 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       (!k || hits?.has(c.id) || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k)));
     return groupConversations(list);
   }, [conversations, q, filter, hits]);
+  const visibleIds = useMemo(() => groups.flatMap((g) => g.items.map((c) => c.id)), [groups]);
   const unsent = useOutbox(s => s.items).filter(e => !e.sending && (!q || e.message.text.includes(q)));
   const running = conversations.filter((c) => runs[c.id]).length;
+
+  const toggleSelect = (convId: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(convId)) next.delete(convId);
+      else next.add(convId);
+      return next;
+    });
+  };
+
+  const allSelected = visibleIds.length > 0 && visibleIds.every((cid) => selected.has(cid));
+  const toggleAll = () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allSelected) visibleIds.forEach((cid) => next.delete(cid));
+      else visibleIds.forEach((cid) => next.add(cid));
+      return next;
+    });
+  };
+
+  const saveRename = async () => {
+    if (!renaming || !renaming.title.trim() || busy) return;
+    setBusy(true);
+    try {
+      const nextTitle = renaming.title.trim();
+      await API.rename(renaming.conv.id, nextTitle);
+      useStore.getState().upsertConversation({ ...renaming.conv, title: nextTitle });
+      setRenaming(null);
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const removeOne = async (c: ConversationSummary) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const linked = (await API.tasks().catch(() => [])).find((task) => task.convId === c.id);
+      let pause = !!linked?.enabled;
+      const body = <>
+        {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
+        {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
+        {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={(e) => { pause = e.target.checked; }} />
+          {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
+      </>;
+      if (!(await confirm.ask(t("永久删除这个对话？"), { body, confirm: t("永久删除"), danger: true }))) return;
+      await API.remove(c.id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
+      useStore.getState().removeConversation(c.id);
+      setSelected((prev) => { const next = new Set(prev); next.delete(c.id); return next; });
+      if (id === c.id) navigate("/chats", { replace: true });
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const removeSelected = async () => {
+    const ids = [...selected].filter((cid) => conversations.some((c) => c.id === cid));
+    if (!ids.length || busy) return;
+    if (!(await confirm.ask(t("永久删除选中的 {n} 个对话？", { n: ids.length }), {
+      body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"),
+      confirm: t("永久删除"),
+      danger: true,
+    }))) return;
+    setBusy(true);
+    try {
+      const tasks = await API.tasks().catch(() => []);
+      const taskByConv = new Map(tasks.map((tk) => [tk.convId, tk]));
+      let deleted = 0;
+      for (const cid of ids) {
+        const linked = taskByConv.get(cid);
+        await API.remove(cid, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: linked.enabled ? "pause" : "keep" } : undefined);
+        useStore.getState().removeConversation(cid);
+        deleted++;
+      }
+      setSelected(new Set());
+      setManaging(false);
+      toast(t("已删除 {n} 个对话", { n: deleted }));
+      if (id && ids.includes(id)) navigate("/chats", { replace: true });
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const selectedCount = [...selected].filter((cid) => conversations.some((c) => c.id === cid)).length;
 
   return (
     <aside className="convs-side">
       <div className="convs-head">
         {menu}
         <h2>{t("对话")}{running > 0 && <small className="convs-running"><i className="live-dot" />{t("{n} 个在运行", { n: running })}</small>}</h2>
+        {filter !== "trash" && conversations.length > 0 && (
+          <button
+            className="btn ghost sm"
+            onClick={() => {
+              setManaging((m) => !m);
+              setSelected(new Set());
+            }}
+          >
+            {managing ? t("完成") : t("批量管理")}
+          </button>
+        )}
         <button className="icon-btn" onClick={() => navigate("/chat")} title={t("新对话")} aria-label={t("新对话")}><SquarePen size={17} /></button>
       </div>
       <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜标题、内容或笔记名")} />
         {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label={t("清除")}><X size={13} /></button>}</label>
-      <div className="convs-filter">
-        {filters().map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
+      <div className="convs-filter" role="tablist" aria-label={t("筛选对话")}>
+        {filters().map((f) => <button key={f.key} role="tab" aria-selected={filter === f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
-      {searching && <div role="status" className="notes-empty">{t("正在加载…")}</div>}
+      {managing && filter !== "trash" && (
+        <div className="convs-batch-bar">
+          <label className="convs-batch-all">
+            <input type="checkbox" checked={allSelected} disabled={!visibleIds.length || busy} onChange={toggleAll} />
+            <span>{t("全选")}</span>
+          </label>
+          <span className="hint">{t("已选 {n} 项", { n: selectedCount })}</span>
+          <button className="btn danger sm" disabled={!selectedCount || busy} onClick={() => void removeSelected()}>
+            <Trash2 size={13} />{t("永久删除")}
+          </button>
+        </div>
+      )}
+      {searching && (filter === "trash" || groups.length === 0) && <div role="status" className="notes-empty">{t("正在加载…")}</div>}
       {result?.more && <div className="notes-empty">
         {result.error && <span role="alert">{t("未能搜索历史消息。")}</span>}
         <button className="btn sm" onClick={resume}>{result.error ? t("重试") : t("继续搜索更早的消息")}</button>
@@ -206,7 +323,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
         {failed ? <div className="notes-empty" role="alert">
           {loaded ? t("只加载了部分对话。") : t("未能加载对话。")}
           <button className="btn sm" onClick={() => void useStore.getState().loadList()}>{t("重试")}</button>
-        </div> : !complete && <div className="notes-empty" role="status">{t("正在加载…")}</div>}
+        </div> : !complete && !q.trim() && <div className="notes-empty" role="status">{t("正在加载…")}</div>}
         {filter === "all" && unsent.map(e => <Link key={e.message.id} className="conv-item" href={`/c/${e.convId}`}>
           <div className="conv-title">{t("待发送")}</div><div className="conv-preview">{e.message.text}</div>
         </Link>)}
@@ -219,24 +336,61 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
         {groups.map((g) => (
           <section key={g.label}>
             <div className="conv-group">{g.label}</div>
-            {g.items.map((c) => (
-              c.providerSetup && !hits?.get(c.id) ? <div key={c.id} className="conv-item">
-                <Link className="conv-title" href={`/c/${c.id}`}><span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small></Link>
-                <Link className="conv-preview" href="/settings#providers">{c.preview}</Link>
-              </div> : <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${c.id === id ? "active" : ""}`}>
-                <div className="conv-title">
-                  {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : null}
-                  <span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small>
+            {g.items.map((c) => {
+              const body = (
+                <>
+                  <div className="conv-title">
+                    {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : null}
+                    <span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small>
+                  </div>
+                  <div className="conv-preview">
+                    {inNote(c) && <span className="conv-note" title={t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path })}>{c.subject!.kind === "folder" ? <Folder size={11} /> : c.subject!.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject!.path)}</span>}
+                    {hits?.get(c.id) ?? c.preview}
+                  </div>
+                </>
+              );
+              if (managing) {
+                return (
+                  <label key={c.id} className={`conv-item conv-row-select ${selected.has(c.id) ? "active" : ""}`}>
+                    <input type="checkbox" checked={selected.has(c.id)} disabled={busy} onChange={() => toggleSelect(c.id)} />
+                    <div className="conv-row-body">{body}</div>
+                  </label>
+                );
+              }
+              return (
+                <div key={c.id} className={`conv-row-wrap ${c.id === id ? "active" : ""}`}>
+                  {c.providerSetup && !hits?.get(c.id) ? (
+                    <div className="conv-item">
+                      <Link className="conv-title" href={`/c/${c.id}`}><span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small></Link>
+                      <Link className="conv-preview" href="/settings#providers">{c.preview}</Link>
+                    </div>
+                  ) : (
+                    <Link href={`/c/${c.id}`} className={`conv-item ${c.id === id ? "active" : ""}`}>
+                      {body}
+                    </Link>
+                  )}
+                  <span className="conv-row-actions">
+                    <RowMenu items={[
+                      { label: t("重命名"), icon: Pencil, run: () => setRenaming({ conv: c, title: c.title || "" }) },
+                      { label: t("永久删除"), icon: Trash2, danger: true, run: () => void removeOne(c) },
+                    ]} />
+                  </span>
                 </div>
-                <div className="conv-preview">
-                  {inNote(c) && <span className="conv-note" title={t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path })}>{c.subject!.kind === "folder" ? <Folder size={11} /> : c.subject!.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject!.path)}</span>}
-                  {hits?.get(c.id) ?? c.preview}
-                </div>
-              </Link>
-            ))}
+              );
+            })}
           </section>
         ))}
       </div>}
+      {renaming && (
+        <Modal title={t("重命名")} onClose={() => { if (!busy) setRenaming(null); }} actions={<>
+          <button className="btn ghost" disabled={busy} onClick={() => setRenaming(null)}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy || !renaming.title.trim()} onClick={() => void saveRename()}>{t("保存")}</button>
+        </>}>
+          <input className="input" autoFocus disabled={busy} value={renaming.title} onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void saveRename(); } }} />
+        </Modal>
+      )}
+      {confirm.node}
     </aside>
   );
 }

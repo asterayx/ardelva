@@ -32,6 +32,8 @@ export function LightApps({ start }: {start:AppStart}) {
   const [picked,setPicked] = useState<string[]>([]);
   const [request,setRequest] = useState("");
   const [error,setError] = useState("");
+  const [loadFailed,setLoadFailed] = useState(false);
+  const [loadKey,setLoadKey] = useState(0);
   const [modelRequired,setModelRequired] = useState(false);
   const [busy,setBusy] = useState(false);
   const [saved,setSaved] = useState(false);
@@ -45,13 +47,17 @@ export function LightApps({ start }: {start:AppStart}) {
   }, [runDraftKey]);
   useEffect(()=>{
     let live=true;
+    setError("");
+    setLoadFailed(false);
     async function load() {
       if (start.kind==="library") {
         const data = await api<{items:SavedApp[]}>("GET","/light-apps");
         if(!live)return;
         setApps(data.items);
-        const item=data.items.find(a=>a.id===start.id);
-        if(item){setCurrent(item);setDef(item.definition);setBindings(item.bindings);setSaved(true);}
+        if (loadKey === 0) {
+          const item=data.items.find(a=>a.id===start.id);
+          if(item){setCurrent(item);setDef(item.definition);setBindings(item.bindings);setSaved(true);}
+        }
       } else if(start.kind==="journal") {
         const [chats, page] = await Promise.all([
           NotesAPI.journalChats(start.noteId),
@@ -62,9 +68,9 @@ export function LightApps({ start }: {start:AppStart}) {
         setActivities(page.items);
       }
     }
-    load().catch(e=>{if(live)setError(errorText(e));});
+    load().catch(e=>{if(live){setError(errorText(e));setLoadFailed(true);}});
     return ()=>{live=false;};
-  },[start]);
+  },[start,loadKey]);
 
   const {copy,result}=useCopyFeedback();
   const [code,setCode]=useState("");
@@ -84,9 +90,21 @@ export function LightApps({ start }: {start:AppStart}) {
   function field(i:number, patch:Partial<Definition["inputs"][number]>) {
     if(def) edit({inputs:def.inputs.map((f,n)=>n===i?{...f,...patch}:f)});
   }
+  async function backToLibrary() {
+    if (busy) return;
+    if (dirty && !(await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true }))) return;
+    setCurrent(undefined);
+    setDef(undefined);
+    setBindings([]);
+    setRequest("");
+    setError("");
+    setLoadFailed(false);
+    setModelRequired(false);
+    setSaved(false);
+  }
   async function submit(action:"generate"|"save"|"copy") {
     if(busy) return;
-    setBusy(true); setError(""); setModelRequired(false);
+    setBusy(true); setError(""); setLoadFailed(false); setModelRequired(false);
     try {
       if (action==="generate") {
         const data = await api<Pick<SavedApp,"definition"|"bindings">>("POST","/light-apps/generate", {
@@ -97,6 +115,9 @@ export function LightApps({ start }: {start:AppStart}) {
         const base = action==="copy" ? undefined : current;
         const app=await api<SavedApp>("POST","/light-apps",{id:base?.id,version:base?.version,definition:def,bindings});
         setCurrent(app); setBindings(app.bindings); setDef(app.definition); setSaved(true);
+        if (start.kind==="library") {
+          setApps(prev => prev ? [app, ...prev.filter(item => item.id !== app.id)] : [app]);
+        }
       }
     } catch(e) {
       setModelRequired(e instanceof APIError && e.code === "model_required");
@@ -106,7 +127,7 @@ export function LightApps({ start }: {start:AppStart}) {
   }
   async function removeApp(app:SavedApp) {
     if(busy || !(await askConfirm(t("删除「{name}」的全部版本和运行记录？原表、对话、分享链接及已领取副本会保留。",{name:app.definition.name}),{confirm:t("删除"),danger:true})))return;
-    setBusy(true);setError("");
+    setBusy(true);setError("");setLoadFailed(false);
     try {
       await api("DELETE","/light-apps?id="+encodeURIComponent(app.id)+"&version="+app.version);
       setApps(list=>list?.filter(item=>item.id!==app.id));
@@ -121,6 +142,7 @@ export function LightApps({ start }: {start:AppStart}) {
   if(running && current) return <AppRunDialog app={current} close={close} back={()=>setRunning(false)} draft={runDrafts[runDraftKey]} onDraft={saveRunDraft}/>;
   return <Modal title={title} onClose={guardClose} actions={<>
     <button className="btn" disabled={busy} onClick={guardClose}>{t("关闭")}</button>
+    {start.kind==="library" && def && <button className="btn" disabled={busy} onClick={()=>void backToLibrary()}>{t("返回列表")}</button>}
     {def && current && <button className="btn" disabled={busy||missingTable||!!request.trim()} onClick={()=>void submit("copy")}>{t("另存为")}</button>}
     {saved && current && <button className="btn primary" disabled={busy||!!request.trim()} onClick={()=>setRunning(true)}>{t("填写并运行")}</button>}
     {def ? !saved && <button className="btn primary" disabled={busy||missingTable||saved||!!request.trim()} onClick={()=>void submit("save")}>{current?t("更新应用"):t("保存应用")}</button>
@@ -212,6 +234,7 @@ export function LightApps({ start }: {start:AppStart}) {
     {saved && current && <p role="status">{t("已保存到「我的应用」")} · v{current.version}</p>}
     {error && <p className="error-text" role="alert">
       {error}
+      {loadFailed && <>{" "}<button type="button" className="btn sm" disabled={busy} onClick={() => setLoadKey((n) => n + 1)}>{t("重试")}</button></>}
       {modelRequired && <>{" "}<Link href="/settings#providers" onClick={close}>{t("前往设置 → 模型服务商")}</Link></>}
     </p>}
   </Modal>;

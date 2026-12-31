@@ -7,6 +7,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
+import { remarkCjkAutolink } from "../markdown/cjkAutolink";
 import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import type {
   ShareContent,
@@ -64,7 +65,7 @@ const SharedMermaid = memo(function SharedMermaid({ code }: { code: string }) {
 
 // ReactMarkdown 的 remarkPlugins 与 components 必须保持稳定引用：
 // 若内联创建 components，每次父组件重渲染都会让 pre 换新函数身份，导致 SharedMermaid 反复卸载重挂、高度塌陷抖动。
-const SHARED_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
+const SHARED_REMARK_PLUGINS = [remarkGfm, remarkCjkAutolink, remarkCjkFriendly];
 const SHARED_MD_COMPONENTS: Components = {
   a: ({ children }) => <span>{children}</span>,
   img: ({ alt }) => <span className="muted">〔{alt || t("图片")}〕</span>,

@@ -5,6 +5,18 @@ import type { Val } from "../../src/tables/formula";
 import type { ViewSpecV1 } from "../../src/views/protocol";
 import type { Column, CondColor, CondFormatRule, DashboardChart, FilterGroup, RowOut, ViewFilter } from "../../src/tables/types";
 
+// 行移位、增删或深分页以外的变化不能证明已加载区间仍然完整，交给常规分页重读。
+export function patchGridRows(rows:RowOut[], total:number, delta:{total:number; rows:RowOut[]; positions:number[]}) {
+  if (total !== delta.total || delta.rows.length !== delta.positions.length) return null;
+  const next = rows.slice();
+  for (const [i, row] of delta.rows.entries()) {
+    const at = delta.positions[i];
+    if (rows[at]?.id !== row.id || rows[at].rev > row.rev) return null;
+    next[at] = row;
+  }
+  return next;
+}
+
 export interface RowCondResult {
   rowColor?: CondColor;
   cellColors: Record<string, CondColor>;
@@ -199,13 +211,17 @@ function cleanViewFilter(f: ViewFilter): ViewFilter | null {
   return { column: f.column, op: f.op, value: f.value };
 }
 
+export type DashboardViewSpec = ViewSpecV1 & {
+  query: ViewSpecV1["query"] & { search?: string };
+};
+
 export function dashboardChartToViewSpec(
   tableId: string,
   viewId: string | undefined,
   chart: DashboardChart,
   columns: Column[],
-  local?: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any" },
-): ViewSpecV1 {
+  local?: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string },
+): DashboardViewSpec {
   const gCol = columns.find((c) => c.id === chart.groupBy);
   const isDate = gCol?.type === "date";
   const cleanFilters = (local?.filters ?? []).map(cleanViewFilter).filter((x): x is ViewFilter => !!x);
@@ -215,6 +231,7 @@ export function dashboardChartToViewSpec(
       filters: (g.filters ?? []).map(cleanViewFilter).filter((x): x is ViewFilter => !!x),
     }))
     .filter((g) => g.filters.length > 0);
+  const trimmedSearch = local?.search?.trim();
   return {
     version: 1,
     source: { kind: "table", tableId, ...(viewId ? { viewId } : {}) },
@@ -234,6 +251,7 @@ export function dashboardChartToViewSpec(
       ...(cleanFilters.length ? { filters: cleanFilters } : {}),
       ...(cleanGroups.length ? { filterGroups: cleanGroups } : {}),
       ...(local?.match && (cleanFilters.length || cleanGroups.length) ? { match: local.match } : {}),
+      ...(trimmedSearch ? { search: trimmedSearch } : {}),
     },
     presentation: { kind: "chart", chartType: chart.chartType },
   };

@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "已保留本机编辑的转写稿，未写入新转写。": "Local edits were preserved. New transcript text was not applied.",
   "图片加载失败": "Image failed to load",
   "点「存为 PDF」，在系统打印窗口顶部的打印机列表里选择「保存为 PDF」即可导出。": "Tap “Save as PDF”, then pick “Save as PDF” from the printer dropdown at the top of the system print dialog.",
   "共享会议所在的整个屏幕，并在弹窗底部勾选「分享系统音频」即可同时录下对方声音": "Share the screen with the meeting and check “Share system audio” at the bottom of the picker to record both sides",
@@ -688,4 +689,12 @@ export const notes: Record<string, string> = {
   "加入语音纠错：以后自动改成正确写法": "Add speech fix: auto-correct next time",
   "纠错": "Fix",
   "已加入语音纠错：{wrong} → {right}": "Added speech fix: {wrong} → {right}",
+  "新建子文件夹": "New subfolder",
+  "松开以移动到根目录": "Drop to move to root",
+  "「{name}」已经存在": "“{name}” already exists",
+  "无法加载组织目录：{error}": "Couldn't load organization directory: {error}",
+  "搜索个人笔记": "Search personal notes",
+  "搜索笔记标题或路径": "Search note titles or paths",
+  "选择要打开的「{name}」": "Choose which “{name}” to open",
+  "知识库中有多篇同名笔记，请选择一篇：": "Multiple notes share this name. Choose one to open:",
 };

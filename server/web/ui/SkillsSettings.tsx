@@ -27,10 +27,31 @@ export const SkillsAPI = {
   remove: (folder: string) => api("DELETE", `/skills?folder=${encodeURIComponent(folder)}`),
 };
 
-export function SkillsSection() {
-  return <><CompanySkillsSection/>{(!auth.demoReader || auth.syncedLibrary) && <PersonalSkillsSection/>}</>;
+const BUILTIN_OVERLAP_KEYS = new Set([
+  "pptx", "docx", "xlsx", "pdf", "brand", "doc-coauthoring", "internal-comms", "skill-creator", "prospecting", "newsletter", "ardelva-guide",
+  "ppt 演示文稿", "word 文档", "excel 表格", "pdf 处理", "品牌规范", "品牌", "文档协作", "内部沟通", "技能创建", "客户开发", "新闻邮件", "助理指南",
+  "powerpoint decks", "word documents", "excel spreadsheets", "pdf tools", "brand guidelines", "doc co-authoring", "internal comms", "skill creator", "ardelva guide",
+]);
+
+function matchBuiltin(raw: SkillInfo, builtin?: BuiltinSkillInfo[]): BuiltinSkillInfo | undefined {
+  if (raw.source?.startsWith("builtin:")) {
+    return builtin?.find((b) => b.id === raw.source!.slice(8));
+  }
+  if (!raw.source) {
+    const folder = raw.folder.toLowerCase();
+    return builtin?.find((b) => b.folder.toLowerCase() === folder || b.id.toLowerCase() === folder);
+  }
+  return undefined;
 }
-function CompanySkillsSection() {
+
+export function SkillsSection() {
+  const [personalKeys, setPersonalKeys] = useState<Set<string>>(() => new Set());
+  return <>
+    <CompanySkillsSection personalKeys={personalKeys} />
+    {(!auth.demoReader || auth.syncedLibrary) && <PersonalSkillsSection onKeysChange={setPersonalKeys} />}
+  </>;
+}
+function CompanySkillsSection({ personalKeys }: { personalKeys: Set<string> }) {
   const [skills,setSkills]=useState<import("../../src/org/companySkillTypes").CompanySkill[]>([]);
   const [error,setError]=useState("");
   const load=()=>{void api<{skills:import("../../src/org/companySkillTypes").CompanySkill[]}>("GET","/skills/company")
@@ -40,14 +61,23 @@ function CompanySkillsSection() {
     <div className="section-head"><h2>{t("企业共享技能")}</h2><button className="btn sm" onClick={load}>{t("刷新")}</button></div>
     <p className="page-sub">{t("无需安装，按当前权限加载企业最新版本。")}</p>
     {error && <p role="alert">{error}</p>}
-    {skills.map(s=><div className="skill-row" key={s.org+":"+s.id}>
-      <div className="skill-main"><a href={`/spaces?org=${s.org}&space=${s.space}&item=${s.id}`}>{s.name}</a>
-      <div className="skill-meta">{s.company}{s.brand && " · "+t("全公司默认")}</div><p>{s.description}</p></div>
-    </div>)}
+    {skills.map(s=>{
+      const key = s.name.trim().toLowerCase();
+      const overrides = BUILTIN_OVERLAP_KEYS.has(key) || personalKeys.has(key);
+      return <div className="skill-row" key={s.org+":"+s.id}>
+        <div className="skill-main">
+          <div className="skill-name">
+            <a href={`/spaces?org=${s.org}&space=${s.space}&item=${s.id}`}>{s.name}</a>
+            {overrides && <span className="chip">{t("覆盖内置")}</span>}
+          </div>
+          <div className="skill-meta">{s.company}{s.brand && " · "+t("全公司默认")}</div><p>{s.description}</p>
+        </div>
+      </div>;
+    })}
     {!skills.length && !error && <p className="cal-hint">{t("暂无可用的企业技能。")}</p>}
   </div>;
 }
-function PersonalSkillsSection() {
+function PersonalSkillsSection({ onKeysChange }: { onKeysChange?: (keys: Set<string>) => void }) {
   const [data, setData] = useState<SkillList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -60,13 +90,31 @@ function PersonalSkillsSection() {
   const [, navigate] = useLocation();
   const load = useCallback(() => { SkillsAPI.list().then(setData).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, seq]);
+  useEffect(() => {
+    if (!data || !onKeysChange) return;
+    const keys = new Set<string>();
+    for (const s of data.skills) {
+      if (s.folder) keys.add(s.folder.trim().toLowerCase());
+      if (s.name) keys.add(s.name.trim().toLowerCase());
+    }
+    for (const b of data.builtin ?? []) {
+      if (b.id) keys.add(b.id.trim().toLowerCase());
+      if (b.folder) keys.add(b.folder.trim().toLowerCase());
+      if (b.name) keys.add(b.name.trim().toLowerCase());
+    }
+    onKeysChange(keys);
+  }, [data, onKeysChange]);
 
   const run = async (label: string, f: () => Promise<ImportResult | unknown>) => {
     setBusy(label); setError(null); setNotice(null);
     try {
       const r = await f() as ImportResult | undefined;
       if (r && Array.isArray(r.imported)) {
-        const names = r.imported.map((s) => t("「{name}」", { name: s.name })).join(lang === "zh" ? "" : ", ");
+        const names = r.imported.map((s) => {
+          const known = matchBuiltin(s, data?.builtin)
+            ?? (label.startsWith("b:") ? data?.builtin?.find((b) => b.id === label.slice(2)) : undefined);
+          return t("「{name}」", { name: known?.name ?? s.name });
+        }).join(lang === "zh" ? "" : ", ");
         let text = r.errors.length ? t("已导入 {names}。{errors}", { names, errors: r.errors.join(t("；")) })
           : label.startsWith("b:") ? t("已添加 {names}", { names }) : label.startsWith("u:") ? t("已更新 {names}", { names }) : t("已导入 {names}", { names });
         if (r.created?.length) text += " " + t("已在笔记里新建「{pages}」，请打开填写（颜色、字体、Logo 和模板文件）。", { pages: r.created.map((p) => p.replace(/\.md$/i, "")).join(t("、")) });
@@ -100,7 +148,7 @@ function PersonalSkillsSection() {
             {data.skills.length === 0 && <p className="cal-hint">{t("还没有技能。")}</p>}
             {data.skills.map((raw) => {
               // 内置技能的 SKILL.md 多是英文（name: docx）：列表里用内置清单的中文名和说明，和「添加」前看到的一致
-              const known = raw.source?.startsWith("builtin:") ? data.builtin?.find((b) => b.id === raw.source!.slice(8)) : undefined;
+              const known = matchBuiltin(raw, data.builtin);
               const s = known ? { ...raw, name: known.name, description: known.description } : raw;
               return (
               <div key={s.folder} className="skill-row">

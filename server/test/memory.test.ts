@@ -389,7 +389,7 @@ test("向量服务不可用时退回关键词检索；重排失败也降级", as
   const h3 = harness({ config: (c) => { c.services.find((s) => s.id === "E1")!.baseURL = "http://127.0.0.1:1/v1"; } });
   await seed(h3);
   const r3 = await h3.svc.search("咖啡");
-  assert.match(r3.degraded!, /向量服务不可用，已退回关键词检索（网络错误/);
+  assert.match(r3.degraded!, /向量服务不可用，已退回关键词检索（无法连接到服务/);
   assert.equal(r3.hits[0].memory?.content, "用户喜欢喝美式咖啡，不加糖");
 });
 

@@ -176,19 +176,26 @@ export interface PDFText {
 /// 附件和 fetch_webpage 读网上的 PDF 共用；密码保护、损坏的文件会抛错
 export async function pdfText(data: Uint8Array, deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages = 0): Promise<PDFText> {
   let pages: string[] | null = null;
+  let scannedPages: Set<number> | null = null;
   let rendered: Map<number, { image: Uint8Array | null; text: string }> | null = null;
   if (data.byteLength > MAX_WORKER_PDF_BYTES) {
     const sb = await extractPdfInSandbox(data, deps, maxImages);
     if (sb) {
       pages = sb.pages;
+      scannedPages = sb.scanned;
       rendered = sb.rendered;
     } else if (data.byteLength > MAX_NOSANDBOX_PDF_BYTES) {
       throw new AttachmentError("PDF 文件超过 24 MiB，当前环境未启用代码沙盒，无法在内存中安全解析，请压缩或拆分后再试。", 413);
     }
   }
   if (!pages) {
-    pages = await pdfPageTexts(data);
-    const scanned = pages.map((t, i) => ({ t, n: i + 1 })).filter((p) => p.t.length < 30).map((p) => p.n);
+    const info = await pdfPageInfo(data);
+    pages = info.map((p) => p.text);
+    const scanned = info
+      .map((p, i) => ({ ...p, n: i + 1 }))
+      .filter((p) => p.text.length === 0 || (p.text.length < 30 && p.hasImages))
+      .map((p) => p.n);
+    scannedPages = new Set(scanned);
     const ocrPages = scanned.slice(0, MAX_OCR_PAGES);
     rendered = ocrPages.length ? await renderPages(data, ocrPages, deps, maxImages) : null;
   }
@@ -199,7 +206,8 @@ export async function pdfText(data: Uint8Array, deps: Pick<AttachmentDeps, "sand
     const n = i + 1;
     const r = rendered?.get(n);
     if (r?.image && images.size < maxImages) images.set(n, r.image);
-    if (t.length < 30 && !r?.text.trim()) pending.push(n);
+    const needsOcr = scannedPages ? scannedPages.has(n) : t.length < 30;
+    if (needsOcr && !r?.text.trim()) pending.push(n);
     if (r?.text.trim()) return ocrPage(n, r.text);
     const missing = r ? "[本页没有识别到文字]" : rendered ? "[扫描页，超出 OCR 页数上限]" : "[扫描页，服务器没有启用沙盒，无法识别]";
     return `--- 第 ${n} 页 ---\n${t || missing}`;
@@ -228,6 +236,47 @@ export async function completePdfPages(doc: PDFText["document"], start: number, 
     return false;
   });
   return doc.pending.length < before;
+}
+
+/// 每页的文字层与短文字页是否含栅格图像（避免纯文字短页被误判为扫描件触发 OCR）
+async function pdfPageInfo(data: Uint8Array): Promise<{ text: string; hasImages: boolean }[]> {
+  const { getDocumentProxy, getResolvedPDFJS } = await import("unpdf");
+  const pdfjs = await getResolvedPDFJS().catch(() => null);
+  const ops = pdfjs?.OPS as Record<string, number> | undefined;
+  const imageOps = new Set<number>(
+    [
+      ops?.paintImageXObject,
+      ops?.paintInlineImageXObject,
+      ops?.paintImageMaskXObject,
+      ops?.paintJpegXObject,
+    ].filter((op): op is number => typeof op === "number"),
+  );
+  // pdf.js 会转移 ArrayBuffer 的所有权，给它一份拷贝
+  const doc = await getDocumentProxy(data.slice());
+  try {
+    const out: { text: string; hasImages: boolean }[] = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      let t = "";
+      for (const item of content.items) if ("str" in item) t += item.str + (item.hasEOL ? "\n" : "");
+      const text = t.trim();
+      let hasImages = false;
+      if (text.length > 0 && text.length < 30 && imageOps.size > 0 && typeof page.getOperatorList === "function") {
+        try {
+          const opList = await page.getOperatorList();
+          hasImages = opList.fnArray.some((op) => imageOps.has(op));
+        } catch {
+          hasImages = true;
+        }
+      }
+      out.push({ text, hasImages });
+      page.cleanup();
+    }
+    return out;
+  } finally {
+    await (doc as unknown as { destroy?(): Promise<void> }).destroy?.();
+  }
 }
 
 /// 每页的文字层（pdf.js）
@@ -298,11 +347,13 @@ if getattr(doc, "needs_pass", False):
     raise SystemExit(0)
 ocr = shutil.which("tesseract") is not None
 texts = None
+scanned_all = None
 pages_to_render = job.get("pages")
 if job.get("extractAll"):
     texts = [(doc[i].get_text() or "").strip() for i in range(len(doc))]
     max_ocr = int(job.get("maxOcrPages", 30))
-    pages_to_render = [i + 1 for i, t in enumerate(texts) if len(t) < 30][:max_ocr]
+    scanned_all = [i + 1 for i, t in enumerate(texts) if len(t) == 0 or (len(t) < 30 and len(doc[i].get_images()) > 0)]
+    pages_to_render = scanned_all[:max_ocr]
 out = []
 for n in (pages_to_render or []):
     page = doc[n - 1]
@@ -330,6 +381,8 @@ for n in (pages_to_render or []):
 payload = {"pages": out, "ocr": ocr}
 if texts is not None:
     payload["texts"] = texts
+if scanned_all is not None:
+    payload["scanned"] = scanned_all
 json.dump(payload, open(f"{job['dir']}/result.json", "w"), ensure_ascii=False)
 `;
 
@@ -413,8 +466,8 @@ export async function inSandbox<T>(deps: SandboxDeps, data: Uint8Array, srcName:
 }
 
 async function extractPdfInSandbox(data: Uint8Array, deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages: number):
-  Promise<{ pages: string[]; rendered: Map<number, { image: Uint8Array | null; text: string }> | null } | null> {
-  const res = await inSandbox<{ error?: string; texts?: string[]; pages?: { page: number; image: string; text: string }[] }>(
+  Promise<{ pages: string[]; scanned: Set<number> | null; rendered: Map<number, { image: Uint8Array | null; text: string }> | null } | null> {
+  const res = await inSandbox<{ error?: string; texts?: string[]; scanned?: number[]; pages?: { page: number; image: string; text: string }[] }>(
     deps, data, "src.pdf", RENDER_PDF, { extractAll: true, maxOcrPages: MAX_OCR_PAGES }, 240,
   );
   if (!res) return null;
@@ -432,7 +485,8 @@ async function extractPdfInSandbox(data: Uint8Array, deps: Pick<AttachmentDeps, 
     rendered.set(p.page, { image, text: p.text ?? "" });
   }
   await res.cleanup();
-  return { pages: res.result.texts, rendered: rendered.size ? rendered : null };
+  const scanned = Array.isArray(res.result.scanned) ? new Set(res.result.scanned) : null;
+  return { pages: res.result.texts, scanned, rendered: rendered.size ? rendered : null };
 }
 
 async function renderPages(data: Uint8Array, pages: number[], deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages: number): Promise<Map<number, { image: Uint8Array | null; text: string }> | null> {

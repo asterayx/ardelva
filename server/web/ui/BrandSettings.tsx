@@ -1,9 +1,9 @@
 // 设置页的「品牌」：导出 PDF 和「品牌」技能用的品牌色、字体、Logo、页眉页脚（settings.brand，各设备同步，见 src/notes/brand.ts）。
 // 先在表单里改，点「保存品牌设置」才提交（整个品牌对象一起替换）。Logo 上传后只是存了文件（按内容哈希），保存时才写进设置。
 // 「从品牌规范页导入」：读知识库的「品牌规范」页面（以前的做法）填进表单，Logo 列出页面里的图片，由用户指定哪个是浅色 / 深色背景用的。
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Download, Plus, Trash2, Upload, X } from "lucide-react";
-import { api, APIError } from "../lib/api";
+import { api, APIError, auth } from "../lib/api";
 import { teamImageUrl } from "../lib/teamImage";
 import { BrandAPI, availableBrands, brandPath, readCompanyGuidelines, type OrganizationBrand } from "../lib/brand";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
@@ -34,6 +34,7 @@ export function BrandSection() {
   const [dirty,setDirty] = useState(false);
   const [message,setMessage] = useState("");
   const [failed,setFailed] = useState(false);
+  const demoLocked = auth.demoReader;
   useEffect(()=>{
     let live=true;
     availableBrands().then(list=>{if(live)setOrgs(list)}).catch(e=>{
@@ -45,6 +46,7 @@ export function BrandSection() {
   const saved = state?.config.settings.defaultBrand ?? "auto";
   const usable = orgs.filter(i=>i.publication.rev && i.publication.allowPersonal);
   const changeDefault = async (value:string)=>{
+    if (demoLocked) return;
     setBusy(true); setMessage("");
     try { await apply([{op:"settings",patch:{defaultBrand:value}}]); }
     catch(e) { setMessage(errorText(e)); }
@@ -54,7 +56,7 @@ export function BrandSection() {
     <div className="section-head"><h2>{t("品牌")}</h2></div>
     <div className="cal-settings brand-form">
       <label className="field"><span>{t("默认品牌模板")}</span>
-        <select className="select" value={saved} disabled={!state || busy || dirty} onChange={e=>void changeDefault(e.target.value)}>
+        <select className="select" value={saved} disabled={!state || busy || dirty || demoLocked} title={demoLocked ? t("演示组织仅供查看") : undefined} onChange={e=>void changeDefault(e.target.value)}>
           <option value="auto">{t("自动（按文档归属）")}</option>
           <option value="personal">{t("个人品牌")}</option>
           {usable.map(i=><option key={i.id} value={i.id}>{i.name}</option>)}
@@ -80,6 +82,87 @@ export function BrandSection() {
   </div>;
 }
 
+function ReadOnlyLogoThumb({ label, value, dark }: { label: string; value: LogoRef; dark?: boolean }) {
+  const url = useLogoURL(value);
+  return (
+    <div className="brand-readonly-logo">
+      <div className={`brand-logo-preview sm${dark ? " dark" : ""}`}>
+        {url ? <img src={url} alt={label} /> : <span>…</span>}
+      </div>
+      <small>{label}</small>
+    </div>
+  );
+}
+
+function BrandReadOnlySummary({ b }: { b: BrandConfig }) {
+  const colorEntries: [string, string][] = (
+    [
+      [t("主色"), b.colors.primary],
+      [t("标题"), b.colors.heading],
+      [t("正文"), b.colors.text],
+      [t("链接"), b.colors.link],
+      [t("底纹"), b.colors.tint],
+    ] as [string, string | undefined][]
+  ).filter((x): x is [string, string] => !!x[1]);
+  const accents = b.colors.accents ?? [];
+  const headingFont = [
+    b.fonts.heading?.latin || DEFAULT_BRAND_FONTS.heading.latin,
+    b.fonts.heading?.cjk || DEFAULT_BRAND_FONTS.heading.cjk,
+  ].join(" / ");
+  const bodyFont = [
+    b.fonts.body?.latin || DEFAULT_BRAND_FONTS.body.latin,
+    b.fonts.body?.cjk || DEFAULT_BRAND_FONTS.body.cjk,
+  ].join(" / ");
+
+  return (
+    <div className="list cal-settings-box brand-readonly">
+      <div className="cal-settings">
+        {b.company && (
+          <div className="brand-readonly-row">
+            <span className="muted">{t("公司全称")}</span>
+            <strong>{b.company}</strong>
+          </div>
+        )}
+        {(b.logo.light || b.logo.dark) && (
+          <div className="brand-readonly-row">
+            <span className="muted">Logo</span>
+            <div className="brand-readonly-logos">
+              {b.logo.light && <ReadOnlyLogoThumb label={t("浅色背景用")} value={b.logo.light} />}
+              {b.logo.dark && <ReadOnlyLogoThumb label={t("深色背景用")} value={b.logo.dark} dark />}
+            </div>
+          </div>
+        )}
+        {(colorEntries.length > 0 || accents.length > 0) && (
+          <div className="brand-readonly-row">
+            <span className="muted">{t("颜色")}</span>
+            <div className="brand-readonly-chips">
+              {colorEntries.map(([name, hex]) => (
+                <span key={name} className="chip brand-color-chip">
+                  <i className="brand-swatch" style={{ background: `#${hex}` }} aria-hidden="true" />
+                  {name} <span className="mono">#{hex}</span>
+                </span>
+              ))}
+              {accents.map((hex, i) => (
+                <span key={`accent-${i}`} className="chip brand-color-chip">
+                  <i className="brand-swatch" style={{ background: `#${hex}` }} aria-hidden="true" />
+                  {t("强调色 {n}", { n: i + 1 })} <span className="mono">#{hex}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="brand-readonly-row">
+          <span className="muted">{t("字体")}</span>
+          <div className="brand-readonly-fonts">
+            <span>{t("标题")}：{headingFont}</span>
+            <span>{t("正文")}：{bodyFont}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function BrandEditor({org,publication,personal,onDirty,savePersonal,published}:{
   org:string;publication?:OrganizationBrand;personal:unknown;onDirty:(value:boolean)=>void;
   savePersonal:(brand:BrandConfig)=>Promise<void>;published:(value:OrganizationBrand)=>void;
@@ -92,6 +175,10 @@ function BrandEditor({org,publication,personal,onDirty,savePersonal,published}:{
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  const [hasInvalidColor, setHasInvalidColor] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
+  const demoLocked = auth.demoReader;
+  const demoTitle = demoLocked ? t("演示组织仅供查看") : undefined;
   /// 导入的结果就显示在导入按钮旁边（表单很长，底部的提示看不到）
   const [importMsg, setImportMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const b = draft ?? base;
@@ -114,6 +201,7 @@ function BrandEditor({org,publication,personal,onDirty,savePersonal,published}:{
     try { await f(); } catch (e) { setError(errorText(e)); } finally { setBusy(null); }
   };
   const save = () => run("save", async () => {
+    if (hasInvalidColor || demoLocked) return;
     if (publication) {
       published(await api<OrganizationBrand>("PUT",brandPath(org),{rev:publication.rev,brand:normalizeBrand(b),...policy}));
     } else await savePersonal(normalizeBrand(b));
@@ -121,6 +209,7 @@ function BrandEditor({org,publication,personal,onDirty,savePersonal,published}:{
     setNotice(org ? t("已发布到组织") : t("已保存，所有设备同步生效"));
   });
   const importPage = async () => {
+    if (demoLocked) return;
     setBusy("import"); setImportMsg(null);
     try {
       const company = org ? await readCompanyGuidelines(org) : null;
@@ -186,50 +275,51 @@ function BrandEditor({org,publication,personal,onDirty,savePersonal,published}:{
   })();
 
   if (publication && !publication.canEdit) return publication.rev
-    ? <><p className="cal-hint">{t("由组织管理员统一维护")}</p><BrandPreview b={base} /></>
+    ? <><p className="cal-hint">{t("由组织管理员统一维护")}</p><BrandReadOnlySummary b={base} /><BrandPreview b={base} /></>
     : <p className="cal-hint">{t("组织尚未发布品牌")}</p>;
   return (
     <div>
       <div className="list cal-settings-box">
           <div className="cal-settings brand-form">
+            {demoLocked && <p className="cal-hint">{t("演示组织仅供查看")}</p>}
             <Row label={t("自动模式下导出 PDF 时套用品牌")} hint={t("明确选择模板时优先使用所选模板。")}>
-              <Toggle checked={policy.required || b.enabled} onChange={(v) => { if (!policy.required) up((x) => { x.enabled = v; }); }} />
+              <Toggle disabled={demoLocked} checked={policy.required || b.enabled} onChange={(v) => { if (!policy.required) up((x) => { x.enabled = v; }); }} />
             </Row>
             {publication && <>
-              <Row label={t("允许成员在个人文档中使用")}><Toggle checked={policy.allowPersonal} onChange={v=>setPolicy({...policy,allowPersonal:v})}/></Row>
-              <Row label={t("企业文档强制使用组织品牌")}><Toggle checked={policy.required} onChange={v=>setPolicy({...policy,required:v})}/></Row>
+              <Row label={t("允许成员在个人文档中使用")}><Toggle disabled={demoLocked} checked={policy.allowPersonal} onChange={v=>setPolicy({...policy,allowPersonal:v})}/></Row>
+              <Row label={t("企业文档强制使用组织品牌")}><Toggle disabled={demoLocked} checked={policy.required} onChange={v=>setPolicy({...policy,required:v})}/></Row>
             </>}
             {!dirty && <p className="cal-hint">{savedSummary.text}</p>}
             <div className="cal-add">
-              <button className="btn sm" disabled={!!busy} onClick={() => void importPage()}><Download size={13} />{busy === "import" ? t("正在导入…") : org ? t("从企业库品牌规范导入") : t("从品牌规范页导入")}</button>
+              <button className="btn sm" disabled={!!busy || demoLocked} title={demoTitle} onClick={() => void importPage()}><Download size={13} />{busy === "import" ? t("正在导入…") : org ? t("从企业库品牌规范导入") : t("从品牌规范页导入")}</button>
               {importMsg && <span className={importMsg.error ? "error-text" : "hint"} role={importMsg.error ? "alert" : "status"}>{importMsg.text}</span>}
             </div>
             {candidates && <LogoCandidates list={candidates} onChange={setCandidates} busy={busy === "logos"} onApply={useCandidates} />}
 
             <h4>{t("颜色")}</h4>
-            <ColorsEditor colors={b.colors} up={up} />
+            <ColorsEditor colors={b.colors} up={up} disabled={demoLocked} title={demoTitle} resetKey={resetKey} onHasInvalid={setHasInvalidColor} />
 
             <h4>{t("字体")}</h4>
-            <FontsEditor fonts={b.fonts} up={up} />
+            <FontsEditor fonts={b.fonts} up={up} disabled={demoLocked} title={demoTitle} />
 
             <h4>Logo</h4>
-            <LogoSlot label={t("浅色背景用")} hint={t("印在 PDF 的白纸上、Word 页眉里")} value={b.logo.light} onChange={(r) => up((x) => { x.logo.light = r; })} />
-            <LogoSlot dark label={t("深色背景用")} hint={t("通常是白色或反白版，「品牌」技能做深色封面时用")} value={b.logo.dark} onChange={(r) => up((x) => { x.logo.dark = r; })} />
+            <LogoSlot label={t("浅色背景用")} hint={t("印在 PDF 的白纸上、Word 页眉里")} value={b.logo.light} disabled={demoLocked} title={demoTitle} onChange={(r) => up((x) => { x.logo.light = r; })} />
+            <LogoSlot dark label={t("深色背景用")} hint={t("通常是白色或反白版，「品牌」技能做深色封面时用")} value={b.logo.dark} disabled={demoLocked} title={demoTitle} onChange={(r) => up((x) => { x.logo.dark = r; })} />
 
             <h4>{t("页眉和页脚")}</h4>
-            <HeaderFooterEditor b={b} up={up} />
+            <HeaderFooterEditor b={b} up={up} disabled={demoLocked} />
             <BrandPreview b={b} />
 
             <h4>{t("公司")}</h4>
             <label className="field"><span>{t("公司全称")}</span>
-              <input className="input" value={b.company ?? ""} onChange={(e) => up((x) => { x.company = e.target.value || undefined; })} />
+              <input className="input" disabled={demoLocked} title={demoTitle} value={b.company ?? ""} onChange={(e) => up((x) => { x.company = e.target.value || undefined; })} />
             </label>
           </div>
       </div>
       <div className={`brand-save${dirty ? " dirty" : ""}`}>
         {dirty && <span className="hint">{t("有修改还没保存")}</span>}
-        <button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === "save" ? t("正在保存…") : org ? t("保存并发布到组织") : t("保存品牌设置")}</button>
-        {dirty && <button className="btn ghost" onClick={() => { setDraft(null); setPolicy({allowPersonal:publication?.allowPersonal ?? true,required:publication?.required ?? false}); setCandidates(null); setImportMsg(null); }}>{t("放弃修改")}</button>}
+        <button className="btn primary" disabled={!dirty || !!busy || hasInvalidColor || demoLocked} title={demoTitle} onClick={save}>{busy === "save" ? t("正在保存…") : org ? t("保存并发布到组织") : t("保存品牌设置")}</button>
+        {(dirty || hasInvalidColor) && <button className="btn ghost" disabled={demoLocked} title={demoTitle} onClick={() => { setDraft(null); setPolicy({allowPersonal:publication?.allowPersonal ?? true,required:publication?.required ?? false}); setCandidates(null); setImportMsg(null); setResetKey((n) => n + 1); }}>{t("放弃修改")}</button>}
         {notice && <span className="hint">{notice}</span>}
         {error && <span className="error-text">{error}</span>}
       </div>
@@ -247,54 +337,86 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 }
 
 /// 颜色：取色器 + 十六进制输入（6 位，不带 #；清空就是不设置）
-function ColorField({ label, value, onChange }: { label: string; value?: string; onChange: (v: string | undefined) => void }) {
+function ColorField({ label, value, disabled, title, resetKey, onChange, onInvalidChange }: {
+  label: string; value?: string; disabled?: boolean; title?: string; resetKey: number;
+  onChange: (v: string | undefined) => void;
+  onInvalidChange: (invalid: boolean) => void;
+}) {
   const [text, setText] = useState(value ?? "");
-  useEffect(() => { setText(value ?? ""); }, [value]);
+  useEffect(() => { setText(value ?? ""); }, [value, resetKey]);
+  const invalid = text.trim() !== "" && !hexColor(text);
+  useEffect(() => { onInvalidChange(invalid); }, [invalid, onInvalidChange]);
   return (
     <label className="field brand-color">
       <span>{label}</span>
       <div className="brand-color-row">
-        <input type="color" aria-label={label} value={`#${value ?? "FFFFFF"}`} className={value ? "" : "unset"} onChange={(e) => onChange(e.target.value.slice(1).toUpperCase())} />
-        <input className="input mono" value={text} placeholder={t("未设置")} spellCheck={false} onChange={(e) => {
+        <input type="color" aria-label={label} disabled={disabled} title={title} value={`#${value ?? "FFFFFF"}`} className={value ? "" : "unset"} onChange={(e) => {
+          const hex = e.target.value.slice(1).toUpperCase();
+          setText(hex);
+          onChange(hex);
+        }} />
+        <input className="input mono" disabled={disabled} title={title} aria-invalid={invalid || undefined} value={text} placeholder={t("未设置")} spellCheck={false} onChange={(e) => {
           setText(e.target.value);
           const h = hexColor(e.target.value);
           if (h) onChange(h); else if (!e.target.value.trim()) onChange(undefined);
         }} />
       </div>
+      {invalid && <span className="error-text" role="alert">{t("请输入 6 位十六进制色值，如 1D50A2")}</span>}
     </label>
   );
 }
 
-function ColorsEditor({ colors, up }: { colors: BrandColors; up: Up }) {
+function ColorsEditor({ colors, up, disabled, title, resetKey, onHasInvalid }: {
+  colors: BrandColors; up: Up; disabled?: boolean; title?: string; resetKey: number;
+  onHasInvalid: (hasInvalid: boolean) => void;
+}) {
   const fields: [keyof Omit<BrandColors, "accents">, string][] = [
     ["primary", t("主色（标题下的线、表头、引用）")], ["heading", t("标题颜色")], ["text", t("正文颜色")], ["link", t("链接颜色")], ["tint", t("浅色底纹（表头、引用的底色）")],
   ];
+  const [invalidMap, setInvalidMap] = useState<Record<string, boolean>>({});
+  const setFieldInvalid = useCallback((k: string, bad: boolean) => {
+    setInvalidMap((prev) => (prev[k] === bad ? prev : { ...prev, [k]: bad }));
+  }, []);
+  const invalidHandlers = useMemo(() => ({
+    primary: (bad: boolean) => setFieldInvalid("primary", bad),
+    heading: (bad: boolean) => setFieldInvalid("heading", bad),
+    text: (bad: boolean) => setFieldInvalid("text", bad),
+    link: (bad: boolean) => setFieldInvalid("link", bad),
+    tint: (bad: boolean) => setFieldInvalid("tint", bad),
+  }), [setFieldInvalid]);
+  useEffect(() => {
+    onHasInvalid(Object.values(invalidMap).some(Boolean));
+  }, [invalidMap, onHasInvalid]);
   const accents = colors.accents ?? [];
   const setAccents = (a: string[]) => up((x) => { x.colors.accents = a.length ? a : undefined; });
   return (
     <>
       <div className="brand-grid">
-        {fields.map(([k, label]) => <ColorField key={k} label={label} value={colors[k]} onChange={(v) => up((x) => { x.colors[k] = v; })} />)}
+        {fields.map(([k, label]) => (
+          <ColorField key={k} label={label} value={colors[k]} disabled={disabled} title={title} resetKey={resetKey}
+            onInvalidChange={invalidHandlers[k]}
+            onChange={(v) => up((x) => { x.colors[k] = v; })} />
+        ))}
       </div>
       <div className="field"><span>{t("强调色（图表按这个顺序用，最多 6 个）")}</span>
         <div className="brand-accents">
           {accents.map((c, i) => (
             <span key={i} className="brand-accent">
-              <input type="color" aria-label={t("强调色 {n}", { n: i + 1 })} value={`#${c}`} onChange={(e) => setAccents(accents.map((x, j) => (j === i ? e.target.value.slice(1).toUpperCase() : x)))} />
-              <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={() => setAccents(accents.filter((_, j) => j !== i))}><X size={12} /></button>
+              <input type="color" disabled={disabled} title={title} aria-label={t("强调色 {n}", { n: i + 1 })} value={`#${c}`} onChange={(e) => setAccents(accents.map((x, j) => (j === i ? e.target.value.slice(1).toUpperCase() : x)))} />
+              <button className="icon-btn" disabled={disabled} title={title ?? t("删除")} aria-label={t("删除")} onClick={() => setAccents(accents.filter((_, j) => j !== i))}><X size={12} /></button>
             </span>
           ))}
-          {accents.length < 6 && <button className="btn sm" onClick={() => setAccents([...accents, colors.primary ?? "1E3A5F"])}><Plus size={13} />{t("添加")}</button>}
+          {accents.length < 6 && <button className="btn sm" disabled={disabled} title={title} onClick={() => setAccents([...accents, colors.primary ?? "1E3A5F"])}><Plus size={13} />{t("添加")}</button>}
         </div>
       </div>
     </>
   );
 }
 
-function FontsEditor({ fonts, up }: { fonts: BrandConfig["fonts"]; up: Up }) {
+function FontsEditor({ fonts, up, disabled, title }: { fonts: BrandConfig["fonts"]; up: Up; disabled?: boolean; title?: string }) {
   const field = (which: "heading" | "body", k: keyof BrandFont, label: string, placeholder: string) => (
     <label className="field"><span>{label}</span>
-      <input className="input" value={fonts[which]?.[k] ?? ""} placeholder={placeholder} onChange={(e) => up((x) => {
+      <input className="input" disabled={disabled} title={title} value={fonts[which]?.[k] ?? ""} placeholder={placeholder} onChange={(e) => up((x) => {
         const f = { ...x.fonts[which], [k]: e.target.value || undefined };
         x.fonts[which] = f.latin || f.cjk ? f : undefined;
       })} />
@@ -325,7 +447,7 @@ function useLogoURL(ref: LogoRef | undefined): string | null {
   return url;
 }
 
-function LogoSlot({ label, hint, value, dark, onChange }: { label: string; hint: string; value?: LogoRef; dark?: boolean; onChange: (r: LogoRef | undefined) => void }) {
+function LogoSlot({ label, hint, value, dark, disabled, title, onChange }: { label: string; hint: string; value?: LogoRef; dark?: boolean; disabled?: boolean; title?: string; onChange: (r: LogoRef | undefined) => void }) {
   const org = useContext(BrandScope);
   const url = useLogoURL(value);
   const input = useRef<HTMLInputElement>(null);
@@ -333,7 +455,7 @@ function LogoSlot({ label, hint, value, dark, onChange }: { label: string; hint:
   const [error, setError] = useState<string | null>(null);
   const pick = async (f: File | undefined) => {
     if (input.current) input.current.value = "";
-    if (!f) return;
+    if (!f || disabled) return;
     setBusy(true); setError(null);
     try { onChange(await BrandAPI.upload(f, f.name,org)); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
@@ -347,9 +469,9 @@ function LogoSlot({ label, hint, value, dark, onChange }: { label: string; hint:
         {error && <div className="error-text">{error}</div>}
       </div>
       <div className="skill-actions">
-        <button className="btn sm" disabled={busy} onClick={() => input.current?.click()}><Upload size={13} />{busy ? t("正在上传…") : value ? t("更换") : t("上传")}</button>
-        {value && <button className="icon-btn" title={t("删除")} aria-label={t("删除")} onClick={() => onChange(undefined)}><Trash2 size={15} /></button>}
-        <input ref={input} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" onChange={(e) => void pick(e.target.files?.[0])} />
+        <button className="btn sm" disabled={busy || disabled} title={title} onClick={() => input.current?.click()}><Upload size={13} />{busy ? t("正在上传…") : value ? t("更换") : t("上传")}</button>
+        {value && <button className="icon-btn" disabled={disabled} title={title ?? t("删除")} aria-label={t("删除")} onClick={() => onChange(undefined)}><Trash2 size={15} /></button>}
+        <input ref={input} type="file" hidden disabled={disabled} accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" onChange={(e) => void pick(e.target.files?.[0])} />
       </div>
     </div>
   );
@@ -392,10 +514,10 @@ function CandidateThumb({ candidate, dark }: { candidate: Candidate; dark: boole
   return <div className={`brand-logo-preview sm${dark ? " dark" : ""}`}>{url && <img src={url} alt="" />}</div>;
 }
 
-function HeaderFooterEditor({ b, up }: { b: BrandConfig; up: Up }) {
+function HeaderFooterEditor({ b, up, disabled }: { b: BrandConfig; up: Up; disabled?: boolean }) {
   const select = (side: "left" | "right", label: string) => (
     <label className="field"><span>{label}</span>
-      <select className="select" value={b.header[side]} onChange={(e) => up((x) => { x.header[side] = e.target.value as HeaderSlot; })}>
+      <select className="select" disabled={disabled} value={b.header[side]} onChange={(e) => up((x) => { x.header[side] = e.target.value as HeaderSlot; })}>
         {SLOTS.map((s) => <option key={s} value={s}>{slotLabel(s)}</option>)}
       </select>
     </label>
@@ -408,16 +530,16 @@ function HeaderFooterEditor({ b, up }: { b: BrandConfig; up: Up }) {
         {select("right", t("页眉右边"))}
       </div>
       {usesText && <label className="field"><span>{t("页眉文字")}</span>
-        <input className="input" value={b.header.text ?? ""} onChange={(e) => up((x) => { x.header.text = e.target.value || undefined; })} />
+        <input className="input" disabled={disabled} value={b.header.text ?? ""} onChange={(e) => up((x) => { x.header.text = e.target.value || undefined; })} />
       </label>}
       <Row label={t("第一页也显示页眉")} hint={t("默认从第二页开始；第一页标题上面放大的 Logo（有浅色背景用的 Logo 时）。")}>
-        <Toggle checked={b.header.firstPage} onChange={(v) => up((x) => { x.header.firstPage = v; })} />
+        <Toggle disabled={disabled} checked={b.header.firstPage} onChange={(v) => up((x) => { x.header.firstPage = v; })} />
       </Row>
       <label className="field"><span>{t("页脚文字（页脚中间）")}</span>
-        <input className="input" value={b.footer.text ?? ""} placeholder={t("例如「内部资料，请勿外传」")} onChange={(e) => up((x) => { x.footer.text = e.target.value || undefined; })} />
+        <input className="input" disabled={disabled} value={b.footer.text ?? ""} placeholder={t("例如「内部资料，请勿外传」")} onChange={(e) => up((x) => { x.footer.text = e.target.value || undefined; })} />
       </label>
-      <Row label={t("页脚左边显示文件夹")}><Toggle checked={b.footer.showFolder} onChange={(v) => up((x) => { x.footer.showFolder = v; })} /></Row>
-      <Row label={t("页脚右边显示页码")}><Toggle checked={b.footer.showPageNumber} onChange={(v) => up((x) => { x.footer.showPageNumber = v; })} /></Row>
+      <Row label={t("页脚左边显示文件夹")}><Toggle disabled={disabled} checked={b.footer.showFolder} onChange={(v) => up((x) => { x.footer.showFolder = v; })} /></Row>
+      <Row label={t("页脚右边显示页码")}><Toggle disabled={disabled} checked={b.footer.showPageNumber} onChange={(v) => up((x) => { x.footer.showPageNumber = v; })} /></Row>
     </>
   );
 }
