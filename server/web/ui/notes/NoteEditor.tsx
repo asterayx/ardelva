@@ -45,6 +45,7 @@ import {
   commitMentionLinkInView,
   countDocumentStats,
   createNoteSearchPanel,
+  markdownFoldParserExtension,
   markdownFoldingExtension,
   pasteUrlOverSelection,
   type DocumentStats,
@@ -669,8 +670,8 @@ export function NoteEditor({ source, note, nativeCopy, nativeDocumentCopy, onOpe
         inlineAiDiffExtension(aiDiffCb),
         history(), drawSelection(), highlightActiveLine(), indentUnit.of("  "),
         EditorView.lineWrapping,
-        // 代码块按语言高亮（语言包用到时才加载）
-        markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages }),
+        // 代码块按语言高亮（语言包用到时才加载），并关闭普通多行段落等非结构化块的默认折叠
+        markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages, extensions: [markdownFoldParserExtension] }),
         markdownFoldingExtension(),
         syntaxHighlighting(highlight),
         closeBrackets(),
