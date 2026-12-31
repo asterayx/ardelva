@@ -18,7 +18,9 @@ try {
   await page.locator(".cal-head").waitFor();
   assert.equal(await page.locator(".cal-head .primary").count(), 0);
   await page.keyboard.press("c");
-  assert.equal(await page.locator(".cal-times").count(), 0);
+  await page.locator(".cal-times").first().waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".cal-times").waitFor({ state: "detached" });
   await openPlanDraft(page, "跨时区计划", Date.parse("2027-01-15T10:00:00+08:00"));
   await page.getByLabel("标题", { exact: true }).fill("跨时区计划");
   await page.locator(".cal-times input").first().fill("2027-01-15");
