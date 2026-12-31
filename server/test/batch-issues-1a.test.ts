@@ -81,7 +81,7 @@ test("#450: trError translates pre-DO auth errors and index.ts wires reqLang + t
 
   // Also verify agent.ts catches AssistError & LLMError in /light-apps/* and wires localTableTools()
   const agentSrc = serverSrc("agent.ts");
-  assert.match(agentSrc, /this\.localLibrary \? localTableTools\(\) : this\.getTables\.tools\(\)/);
+  assert.match(agentSrc, /this\.localLibrary \? \(run\.localLibraryId \? localTableTools\(\) : \[\]\) : this\.getTables\.tools\(\)/);
   assert.match(agentSrc, /if \(error instanceof AssistError\)/);
   assert.match(agentSrc, /if \(error instanceof LLMError\)/);
 });
@@ -445,4 +445,35 @@ test("#576-4: applyOps rejects maxSteps < 1 or non-finite and accepts valid valu
   const okFloat = applyOps(base, [{ op: "settings", patch: { maxSteps: 12.9 } }]);
   assert.deepEqual(okFloat.errors, []);
   assert.equal(okFloat.config.settings.maxSteps, 12);
+});
+
+import { patchGridRows } from "../web/ui/tableViewHelpers";
+test("#373: a remote edit on a 2400-row grid uses one changed row and preserves order", async () => {
+  const {svc}=makeTables();
+  const t=svc.createTable({name:"表",columns:[{name:"名称",type:"text"}]});
+  for(let i=0;i<6;i++) svc.insertRows(t.id, Array.from({length:400},(_,j)=>({名称:String(i*400+j)})));
+  const loaded=[0,1000,2000].flatMap(offset=>svc.query(t.id,{offset,limit:1000}).rows);
+  const url=new URL("https://server/tables/"+t.id+"/query");
+  const query=async (since:number, extra={})=>{
+    const result=await svc.handleHTTP(new Request(url,{method:"POST",body:JSON.stringify({since,limit:300,...extra})}),
+      ["tables",t.id,"query"],url);
+    return result.json<any>();
+  };
+  const before=svc.seq();
+  svc.updateRow(t.id,loaded[0].id,{名称:"远端"});
+  const delta=await query(before);
+  assert.deepEqual(delta.positions,[0]);
+  assert.equal(delta.rows.length,1);
+  const next=patchGridRows(loaded,2400,delta)!;
+  assert.equal(next[0].values[t.columns[0].id],"远端");
+  assert.equal(next[2399],loaded[2399]);
+  assert.equal((await query(before,{search:"远端"})).positions,undefined);
+  assert.equal((await query(before,{sorts:[{column:t.columns[0].id,desc:true}]})).positions,undefined);
+  svc.updateRow(t.id,loaded[2388].id,{名称:"末页"});
+  assert.deepEqual((await query(delta.seq)).positions,[2388]);
+  svc.moveRows(t.id,[loaded[0].id],null);
+  const moved=await query(delta.seq);
+  assert.equal(patchGridRows(next,2400,moved),null);
+  svc.deleteRows(t.id,[loaded[1].id]);
+  assert.equal((await query(moved.seq)).positions,undefined);
 });

@@ -2533,6 +2533,26 @@ export class TablesService extends TableReader {
     return r ? eng.out(t, r) : null;
   }
 
+  /// 普通网格只返回变化行及其当前下标。顺序由客户端和已显示的行 ID 再核对。
+  rowDelta(tableId: string, since: number) {
+    const seq = this.seq();
+    if (!Number.isSafeInteger(since) || since < 0 || seq <= since || seq - since > 64) return null;
+    const t = this.need(tableId);
+    if (t.seq > since || t.columns.some(c => c.type === "relation" || c.type === "lookup" ||
+        c.type === "rollup" || c.type === "formula" || c.choiceRange || c.sheetOps)) return null;
+    const changed = this.d.sql.exec<RowDB>(
+      "SELECT * FROM tbl_rows WHERE table_id=? AND seq>? ORDER BY seq LIMIT 17", t.id, since,
+    ).toArray();
+    if (!changed.length || changed.length > 16 || changed.some(r => r.deleted || r.rev <= 1)) return null;
+    if (this.d.sql.exec("SELECT 1 FROM tbl_removed WHERE owner=? AND seq>? LIMIT 1", t.id, since).toArray().length) return null;
+    const eng = this.engine();
+    const positions = changed.map(r => this.d.sql.exec<{n:number}>(
+      "SELECT count(*) n FROM tbl_rows WHERE table_id=? AND deleted=0 AND (ord,created)<(?,?)",
+      t.id, r.ord, r.created,
+    ).one().n);
+    return {seq, total:t.rows, tableRows:t.rows, positions, rows:changed.map(r => eng.out(t, parseRow(r)))};
+  }
+
   /// 按 seq 增量拉取（给以后的 iOS 用）：变化的表（含删除）和行（含删除），行最多 2000 条
   changes(since: number): { seq: number; tables: (TableMeta & { deleted: boolean })[]; rows: (TableRow & { tableId: string; deleted: boolean })[]; more: boolean } {
     const tables = this.metadata(since).map((r) => {
@@ -4662,6 +4682,11 @@ export class TablesService extends TableReader {
     }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
+      if (b.since !== undefined && !b.view && !b.ids && !b.offset && !b.search &&
+          !b.filters?.length && !b.filterGroups?.length && !b.sorts?.length && !b.summaries) {
+        const delta = this.rowDelta(id, b.since);
+        if (delta) return json(delta);
+      }
       return json({...this.query(id, { view: b.view, filters: b.filters, filterGroups: b.filterGroups, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids, summaries: b.summaries }),seq:this.seq()});
     }
     if (seg[2] === "summaries" && m === "POST") {

@@ -12,6 +12,8 @@ import { CompanyRooms } from "./Enterprise";
 import {LibraryMatches} from "./notes/LibrarySearch";
 import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
 import { ShareDialog } from "./LinkSharing";
+import { BlogPublishDialog } from "./BlogSite";
+import { inSiteFolder } from "../../src/siteContent";
 import {renderOrganizationTemplate,type OrganizationTemplate} from "./notes/OrganizationTemplates";
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
 // 没打开笔记时（/notes）是知识库首页：全文搜索、标签、空库说明；手机上文件树在侧栏抽屉里。
@@ -25,7 +27,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, Table2, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
   ListTree, Command as CommandIcon, SquarePen, Puzzle, ArrowUpRight, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
-  RefreshCw, Smile, Columns2, Archive,
+  RefreshCw, Smile, Columns2, Archive, Globe2,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { MAX_ATTACHMENT_BYTES, NotesAPI, baseName, buildDisambiguatedWikiLink, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, resolveValidatedMention, safeFileName, useNotes, type NoteMeta, type UnlinkedMentionMatch } from "../lib/notes";
@@ -690,7 +692,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "due", label: t("设置到期日（光标所在的待办）"), icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
           // 只在会议类型的页面上开会议记录：普通笔记录音会被整理成会议纪要，普通笔记用编辑栏上的听写
-          ...(isMeetingPage && !meetingOfNote(meetings, note.id, note.path) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
+          ...(isMeetingPage && !meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: t("插入模板"), icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: t("添加属性"), icon: <Hash size={15} />, run: () => {
             const inSplit = !!splitNote && paletteTargetRef.current === "secondary";
@@ -865,7 +867,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <>
               <NoteSurface
                 toolbar={{get:()=>editor.current,onAI:()=>openAgent(),onAttach:()=>pickFile(f=>editor.current?.upload([f])),
-                  onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id,note.path)}}
+                  onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
                 before={<>
                   <ConflictBar note={note} editor={() => editor.current} />
                   <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
@@ -1028,8 +1030,23 @@ function PdfBadge({ job }: { job: PdfExport }) {
 
 function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete, onProperties }: { note: NoteMeta; save: () => Promise<boolean>; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void; onProperties:()=>void }) {
   const md = note.kind === "md";
+  const inBlog = md && inSiteFolder(note.path, "blog");
   const pinned = usePins((s) => s.items.some((x) => x.kind === "note" && x.id === note.id));
   const [sharing, setSharing] = useState(false);
+  const [blogPublishing, setBlogPublishing] = useState(false);
+  const extra = [
+    ...(inBlog ? [{
+      label: t("个人博客发布"),
+      icon: Globe2,
+      run: async () => {
+        try {
+          if (await save()) setBlogPublishing(true);
+          else toast(t("请先保存笔记再分享"));
+        } catch (e) { toast(errorText(e)); }
+      },
+    }] : []),
+    ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
+  ];
   return <><DocumentMenu markdown={md}
     pinned={pinned} pin={md ? () => pinMenuItem({kind:"note",id:note.id},pinned).run() : undefined}
     rename={onRename} icon={md ? () => treeActions.setIcon(note) : undefined} move={onMove}
@@ -1069,8 +1086,9 @@ function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, o
       },
     ] : undefined}
     download={md ? () => {void NotesAPI.read(note.id).then(r=>saveBlob(new Blob([r.content??""],{type:"text/markdown"}),note.path.split("/").pop()!))} : () => downloadFile(note)}
-    extra={onReset ? [{label:t("恢复成默认模板"),icon:RotateCcw,run:onReset}] : undefined} remove={onDelete}/>
+    extra={extra.length ? extra : undefined} remove={onDelete}/>
     {sharing && <ShareDialog target={{ kind: "note", source: note.id }} close={() => setSharing(false)} />}
+    {blogPublishing && <BlogPublishDialog noteId={note.id} close={() => setBlogPublishing(false)} />}
   </>;
 }
 

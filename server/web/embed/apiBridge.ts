@@ -1,6 +1,7 @@
 // 编辑器里的网页代码照常调 /api/…（NotesAPI 等）：这里把这些请求转给 App，由 App 用本机的笔记库回答。
 // 附件原文件（/api/notes/raw）和预览外壳页（/api/preview）直接由 App 的自定义地址提供，不经过这里。
 // 一行一个 JSON 的接口（accept: application/x-ndjson，翻译等）请 App 流式转发：apiStart → apiChunk… → apiEnd，边收边交给调用方
+import { isTablePurge } from "../lib/tableCommands";
 import { post } from "./bridge";
 
 type Reply = { status: number; body: string; base64?: boolean } | { status: number; stream: ReadableStream<Uint8Array> };
@@ -93,7 +94,7 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     return new Response(null,{status:204});
   }
   const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
-  if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path)){
+  if(state.replica && (isTablePurge(init.method, path) || /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path))){
     await refresh(true);
     return null;
   }
@@ -202,6 +203,10 @@ export function installFetchShim() {
       waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
       post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType, ...(speechContext ? { speechContext } : {}), stream });
     });
+    if (inApp() && r.status >= 200 && r.status < 300 && isTablePurge(method, url.pathname.slice(4)+url.search)) {
+      // 下一次读目录前等待服务端清除标记下发。
+      caughtUp = undefined;
+    }
     if ("stream" in r) return new Response(r.stream, { status: r.status, headers: { "content-type": "application/x-ndjson" } });
     // 图片等二进制内容 App 用 base64 送回来
     if (r.base64) return new Response(Uint8Array.from(atob(r.body), (c) => c.charCodeAt(0)), { status: r.status });

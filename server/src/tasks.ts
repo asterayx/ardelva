@@ -303,6 +303,14 @@ export class TaskService {
     let n = 0;
     const due = this.store.dueTasks(now);
     for (const t of due) {
+      // 服务恢复时，最后一次应触发的时间可能已经跨过本地截止日。
+      const until = untilOf(t.schedule);
+      if (until && localYmd(now, validTimeZone(t.timeZone) ?? fallbackTz) > until) {
+        t.nextRunAt = null;
+        t.enabled = false;
+        this.store.saveTask(t);
+        continue;
+      }
       const fired = this.h.fire(t, "scheduled");
       t.lastRunAt = now;
       t.lastStatus = fired ? null : "skipped";

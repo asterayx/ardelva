@@ -1,3 +1,4 @@
+import { isTablePurge } from "./tableCommands";
 import { create } from "zustand";
 import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
@@ -417,6 +418,7 @@ export async function personalRequest(path:string,init:RequestInit) {
     || path==="/notes/clip" && typeof init.body==="string" && !!JSON.parse(init.body).markdownKey
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
     || (/^\/tables\/.*\/(?:suggest|suggestions|history|forms|automations|ai-fill)(?:[/?]|$)/.test(path) && !/^\/tables\/[^/]+\/history\/restore-batch$/.test(path))
+    || isTablePurge(method, path)
     || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
     if (write || path==="/light-apps/sources" || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {

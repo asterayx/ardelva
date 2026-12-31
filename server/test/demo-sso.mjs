@@ -541,7 +541,11 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.deepEqual(options.links,[]);
     assert.equal((await (await mac.api("GET","/notes/tasks/feed")).json()).url,null);
     const publish = () => phone.api("POST","/links",{...ref,revision:preview.revision,mode:"fixed",public:true});
-    const readShare = url => fetch(base+"/api/link/read",{method:"POST",body:JSON.stringify({key:new URL(url).hash.slice(1)})});
+    const readShare = url => {
+      const u = new URL(url);
+      const key = u.hash ? u.hash.slice(1) : u.pathname.replace(/^\/l\//, "");
+      return fetch(base+"/api/link/read",{method:"POST",body:JSON.stringify({key})});
+    };
     const share = await (await publish()).json();
     assert.equal((await readShare(share.url)).status,200);
     const anonPage = await b.newPage({locale:"zh-CN"});

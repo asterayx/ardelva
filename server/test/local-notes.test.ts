@@ -238,3 +238,12 @@ test("完成重复任务和改期按写后版本撤销，刷新后仍有效，�
     assert.equal(read(),next);
   }
 });
+
+test("#574 App 本机库允许读写已有方括号路径，禁止新建这类路径",()=>{
+  const path="[归档]/旧笔记.md";
+  const app=local({[path]:"原文"});
+  assert.equal(app.call("GET","/notes/file?id="+encodeURIComponent(path)).body.content,"原文");
+  assert.equal(app.call("PUT","/notes/file",{id:path,content:"修改"}).status,200);
+  assert.equal(app.vault.read(path),"修改");
+  assert.equal(app.call("PUT","/notes/file",{path:"[归档]/新笔记.md",content:"新增"}).status,400);
+});

@@ -109,7 +109,7 @@ export function AgendaPanel({ activeId, skipToday }: { activeId?: string; skipTo
                     <small>{e.allDay ? t("全天") : `${fmtTime(e.start)}–${fmtTime(e.end)}`}{e.location ? ` · ${e.location}` : ""}{live ? ` · ${t("进行中")}` : ""}</small>
                   </div>
                   {m ? (
-                    <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)} title={m.notePath ?? ""}><FileText size={13} />{t("笔记")}</button>
+                    <button className="btn ghost sm" disabled={busy === e.id} onClick={() => void go(e.id, () => openEventNote(e, c))} title={m.notePath ?? ""}><FileText size={13} />{t("笔记")}</button>
                   ) : (
                     <button className={`btn sm ${live ? "primary" : "ghost"}`} disabled={busy === e.id} onClick={() => void go(e.id, () => openEventNote(e, c))}>
                       {busy === e.id ? <Loader2 size={13} className="spin" /> : <NotebookPen size={13} />}{t("记笔记")}
@@ -132,7 +132,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const version = useStore((s) => s.meetingsVersion);
   const rec = useRecorder();
   const [settings] = useNoteSettings();
-  const listed = meetingOfNote(meetings, note.id, note.path);
+  const listed = meetingOfNote(meetings, note.id);
   const [m, setM] = useState<Meeting | null>(listed);
   const [menu, setMenu] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -164,7 +164,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       setM(x);
       if ((x.local || auth.localLibrary) && x.chunks.done > lastLocalDone.current) {
         lastLocalDone.current = x.chunks.done;
-        void syncLocalTranscript(x).catch(() => undefined);
+        void syncLocalTranscript(x).catch(e => { if (live) onError(errorText(e)); });
       }
     }).catch(() => undefined);
     return () => { live = false; };
@@ -247,8 +247,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       </div>
     );
   }
-  const isLocalMeeting = !!(m.local || auth.localLibrary);
-  const isTranscript = m.transcriptId === note.id || (isLocalMeeting && !!m.transcriptPath && m.transcriptPath.toLowerCase() === note.path.toLowerCase());
+  const isTranscript = m.transcriptId === note.id;
   const openTranscript = async (mt: Meeting) => {
     if (mt.local || auth.localLibrary) {
       try {
@@ -533,7 +532,10 @@ export function EventMeetingLinks({ event, calendar }: { event: CalEvent; calend
       {m && <NotebookPen size={14} />}
       {m ? (
         <>
-          {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.noteId}`); }}>{t("会议笔记")}</a>}
+          {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault();
+            if (busy) return;
+            setBusy(true);
+            void openEventNote(event, calendar).catch(ex => setErr(errorText(ex))).finally(() => setBusy(false)); }}>{t("会议笔记")}</a>}
           {m.transcriptPath && <a href={`/notes/${m.transcriptId}`} onClick={(e) => {
             e.preventDefault();
             if (m.local || auth.localLibrary) {

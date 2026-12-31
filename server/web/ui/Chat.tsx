@@ -24,6 +24,7 @@ import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
 import { callKey, runClock, touchedSince, useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
+import { isLocalReadTool, localReadMode } from "../lib/localRead";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
 import { runShellTool, shellExecutable } from "../lib/shellTools";
@@ -834,8 +835,14 @@ function localizeRunStatus(status: string): string {
 function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
   const [batchBusy, setBatchBusy] = useState(false);
-  const pending = run.pending.filter(p => !handled[callKey(run, p)] &&
-    (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
+  const pending = run.pending.filter(p => {
+    if (handled[callKey(run, p)]) return false;
+    if (auth.localLibrary && isLocalReadTool(p.name)) {
+      return localReadMode(p.name, run.localLibraryId, auth.localLibraryId, p.confirm) === "confirm";
+    }
+    return !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) ||
+      (p.confirm && !!run.localLibraryId && run.localLibraryId === auth.localLibraryId);
+  });
   const pendingApprovals = pending.filter((p) => p.kind === "approval");
   const answerAll = async (approved: boolean) => {
     if (batchBusy) return;
@@ -869,7 +876,7 @@ function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: s
         ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
         : p.name === "ask_user_question"
           ? <QuestionCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
-          : <ClientCallCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
+          : <ClientCallCard library={run.localLibraryId} key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
       {showStatus && pending.length === 0 && <div className="working"><i />{liveStatus(run)}</div>}
     </>
   );
@@ -921,14 +928,15 @@ function callHint(p: PendingCall, canRun: boolean): string {
   return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
 
-function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCall; identity: string }) {
+function ClientCallCard({ convId, p, identity, library }: { library?: string; convId: string; p: PendingCall; identity: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
   const inShell = shellExecutable(p.name);
   const localNote = NotesAPI.isLocalNoteWrite(p.name);
   const localFolder = NotesAPI.isLocalFolderTool(p.name);
-  const canRun = localFolder || localNote || inShell || webExecutable.has(p.name);
+  const localRead = localReadMode(p.name, library, auth.localLibraryId, p.confirm) === "confirm";
+  const canRun = localRead || localFolder || localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError, p.requestId);
     useStore.getState().markHandled(identity);
@@ -937,7 +945,13 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
     setBusy(true);
     setError(null);
     try {
-      if (localFolder) {
+      if (localRead) {
+        const { runLocalReadTool } = await import("../lib/device");
+        if (!library || library !== auth.localLibraryId) return;
+        const text = await runLocalReadTool(p.name, p.arguments);
+        if (library !== auth.localLibraryId) return;
+        await finish(text, false);
+      } else if (localFolder) {
         await finish(await NotesAPI.runFolderTool(convId,p.requestId ?? p.callId,p.name,p.arguments),false);
       } else if (localNote) {
         await NotesAPI.saveAssistantNote(convId, p.requestId ?? p.callId, p.name, p.arguments);
@@ -949,7 +963,7 @@ function ClientCallCard({ convId, p, identity }: { convId: string; p: PendingCal
   const skip = async () => {
     setBusy(true);
     setError(null);
-    try { await finish(localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); }
+    try { await finish(localRead ? "用户拒绝了本机查询，请勿重试。" : localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); }
     catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   return (

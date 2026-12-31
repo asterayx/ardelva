@@ -791,3 +791,40 @@ test("#573: CalendarService.remove cleans up unrecorded orphan meeting row while
   assert.throws(() => meetings.get(mEmpty.id), /会议不存在/, "unrecorded orphan meeting should be removed");
   assert.equal(meetings.get(mRecorded.id).id, mRecorded.id, "meeting with audio chunk must be preserved");
 });
+
+test("#556: a delayed alarm after local midnight disables expired schedules without firing", () => {
+  for (const schedule of [{type:"daily",time:"23:00"}, {type:"monthly",day:31,time:"23:00"}, {type:"interval",minutes:60}]) {
+    const task = {timeZone:"Asia/Shanghai", schedule:{...schedule,until:"2026-12-31"}, enabled:true,
+      nextRunAt:Date.parse("2026-12-31T23:00:00+08:00"), lastRunAt:123};
+    let saved = false;
+    const svc = new TaskService({
+      store:{dueTasks:()=>[task],saveTask:()=>{saved=true;},tasks:()=>[task]},
+      timeZone:()=>"UTC", fire:()=>assert.fail("expired"), emit:()=>{}, reschedule:()=>{},
+    } as unknown as TaskHost);
+    assert.equal(svc.fireDue(Date.parse("2026-12-31T16:00:00Z")),0);
+    assert.ok(saved);
+    assert.equal(task.enabled,false);
+    assert.equal(task.nextRunAt,null);
+    assert.equal(task.lastRunAt,123);
+  }
+});
+
+test("#573 / #580: rebind only the missing local event note and retain transcript data", async () => {
+  const svc = new MeetingService({sql:fakeSql(), notes:{},localLibrary:()=>true, changed:()=>{},
+    timeZone:()=>"UTC", settings:()=>noteSettings({})} as any);
+  svc.init();
+  const input = {title:"周会", eventKey:"cal:1", start:Date.now(), noteId:"A", notePath:"a.md"};
+  const {meeting} = await svc.open(input,null);
+  await svc.importTranscript(meeting.id,{text:"保留这段转写"});
+  const next = {...input,noteId:"B", notePath:"b.md",replaceLocalNoteId:"A"};
+  const rebound = (await svc.open(next,null)).meeting;
+  assert.equal(rebound.id,meeting.id);
+  assert.equal(rebound.noteId,"B");
+  assert.equal(rebound.notePath,"b.md");
+  assert.equal(rebound.transcriptId,meeting.transcriptId);
+  assert.match(svc.transcript(rebound.id).transcript,/保留这段转写/);
+  await assert.rejects(svc.open({...next,noteId:"C"},null),/已变化/);
+  const other = await svc.open({...input,eventKey:null,noteId:"D"},null);
+  assert.equal(other.meeting.noteId,"D");
+  assert.notEqual(other.meeting.id,meeting.id);
+});

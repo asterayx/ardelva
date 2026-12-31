@@ -26,12 +26,18 @@ export const MAX_PATH = 300;
 /// 规范化并校验路径：NFC、用 / 分隔、不以 / 开头、没有 . / .. / 空段 / 隐藏段 / 非法字符。
 /// 不合法返回 null
 export function normalizePath(raw: string): string | null {
+  const path = normalizeStoredPath(raw);
+  return path && !/[\[\]]/.test(path) ? path : null;
+}
+
+/// 旧版允许方括号。读取旧路径时仍检查其余约束，新建和移动目标用 normalizePath。
+export function normalizeStoredPath(raw: string): string | null {
   if (typeof raw !== "string") return null;
   const p = raw.normalize("NFC").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "").trim();
   if (!p || p.length > MAX_PATH) return null;
   for (const s of p.split("/")) {
     if (!s || s !== s.trim() || s.startsWith(".")) return null;
-    if (/[\u0000-\u001f<>:"|?*\[\]]/.test(s)) return null;
+    if (/[\u0000-\u001f<>:"|?*]/.test(s)) return null;
   }
   return p;
 }

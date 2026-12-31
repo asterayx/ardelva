@@ -134,18 +134,29 @@ export class RootBoundary extends Component<{ children: ReactNode }, { error: un
 
 type AuthState = "checking" | "in" | "out";
 
-const readingLink = location.pathname === "/l/" || location.pathname === "/l";
+const readingLink = location.pathname === "/l" || location.pathname.startsWith("/l/");
+const readingBlog = location.pathname === "/b" || location.pathname.startsWith("/b/");
 const openingForm = location.pathname === "/f/" || location.pathname === "/f";
 const PublicTableForm = lazy(() => import("./ui/TableForm").then((m) => ({ default: m.PublicTableForm })));
+const SiteReader = lazy(() => import("./ui/BlogSite").then((m) => ({ default: m.SiteReader })));
 if (readingLink) {
   try {
     const pending = sessionStorage.getItem("link.return");
     sessionStorage.removeItem("link.return");
-    if (!location.hash && pending) history.replaceState(null, "", "/l/" + pending);
+    if ((location.pathname === "/l" || location.pathname === "/l/") && !location.hash && pending) {
+      history.replaceState(null, "", "/l/" + pending);
+    }
   } catch { /* 浏览器禁用了会话存储 */ }
 }
 
 export function App() {
+  if (readingBlog) {
+    return (
+      <Suspense fallback={<div className="empty page-loading">{t("正在载入…")}</div>}>
+        <SiteReader kind="blog" />
+      </Suspense>
+    );
+  }
   if (openingForm) {
     return (
       <Suspense fallback={<div className="dt-pubform-page"><div className="dt-pubform-card"><p className="hint">{t("正在载入表单…")}</p></div></div>}>

@@ -41,6 +41,7 @@ export interface MeetingInput {
   notePath?: string | null;
   local?: boolean;
   localNoteId?: string | null;
+  replaceLocalNoteId?: string;
   localNotePath?: string | null;
   transcriptNoteId?: string | null;
   transcriptPath?: string | null;
@@ -76,19 +77,16 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
   const notesMap = useNotes.getState().notes;
   const allNotes = Object.values(notesMap).filter((n) => !n.deleted);
 
-  // 已关联的日历事件：先查已有会议是否仍指向本机存在的笔记
+  let previous: Meeting | undefined;
   if (input.eventKey) {
-    if (!useMeetings.getState().loaded) await useMeetings.getState().refresh().catch(() => undefined);
-    const existing = useMeetings.getState().list.find((m) => m.eventKey === input.eventKey);
-    if (existing && notesMap[existing.noteId] && !notesMap[existing.noteId].deleted) {
-      return {
-        ...input,
-        local: true,
-        noteId: existing.noteId,
-        localNoteId: existing.noteId,
-        localNotePath: notesMap[existing.noteId].path,
-        transcriptPath: existing.transcriptPath ?? undefined,
-      };
+    previous = (await MeetingsAPI.list()).find((m) => m.eventKey === input.eventKey);
+    if (previous) {
+      try {
+        const {note} = await NotesAPI.read(previous.noteId);
+        return {...input, local:true, noteId:note.id, localNoteId:note.id, localNotePath:note.path};
+      } catch (e) {
+        if (!(e instanceof APIError && e.status === 404)) throw e;
+      }
     }
   }
 
@@ -124,7 +122,7 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
   const trDir = localName("transcripts", noteLang, existsIn(paths), folder);
   const safeTitle = meetingFileName(title);
   const notePath = freeLocalPath(folder, `${date} ${safeTitle}`, taken);
-  const trPath = freeLocalPath(`${folder}/${trDir}`, `${date} ${safeTitle} · ${noteLang === "en" ? "Transcript" : "转写"}`, taken);
+  const trPath = previous?.transcriptPath || freeLocalPath(`${folder}/${trDir}`, `${date} ${safeTitle} · ${noteLang === "en" ? "Transcript" : "转写"}`, taken);
   const attendees = (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50);
   const info: MeetingInfo = {
     title,
@@ -136,11 +134,12 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
     attendees,
   };
   const content = meetingNoteContent(info, trPath.replace(/\.md$/i, ""), noteLang);
-  const saved = await NotesAPI.save({ path: notePath, baseRev: 0, content });
+  const saved = await NotesAPI.save({ path: notePath, baseRev: 0, content, strictRev:true });
   return {
     ...input,
     title,
     local: true,
+    replaceLocalNoteId: previous?.noteId,
     noteId: saved.note.id,
     localNoteId: saved.note.id,
     localNotePath: saved.note.path,
@@ -149,21 +148,27 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
 }
 
 /// 本机知识库模式：把服务端转写缓冲（GET /meetings/:id/transcript）同步到本机知识库的转写笔记，返回该本机笔记
+const transcriptWrites = new Map<string, Promise<NoteMeta | null>>();
 export async function syncLocalTranscript(meeting: Meeting): Promise<NoteMeta | null> {
-  const r = await MeetingsAPI.transcript(meeting.id);
-  const targetPath = (r.transcriptPath ?? meeting.transcriptPath ?? "").trim();
-  if (!targetPath) return null;
-  if (!useNotes.getState().loaded) await useNotes.getState().refresh().catch(() => undefined);
-  const notes = Object.values(useNotes.getState().notes);
-  const existing = notes.find((n) => !n.deleted && n.kind === "md" && n.path.toLowerCase() === targetPath.toLowerCase());
-  if (existing) {
-    const latest = await NotesAPI.read(existing.id);
-    if ((latest.content ?? "") === r.transcript) return latest.note;
-    const saved = await NotesAPI.save({ id: latest.note.id, path: latest.note.path, baseRev: latest.note.rev, content: r.transcript });
-    return saved.note;
-  }
-  const saved = await NotesAPI.save({ path: targetPath, baseRev: 0, content: r.transcript });
-  return saved.note;
+  const library = auth.localLibraryId;
+  if (!library) return null;
+  const key = library + ":" + meeting.id;
+  const work = (transcriptWrites.get(key) ?? Promise.resolve()).catch(() => null).then(async () => {
+    if (library !== auth.localLibraryId) return null;
+    const r = await MeetingsAPI.transcript(meeting.id);
+    const path = (r.transcriptPath ?? meeting.transcriptPath ?? "").trim();
+    if (!path || library !== auth.localLibraryId) return null;
+    const result = await api<{note:NoteMeta; localEdits?:boolean}>("POST", "/notes/_transcript", {
+      meeting:meeting.id, id:r.transcriptId, path, content:r.transcript,
+    });
+    if (library !== auth.localLibraryId) return null;
+    useNotes.getState().apply([result.note]);
+    if (result.localEdits) toast(t("已保留本机编辑的转写稿，未写入新转写。"), undefined, {error:true});
+    return result.note;
+  });
+  transcriptWrites.set(key, work);
+  try { return await work; }
+  finally { if (transcriptWrites.get(key) === work) transcriptWrites.delete(key); }
 }
 
 export const MeetingsAPI = {
@@ -205,15 +210,8 @@ export const useMeetings = create<{ list: Meeting[]; loaded: boolean; refresh: (
   },
 }));
 
-export const meetingOfNote = (list: Meeting[], noteId: string | undefined, notePath?: string) =>
-  noteId ? list.find((m) =>
-    m.noteId === noteId ||
-    m.transcriptId === noteId ||
-    (!!notePath && !!m.local && (
-      m.notePath?.toLowerCase() === notePath.toLowerCase() ||
-      m.transcriptPath?.toLowerCase() === notePath.toLowerCase()
-    )),
-  ) ?? null : null;
+export const meetingOfNote = (list: Meeting[], noteId: string | undefined) =>
+  noteId ? list.find((m) => m.noteId === noteId || m.transcriptId === noteId) ?? null : null;
 
 // MARK: 录音
 

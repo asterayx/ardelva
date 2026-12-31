@@ -138,8 +138,8 @@ export const Tables = {
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
   purge: (id: string) => api<{ ok: true }>("DELETE", `/tables/${enc(id)}?permanent=1`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
-  query: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
-    api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),
+  query: (id: string, b: { since?: number; view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
+    api<QueryResult & {seq:number; positions?:number[]}>("POST", `/tables/${enc(id)}/query`, b),
   summaries: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
     api<{ summaries: Record<string, ColumnSummaryValue>; seq: number }>("POST", `/tables/${enc(id)}/summaries`, b),
   addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string,before?:string,count?:number) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after,before,count }),

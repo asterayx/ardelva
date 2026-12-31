@@ -70,7 +70,8 @@ function needMarkdown(notes: NotesService, raw: unknown) {
   let r = exact && !exact.deleted && exact.kind === "md"
     ? exact
     : (text && !/\.md$/i.test(text) ? notes.find({ path: `${text}.md` }) : null) ?? exact;
-  if ((!r || r.deleted) && text) {
+  // 完整路径指向明确目录。即使别处只有一篇同名笔记，也不能代替目标。
+  if ((!r || r.deleted) && text && !/[\\/]/.test(text)) {
     const mdPaths = notes.mdPaths();
     const key = linkKey(text);
     const matches = mdPaths.filter((p) => linkKey(p) === key);
@@ -152,7 +153,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         const raw = hash >= 0 ? full.slice(0, hash) : full;
         const sub = hash >= 0 ? full.slice(hash + 1) : undefined;
         let r = notes.find({ path: raw }) ?? notes.find({ path: raw + ".md" });
-        if (!r || r.deleted) {
+        if ((!r || r.deleted) && !/[\\/]/.test(raw)) {
           const hit = resolveLink(raw, notes.mdPaths());
           r = hit ? notes.find({path: hit}) : null;
         }

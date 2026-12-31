@@ -65,7 +65,9 @@ try {
     return changes.some(n => n.path === "文章/新的文章.md");
   }),false);
   await other.close();
-  assert.ok(!requests[0].tools.some(t => t.function.name === "note_list"));
+  for (const name of ["note_list","note_search","note_read","table_list","table_query"]) {
+    assert.ok(requests[0].tools.some(t => t.function.name === name), name);
+  }
   assert.equal(await page.locator(".call-card, .tool-line").count(),0);
   assert.equal(await page.getByText("保存到本机知识库").count(),0);
   await page.getByRole("link",{name:"文章/新的文章.md"}).click();
@@ -144,6 +146,28 @@ try {
   },[old,legacy]);
   assert.deepEqual(removed, {note:null, deleted:true});
   assert.deepEqual(leaks, []);
+  // 只读工具也要遵守“所有工具调用都需要确认”。确认前不得回传本机查询结果。
+  const current = await dev.api("GET","/config");
+  current.config.settings.confirmAllTools = true;
+  await dev.api("PUT","/config",{config:current.config,secrets:{}});
+  const readId = uuid();
+  call.id = uuid();
+  call.name = "table_list";
+  call.arguments = "{}";
+  await page.evaluate(async id => {
+    const {API, api, newID} = await import("/web/lib/api.ts");
+    await api("POST","/tables",{name:"本机验收表",columns:[{name:"编号",type:"text"}]});
+    await API.send(id,{id:newID(),role:"user",text:"查看本机表格",toolCalls:[],createdAt:Date.now()});
+  },readId);
+  await page.goto(dev.base+"/c/"+readId);
+  const allow = page.getByRole("button",{name:"在此设备执行",exact:true});
+  await allow.waitFor();
+  assert.equal((await dev.api("GET","/conversations/"+readId)).run.pending[0].confirm,true);
+  await allow.click();
+  await page.getByText("已收到保存结果",{exact:true}).waitFor();
+  const readHistory = await dev.api("GET","/conversations/"+readId);
+  assert.match(readHistory.messages.find(m=>m.role==="tool").text,/本机验收表/);
+  console.log("OK: confirmed local table read");
   console.log("OK: local chat note, mobile folder, legacy recovery, idempotent append, no library HTTP");
 } finally {
   await browser?.close();

@@ -22,8 +22,16 @@ try {
     password: "test-passphrase",
   };
   await assert.rejects(api("POST", "/links", { ...body, files: ["other"] }), /400/);
+  const shareKey = (raw) => {
+    const u = new URL(raw);
+    return u.hash ? u.hash.slice(1) : u.pathname.replace(/^\/l\//, "");
+  };
   const { link, url } = await api("POST", "/links", body);
-  const key = new URL(url).hash.slice(1);
+  // 加密链接保持 /l/#<key> 且不向爬虫暴露标题或 OG 图片
+  assert.ok(new URL(url).hash.length > 1);
+  const key = shareKey(url);
+  assert.doesNotMatch(await (await fetch(base + "/l/" + key)).text(), /content="test"/);
+  assert.equal((await fetch(base + "/l/og/" + key + ".png")).status, 404);
   const read = (data = {}) =>
     fetch(base + "/api/link/read", { method: "POST", body: JSON.stringify({ key, ...data }) });
   const download = { version: 1, file: files[0].id };
@@ -35,8 +43,8 @@ try {
   assert.ok(ticket);
   const live = await api("POST", "/links", { ...body, password: "", mode: "live" });
   const manual = await api("POST", "/links", { ...body, password: "", mode: "publish" });
-  const liveKey = new URL(live.url).hash.slice(1);
-  const manualKey = new URL(manual.url).hash.slice(1);
+  const liveKey = shareKey(live.url);
+  const manualKey = shareKey(manual.url);
   assert.equal((await read({ key: liveKey, ...download })).status, 200);
   await api("PUT", "/notes/file", { id: note.id, baseRev: note.rev, path: "test.md", content: "新正文" });
   assert.equal((await read({ key: liveKey, ...download })).status, 404);
@@ -71,10 +79,10 @@ try {
   assert.notEqual(updated.url, url);
   assert.equal((await read()).status, 404);
   assert.equal((await api("POST", path + "/copy", {})).url, updated.url);
-  assert.equal((await read({ key: new URL(updated.url).hash.slice(1) })).status, 200);
+  assert.equal((await read({ key: shareKey(updated.url) })).status, 200);
   await assert.rejects(api("POST", path + "/rotate", { policyRev: 4 }), /409/);
   await api("DELETE", "/links/" + link.id);
-  assert.equal((await read({ ...download, key: new URL(updated.url).hash.slice(1) })).status, 404);
+  assert.equal((await read({ ...download, key: shareKey(updated.url) })).status, 404);
   console.log(
     "✓ protected snapshot, explicit attachment grants, rate limits, ticket rotation, expiry, renewal and revocation",
   );

@@ -548,3 +548,24 @@ test("工作簿解绑与冲突回滚均能清空 workbook 字段，后续 24 小
   assert.equal(afterRollbackAudit.conflicts.length,0);
 });
 
+
+import { isTablePurge } from "../web/lib/tableCommands";
+test("#577: a replicated purge is a server command and does not poison subsequent uploads",async()=>{
+  const client=db(), server=db(), t=create(server);
+  await sync(client,server);
+  client.tables.deleteTable(t.id);
+  await sync(client,server);
+  const path="/tables/"+t.id+"?permanent=1";
+  assert.ok(isTablePurge("DELETE",path));
+  assert.ok(!isTablePurge("DELETE","/tables/"+t.id));
+  assert.ok(!isTablePurge("GET",path));
+  const url=new URL(path,"https://server");
+  const res=await server.tables.handleHTTP(new Request(url,{method:"DELETE"}),["tables",t.id],url);
+  assert.equal(res.status,200);
+  await sync(client,server);
+  assert.deepEqual(client.tables.trash(),[]);
+  const next=create(client);
+  await sync(client,server);
+  assert.ok(server.tables.get(next.id));
+  assert.deepEqual(server.tables.trash(),[]);
+});

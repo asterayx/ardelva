@@ -2,6 +2,7 @@ import { settingsServiceCategory } from "../../src/protocol";
 import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
+import { BlogPublishPanel } from "./BlogSite";
 import { Activity, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { navigate, useLocationProperty } from "wouter/use-browser-location";
@@ -69,10 +70,16 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
         </div>}
         <OrgSection shortcutOrg={adminOrg} />
       </>;
-      case "sharing": return <div className="section">
-        <div className="section-head"><h2>{t("我的分享")}</h2></div>
-        <SharePanel />
-      </div>;
+      case "sharing": return <>
+        <div className="section">
+          <div className="section-head"><h2>{t("我的分享")}</h2></div>
+          <SharePanel />
+        </div>
+        <div className="section">
+          <div className="section-head"><h2>{t("个人博客发布")}</h2></div>
+          <BlogPublishPanel />
+        </div>
+      </>;
       case "calendar": return <CalendarSection />;
       case "mail": return <MailSection />;
       case "brand": return <BrandSection />;

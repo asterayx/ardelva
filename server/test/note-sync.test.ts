@@ -800,3 +800,17 @@ test("老服务器不带正文：退回逐篇下载，结果一样", async () =>
   assert.equal(b.text("3.md"), "第 3 篇\n");
 });
 
+
+test("#574 旧方括号路径下载后仍可编辑同步，不能误判为本机删除", async () => {
+  const sv=server(), a=device(sv,"电脑");
+  const {note}=await sv.s.saveMd({path:"old.md",content:"原文",baseRev:0},null);
+  const path="[旧目录]/报告.md";
+  sv.sql.exec("UPDATE notes SET path=?,path_key=? WHERE id=?",path,path.toLowerCase(),note.id);
+  assert.equal((await a.sync()).error,undefined);
+  assert.equal(a.text(path),"原文");
+  a.put(path,"本机编辑");
+  assert.equal((await a.sync()).error,undefined);
+  assert.equal(onServer(sv,path),"本机编辑");
+  a.restoreMissing();
+  assert.ok(a.state.entries[note.id]);
+});

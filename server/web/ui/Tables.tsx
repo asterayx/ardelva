@@ -82,7 +82,6 @@ import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
 import { FormConfigDialog, AutomationsDialog } from "./TableExtras";
 import { API, auth, saveBlob } from "../lib/api";
-import { getTablesSeq } from "../lib/sync";
 import { showPersonal } from "../lib/libraryNavigation";
 import { ImportDialog } from "./TableImport";
 import { ChartDialog } from "./Chart";
@@ -97,7 +96,7 @@ import {
   type CellRange, type RangeStats,
 } from "./tableGridHelpers";
 import { BoardView, CalendarView, CardsView, CondFormatDialog, StatsView } from "./TableViews";
-import { evalCondFormats, groupTableRows, localTodayIso } from "./tableViewHelpers";
+import { patchGridRows, evalCondFormats, groupTableRows, localTodayIso } from "./tableViewHelpers";
 import { formatAttachmentRef, formatNumber, parseAttachmentRef } from "../../src/tables/engine";
 
 import { tableSource } from "../lib/tables";
@@ -428,28 +427,20 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
   /// 还没回来的保存：这时按撤销要等它（保存回来才知道撤销哪一条）
   const saving = useRef(new Set<Promise<unknown>>());
-  /// 本端最近一次保存返回的 tablesSeq 及改动的列 id，用于跳过不需要重排/重筛的自回声全量刷新（#373）
-  const lastLocalSeqRef = useRef(0);
-  const lastLocalColsRef = useRef<Set<string>>(new Set());
+  // 只有整页或连续增量应用后才推进快照版本，不能用一次本机写回跳过并发修改。
+  const pageSeq = useRef<number | undefined>(undefined);
+  const lastLocalRow = useRef<RowOut | undefined>(undefined);
   const summaryReqRef = useRef(0);
-  const snapshot = useRef({ rows, selected });
-  snapshot.current = { rows, selected };
+  const snapshot = useRef({ rows, selected, total });
+  snapshot.current = { rows, selected, total };
   const summariesRef = useRef<Record<string, SummaryFn> | undefined>(undefined);
   summariesRef.current = view?.summaries;
-  const metaViewRef = useRef({ meta, view, loaded });
-  metaViewRef.current = { meta, view, loaded };
-  const recordLocalEdit = (seq: number | undefined, colIds: string[]) => {
-    if (typeof seq !== "number" || !colIds.length) return;
-    if (seq > lastLocalSeqRef.current) lastLocalSeqRef.current = seq;
-    for (const cid of colIds) lastLocalColsRef.current.add(cid);
-  };
   useEffect(() => {
     setUndoStack([]);
     setRedoStack([]);
     setRangeInfo(null);
     setTableRows(null);
-    lastLocalSeqRef.current = 0;
-    lastLocalColsRef.current.clear();
+    lastLocalRow.current = undefined;
   }, [id]);
   const pushUndo = useCallback((logIds?: number[], source: "local" | "server" = "local") => {
     if (!logIds?.length) return;
@@ -467,7 +458,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if (req === summaryReqRef.current) setSummaries(r.summaries);
     }).catch(() => undefined);
   }, [id, view?.id, viewKey, search]);
-  const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }) => {
+  const loadRows = useCallback(async (previous?: { rows: RowOut[]; seq?: number }, incremental = false) => {
     if (!view) return;
     const req = ++reqRef.current;
     const append = !!previous;
@@ -478,13 +469,30 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     setPaging(true);
     try {
       const curSummaries = summariesRef.current;
-      const query = (offset: number, withSummaries = false) => Tables.query(id, {
+      const since = incremental && !previous && !search && !view.filters.length && !view.sorts.length &&
+        !view.filterGroups?.length && !Object.keys(curSummaries ?? {}).length ? pageSeq.current : undefined;
+      const query = (offset: number, withSummaries = false, cursor?:number) => Tables.query(id, {
+        since: cursor,
         filters: view.filters, filterGroups: view.filterGroups, match: view.match, sorts: view.sorts,
         search: search.trim() || undefined, offset,
         limit: depth<=FIRST_PAGE ? FIRST_PAGE : Math.min(1000,Math.max(PAGE,depth-offset)),
         ...(withSummaries && curSummaries && Object.keys(curSummaries).length ? { summaries: curSummaries } : {}),
       });
-      let r = await query(previous?.rows.length ?? 0, !previous);
+      let r = await query(previous?.rows.length ?? 0, !previous, since);
+      if (req !== reqRef.current) return;
+      if (r.positions) {
+        const current = snapshot.current;
+        const patched = patchGridRows(current.rows, current.total, {...r, positions:r.positions});
+        if (patched) {
+          const changed = new Set(r.rows.map(row => row.id));
+          setSelected(ids => ids.size ? new Set([...ids].filter(id => !changed.has(id))) : ids);
+          setRows(patched.map(row => changed.has(row.id) ? withUnsaved(row) : row));
+          pageSeq.current = r.seq;
+          setSourceSeq(r.seq);
+          return;
+        }
+        r = await query(0, true);
+      }
       if (req !== reqRef.current) return;
       // 版本变化后的偏移量不再可靠。重新定位到第一页，不拼接两个版本。
       if (previous && previous.seq !== r.seq) {
@@ -509,6 +517,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       });
       setSelected(ids => ids.size ? new Set(merged.filter(row => ids.has(row.id) && prevById.get(row.id)?.rev === row.rev).map(row => row.id)) : ids);
       setLoaded(true);
+      pageSeq.current = r.seq;
       setSourceSeq(r.seq);
       setRows(merged);
       setTotal(r.total);
@@ -539,41 +548,26 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       curParts.slice(1).some((part, idx) => part !== prevParts[idx + 1]);
     const onlySelfVersion = onlyVersionChanged && !relatedTableChanged;
 
-    const canSkipSelfEcho = (): boolean => {
-      if (!onlySelfVersion) return false;
-      const { meta: curMeta, view: curView, loaded: isLoaded } = metaViewRef.current;
-      if (!curMeta || !curView || !isLoaded || !snapshot.current.rows.length) return false;
-      if (search.trim()) return false;
-      const edited = lastLocalColsRef.current;
-      if (!edited.size || lastLocalSeqRef.current <= 0) return false;
-      const latestSeq = useTablesVersion.getState().tableSeq[id] || getTablesSeq();
-      if (latestSeq <= 0 || latestSeq > lastLocalSeqRef.current) return false;
-      if (curView.sorts.some((s) => edited.has(s.column))) return false;
-      if (curView.filters.some((f) => edited.has(f.column))) return false;
-      if (curView.filterGroups?.some((g) => g.filters.some((f) => edited.has(f.column)))) return false;
-      for (const c of curMeta.columns) {
-        if (c.type !== "formula") continue;
-        if (!c.formula || c.sheetOps) return false;
-        for (const cid of edited) {
-          const colName = curMeta.columns.find((x) => x.id === cid)?.name;
-          if (c.formula.includes(cid) || (colName && c.formula.includes(`{${colName}}`))) return false;
-        }
-      }
-      return true;
-    };
-
-    if (canSkipSelfEcho()) return;
-
-    if (!onlySelfVersion) setPaging(true);
-    // Coalesce rapid version-triggered updates (80ms) and avoid overlapping full-page loops.
-    const delay = search ? 250 : onlySelfVersion ? 80 : snapshot.current.rows.length ? 80 : 0;
+    if (!onlySelfVersion) {
+      pageSeq.current = undefined;
+      setPaging(true);
+    }
+    const delay = search ? 250 : snapshot.current.rows.length ? 80 : 0;
     const h = setTimeout(() => {
-      if (canSkipSelfEcho()) {
+      const local = lastLocalRow.current;
+      const seq = useTablesVersion.getState().tableSeq[id];
+      // 只跳过已经显示的、确切的下一条单行写回。批量写入或版本跳跃仍需核对快照。
+      if (onlySelfVersion && local && seq === local.seq && pageSeq.current !== undefined &&
+          seq === pageSeq.current + 1 && !auth.localLibrary && !auth.syncedLibrary &&
+          !search && view && !view.sorts.length && !view.filters.length && !view.filterGroups?.length &&
+          meta && !meta.columns.some(c => c.type === "formula" || c.type === "relation" || c.choiceRange || c.sheetOps) &&
+          snapshot.current.rows.some(r => r.id === local.id && r.seq === seq)) {
+        pageSeq.current = seq;
+        setSourceSeq(seq);
         setPaging(false);
         return;
       }
-      lastLocalColsRef.current.clear();
-      void loadRows();
+      void loadRows(undefined, onlySelfVersion);
     }, delay);
     return () => { clearTimeout(h); reqRef.current++; };
   }, [id, loadRows, version, search, fxVersion, schemaRefresh]);
@@ -684,8 +678,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       const res = await request;
       settle();
       replaceRows(res.rows);
-      if (typeof res.seq === "number") setSourceSeq(res.seq);
-      recordLocalEdit(res.seq, [colId]);
+      lastLocalRow.current = res.rows[0];
       pushUndo(res.logIds);
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) {
@@ -696,8 +689,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const saveStrict = async (rowId: string, colId: string, value: unknown, expectedRev?: number): Promise<{ row?: RowOut; seq?: number }> => {
     const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value }, ...(expectedRev !== undefined ? { expectedRev } : {}) }]);
     replaceRows(res.rows);
-    if (typeof res.seq === "number") setSourceSeq(res.seq);
-    recordLocalEdit(res.seq, [colId]);
+    lastLocalRow.current = res.rows[0];
     pushUndo(res.logIds);
     if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     return { row: res.rows[0], seq: res.seq };
@@ -726,9 +718,6 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       } else if (updates.length) {
         const res = await Tables.updateRows(id, updates);
         replaceRows(res.rows);
-        if (typeof res.seq === "number") setSourceSeq(res.seq);
-        const editedCols = [...new Set(updates.flatMap((u) => Object.keys(u.values)))];
-        recordLocalEdit(res.seq, editedCols);
         allLogs.push(...res.logIds);
       } else if (inserts.length) {
         const res = await Tables.insert(id, inserts);

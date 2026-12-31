@@ -5,6 +5,18 @@ import type { Val } from "../../src/tables/formula";
 import type { ViewSpecV1 } from "../../src/views/protocol";
 import type { Column, CondColor, CondFormatRule, DashboardChart, FilterGroup, RowOut, ViewFilter } from "../../src/tables/types";
 
+// 行移位、增删或深分页以外的变化不能证明已加载区间仍然完整，交给常规分页重读。
+export function patchGridRows(rows:RowOut[], total:number, delta:{total:number; rows:RowOut[]; positions:number[]}) {
+  if (total !== delta.total || delta.rows.length !== delta.positions.length) return null;
+  const next = rows.slice();
+  for (const [i, row] of delta.rows.entries()) {
+    const at = delta.positions[i];
+    if (rows[at]?.id !== row.id || rows[at].rev > row.rev) return null;
+    next[at] = row;
+  }
+  return next;
+}
+
 export interface RowCondResult {
   rowColor?: CondColor;
   cellColors: Record<string, CondColor>;

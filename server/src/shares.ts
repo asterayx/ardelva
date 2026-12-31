@@ -2,7 +2,7 @@ import { isDemoVisitor } from "./org/demoRead";
 import { recipientCode, validRecipient } from "./apps/recipient";
 import { deviceCopy } from "./apps/sharing";
 import { addMissingColumns } from "./schema";
-import { LinkAccess, passwordHash, validExpiry, validPassword, type Proof, type Candidate } from "./linkAccess";
+import { LinkAccess, passwordHash, validExpiry, validPassword, type Proof, type Candidate, type OgCoverRecord } from "./linkAccess";
 import { randomToken, sha256 } from "./oidc";
 import { call, directoryStub, orgsEnabled, orgStub } from "./org/stubs";
 import { imRoomStub } from "./im/stubs";
@@ -12,7 +12,27 @@ import type { Env } from "./types";
 import type { Store } from "./store";
 import type { NotesService } from "./notes";
 import { baseName } from "./notes/paths";
-import { authorName, chatContent, noteContent, validMode, type ShareContent, type ShareKind, type ShareMeta } from "./shareContent";
+import {
+  authorName,
+  chatContent,
+  isImageFileName,
+  noteContent,
+  shareExcerpt,
+  validCoverUrl,
+  validMode,
+  type ShareContent,
+  type ShareCover,
+  type ShareKind,
+  type ShareMeta,
+} from "./shareContent";
+import {
+  decodeBase64Bytes,
+  MAX_OG_CARD_BYTES,
+  OG_HEIGHT,
+  OG_WIDTH,
+  parsePngDimensions,
+  renderServerOgCardPng,
+} from "./ogCard";
 
 const response = (value: unknown, status = 200) => Response.json(value, {
   status, headers: { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" },
@@ -20,7 +40,7 @@ const response = (value: unknown, status = 200) => Response.json(value, {
 const fail = (error: string, status = 400) => response({ error }, status);
 const gone = () => fail("分享链接不存在或已失效", 404);
 const cols = "id, kind, source, mode, title, org, public, version, updated";
-const fields = cols + ",recipient,expires,secret IS NOT NULL AS locked,visits,lastVisit,policyRev,call IS NOT NULL AS participants";
+const fields = cols + ",recipient,expires,secret IS NOT NULL AS locked,visits,readers,lastVisit,policyRev,call IS NOT NULL AS participants";
 type Row = Omit<ShareMeta, "public" | "inactive" | "participants"> & { public: number; participants: number };
 /// 团队通话的纪要：只有接通过这通电话的人能打开，名单在会话那边（im/room.ts）
 type CallRef = { channel: string; id: string };
@@ -32,13 +52,37 @@ export const publicLinks = (env: Env) => env.ALLOW_PUBLIC_LINKS === "1" ||
 export const validShareKey = (key: unknown): key is string =>
   typeof key === "string" && /^[0-9a-f]{64}\.[A-Za-z0-9_-]{43}$/.test(key);
 
-export async function openShare(env: Env, key: unknown, viewer?: string, proof: Proof = {}): Promise<Response> {
-  if (!validShareKey(key)) return gone();
+function parseShareTarget(env: Env, key: unknown): { id: DurableObjectId; token: string } | null {
+  if (!validShareKey(key)) return null;
   const [address, token] = key.split(".");
-  let id: DurableObjectId;
-  try { id = env.USER.idFromString(address); } catch { return gone(); }
-  return env.USER.get(id).fetch("https://do/internal/open-link", {
-    method: "POST", body: JSON.stringify({ digest: await sha256(token), viewer, proof }),
+  try {
+    return { id: env.USER.idFromString(address), token };
+  } catch {
+    return null;
+  }
+}
+
+export async function openShare(env: Env, key: unknown, viewer?: string, proof: Proof = {}): Promise<Response> {
+  const target = parseShareTarget(env, key);
+  if (!target) return gone();
+  return env.USER.get(target.id).fetch("https://do/internal/open-link", {
+    method: "POST", body: JSON.stringify({ digest: await sha256(target.token), viewer, proof }),
+  });
+}
+
+export async function openShareOg(env: Env, key: unknown, origin: string): Promise<Response> {
+  const target = parseShareTarget(env, key);
+  if (!target) return gone();
+  return env.USER.get(target.id).fetch("https://do/internal/open-og", {
+    method: "POST", body: JSON.stringify({ digest: await sha256(target.token), origin, key }),
+  });
+}
+
+export async function openShareOgImage(env: Env, key: unknown, host: string): Promise<Response> {
+  const target = parseShareTarget(env, key);
+  if (!target) return new Response(null, { status: 404 });
+  return env.USER.get(target.id).fetch("https://do/internal/open-og-image", {
+    method: "POST", body: JSON.stringify({ digest: await sha256(target.token), host }),
   });
 }
 
@@ -56,7 +100,7 @@ export class Shares {
       version INTEGER NOT NULL, updated INTEGER NOT NULL, snapshot TEXT
     )`);
     addMissingColumns(sql, "share_links", ["recipient TEXT","call TEXT","deviceApp INTEGER DEFAULT 0","expires INTEGER DEFAULT 0", "secret TEXT", "visits INTEGER DEFAULT 0",
-      "lastVisit INTEGER DEFAULT 0", "failures INTEGER DEFAULT 0", "retryAfter INTEGER DEFAULT 0", "policyRev INTEGER DEFAULT 1", "nonce TEXT DEFAULT ''"]);
+      "readers INTEGER DEFAULT 0", "lastVisit INTEGER DEFAULT 0", "failures INTEGER DEFAULT 0", "retryAfter INTEGER DEFAULT 0", "policyRev INTEGER DEFAULT 1", "nonce TEXT DEFAULT ''"]);
     this.access = new LinkAccess(sql, env.FILES);
     sql.exec("CREATE INDEX IF NOT EXISTS share_live ON share_links(source) WHERE mode='live'");
   }
@@ -110,6 +154,101 @@ export class Shares {
       out.set(id, { key, id, name });
     }
     return [...out.values()];
+  }
+
+  private async defaultCover(kind: ShareKind, source: string, candidates: Candidate[]): Promise<ShareCover> {
+    if (kind !== "note") return { kind: "auto" };
+    const explicit = this.notes().shareCover(source);
+    if (!explicit) return { kind: "auto" };
+    if (explicit.kind === "url") return { kind: "url", url: explicit.url };
+    const id = await sha256(explicit.key);
+    const match = candidates.find(c => c.id === id && isImageFileName(c.name));
+    return match ? { kind: "file", fileId: match.id, name: match.name } : { kind: "auto" };
+  }
+
+  private async prepareOgCover(
+    kind: ShareKind,
+    source: string,
+    content: ShareContent,
+    candidates: Candidate[],
+    rawCover: unknown,
+    rawCardPng: unknown,
+  ): Promise<{ record: OgCoverRecord; bytes: Uint8Array | null } | { error: string; status: number }> {
+    const now = Date.now();
+    const excerpt = shareExcerpt(content, 150);
+    let cover: ShareCover;
+    if (rawCover === undefined || rawCover === null) {
+      cover = await this.defaultCover(kind, source, candidates);
+    } else if (typeof rawCover === "object" && !Array.isArray(rawCover)) {
+      const c = rawCover as Record<string, unknown>;
+      if (c.kind === "auto") {
+        cover = { kind: "auto" };
+      } else if (c.kind === "file" && typeof c.fileId === "string" && c.fileId) {
+        cover = { kind: "file", fileId: c.fileId };
+      } else if (c.kind === "url" && validCoverUrl(c.url)) {
+        cover = { kind: "url", url: c.url.trim() };
+      } else {
+        return { error: "封面图片设置无效", status: 400 };
+      }
+    } else {
+      return { error: "封面图片设置无效", status: 400 };
+    }
+
+    if (cover.kind === "file") {
+      const cand = candidates.find(x => x.id === cover.fileId && isImageFileName(x.name));
+      if (!cand) return { error: "封面图片不可用或格式不支持", status: 400 };
+      const loaded = await this.access.loadCoverBlob(cand.key);
+      if (!loaded) return { error: "封面图片无效或超出 5 MB 限制", status: 400 };
+      return {
+        record: {
+          kind: "file",
+          mime: loaded.mime,
+          sourceId: cand.id,
+          externalUrl: null,
+          cardTitle: content.title,
+          cardExcerpt: excerpt,
+          updated: now,
+        },
+        bytes: loaded.bytes,
+      };
+    }
+
+    if (cover.kind === "url") {
+      return {
+        record: {
+          kind: "url",
+          mime: "",
+          sourceId: null,
+          externalUrl: cover.url,
+          cardTitle: content.title,
+          cardExcerpt: excerpt,
+          updated: now,
+        },
+        bytes: null,
+      };
+    }
+
+    let cardBytes: Uint8Array | null = null;
+    if (rawCardPng !== undefined && rawCardPng !== null && rawCardPng !== "") {
+      const decoded = decodeBase64Bytes(rawCardPng, MAX_OG_CARD_BYTES);
+      const dims = decoded ? parsePngDimensions(decoded) : null;
+      if (!decoded || !dims || dims.width !== OG_WIDTH || dims.height !== OG_HEIGHT) {
+        return { error: "封面卡片图片无效", status: 400 };
+      }
+      cardBytes = decoded;
+    }
+    return {
+      record: {
+        kind: "auto",
+        mime: "image/png",
+        sourceId: null,
+        externalUrl: null,
+        cardTitle: content.title,
+        cardExcerpt: excerpt,
+        updated: now,
+      },
+      bytes: cardBytes,
+    };
   }
 
   private row(id: string) {
@@ -167,6 +306,115 @@ export class Shares {
     return call<{ allowed: boolean; ids?: string[] }>(orgStub(this.env, org), "/internal/share", { owner: this.uid, action, ...data });
   }
 
+  /** 仅公开、未设密码、未过期、非参会人限定的分享允许生成社媒 OG 卡片，且绝不计入访问或阅读人数。 */
+  private async resolvePublicForOg(digest: string): Promise<{ row: Row; content: ShareContent } | null> {
+    const row = this.sql.exec<Row & { secret: string | null; call: string | null; snapshot: string | null }>(
+      `SELECT ${fields}, secret, call, snapshot FROM share_links WHERE digest=?`,
+      digest,
+    ).toArray()[0];
+    if (!row || !row.public || row.secret || row.call || row.kind === "app") return null;
+    if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount()) return null;
+    if (row.expires && row.expires <= Date.now()) return null;
+    if (!(await this.options()).publicAllowed) return null;
+    if (row.org && !(await this.org(row.org, "check", { id: row.id })).allowed) return null;
+    const current = this.sql.exec<Row & { secret: string | null; snapshot: string | null }>(
+      `SELECT ${fields}, secret, snapshot FROM share_links WHERE digest=?`,
+      digest,
+    ).toArray()[0];
+    if (!current || !current.public || current.secret || current.policyRev !== row.policyRev ||
+        (current.expires && current.expires <= Date.now())) return null;
+    const content = current.snapshot ? JSON.parse(current.snapshot) as ShareContent : this.content(current.kind, current.source, false);
+    if (!content) return null;
+    if (!("author" in content)) content.author = authorName(this.author());
+    return { row: current, content };
+  }
+
+  async openOg(digest: string, origin: string, key: string): Promise<Response> {
+    const resolved = await this.resolvePublicForOg(digest);
+    if (!resolved) return gone();
+    const { row, content } = resolved;
+    const description = shareExcerpt(content, 150);
+    const og = this.access.getOg(row.id);
+    let image = `${origin}/l/og/${key}.png?v=${row.updated}`;
+    let imageWidth: number | undefined = OG_WIDTH;
+    let imageHeight: number | undefined = OG_HEIGHT;
+    if (og?.kind === "url" && og.externalUrl && validCoverUrl(og.externalUrl)) {
+      image = og.externalUrl;
+      imageWidth = undefined;
+      imageHeight = undefined;
+    } else if (og?.kind === "file") {
+      imageWidth = undefined;
+      imageHeight = undefined;
+    } else if (!og && row.mode === "live" && row.kind === "note") {
+      const liveCover = this.notes().shareCover(row.source);
+      if (liveCover?.kind === "url" && validCoverUrl(liveCover.url)) {
+        image = liveCover.url;
+        imageWidth = undefined;
+        imageHeight = undefined;
+      } else if (liveCover?.kind === "file") {
+        imageWidth = undefined;
+        imageHeight = undefined;
+      }
+    }
+    return response({
+      title: content.title,
+      description,
+      author: content.author ?? null,
+      image,
+      imageWidth,
+      imageHeight,
+      updated: row.updated,
+    });
+  }
+
+  async openOgImage(digest: string, host: string): Promise<Response> {
+    const resolved = await this.resolvePublicForOg(digest);
+    if (!resolved) return new Response(null, { status: 404 });
+    const { row, content } = resolved;
+    const excerpt = shareExcerpt(content, 150);
+    const og = this.access.getOg(row.id);
+    const imgResponse = (bytes: Uint8Array, mime: string) => new Response(bytes as BodyInit, {
+      status: 200,
+      headers: {
+        "content-type": mime,
+        "x-content-type-options": "nosniff",
+        "cache-control": "no-cache",
+        "referrer-policy": "no-referrer",
+      },
+    });
+
+    if (og?.kind === "file") {
+      if (row.mode === "live") {
+        const cands = await this.candidates(row.kind, row.source);
+        const match = og.sourceId ? cands.find(c => c.id === og.sourceId && isImageFileName(c.name)) : null;
+        if (match) {
+          const liveBlob = await this.access.loadCoverBlob(match.key);
+          if (liveBlob) return imgResponse(liveBlob.bytes, liveBlob.mime);
+        }
+      } else {
+        const stored = this.access.readOgBytes(row.id);
+        if (stored && og.mime) return imgResponse(stored, og.mime);
+      }
+    } else if (!og && row.mode === "live" && row.kind === "note") {
+      const liveCover = this.notes().shareCover(row.source);
+      if (liveCover?.kind === "file") {
+        const liveBlob = await this.access.loadCoverBlob(liveCover.key);
+        if (liveBlob) return imgResponse(liveBlob.bytes, liveBlob.mime);
+      }
+    } else if (og?.kind === "auto" && og.cardTitle === content.title && og.cardExcerpt === excerpt) {
+      const stored = this.access.readOgBytes(row.id);
+      if (stored) return imgResponse(stored, "image/png");
+    }
+
+    const fallback = await renderServerOgCardPng({
+      title: content.title,
+      excerpt,
+      author: content.author,
+      host,
+    });
+    return imgResponse(fallback, "image/png");
+  }
+
   async open(digest: string, viewer?: string, proof: Proof = {}): Promise<Response> {
     const row = this.sql.exec<Row & { secret: string | null; deviceApp:number; call: string | null }>(`SELECT ${fields},deviceApp,secret,call FROM share_links WHERE digest=?`, digest).toArray()[0];
     if (!row) return gone();
@@ -201,8 +449,37 @@ export class Shares {
     const content = current.snapshot ? JSON.parse(current.snapshot) : this.content(current.kind, current.source, !!row.call);
     if (!content) return gone();
     if (!("author" in content)) content.author = authorName(this.author());
-    this.sql.exec("UPDATE share_links SET visits=visits+1,lastVisit=? WHERE id=?", Date.now(), row.id);
-    return response({ content, files, ticket, ...(viewer === this.uid && row.kind === "note" ? { own: row.source } : {}), mode: current.mode, version: current.version, updated: current.updated });
+    const visitorSeed = viewer
+      ? `u:${viewer}`
+      : typeof proof.visitor === "string" && proof.visitor.trim().length >= 8
+        ? `v:${proof.visitor.trim().slice(0, 128)}`
+        : `anon:${crypto.randomUUID()}`;
+    const visitorHash = await sha256(`${row.id}:${visitorSeed}`);
+    const now = Date.now();
+    const newReader = this.storage.transactionSync(() => {
+      const added = this.access.recordVisitor(row.id, visitorHash, now);
+      this.sql.exec(
+        "UPDATE share_links SET visits=visits+1,readers=readers+?,lastVisit=? WHERE id=?",
+        added ? 1 : 0,
+        now,
+        row.id,
+      );
+      return added;
+    });
+    const visits = current.visits + 1;
+    const readers = Math.max(current.readers + (newReader ? 1 : 0), current.readers || 1);
+    return response({
+      content,
+      files,
+      ticket,
+      ...(viewer === this.uid && row.kind === "note" ? { own: row.source } : {}),
+      mode: current.mode,
+      version: current.version,
+      updated: current.updated,
+      visits,
+      readers,
+      public: Boolean(current.public) && !row.secret && !row.call && current.kind !== "app",
+    });
   }
 
   async route(req: Request, seg: string[], origin: string) {
@@ -225,12 +502,16 @@ export class Shares {
       return response({ ok: true });
     }
     if (!b) return fail("无效请求");
-    const url = async (linkId: string) => origin + "/l/#" + this.address + "." + await this.token(linkId);
+    // 公开且未设密码的分享采用路径式地址 /l/<key> 以支持社媒爬虫读取 Open Graph 卡片；
+    // 私有、组织内或密码保护链接继续把令牌放在 # 片段里，不进入服务端路径日志。
+    const url = async (row: Pick<Row, "id" | "public" | "locked" | "kind" | "participants">) =>
+      origin + (row.public && !row.locked && !row.participants && row.kind !== "app" ? "/l/" : "/l/#") +
+      this.address + "." + await this.token(row.id);
     if (seg[2] === "copy") {
       const row = this.row(id);
       if (!row || (row.org && !(await this.org(row.org, "check", { id, viewer: this.uid })).allowed)) return gone();
       if (row.public && !(await this.options()).publicAllowed) return gone();
-      return response({ url: await url(id) });
+      return response({ url: await url(row) });
     }
     if (id && seg[2]==="rotate") {
       const row=this.row(id);
@@ -241,7 +522,8 @@ export class Shares {
       if(!this.sql.exec("UPDATE share_links SET nonce=?, digest=?, policyRev=policyRev+1 WHERE id=? AND policyRev=?",
         nonce,digest,id,Number(b.policyRev)).rowsWritten)return fail("分享版本已变化，请刷新",409);
       this.sql.exec("DELETE FROM link_tickets WHERE link=?",id);
-      return response({link:meta(this.row(id)),url:await url(id)});
+      const updatedRow = this.row(id);
+      return response({link:meta(updatedRow),url:await url(updatedRow)});
     }
     if (id && seg[2] === "policy") {
       const row = this.row(id);
@@ -278,11 +560,26 @@ export class Shares {
     if (new TextEncoder().encode(snapshot).length > 1_800_000) return fail("分享内容过大", 413);
     const candidates = await this.candidates(kind, source);
     const revision = await sha256(snapshot + JSON.stringify(candidates));
-    if (id === "preview") return response({ content, revision, files: candidates.map(({id, name}) => ({ id, name })) });
+    if (id === "preview") {
+      const coverOptions = candidates.filter(c => isImageFileName(c.name)).map(({ id, name }) => ({ id, name }));
+      const defaultCover = await this.defaultCover(kind, source, candidates);
+      return response({
+        content,
+        revision,
+        files: candidates.map(({id, name}) => ({ id, name })),
+        excerpt: shareExcerpt(content, 150),
+        coverOptions,
+        defaultCover,
+      });
+    }
     if (revision !== b.revision) return fail("原文已更改，请重新预览", 409);
     const { orgs, publicAllowed } = await this.options();
     const files = await this.access.load(candidates, b.files);
     if (!files) return fail("附件不可用或超出上限", 400);
+    const ogPrepared = kind === "app"
+      ? null
+      : await this.prepareOgCover(kind, source, content, candidates, b.cover, b.ogCardPng);
+    if (ogPrepared && "error" in ogPrepared) return fail(ogPrepared.error, ogPrepared.status);
     if (id && seg[2] === "publish") {
       const row = this.row(id);
       if (!row || row.mode !== "publish" || row.source !== source || row.kind !== kind) return gone();
@@ -295,6 +592,7 @@ export class Shares {
         content.title, snapshot, Date.now(), id, row.version);
         if (!result.rowsWritten) return false;
         this.access.replace(id, files);
+        if (ogPrepared) this.access.replaceOg(id, ogPrepared.record, ogPrepared.bytes);
         return true;
       });
       if (!saved) return fail("分享版本已变化，请刷新", 409);
@@ -322,7 +620,9 @@ export class Shares {
       this.sql.exec(`INSERT INTO share_links (${cols},digest,snapshot,expires,secret,recipient,deviceApp) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       linkId, kind, source, b.mode, content.title, org, +isPublic, 1, Date.now(), digest, b.mode === "live" ? null : snapshot, Number(expires), secret,direct?b.recipient:null,+deviceApp);
       this.access.replace(linkId, files);
+      if (ogPrepared) this.access.replaceOg(linkId, ogPrepared.record, ogPrepared.bytes);
     });
-    return response({ url: await url(linkId), link: meta(this.row(linkId)) }, 201);
+    const created = this.row(linkId);
+    return response({ url: await url(created), link: meta(created) }, 201);
   }
 }

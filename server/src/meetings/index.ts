@@ -109,6 +109,7 @@ export interface MeetingInput {
   /// 客户端本机知识库模式（personalStorage: "local"）
   local?: boolean;
   localNoteId?: string | null;
+  replaceLocalNoteId?: string;
   localNotePath?: string | null;
   transcriptNoteId?: string | null;
   transcriptPath?: string | null;
@@ -499,6 +500,20 @@ export class MeetingService {
     const title = (input.title ?? "").trim().slice(0, 120);
     if (key) {
       const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE event_key = ?", key)[0];
+      if (r && isLocal && this.isLocalRow(r) && reqNoteId && reqNotePath) {
+        // 仅在客户端核实旧笔记已不存在后重新绑定，不丢弃录音、转写和任务。
+        const nextId = reqNoteId.toUpperCase();
+        if (nextId !== r.note_id && input.replaceLocalNoteId !== r.note_id) {
+          throw new MeetingError("会议笔记已变化，请刷新后重试", 409);
+        }
+        const info = this.info(r);
+        if (nextId !== r.note_id || info.notePath !== reqNotePath) {
+          this.d.sql.exec("UPDATE meetings SET note_id=?,info=? WHERE id=?", nextId,
+            JSON.stringify({...info,notePath:reqNotePath}), r.id);
+          this.d.changed(r.id);
+        }
+        return {meeting:this.view(this.row(r.id)!), created:false};
+      }
       if (r && this.alive(r)) return { meeting: this.view(r), created: false };
       if (r) this.d.sql.exec("DELETE FROM meetings WHERE id = ?", r.id); // 两篇笔记都删了：重新建
     }
@@ -507,7 +522,8 @@ export class MeetingService {
       const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE note_id = ?", lookupNoteId.toUpperCase())[0];
       if (r) return { meeting: await this.ensureTranscript(r, device), created: false };
     }
-    if (start && title) {
+    // 本机有明确的笔记 ID。同一分钟同名的临时会议也可能是两篇不同笔记。
+    if (!isLocal && start && title) {
       const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE title = ? AND start BETWEEN ? AND ?", title, start - 60_000, start + 60_000)[0];
       if (r && this.alive(r)) return { meeting: this.view(r), created: false };
     }

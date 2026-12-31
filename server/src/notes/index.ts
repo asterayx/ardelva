@@ -3,6 +3,7 @@ import { AttachmentError, completePdfPages, MAX_OCR_PAGES, type SandboxDeps } fr
 import { destinations, isDocument, legacyPages, makeBrief, type Brief, type Summarize } from "./documentBrief";
 import { isEventType, props as eventProps } from "../calendar/personal";
 import { splitFrontmatterBlock } from "./properties";
+import { extractMarkdownCover, extractMarkdownImageTargets } from "../shareContent";
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
@@ -46,7 +47,7 @@ import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath,
 import { importReport } from "./importReport";
 import { ImportError, importDocuments, type ImportResult, type ImportDeps } from "./importer";
 import { buildMarkdownZip, markdownToDocx, type ExportAttachment, type ExportLinkRewrite } from "./export";
-import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, createLinkResolver, findUnlinkedMentionsInMarkdown, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseLinksWithPos, parseTags, pathKey, plainMarkdownTitle, resolveLink, rewriteLinks, rewriteLinksBatch, safeFileName, sha256Hex, type UnlinkedMentionMatch } from "./paths";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, createLinkResolver, findUnlinkedMentionsInMarkdown, isMarkdown, linkKey, noteTitle, normalizePath, normalizeStoredPath, parentDir, parseLinks, parseLinksWithPos, parseTags, pathKey, plainMarkdownTitle, resolveLink, rewriteLinks, rewriteLinksBatch, safeFileName, sha256Hex, type UnlinkedMentionMatch } from "./paths";
 export { plainMarkdownTitle };
 
 // General note tools may write minutes, but calendar metadata belongs to calendar tools.
@@ -227,6 +228,23 @@ type DerivedMetaEntry = {
 function isDerivedSizeError(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e);
   return /sqlite_toobig|string or blob too big|too big/i.test(msg);
+}
+
+// 显式的相对路径必须精确匹配，不能按同名文件回退到库内其他目录。
+function resolveAttachment(target: string, paths: string[], from: string): string | null {
+  if (!target.startsWith("./") && !target.startsWith("../") && !target.startsWith("/")) {
+    return resolveLink(target, paths, from);
+  }
+  const parts = target.startsWith("/") ? [] : parentDir(from).split("/").filter(Boolean);
+  for (const part of target.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  const key = pathKey(parts.join("/"));
+  return paths.find((path) => pathKey(path) === key) ?? null;
 }
 
 export class NotesService {
@@ -1027,16 +1045,18 @@ export class NotesService {
     ].join("\n") };
   }
 
-  /// 笔记里 [[附件]] / ![[附件]] 引用的、库里确实存在的附件
+  /// 笔记里 [[附件]] / ![[附件]] 以及标准 Markdown 本地图片/封面引用的、库里确实存在的附件
   private attachmentsOf(r: Row): Row[] {
     const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
     if (!files.length) return [];
     const paths = files.map((f) => f.path);
     const seen = new Map<string, Row>();
-    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) {
-      const hit = resolveLink(m[1].trim(), paths, r.path);
+    const addTarget = (target: string) => {
+      const hit = resolveAttachment(target.trim(), paths, r.path);
       if (hit && !seen.has(hit)) seen.set(hit, files.find((f) => f.path === hit)!);
-    }
+    };
+    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) addTarget(m[1]);
+    for (const target of extractMarkdownImageTargets(r.content ?? "")) addTarget(target);
     return [...seen.values()];
   }
 
@@ -1044,6 +1064,34 @@ export class NotesService {
     const r = this.find({ id });
     return r && !r.deleted && r.kind === "md" ? this.attachmentsOf(r).flatMap(f =>
       f.blob_key ? [{ key: f.blob_key, name: f.path.split("/").pop()! }] : []) : [];
+  }
+
+  /** 解析笔记在 Markdown 中明确声明的封面图（frontmatter cover/og_image 或 ![[...|cover]] / ![cover](...)）。 */
+  shareCover(id: string): { kind: "file"; key: string; name: string } | { kind: "url"; url: string } | null {
+    const r = this.find({ id });
+    if (!r || r.deleted || r.kind !== "md" || !r.content) return null;
+    const explicit = extractMarkdownCover(r.content);
+    if (!explicit) return null;
+    if (explicit.kind === "url") return explicit;
+    const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
+    if (!files.length) return null;
+    const hit = resolveAttachment(explicit.target, files.map((f) => f.path), r.path);
+    if (!hit) return null;
+    const file = files.find((f) => f.path === hit);
+    return file?.blob_key ? { kind: "file", key: file.blob_key, name: file.path.split("/").pop()! } : null;
+  }
+
+  /** 列出指定根目录集合（例如 blog / 博客，未来可扩展 docs / 文档）下所有未删除的 Markdown 笔记。 */
+  siteNotes(folders: readonly string[]): { id: string; rev: number; path: string; content: string; updated: number; hash: string }[] {
+    const prefixes = folders.map((f) => f.normalize("NFC").toLowerCase().replace(/^\/+|\/+$/g, "") + "/").filter((p) => p.length > 1);
+    if (!prefixes.length) return [];
+    const rows = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md'");
+    return rows
+      .filter((r) => {
+        const k = r.path_key || r.path.normalize("NFC").toLowerCase();
+        return prefixes.some((p) => k.startsWith(p));
+      })
+      .map((r) => ({ id: r.id, rev: r.rev, path: r.path, content: r.content ?? "", updated: r.mtime, hash: r.hash }));
   }
 
   // MARK: 附件解析
@@ -1301,7 +1349,7 @@ export class NotesService {
 
   find(ref: { id?: string | null; path?: string | null }): Row | null {
     if (ref.id) return this.byId(ref.id.toUpperCase());
-    const p = ref.path ? normalizePath(ref.path) : null;
+    const p = ref.path ? normalizeStoredPath(ref.path) : null;
     return p ? this.byPath(p) : null;
   }
 
@@ -1324,7 +1372,7 @@ export class NotesService {
   lang(): NoteLang { return this.noteSettings().lang ?? "zh"; }
   /// 笔记库里有没有这个文件夹或文件（没删除的；文件夹可以只是某些笔记路径的前缀）
   exists(path: string): boolean {
-    const p = normalizePath(path);
+    const p = normalizeStoredPath(path);
     if (!p) return false;
     const k = pathKey(p);
     return this.d.sql.exec("SELECT 1 FROM notes WHERE deleted = 0 AND (path_key = ? OR (path_key >= ? AND path_key < ?)) LIMIT 1", k, k + "/", k + "0").toArray().length > 0;
@@ -1704,7 +1752,11 @@ export class NotesService {
 
   // MARK: 写入
 
-  private requirePath(raw: unknown): string {
+  private requirePath(raw: unknown, allowExisting = false): string {
+    if (allowExisting && typeof raw === "string" && /[\[\]]/.test(raw)) {
+      const stored = normalizeStoredPath(raw);
+      if (stored && this.exists(stored)) return stored;
+    }
     const p = typeof raw === "string" ? normalizePath(raw) : null;
     if (!p) throw new NoteError("路径不合法：不能为空、不能以 . 开头、不能包含 .. 或 < > : \" | ? * 等字符");
     return p;
@@ -1790,7 +1842,7 @@ export class NotesService {
   /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为基准，
   /// 不会把自己上一版当成别处的修改（上传被打断、没来得及记下新版本号时）
   async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null; operation?: string; strictRev?: boolean }, device: string | null, beforeCommit?: () => void, afterWrite?: (noteId: string) => void): Promise<SaveResult> {
-    const path = this.requirePath(input.path);
+    const path = this.requirePath(input.path, true);
     if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
     if (typeof input.content !== "string") throw new NoteError("缺少 content");
     const content = input.content;
@@ -1822,6 +1874,7 @@ export class NotesService {
 
     // 只有显式恢复才能重新启用已删除的 ID。
     if (!cur) {
+      this.requirePath(path);
       if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
       const id = reqId ?? crypto.randomUUID().toUpperCase();
       // 新建的是今天的手帐（比如删掉后重建）：今天在首页说过的话补回随心聊，补了就把内容返回给客户端
@@ -1927,7 +1980,7 @@ export class NotesService {
 
   /// 保存附件（图片、PDF 等）。同路径已存在时覆盖（附件不做合并，以最后一次为准）
   async saveBlob(rawPath: string, data: Uint8Array, contentType: string, device: string | null, reqId?: string | null, baseRev?: number): Promise<NoteMeta> {
-    const path = this.requirePath(rawPath);
+    const path = this.requirePath(rawPath, true);
     if (isMarkdown(path)) throw new NoteError("Markdown 笔记请用 PUT /notes/file");
     if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 50 MiB");
     const hash = await sha256Hex(data);
@@ -2037,7 +2090,7 @@ export class NotesService {
 
   /// 设置 / 去掉文件夹的图标（emoji 或内置图标名）。由文件路径隐含、还没有自己那一行的文件夹先建一行
   setFolderIcon(rawPath: string, icon: string | null | undefined, device: string | null): NoteMeta {
-    const path = this.requirePath(rawPath);
+    const path = this.requirePath(rawPath, true);
     let r = this.byPath(path);
     if (r && !r.deleted && r.kind !== "dir") throw new NoteError("不是文件夹");
     if (!r || r.deleted) r = this.byId(this.mkdir(path, device).id)!;
@@ -2065,7 +2118,7 @@ export class NotesService {
     const batch = crypto.randomUUID();
     if (!r || r.deleted) {
       // 文件夹：路径下没有自己的条目时按前缀删除
-      const p = ref.path ? normalizePath(ref.path) : null;
+      const p = ref.path ? normalizeStoredPath(ref.path) : null;
       if (p && !r) {
         const under = this.under(p);
         if (!under.length) throw new NoteError("笔记不存在", 404);
@@ -2303,7 +2356,7 @@ export class NotesService {
   async move(ref: { id?: string | null; from?: string | null; baseRev?: number }, rawTo: string, device: string | null): Promise<{ moved: NoteMeta[]; relinked: NoteMeta[] }> {
     const to = this.requirePath(rawTo);
     const r = this.find({ id: ref.id, path: ref.from });
-    const fromPath = r && !r.deleted ? r.path : ref.from ? normalizePath(ref.from) : null;
+    const fromPath = r && !r.deleted ? r.path : ref.from ? normalizeStoredPath(ref.from) : null;
     if (!fromPath) throw new NoteError("笔记不存在", 404);
     const children = (!r || r.kind === "dir") ? this.under(fromPath) : [];
     if ((!r || r.deleted) && !children.length) throw new NoteError("笔记不存在", 404);
@@ -2396,7 +2449,7 @@ export class NotesService {
 
   /// 反向链接：哪些笔记链接到了这一篇，带上链接所在的行号与上下文
   backlinks(rawPath: string): { note: NoteMeta; lines: string[]; matches: { line: number; text: string }[] }[] {
-    const path = this.requirePath(rawPath);
+    const path = this.requirePath(rawPath, true);
     const self = this.byPath(path);
     // 附件：通过 note_derived.file_links 筛出真正引用了该附件的笔记，只对命中项读正文提取行片段
     if (self && !self.deleted && self.kind === "file") {
@@ -2454,7 +2507,7 @@ export class NotesService {
     items: { note: NoteMeta; sourceRev: number; targetId: string; matches: UnlinkedMentionMatch[] }[];
     truncated: boolean;
   } {
-    const path = this.requirePath(rawPath);
+    const path = this.requirePath(rawPath, true);
     const self = this.byPath(path);
     if (!self || self.deleted || self.kind !== "md") return { items: [], truncated: false };
     const meta = this.meta(self);

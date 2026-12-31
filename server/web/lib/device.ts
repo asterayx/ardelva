@@ -71,18 +71,6 @@ export async function localRequest(user: string, path: string, init: RequestInit
 
 // MARK: 本机个人知识库（personalStorage=local）只读客户端工具执行（#541）
 
-const LOCAL_READ_TOOL_NAMES = new Set([
-  "note_list",
-  "note_search",
-  "note_read",
-  "table_list",
-  "table_query",
-]);
-
-export function isLocalReadTool(name: string): boolean {
-  return LOCAL_READ_TOOL_NAMES.has(name);
-}
-
 const LOCAL_COL_TYPE_NAMES: Record<Column["type"], string> = {
   text: "文本",
   number: "数字",
@@ -249,10 +237,11 @@ export async function runLocalReadTool(name: string, rawArgs: string): Promise<s
       if (!useNotes.getState().loaded) await useNotes.getState().refresh();
       const lookupNote = () => {
         const notes = useNotes.getState().notes;
-        const resolved = resolveNoteFast(notes, raw);
+        const resolved = /[\\/]/.test(raw) ? null : resolveNoteFast(notes, raw);
         if (resolved) return resolved;
-        const targetKey = pathKey(raw.replace(/^\/+/, ""));
-        return Object.values(notes).find((n) => !n.deleted && pathKey(n.path) === targetKey) ?? null;
+        const targetKey = pathKey(raw.replace(/\\/g, "/").replace(/^\/+/, ""));
+        return Object.values(notes).find((n) => !n.deleted && pathKey(n.path) === targetKey) ??
+          Object.values(notes).find(n => !n.deleted && pathKey(n.path) === targetKey + ".md") ?? null;
       };
       let note = lookupNote();
       if (!note) {

@@ -22,9 +22,9 @@ import { NotesService } from "../src/notes/index";
 import { localNoteTools, noteTools } from "../src/notes/tools";
 import { fakeSql } from "./memory-helpers";
 
-function makeNotesService() {
+function makeNotesService(sql = fakeSql()) {
   const s = new NotesService({
-    sql: fakeSql(),
+    sql,
     bucket: {} as R2Bucket,
     blobPrefix: () => "u/U/notes/",
     changed: () => undefined,
@@ -294,4 +294,32 @@ test("#630-1 & #541 needMarkdown 解析双链/无后缀/短名与同名消歧提
     assert.equal(localByName[rw].sideEffect, true);
     assert.equal(localByName[rw].reversible, true);
   }
+});
+
+test("#630: a missing qualified path must never redirect an edit or deletion to another folder", async () => {
+  const notes = makeNotesService();
+  const {note} = await notes.saveMd({path:"个人/周报.md", content:"私有", baseRev:0}, null);
+  const tools = noteTools(notes);
+  for (const name of ["note_append", "note_edit", "note_delete", "note_read"]) {
+    const tool = tools.find(t => t.name === name)!;
+    for (const path of ["工作/周报.md", "工作/周报", "工作\\周报.md", "[[工作/周报]]"]) {
+      await assert.rejects(async () => tool.run!({path, content:"误写"}, {} as any), /没有找到笔记/);
+    }
+  }
+  assert.equal(notes.read({id:note.id}).content, "私有");
+});
+
+test("#574: existing bracket paths remain editable, new names and move targets stay restricted", async () => {
+  const sql = fakeSql(), notes = makeNotesService(sql);
+  const {note} = await notes.saveMd({path:"test.md", content:"v1", baseRev:0}, null);
+  const path = "[QA-TEST]/test.md";
+  sql.exec("UPDATE notes SET path=?,path_key=? WHERE id=?", path,path.toLowerCase(),note.id);
+  const saved = await notes.saveMd({id:note.id, path, content:"v2", baseRev:note.rev}, null);
+  assert.equal(saved.note.id,note.id);
+  assert.equal(notes.read({path}).content,"v2");
+  assert.throws(() => notes.mkdir("[new]",null), /路径不合法/);
+  await assert.rejects(notes.saveMd({path:"[new]/test.md", content:"", baseRev:0},null), /路径不合法/);
+  await assert.rejects(notes.move({id:note.id},"[new]/test.md",null), /路径不合法/);
+  await notes.move({from:path},"ok/test.md",null);
+  assert.equal(notes.read({path:"ok/test.md"}).content,"v2");
 });

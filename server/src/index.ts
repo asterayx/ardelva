@@ -2,7 +2,10 @@ import { forwardOutbound } from "./mail/outbound";
 import { limitedBody } from "./requestLimit";
 import { limitPublic, tooLarge } from "./limits";
 import type { Proof } from "./linkAccess";
-import { openShare } from "./shares";
+import { openShare, openShareOg, openShareOgImage, validShareKey } from "./shares";
+import { openSiteOg, openSiteOgImage, openSiteRead } from "./sites";
+import { isSiteKind, SITE_DEFS, type SiteKind } from "./siteContent";
+import { injectOgMeta, type OgMeta } from "./ogCard";
 import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
 import { isDemoVisitor } from "./org/demoRead";
@@ -35,8 +38,142 @@ export function reqLang(req: Request): Lang {
   return langFromAcceptLanguage(req.headers.get("accept-language")) === "en" ? "en" : "zh";
 }
 
+const SHARE_HTML_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
+async function renderSpaWithOg(req: Request, env: Env, url: URL, meta: OgMeta): Promise<Response> {
+  let html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /><title>Ardelva</title></head><body><div id="root"></div></body></html>`;
+  let baseHeaders: Headers | null = null;
+  if (env.ASSETS) {
+    const assetRes = await env.ASSETS.fetch(new Request(new URL("/", url.origin), { method: "GET" }));
+    if (assetRes.ok) {
+      html = await assetRes.text();
+      baseHeaders = assetRes.headers;
+    }
+  }
+  const out = injectOgMeta(html, meta);
+  const headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "private, no-store");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-content-type-options", "nosniff");
+  const isViteDev = html.includes("/@vite/client");
+  const csp = baseHeaders?.get("content-security-policy") || (isViteDev ? "" : SHARE_HTML_CSP);
+  if (csp) headers.set("content-security-policy", csp);
+  headers.set("permissions-policy", baseHeaders?.get("permissions-policy") || "geolocation=(self), microphone=(self), camera=(self)");
+  return new Response(req.method === "HEAD" ? null : out, { status: 200, headers });
+}
+
+async function serveSharePage(req: Request, env: Env, url: URL): Promise<Response> {
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
+  const ogImg = /^\/l\/og\/([^/?#]+)\.png$/.exec(url.pathname);
+  if (ogImg) {
+    const res = await openShareOgImage(env, ogImg[1], url.host);
+    return req.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+  }
+  const keyMatch = /^\/l\/([^/?#]+)$/.exec(url.pathname);
+  const key = keyMatch?.[1] ?? "";
+  let meta: OgMeta = {
+    title: "Ardelva",
+    description: "",
+    url: url.origin + url.pathname,
+    article: false,
+  };
+  if (validShareKey(key)) {
+    const ogRes = await openShareOg(env, key, url.origin);
+    if (ogRes.ok) {
+      const data = await ogRes.json<{
+        title?: string;
+        description?: string;
+        author?: string | null;
+        image?: string;
+        imageWidth?: number;
+        imageHeight?: number;
+      }>().catch(() => null);
+      if (data?.title) {
+        meta = {
+          title: data.title,
+          description: data.description ?? "",
+          url: `${url.origin}/l/${key}`,
+          image: data.image,
+          imageWidth: data.imageWidth,
+          imageHeight: data.imageHeight,
+          author: data.author,
+          article: true,
+        };
+      }
+    }
+  }
+  return renderSpaWithOg(req, env, url, meta);
+}
+
+function matchSiteKind(pathname: string): SiteKind | null {
+  for (const def of Object.values(SITE_DEFS)) {
+    if (pathname === def.routePrefix || pathname.startsWith(def.routePrefix + "/")) return def.kind;
+  }
+  return null;
+}
+
+async function serveSitePage(req: Request, env: Env, url: URL, kind: SiteKind): Promise<Response> {
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
+  const prefix = SITE_DEFS[kind].routePrefix;
+  const rest = url.pathname.slice(prefix.length).replace(/^\/+/, "");
+  const parts = rest.split("/").filter(Boolean);
+  if (parts[0] === "og" && parts.length >= 2) {
+    const rawHandle = parts[1];
+    const handle = parts.length === 2 ? rawHandle.replace(/\.png$/i, "") : rawHandle;
+    const slug = parts.length >= 3 ? decodeURIComponent(parts[2].replace(/\.png$/i, "")) : undefined;
+    const res = await openSiteOgImage(env, kind, decodeURIComponent(handle), slug, url.host);
+    return req.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+  }
+  let meta: OgMeta = {
+    title: "Ardelva",
+    description: "",
+    url: url.origin + url.pathname,
+    article: false,
+  };
+  if (parts.length >= 1 && parts.length <= 2) {
+    const handle = decodeURIComponent(parts[0]);
+    const slug = parts[1] ? decodeURIComponent(parts[1]) : undefined;
+    const ogRes = await openSiteOg(env, kind, handle, slug, url.origin);
+    if (ogRes.ok) {
+      const data = await ogRes.json<{
+        redirect?: string;
+        title?: string;
+        description?: string;
+        author?: string | null;
+        url?: string;
+        image?: string;
+        imageWidth?: number;
+        imageHeight?: number;
+        article?: boolean;
+      }>().catch(() => null);
+      if (data?.redirect) {
+        return new Response(null, {
+          status: 301,
+          headers: { location: data.redirect, "cache-control": "no-cache" },
+        });
+      }
+      if (data?.title) {
+        meta = {
+          title: data.title,
+          description: data.description ?? "",
+          url: data.url || (url.origin + url.pathname),
+          image: data.image,
+          imageWidth: data.imageWidth,
+          imageHeight: data.imageHeight,
+          author: data.author,
+          article: data.article,
+        };
+      }
+    }
+  }
+  return renderSpaWithOg(req, env, url, meta);
+}
+
 /// 入口：
 /// - /auth/*：登录（OIDC）、iOS 兑换会话、退出
+/// - /l/*：公开分享页（注入 Open Graph 元标签与动态卡片 PNG）
+/// - /b/*：个人博客发布页（未来可扩展 /d/* 文档站）
 /// - /api/*：校验会话后转给该用户的 Durable Object
 /// - 其余路径由静态资源（网页）处理，不会进到这里
 export default {
@@ -46,6 +183,9 @@ export default {
     // Anonymous calendar and share reads are authorized by the owner's UserAgent.
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
       !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
+    if (url.pathname === "/l" || url.pathname.startsWith("/l/")) return serveSharePage(req, env, url);
+    const siteKind = matchSiteKind(url.pathname);
+    if (siteKind) return serveSitePage(req, env, url, siteKind);
     const outbound = /^\/api\/outbound\/([a-f0-9]{64})\/(open|unsubscribe|events)\/([a-f0-9-]{36}|ses|smartlead)$/.exec(url.pathname);
     if (outbound) return forwardOutbound(req, env, outbound[1], outbound[2], outbound[3]);
     if (url.pathname === "/api/health") {
@@ -64,8 +204,8 @@ export default {
     const big = tooLarge(req, env);
     if (big) return big;
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
-    // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接、公开收集表单）：按来源限速
-    if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read" || url.pathname === "/api/form/read" || url.pathname === "/api/form/submit")) {
+    // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接、公开站点、公开收集表单）：按来源限速
+    if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read" || url.pathname === "/api/site/read" || url.pathname === "/api/form/read" || url.pathname === "/api/form/submit")) {
       const limited = limitPublic(req, env, url.pathname);
       if (limited) return limited;
     }
@@ -83,7 +223,29 @@ export default {
       const bytes = await limitedBody(req, 64 * 1024);
       if (!bytes) return new Response(null, { status: 413 });
       const body = await new Response(bytes).json<Proof & { key?: string }>().catch(() => null);
-      return openShare(env, body?.key, undefined, body ?? {});
+      const proof: Proof = { ...(body ?? {}) };
+      if (!proof.visitor) {
+        const ip = (req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "").trim();
+        const ua = (req.headers.get("user-agent") ?? "").trim();
+        if (ip || ua) proof.visitor = await sha256(`req:${ip}|${ua}`);
+      }
+      return openShare(env, body?.key, undefined, proof);
+    }
+    if (url.pathname === "/api/site/read" && req.method === "POST") {
+      const bytes = await limitedBody(req, 32 * 1024);
+      if (!bytes) return new Response(null, { status: 413 });
+      const body = await new Response(bytes).json<{ kind?: unknown; handle?: unknown; slug?: unknown; visitor?: unknown }>().catch(() => null);
+      if (!body || !isSiteKind(body.kind) || typeof body.handle !== "string" || !body.handle.trim()) {
+        return Response.json({ error: "页面不存在或未公开" }, { status: 404 });
+      }
+      let visitor = typeof body.visitor === "string" && body.visitor.trim().length >= 8 ? body.visitor.trim() : undefined;
+      if (!visitor) {
+        const ip = (req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "").trim();
+        const ua = (req.headers.get("user-agent") ?? "").trim();
+        if (ip || ua) visitor = await sha256(`req:${ip}|${ua}`);
+      }
+      const slug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : undefined;
+      return openSiteRead(env, body.kind, body.handle, slug, url.origin, visitor);
     }
     if ((url.pathname === "/api/form/read" || url.pathname === "/api/form/submit") && req.method === "POST") {
       const bytes = await limitedBody(req, 256 * 1024);
