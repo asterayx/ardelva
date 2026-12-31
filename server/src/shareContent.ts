@@ -78,14 +78,14 @@ export interface ShareOptions {
   publicAllowed: boolean;
 }
 
-function cleanVaultImageTarget(raw: string): string | null {
+function cleanVaultImageTarget(raw: string, markdown = false): string | null {
   let s = raw.trim();
   if (!s) return null;
   const wiki = /^!?\[\[([^\]\n]+)\]\]$/.exec(s);
   if (wiki) s = wiki[1];
   else {
     const md = /^!\[[^\]]*\]\(([^)\n]+)\)$/.exec(s);
-    if (md) s = md[1];
+    if (md) { s = md[1]; markdown = true; }
   }
   s = s.trim();
   if (s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1).trim();
@@ -94,7 +94,8 @@ function cleanVaultImageTarget(raw: string): string | null {
   if (titled) s = titled[1];
   s = s.split("|")[0].split("#")[0].split("?")[0].trim();
   if (!s || /^[a-z][a-z0-9+.-]*:/i.test(s)) return null;
-  s = s.replace(/^\.\//, "");
+  // Markdown 图片以当前笔记为基准，保留相对路径与库内双链的区别。
+  if (markdown && !s.startsWith("/") && !s.startsWith("./") && !s.startsWith("../")) s = "./" + s;
   return isImageFileName(s) ? s : null;
 }
 
@@ -142,7 +143,7 @@ export function extractMarkdownCover(body: string): MarkdownCoverRef | null {
   if (mdCover) {
     const rawTarget = mdCover[1].trim().replace(/^<|>$/g, "").split(/\s+["']/)[0].trim();
     if (validCoverUrl(rawTarget)) return { kind: "url", url: rawTarget };
-    const target = cleanVaultImageTarget(rawTarget);
+    const target = cleanVaultImageTarget(rawTarget, true);
     if (target) return { kind: "vault", target };
   }
   return null;
@@ -162,7 +163,7 @@ export function extractMarkdownImageTargets(body: string): string[] {
   const fm = splitFrontmatterBlock(body);
   const visible = stripCodeAndComments(fm ? body.slice(fm.end) : body);
   for (const m of visible.matchAll(/!\[[^\]]*\]\(([^)\n]+)\)/g)) {
-    add(cleanVaultImageTarget(m[1]));
+    add(cleanVaultImageTarget(m[1], true));
   }
   return out;
 }

@@ -268,7 +268,14 @@ try {
       content: `---\ntitle: 博客正文-${engine}\nsummary: 博客文章摘要\n---\n正文第一段内容。`,
     });
     await dev.api("POST", "/sites/blog/config", { enabled: true, handle: blogSlug, title: "测试博客", description: "个人博客简介" });
-    await dev.api("POST", "/sites/blog/publish-all", {});
+    const openBlogAdmin = async () => {
+      await settle();
+      await page.goto(dev.base + "/settings");
+      await page.getByRole("tab", { name: "我的分享" }).click();
+    };
+    await openBlogAdmin();
+    await click("发布全部变更（2）");
+    await page.getByText("已发布 2 篇更新").waitFor();
     await anon.goto(dev.base + "/b/" + blogSlug);
     await anon.getByText("这里是博客目录首页正文。").waitFor();
     await anon.locator(".blog-post-card").getByRole("link", { name: `博客正文-${engine}` }).click();
@@ -279,9 +286,22 @@ try {
     await anon.locator(".link-reshare").getByRole("link", { name: "LinkedIn" }).waitFor();
     await anon.locator(".link-reshare").getByRole("link", { name: "Telegram" }).waitFor();
     await fits(anon, ".link-reader");
-    await dev.api("POST", "/sites/blog/unpublish-all", {});
-    if (bHome?.note?.id) await dev.api("DELETE", "/notes/file?id=" + bHome.note.id).catch(() => {});
-    if (bPost?.note?.id) await dev.api("DELETE", "/notes/file?id=" + bPost.note.id).catch(() => {});
+    // 删除最后两篇源笔记后，关闭目录仍不能撤销强制公开的快照。管理页须保留两种下架操作。
+    await dev.api("POST", "/sites/blog/pages/" + bPost.note.id + "/visibility", { visibility: "public" });
+    await dev.api("POST", "/sites/blog/config", { enabled: false });
+    for (const id of [bHome.note.id, bPost.note.id]) await dev.api("DELETE", "/notes/file?id=" + id);
+    const missing = await dev.api("GET", "/sites/blog");
+    assert.equal(missing.site.hasFolder, false);
+    assert.ok(missing.pages.some(p => p.missing && p.effectivePublic));
+    await openBlogAdmin();
+    const blogAdmin = page.locator(".blog-admin");
+    const homeRow = blogAdmin.locator(".link-row").filter({ hasText: "测试博客首页" });
+    await button("下架", homeRow).click();
+    await homeRow.waitFor({ state: "detached" });
+    await click("全部下线");
+    await button("确定", page.getByRole("dialog")).click();
+    await blogAdmin.getByText("博客已全部下线").waitFor();
+    assert.equal((await dev.api("GET", "/sites/blog")).pages.length, 0);
     console.log("✓", engine, "个人库 blog/ 首页、文章阅读、底部统计与社媒转发");
     console.log("✓", engine, "表格预览、匿名阅读、作者、知识库导航和撤销");
     console.log("✓", engine, "删除笔记时可选择撤销快照，取消后原链接保留");

@@ -20,6 +20,7 @@ import {
   isSiteHomePath,
   resolveSiteContentLinks,
   siteNoteContent,
+  siteExcerpt,
   validSiteHandle,
 } from "../src/siteContent";
 
@@ -86,13 +87,13 @@ test("从 Markdown 显式提取封面图，不自动泄露普通正文图片或�
   );
   assert.deepEqual(
     extractMarkdownCover("导语\n\n![cover](banner.jpg)"),
-    { kind: "vault", target: "banner.jpg" },
+    { kind: "vault", target: "./banner.jpg" },
   );
   // 普通正文图片、代码块和批注中的内容不自动作为封面
   assert.equal(extractMarkdownCover("![照片](https://invalid.example/private.png)\n```md\n![cover](x.png)\n```\n%%![[y.png|cover]]%%"), null);
   assert.deepEqual(
     extractMarkdownImageTargets("---\ncover: hero.png\n---\n![图](sub/pic.jpg)\n![外链](https://example.com/a.png)"),
-    ["hero.png", "sub/pic.jpg"],
+    ["hero.png", "./sub/pic.jpg"],
   );
 });
 
@@ -155,6 +156,11 @@ test("博客发布严格限定在 blog/（兼容 博客/）目录，识别 index
   assert.equal(draftFm.title, "未完成");
   assert.equal(draftFm.slug, "custom-wip");
 
+  for (const flag of ["draft: true # not ready", "draft: 'true'  # 编辑中", '"draft": TRUE # private']) {
+    assert.equal(extractSiteFrontmatter("blog/wip.md", `---\n${flag}\n---\n内容`, "blog").draft, true);
+  }
+  assert.equal(extractSiteFrontmatter("blog/wip.md", "---\ndraft: false # ready\n---\n内容", "blog").draft, false);
+
   assert.equal(validSiteHandle("roccen-blog"), true);
   assert.equal(validSiteHandle("admin"), false);
   assert.equal(validSiteHandle("a--b"), false);
@@ -165,6 +171,8 @@ test("博客站内双链仅对当前公开目标生效，隐藏或越界目标�
   const snap = siteNoteContent("第一篇", "参考 [[第二篇|下篇]] 与 [[私密笔记]] 以及 `[[代码里]]`", (target) =>
     target === "第二篇" ? "note-2" : null,
   );
+  assert.equal(siteExcerpt(snap, "", 6), "参考 下篇…");
+  assert.doesNotMatch(siteExcerpt(snap), /ARDELVA|note-2/);
   const visible = resolveSiteContentLinks(snap, "/b/roccen", new Map([["note-2", "second-post"]]));
   assert.match(visible.blocks[0].text, /\[下篇\]\(\/b\/roccen\/second-post\)/);
   assert.ok(visible.blocks[0].text.includes("私密笔记"));

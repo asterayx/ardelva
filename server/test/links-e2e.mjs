@@ -188,24 +188,43 @@ try {
     baseRev: 0,
     content: "---\ntitle: 第一篇博客\nsummary: 这是第一篇博客摘要\ndate: 2026-12-30\n---\n阅读 [[second-post|第二篇]] 与 [[内部目录/计划]]。",
   });
+  const missingCover = await api("PUT", "/notes/file", {
+    path: "other/post.md", baseRev: 0, content: "![cover](./hero-cover.png)",
+  });
+  const noFallback = await api("POST", "/links/preview", { kind: "note", source: missingCover.note.id });
+  assert.equal(noFallback.defaultCover.kind, "auto");
+  assert.deepEqual(noFallback.coverOptions, []);
+
+  // 根目录已有同名图片，Markdown 的 ./ 路径只能选择本目录图片。
+  const localCover = await fetch(base + "/api/notes/blob?path=blog%2Fhero-cover.png", {
+    method: "PUT", headers: { authorization: "Bearer test-owner", "content-type": "image/png" }, body: ogPng,
+  });
+  assert.ok(localCover.ok);
   const blogPost2 = await api("PUT", "/notes/file", {
     path: "blog/second-post.md",
     baseRev: 0,
-    content: "---\ntitle: 第二篇博客\ncover: \"![[hero-cover.png]]\"\ndate: 2026-12-29\n---\n第二篇带明确封面图。",
+    content: "---\ntitle: 第二篇博客\ndate: 2026-12-29\n---\n第二篇带明确封面图。见 [[first-post|上篇]]。\n\n![cover](./hero-cover.png)",
   });
   const blogDraft = await api("PUT", "/notes/file", {
     path: "blog/wip.md",
     baseRev: 0,
-    content: "---\ntitle: 草稿\ndraft: true\n---\n不能发布",
+    content: "---\ntitle: 草稿\ndraft: true # 尚未完成\n---\n不能发布",
   });
   await request("/sites/blog/pages/" + blogDraft.note.id + "/publish", {}, "test-owner", 409);
 
   // 认领自定义短名 /b/alice-blog，其他用户抢注返回 409
   await api("POST", "/sites/blog/config", { enabled: false, handle: "alice-blog", title: "小林博客", description: "个人写作与思考" });
   await request("/sites/blog/config", { enabled: false, handle: "alice-blog" }, "test-other", 409);
-  const pubAll = await api("POST", "/sites/blog/publish-all", {});
+  const dashboard = await api("GET", "/sites/blog");
+  const pages = dashboard.pages.map(({ noteId, sourceRev }) => ({ noteId, sourceRev }));
+  const late = await api("PUT", "/notes/file", {
+    path: "blog/late.md", baseRev: 0, content: "面板打开后才同步，未选择发布",
+  });
+  await request("/sites/blog/publish-all", {}, "test-owner", 400);
+  const pubAll = await api("POST", "/sites/blog/publish-all", { pages });
+  assert.equal(pubAll.pages.find(p => p.noteId === late.note.id).published, false);
   assert.equal(pubAll.publishedCount, 3);
-  assert.deepEqual(pubAll.skippedDrafts, ["草稿"]);
+  assert.deepEqual(pubAll.skippedDrafts, ["wip"]);
 
   // 目录开关关闭：首页 404，继承文章 404；单篇设为强制公开后直链可访问
   await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 404);
@@ -226,6 +245,14 @@ try {
   assert.ok(homeRes.home.content.blocks[0].text.includes("欢迎阅读我在 Ardelva 的公开文章"));
   assert.deepEqual(homeRes.posts.map((p) => p.slug), ["first-post", "second-post"]);
 
+  const secondExcerpt = "第二篇带明确封面图。见 上篇。";
+  assert.equal(homeRes.posts.find(p => p.slug === "second-post").excerpt, secondExcerpt);
+  const secondHtml = await (await fetch(base + "/b/alice-blog/second-post")).text();
+  assert.ok(secondHtml.includes(`property="og:description" content="${secondExcerpt}"`));
+  assert.ok(!secondHtml.includes(blogPost1.note.id));
+  await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "wip" }, null, 404);
+  await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "late" }, null, 404);
+
   // OG 爬虫抓取首页和文章不增加计数，且返回合法 PNG / 显式封面图
   const blogOgHtml = await (await fetch(base + "/b/alice-blog/first-post")).text();
   assert.match(blogOgHtml, /property="og:title" content="第一篇博客"/);
@@ -236,7 +263,7 @@ try {
   assert.equal(autoBlogPng.headers.get("content-type"), "image/png");
   const coverBlogImg = await fetch(base + "/b/og/alice-blog/second-post.png");
   assert.equal(coverBlogImg.status, 200);
-  assert.deepEqual(Buffer.from(await coverBlogImg.arrayBuffer()), coverPng);
+  assert.deepEqual(new Uint8Array(await coverBlogImg.arrayBuffer()), ogPng);
 
   // 同读者再读 first-post：readers 仍为 1，visits 增至 2；且 second-post 公开后站内双链生效
   const post1Again = await request("/site/read", { kind: "blog", handle: "alice-blog", slug: "first-post", visitor: "blog-reader-001" }, null, 200);
@@ -262,7 +289,23 @@ try {
     baseRev: blogPost1.note.rev,
     content: "---\ntitle: 第一篇博客（改名）\nslug: renamed-post\n---\n更新后的内容",
   });
-  await api("POST", "/sites/blog/pages/" + blogPost1.note.id + "/publish", {});
+  // 旧面板不可发布新修订，列表中的其他文章也不能先行生效。
+  const selected = [
+    { noteId: late.note.id, sourceRev: late.note.rev },
+    { noteId: blogPost1.note.id, sourceRev: blogPost1.note.rev },
+  ];
+  await request("/sites/blog/publish-all", { pages: selected }, "test-owner", 409);
+  await request("/sites/blog/pages/" + blogPost1.note.id + "/publish", { sourceRev: blogPost1.note.rev }, "test-owner", 409);
+  const refreshed = await api("GET", "/sites/blog");
+  assert.equal(refreshed.pages.find(p => p.noteId === late.note.id).published, false);
+  const updatedPage = refreshed.pages.find(p => p.noteId === blogPost1.note.id);
+  assert.equal(updatedPage.excerpt, "更新后的内容");
+  assert.ok(updatedPage.hasChanges);
+  const oldHtml = await (await fetch(base + "/b/alice-blog/first-post")).text();
+  assert.match(oldHtml, /property="og:description" content="这是第一篇博客摘要"/);
+  await api("POST", "/sites/blog/pages/" + blogPost1.note.id + "/publish", { sourceRev: updatedPage.sourceRev });
+  const newHtml = await (await fetch(base + "/b/alice-blog/renamed-post")).text();
+  assert.match(newHtml, /property="og:description" content="更新后的内容"/);
   const redir = await fetch(base + "/b/alice-blog/first-post", { redirect: "manual" });
   assert.equal(redir.status, 301);
   assert.equal(redir.headers.get("location"), "/b/alice-blog/renamed-post");

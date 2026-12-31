@@ -168,6 +168,23 @@ function isDerivedSizeError(e: unknown): boolean {
   return /sqlite_toobig|string or blob too big|too big/i.test(msg);
 }
 
+// 显式的相对路径必须精确匹配，不能按同名文件回退到库内其他目录。
+function resolveAttachment(target: string, paths: string[], from: string): string | null {
+  if (!target.startsWith("./") && !target.startsWith("../") && !target.startsWith("/")) {
+    return resolveLink(target, paths, from);
+  }
+  const parts = target.startsWith("/") ? [] : parentDir(from).split("/").filter(Boolean);
+  for (const part of target.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  const key = pathKey(parts.join("/"));
+  return paths.find((path) => pathKey(path) === key) ?? null;
+}
+
 export class NotesService {
   private indexTimer: ReturnType<typeof setTimeout> | null = null;
   private indexing = false;
@@ -973,7 +990,7 @@ export class NotesService {
     const paths = files.map((f) => f.path);
     const seen = new Map<string, Row>();
     const addTarget = (target: string) => {
-      const hit = resolveLink(target.trim(), paths, r.path);
+      const hit = resolveAttachment(target.trim(), paths, r.path);
       if (hit && !seen.has(hit)) seen.set(hit, files.find((f) => f.path === hit)!);
     };
     for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) addTarget(m[1]);
@@ -996,14 +1013,14 @@ export class NotesService {
     if (explicit.kind === "url") return explicit;
     const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
     if (!files.length) return null;
-    const hit = resolveLink(explicit.target, files.map((f) => f.path), r.path);
+    const hit = resolveAttachment(explicit.target, files.map((f) => f.path), r.path);
     if (!hit) return null;
     const file = files.find((f) => f.path === hit);
     return file?.blob_key ? { kind: "file", key: file.blob_key, name: file.path.split("/").pop()! } : null;
   }
 
   /** 列出指定根目录集合（例如 blog / 博客，未来可扩展 docs / 文档）下所有未删除的 Markdown 笔记。 */
-  siteNotes(folders: readonly string[]): { id: string; path: string; content: string; updated: number; hash: string }[] {
+  siteNotes(folders: readonly string[]): { id: string; rev: number; path: string; content: string; updated: number; hash: string }[] {
     const prefixes = folders.map((f) => f.normalize("NFC").toLowerCase().replace(/^\/+|\/+$/g, "") + "/").filter((p) => p.length > 1);
     if (!prefixes.length) return [];
     const rows = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md'");
@@ -1012,7 +1029,7 @@ export class NotesService {
         const k = r.path_key || r.path.normalize("NFC").toLowerCase();
         return prefixes.some((p) => k.startsWith(p));
       })
-      .map((r) => ({ id: r.id, path: r.path, content: r.content ?? "", updated: r.mtime, hash: r.hash }));
+      .map((r) => ({ id: r.id, rev: r.rev, path: r.path, content: r.content ?? "", updated: r.mtime, hash: r.hash }));
   }
 
   // MARK: 附件解析

@@ -132,13 +132,13 @@ export function extractSiteFrontmatter(path: string, body: string, kind: SiteKin
         } else if (key === "tags" && Array.isArray(prop.value)) {
           tags = prop.value.map((x) => String(x).trim()).filter(Boolean).slice(0, 12);
         } else if (key === "draft") {
-          draft = prop.value === true || (typeof prop.value === "string" && prop.value.trim().toLowerCase() === "true");
+          draft ||= prop.value === true || (typeof prop.value === "string" && prop.value.trim().toLowerCase() === "true");
         }
       }
     } else {
       // 复杂 frontmatter 仍要检查单向安全刹车 draft: true
       for (const line of fm.fm.split(/\r?\n/)) {
-        if (/^\s*draft\s*:\s*['"]?true['"]?\s*$/i.test(line)) draft = true;
+        if (/^\s*(?:draft|"draft"|'draft')\s*:\s*(?:true|"true"|'true')(?:\s+#.*)?\s*$/i.test(line)) draft = true;
       }
     }
   }
@@ -225,7 +225,8 @@ export function siteExcerpt(content: ShareContent, summaryOverride?: string, max
     const chars = Array.from(summaryOverride.trim().replace(/\s+/g, " "));
     return chars.length <= maxLen ? chars.join("") : chars.slice(0, maxLen - 1).join("").trimEnd() + "…";
   }
-  return shareExcerpt(content, maxLen);
+  // 摘要不随目标文章的可见性变化，先把引用还原成标签再截断。
+  return shareExcerpt(resolveSiteContentLinks(content, "", new Map()), maxLen);
 }
 
 export function isSiteInternalHref(href: string | undefined, routePrefix: string): boolean {
@@ -248,8 +249,15 @@ export interface SiteConfigInfo {
   updated: number;
 }
 
+export interface SitePublishItem {
+  noteId: string;
+  sourceRev: number;
+  ogCardPng?: string;
+}
+
 export interface SitePageAdmin {
   noteId: string;
+  sourceRev: number;
   path: string;
   title: string;
   excerpt: string;

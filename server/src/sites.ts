@@ -41,6 +41,7 @@ import {
   type SiteDashboard,
   type SiteKind,
   type SitePageAdmin,
+  type SitePublishItem,
   type SitePublicArticleResponse,
   type SitePublicHeader,
   type SitePublicHomeResponse,
@@ -462,6 +463,7 @@ export class Sites {
     noteId: string,
     rawCover?: unknown,
     rawCardPng?: unknown,
+    sourceRev?: unknown,
   ): Promise<{ ok: true; page: SitePageRow } | { ok: false; error: string; status: number }> {
     const def = SITE_DEFS[kind];
     let file;
@@ -469,6 +471,8 @@ export class Sites {
     if (file.note.kind !== "md" || file.content == null || !inSiteFolder(file.note.path, kind)) {
       return { ok: false, error: "只能发布个人库 blog 目录下的 Markdown 文章", status: 403 };
     }
+    const stale = { ok: false, error: "原文已更改，请重新预览", status: 409 } as const;
+    if (sourceRev !== undefined && file.note.rev !== sourceRev) return stale;
     const fm = extractSiteFrontmatter(file.note.path, file.content, kind);
     if (fm.draft) {
       return { ok: false, error: "草稿（draft: true）不可公开发布，请先移除草稿标记", status: 409 };
@@ -530,6 +534,11 @@ export class Sites {
       ogRecord = { cover_kind: "auto", mime: "image/png", external_url: null, card_title: fm.title, card_excerpt: excerpt, updated: now };
     }
 
+    const sourceHash = await sha256(`${file.note.path}\0${file.note.hash}`);
+    // 读取封面可能让出执行权。写快照前再确认原文没有被编辑、移动或删除。
+    try {
+      if (this.notes().read({ id: noteId }).note.rev !== file.note.rev) return stale;
+    } catch { return stale; }
     const existing = this.sql
       .exec<SitePageRow>("SELECT * FROM site_pages WHERE kind = ? AND note_id = ?", kind, noteId)
       .toArray()[0];
@@ -537,7 +546,6 @@ export class Sites {
     const visibility: SiteVisibility = existing?.visibility ?? "inherit";
     const version = (existing?.version ?? 0) + 1;
     const publishedAt = existing?.published_at || now;
-    const sourceHash = await sha256(`${file.note.path}\0${file.note.hash}`);
 
     this.storage.transactionSync(() => {
       if (existing && existing.published && !isHome && existing.slug && existing.slug !== slug) {
@@ -620,9 +628,10 @@ export class Sites {
       const previewContent = siteNoteContent(fm.title, n.content);
       pages.push({
         noteId: n.id,
+        sourceRev: n.rev,
         path: n.path,
         title: fm.title,
-        excerpt: row?.excerpt || siteExcerpt(previewContent, fm.summary, 150),
+        excerpt: siteExcerpt(previewContent, fm.summary, 150),
         slug,
         date: fm.date,
         tags: fm.tags,
@@ -650,6 +659,7 @@ export class Sites {
       const effectivePublic = allowed && (row.visibility === "public" || (row.visibility === "inherit" && cfg.enabled === 1));
       pages.push({
         noteId: row.note_id,
+        sourceRev: 0,
         path: row.path,
         title: row.title,
         excerpt: row.excerpt,
@@ -1041,16 +1051,23 @@ export class Sites {
 
     if (seg[2] === "publish-all" && seg.length === 3) {
       if (!(await this.publicAllowed())) return fail("不允许公开分享", 403);
-      const notes = this.notes().siteNotes(def.folders);
-      const cards = (b.ogCards && typeof b.ogCards === "object" && !Array.isArray(b.ogCards))
-        ? b.ogCards as Record<string, unknown>
-        : {};
+      // 只处理作者在面板中看到的版本。先核对整个列表，防止旧面板意外发布刚同步的内容。
+      if (!Array.isArray(b.pages) || !b.pages.length) return fail("无效请求");
+      const notes = new Map(this.notes().siteNotes(def.folders).map((n) => [n.id, n]));
+      const selected = new Map<string, SitePublishItem>();
+      for (const item of b.pages) {
+        if (!item || typeof item.noteId !== "string" || !Number.isSafeInteger(item.sourceRev) ||
+            selected.has(item.noteId)) return fail("无效请求");
+        if (notes.get(item.noteId)?.rev !== item.sourceRev) return fail("原文已更改，请重新预览", 409);
+        selected.set(item.noteId, item);
+      }
       const stored = new Map(
         this.sql.exec<SitePageRow>("SELECT * FROM site_pages WHERE kind = ?", kind).toArray().map((r) => [r.note_id, r]),
       );
       let publishedCount = 0;
       const skippedDrafts: string[] = [];
-      for (const n of notes) {
+      for (const item of selected.values()) {
+        const n = notes.get(item.noteId)!;
         const row = stored.get(n.id);
         if (row?.visibility === "private") continue;
         const fm = extractSiteFrontmatter(n.path, n.content, kind);
@@ -1060,8 +1077,9 @@ export class Sites {
         }
         const currentHash = await sha256(`${n.path}\0${n.hash}`);
         if (row?.published && row.source_hash === currentHash) continue;
-        const res = await this.publishSingle(kind, cfg, n.id, undefined, cards[n.id]);
-        if (res.ok) publishedCount++;
+        const res = await this.publishSingle(kind, cfg, n.id, undefined, item.ogCardPng, item.sourceRev);
+        if (!res.ok) return fail(res.error, res.status);
+        publishedCount++;
       }
       return response({ ...(await this.dashboard(kind, origin)), publishedCount, skippedDrafts });
     }
@@ -1122,7 +1140,7 @@ export class Sites {
       }
       if (action === "publish") {
         if (!(await this.publicAllowed())) return fail("不允许公开分享", 403);
-        const res = await this.publishSingle(kind, cfg, noteId, b.cover, b.ogCardPng);
+        const res = await this.publishSingle(kind, cfg, noteId, b.cover, b.ogCardPng, b.sourceRev);
         if (!res.ok) return fail(res.error, res.status);
         return response(await this.dashboard(kind, origin));
       }

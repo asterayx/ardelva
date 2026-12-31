@@ -11,6 +11,7 @@ import {
   type SiteDashboard,
   type SiteKind,
   type SitePageAdmin,
+  type SitePublishItem,
   type SitePublicResponse,
   type SiteVisibility,
 } from "../../src/siteContent";
@@ -557,6 +558,7 @@ export function BlogPublishPanel({ kind = "blog", focusNoteId }: { kind?: SiteKi
     act(async () => {
       const ogCardPng = await renderCardForPage(page);
       const next = await api<SiteDashboard>("POST", `/sites/${kind}/pages/${encodeURIComponent(page.noteId)}/publish`, {
+        sourceRev: page.sourceRev,
         ogCardPng,
       });
       applyDashboard(next);
@@ -567,12 +569,11 @@ export function BlogPublishPanel({ kind = "blog", focusNoteId }: { kind?: SiteKi
     act(async () => {
       if (!data) return;
       const pending = data.pages.filter((p) => !p.missing && !p.draft && p.visibility !== "private" && p.hasChanges);
-      const ogCards: Record<string, string> = {};
+      const pages: SitePublishItem[] = [];
       for (const p of pending) {
-        const png = await renderCardForPage(p);
-        if (png) ogCards[p.noteId] = png;
+        pages.push({ noteId: p.noteId, sourceRev: p.sourceRev, ogCardPng: await renderCardForPage(p) });
       }
-      const next = await api<SiteDashboard & { publishedCount?: number }>("POST", `/sites/${kind}/publish-all`, { ogCards });
+      const next = await api<SiteDashboard & { publishedCount?: number }>("POST", `/sites/${kind}/publish-all`, { pages });
       applyDashboard(next);
       setMessage(next.publishedCount ? t("已发布 {n} 篇更新", { n: next.publishedCount }) : t("没有待发布的更新"));
     });
@@ -720,7 +721,7 @@ export function BlogPublishPanel({ kind = "blog", focusNoteId }: { kind?: SiteKi
             )}
           </div>
 
-          {!data.site.hasFolder ? (
+          {!data.site.hasFolder && pages.length === 0 ? (
             <div className="link-policy">
               <p>{t("个人库还没有 blog 目录。点击下方按钮自动创建 blog/index.md 作为博客首页。")}</p>
               <div className="link-actions">
