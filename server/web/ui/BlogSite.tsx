@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import { QRCodeSVG } from "qrcode.react";
-import { ArrowLeft, Check, Copy, ExternalLink, Globe2, RefreshCw, Share2, Upload } from "lucide-react";
+import { ArrowLeft, Check, Copy, ExternalLink, Globe2, RefreshCw, Upload } from "lucide-react";
 import type { ShareContent, ShareCover } from "../../src/shareContent";
 import {
   isSiteInternalHref,
@@ -22,6 +22,7 @@ import { withoutTitle } from "../lib/sharedDocument";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { peekMermaidImageUrl, renderMermaidImageUrl } from "../markdown/mermaid";
 import { errorText, formatTime, Modal, Toggle, useConfirm } from "./common";
+import { ReshareBar } from "./ReshareBar";
 
 const REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
 
@@ -145,76 +146,15 @@ function SocialReshareFooter({
   readers: number;
   visits: number;
 }) {
-  const [wechatQr, setWechatQr] = useState(false);
-  const { result: copyState, copy } = useCopyFeedback();
   return (
-    <>
-      {wechatQr && (
-        <Modal title={t("分享到微信朋友圈")} onClose={() => setWechatQr(false)} closeButton>
-          <div className="link-wechat-qr">
-            <QRCodeSVG value={url} size={200} marginSize={4} />
-            <p className="hint">{t("打开微信「扫一扫」进入文章，再点击右上角「…」分享到朋友圈。")}</p>
-            <button type="button" className="btn primary" onClick={() => void copy(url)}>
-              {copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}
-              {copyState === "copied" ? t("已复制") : t("复制链接")}
-            </button>
-          </div>
-        </Modal>
-      )}
-      <footer className="link-footer">
-        <nav className="link-reshare" aria-label={t("转发到社媒")}>
-          <span className="link-reshare-label">
-            <Share2 size={14} aria-hidden="true" />
-            {t("转发到")}
-          </span>
-          <a
-            className="btn sm"
-            href={`https://x.com/intent/tweet?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            X
-          </a>
-          <a
-            className="btn sm"
-            href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            LinkedIn
-          </a>
-          <a
-            className="btn sm"
-            href={`https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Telegram
-          </a>
-          <button type="button" className="btn sm" onClick={() => setWechatQr(true)}>
-            {t("微信朋友圈")}
-          </button>
-          <button type="button" className="btn sm" onClick={() => void copy(url)}>
-            {copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}
-            {copyState === "copied" ? t("已复制") : t("复制链接")}
-          </button>
-          {typeof navigator.share === "function" && (
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => void navigator.share({ title, url }).catch(() => {})}
-            >
-              {t("系统分享")}
-            </button>
-          )}
-        </nav>
-        <div className="link-stats" aria-label={t("阅读统计")}>
-          <span>{t("{n} 人阅读", { n: readers })}</span>
-          <span aria-hidden="true">·</span>
-          <span>{t("{n} 次访问", { n: visits })}</span>
-        </div>
-      </footer>
-    </>
+    <footer className="link-footer">
+      <ReshareBar url={url} title={title} />
+      <div className="link-stats" aria-label={t("阅读统计")}>
+        <span>{t("{n} 人阅读", { n: readers })}</span>
+        <span aria-hidden="true">·</span>
+        <span>{t("{n} 次访问", { n: visits })}</span>
+      </div>
+    </footer>
   );
 }
 

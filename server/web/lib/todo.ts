@@ -315,11 +315,11 @@ export function pickDate(anchor: HTMLElement, value: string | null, onPick: (v: 
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
 
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", close);
   requestAnimationFrame(() => {
     if (closed) return;
     document.addEventListener("pointerdown", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", close);
     input.focus();
   });
 }

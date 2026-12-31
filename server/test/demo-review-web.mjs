@@ -202,9 +202,16 @@ try {
   await foot.locator("button").waitFor({state:"hidden"});
   await page.locator(".dt-wrap").evaluate(el=>el.scrollTop=el.scrollHeight);
   await page.getByText("合同2099",{exact:true}).waitFor();
-  const lastPage=page.waitForResponse(r=>r.url().endsWith("/query") && r.request().postDataJSON().offset===1000);
+  const deltaPage=page.waitForResponse(r=>{
+    if (!r.url().endsWith("/query")) return false;
+    const body=r.request().postDataJSON();
+    return body.offset===1000 || typeof body.since==="number";
+  });
   await api("PATCH",path+"/rows/"+first.id,{values:{客户:"合同1000更新"}});
-  await lastPage;
+  const deltaRes=await deltaPage;
+  assert.equal(deltaRes.status(),200);
+  const deltaBody=await deltaRes.json();
+  if (deltaBody.positions) assert.ok(deltaBody.rows.some(r=>r.id===first.id && r.values?.客户==="合同1000更新"));
   await page.getByText("合同2099",{exact:true}).waitFor();
   assert.ok(await page.locator(".dt-wrap").evaluate(el=>el.scrollTop>0));
   await page.route("**/query",r=>r.fulfill({status:503,json:{error:"offline"}}));
