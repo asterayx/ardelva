@@ -10,8 +10,12 @@ async function request(path, body, token, expected = 200) {
   assert.equal(r.status, expected, JSON.stringify(data).slice(0, 140));
   return data;
 }
-const read = (item, token, status) => request(token ? "/links/read" : "/link/read",
-  { key: new URL(item.url).hash.slice(1), viewer: "tester" }, token, status);
+const shareKey = (raw) => {
+  const u = new URL(raw);
+  return u.hash ? u.hash.slice(1) : u.pathname.replace(/^\/l\//, "");
+};
+const read = (item, token, status, extra = {}) => request(token ? "/links/read" : "/link/read",
+  { key: shareKey(item.url), viewer: "tester", ...extra }, token, status);
 try {
   await request("/link/read", { key: "bad-key" }, null, 404);
   const table = await api("POST", "/tables", { name: "分享测试", columns: [{ name: "公开", type: "text" }, { name: "秘密", type: "number" }] });
@@ -53,6 +57,33 @@ try {
   const first = await preview();
   const create = (mode, revision = first.revision, org) => api("POST", "/links", { ...ref, mode, revision, public: !org, org });
   const [live, fixed, publish] = await Promise.all(["live", "fixed", "publish"].map(m => create(m)));
+  // 公开未加锁链接采用路径式地址 /l/<key>，社媒爬虫可直接拿到 Open Graph 标题、摘要和动态 1200x630 PNG，且不计入阅读/访问
+  assert.ok(new URL(fixed.url).pathname.startsWith("/l/") && !new URL(fixed.url).hash);
+  const ogHtml = await (await fetch(fixed.url)).text();
+  assert.match(ogHtml, /property="og:title" content="计划"/);
+  assert.match(ogHtml, /property="og:description" content="第一版"/);
+  assert.match(ogHtml, /name="twitter:card" content="summary_large_image"/);
+  const ogImgMatch = /property="og:image" content="([^"]+)"/.exec(ogHtml);
+  assert.ok(ogImgMatch);
+  const ogImgRes = await fetch(ogImgMatch[1]);
+  assert.equal(ogImgRes.status, 200);
+  assert.equal(ogImgRes.headers.get("content-type"), "image/png");
+  const ogPng = new Uint8Array(await ogImgRes.arrayBuffer());
+  assert.equal(Buffer.from(ogPng.subarray(0, 8)).toString("hex"), "89504e470d0a1a0a");
+  const ogView = new DataView(ogPng.buffer, ogPng.byteOffset, ogPng.byteLength);
+  assert.equal(ogView.getUint32(16, false), 1200);
+  assert.equal(ogView.getUint32(20, false), 630);
+  // 验证阅读人数（UV）与访问次数（PV）独立计数，且上面的爬虫请求未计入
+  const v1 = await read(fixed, null, 200, { visitor: "visitor-alpha-0001" });
+  assert.equal(v1.readers, 1);
+  assert.equal(v1.visits, 1);
+  assert.equal(v1.public, true);
+  const v2 = await read(fixed, null, 200, { visitor: "visitor-alpha-0001" });
+  assert.equal(v2.readers, 1);
+  assert.equal(v2.visits, 2);
+  const v3 = await read(fixed, null, 200, { visitor: "visitor-beta-0002" });
+  assert.equal(v3.readers, 2);
+  assert.equal(v3.visits, 3);
   for (const link of [live, fixed, publish]) {
     assert.equal(new URL(link.url).origin, base);
     const view = await read(link);
@@ -74,7 +105,41 @@ try {
   assert.equal((await api("POST", "/links/" + publish.link.id + "/copy", {})).url, publish.url);
   await api("DELETE", "/links/" + publish.link.id);
   await read(publish, null, 404);
-  console.log("✓ live, fixed, manual update, preview revision, simultaneous publication, revoke");
+  // 撤销后 OG 页面不得再泄露标题或图片
+  const revokedHtml = await (await fetch(publish.url)).text();
+  assert.doesNotMatch(revokedHtml, /content="计划"/);
+  assert.equal((await fetch(base + "/l/og/" + shareKey(publish.url) + ".png")).status, 404);
+
+  // Markdown 明确声明封面图（frontmatter cover:）时，OG 图片直接返回该库内图片
+  const coverPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  await fetch(base + "/api/notes/blob?path=hero-cover.png", {
+    method: "PUT",
+    headers: { authorization: "Bearer test-owner", "content-type": "image/png" },
+    body: coverPng,
+  });
+  const coverNote = await api("PUT", "/notes/file", {
+    path: "封面文章.md",
+    baseRev: 0,
+    content: "---\ncover: \"![[hero-cover.png]]\"\n---\n这是带明确封面的文章摘要。",
+  });
+  const coverPreview = await api("POST", "/links/preview", { kind: "note", source: coverNote.note.id });
+  assert.equal(coverPreview.defaultCover.kind, "file");
+  assert.equal(coverPreview.defaultCover.name, "hero-cover.png");
+  const coverLink = await api("POST", "/links", {
+    kind: "note",
+    source: coverNote.note.id,
+    mode: "fixed",
+    public: true,
+    revision: coverPreview.revision,
+  });
+  const coverOgRes = await fetch(base + "/l/og/" + shareKey(coverLink.url) + ".png");
+  assert.equal(coverOgRes.status, 200);
+  assert.deepEqual(Buffer.from(await coverOgRes.arrayBuffer()), coverPng);
+  await api("DELETE", "/links/" + coverLink.link.id);
+  console.log("✓ live, fixed, manual update, OG cards, explicit cover, UV/PV stats, revoke");
 
   const chat = await api("POST", "/conversations", { title: "讨论" });
   await api("POST", "/conversations/" + chat.id + "/send", { message: { text: "第一条", contextBlock: "private" } });
@@ -91,7 +156,7 @@ try {
   await api("POST", "/links/" + manual.link.id + "/publish", { ...chatRef, version: 1, revision: changed.revision });
   assert.equal((await read(manual)).content.title, "讨论更新");
   assert.equal((await read(snapshot)).content.title, "讨论");
-  const key = new URL(snapshot.url).hash.slice(1);
+  const key = shareKey(snapshot.url);
   await request("/links/continue", { key, version: 2 }, "test-reader", 409);
   const { id } = await request("/links/continue", { key, version: 1 }, "test-reader");
   assert.notEqual(id, chat.id);

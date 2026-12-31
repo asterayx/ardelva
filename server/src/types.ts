@@ -3,6 +3,7 @@ export * from "./protocol";
 export interface Env {
   USER: DurableObjectNamespace;
   FILES: R2Bucket;
+  ASSETS?: Fetcher;
   /// 可选：对外地址，例如 https://agent.example.com。私有化部署在反向代理后面时设置（云端版不需要）
   PUBLIC_URL?: string;
   /// 可选：会议导入音频文件的大小上限（MB），默认 100（Cloudflare 免费版请求体上限）；私有化部署可以调大

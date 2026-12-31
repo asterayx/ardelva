@@ -3,6 +3,7 @@ import { AttachmentError, completePdfPages, MAX_OCR_PAGES, type SandboxDeps } fr
 import { destinations, isDocument, legacyPages, makeBrief, type Brief, type Summarize } from "./documentBrief";
 import { isEventType, props as eventProps } from "../calendar/personal";
 import { splitFrontmatterBlock } from "./properties";
+import { extractMarkdownCover, extractMarkdownImageTargets } from "../shareContent";
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
@@ -965,16 +966,18 @@ export class NotesService {
     ].join("\n") };
   }
 
-  /// 笔记里 [[附件]] / ![[附件]] 引用的、库里确实存在的附件
+  /// 笔记里 [[附件]] / ![[附件]] 以及标准 Markdown 本地图片/封面引用的、库里确实存在的附件
   private attachmentsOf(r: Row): Row[] {
     const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
     if (!files.length) return [];
     const paths = files.map((f) => f.path);
     const seen = new Map<string, Row>();
-    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) {
-      const hit = resolveLink(m[1].trim(), paths, r.path);
+    const addTarget = (target: string) => {
+      const hit = resolveLink(target.trim(), paths, r.path);
       if (hit && !seen.has(hit)) seen.set(hit, files.find((f) => f.path === hit)!);
-    }
+    };
+    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) addTarget(m[1]);
+    for (const target of extractMarkdownImageTargets(r.content ?? "")) addTarget(target);
     return [...seen.values()];
   }
 
@@ -982,6 +985,21 @@ export class NotesService {
     const r = this.find({ id });
     return r && !r.deleted && r.kind === "md" ? this.attachmentsOf(r).flatMap(f =>
       f.blob_key ? [{ key: f.blob_key, name: f.path.split("/").pop()! }] : []) : [];
+  }
+
+  /** 解析笔记在 Markdown 中明确声明的封面图（frontmatter cover/og_image 或 ![[...|cover]] / ![cover](...)）。 */
+  shareCover(id: string): { kind: "file"; key: string; name: string } | { kind: "url"; url: string } | null {
+    const r = this.find({ id });
+    if (!r || r.deleted || r.kind !== "md" || !r.content) return null;
+    const explicit = extractMarkdownCover(r.content);
+    if (!explicit) return null;
+    if (explicit.kind === "url") return explicit;
+    const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
+    if (!files.length) return null;
+    const hit = resolveLink(explicit.target, files.map((f) => f.path), r.path);
+    if (!hit) return null;
+    const file = files.find((f) => f.path === hit);
+    return file?.blob_key ? { kind: "file", key: file.blob_key, name: file.path.split("/").pop()! } : null;
   }
 
   // MARK: 附件解析

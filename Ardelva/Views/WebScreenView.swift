@@ -344,7 +344,8 @@ struct WebScreenWebView: UIViewRepresentable {
                    let name = body["name"] as? String { parent.onFile(data, name) }
             case "shareURL":
                 if let raw = body["url"] as? String, let url = URL(string: raw),
-                   url.scheme == "https" || url.scheme == "http", ["/l", "/l/"].contains(url.path), url.fragment != nil {
+                   url.scheme == "https" || url.scheme == "http",
+                   ((["/l", "/l/"].contains(url.path) && url.fragment != nil) || (url.path.hasPrefix("/l/") && url.path.count > 3)) {
                     parent.onShare(url)
                 }
             case "copy":

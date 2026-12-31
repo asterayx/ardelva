@@ -89,11 +89,26 @@ try {
     await fits(page, ".modal");
     await click("预览分享内容");
     await page.locator(".link-preview article").getByText("沿河去书店", { exact: true }).waitFor();
+    // 社媒卡片预览应渲染为 1200x630 的浏览器生成 PNG（无外部请求）
+    await page.locator(".link-og-preview").waitFor();
+    assert.ok(await page.locator(".link-og-preview").evaluate((img) => img.complete && img.naturalWidth === 1200 && img.naturalHeight === 630));
     await click("创建链接");
     const url = await page.getByLabel("分享地址").inputValue();
+    assert.ok(new URL(url).pathname.startsWith("/l/") && !new URL(url).hash);
     await anon.goto(url);
     await anon.locator(".link-document").waitFor();
     await anon.locator(".link-byline").waitFor();
+    // 检查文章底部的阅读人数、访问次数和社媒转发（X / LinkedIn / Telegram / 微信朋友圈）
+    await anon.locator(".link-stats").waitFor();
+    assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*1 次访问/s);
+    const reshare = anon.locator(".link-reshare");
+    await reshare.waitFor();
+    assert.match(await reshare.getByRole("link", { name: "X" }).getAttribute("href"), /^https:\/\/x\.com\/intent\/tweet\?/);
+    assert.match(await reshare.getByRole("link", { name: "LinkedIn" }).getAttribute("href"), /^https:\/\/www\.linkedin\.com\/sharing\/share-offsite\/\?/);
+    assert.match(await reshare.getByRole("link", { name: "Telegram" }).getAttribute("href"), /^https:\/\/t\.me\/share\/url\?/);
+    await reshare.getByRole("button", { name: "微信朋友圈" }).click();
+    await anon.getByRole("dialog").locator('.link-wechat-qr svg[role="img"]').waitFor();
+    await anon.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
     const shareMermaid = anon.locator(".link-mermaid img");
     await shareMermaid.waitFor();
     assert.equal(await anon.locator(".link-mermaid svg").count(), 0);
@@ -142,6 +157,8 @@ try {
     await page.getByText("已更新，原链接不变").waitFor();
     await anon.reload();
     await anon.getByText(/v2/).waitFor();
+    // 同一浏览器刷新后：阅读人数保持 1，访问次数增至 2
+    assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*2 次访问/s);
     await page.setViewportSize({ width: 1200, height: 800 });
     await settle();
     await page.goto(dev.base + "/settings");
@@ -154,6 +171,8 @@ try {
     await anon.getByLabel("访问密码").fill("a-valid-password");
     await button("查看内容",anon).click();
     await anon.getByText(/v2/).waitFor();
+    // 设了密码后不显示公开社媒转发按钮
+    assert.equal(await anon.locator(".link-reshare").count(), 0);
     await click("撤销链接");
     await click("确认撤销");
     await page.getByText("链接已撤销").waitFor();

@@ -1852,6 +1852,12 @@ export class UserAgent extends DurableObject<Env> {
       case "/internal/open-link":
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
+      case "/internal/open-og":
+        if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
+        return this.shares.openOg(b.digest, typeof b.origin === "string" ? b.origin : "", typeof b.key === "string" ? b.key : "");
+      case "/internal/open-og-image":
+        if (!this.userId || typeof b.digest !== "string") return new Response(null, { status: 404 });
+        return this.shares.openOgImage(b.digest, typeof b.host === "string" ? b.host : "");
       case "/internal/form-read": {
         if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
         try {

@@ -2,7 +2,8 @@ import { forwardOutbound } from "./mail/outbound";
 import { limitedBody } from "./requestLimit";
 import { limitPublic, tooLarge } from "./limits";
 import type { Proof } from "./linkAccess";
-import { openShare } from "./shares";
+import { openShare, openShareOg, openShareOgImage, validShareKey } from "./shares";
+import { injectOgMeta, type OgMeta } from "./ogCard";
 import { SecretBox } from "./secure";
 import { LegacyTokens } from "./legacyTokens";
 import { isDemoVisitor } from "./org/demoRead";
@@ -26,8 +27,73 @@ export { OrgHub } from "./im/hub";
 export { ImRoom } from "./im/room";
 export { RetrievalShard } from "./rag/retrievalShard";
 
+const SHARE_HTML_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
+async function serveSharePage(req: Request, env: Env, url: URL): Promise<Response> {
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
+  const ogImg = /^\/l\/og\/([^/?#]+)\.png$/.exec(url.pathname);
+  if (ogImg) {
+    const res = await openShareOgImage(env, ogImg[1], url.host);
+    return req.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+  }
+  const keyMatch = /^\/l\/([^/?#]+)$/.exec(url.pathname);
+  const key = keyMatch?.[1] ?? "";
+  let meta: OgMeta = {
+    title: "Ardelva",
+    description: "",
+    url: url.origin + url.pathname,
+    article: false,
+  };
+  if (validShareKey(key)) {
+    const ogRes = await openShareOg(env, key, url.origin);
+    if (ogRes.ok) {
+      const data = await ogRes.json<{
+        title?: string;
+        description?: string;
+        author?: string | null;
+        image?: string;
+        imageWidth?: number;
+        imageHeight?: number;
+      }>().catch(() => null);
+      if (data?.title) {
+        meta = {
+          title: data.title,
+          description: data.description ?? "",
+          url: `${url.origin}/l/${key}`,
+          image: data.image,
+          imageWidth: data.imageWidth,
+          imageHeight: data.imageHeight,
+          author: data.author,
+          article: true,
+        };
+      }
+    }
+  }
+  let html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /><title>Ardelva</title></head><body><div id="root"></div></body></html>`;
+  let baseHeaders: Headers | null = null;
+  if (env.ASSETS) {
+    const assetRes = await env.ASSETS.fetch(new Request(new URL("/", url.origin), { method: "GET" }));
+    if (assetRes.ok) {
+      html = await assetRes.text();
+      baseHeaders = assetRes.headers;
+    }
+  }
+  const out = injectOgMeta(html, meta);
+  const headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "private, no-store");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-content-type-options", "nosniff");
+  const isViteDev = html.includes("/@vite/client");
+  const csp = baseHeaders?.get("content-security-policy") || (isViteDev ? "" : SHARE_HTML_CSP);
+  if (csp) headers.set("content-security-policy", csp);
+  headers.set("permissions-policy", baseHeaders?.get("permissions-policy") || "geolocation=(self), microphone=(self), camera=(self)");
+  return new Response(req.method === "HEAD" ? null : out, { status: 200, headers });
+}
+
 /// 入口：
 /// - /auth/*：登录（OIDC）、iOS 兑换会话、退出
+/// - /l/*：公开分享页（注入 Open Graph 元标签与动态卡片 PNG）
 /// - /api/*：校验会话后转给该用户的 Durable Object
 /// - 其余路径由静态资源（网页）处理，不会进到这里
 export default {
@@ -37,6 +103,7 @@ export default {
     // Anonymous calendar and share reads are authorized by the owner's UserAgent.
     if (env.DEMO_SSO==="on" && (url.pathname==="/api/demo" || (url.pathname.startsWith("/auth/") &&
       !["/auth/login","/auth/callback","/auth/logout","/auth/google/callback","/auth/redeem","/auth/handoff"].includes(url.pathname)))) return new Response(null,{status:404});
+    if (url.pathname === "/l" || url.pathname.startsWith("/l/")) return serveSharePage(req, env, url);
     const outbound = /^\/api\/outbound\/([a-f0-9]{64})\/(open|unsubscribe|events)\/([a-f0-9-]{36}|ses|smartlead)$/.exec(url.pathname);
     if (outbound) return forwardOutbound(req, env, outbound[1], outbound[2], outbound[3]);
     if (url.pathname === "/api/health") {
@@ -74,7 +141,13 @@ export default {
       const bytes = await limitedBody(req, 64 * 1024);
       if (!bytes) return new Response(null, { status: 413 });
       const body = await new Response(bytes).json<Proof & { key?: string }>().catch(() => null);
-      return openShare(env, body?.key, undefined, body ?? {});
+      const proof: Proof = { ...(body ?? {}) };
+      if (!proof.visitor) {
+        const ip = (req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "").trim();
+        const ua = (req.headers.get("user-agent") ?? "").trim();
+        if (ip || ua) proof.visitor = await sha256(`req:${ip}|${ua}`);
+      }
+      return openShare(env, body?.key, undefined, proof);
     }
     if ((url.pathname === "/api/form/read" || url.pathname === "/api/form/submit") && req.method === "POST") {
       const bytes = await limitedBody(req, 256 * 1024);

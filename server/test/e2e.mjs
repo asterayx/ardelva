@@ -718,7 +718,9 @@ async function main() {
     const shareSource = { kind: "chat", source: conv2 };
     const preview = (await api("POST", "/api/links/preview", shareSource)).data;
     const shared = (await api("POST", "/api/links", { ...shareSource, revision: preview.revision, public: true, mode: "fixed" })).data;
-    const imported = (await api("POST", "/api/links/continue", { key: new URL(shared.url).hash.slice(1), version: 1 })).data.id;
+    const sharedUrl = new URL(shared.url);
+    const sharedKey = sharedUrl.hash ? sharedUrl.hash.slice(1) : sharedUrl.pathname.replace(/^\/l\//, "");
+    const imported = (await api("POST", "/api/links/continue", { key: sharedKey, version: 1 })).data.id;
     await api("DELETE", "/api/links/" + shared.link.id);
     await api("POST", "/api/conversations/" + imported + "/send", { message: userMsg("帮我在日历上加个会") });
     const prompted = await c2.wait(e => e.type === "client_call" && e.convId === imported);

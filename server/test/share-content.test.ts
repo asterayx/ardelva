@@ -3,7 +3,17 @@ import { test } from "node:test";
 import { publicLinks } from "../src/shares";
 import type { Env } from "../src/types";
 import { newMessage } from "../src/protocol";
-import { authorName, chatContent, noteContent, shareText } from "../src/shareContent";
+import {
+  authorName,
+  chatContent,
+  extractMarkdownCover,
+  extractMarkdownImageTargets,
+  noteContent,
+  shareExcerpt,
+  shareKeyFromUrl,
+  shareText,
+} from "../src/shareContent";
+import { detectImageMime, injectOgMeta, OG_HEIGHT, OG_WIDTH, parsePngDimensions, renderServerOgCardPng } from "../src/ogCard";
 
 test("笔记公开正文隐藏内部批注和双链路径，代码保留原文", () => {
   assert.equal(noteContent("文档", "可见 %%批注含 `代码` 与内容%% 结尾").blocks[0].text, "可见  结尾");
@@ -49,4 +59,76 @@ test("作者只显示公开名称", () => {
   assert.equal(authorName({ name: "  小林  " }), "小林");
   assert.equal(authorName({ name: "lin@example.org" }), null);
   assert.equal(authorName({ name: "user123", userId: "user123" }), null);
+});
+
+test("从 Markdown 显式提取封面图，不自动泄露普通正文图片或非法协议", () => {
+  assert.deepEqual(
+    extractMarkdownCover("---\ncover: \"![[assets/hero.png]]\"\n---\n正文"),
+    { kind: "vault", target: "assets/hero.png" },
+  );
+  assert.deepEqual(
+    extractMarkdownCover("---\nog_image: https://cdn.example.com/banner.jpg\n---\n正文"),
+    { kind: "url", url: "https://cdn.example.com/banner.jpg" },
+  );
+  assert.equal(extractMarkdownCover("---\ncover: javascript:alert(1)\n---\n正文"), null);
+  assert.equal(extractMarkdownCover("---\ncover: http://insecure.example/a.png\n---\n正文"), null);
+  assert.deepEqual(
+    extractMarkdownCover("导语\n\n![[walk.webp|封面]]\n\n![普通图](other.png)"),
+    { kind: "vault", target: "walk.webp" },
+  );
+  assert.deepEqual(
+    extractMarkdownCover("导语\n\n![cover](banner.jpg)"),
+    { kind: "vault", target: "banner.jpg" },
+  );
+  // 普通正文图片、代码块和批注中的内容不自动作为封面
+  assert.equal(extractMarkdownCover("![照片](https://invalid.example/private.png)\n```md\n![cover](x.png)\n```\n%%![[y.png|cover]]%%"), null);
+  assert.deepEqual(
+    extractMarkdownImageTargets("---\ncover: hero.png\n---\n![图](sub/pic.jpg)\n![外链](https://example.com/a.png)"),
+    ["hero.png", "sub/pic.jpg"],
+  );
+});
+
+test("摘要提取去除重复标题与 Markdown 语法并按长度截断", () => {
+  const content = noteContent("周末漫步", "# 周末漫步\n\n周六早上九点，在**老桥南边**的咖啡馆碰面。\n\n- 沿河走到旧码头\n- 去书店挑一本书");
+  const excerpt = shareExcerpt(content, 30);
+  assert.ok(!excerpt.includes("周末漫步"));
+  assert.ok(excerpt.startsWith("周六早上九点，在老桥南边的咖啡馆碰面。"));
+  assert.ok(excerpt.endsWith("…"));
+  assert.ok(Array.from(excerpt).length <= 30);
+});
+
+test("分享链接解析同时支持 /l/<key> 与旧版 /l/#<key>", () => {
+  const key = "a".repeat(64) + "." + "b".repeat(43);
+  assert.equal(shareKeyFromUrl("https://app.ardelva.com/l/" + key), key);
+  assert.equal(shareKeyFromUrl("https://app.ardelva.com/l/#" + key), key);
+});
+
+test("Open Graph 元标签安全转义并注入 HTML", () => {
+  const html = "<!doctype html><html><head><title>Ardelva</title></head><body></body></html>";
+  const out = injectOgMeta(html, {
+    title: '产品 "复盘" & <总结>',
+    description: "第一段摘要\n第二行",
+    url: "https://app.ardelva.com/l/test",
+    image: "https://app.ardelva.com/l/og/test.png?v=1",
+    imageWidth: OG_WIDTH,
+    imageHeight: OG_HEIGHT,
+    author: "小林",
+    article: true,
+  });
+  assert.match(out, /<title>产品 "复盘" &amp; &lt;总结&gt; — Ardelva<\/title>/);
+  assert.match(out, /property="og:title" content="产品 &quot;复盘&quot; &amp; &lt;总结&gt;"/);
+  assert.match(out, /property="og:description" content="第一段摘要 第二行"/);
+  assert.match(out, /property="og:image" content="https:\/\/app\.ardelva\.com\/l\/og\/test\.png\?v=1"/);
+  assert.match(out, /name="twitter:card" content="summary_large_image"/);
+});
+
+test("服务端兜底生成的动态卡片是合法的 1200x630 PNG", async () => {
+  const png = await renderServerOgCardPng({
+    title: "Weekly Product Review 2026",
+    excerpt: "Key metrics and architectural lessons.",
+    author: "Alice",
+    host: "app.ardelva.com",
+  });
+  assert.equal(detectImageMime(png), "image/png");
+  assert.deepEqual(parsePngDimensions(png), { width: OG_WIDTH, height: OG_HEIGHT });
 });

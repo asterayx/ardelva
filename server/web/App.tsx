@@ -134,14 +134,16 @@ export class RootBoundary extends Component<{ children: ReactNode }, { error: un
 
 type AuthState = "checking" | "in" | "out";
 
-const readingLink = location.pathname === "/l/" || location.pathname === "/l";
+const readingLink = location.pathname === "/l" || location.pathname.startsWith("/l/");
 const openingForm = location.pathname === "/f/" || location.pathname === "/f";
 const PublicTableForm = lazy(() => import("./ui/TableForm").then((m) => ({ default: m.PublicTableForm })));
 if (readingLink) {
   try {
     const pending = sessionStorage.getItem("link.return");
     sessionStorage.removeItem("link.return");
-    if (!location.hash && pending) history.replaceState(null, "", "/l/" + pending);
+    if ((location.pathname === "/l" || location.pathname === "/l/") && !location.hash && pending) {
+      history.replaceState(null, "", "/l/" + pending);
+    }
   } catch { /* 浏览器禁用了会话存储 */ }
 }
 
