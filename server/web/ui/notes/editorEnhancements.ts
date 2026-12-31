@@ -4,7 +4,8 @@
 // 3. 本地化、符合设计规范的文内查找与替换面板（含匹配计数与 IME 保护）
 // 4. 中英混排字数/选区计数（剥离 Frontmatter）
 // 5. 结构化块/列表子树上移与下移（Alt+↑ / Alt+↓）
-import { codeFolding, foldGutter, foldKeymap, foldService, syntaxTree } from "@codemirror/language";
+import { codeFolding, foldGutter, foldKeymap, foldNodeProp, foldService, syntaxTree } from "@codemirror/language";
+import type { MarkdownExtension } from "@lezer/markdown";
 import {
   closeSearchPanel,
   findNext,
@@ -15,8 +16,8 @@ import {
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
-import { type EditorState, type Extension, Prec } from "@codemirror/state";
-import { EditorView, keymap, type Panel } from "@codemirror/view";
+import { type EditorState, type Extension, Prec, RangeSetBuilder } from "@codemirror/state";
+import { EditorView, GutterMarker, gutterLineClass, keymap, type Panel } from "@codemirror/view";
 import { parseListLine } from "../../../src/notes/lists";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { t as tr } from "../../lib/i18n";
@@ -254,12 +255,59 @@ export function markdownFoldRange(doc: EditorState["doc"], lineNumber: number): 
   return null;
 }
 
+const CALLOUT_FOLDABLE_LINE = /^\s*>\s*\[![a-zA-Z0-9_-]+\][+-]/;
+
+/// 屏蔽 @codemirror/lang-markdown 默认给普通多行段落 / 列表项 / 链接引用 / 可折叠提示框挂的语法折叠：
+/// 标题与嵌套列表子树由 markdownFoldRange 负责，避免连续两行无空行段落或可折叠提示框冒出多余三角
+export const markdownFoldParserExtension: MarkdownExtension = {
+  props: [
+    foldNodeProp.add({
+      Paragraph: () => null,
+      ListItem: () => null,
+      LinkReference: () => null,
+      Blockquote: (node, state) => {
+        const firstLine = state.doc.lineAt(node.from);
+        if (CALLOUT_FOLDABLE_LINE.test(firstLine.text)) return null;
+        return { from: firstLine.to, to: node.to };
+      },
+    }),
+  ],
+};
+
+class FoldLineClassMarker extends GutterMarker {
+  constructor(readonly elementClass: string) { super(); }
+  eq(other: FoldLineClassMarker) { return this.elementClass === other.elementClass; }
+}
+
+const HEADING_GUTTER_CLASSES = [
+  "",
+  "cm-fold-h cm-fold-h1",
+  "cm-fold-h cm-fold-h2",
+  "cm-fold-h cm-fold-h3",
+  "cm-fold-h cm-fold-h4",
+  "cm-fold-h cm-fold-h5",
+  "cm-fold-h cm-fold-h6",
+].map((cls) => (cls ? new FoldLineClassMarker(cls) : null));
+
+const headingGutterLineClass = gutterLineClass.compute(["doc"], (state) => {
+  const builder = new RangeSetBuilder<GutterMarker>();
+  const idx = getFoldIndex(state.doc);
+  for (const h of idx.headings) {
+    const marker = HEADING_GUTTER_CLASSES[h.level];
+    if (!marker) continue;
+    const pos = state.doc.line(h.line).from;
+    builder.add(pos, pos, marker);
+  }
+  return builder.finish();
+});
+
 export function markdownFoldingExtension(): Extension {
   return [
     foldService.of((state, lineStart) => {
       const line = state.doc.lineAt(lineStart);
       return markdownFoldRange(state.doc, line.number);
     }),
+    headingGutterLineClass,
     codeFolding({
       placeholderText: "···",
     }),
@@ -269,7 +317,10 @@ export function markdownFoldingExtension(): Extension {
       markerDOM: (open) => {
         const el = document.createElement("span");
         el.className = `cm-fold-marker ${open ? "open" : "closed"}`;
-        el.textContent = open ? "▾" : "▸";
+        const glyph = document.createElement("span");
+        glyph.className = "cm-fold-marker-glyph";
+        glyph.textContent = open ? "▾" : "▸";
+        el.appendChild(glyph);
         el.title = open ? tr("收起") : tr("展开");
         return el;
       },

@@ -7,13 +7,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EditorState, Text } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { foldable } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
 import {
   commitMentionLinkInView,
   computeBlockMove,
   countDocumentStats,
   formatUrlPaste,
+  markdownFoldParserExtension,
   markdownFoldRange,
+  markdownFoldingExtension,
   parseImageSpec,
   updateImageWidthMarkdown,
   type SaveOutcome,
@@ -113,6 +117,59 @@ test("P0-B: 标题与嵌套列表折叠范围计算（跳过代码块内 #）", 
 
   // 无子项的列表项不折叠
   assert.equal(markdownFoldRange(doc, 12), null);
+});
+
+test("P0-B: 编辑器折叠排除多行普通段落、单层列表延续行、链接引用与可折叠提示框", () => {
+  const lines = [
+    "# 规模之外：重构增长",
+    "过去几个月，我花了相当多的时间自己动手。",
+    "由此再看企业的组织方式，很多惯性需要重新审视。",
+    "",
+    "- 单层列表第一行",
+    "紧挨着的延续行",
+    "- 父列表",
+    "  - 子列表",
+    "",
+    "> [!note]- 可折叠提示框",
+    "> 提示内容",
+    "",
+    "> [!tip]+ 默认展开的提示框",
+    "> 提示内容",
+    "",
+    "> 普通引用第一行",
+    "> 普通引用第二行",
+    "",
+    "```ts",
+    "const x = 1;",
+    "```",
+    "",
+    "[ref]:",
+    "  https://example.com",
+  ];
+  const state = EditorState.create({
+    doc: lines.join("\n"),
+    extensions: [
+      markdown({ base: markdownLanguage, extensions: [markdownFoldParserExtension] }),
+      markdownFoldingExtension(),
+    ],
+  });
+  const foldAt = (lineNum: number) => {
+    const l = state.doc.line(lineNum);
+    return foldable(state, l.from, l.to);
+  };
+
+  // 标题、嵌套列表、普通多行引用、围栏代码块可折叠
+  assert.ok(foldAt(1), "H1 标题应可折叠");
+  assert.ok(foldAt(7), "嵌套列表父项应可折叠");
+  assert.ok(foldAt(16), "普通多行引用应可折叠");
+  assert.ok(foldAt(19), "围栏代码块应可折叠");
+
+  // 连续两行无空行的普通段落、单层列表延续行、自带折叠按钮的提示框、链接引用不出现折叠开关
+  assert.equal(foldAt(2), null, "无空行隔开的连续普通段落不应折叠");
+  assert.equal(foldAt(5), null, "无子项的单层列表延续行不应折叠");
+  assert.equal(foldAt(10), null, "> [!note]- 提示框不应重复出现左侧折叠开关");
+  assert.equal(foldAt(13), null, "> [!tip]+ 提示框不应重复出现左侧折叠开关");
+  assert.equal(foldAt(23), null, "多行链接引用不应折叠");
 });
 
 test("P0-B: 中英混排字数与阅读时长统计（自动剥离 Frontmatter）", () => {
