@@ -106,6 +106,37 @@ export interface SiteFrontmatter {
   draft: boolean;
 }
 
+function stripYamlComment(raw: string): string {
+  let q: string | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (q) {
+      if (ch === "\\" && q === '"') { i++; continue; }
+      if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (ch === "#" && (i === 0 || raw[i - 1] === " " || raw[i - 1] === "\t")) {
+      return raw.slice(0, i).trim();
+    }
+  }
+  return raw.trim();
+}
+
+function unquoteYamlScalar(raw: string): string | null {
+  const s = stripYamlComment(raw);
+  if (!s || /^[|>[{&*!]/.test(s)) return null;
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try { return JSON.parse(s) as string; } catch { return s.slice(1, -1); }
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+const FM_TOP_KEY = /^([^\s:#\-'"[{][^:]*?|"[^"]*"|'[^']*'):(?:[ \t]+(.*?))?[ \t]*$/;
+
 /** 从 Markdown frontmatter 提取站点文章元数据，其中 draft: true 作为单向防误发安全刹车。 */
 export function extractSiteFrontmatter(path: string, body: string, kind: SiteKind): SiteFrontmatter {
   let title = baseName(path);
@@ -136,9 +167,21 @@ export function extractSiteFrontmatter(path: string, body: string, kind: SiteKin
         }
       }
     } else {
-      // 复杂 frontmatter 仍要检查单向安全刹车 draft: true
+      // 含注释或复杂语法导致 parseProperties 退回原文时，仍提取顶层标量字段并保留 draft: true 单向安全刹车
       for (const line of fm.fm.split(/\r?\n/)) {
         if (/^\s*(?:draft|"draft"|'draft')\s*:\s*(?:true|"true"|'true')(?:\s+#.*)?\s*$/i.test(line)) draft = true;
+        const m = FM_TOP_KEY.exec(line);
+        if (!m) continue;
+        const key = (unquoteYamlScalar(m[1]) ?? "").trim().toLowerCase();
+        const val = unquoteYamlScalar(m[2] ?? "");
+        if (!val) continue;
+        const trimmed = val.trim();
+        if (!trimmed) continue;
+        if (key === "title") title = trimmed.slice(0, 120);
+        else if (key === "summary" || key === "description" || key === "excerpt") summary = trimmed.slice(0, 240);
+        else if (key === "slug") slug = trimmed;
+        else if (key === "date" || key === "published") date = trimmed.slice(0, 32);
+        else if (key === "draft" && trimmed.toLowerCase() === "true") draft = true;
       }
     }
   }

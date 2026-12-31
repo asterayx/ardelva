@@ -97,6 +97,22 @@ type SiteOgRow = {
   updated: number;
 };
 
+type PreparedPublish = {
+  noteId: string;
+  sourceRev: number;
+  path: string;
+  isHome: boolean;
+  title: string;
+  slug: string;
+  date: string;
+  tags: string[];
+  excerpt: string;
+  snapshot: string;
+  sourceHash: string;
+  ogRecord: SiteOgRow;
+  ogBytes: Uint8Array | null;
+};
+
 export async function resolveSiteOwner(env: Env, kind: SiteKind, handle: string): Promise<DurableObjectId | null> {
   const clean = handle.trim().toLowerCase();
   if (!clean) return null;
@@ -457,14 +473,13 @@ export class Sites {
     return `${desired}-${noteId.slice(0, 6).toLowerCase()}`;
   }
 
-  private async publishSingle(
+  private async preparePublish(
     kind: SiteKind,
-    cfg: SiteConfigRow,
     noteId: string,
+    sourceRev: number,
     rawCover?: unknown,
     rawCardPng?: unknown,
-    sourceRev?: unknown,
-  ): Promise<{ ok: true; page: SitePageRow } | { ok: false; error: string; status: number }> {
+  ): Promise<{ ok: true; item: PreparedPublish } | { ok: false; error: string; status: number }> {
     const def = SITE_DEFS[kind];
     let file;
     try { file = this.notes().read({ id: noteId }); } catch { return { ok: false, error: "笔记不存在", status: 404 }; }
@@ -472,7 +487,7 @@ export class Sites {
       return { ok: false, error: "只能发布个人库 blog 目录下的 Markdown 文章", status: 403 };
     }
     const stale = { ok: false, error: "原文已更改，请重新预览", status: 409 } as const;
-    if (sourceRev !== undefined && file.note.rev !== sourceRev) return stale;
+    if (file.note.rev !== sourceRev) return stale;
     const fm = extractSiteFrontmatter(file.note.path, file.content, kind);
     if (fm.draft) {
       return { ok: false, error: "草稿（draft: true）不可公开发布，请先移除草稿标记", status: 409 };
@@ -535,64 +550,97 @@ export class Sites {
     }
 
     const sourceHash = await sha256(`${file.note.path}\0${file.note.hash}`);
-    // 读取封面可能让出执行权。写快照前再确认原文没有被编辑、移动或删除。
-    try {
-      if (this.notes().read({ id: noteId }).note.rev !== file.note.rev) return stale;
-    } catch { return stale; }
-    const existing = this.sql
-      .exec<SitePageRow>("SELECT * FROM site_pages WHERE kind = ? AND note_id = ?", kind, noteId)
-      .toArray()[0];
-    const slug = this.allocSlug(kind, noteId, fm.slug, isHome);
-    const visibility: SiteVisibility = existing?.visibility ?? "inherit";
-    const version = (existing?.version ?? 0) + 1;
-    const publishedAt = existing?.published_at || now;
-
-    this.storage.transactionSync(() => {
-      if (existing && existing.published && !isHome && existing.slug && existing.slug !== slug) {
-        this.sql.exec(
-          "INSERT INTO site_slug_history (kind, slug, note_id, updated) VALUES (?,?,?,?) ON CONFLICT(kind, slug) DO UPDATE SET note_id = excluded.note_id, updated = excluded.updated",
-          kind,
-          existing.slug,
-          noteId,
-          now,
-        );
-      }
-      this.sql.exec("DELETE FROM site_slug_history WHERE kind = ? AND slug = ?", kind, slug);
-      this.sql.exec(
-        `INSERT INTO site_pages (
-          kind, note_id, visibility, slug, path, title, excerpt, date, tags, is_home,
-          published, snapshot, source_hash, version, updated, published_at, visits, readers
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)
-        ON CONFLICT(kind, note_id) DO UPDATE SET
-          slug = excluded.slug, path = excluded.path, title = excluded.title, excerpt = excluded.excerpt,
-          date = excluded.date, tags = excluded.tags, is_home = excluded.is_home,
-          published = 1, snapshot = excluded.snapshot, source_hash = excluded.source_hash,
-          version = excluded.version, updated = excluded.updated, published_at = excluded.published_at`,
-        kind,
+    return {
+      ok: true,
+      item: {
         noteId,
-        visibility,
-        slug,
-        file.note.path,
-        fm.title,
+        sourceRev,
+        path: file.note.path,
+        isHome,
+        title: fm.title,
+        slug: fm.slug,
+        date: fm.date,
+        tags: fm.tags,
         excerpt,
-        fm.date,
-        JSON.stringify(fm.tags),
-        isHome ? 1 : 0,
         snapshot,
         sourceHash,
-        version,
-        now,
-        publishedAt,
-        existing?.visits ?? 0,
-        existing?.readers ?? 0,
-      );
-      this.replaceOg(kind, noteId, ogRecord, ogBytes);
+        ogRecord,
+        ogBytes,
+      },
+    };
+  }
+
+  private async commitPrepared(
+    kind: SiteKind,
+    cfg: SiteConfigRow,
+    items: PreparedPublish[],
+  ): Promise<{ ok: true; count: number } | { ok: false; error: string; status: number }> {
+    if (!items.length) return { ok: true, count: 0 };
+    const now = Date.now();
+    // 异步读取封面可能让出执行权；在单次事务内统一复核全部条目，避免部分发布。
+    const committed = this.storage.transactionSync(() => {
+      for (const item of items) {
+        let latest;
+        try { latest = this.notes().read({ id: item.noteId }); } catch { return false; }
+        if (latest.note.rev !== item.sourceRev || latest.note.path !== item.path || !inSiteFolder(latest.note.path, kind)) {
+          return false;
+        }
+      }
+      for (const item of items) {
+        const existing = this.sql
+          .exec<SitePageRow>("SELECT * FROM site_pages WHERE kind = ? AND note_id = ?", kind, item.noteId)
+          .toArray()[0];
+        const slug = this.allocSlug(kind, item.noteId, item.slug, item.isHome);
+        const visibility: SiteVisibility = existing?.visibility ?? "inherit";
+        const version = (existing?.version ?? 0) + 1;
+        const publishedAt = existing?.published_at || now;
+        if (existing && existing.published && !item.isHome && existing.slug && existing.slug !== slug) {
+          this.sql.exec(
+            "INSERT INTO site_slug_history (kind, slug, note_id, updated) VALUES (?,?,?,?) ON CONFLICT(kind, slug) DO UPDATE SET note_id = excluded.note_id, updated = excluded.updated",
+            kind,
+            existing.slug,
+            item.noteId,
+            now,
+          );
+        }
+        this.sql.exec("DELETE FROM site_slug_history WHERE kind = ? AND slug = ?", kind, slug);
+        this.sql.exec(
+          `INSERT INTO site_pages (
+            kind, note_id, visibility, slug, path, title, excerpt, date, tags, is_home,
+            published, snapshot, source_hash, version, updated, published_at, visits, readers
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)
+          ON CONFLICT(kind, note_id) DO UPDATE SET
+            slug = excluded.slug, path = excluded.path, title = excluded.title, excerpt = excluded.excerpt,
+            date = excluded.date, tags = excluded.tags, is_home = excluded.is_home,
+            published = 1, snapshot = excluded.snapshot, source_hash = excluded.source_hash,
+            version = excluded.version, updated = excluded.updated, published_at = excluded.published_at`,
+          kind,
+          item.noteId,
+          visibility,
+          slug,
+          item.path,
+          item.title,
+          item.excerpt,
+          item.date,
+          JSON.stringify(item.tags),
+          item.isHome ? 1 : 0,
+          item.snapshot,
+          item.sourceHash,
+          version,
+          now,
+          publishedAt,
+          existing?.visits ?? 0,
+          existing?.readers ?? 0,
+        );
+        this.replaceOg(kind, item.noteId, { ...item.ogRecord, updated: now }, item.ogBytes);
+      }
       this.sql.exec("UPDATE site_config SET updated = ? WHERE kind = ?", now, kind);
+      return true;
     });
-    const saved = this.sql.exec<SitePageRow>("SELECT * FROM site_pages WHERE kind = ? AND note_id = ?", kind, noteId).toArray()[0]!;
-    // 确保短名已在全局 Directory 登记
+    if (!committed) return { ok: false, error: "原文已更改，请重新预览", status: 409 };
+    // 整批提交完成后只登记一次短名，避免循环重复跨 DO 调用。
     await this.claimHandle(kind, cfg.handle);
-    return { ok: true, page: saved };
+    return { ok: true, count: items.length };
   }
 
   private async dashboard(kind: SiteKind, origin: string): Promise<SiteDashboard> {
@@ -1051,7 +1099,7 @@ export class Sites {
 
     if (seg[2] === "publish-all" && seg.length === 3) {
       if (!(await this.publicAllowed())) return fail("不允许公开分享", 403);
-      // 只处理作者在面板中看到的版本。先核对整个列表，防止旧面板意外发布刚同步的内容。
+      // 只处理作者在面板中看到的版本。先核对整个列表并预准备全部封面/快照，再一次性原子落库。
       if (!Array.isArray(b.pages) || !b.pages.length) return fail("无效请求");
       const notes = new Map(this.notes().siteNotes(def.folders).map((n) => [n.id, n]));
       const selected = new Map<string, SitePublishItem>();
@@ -1064,7 +1112,7 @@ export class Sites {
       const stored = new Map(
         this.sql.exec<SitePageRow>("SELECT * FROM site_pages WHERE kind = ?", kind).toArray().map((r) => [r.note_id, r]),
       );
-      let publishedCount = 0;
+      const prepared: PreparedPublish[] = [];
       const skippedDrafts: string[] = [];
       for (const item of selected.values()) {
         const n = notes.get(item.noteId)!;
@@ -1077,11 +1125,13 @@ export class Sites {
         }
         const currentHash = await sha256(`${n.path}\0${n.hash}`);
         if (row?.published && row.source_hash === currentHash) continue;
-        const res = await this.publishSingle(kind, cfg, n.id, undefined, item.ogCardPng, item.sourceRev);
+        const res = await this.preparePublish(kind, n.id, item.sourceRev, undefined, item.ogCardPng);
         if (!res.ok) return fail(res.error, res.status);
-        publishedCount++;
+        prepared.push(res.item);
       }
-      return response({ ...(await this.dashboard(kind, origin)), publishedCount, skippedDrafts });
+      const committed = await this.commitPrepared(kind, cfg, prepared);
+      if (!committed.ok) return fail(committed.error, committed.status);
+      return response({ ...(await this.dashboard(kind, origin)), publishedCount: committed.count, skippedDrafts });
     }
 
     if (seg[2] === "unpublish-all" && seg.length === 3) {
@@ -1140,8 +1190,11 @@ export class Sites {
       }
       if (action === "publish") {
         if (!(await this.publicAllowed())) return fail("不允许公开分享", 403);
-        const res = await this.publishSingle(kind, cfg, noteId, b.cover, b.ogCardPng, b.sourceRev);
-        if (!res.ok) return fail(res.error, res.status);
+        if (!Number.isSafeInteger(b.sourceRev)) return fail("无效请求");
+        const prep = await this.preparePublish(kind, noteId, b.sourceRev as number, b.cover, b.ogCardPng);
+        if (!prep.ok) return fail(prep.error, prep.status);
+        const committed = await this.commitPrepared(kind, cfg, [prep.item]);
+        if (!committed.ok) return fail(committed.error, committed.status);
         return response(await this.dashboard(kind, origin));
       }
       if (action === "unpublish") {

@@ -177,7 +177,8 @@ try {
   console.log("✓ note deletion permanently revokes live links and preserves snapshots");
 
   // 个人库 blog/ 目录发布：仅限 blog/ 目录、index.md 首页、目录开关 + 单篇覆盖、draft 刹车、301 防断链、OG 卡片与 UV/PV
-  await request("/sites/blog/pages/" + note.id + "/publish", {}, "test-owner", 403);
+  await request("/sites/blog/pages/" + note.id + "/publish", {}, "test-owner", 400);
+  await request("/sites/blog/pages/" + note.id + "/publish", { sourceRev: note.rev }, "test-owner", 403);
   const blogHome = await api("PUT", "/notes/file", {
     path: "blog/index.md",
     baseRev: 0,
@@ -210,7 +211,7 @@ try {
     baseRev: 0,
     content: "---\ntitle: 草稿\ndraft: true # 尚未完成\n---\n不能发布",
   });
-  await request("/sites/blog/pages/" + blogDraft.note.id + "/publish", {}, "test-owner", 409);
+  await request("/sites/blog/pages/" + blogDraft.note.id + "/publish", { sourceRev: blogDraft.note.rev }, "test-owner", 409);
 
   // 认领自定义短名 /b/alice-blog，其他用户抢注返回 409
   await api("POST", "/sites/blog/config", { enabled: false, handle: "alice-blog", title: "小林博客", description: "个人写作与思考" });
@@ -224,7 +225,7 @@ try {
   const pubAll = await api("POST", "/sites/blog/publish-all", { pages });
   assert.equal(pubAll.pages.find(p => p.noteId === late.note.id).published, false);
   assert.equal(pubAll.publishedCount, 3);
-  assert.deepEqual(pubAll.skippedDrafts, ["wip"]);
+  assert.deepEqual(pubAll.skippedDrafts, ["草稿"]);
 
   // 目录开关关闭：首页 404，继承文章 404；单篇设为强制公开后直链可访问
   await request("/site/read", { kind: "blog", handle: "alice-blog" }, null, 404);
@@ -301,6 +302,15 @@ try {
   const updatedPage = refreshed.pages.find(p => p.noteId === blogPost1.note.id);
   assert.equal(updatedPage.excerpt, "更新后的内容");
   assert.ok(updatedPage.hasChanges);
+  // 批量发布中后一项校验失败时，前一项也不得部分落库。
+  await request("/sites/blog/publish-all", {
+    pages: [
+      { noteId: late.note.id, sourceRev: late.note.rev },
+      { noteId: blogPost1.note.id, sourceRev: updatedPage.sourceRev, ogCardPng: "not-a-valid-png" },
+    ],
+  }, "test-owner", 400);
+  const afterPartialErr = await api("GET", "/sites/blog");
+  assert.equal(afterPartialErr.pages.find(p => p.noteId === late.note.id).published, false);
   const oldHtml = await (await fetch(base + "/b/alice-blog/first-post")).text();
   assert.match(oldHtml, /property="og:description" content="这是第一篇博客摘要"/);
   await api("POST", "/sites/blog/pages/" + blogPost1.note.id + "/publish", { sourceRev: updatedPage.sourceRev });

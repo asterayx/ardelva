@@ -157,9 +157,25 @@ test("博客发布严格限定在 blog/（兼容 博客/）目录，识别 index
   assert.equal(draftFm.slug, "custom-wip");
 
   for (const flag of ["draft: true # not ready", "draft: 'true'  # 编辑中", '"draft": TRUE # private']) {
-    assert.equal(extractSiteFrontmatter("blog/wip.md", `---\n${flag}\n---\n内容`, "blog").draft, true);
+    const commented = extractSiteFrontmatter(
+      "blog/wip.md",
+      `---\ntitle: "草稿 #1" # 内部标题\nslug: custom-commented # 保持短链\nsummary: 带注释的摘要 # 说明\ndate: 2026-12-30 # 日期\n${flag}\n---\n内容`,
+      "blog",
+    );
+    assert.equal(commented.draft, true);
+    assert.equal(commented.title, "草稿 #1");
+    assert.equal(commented.slug, "custom-commented");
+    assert.equal(commented.summary, "带注释的摘要");
+    assert.equal(commented.date, "2026-12-30");
   }
-  assert.equal(extractSiteFrontmatter("blog/wip.md", "---\ndraft: false # ready\n---\n内容", "blog").draft, false);
+  const ready = extractSiteFrontmatter(
+    "blog/wip.md",
+    "---\ntitle: 已就绪 # 准备发布\nslug: ready-post\ndraft: false # ready\n---\n内容",
+    "blog",
+  );
+  assert.equal(ready.draft, false);
+  assert.equal(ready.title, "已就绪");
+  assert.equal(ready.slug, "ready-post");
 
   assert.equal(validSiteHandle("roccen-blog"), true);
   assert.equal(validSiteHandle("admin"), false);
