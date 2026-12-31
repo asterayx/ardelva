@@ -237,6 +237,13 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
   border-radius: var(--field-radius); padding: 8px 12px; font-size: var(--fs-md); outline: none;
 }
 .input:not(textarea), .select { height: var(--control-h); padding-block: 0; }
+input:is([type="date"], [type="time"], [type="datetime-local"]).input {
+  display: block; max-width: 100%; box-sizing: border-box;
+  -webkit-appearance: none; appearance: none; line-height: normal; text-align: left;
+}
+input:is([type="date"], [type="time"], [type="datetime-local"]).input::-webkit-date-and-time-value {
+  text-align: left; min-height: 1.2em;
+}
 .input:focus, .textarea:focus, .select:focus { border-color: var(--action); box-shadow: 0 0 0 3px var(--focus-ring); }
 .input:disabled, .textarea:disabled, .select:disabled { opacity: 0.55; cursor: default; }
 .textarea { resize: vertical; min-height: 90px; line-height: var(--lh-normal); }

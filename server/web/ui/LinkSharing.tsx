@@ -7,7 +7,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
-import { Check, Copy, Globe2, Link2, RefreshCw, Share2, ShieldCheck, Users } from "lucide-react";
+import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import type {
   ShareContent,
   ShareCover,
@@ -26,6 +26,7 @@ import { renderOgCardPng, type RenderedOgCard } from "../lib/ogCard";
 import { Link } from "wouter";
 import { openTeamNote } from "../lib/teamEmbed";
 import { peekMermaidImageUrl, renderMermaidImageUrl } from "../markdown/mermaid";
+import { ReshareBar } from "./ReshareBar";
 
 type Source = { kind: ShareKind; source: string; appVersion?:number };
 type Preview = {
@@ -136,9 +137,12 @@ export function ShareDialog({ target, close }: { target?: Source; close: () => v
   );
 }
 
+type ExpiryPreset = 0 | 1 | 7 | 30 | null;
+
 function Policy({
   nativeCopy,
   expires,
+  expiryPreset,
   password,
   setExpires,
   setPassword,
@@ -146,33 +150,55 @@ function Policy({
 }: {
   nativeCopy?: (text: string) => void;
   expires: number;
+  expiryPreset: ExpiryPreset;
   password?: string;
-  setExpires: (n: number) => void;
+  setExpires: (n: number, preset?: ExpiryPreset) => void;
   setPassword: (s: string | undefined) => void;
   locked?: boolean;
 }) {
   const { copy, result } = useCopyFeedback();
   const local = new Date(expires);
   const value = expires ? new Date(expires - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  const activePreset = expires === 0 ? 0 : expiryPreset;
   return (
     <div className="link-policy">
-      <label>
-        {t("有效期")}
-        <input
-          type="datetime-local"
-          className="input"
-          value={value}
-          onChange={(e) => setExpires(Date.parse(e.target.value) || 0)}
-        />
+      <label className="link-policy-field">
+        <span className="link-policy-head">
+          <span>{t("有效期")}</span>
+          <small>{expires ? formatTime(expires) : t("永久有效")}</small>
+        </span>
+        <span className="link-date-wrap">
+          <input
+            type="datetime-local"
+            className="input"
+            data-empty={value ? undefined : "true"}
+            value={value}
+            onChange={(e) => {
+              const next = Date.parse(e.target.value) || 0;
+              setExpires(next, next ? null : 0);
+            }}
+          />
+          {!value && (
+            <span className="link-date-placeholder" aria-hidden="true">
+              {t("永久有效（点击选择到期时间）")}
+            </span>
+          )}
+        </span>
       </label>
       <div className="link-actions">
-        {[0, 1, 7, 30].map((d) => (
-          <button key={d} className="btn sm" onClick={() => setExpires(d ? Date.now() + d * 86400000 : 0)}>
+        {([0, 1, 7, 30] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            className="btn sm"
+            aria-pressed={activePreset === d}
+            onClick={() => setExpires(d ? Date.now() + d * 86400000 : 0, d)}
+          >
             {d ? t("{n} 天", { n: d }) : t("永久")}
           </button>
         ))}
       </div>
-      <label>
+      <label className="link-policy-field">
         {t("访问密码")}
         <input
           type="text"
@@ -231,7 +257,12 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   const [ogCard, setOgCard] = useState<RenderedOgCard | null>(null);
   const [policy, setPolicy] = useState<ShareMeta>();
   const [password, setPassword] = useState<string>();
-  const [expires, setExpires] = useState(0);
+  const [expires, setExpiresState] = useState(0);
+  const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>(0);
+  const setExpires = (next: number, preset: ExpiryPreset = next ? null : 0) => {
+    setExpiresState(next);
+    setExpiryPreset(preset);
+  };
   const [filter, setFilter] = useState("");
   const [qr, setQr] = useState(false);
   const [url, setUrl] = useState("");
@@ -371,7 +402,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       {policy ? (
         <>
           <strong>{policy.title}</strong>
-          <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} locked={!!policy.locked} />
+          <Policy {...{ nativeCopy, expires, expiryPreset, setExpires, password, setPassword }} locked={!!policy.locked} />
           <div className="link-actions">
             <button
               className="btn"
@@ -491,7 +522,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
           )}
           {preview.content.app && <small>{t("请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。")}</small>}
           {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {direct?t("我已核对副本内容和接收码"):t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
-          {!preview.existing && <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} />}
+          {!preview.existing && <Policy {...{ nativeCopy, expires, expiryPreset, setExpires, password, setPassword }} />}
           <div className="link-actions">
             <button
               className="btn"
@@ -856,8 +887,6 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
   const [size, setSize] = useState(17);
   const [outline, setOutline] = useState<string[]>([]);
   const [picture, setPicture] = useState("");
-  const [wechatQr, setWechatQr] = useState(false);
-  const { result: shareCopyResult, copy: copyShare } = useCopyFeedback();
   useEffect(
     () => () => {
       if (picture) URL.revokeObjectURL(picture);
@@ -1070,18 +1099,6 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
                 <img style={{ width: "100%" }} src={picture} alt="" />
               </Modal>
             )}
-            {wechatQr && (
-              <Modal title={t("分享到微信朋友圈")} onClose={() => setWechatQr(false)} closeButton>
-                <div className="link-wechat-qr">
-                  <QRCodeSVG value={canonicalShareUrl} size={200} marginSize={4} />
-                  <p className="hint">{t("打开微信「扫一扫」进入文章，再点击右上角「…」分享到朋友圈。")}</p>
-                  <button type="button" className="btn primary" onClick={() => void copyShare(canonicalShareUrl)}>
-                    {shareCopyResult === "copied" ? <Check size={15} /> : <Copy size={15} />}
-                    {shareCopyResult === "copied" ? t("已复制") : t("复制链接")}
-                  </button>
-                </div>
-              </Modal>
-            )}
             <footer className="link-footer">
               <div className="link-actions">
                 {view.mode !== "fixed" && <button className="btn" onClick={reload}>
@@ -1113,54 +1130,7 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
                   </button>
                 )}
               </div>
-              {!onClose && view.public && (
-                <nav className="link-reshare" aria-label={t("转发到社媒")}>
-                  <span className="link-reshare-label">
-                    <Share2 size={14} aria-hidden="true" />
-                    {t("转发到")}
-                  </span>
-                  <a
-                    className="btn sm"
-                    href={`https://x.com/intent/tweet?url=${encodeURIComponent(canonicalShareUrl)}&text=${encodeURIComponent(shareTitle)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    X
-                  </a>
-                  <a
-                    className="btn sm"
-                    href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(canonicalShareUrl)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    LinkedIn
-                  </a>
-                  <a
-                    className="btn sm"
-                    href={`https://t.me/share/url?url=${encodeURIComponent(canonicalShareUrl)}&text=${encodeURIComponent(shareTitle)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Telegram
-                  </a>
-                  <button type="button" className="btn sm" onClick={() => setWechatQr(true)}>
-                    {t("微信朋友圈")}
-                  </button>
-                  <button type="button" className="btn sm" onClick={() => void copyShare(canonicalShareUrl)}>
-                    {shareCopyResult === "copied" ? <Check size={14} /> : <Copy size={14} />}
-                    {shareCopyResult === "copied" ? t("已复制") : t("复制链接")}
-                  </button>
-                  {typeof navigator.share === "function" && (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      onClick={() => void navigator.share({ title: shareTitle, url: canonicalShareUrl }).catch(() => {})}
-                    >
-                      {t("系统分享")}
-                    </button>
-                  )}
-                </nav>
-              )}
+              {!onClose && view.public && <ReshareBar url={canonicalShareUrl} title={shareTitle} />}
               {typeof view.visits === "number" && (
                 <div className="link-stats" aria-label={t("阅读统计")}>
                   <span>{t("{n} 人阅读", { n: view.readers ?? 0 })}</span>
