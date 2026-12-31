@@ -107,15 +107,15 @@ function MobileMenuLists({ location, go }: { location: string; go: (href: string
       <MobileTabs onGo={() => useSidebar.getState().setDrawer(false)} />
       <div className="mmenu-tools">
         <InspirationButton mobile />
-        {canMakeApp() && (
-          <button onClick={() => { useSidebar.getState().setDrawer(false); openApps(); }}>
-            <AppWindow size={20} strokeWidth={1.6} /><span>{t("我的应用")}</span>
-          </button>
-        )}
         {tools.map(({ href, label, icon: Icon }) => (
           <button key={href} className={location.startsWith(href) ? "active" : ""} onClick={() => go(href)}><Icon size={20} strokeWidth={1.6} /><span>{label}</span></button>
         ))}
       </div>
+      {canMakeApp() && (
+        <button className="mmenu-row" onClick={() => { useSidebar.getState().setDrawer(false); openApps(); }}>
+          <AppWindow size={20} strokeWidth={1.6} /><span>{t("我的应用")}</span>
+        </button>
+      )}
       <div className="mmenu-label" role="heading" aria-level={2}>{t("最近")}</div>
       {recent.length === 0 && <p className="mmenu-empty">{t("打开过的笔记和对话会列在这里")}</p>}
       {recent.map(item)}
