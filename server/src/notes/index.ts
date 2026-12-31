@@ -3,6 +3,7 @@ import { AttachmentError, completePdfPages, MAX_OCR_PAGES, type SandboxDeps } fr
 import { destinations, isDocument, legacyPages, makeBrief, type Brief, type Summarize } from "./documentBrief";
 import { isEventType, props as eventProps } from "../calendar/personal";
 import { splitFrontmatterBlock } from "./properties";
+import { extractMarkdownCover, extractMarkdownImageTargets } from "../shareContent";
 import { finishMailTasks, mailLists } from "./mailTasks";
 import { indexText } from "../attach/indexText";
 import { addMissingColumns } from "../schema";
@@ -165,6 +166,23 @@ type DerivedMetaEntry = {
 function isDerivedSizeError(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e);
   return /sqlite_toobig|string or blob too big|too big/i.test(msg);
+}
+
+// 显式的相对路径必须精确匹配，不能按同名文件回退到库内其他目录。
+function resolveAttachment(target: string, paths: string[], from: string): string | null {
+  if (!target.startsWith("./") && !target.startsWith("../") && !target.startsWith("/")) {
+    return resolveLink(target, paths, from);
+  }
+  const parts = target.startsWith("/") ? [] : parentDir(from).split("/").filter(Boolean);
+  for (const part of target.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  const key = pathKey(parts.join("/"));
+  return paths.find((path) => pathKey(path) === key) ?? null;
 }
 
 export class NotesService {
@@ -965,16 +983,18 @@ export class NotesService {
     ].join("\n") };
   }
 
-  /// 笔记里 [[附件]] / ![[附件]] 引用的、库里确实存在的附件
+  /// 笔记里 [[附件]] / ![[附件]] 以及标准 Markdown 本地图片/封面引用的、库里确实存在的附件
   private attachmentsOf(r: Row): Row[] {
     const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
     if (!files.length) return [];
     const paths = files.map((f) => f.path);
     const seen = new Map<string, Row>();
-    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) {
-      const hit = resolveLink(m[1].trim(), paths, r.path);
+    const addTarget = (target: string) => {
+      const hit = resolveAttachment(target.trim(), paths, r.path);
       if (hit && !seen.has(hit)) seen.set(hit, files.find((f) => f.path === hit)!);
-    }
+    };
+    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) addTarget(m[1]);
+    for (const target of extractMarkdownImageTargets(r.content ?? "")) addTarget(target);
     return [...seen.values()];
   }
 
@@ -982,6 +1002,34 @@ export class NotesService {
     const r = this.find({ id });
     return r && !r.deleted && r.kind === "md" ? this.attachmentsOf(r).flatMap(f =>
       f.blob_key ? [{ key: f.blob_key, name: f.path.split("/").pop()! }] : []) : [];
+  }
+
+  /** 解析笔记在 Markdown 中明确声明的封面图（frontmatter cover/og_image 或 ![[...|cover]] / ![cover](...)）。 */
+  shareCover(id: string): { kind: "file"; key: string; name: string } | { kind: "url"; url: string } | null {
+    const r = this.find({ id });
+    if (!r || r.deleted || r.kind !== "md" || !r.content) return null;
+    const explicit = extractMarkdownCover(r.content);
+    if (!explicit) return null;
+    if (explicit.kind === "url") return explicit;
+    const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
+    if (!files.length) return null;
+    const hit = resolveAttachment(explicit.target, files.map((f) => f.path), r.path);
+    if (!hit) return null;
+    const file = files.find((f) => f.path === hit);
+    return file?.blob_key ? { kind: "file", key: file.blob_key, name: file.path.split("/").pop()! } : null;
+  }
+
+  /** 列出指定根目录集合（例如 blog / 博客，未来可扩展 docs / 文档）下所有未删除的 Markdown 笔记。 */
+  siteNotes(folders: readonly string[]): { id: string; rev: number; path: string; content: string; updated: number; hash: string }[] {
+    const prefixes = folders.map((f) => f.normalize("NFC").toLowerCase().replace(/^\/+|\/+$/g, "") + "/").filter((p) => p.length > 1);
+    if (!prefixes.length) return [];
+    const rows = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md'");
+    return rows
+      .filter((r) => {
+        const k = r.path_key || r.path.normalize("NFC").toLowerCase();
+        return prefixes.some((p) => k.startsWith(p));
+      })
+      .map((r) => ({ id: r.id, rev: r.rev, path: r.path, content: r.content ?? "", updated: r.mtime, hash: r.hash }));
   }
 
   // MARK: 附件解析

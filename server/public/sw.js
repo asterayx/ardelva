@@ -29,6 +29,8 @@ function isNeverCachedPath(pathname) {
     pathname === "/auth" ||
     pathname.startsWith("/ws") ||
     pathname.startsWith("/l/") ||
+    pathname.startsWith("/b/") ||
+    pathname === "/b" ||
     pathname.startsWith("/s/") ||
     pathname === "/version.json" ||
     pathname === "/sw.js"

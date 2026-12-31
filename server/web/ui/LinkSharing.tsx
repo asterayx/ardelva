@@ -7,9 +7,10 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
-import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
+import { Check, Copy, Globe2, Link2, RefreshCw, Share2, ShieldCheck, Users } from "lucide-react";
 import type {
   ShareContent,
+  ShareCover,
   ShareKind,
   ShareMeta,
   ShareMode,
@@ -21,12 +22,20 @@ import { auth, api, apiResponse, APIError, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
+import { renderOgCardPng, type RenderedOgCard } from "../lib/ogCard";
 import { Link } from "wouter";
 import { openTeamNote } from "../lib/teamEmbed";
 import { peekMermaidImageUrl, renderMermaidImageUrl } from "../markdown/mermaid";
 
 type Source = { kind: ShareKind; source: string; appVersion?:number };
-type Preview = { files: { id: string; name: string }[]; content: ShareContent; revision: string };
+type Preview = {
+  files: { id: string; name: string }[];
+  content: ShareContent;
+  revision: string;
+  excerpt?: string;
+  coverOptions?: { id: string; name: string }[];
+  defaultCover?: ShareCover;
+};
 const label = (mode: ShareMode) => ({ live: t("实时只读"), fixed: t("固定快照"), publish: t("可更新快照") })[mode];
 
 const SharedMermaid = memo(function SharedMermaid({ code }: { code: string }) {
@@ -217,6 +226,9 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   const [mode, setMode] = useState<ShareMode>("fixed");
   const [preview, setPreview] = useState<Preview & { ref: Source; existing?: ShareMeta }>();
   const [files, setFiles] = useState<string[]>([]);
+  const [cover, setCover] = useState<ShareCover>({ kind: "auto" });
+  const [coverUrl, setCoverUrl] = useState("");
+  const [ogCard, setOgCard] = useState<RenderedOgCard | null>(null);
   const [policy, setPolicy] = useState<ShareMeta>();
   const [password, setPassword] = useState<string>();
   const [expires, setExpires] = useState(0);
@@ -248,6 +260,27 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
     };
   }, [reload, target?.kind, target?.source]);
 
+  useEffect(() => {
+    if (!preview || preview.content.app) {
+      setOgCard(null);
+      return;
+    }
+    let alive = true;
+    const badge = preview.content.table ? t("表格分享") : preview.ref.kind === "chat" ? t("对话分享") : t("文章分享");
+    void renderOgCardPng({
+      title: preview.content.title,
+      excerpt: preview.excerpt,
+      author: preview.content.author,
+      host: location.host,
+      badge,
+    }).then((rendered) => {
+      if (alive) setOgCard(rendered);
+    }).catch(() => {
+      if (alive) setOgCard(null);
+    });
+    return () => { alive = false; };
+  }, [preview]);
+
   const act = async (job: () => Promise<void>) => {
     setBusy(true);
     setError("");
@@ -266,6 +299,9 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       setReviewed(false);
       const p = await api<Preview>("POST", "/links/preview", {...body,localCopy:await localCopy(ref.source)});
       setFiles([]);
+      const initialCover = p.defaultCover ?? { kind: "auto" };
+      setCover(initialCover);
+      setCoverUrl(initialCover.kind === "url" ? initialCover.url : "");
       setQr(false);
       setUrl("");
       setRevoke("");
@@ -276,11 +312,14 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       if (!preview || !data) return;
       const { existing, revision, ref } = preview;
       const path = existing ? "/links/" + existing.id + "/publish" : "/links";
+      const chosenCover: ShareCover = cover.kind === "url" ? { kind: "url", url: coverUrl.trim() } : cover;
       const r = await api<{ link: ShareMeta; url?: string }>("POST", path, {
         ...ref,
         mode,
         org,
         files,
+        cover: app ? undefined : chosenCover,
+        ogCardPng: !app && chosenCover.kind === "auto" ? ogCard?.base64 : undefined,
         password,
         expires,
         public: external,
@@ -385,6 +424,53 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
               ))}
             </details>}
           </div>
+          {isPublic && !preview.content.app && (
+            <fieldset className="link-policy link-og-panel">
+              <legend>{t("社媒分享卡片")}</legend>
+              <label>
+                {t("封面图片")}
+                <select
+                  className="select"
+                  aria-label={t("封面图片")}
+                  value={cover.kind === "file" ? `file:${cover.fileId}` : cover.kind}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === "auto") setCover({ kind: "auto" });
+                    else if (v === "url") setCover({ kind: "url", url: coverUrl });
+                    else if (v.startsWith("file:")) {
+                      const fileId = v.slice(5);
+                      const found = preview.coverOptions?.find((x) => x.id === fileId);
+                      setCover({ kind: "file", fileId, name: found?.name });
+                    }
+                  }}
+                >
+                  <option value="auto">{t("自动生成标题卡片（PNG）")}</option>
+                  {(preview.coverOptions ?? []).map((img) => (
+                    <option key={img.id} value={`file:${img.id}`}>
+                      {t("Markdown 图片：{name}", { name: img.name })}
+                    </option>
+                  ))}
+                  <option value="url">{t("手动填写封面链接（HTTPS）")}</option>
+                </select>
+              </label>
+              {cover.kind === "url" && (
+                <input
+                  type="url"
+                  className="input"
+                  aria-label={t("封面图片链接")}
+                  placeholder="https://example.com/cover.png"
+                  value={coverUrl}
+                  onChange={(e) => setCoverUrl(e.target.value)}
+                />
+              )}
+              {cover.kind === "auto" && ogCard && (
+                <img className="link-og-preview" src={ogCard.dataUrl} alt={t("社媒卡片预览")} />
+              )}
+              <small>
+                {t("分享到 X、LinkedIn、Telegram、微信等平台时展示标题、摘要与封面图；也可在 Markdown 开头属性写 cover: 图片.png 或 ![[图片.png|cover]] 指定。")}
+              </small>
+            </fieldset>
+          )}
           {!!preview.files.length && (
             <fieldset className="link-policy">
               <legend>{t("授权下载附件")}</legend>
@@ -596,7 +682,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                         ? t("链接已过期")
                         : t("到期时间") + " " + formatTime(x.expires)
                       : t("永久")}{" "}
-                    · {t("读取 {n} 次", { n: x.visits })}{" "}
+                    · {t("{n} 人阅读", { n: x.readers ?? 0 })} · {t("读取 {n} 次", { n: x.visits })}{" "}
                     {x.lastVisit > 0 && " · " + t("最近访问") + " " + formatTime(x.lastVisit)}
                   </small>
                   {x.inactive && <small>{t("链接已停用")}</small>}
@@ -714,17 +800,43 @@ export function SharedDialog({ token, onClose }: { token: string; onClose: () =>
   );
 }
 
+function readLocationShareKey(): string {
+  const path = location.pathname;
+  if (path.startsWith("/l/") && path.length > 3) {
+    try { return decodeURIComponent(path.slice(3)); } catch { return path.slice(3); }
+  }
+  return location.hash.slice(1);
+}
+
+function getAnonymousVisitorId(): string | undefined {
+  try {
+    const key = "ardelva.linkVisitor";
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
 export function SharedReader({ signedIn, login }: { signedIn: boolean; login: ReactNode }) {
-  const [key, change] = useState(location.hash.slice(1));
+  const [key, change] = useState(readLocationShareKey);
   useEffect(() => {
-    const update = () => change(location.hash.slice(1));
+    const update = () => change(readLocationShareKey());
     const restore = (e: PageTransitionEvent) => {
       if (e.persisted) location.reload();
     };
     window.addEventListener("hashchange", update);
+    window.addEventListener("popstate", update);
     window.addEventListener("pageshow", restore);
     return () => {
       window.removeEventListener("hashchange", update);
+      window.removeEventListener("popstate", update);
       window.removeEventListener("pageshow", restore);
     };
   }, []);
@@ -744,6 +856,8 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
   const [size, setSize] = useState(17);
   const [outline, setOutline] = useState<string[]>([]);
   const [picture, setPicture] = useState("");
+  const [wechatQr, setWechatQr] = useState(false);
+  const { result: shareCopyResult, copy: copyShare } = useCopyFeedback();
   useEffect(
     () => () => {
       if (picture) URL.revokeObjectURL(picture);
@@ -751,7 +865,8 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
     [picture],
   );
   const request = async (options: object, signal?: AbortSignal) => {
-    const body = { key: token, ...options };
+    const visitor = getAnonymousVisitorId();
+    const body = { key: token, ...(visitor ? { visitor } : {}), ...options };
     const r = await fetch("/api/link/read", {
       method: "POST",
       credentials: "omit",
@@ -788,6 +903,12 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
     const heads = document.querySelectorAll(".link-block :is(h1,h2,h3)");
     setOutline(Array.from(heads, (h) => h.textContent ?? ""));
   }, [view]);
+  useEffect(() => {
+    if (onClose || !view) return;
+    const prev = document.title;
+    document.title = view.content.title ? `${view.content.title} — Ardelva` : "Ardelva";
+    return () => { document.title = prev; };
+  }, [onClose, view]);
   const act = async (fn: () => Promise<void>, file = false) => {
     setBusy(true);
     setFileError("");
@@ -808,6 +929,8 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
   const locked = [403, 423, 429].includes(status);
   const reload = () => (onClose ? submit({ password: "" }) : location.reload());
   const Root = onClose ? "div" : "main";
+  const canonicalShareUrl = token ? `${location.origin}/l/${token}` : location.href;
+  const shareTitle = view?.content.title || "Ardelva";
   return (
     <Root
       className={onClose ? "link-reader in-dialog" : "link-reader"}
@@ -947,34 +1070,103 @@ function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn
                 <img style={{ width: "100%" }} src={picture} alt="" />
               </Modal>
             )}
-            <footer>
-              {view.mode !== "fixed" && <button className="btn" onClick={reload}>
-                <RefreshCw size={15} />
-                {t("刷新")}
-              </button>}
-              {view.own && (
-                <Link className="btn primary" href={"/notes/" + view.own}
-                  onClick={(e) => { if (openTeamNote("/notes/" + view.own)) e.preventDefault(); onClose?.(); }}>
-                  {t("打开原笔记")}
-                </Link>
+            {wechatQr && (
+              <Modal title={t("分享到微信朋友圈")} onClose={() => setWechatQr(false)} closeButton>
+                <div className="link-wechat-qr">
+                  <QRCodeSVG value={canonicalShareUrl} size={200} marginSize={4} />
+                  <p className="hint">{t("打开微信「扫一扫」进入文章，再点击右上角「…」分享到朋友圈。")}</p>
+                  <button type="button" className="btn primary" onClick={() => void copyShare(canonicalShareUrl)}>
+                    {shareCopyResult === "copied" ? <Check size={15} /> : <Copy size={15} />}
+                    {shareCopyResult === "copied" ? t("已复制") : t("复制链接")}
+                  </button>
+                </div>
+              </Modal>
+            )}
+            <footer className="link-footer">
+              <div className="link-actions">
+                {view.mode !== "fixed" && <button className="btn" onClick={reload}>
+                  <RefreshCw size={15} />
+                  {t("刷新")}
+                </button>}
+                {view.own && (
+                  <Link className="btn primary" href={"/notes/" + view.own}
+                    onClick={(e) => { if (openTeamNote("/notes/" + view.own)) e.preventDefault(); onClose?.(); }}>
+                    {t("打开原笔记")}
+                  </Link>
+                )}
+                {signedIn && !view.content.app && !view.content.table && view.content.blocks[0]?.role !== "note" && (
+                  <button
+                    className="btn primary"
+                    disabled={busy}
+                    onClick={() =>
+                      act(async () => {
+                        const r = await api<{ id: string }>("POST", "/links/continue", {
+                          key: token,
+                          ticket: view.ticket,
+                          version: view.version,
+                        });
+                        location.assign("/c/" + r.id);
+                      })
+                    }
+                  >
+                    {t("复制到我的对话并继续")}
+                  </button>
+                )}
+              </div>
+              {!onClose && view.public && (
+                <nav className="link-reshare" aria-label={t("转发到社媒")}>
+                  <span className="link-reshare-label">
+                    <Share2 size={14} aria-hidden="true" />
+                    {t("转发到")}
+                  </span>
+                  <a
+                    className="btn sm"
+                    href={`https://x.com/intent/tweet?url=${encodeURIComponent(canonicalShareUrl)}&text=${encodeURIComponent(shareTitle)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    X
+                  </a>
+                  <a
+                    className="btn sm"
+                    href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(canonicalShareUrl)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    LinkedIn
+                  </a>
+                  <a
+                    className="btn sm"
+                    href={`https://t.me/share/url?url=${encodeURIComponent(canonicalShareUrl)}&text=${encodeURIComponent(shareTitle)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Telegram
+                  </a>
+                  <button type="button" className="btn sm" onClick={() => setWechatQr(true)}>
+                    {t("微信朋友圈")}
+                  </button>
+                  <button type="button" className="btn sm" onClick={() => void copyShare(canonicalShareUrl)}>
+                    {shareCopyResult === "copied" ? <Check size={14} /> : <Copy size={14} />}
+                    {shareCopyResult === "copied" ? t("已复制") : t("复制链接")}
+                  </button>
+                  {typeof navigator.share === "function" && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => void navigator.share({ title: shareTitle, url: canonicalShareUrl }).catch(() => {})}
+                    >
+                      {t("系统分享")}
+                    </button>
+                  )}
+                </nav>
               )}
-              {signedIn && !view.content.app && !view.content.table && view.content.blocks[0]?.role !== "note" && (
-                <button
-                  className="btn primary"
-                  disabled={busy}
-                  onClick={() =>
-                    act(async () => {
-                      const r = await api<{ id: string }>("POST", "/links/continue", {
-                        key: token,
-                        ticket: view.ticket,
-                        version: view.version,
-                      });
-                      location.assign("/c/" + r.id);
-                    })
-                  }
-                >
-                  {t("复制到我的对话并继续")}
-                </button>
+              {typeof view.visits === "number" && (
+                <div className="link-stats" aria-label={t("阅读统计")}>
+                  <span>{t("{n} 人阅读", { n: view.readers ?? 0 })}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{t("{n} 次访问", { n: view.visits })}</span>
+                </div>
               )}
             </footer>
           </>

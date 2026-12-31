@@ -30,6 +30,8 @@ import { managedServices } from "./org/deployment";
 import type { ShareView } from "./shareContent";
 import { sha256 } from "./oidc";
 import { Shares, openShare, validShareKey } from "./shares";
+import { Sites } from "./sites";
+import { isSiteKind } from "./siteContent";
 import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
@@ -148,6 +150,19 @@ export class UserAgent extends DurableObject<Env> {
         const app=exportCopy(saved);
         return {title:app.definition.name,blocks:[],app};
       });
+  }
+  private siteService?: Sites;
+  private get sites() {
+    return this.siteService ??= new Sites(
+      this.ctx.storage.sql,
+      this.env,
+      this.userId,
+      this.ctx.id.toString(),
+      () => this.notes,
+      this.ctx.storage,
+      () => this.demoPersonalAccount,
+      () => this.caller(),
+    );
   }
   private store: Store;
   private apiLog: ApiLog;
@@ -1852,6 +1867,37 @@ export class UserAgent extends DurableObject<Env> {
       case "/internal/open-link":
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
+      case "/internal/open-og":
+        if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
+        return this.shares.openOg(b.digest, typeof b.origin === "string" ? b.origin : "", typeof b.key === "string" ? b.key : "");
+      case "/internal/open-og-image":
+        if (!this.userId || typeof b.digest !== "string") return new Response(null, { status: 404 });
+        return this.shares.openOgImage(b.digest, typeof b.host === "string" ? b.host : "");
+      case "/internal/site-read":
+        if (!this.userId || !isSiteKind(b.kind) || typeof b.handle !== "string") return fail("页面不存在或未公开", 404);
+        return this.sites.openRead(
+          b.kind,
+          b.handle,
+          typeof b.slug === "string" ? b.slug : undefined,
+          typeof b.origin === "string" ? b.origin : "",
+          typeof b.visitor === "string" ? b.visitor : undefined,
+        );
+      case "/internal/site-og":
+        if (!this.userId || !isSiteKind(b.kind) || typeof b.handle !== "string") return fail("页面不存在或未公开", 404);
+        return this.sites.openOg(
+          b.kind,
+          b.handle,
+          typeof b.slug === "string" ? b.slug : undefined,
+          typeof b.origin === "string" ? b.origin : "",
+        );
+      case "/internal/site-og-image":
+        if (!this.userId || !isSiteKind(b.kind) || typeof b.handle !== "string") return new Response(null, { status: 404 });
+        return this.sites.openOgImage(
+          b.kind,
+          b.handle,
+          typeof b.slug === "string" ? b.slug : undefined,
+          typeof b.host === "string" ? b.host : "",
+        );
       case "/internal/form-read": {
         if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
         try {
@@ -2606,6 +2652,13 @@ export class UserAgent extends DurableObject<Env> {
         return json({ id, version });
       }
       try { return await this.shares.route(req, seg, url.origin); }
+      catch(error) {
+        if(error instanceof AppError)return fail(error.message,error.status);
+        throw error;
+      }
+    }
+    if (seg[0] === "sites") {
+      try { return await this.sites.route(req, seg, url.origin); }
       catch(error) {
         if(error instanceof AppError)return fail(error.message,error.status);
         throw error;

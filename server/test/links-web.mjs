@@ -89,11 +89,26 @@ try {
     await fits(page, ".modal");
     await click("预览分享内容");
     await page.locator(".link-preview article").getByText("沿河去书店", { exact: true }).waitFor();
+    // 社媒卡片预览应渲染为 1200x630 的浏览器生成 PNG（无外部请求）
+    await page.locator(".link-og-preview").waitFor();
+    assert.ok(await page.locator(".link-og-preview").evaluate((img) => img.complete && img.naturalWidth === 1200 && img.naturalHeight === 630));
     await click("创建链接");
     const url = await page.getByLabel("分享地址").inputValue();
+    assert.ok(new URL(url).pathname.startsWith("/l/") && !new URL(url).hash);
     await anon.goto(url);
     await anon.locator(".link-document").waitFor();
     await anon.locator(".link-byline").waitFor();
+    // 检查文章底部的阅读人数、访问次数和社媒转发（X / LinkedIn / Telegram / 微信朋友圈）
+    await anon.locator(".link-stats").waitFor();
+    assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*1 次访问/s);
+    const reshare = anon.locator(".link-reshare");
+    await reshare.waitFor();
+    assert.match(await reshare.getByRole("link", { name: "X" }).getAttribute("href"), /^https:\/\/x\.com\/intent\/tweet\?/);
+    assert.match(await reshare.getByRole("link", { name: "LinkedIn" }).getAttribute("href"), /^https:\/\/www\.linkedin\.com\/sharing\/share-offsite\/\?/);
+    assert.match(await reshare.getByRole("link", { name: "Telegram" }).getAttribute("href"), /^https:\/\/t\.me\/share\/url\?/);
+    await reshare.getByRole("button", { name: "微信朋友圈" }).click();
+    await anon.getByRole("dialog").locator('.link-wechat-qr svg[role="img"]').waitFor();
+    await anon.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
     const shareMermaid = anon.locator(".link-mermaid img");
     await shareMermaid.waitFor();
     assert.equal(await anon.locator(".link-mermaid svg").count(), 0);
@@ -142,6 +157,8 @@ try {
     await page.getByText("已更新，原链接不变").waitFor();
     await anon.reload();
     await anon.getByText(/v2/).waitFor();
+    // 同一浏览器刷新后：阅读人数保持 1，访问次数增至 2
+    assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*2 次访问/s);
     await page.setViewportSize({ width: 1200, height: 800 });
     await settle();
     await page.goto(dev.base + "/settings");
@@ -154,6 +171,8 @@ try {
     await anon.getByLabel("访问密码").fill("a-valid-password");
     await button("查看内容",anon).click();
     await anon.getByText(/v2/).waitFor();
+    // 设了密码后不显示公开社媒转发按钮
+    assert.equal(await anon.locator(".link-reshare").count(), 0);
     await click("撤销链接");
     await click("确认撤销");
     await page.getByText("链接已撤销").waitFor();
@@ -232,6 +251,58 @@ try {
     await dev.api("DELETE", "/links/" + shared.id);
     await anon.reload();
     await anon.getByText(/链接可能已撤销/).waitFor();
+
+    // 个人库 blog/ 目录发布：index.md 首页 + 文章列表 + 点击进正文 + 底部统计与社媒转发
+    const blogSlug = "web-blog-" + engine;
+    const bHome = await dev.api("PUT", "/notes/file", {
+      path: "blog/index.md",
+      baseRev: 0,
+      content: "---\ntitle: 测试博客首页\n---\n这里是博客目录首页正文。",
+    }).catch(async () => {
+      const existing = (await dev.api("GET", "/notes")).notes.find(n => n.path === "blog/index.md");
+      return { note: existing };
+    });
+    const bPost = await dev.api("PUT", "/notes/file", {
+      path: `blog/article-${engine}.md`,
+      baseRev: 0,
+      content: `---\ntitle: 博客正文-${engine}\nsummary: 博客文章摘要\n---\n正文第一段内容。`,
+    });
+    await dev.api("POST", "/sites/blog/config", { enabled: true, handle: blogSlug, title: "测试博客", description: "个人博客简介" });
+    const openBlogAdmin = async () => {
+      await settle();
+      await page.goto(dev.base + "/settings");
+      await page.getByRole("tab", { name: "我的分享" }).click();
+    };
+    await openBlogAdmin();
+    await click("发布全部变更（2）");
+    await page.getByText("已发布 2 篇更新").waitFor();
+    await anon.goto(dev.base + "/b/" + blogSlug);
+    await anon.getByText("这里是博客目录首页正文。").waitFor();
+    await anon.locator(".blog-post-card").getByRole("link", { name: `博客正文-${engine}` }).click();
+    await anon.locator(".link-document").getByText("正文第一段内容。").waitFor();
+    await anon.locator(".link-stats").waitFor();
+    assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*1 次访问/s);
+    await anon.locator(".link-reshare").getByRole("link", { name: "X" }).waitFor();
+    await anon.locator(".link-reshare").getByRole("link", { name: "LinkedIn" }).waitFor();
+    await anon.locator(".link-reshare").getByRole("link", { name: "Telegram" }).waitFor();
+    await fits(anon, ".link-reader");
+    // 删除最后两篇源笔记后，关闭目录仍不能撤销强制公开的快照。管理页须保留两种下架操作。
+    await dev.api("POST", "/sites/blog/pages/" + bPost.note.id + "/visibility", { visibility: "public" });
+    await dev.api("POST", "/sites/blog/config", { enabled: false });
+    for (const id of [bHome.note.id, bPost.note.id]) await dev.api("DELETE", "/notes/file?id=" + id);
+    const missing = await dev.api("GET", "/sites/blog");
+    assert.equal(missing.site.hasFolder, false);
+    assert.ok(missing.pages.some(p => p.missing && p.effectivePublic));
+    await openBlogAdmin();
+    const blogAdmin = page.locator(".blog-admin");
+    const homeRow = blogAdmin.locator(".link-row").filter({ hasText: "测试博客首页" });
+    await button("下架", homeRow).click();
+    await homeRow.waitFor({ state: "detached" });
+    await click("全部下线");
+    await button("确定", page.getByRole("dialog")).click();
+    await blogAdmin.getByText("博客已全部下线").waitFor();
+    assert.equal((await dev.api("GET", "/sites/blog")).pages.length, 0);
+    console.log("✓", engine, "个人库 blog/ 首页、文章阅读、底部统计与社媒转发");
     console.log("✓", engine, "表格预览、匿名阅读、作者、知识库导航和撤销");
     console.log("✓", engine, "删除笔记时可选择撤销快照，取消后原链接保留");
     assert.deepEqual(errors, []);
