@@ -503,7 +503,8 @@ export class MeetingService {
       if (r && isLocal && this.isLocalRow(r) && reqNoteId && reqNotePath) {
         // 仅在客户端核实旧笔记已不存在后重新绑定，不丢弃录音、转写和任务。
         const nextId = reqNoteId.toUpperCase();
-        if (nextId !== r.note_id && input.replaceLocalNoteId !== r.note_id) {
+        const replaceId = input.replaceLocalNoteId?.trim().toUpperCase();
+        if (nextId !== r.note_id && replaceId !== r.note_id) {
           throw new MeetingError("会议笔记已变化，请刷新后重试", 409);
         }
         const info = this.info(r);

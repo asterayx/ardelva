@@ -70,4 +70,16 @@ test("#580: local transcript writes bind to an ID, never overwrite a namesake or
   const content=(key:string)=>sql.exec<{content:string}>("SELECT content FROM notes WHERE id=?",key).one().content;
   assert.equal(content(id),"手动校对");
   assert.equal(content(other.note.id),"另一篇笔记");
+  // 小写 UUID 应规范化一致，且删除后后台自动同步仍拒绝复活，仅显式打开（restore:true）可恢复
+  const lowId = crypto.randomUUID().toLowerCase(), lowMeeting = crypto.randomUUID();
+  const created = await post("/notes/_transcript",{meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第一版"});
+  assert.equal(created.note.id, lowId.toUpperCase());
+  const updated = await post("/notes/_transcript",{meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第二版"});
+  assert.equal(updated.note.rev, created.note.rev + 1);
+  await post("/notes/file?id="+encodeURIComponent(created.note.id),{},"DELETE");
+  const bg = await deviceRequest(new Request("https://device/notes/_transcript",{method:"POST",body:JSON.stringify({meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第三版"})}),sql,{} as R2Bucket,()=>{},"UTC");
+  assert.equal(bg.status, 409);
+  const restored = await post("/notes/_transcript",{meeting:lowMeeting,id:lowId,path:"会议/转写/小写.md",content:"第三版",restore:true});
+  assert.equal(restored.note.id, lowId.toUpperCase());
+  assert.equal(content(lowId.toUpperCase()), "第三版");
 });

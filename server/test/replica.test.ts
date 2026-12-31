@@ -557,6 +557,7 @@ test("#577: a replicated purge is a server command and does not poison subsequen
   await sync(client,server);
   const path="/tables/"+t.id+"?permanent=1";
   assert.ok(isTablePurge("DELETE",path));
+  assert.ok(isTablePurge("delete",path));
   assert.ok(!isTablePurge("DELETE","/tables/"+t.id));
   assert.ok(!isTablePurge("GET",path));
   const url=new URL(path,"https://server");

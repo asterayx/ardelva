@@ -266,7 +266,8 @@ try {
       await click("新建内容");
       await dialog.getByLabel("文档用途").selectOption("meeting");
       await click("从个人笔记复制", dialog);
-      await dialog.getByLabel("选择个人笔记").selectOption({ label: "internal.md" });
+      await dialog.getByLabel("搜索个人笔记").fill("internal");
+      await dialog.locator(".pick-list button").filter({ hasText: "internal.md" }).first().click();
       await dialog.getByPlaceholder("文件夹路径（可选）").fill("项目");
       await click("保存", dialog);
       await p.getByText("会议讨论稿", { exact: true }).waitFor();

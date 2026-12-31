@@ -816,7 +816,7 @@ test("#573 / #580: rebind only the missing local event note and retain transcrip
   const input = {title:"周会", eventKey:"cal:1", start:Date.now(), noteId:"A", notePath:"a.md"};
   const {meeting} = await svc.open(input,null);
   await svc.importTranscript(meeting.id,{text:"保留这段转写"});
-  const next = {...input,noteId:"B", notePath:"b.md",replaceLocalNoteId:"A"};
+  const next = {...input,noteId:"B", notePath:"b.md",replaceLocalNoteId:"a"};
   const rebound = (await svc.open(next,null)).meeting;
   assert.equal(rebound.id,meeting.id);
   assert.equal(rebound.noteId,"B");

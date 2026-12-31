@@ -251,7 +251,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const openTranscript = async (mt: Meeting) => {
     if (mt.local || auth.localLibrary) {
       try {
-        const localTr = await syncLocalTranscript(mt);
+        const localTr = await syncLocalTranscript(mt, true);
         if (localTr) navigate(`/notes/${localTr.id}`);
       } catch (e) { onError(errorText(e)); }
       return;
@@ -539,7 +539,7 @@ export function EventMeetingLinks({ event, calendar }: { event: CalEvent; calend
           {m.transcriptPath && <a href={`/notes/${m.transcriptId}`} onClick={(e) => {
             e.preventDefault();
             if (m.local || auth.localLibrary) {
-              void syncLocalTranscript(m).then((n) => { if (n) navigate(`/notes/${n.id}`); }).catch((ex) => setErr(errorText(ex)));
+              void syncLocalTranscript(m, true).then((n) => { if (n) navigate(`/notes/${n.id}`); }).catch((ex) => setErr(errorText(ex)));
               return;
             }
             navigate(`/notes/${m.transcriptId}`);

@@ -109,10 +109,10 @@ try {
   const task=await api("POST","/tasks",{title:"定时提醒",prompt:"喝水",schedule:{type:"interval",minutes:60}});
   await go("/c/"+task.convId);
   await button("更多").click();
-  await button("删除").click();
+  await button("永久删除").click();
   await modal.getByText(/定时提醒/).waitFor();
   assert.ok(await modal.getByRole("checkbox").isChecked());
-  await button("删除",modal).click();
+  await button("永久删除",modal).click();
   await modal.waitFor({state:"hidden"});
   await page.waitForURL(url=>url.pathname!=="/c/"+task.convId);
   const [paused]=await api("GET","/tasks");
@@ -127,11 +127,11 @@ try {
 
   await go("/c/"+paused.convId);
   await button("更多").click();
-  await button("删除").click();
+  await button("永久删除").click();
   await modal.waitFor();
   await api("PATCH","/tasks/"+task.id,{enabled:true});
   const stale=page.waitForResponse(r=>r.request().method()==="DELETE" && r.url().includes(paused.convId));
-  await button("删除",modal).click();
+  await button("永久删除",modal).click();
   assert.equal((await stale).status(),409);
   const readTask=async ()=>(await api("GET","/tasks")).find(t=>t.id===task.id);
   assert.equal((await readTask()).enabled,true);

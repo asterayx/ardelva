@@ -560,7 +560,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if (onlySelfVersion && local && seq === local.seq && pageSeq.current !== undefined &&
           seq === pageSeq.current + 1 && !auth.localLibrary && !auth.syncedLibrary &&
           !search && view && !view.sorts.length && !view.filters.length && !view.filterGroups?.length &&
-          meta && !meta.columns.some(c => c.type === "formula" || c.type === "relation" || c.choiceRange || c.sheetOps) &&
+          meta && !meta.columns.some(c => c.type === "formula" || c.type === "relation" || c.type === "lookup" || c.type === "rollup" || c.choiceRange || c.sheetOps) &&
           snapshot.current.rows.some(r => r.id === local.id && r.seq === seq)) {
         pageSeq.current = seq;
         setSourceSeq(seq);

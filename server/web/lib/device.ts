@@ -18,7 +18,7 @@ import { runInDeviceWorker } from "./deviceWorkerClient";
 import { sqlite, type deviceRequest } from "./deviceService";
 import { NotesAPI, resolveNoteFast, useNotes } from "./notes";
 import { Tables, type CellValue, type Column, type FilterOp, type RowOut, type TableMeta, type ViewFilter, type ViewSort } from "./tables";
-import { baseName, normalizePath, pathKey } from "../../src/notes/paths";
+import { baseName, normalizePath, normalizeStoredPath, pathKey } from "../../src/notes/paths";
 import { extractSubpath, parseSubpath } from "../../src/notes/structure";
 import { formatNumber, parseAttachmentRef } from "../../src/tables/engine";
 
@@ -239,7 +239,8 @@ export async function runLocalReadTool(name: string, rawArgs: string): Promise<s
         const notes = useNotes.getState().notes;
         const resolved = /[\\/]/.test(raw) ? null : resolveNoteFast(notes, raw);
         if (resolved) return resolved;
-        const targetKey = pathKey(raw.replace(/\\/g, "/").replace(/^\/+/, ""));
+        const norm = normalizeStoredPath(raw);
+        const targetKey = pathKey(norm ?? raw.replace(/\\/g, "/").replace(/^\/+/, ""));
         return Object.values(notes).find((n) => !n.deleted && pathKey(n.path) === targetKey) ??
           Object.values(notes).find(n => !n.deleted && pathKey(n.path) === targetKey + ".md") ?? null;
       };

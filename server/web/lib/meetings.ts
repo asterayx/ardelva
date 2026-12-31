@@ -72,7 +72,7 @@ function freeLocalPath(folder: string, stem: string, taken: Set<string>): string
   return candidate;
 }
 
-async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInput> {
+async function prepareLocalMeetingInput(input: MeetingInput): Promise<{ payload: MeetingInput; createdLocalNoteId?: string }> {
   if (!useNotes.getState().loaded) await useNotes.getState().refresh().catch(() => undefined);
   const notesMap = useNotes.getState().notes;
   const allNotes = Object.values(notesMap).filter((n) => !n.deleted);
@@ -83,7 +83,7 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
     if (previous) {
       try {
         const {note} = await NotesAPI.read(previous.noteId);
-        return {...input, local:true, noteId:note.id, localNoteId:note.id, localNotePath:note.path};
+        return { payload: {...input, local:true, noteId:note.id, localNoteId:note.id, localNotePath:note.path} };
       } catch (e) {
         if (!(e instanceof APIError && e.status === 404)) throw e;
       }
@@ -97,11 +97,13 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
       localNote = (await NotesAPI.read(input.noteId)).note;
     }
     return {
-      ...input,
-      local: true,
-      noteId: localNote.id,
-      localNoteId: localNote.id,
-      localNotePath: localNote.path,
+      payload: {
+        ...input,
+        local: true,
+        noteId: localNote.id,
+        localNoteId: localNote.id,
+        localNotePath: localNote.path,
+      },
     };
   }
 
@@ -136,20 +138,23 @@ async function prepareLocalMeetingInput(input: MeetingInput): Promise<MeetingInp
   const content = meetingNoteContent(info, trPath.replace(/\.md$/i, ""), noteLang);
   const saved = await NotesAPI.save({ path: notePath, baseRev: 0, content, strictRev:true });
   return {
-    ...input,
-    title,
-    local: true,
-    replaceLocalNoteId: previous?.noteId,
-    noteId: saved.note.id,
-    localNoteId: saved.note.id,
-    localNotePath: saved.note.path,
-    transcriptPath: trPath,
+    createdLocalNoteId: saved.note.id,
+    payload: {
+      ...input,
+      title,
+      local: true,
+      replaceLocalNoteId: previous?.noteId,
+      noteId: saved.note.id,
+      localNoteId: saved.note.id,
+      localNotePath: saved.note.path,
+      transcriptPath: trPath,
+    },
   };
 }
 
 /// 本机知识库模式：把服务端转写缓冲（GET /meetings/:id/transcript）同步到本机知识库的转写笔记，返回该本机笔记
 const transcriptWrites = new Map<string, Promise<NoteMeta | null>>();
-export async function syncLocalTranscript(meeting: Meeting): Promise<NoteMeta | null> {
+export async function syncLocalTranscript(meeting: Meeting, restore = false): Promise<NoteMeta | null> {
   const library = auth.localLibraryId;
   if (!library) return null;
   const key = library + ":" + meeting.id;
@@ -159,7 +164,7 @@ export async function syncLocalTranscript(meeting: Meeting): Promise<NoteMeta | 
     const path = (r.transcriptPath ?? meeting.transcriptPath ?? "").trim();
     if (!path || library !== auth.localLibraryId) return null;
     const result = await api<{note:NoteMeta; localEdits?:boolean}>("POST", "/notes/_transcript", {
-      meeting:meeting.id, id:r.transcriptId, path, content:r.transcript,
+      meeting:meeting.id, id:r.transcriptId, path, content:r.transcript, ...(restore ? { restore: true } : {}),
     });
     if (library !== auth.localLibraryId) return null;
     useNotes.getState().apply([result.note]);
@@ -174,10 +179,17 @@ export async function syncLocalTranscript(meeting: Meeting): Promise<NoteMeta | 
 export const MeetingsAPI = {
   list: () => api<{ meetings: Meeting[] }>("GET", "/meetings").then((r) => r.meetings),
   open: async (input: MeetingInput) => {
-    const payload = auth.localLibrary ? await prepareLocalMeetingInput(input) : input;
-    const r = await api<{ meeting: Meeting; created: boolean }>("POST", "/meetings", payload);
-    void useMeetings.getState().refresh();
-    return r;
+    const prepared = auth.localLibrary ? await prepareLocalMeetingInput(input) : { payload: input };
+    try {
+      const r = await api<{ meeting: Meeting; created: boolean }>("POST", "/meetings", prepared.payload);
+      void useMeetings.getState().refresh();
+      return r;
+    } catch (e) {
+      if (prepared.createdLocalNoteId) {
+        await NotesAPI.remove({ id: prepared.createdLocalNoteId }, 1).catch(() => undefined);
+      }
+      throw e;
+    }
   },
   get: (id: string) => api<{ meeting: Meeting }>("GET", `/meetings/${id}`).then((r) => r.meeting),
   transcript: (id: string) => api<{ transcript: string; transcriptId: string; transcriptPath: string | null }>("GET", `/meetings/${id}/transcript`),

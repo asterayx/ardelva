@@ -2067,8 +2067,8 @@ export class NotesService {
   }
 
   /// 新建空文件夹（有内容的文件夹不需要单独建，由文件路径隐含）
-  mkdir(rawPath: string, device: string | null, requested?: string): NoteMeta {
-    const path = this.requirePath(rawPath);
+  mkdir(rawPath: string, device: string | null, requested?: string, allowExisting = false): NoteMeta {
+    const path = this.requirePath(rawPath, allowExisting);
     const cur = this.byPath(path);
     if (cur && !cur.deleted) {
       if (cur.kind === "dir") return this.meta(cur);
@@ -2093,7 +2093,7 @@ export class NotesService {
     const path = this.requirePath(rawPath, true);
     let r = this.byPath(path);
     if (r && !r.deleted && r.kind !== "dir") throw new NoteError("不是文件夹");
-    if (!r || r.deleted) r = this.byId(this.mkdir(path, device).id)!;
+    if (!r || r.deleted) r = this.byId(this.mkdir(path, device, undefined, true).id)!;
     const v = icon?.trim().slice(0, 32) || null;
     if ((r.icon ?? null) === v) return this.meta(r);
     this.d.sql.exec("UPDATE notes SET icon = ?, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?", v, this.nextSeq(), Date.now(), r.id);
@@ -2257,8 +2257,20 @@ export class NotesService {
 
   /// 恢复：放回原来的位置；原位置已经有东西时自动改名（文件夹连同里面的内容一起改）
   async restore(entryIds: string[], device: string | null): Promise<{ restored: NoteMeta[] }> {
+    return this.restoreRows(this.trashItems(entryIds), device);
+  }
+
+  /// 按笔记 ID 显式恢复回收站里的单条记录（不连带恢复同批次删掉的整个文件夹）
+  async restoreNote(id: string, device: string | null): Promise<NoteMeta | null> {
+    const t = this.trashRows().find((x) => x.id === id.toUpperCase());
+    if (!t) return null;
+    const { restored } = await this.restoreRows([t], device);
+    return restored[0] ?? null;
+  }
+
+  private async restoreRows(input: TrashRow[], device: string | null): Promise<{ restored: NoteMeta[] }> {
     const out: NoteMeta[] = [];
-    const rows = this.trashItems(entryIds).sort((a, b) => a.path.length - b.path.length);
+    const rows = input.sort((a, b) => a.path.length - b.path.length);
     // 每一项的顶层（被选中恢复的那一项的根）改名时，下面的条目跟着换前缀
     const renamed: [string, string][] = [];
     for (const t of rows) {

@@ -317,6 +317,8 @@ test("#574: existing bracket paths remain editable, new names and move targets s
   const saved = await notes.saveMd({id:note.id, path, content:"v2", baseRev:note.rev}, null);
   assert.equal(saved.note.id,note.id);
   assert.equal(notes.read({path}).content,"v2");
+  const iconed = notes.setFolderIcon("[QA-TEST]", "📁", null);
+  assert.equal(iconed.icon, "📁");
   assert.throws(() => notes.mkdir("[new]",null), /路径不合法/);
   await assert.rejects(notes.saveMd({path:"[new]/test.md", content:"", baseRev:0},null), /路径不合法/);
   await assert.rejects(notes.move({id:note.id},"[new]/test.md",null), /路径不合法/);

@@ -175,8 +175,9 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
     const m = new Map<string, SyncFile>();
     const legacy = new Set(Object.values(state.entries).filter(e => /[\[\]]/.test(e.path)).map(e => pathKey(e.path)));
     for (const f of files.list()) {
-      // 老版本同步过的路径不能因命名规则收紧而被判定为本机删除。
-      const p = legacy.has(pathKey(f.path)) ? normalizeStoredPath(f.path) : normalizePath(f.path);
+      // 老版本同步过的路径不能因命名规则收紧而被判定为本机删除；先按 NFC/斜杠规范化再比对。
+      const stored = normalizeStoredPath(f.path);
+      const p = stored && legacy.has(pathKey(stored)) ? stored : normalizePath(f.path);
       if (p) m.set(p, { ...f, path: p });
     }
     for (const [path,id] of Object.entries(start.state.identities ?? {})) {
