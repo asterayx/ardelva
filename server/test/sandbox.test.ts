@@ -243,12 +243,12 @@ test("每次运行记一条沙盒调用统计：冷 / 热启动、状态、输�
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map((c) => [c.kind, c.service, c.note, c.status, c.ok]), [
     ["sandbox", "Cloudflare 沙盒", "冷启动", 200, true],
-    ["sandbox", "Cloudflare 沙盒", "热启动", 500, false],
+    ["sandbox", "Cloudflare 沙盒", "热启动 · 脚本退出码 1", 200, true],
     ["sandbox", "Cloudflare 沙盒", "run_python", 0, false],
   ]);
   assert.ok(calls[0].bytesOut > 0, "复制进去的附件字节");
   assert.equal(calls[0].bytesIn, 6);
-  assert.match(calls[1].error!, /退出码 1：NameError: x/);
+  assert.equal(calls[1].error, null);
   assert.match(calls[2].error!, /启动失败：no capacity/);
 });
 

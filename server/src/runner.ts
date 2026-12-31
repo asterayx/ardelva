@@ -16,7 +16,7 @@ import type {
 } from "./types";
 import { newMessage } from "./types";
 import type { Store } from "./store";
-import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
+import { type AttachmentCache, LLMError, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { restricted } from "./org/overlay";
@@ -515,27 +515,66 @@ export class Runner {
   }
 
   /// 定时触发的任务没有人在场：等确认或等设备超过 SCHEDULED_WAIT_MS 就不再等，
-  /// 把没有结果的调用记为未执行，让模型收尾。否则任务一直挂着，同一个定时任务之后每次都被跳过
+  /// 把没有结果的调用记为未执行，让模型收尾。否则任务一直挂着，同一个定时任务之后每次都被跳过；
+  /// 交互式对话等确认/等设备超过 INTERACTIVE_WAIT_MS（24 小时）或僵死 running 超过 STALLED_RUNNING_MS（2 小时）自动结束
   expireWaiting(now = Date.now()) {
     for (const run of this.store.runs()) {
-      if (run.trigger !== "scheduled" || run.state === "running" || !run.pending.length) continue;
-      if (now - run.updatedAt < SCHEDULED_WAIT_MS) continue;
-      for (const p of run.pending) {
-        run.results[p.callId] = { text: p.kind === "approval" ? UNCONFIRMED : DEVICE_AWAY, isError: true };
-        this.logTool(run, p.name, p.kind === "approval" ? "server" : "client", this.elapsed(p.requestId ?? p.callId), true);
+      if (run.state === "running") {
+        if (!this.active.has(run.convId) && !this.batches.has(run.convId) && now - run.updatedAt >= STALLED_RUNNING_MS) {
+          this.closeExpiredRun(run, "长时间未操作，对话已自动结束");
+        }
+        continue;
       }
-      run.pending = [];
-      this.afterPendingChange(run);
+      if (run.trigger === "scheduled") {
+        if (!run.pending.length || now - run.updatedAt < SCHEDULED_WAIT_MS) continue;
+        for (const p of run.pending) {
+          run.results[p.callId] = { text: p.kind === "approval" ? UNCONFIRMED : DEVICE_AWAY, isError: true };
+          this.logTool(run, p.name, p.kind === "approval" ? "server" : "client", this.elapsed(p.requestId ?? p.callId), true);
+        }
+        run.pending = [];
+        this.afterPendingChange(run);
+        continue;
+      }
+      if (now - run.updatedAt >= INTERACTIVE_WAIT_MS) {
+        this.closeExpiredRun(run, "长时间未操作，对话已自动结束");
+      }
     }
   }
 
-  /// 最早什么时候有定时任务等到期限（给 alarm 安排唤醒时间）
+  /// 自动关闭超时挂起或僵死的运行并广播终止事件
+  private closeExpiredRun(run: RunRecord, noteText: string) {
+    const convId = run.convId;
+    for (const [id, x] of this.inflight) if (x.convId === convId) { x.abort.abort(new Error("expired")); this.inflight.delete(id); }
+    this.batches.delete(convId);
+    this.live.delete(convId);
+    if (run.calls.length) this.flushResults(run, true);
+    this.note(convId, noteText, "cancelled");
+    if (run.stagedOutputs?.length) {
+      this.salvageOutputs(convId, run);
+      this.releaseOutputs(run, this.store.messages(convId).flatMap((m) => m.files ?? []));
+    }
+    this.store.deleteRun?.(convId);
+    this.deviceInputs.delete(convId);
+    this.toolCache.delete(convId);
+    if (typeof this.store.takeQueued === "function") this.appendQueued(convId);
+    this.endLog(run, "cancelled");
+    this.h.emit({ type: "run", convId, run: null });
+    this.h.finished?.(run, "cancelled", "");
+  }
+
+  /// 最早什么时候有等待或僵死任务到期（给 alarm 安排唤醒时间）
   nextWaitExpiry(): number | null {
     let next: number | null = null;
     for (const run of this.store.runs()) {
-      if (run.trigger !== "scheduled" || run.state === "running" || !run.pending.length) continue;
-      const at = run.updatedAt + SCHEDULED_WAIT_MS;
-      if (next === null || at < next) next = at;
+      let at: number | null = null;
+      if (run.state === "running") {
+        if (!this.active.has(run.convId) && !this.batches.has(run.convId)) at = run.updatedAt + STALLED_RUNNING_MS;
+      } else if (run.trigger === "scheduled") {
+        if (run.pending.length) at = run.updatedAt + SCHEDULED_WAIT_MS;
+      } else {
+        at = run.updatedAt + INTERACTIVE_WAIT_MS;
+      }
+      if (at !== null && (next === null || at < next)) next = at;
     }
     return next;
   }
@@ -857,7 +896,10 @@ export class Runner {
         }
         if (signal.aborted) return;
         this.logStep(convId, provider, t0, firstToken, null, effort, e);
-        this.note(convId, `请求失败：${(e as Error)?.message ?? e}`, "error");
+        const userError = e instanceof LLMError && e.status === 403
+          ? "模型服务拒绝访问（HTTP 403），请检查账号权限、模型配额或联系管理员"
+          : `请求失败：${(e as Error)?.message ?? e}`;
+        this.note(convId, userError, "error");
         return this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
       stepRetries = 0;
@@ -1915,6 +1957,8 @@ export function contextBudget(provider: Provider, setting?: number | null): numb
 }
 
 export const SCHEDULED_WAIT_MS = 30 * 60_000;
+export const INTERACTIVE_WAIT_MS = 24 * 60 * 60_000;
+export const STALLED_RUNNING_MS = 2 * 60 * 60_000;
 const UNCONFIRMED = "这是定时任务，等了 30 分钟没有人确认，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做、需要用户回来后自己确认。";
 const DEVICE_AWAY = "这是定时任务，等了 30 分钟用户的设备一直不在线，这个操作没有执行。不要再尝试，在回复里说明哪件事没有做。";
 

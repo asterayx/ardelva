@@ -20,7 +20,7 @@ import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, Table2, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
@@ -55,7 +55,7 @@ import { FileBreadcrumb } from "./notes/FileBreadcrumb";
 import { RowMenu, revealFolder, openDirs, treeActions } from "./notes/Tree";
 import { LibraryCreateActions, RecentDocuments } from "./notes/RecentDocuments";
 
-import { inFolder, isSpecial, useSpecialFolders } from "./notes/special";
+import { documentsOnly, inFolder, isSpecial, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
@@ -67,7 +67,7 @@ import { useAgentRequest } from "../lib/agentRequest";
 import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
 import { useNewPageRequest } from "../lib/newPage";
 import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/notes/pages";
-import { linkKey } from "../../src/notes/paths";
+import { isMarkdown, linkKey, pathKey } from "../../src/notes/paths";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN } from "../../src/notes/template";
 import { existsIn, localName } from "../../src/notes/lang";
 import { NoteTableLinks } from "./TableLinks";
@@ -83,6 +83,11 @@ let lastSeen: { id: string; path: string } | null = null;
 
 export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [, navigate] = useLocation();
+  const search = useSearch();
+  useEffect(() => {
+    const tab = new URLSearchParams(search).get("tab");
+    if (tab === "files" || tab === "tables" || tab === "tags") showPersonal(tab);
+  }, [search]);
   const notesMap = useNotes((s) => s.notes);
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
@@ -123,6 +128,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, []);
   /// 笔记里点了网页附件的链接：在全屏网页预览里打开（脚本能运行）
   const [webFile, setWebFile] = useState<{ note: NoteMeta; html: string } | null>(null);
+  const [disambiguate, setDisambiguate] = useState<{ target: string; sub: string; candidates: NoteMeta[] } | null>(null);
   const [nset] = useNoteSettings();
   const journalDay = useMemo(() => note?.kind === "md" ? dayFor(note.path, nset) : null, [note?.kind, note?.path, nset]);
   const meetings = useMeetings((s) => s.list);
@@ -146,7 +152,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, [note?.id, note?.kind]);
   // 导出 PDF：先保存，再交给服务器在后台生成（不锁笔记，也不用等）；完成后在菜单里下载
   const pdfJob = usePdfExports((st) => (note ? st.byNote[note.id] : undefined));
-  useEffect(() => { if (note?.kind === "md") void PdfExportsAPI.refresh(note.id); }, [note?.id, note?.kind]);
+  useEffect(() => { if (note?.kind === "md" && !auth.localLibrary) void PdfExportsAPI.refresh(note.id); }, [note?.id, note?.kind]);
   const runExport = async (n: NoteMeta, force = false) => {
     try {
       const h = n.id === note?.id ? editor.current : null;
@@ -185,8 +191,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     setSplitSaveStateRaw((prev) => (prev.s === s && prev.msg === msg ? prev : { s, msg }));
   }, []);
   const splitOptions = useMemo(() => (
-    splitNoteId ? notes.filter((x) => x.kind === "md" && !x.deleted && x.id !== note?.id).sort((a, b) => b.mtime - a.mtime).slice(0, 80) : []
-  ), [splitNoteId, notes, note?.id]);
+    splitNoteId ? documentsOnly(notes, special).filter((x) => x.kind === "md" && !x.deleted && x.id !== note?.id).sort((a, b) => b.mtime - a.mtime).slice(0, 80) : []
+  ), [splitNoteId, notes, special, note?.id]);
   const [wideSplit, setWideSplit] = useState(() => matchMedia("(min-width: 1081px)").matches);
   useEffect(() => {
     const mq = matchMedia("(min-width: 1081px)");
@@ -236,7 +242,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
   const toggleSplit = () => {
     if (splitNote) { closeSplit(); return; }
-    const other = notes
+    const other = documentsOnly(notes, special)
       .filter((x) => x.kind === "md" && !x.deleted && x.id !== note?.id)
       .sort((a, b) => b.mtime - a.mtime)[0];
     if (!other) { toast(t("没有其他笔记可用于分屏对照")); return; }
@@ -466,18 +472,48 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   });
 
   /// 点了 [[链接]]：按来源笔记路径解析相对/同名链接，存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
+  const openResolvedNote = (n: NoteMeta, sub: string) => {
+    if (sub) setJump((j) => ({ id: n.id, sub, n: (j?.n ?? 0) + 1 }));
+    const dest = sub ? `/notes/${n.id}#${encodeURIComponent(sub)}` : `/notes/${n.id}`;
+    if (n.id !== id) navigate(dest);
+    else if (sub) window.history.replaceState(window.history.state, "", dest);
+  };
   const openLinkFrom = (origin: NoteMeta | null | undefined, full: string, originEditor: EditorHandle | null = editor.current) => {
     if (full.startsWith("org:")) { void openNoteLink(full); return; }
     const hash = full.indexOf("#");
     const target = (hash >= 0 ? full.slice(0, hash) : full).trim();
     const sub = hash >= 0 ? full.slice(hash + 1).trim() : "";
-    if (!target) { if (sub && !originEditor?.jumpToSub(sub)) setError(t("这篇里没有「{name}」", { name: sub })); return; }
+    if (!target) {
+      if (sub) {
+        if (!originEditor?.jumpToSub(sub)) setError(t("这篇里没有「{name}」", { name: sub }));
+        else if (origin && origin.id === id) window.history.replaceState(window.history.state, "", `/notes/${origin.id}#${encodeURIComponent(sub)}`);
+      }
+      return;
+    }
+    const clean = target.replace(/^\/+/, "");
+    const mdNotes = notes.filter((x) => x.kind === "md" && !x.deleted);
+    const withExt = isMarkdown(clean) ? clean : `${clean}.md`;
+    const exact = mdNotes.find((x) => pathKey(x.path) === pathKey(withExt) || pathKey(x.path) === pathKey(clean));
+    if (exact) { openResolvedNote(exact, sub); return; }
+    if (!clean.includes("/")) {
+      const key = linkKey(clean);
+      const matches = mdNotes.filter((x) => linkKey(x.path) === key);
+      if (matches.length > 1) {
+        const originDir = origin ? parentDir(origin.path) : "";
+        const sameDir = matches.filter((x) => parentDir(x.path) === originDir);
+        if (sameDir.length === 1) { openResolvedNote(sameDir[0], sub); return; }
+        const candidates = (sameDir.length > 1 ? sameDir : matches)
+          .slice()
+          .sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path, "zh"));
+        setDisambiguate({ target: clean, sub, candidates });
+        return;
+      }
+    }
     const hit = resolveLink(target, mdPaths(), origin?.path);
     if (hit) {
       const n = notes.find((x) => x.path === hit);
       if (!n) return;
-      if (sub) setJump((j) => ({ id: n.id, sub, n: (j?.n ?? 0) + 1 }));
-      if (n.id !== id) open(n);
+      openResolvedNote(n, sub);
       return;
     }
     const file = notes.find((x) => x.kind === "file" && (x.path === target || baseName(x.path) === target.split("/").pop()));
@@ -654,7 +690,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "due", label: t("设置到期日（光标所在的待办）"), icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
           // 只在会议类型的页面上开会议记录：普通笔记录音会被整理成会议纪要，普通笔记用编辑栏上的听写
-          ...(isMeetingPage && !meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
+          ...(isMeetingPage && !meetingOfNote(meetings, note.id, note.path) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: t("插入模板"), icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: t("添加属性"), icon: <Hash size={15} />, run: () => {
             const inSplit = !!splitNote && paletteTargetRef.current === "secondary";
@@ -711,7 +747,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           <button key={h.note.id} className="notes-hit" onClick={() => open(h.note)}>
             <b>{h.note.title || baseName(h.note.path)}</b>
             <small>{h.note.path}</small>
-            <span>{h.snippet}</span>
+            <span>{highlightSnippet(h.snippet, query)}</span>
           </button>
         ))
       ) : query.trim() || !loaded || compact ? null : homeTab==="tables"?<SideTables location="/notes" directory/>:homeTab==="tags"?
@@ -829,7 +865,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <>
               <NoteSurface
                 toolbar={{get:()=>editor.current,onAI:()=>openAgent(),onAttach:()=>pickFile(f=>editor.current?.upload([f])),
-                  onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
+                  onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id,note.path)}}
                 before={<>
                   <ConflictBar note={note} editor={() => editor.current} />
                   <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
@@ -941,9 +977,42 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         onCreate={(name) => { const p = normalizePath(name); if (p) setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null }); }} />}
       {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
       {webFile && <HtmlViewer html={webFile.html} title={webFile.note.path.split("/").pop()!} onClose={() => setWebFile(null)} onDownload={() => downloadFile(webFile.note)} />}
+      {disambiguate && (
+        <Modal
+          title={t("选择要打开的「{name}」", { name: disambiguate.target })}
+          onClose={() => setDisambiguate(null)}
+          actions={<button className="btn ghost" onClick={() => setDisambiguate(null)}>{t("取消")}</button>}
+        >
+          <p className="page-sub" style={{ marginTop: 0 }}>{t("知识库中有多篇同名笔记，请选择一篇：")}</p>
+          <div className="pick-list">
+            {disambiguate.candidates.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                onClick={() => {
+                  const sub = disambiguate.sub;
+                  setDisambiguate(null);
+                  openResolvedNote(cand, sub);
+                }}
+              >
+                <b>{cand.title || baseName(cand.path)}</b>
+                <small>{cand.path}</small>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
       {confirm.node}
     </>
   );
+}
+
+/// 在全文搜索摘要中高亮匹配的查询词（不区分大小写）
+function highlightSnippet(text: string, query: string): ReactNode {
+  const terms = [...new Set(query.trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!terms.length || !text) return text;
+  const re = new RegExp(`(${terms.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  return text.split(re).map((part, i) => (i % 2 === 1 ? <mark key={i}>{part}</mark> : part));
 }
 
 /// 顶栏上的导出状态：生成中；刚生成好、内容没改过时点一下下载
@@ -1278,12 +1347,65 @@ function Backlinks({ note, onOpen, startOpen = false, getOpenEditor }: {
   );
 }
 
+const AUDIO_FORMATS = new Map(Object.entries({
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  webm: "audio/webm",
+}));
+
+function audioType(path: string): string | null {
+  const ext = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();
+  return (ext && AUDIO_FORMATS.get(ext)) || null;
+}
+
+function AttachmentAudio({ note }: { note: NoteMeta }) {
+  const [url, setUrl] = useState<string | null | undefined>(undefined);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let live = true;
+    let ownedUrl: string | null = null;
+    setUrl(undefined);
+    const mime = audioType(note.path);
+    void cachedRaw(note)
+      .then((rawUrl) => fetch(rawUrl))
+      .then((res) => res.blob())
+      .then((blob) => {
+        const typed = mime && (!blob.type || blob.type === "application/octet-stream")
+          ? new Blob([blob], { type: mime })
+          : blob;
+        const nextUrl = URL.createObjectURL(typed);
+        if (!live) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+        ownedUrl = nextUrl;
+        setUrl(nextUrl);
+      })
+      .catch(() => {
+        if (live) setUrl(null);
+      });
+    return () => {
+      live = false;
+      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
+    };
+  }, [note, retry]);
+
+  if (url === undefined) return <p role="status">{t("正在加载…")}</p>;
+  if (!url) return <p role="alert">{t("加载失败")} <button className="btn ghost sm" onClick={() => setRetry((n) => n + 1)}>{t("重试")}</button></p>;
+  return <audio controls src={url} className="file-audio" onError={() => setUrl(null)} />;
+}
+
 function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMove: () => void; onDelete: () => void; onOpen: (n: NoteMeta) => void }) {
   return (
     <div className="notes-scroll"><div className="notes-page file-preview">
       <h2>{note.path.split("/").pop()}</h2>
       <p className="muted">{formatSize(note.size)} · {formatTime(note.mtime)}</p>
       {imageType(note.path) && <AttachmentImage key={note.id+":"+note.rev} note={note} />}
+      {audioType(note.path) && <AttachmentAudio key={note.id+":"+note.rev} note={note} />}
       {isHtmlFile(note.path) && <div className="file-html"><HtmlCard key={`${note.id}:${note.rev}`} load={() => cachedText(note)} title={baseName(note.path)} /></div>}
       <div className="file-actions">
         <button className="btn" onClick={() => downloadFile(note)}><Download size={15} />{t("下载")}</button>

@@ -143,7 +143,7 @@ class OrderedWidget extends WidgetType {
 /// 列表行开头（缩进 + 圆点 / 编号 + 空格）换成一块固定宽度：整行再用同样宽度做悬挂缩进，折行后的文字和第一行的文字对齐
 class ListLeadWidget extends WidgetType {
   constructor(readonly width: number, readonly inner: WidgetType) { super(); }
-  eq(o: ListLeadWidget) { return o.width === this.width && o.inner.eq(this.inner as never); }
+  eq(o: ListLeadWidget) { return o.width === this.width && o.inner.constructor === this.inner.constructor && o.inner.eq(this.inner as never); }
   toDOM(view: EditorView) {
     const s = document.createElement("span");
     s.className = "cm-list-lead";
@@ -487,13 +487,46 @@ class MathWidget extends WidgetType {
 }
 
 class FootnoteWidget extends WidgetType {
-  constructor(readonly label: string, readonly text: string | null) { super(); }
-  eq(o: FootnoteWidget) { return o.label === this.label && o.text === this.text; }
-  toDOM() {
+  constructor(readonly label: string, readonly text: string | null, readonly defPos: number | null) { super(); }
+  eq(o: FootnoteWidget) { return o.label === this.label && o.text === this.text && o.defPos === this.defPos; }
+  toDOM(view: EditorView) {
     const s = document.createElement("sup");
-    s.className = `cm-footnote${this.text === null ? " missing" : ""}`;
+    s.className = `cm-footnote${this.text === null ? " missing" : ""}${this.defPos !== null ? " clickable" : ""}`;
     s.textContent = this.label;
     s.title = this.text ?? tr("没有找到这条脚注的内容（在文末写「[^{label}]: 内容」）", { label: this.label });
+    if (this.defPos !== null) {
+      const targetPos = this.defPos;
+      s.setAttribute("role", "button");
+      s.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      s.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        view.dispatch({ effects: EditorView.scrollIntoView(Math.min(targetPos, view.state.doc.length), { y: "center" }) });
+      });
+    }
+    return s;
+  }
+  ignoreEvent() { return false; }
+}
+
+class FootnoteDefWidget extends WidgetType {
+  constructor(readonly label: string, readonly refPos: number | null) { super(); }
+  eq(o: FootnoteDefWidget) { return o.label === this.label && o.refPos === this.refPos; }
+  toDOM(view: EditorView) {
+    const s = document.createElement("span");
+    s.className = `cm-footnote-def-badge${this.refPos !== null ? " clickable" : ""}`;
+    s.textContent = `${this.label}.`;
+    if (this.refPos !== null) {
+      const targetPos = this.refPos;
+      s.setAttribute("role", "button");
+      s.title = tr("跳回正文中的引用");
+      s.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      s.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        view.dispatch({ effects: EditorView.scrollIntoView(Math.min(targetPos, view.state.doc.length), { y: "center" }) });
+      });
+    }
     return s;
   }
   ignoreEvent() { return false; }
@@ -549,19 +582,43 @@ class CalloutTitleWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
-/// 文中的脚注定义：「[^标签]: 内容」（按文档 Text 对象 WeakMap 缓存，避免光标移动反复 doc.toString()）
-const fnCache = new WeakMap<EditorState["doc"], Map<string, string>>();
-function footnoteDefs(doc: EditorState["doc"]): Map<string, string> {
+interface FootnoteIndex {
+  defs: Map<string, { text: string; pos: number }>;
+  refs: Map<string, number>;
+}
+/// 文中的脚注定义与首个引用位置（按文档 Text 对象 WeakMap 缓存，避免光标移动反复 doc.toString()）
+const fnCache = new WeakMap<EditorState["doc"], FootnoteIndex>();
+function footnoteIndex(doc: EditorState["doc"]): FootnoteIndex {
   const cached = fnCache.get(doc);
   if (cached) return cached;
-  const map = new Map<string, string>();
+  const defs = new Map<string, { text: string; pos: number }>();
+  const refs = new Map<string, number>();
+  let pos = 0;
   const iter = doc.iterLines();
   while (!iter.next().done) {
-    const m = /^\[\^([^\]\s]+)\]:[ \t]*(.*)$/.exec(iter.value);
-    if (m) map.set(m[1], m[2]);
+    const line = iter.value;
+    const m = /^\[\^([^\]\s]+)\]:[ \t]*(.*)$/.exec(line);
+    if (m) {
+      if (!defs.has(m[1])) defs.set(m[1], { text: m[2], pos });
+    } else if (line.includes("[^")) {
+      for (const rm of line.matchAll(/\[\^([^\]\s]+)\](?!:)/g)) {
+        if (!refs.has(rm[1])) refs.set(rm[1], pos + (rm.index ?? 0));
+      }
+    }
+    pos += line.length + 1;
   }
-  fnCache.set(doc, map);
-  return map;
+  const idx = { defs, refs };
+  fnCache.set(doc, idx);
+  return idx;
+}
+
+/// 统计引用行开头的 `>` 嵌套层数（1..4）
+function quoteDepth(text: string): number {
+  const m = /^[ \t]*(?:>[ \t]*)+/.exec(text);
+  if (!m) return 1;
+  let d = 0;
+  for (const ch of m[0]) if (ch === ">") d++;
+  return Math.max(1, Math.min(4, d));
 }
 
 function build(view: EditorView, o: LiveOptions): DecorationSet {
@@ -676,25 +733,40 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               }
               return;
             }
-            for (let p = n.from; p <= n.to;) { const l = doc.lineAt(p); line(l.from, "cm-quote"); p = l.to + 1; }
+            // 嵌套引用由最外层 Blockquote 统一按每行 `>` 数量标深度，避免同一行重复叠加装饰
+            if (n.node.parent?.name === "Blockquote") return;
+            for (let p = n.from; p <= n.to;) {
+              const l = doc.lineAt(p);
+              const d = quoteDepth(l.text);
+              line(l.from, d > 1 ? `cm-quote cm-quote-d${d}` : "cm-quote");
+              p = l.to + 1;
+            }
             return;
           }
           case "QuoteMark": {
-            const end = doc.sliceString(n.to, n.to + 1) === " " ? n.to + 1 : n.to;
+            const l = doc.lineAt(n.from);
+            const end = n.to < l.to && doc.sliceString(n.to, n.to + 1) === " " ? n.to + 1 : n.to;
             if (shows(n.from, end)) { faded(n.from, n.to); return; }
             decos.push(hidden.range(n.from, end));
             return;
           }
           case "ListMark": {
+            const l = doc.lineAt(n.from);
+            const lead = doc.sliceString(l.from, n.from);
+            // 只替换这一行的第一个列表标记（前面仅允许空白或引用符 `>`），避免把 `- - test` 的第二个 `-` 也换成圆点
+            if (!/^[ \t>]*$/.test(lead)) return;
             const text = doc.sliceString(n.from, n.to);
             const item = n.node.parent;
             const task = item?.getChild("Task");
             if (task) {
               // 「- [ ] 」：隐藏圆点，勾选框由 TaskMarker 显示
-              if (!shows(n.from, task.from + 4)) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from)));
+              if (!shows(n.from, Math.min(task.from + 4, l.to))) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from, l.to)));
               return;
             }
-            if (!item || shows(doc.lineAt(n.from).from, n.to + 1)) return;
+            const nextCh = n.to < l.to ? doc.sliceString(n.to, n.to + 1) : "";
+            const hasTrailSpace = nextCh === " " || nextCh === "\t";
+            const markEnd = hasTrailSpace ? Math.min(n.to + 1, l.to) : n.to;
+            if (!item || shows(l.from, markEnd)) return;
             const depth = listDepth(item);
             let inner: WidgetType | null = null, label: string | null = null;
             if (/^[-*+]$/.test(text)) inner = new BulletWidget(depth);
@@ -704,27 +776,25 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               inner = new OrderedWidget(label);
             }
             if (!inner) return;
-            const l = doc.lineAt(n.from);
-            const lead = doc.sliceString(l.from, n.from);
-            // 列表标记在行首（只有缩进在前面）时：缩进、标记和后面的空格合成一块，整行悬挂缩进
-            if (/^[ \t]*$/.test(lead) && doc.sliceString(n.to, n.to + 1) === " ") {
+            // 列表标记在行首（只有缩进在前面）时：缩进、标记和后面的空格合成一块，整行悬挂缩进；替换区间严格不超过行尾 l.to
+            if (/^[ \t]*$/.test(lead) && (hasTrailSpace || n.to === l.to)) {
               const w = listLeadWidth(depth, label);
-              decos.push(Decoration.replace({ widget: new ListLeadWidget(w, inner) }).range(l.from, n.to + 1));
+              decos.push(Decoration.replace({ widget: new ListLeadWidget(w, inner) }).range(l.from, Math.min(markEnd, l.to)));
               decos.push(Decoration.line({ class: "cm-li", attributes: { style: `padding-left: ${w}em; text-indent: -${w}em` } }).range(l.from));
             } else {
-              decos.push(Decoration.replace({ widget: inner }).range(n.from, n.to));
+              decos.push(Decoration.replace({ widget: inner }).range(n.from, Math.min(n.to, l.to)));
             }
             return;
           }
           case "TaskMarker": {
+            const l = doc.lineAt(n.from);
             const checked = /x/i.test(doc.sliceString(n.from, n.to));
             if (checked) {
-              const l = doc.lineAt(n.from);
               if (n.to < l.to) decos.push(Decoration.mark({ class: "cm-task-done" }).range(n.to, l.to));
             }
             // 和前面的「- 」一起露出（ListMark 那里用的是同一段范围）
             const lead = n.node.parent?.parent?.getChild("ListMark")?.from ?? n.from;
-            if (!shows(lead, n.to + 1)) decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, n.from) }).range(n.from, n.to));
+            if (!shows(lead, Math.min(n.to + 1, l.to))) decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, n.from) }).range(n.from, n.to));
             return;
           }
           case "HorizontalRule":
@@ -896,17 +966,25 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
     }
     // [^脚注] 引用和定义（只在可见区出现 [^ 时读取按 Text 缓存的映射）
     if (text.includes("[^")) {
-      const defs = footnoteDefs(doc);
+      const fnIdx = footnoteIndex(doc);
       for (const m of text.matchAll(/\[\^([^\]\s]+)\](:)?/g)) {
         const a = from + (m.index ?? 0), b = a + m[0].length;
         if (inCode(a)) continue;
         if (m[2]) {
           const l = doc.lineAt(a);
-          if (l.from === a) { line(a, "cm-footnote-def"); decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b)); }
+          if (l.from === a) {
+            line(a, "cm-footnote-def");
+            if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b));
+            else {
+              const defEnd = b < l.to && doc.sliceString(b, b + 1) === " " ? b + 1 : b;
+              decos.push(Decoration.replace({ widget: new FootnoteDefWidget(m[1], fnIdx.refs.get(m[1]) ?? null) }).range(a, defEnd));
+            }
+          }
           continue;
         }
+        const def = fnIdx.defs.get(m[1]);
         if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
-        else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], defs.get(m[1]) ?? null) }).range(a, b));
+        else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], def?.text ?? null, def?.pos ?? null) }).range(a, b));
       }
     }
     // %%行内注释%%：不在编辑时隐藏
@@ -930,7 +1008,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (inCode(a) || !parseTaskLine(doc.lineAt(a).text)) continue;
       decos.push(Decoration.mark({ class: "cm-task-recur" }).range(a, b));
     }
-    for (const m of text.matchAll(/(^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
+    for (const m of text.matchAll(/(^|[\s(（，,。：；、！？「『【《])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
       const a = from + (m.index ?? 0) + m[1].length;
       if (inCode(a) || /^\d+$/.test(m[2])) continue;
       // 标题的 # 后面有空格，不会匹配到这里

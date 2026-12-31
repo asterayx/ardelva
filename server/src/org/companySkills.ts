@@ -44,8 +44,20 @@ export class CompanySkillRepository {
   list():CompanySkill[] {
     return this.names().filter(n=>n.kind==="note"&&skillTitle(n.title)).slice(0,200).map(n=>{
       const item=this.read(n.space,n.id), header=parseSkillHeader(item.text);
-      return {id:n.id,org:this.org,company:this.company,space:n.space,name:header.name||skillTitle(n.title)!,
-        description:header.description.slice(0,600),brand:n.id===this.spaces.companyBrandId()};
+      const pageTitle=skillTitle(n.title)!;
+      const builtin=item.builtinSkill ? builtinSkill(item.builtinSkill.id) : undefined;
+      const localized=builtin?.title[item.builtinSkill!.lang];
+      const slug=header.name.trim();
+      const asciiSlug=/^[a-z0-9][a-z0-9._-]*$/i.test(slug);
+      const displayTitle=localized && slug && pageTitle.toLowerCase()===slug.toLowerCase() ? localized : pageTitle;
+      const name=!slug
+        ? displayTitle
+        : asciiSlug && displayTitle.toLowerCase()!==slug.toLowerCase()
+          ? `${displayTitle} (${slug})`
+          : slug;
+      const description=(header.description.trim() || builtin?.description[item.builtinSkill!.lang] || "").slice(0,600);
+      return {id:n.id,org:this.org,company:this.company,space:n.space,name,
+        description,brand:n.id===this.spaces.companyBrandId()};
     });
   }
   async load(id:string):Promise<CompanySkillContent> {

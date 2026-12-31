@@ -21,7 +21,7 @@ import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, useMemo, useLayoutEffect, type ReactNode } from "react";
 import {
-  X, Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search,
+  X, Download, Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Search, Pencil,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -36,7 +36,7 @@ import {
   ListTodo,
   CalendarDays,
 } from "lucide-react";
-import { api, APIError, saveBlob } from "../lib/api";
+import { api, APIError, auth, saveBlob } from "../lib/api";
 import { NotesAPI, useNotes } from "../lib/notes";
 import { Orgs, type MyOrgs } from "../lib/orgs";
 import { lang, t } from "../lib/i18n";
@@ -247,7 +247,9 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
             <section className="team-card" role="status">
               <h2>{paused ? t("团队空间已暂停") : chosen ? t("当前组织已不可用") : t("与团队共享工作")}</h2>
               <p className="hint">{paused ? t("个人空间仍可使用，请联系管理员了解恢复时间。") :
-                chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织」，创建组织或通过邀请加入。")}</p>
+                chosen && data.orgs.length ? t("请选择其他组织继续。") :
+                data.canCreate ? t("在设置中打开「组织」，创建组织或通过邀请加入。") :
+                t("在设置中打开「组织」，通过邀请链接加入，或联系管理员开通。")}</p>
               {!paused && <Link className="btn primary" style={{width:"fit-content"}} href={native?"/enterprise":"/settings#org"}>{t("组织")}</Link>}
             </section>
           )}
@@ -273,7 +275,6 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
   const [name, rename] = useState("");
 
   const [all, setAll] = useState(false);
-  const [code, setCode] = useState("");
   const [spaceModal, setSpaceModal] = useState<"create" | "request">();
   const { run, busy, failure } = useAction();
   const [initial, selectItem] = useState(route.item);
@@ -463,38 +464,120 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
         </Modal>
       )}
       {!demoReader && spaceModal === "request" && (
-        <Modal
-          title={t("申请访问空间")}
-          onClose={() => { if (!busy) setSpaceModal(undefined); }}
-          actions={<>
-            <button type="button" className="btn ghost" disabled={busy} onClick={() => setSpaceModal(undefined)}>{t("取消")}</button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy || !code || data?.requests.includes(code)}
-              onClick={() =>
-                run(async () => {
-                  await api("POST", base + "/" + encodeURIComponent(code) + "/request", {});
-                  refresh();
-                  setSpaceModal(undefined);
-                })
-              }
-            >
-              {data?.requests.includes(code) ? t("等待审批") : t("申请访问")}
-            </button>
-          </>}
-        >
-          <input
-            className="input"
-            autoFocus
-            aria-label={t("空间编号")}
-            placeholder={t("空间编号")}
-            value={code}
-            onChange={(e) => setCode(e.target.value.trim())}
-          />
-        </Modal>
+        <RequestSpaceModal
+          base={base}
+          existingRequests={data?.requests ?? []}
+          onClose={() => setSpaceModal(undefined)}
+          onRequested={() => {
+            refresh();
+            setSpaceModal(undefined);
+          }}
+        />
       )}
     </>
+  );
+}
+
+function RequestSpaceModal({
+  base,
+  existingRequests,
+  onClose,
+  onRequested,
+}: {
+  base: string;
+  existingRequests: string[];
+  onClose: () => void;
+  onRequested: () => void;
+}) {
+  const [discovered, setDiscovered] = useState<{ spaces: { id: string; name: string; category?: string }[]; requests: string[] } | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [filter, setFilter] = useState("");
+  const [code, setCode] = useState("");
+  const { run, busy, failure } = useAction();
+
+  useEffect(() => {
+    const c = new AbortController();
+    api<{ spaces: { id: string; name: string; category?: string }[]; requests: string[] }>("GET", base + "/discover", undefined, { signal: c.signal })
+      .then((res) => { if (!c.signal.aborted) { setDiscovered(res); setLoadError(""); } })
+      .catch((e) => { if (!c.signal.aborted) setLoadError(errorText(e)); });
+    return () => c.abort();
+  }, [base]);
+
+  const pendingSet = useMemo(() => new Set([...existingRequests, ...(discovered?.requests ?? [])]), [existingRequests, discovered]);
+  const q = filter.trim().toLowerCase();
+  const spaces = useMemo(
+    () => (discovered?.spaces ?? []).filter((sp) => !q || sp.name.toLowerCase().includes(q)),
+    [discovered, q],
+  );
+  const alreadyRequested = !!code && pendingSet.has(code);
+
+  return (
+    <Modal
+      title={t("申请访问空间")}
+      onClose={() => { if (!busy) onClose(); }}
+      actions={<>
+        <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+        <button
+          type="button"
+          className="btn primary"
+          disabled={busy || !code || alreadyRequested}
+          onClick={() =>
+            run(async () => {
+              await api("POST", base + "/" + encodeURIComponent(code) + "/request", {});
+              onRequested();
+            })
+          }
+        >
+          {alreadyRequested ? t("等待审批") : t("申请访问")}
+        </button>
+      </>}
+    >
+      {failure}
+      <input
+        className="input"
+        type="search"
+        autoFocus
+        aria-label={t("按空间名称搜索")}
+        placeholder={t("按空间名称搜索")}
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
+      {loadError && <p className="error-text" role="alert">{loadError}</p>}
+      {!discovered && !loadError && <p className="hint" role="status">{t("正在加载…")}</p>}
+      {discovered && (
+        <div className="pick-list">
+          {spaces.map((sp) => {
+            const pending = pendingSet.has(sp.id);
+            return (
+              <button
+                key={sp.id}
+                type="button"
+                className={code === sp.id ? "active" : ""}
+                disabled={busy}
+                onClick={() => setCode(sp.id)}
+              >
+                <b>{sp.name}</b>
+                {pending && <small>{t("等待审批")}</small>}
+              </button>
+            );
+          })}
+          {spaces.length === 0 && (
+            <p className="hint">{q ? t("没有找到") : t("暂无可申请的空间")}</p>
+          )}
+        </div>
+      )}
+      <details className="space-code-fallback" style={{ marginTop: 10 }}>
+        <summary>{t("输入空间编号")}</summary>
+        <input
+          className="input"
+          style={{ marginTop: 6 }}
+          aria-label={t("空间编号")}
+          placeholder={t("空间编号")}
+          value={code}
+          onChange={(e) => setCode(e.target.value.trim())}
+        />
+      </details>
+    </Modal>
   );
 }
 
@@ -621,6 +704,7 @@ function Room({
     setFound(undefined);
   }, [s?.version, s?.role]);
   const [creating, create] = useState(false);
+  const [renamingSpace, setRenamingSpace] = useState(false);
   const [counter, reload] = useState(0);
   const { run, busy, failure } = useAction();
   const { ask, node } = useConfirm();
@@ -771,7 +855,20 @@ function Room({
       {s && (
           <>
             <div className="room-heading">
-              <h2>{s.name}</h2>
+              <div className="team-line" style={{ gap: 6 }}>
+                <h2>{s.name}</h2>
+                {s.category !== "common" && !auth.demoReader && !s.demoReader && (s.manager || rank === 4) && (
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    title={t("重命名空间")}
+                    aria-label={t("重命名空间")}
+                    onClick={() => setRenamingSpace(true)}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                )}
+              </div>
               <nav className="team-tabs room-tabs" aria-label={s.name}>
               {[
                 ["items", rooms ? t("首页") : t("内容")],
@@ -805,7 +902,7 @@ function Room({
             {tab === "members" ? (
               <>
                 {s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
-                <Access {...{ s, send, back, admin: admin || !!s.manager }} />
+                <Access {...{ s, send, back, admin: admin || !!s.manager, onRename: () => setRenamingSpace(true) }} />
               </>
             ) : tab === "inbox" ? (
               <>
@@ -984,13 +1081,73 @@ function Room({
                 }}
               />
             )}
+            {renamingSpace && s.category !== "common" && !auth.demoReader && !s.demoReader && (s.manager || rank === 4) && (
+              <RenameSpaceModal
+                s={s}
+                onClose={() => setRenamingSpace(false)}
+                onSave={async (nextName) => {
+                  await send("rename", { name: nextName, version: s.version });
+                  setRenamingSpace(false);
+                }}
+              />
+            )}
           </>
         )}
     </>
   );
 }
 
-function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () => void; admin: boolean }) {
+function RenameSpaceModal({
+  s,
+  onClose,
+  onSave,
+}: {
+  s: SpaceData;
+  onClose: () => void;
+  onSave: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(s.name);
+  const { run, busy, failure } = useAction();
+  const trimmed = name.trim();
+  const submit = () => {
+    if (!trimmed || trimmed === s.name || busy) return;
+    void run(() => onSave(trimmed));
+  };
+  return (
+    <Modal
+      title={t("重命名空间")}
+      onClose={() => { if (!busy) onClose(); }}
+      actions={<>
+        <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+        <button type="button" className="btn primary" disabled={busy || !trimmed || trimmed === s.name} onClick={submit}>
+          {t("保存")}
+        </button>
+      </>}
+    >
+      {failure}
+      <label className="field">
+        <span>{t("空间名称")}</span>
+        <input
+          className="input"
+          autoFocus
+          disabled={busy}
+          maxLength={100}
+          placeholder={t("空间名称")}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+      </label>
+    </Modal>
+  );
+}
+
+function Access({ s, send, back, admin, onRename }: { s: SpaceData; send: Send; back: () => void; admin: boolean; onRename?: () => void }) {
   const [subject, choose] = useState("");
   const [role, setRole] = useState<SpaceRole>("reader");
   const { ask, node } = useConfirm();
@@ -1102,19 +1259,26 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
             </div>
           ))}
           {s.category !== "common" && (s.manager || s.role === "owner") && (
-            <button
-              className="btn danger"
-              onClick={() =>
-                run(async () => {
-                  if (await ask(t("归档空间"), { body: t("归档「{name}」后，普通成员将无法打开空间。内容会保留，所有者或有管理权限的人可以在团队空间列表中恢复。", { name: s.name }), confirm: t("归档空间") })) {
-                    await send("archive", { version: s.version });
-                    back();
-                  }
-                })
-              }
-            >
-              {t("归档空间")}
-            </button>
+            <div className="team-line">
+              {!auth.demoReader && !s.demoReader && onRename && (
+                <button type="button" className="btn" disabled={busy} onClick={onRename}>
+                  {t("重命名空间")}
+                </button>
+              )}
+              <button
+                className="btn danger"
+                onClick={() =>
+                  run(async () => {
+                    if (await ask(t("归档空间"), { body: t("归档「{name}」后，普通成员将无法打开空间。内容会保留，所有者或有管理权限的人可以在团队空间列表中恢复。", { name: s.name }), confirm: t("归档空间") })) {
+                      await send("archive", { version: s.version });
+                      back();
+                    }
+                  })
+                }
+              >
+                {t("归档空间")}
+              </button>
+            </div>
           )}
         </>
       )}
@@ -1133,10 +1297,20 @@ async function encode(file: File) {
 function CopyNote({ onSelect }: { onSelect: (title: string, text: string) => void }) {
   const { busy, run, failure } = useAction();
   const [show, open] = useState(false);
+  const [filter, setFilter] = useState("");
   const notes = useNotes((s) => s.notes);
+  const q = filter.trim().toLowerCase();
+  const shown = useMemo(
+    () =>
+      Object.values(notes)
+        .filter((n) => n.kind === "md" && !n.deleted && (!q || `${n.title ?? ""} ${n.path}`.toLowerCase().includes(q)))
+        .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0)),
+    [notes, q],
+  );
   return (
     <>
       <button
+        type="button"
         disabled={busy}
         className="btn"
         onClick={() =>
@@ -1144,7 +1318,8 @@ function CopyNote({ onSelect }: { onSelect: (title: string, text: string) => voi
             await useNotes.getState().refresh();
             const { error } = useNotes.getState();
             if (error) throw new Error(error);
-            open(true);
+            setFilter("");
+            open((v) => !v);
           })
         }
       >
@@ -1152,33 +1327,38 @@ function CopyNote({ onSelect }: { onSelect: (title: string, text: string) => voi
       </button>
       {failure}
       {show && (
-        <>
-          <select
-            className="select"
-            aria-label={t("选择个人笔记")}
-            disabled={busy}
-            value=""
-            onChange={(e) => {
-              const id = e.target.value;
-              if (id)
-                void run(async () => {
-                  const { note, content } = await NotesAPI.read(id);
-                  if (content === null) throw new Error(t("内容不可用"));
-                  onSelect(note.title || note.path, content);
-                  open(false);
-                });
-            }}
-          >
-            <option value="">{t("选择个人笔记")}</option>
-            {Object.values(notes)
-              .filter((n) => n.kind === "md")
-              .map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.path}
-                </option>
-              ))}
-          </select>
-        </>
+        <div>
+          <input
+            className="input"
+            type="search"
+            autoFocus
+            aria-label={t("搜索个人笔记")}
+            placeholder={t("搜索笔记标题或路径")}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <div className="pick-list">
+            {shown.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const { note, content } = await NotesAPI.read(n.id);
+                    if (content === null) throw new Error(t("内容不可用"));
+                    onSelect(note.title || note.path, content);
+                    open(false);
+                  })
+                }
+              >
+                <b>{n.title || n.path.split("/").pop()?.replace(/\.md$/i, "") || n.path}</b>
+                <small>{n.path}</small>
+              </button>
+            ))}
+            {shown.length === 0 && <p className="hint">{q ? t("没有找到") : t("还没有笔记")}</p>}
+          </div>
+        </div>
       )}
     </>
   );

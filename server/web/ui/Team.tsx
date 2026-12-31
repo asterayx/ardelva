@@ -258,7 +258,7 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
   if (!mine.orgs.length) {
     return (
       <div className="team-side">
-        <Link href="/team" className="nav-item active"><Users size={16} />{t("加入或创建团队")}</Link>
+        <Link href="/team" className="nav-item active"><Users size={16} />{mine.canCreate ? t("加入或创建团队") : t("加入团队")}</Link>
       </div>
     );
   }
@@ -500,7 +500,9 @@ export function TeamPage({
         <div className="team-scroll">
           <div className="team-section-card">
             <h2>{t("开始团队协作")}</h2>
-            <p className="hint">{t("加入或创建一个组织，即可在「团队」中与同事进行 1:1 私聊、群组沟通、查看组织通讯录并管理团队权限。")}</p>
+            <p className="hint">{mine.canCreate
+              ? t("加入或创建一个组织，即可在「团队」中与同事进行 1:1 私聊、群组沟通、查看组织通讯录并管理团队权限。")
+              : t("当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。")}</p>
             {mine.invites.length > 0 && (
               <div style={{ margin: "14px 0" }}>
                 <h3>{t("待处理的邀请")}</h3>
@@ -517,6 +519,9 @@ export function TeamPage({
             )}
             {mine.canCreate && !demoReader && (
               <button className="btn primary" onClick={() => setSetupOpen(true)}>{t("建立企业组织")}</button>
+            )}
+            {!mine.canCreate && (
+              <Link href="/settings#org" className="btn primary">{t("前往设置 → 组织")}</Link>
             )}
           </div>
         </div>

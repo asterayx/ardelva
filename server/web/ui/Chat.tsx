@@ -19,7 +19,7 @@ import { clearDictationDraft, loadDictationDraft } from "../lib/dictationSession
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
 import { ExecutionModePicker, executionModeLabel, executionModeToSend, useExecutionMode } from "./ExecutionMode";
 import { QuestionCard } from "./QuestionCard";
-import { API, auth, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import { API, auth, markFreshConversation, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
 import { callKey, runClock, touchedSince, useStore } from "../lib/store";
@@ -115,6 +115,7 @@ export async function sendChat(o: {
         }
       }
     }
+    if (shown === "new") markFreshConversation(convId);
     await deliver({ convId, message: msg, localEvidence: o.localEvidence, fresh: shown === "new" }, o.onAccepted);
   } catch (e) {
     failedMessage({ convId, message: msg, fresh: shown! === "new" }, e);
@@ -158,7 +159,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
         {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={e => { pause = e.target.checked; }} />
           {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
       </>;
-      if (!(await confirm.ask(t("删除这个对话？"), { body, confirm: t("删除"), danger: true }))) return;
+      if (!(await confirm.ask(t("永久删除这个对话？"), { body, confirm: t("永久删除"), danger: true }))) return;
       await API.remove(id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
       useStore.getState().removeConversation(id);
       navigate("/", { replace: true });
@@ -185,7 +186,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("删除")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("永久删除")}</button>
         </div>
       )}
       {renaming !== null && (
@@ -228,6 +229,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const retry = failed[0];
   const resend = async () => {
     for (const entry of failed) {
+      if (entry.fresh) markFreshConversation(entry.convId);
       if (!await deliver(entry)) break;
     }
   };
@@ -547,6 +549,12 @@ const MessageTools = memo(function MessageTools({ convId, m, onInsert }: { convI
       <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {m.appRun?.filename && m.role==="assistant" && <button className="icon-btn" title={m.appRun.filename} aria-label={t("下载应用成果")}
         onClick={()=>void downloadRun(m.appRun!.run).catch(e=>toast(errorText(e)))}><Download size={14}/></button>}
+      {m.appRun && m.role === "assistant" && canMakeApp() && (
+        <button className="btn ghost sm" title={t("打开应用")} aria-label={t("打开应用")}
+          onClick={() => openApps({ kind: "library", id: m.appRun!.id })}>
+          <AppWindow size={14} />{t("打开应用")}
+        </button>
+      )}
       {canMakeApp() && <button className="icon-btn" title={t("做成小应用")} aria-label={t("做成小应用")} onClick={makeApp}><AppWindow size={14}/></button>}
       <span className={`copy-status ${result}`} role="status">{result === "copied" ? t("已复制") : result === "failed" ? t("复制失败，请手动复制") : ""}</span>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
@@ -825,10 +833,38 @@ function localizeRunStatus(status: string): string {
 
 function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
+  const [batchBusy, setBatchBusy] = useState(false);
   const pending = run.pending.filter(p => !handled[callKey(run, p)] &&
     (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
+  const pendingApprovals = pending.filter((p) => p.kind === "approval");
+  const answerAll = async (approved: boolean) => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    try {
+      for (const p of pendingApprovals) {
+        const key = callKey(run, p);
+        if (useStore.getState().handled[key]) continue;
+        await API.approve(convId, p.callId, approved, p.requestId);
+        useStore.getState().markHandled(key);
+      }
+    } catch (e) {
+      toast(errorText(e));
+      void useStore.getState().loadConversation(convId).catch(() => undefined);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
   return (
     <>
+      {pendingApprovals.length >= 2 && (
+        <div className="call-card approval-batch">
+          <span className="hint">{t("共 {n} 项待确认操作", { n: pendingApprovals.length })}</span>
+          <div className="actions">
+            <button className="btn sm" disabled={batchBusy} onClick={() => void answerAll(false)}>{t("全部拒绝")}</button>
+            <button className="btn primary sm" disabled={batchBusy} onClick={() => void answerAll(true)}>{t("全部允许（{n}）", { n: pendingApprovals.length })}</button>
+          </div>
+        </div>
+      )}
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
         : p.name === "ask_user_question"

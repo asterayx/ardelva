@@ -5,7 +5,7 @@ import { Center, EnterpriseSetup } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
-import { APIError, api, apiResponse, saveBlob } from "../lib/api";
+import { APIError, api, apiResponse, auth, saveBlob } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
 import { canInviteAs, isAdmin, MAX_MEMBERS } from "../../src/org/model";
 import { useStore } from "../lib/store";
@@ -98,11 +98,18 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         ))}
         {!mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。加入后才会显示团队空间。")}</div>}
       </div>
-      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <input className="input" style={{ flex: 1 }} placeholder={t("粘贴邀请链接加入组织")} value={code} onChange={(e) => setCode(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") joinCode(); }} />
-        <button className="btn" disabled={!code.trim()} onClick={joinCode}>{t("加入")}</button>
-      </div>
+      {!mine.canCreate && !mine.orgs.length && (
+        <p className="hint" style={{ marginTop: 8 }}>{t("当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。")}</p>
+      )}
+      {auth.demoReader ? (
+        <p className="hint" style={{ marginTop: 10 }}>{t("演示组织仅供查看，无法通过邀请链接加入其他组织。")}</p>
+      ) : (
+        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          <input className="input" style={{ flex: 1 }} placeholder={t("粘贴邀请链接加入组织")} value={code} onChange={(e) => setCode(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") joinCode(); }} />
+          <button className="btn" disabled={!code.trim()} onClick={joinCode}>{t("加入")}</button>
+        </div>
+      )}
       {error && <p className="error-text">{error}</p>}
       {!mine.single && mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
         <div><strong>{t("体验团队协作")}</strong>
@@ -142,9 +149,13 @@ function NameModal({ title, label, initial = "", description, onClose, onSave }:
 // MARK: 邀请链接页
 
 export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
-  const { data: info, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.linkInfo(code, signal), [code]));
+  const { data: info, failure, load } = useLoad(useCallback((signal: AbortSignal) => Orgs.linkInfo(code, signal), [code]));
   const [, go] = useLocation();
   const { error, busy, act } = useAct();
+  const permanent = failure instanceof APIError && (failure.status === 403 || failure.status === 404);
+  const status = failure ? <div role="alert" className="error-text">
+    {errorText(failure)}{!permanent && <> <button className="btn sm" onClick={load}>{t("重试")}</button></>}
+  </div> : info == null ? <p role="status" className="hint">{t("正在载入…")}</p> : null;
   return (
     <>
       <TopBar menu={menu} title="" capsule={t("加入组织")} />
@@ -615,7 +626,7 @@ const ACTIONS: Record<string, string> = {
   "space.addRow": "添加记录", "space.deleteRow": "删除记录", "space.restoreRow": "恢复记录",
   "space.review": "评论", "space.resolveReview": "已解决", "space.propose": "建议修改",
   "space.create": "新建空间", "space.access": "访问权限", "space.archive": "归档空间", "space.reopen": "重新打开",
-  "space.restore": "恢复", "space.delete": "删除", "space.rename": "重命名或移动",
+  "space.restore": "恢复", "space.delete": "删除", "space.rename": "重命名或移动", "space.rename_space": "重命名空间",
   "space.columns": "列设置", "space.addField": "新增字段", "space.comment": "讨论",
 
   "org.example": "生成示例组织", "org.create": "建立组织", "org.rename": "组织改名", "member.join": "加入组织", "member.role": "修改角色", "member.remove": "移出成员", "member.leave": "退出组织",

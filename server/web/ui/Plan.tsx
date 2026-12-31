@@ -6,7 +6,7 @@ import {Planner} from "./Planner";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUp, CalendarDays, CircleCheck, ChevronRight, ExternalLink, Mail, ListTodo, Loader2, Sparkles, Sun } from "lucide-react";
-import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
+import { GROUP_LABEL, compareTasks, stripInternalTaskTokens, taskGroup, type TaskGroup } from "../../src/notes/todo";
 import { plainTask, useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
 import { TaskRow, TodoPanel, TodoRetry, taskKey, useTaskKeys } from "./notes/Todos";
@@ -233,7 +233,7 @@ function PlanDetail({task, open}: {task: TaskItem; open: (task:TaskItem)=>void})
       {selection && <h2>{selection}</h2>}
       {!note && loaded ? <p className="muted">{t("邮件详情已删除或不可用")}</p>
         : !note || body?.id !== note.id ? <Loader2 className="spin" size={16}/>
-        : body.error ? <p role="alert">{body.error}</p> : <Markdown text={body.text}/>}
+        : body.error ? <p role="alert">{body.error}</p> : <Markdown text={stripInternalTaskTokens(body.text)}/>}
     </div>
     {assistant && note && <AgentPanel key={taskKey(task)+":"+note.id}
       subject={{kind:"note",id:note.id,path:note.path,title:baseName(note.path)}}

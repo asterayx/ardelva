@@ -148,6 +148,68 @@ const dec = new TextDecoder();
 function detachString(s: string): string {
   return s ? dec.decode(enc.encode(s)) : "";
 }
+/// 剥离 YAML frontmatter 和常见 Markdown 语法，供全文搜索预览返回干净纯文本
+function cleanMarkdownForSnippet(s: string): string {
+  return s
+    .replace(/%%[\s\S]*?%%/g, " ")
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*$/gm, " ")
+    .replace(/^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/gm, " ")
+    .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, " ")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/[ \t]+#+[ \t]*$/gm, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[^\]]\][ \t]*)?/gm, "")
+    .replace(/(?:^|[ \t])\^[A-Za-z0-9-]+[ \t]*$/gm, "")
+    .replace(/!\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2")
+    .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*$/g, "$1")
+    .replace(/\$\$([\s\S]*?)\$\$/g, "$1")
+    .replace(/\$([^$\n]+)\$/g, "$1")
+    .replace(/`([^`\n]*)`/g, "$1")
+    .replace(/`/g, "")
+    .replace(/(\*\*|__|~~|==)/g, "")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/(^|[\s(（])_([^_\n]+)_(?=[\s)）.,!?;:，。！？；：]|$)/g, "$1$2")
+    .replace(/\|/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function searchSnippet(body: string, word: string): string {
+  const noFm = body.replace(/^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/, "");
+  let source = noFm;
+  let clippedStart = false;
+  if (noFm.length > 4000) {
+    const rawAt = noFm.toLowerCase().indexOf(word);
+    if (rawAt >= 0) {
+      let winStart = Math.max(0, rawAt - 600);
+      if (winStart > 0) {
+        const nl = noFm.lastIndexOf("\n", winStart);
+        winStart = nl >= 0 ? nl + 1 : winStart;
+        clippedStart = winStart > 0;
+      }
+      const winEnd = Math.min(noFm.length, rawAt + 1000);
+      source = noFm.slice(winStart, winEnd);
+    } else {
+      source = noFm.slice(0, 2000);
+    }
+  }
+  const plain = cleanMarkdownForSnippet(source);
+  if (!plain) return "";
+  const at = plain.toLowerCase().indexOf(word);
+  if (at < 0) {
+    if (plain.length <= 120) return plain;
+    const high = plain.charCodeAt(119);
+    return plain.slice(0, high >= 0xd800 && high <= 0xdbff ? 119 : 120).trimEnd() + "…";
+  }
+  let start = Math.max(0, at - 40);
+  if (start > 0 && plain.charCodeAt(start) >= 0xdc00 && plain.charCodeAt(start) <= 0xdfff) start++;
+  let end = Math.min(plain.length, at + 100);
+  if (end < plain.length && plain.charCodeAt(end - 1) >= 0xd800 && plain.charCodeAt(end - 1) <= 0xdbff) end--;
+  const prefix = start > 0 || clippedStart ? "…" : "";
+  const suffix = end < plain.length || noFm.length > source.length ? "…" : "";
+  return prefix + plain.slice(start, end).trim() + suffix;
+}
 /// 派生行体积预算（远低于 Cloudflare DO SQLite 单行/单字符串 8 MiB 上限）
 const MAX_DERIVED_BYTES = 2 * 1024 * 1024;
 /// 进程内 tasks 派生缓存内存预算，防止超大或高密度待办笔记长期撑爆 Worker 堆内存
@@ -2274,7 +2336,13 @@ export class NotesService {
           np, pathKey(np), this.nextSeq(), baseName(np), x.id);
         if (x.kind === "md") {
           this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
-          this.saveRev(x.id, x.rev + 1, x.content ?? "", x.hash, now, device);
+          const latest = this.d.sql.exec<{ hash: string }>(
+            "SELECT hash FROM note_revs WHERE note_id = ? ORDER BY rev DESC LIMIT 1",
+            x.id,
+          ).toArray()[0];
+          if (!latest || latest.hash !== x.hash) {
+            this.saveRev(x.id, x.rev + 1, x.content ?? "", x.hash, now, device);
+          }
         }
         out.push(this.meta(this.byId(x.id)!));
       }
@@ -2633,10 +2701,7 @@ export class NotesService {
         }
         score += cnt;
       }
-      const at = body.toLowerCase().indexOf(words[0]);
-      const rawSnippet = at < 0
-        ? body.slice(0, 120)
-        : (at > 40 ? "…" : "") + body.slice(Math.max(0, at - 40), at + 100).replace(/\s+/g, " ") + "…";
+      const rawSnippet = searchSnippet(body, words[0]);
       // 评分阶段只保留 ID、排序键和脱离父引用的独立短摘要（不保留完整正文或超长标题）
       scored.push({ id: r.id, rid, mtime: r.mtime, score, snippet: detachString(rawSnippet) });
     };
@@ -3218,6 +3283,7 @@ export class NotesService {
     const viewVersion = this.d.viewVersion?.();
     const { job, files } = await buildPrintJob({
       view: this.d.view,
+      notes: this,
       content, path: note.path, updated: note.mtime, today, paths: all.map((x) => x.path),
       read: async (p) => use(p)?.content ?? null,
       readBlob: async (p) => {

@@ -10,21 +10,34 @@ import { BUILTIN_TYPES } from "./pagetypes";
 import { extractSubpath, parseSubpath } from "./structure";
 import type { SaveResult } from "./types";
 import { GROUP_LABEL, GROUP_ORDER, PRIORITY_NAME, compareTasks, parseTaskLine, runTaskQuery, taskGroup, type DateField } from "./todo";
-import { baseName, normalizePath, pathKey, resolveLink } from "./paths";
+import { baseName, linkKey, normalizePath, pathKey, resolveLink } from "./paths";
 
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
 
 // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
 // 改内容的工具标了 reversible：这一轮读过网页等外部内容时也直接执行（有历史版本兜底）；删除、移动照旧确认
 
-// 本机笔记由发起对话的浏览器直接写入，不向模型提供服务器上的另一套笔记。
+const LOCAL_NOTE_DESC: Record<string, string> = {
+  note_list: "列出用户当前浏览器个人知识库里的笔记和文件夹（可按文件夹筛选），带标题和标签。",
+  note_search: "在用户当前浏览器的个人知识库里按关键词搜索 Markdown 笔记，返回路径和片段。用户提到「我的笔记」「我记过」时先搜索。",
+  note_read: "读取用户当前浏览器个人知识库里的 Markdown 笔记正文（路径可带 #标题 或 #^块ID 读章节/段落）。",
+  note_create: "在用户当前浏览器的个人知识库新建 Markdown 笔记，path 可带文件夹。长文可先新建再用 note_append 分段追加。只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
+  note_append: "在用户当前浏览器的个人知识库向已有笔记追加 Markdown 正文。只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
+};
+
+// 本机笔记由发起对话的浏览器直接读写，不向模型提供服务器上的另一套笔记。
 export function localNoteTools(tools: AgentToolDef[]): AgentToolDef[] {
-  return tools.filter(t => t.name === "note_create" || t.name === "note_append").map(({name, schema}) => ({
-    name, schema, where: "client", sideEffect: true, reversible: true,
-    description: (name === "note_create" ? "在用户当前浏览器的个人知识库新建 Markdown 笔记，path 可带文件夹。长文可先新建再用 note_append 分段追加。"
-      : "在用户当前浏览器的个人知识库向已有笔记追加 Markdown 正文。")
-      + "只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
-  }));
+  return tools.filter(t => t.name in LOCAL_NOTE_DESC).map(({name, schema}) => {
+    const write = name === "note_create" || name === "note_append";
+    return {
+      name,
+      schema,
+      where: "client",
+      sideEffect: write,
+      ...(write ? { reversible: true } : {}),
+      description: LOCAL_NOTE_DESC[name],
+    };
+  });
 }
 
 const fixPath = (raw: string) => {
@@ -52,7 +65,21 @@ export async function writeAssistantNote(notes: NotesService, name: "note_create
 }
 
 function needMarkdown(notes: NotesService, raw: unknown) {
-  const r = notes.find({ path: typeof raw === "string" ? raw : "" });
+  const text = typeof raw === "string" ? raw.trim().replace(/^\[\[|\]\]$/g, "").trim() : "";
+  const exact = text ? notes.find({ path: text }) : null;
+  let r = exact && !exact.deleted && exact.kind === "md"
+    ? exact
+    : (text && !/\.md$/i.test(text) ? notes.find({ path: `${text}.md` }) : null) ?? exact;
+  if ((!r || r.deleted) && text) {
+    const mdPaths = notes.mdPaths();
+    const key = linkKey(text);
+    const matches = mdPaths.filter((p) => linkKey(p) === key);
+    if (matches.length > 1) {
+      throw new ToolError(`找到多篇同名笔记「${text}」，请提供完整路径：${matches.join("、")}`);
+    }
+    const hit = resolveLink(text, mdPaths);
+    if (hit) r = notes.find({ path: hit });
+  }
   if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
   if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
   return r;

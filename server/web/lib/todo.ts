@@ -219,20 +219,109 @@ export function useTodoSync() {
   return st;
 }
 
-/// 弹出系统的日期选择器（放在 anchor 旁边）。选了日期回调 YYYY-MM-DD，清除回调 null
+let activeDatePopover: (() => void) | null = null;
+
+/// 弹出可见的锚定日期选择浮层（放在 anchor 旁边）。选了日期回调 YYYY-MM-DD，清除回调 null；取消不触发回调
 export function pickDate(anchor: HTMLElement, value: string | null, onPick: (v: string | null) => void) {
+  activeDatePopover?.();
+  const today = useTodos.getState().loaded ? useTodos.getState().today : localToday();
+  const pop = document.createElement("div");
+  pop.className = "date-popover";
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", t("选择到期日"));
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", close);
+    pop.remove();
+    if (activeDatePopover === close) activeDatePopover = null;
+  };
+  const select = (v: string | null) => {
+    close();
+    onPick(v);
+  };
+  const onOutside = (e: PointerEvent) => {
+    const target = e.target as Node | null;
+    if (target && (pop.contains(target) || anchor.contains(target))) return;
+    close();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  activeDatePopover = close;
+
+  const quick = document.createElement("div");
+  quick.className = "date-popover-quick";
+  const presets: [string, string][] = [
+    [t("今天"), today],
+    [t("明天"), addDay(today, 1)],
+    [t("下周一"), dateFromWord("下周一", today) ?? addDay(today, 7)],
+  ];
+  for (const [label, date] of presets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `btn ghost sm date-popover-preset${value === date ? " active" : ""}`;
+    btn.textContent = label;
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); select(date); });
+    quick.append(btn);
+  }
+
+  const row = document.createElement("div");
+  row.className = "date-popover-row";
   const input = document.createElement("input");
   input.type = "date";
+  input.className = "input date-popover-input";
   input.value = value ?? "";
+  input.setAttribute("aria-label", t("自定义日期"));
+  input.addEventListener("change", () => {
+    if (input.value) select(input.value);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && input.value) { e.preventDefault(); select(input.value); }
+  });
+
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "btn ghost sm date-popover-clear";
+  clear.textContent = t("清除");
+  clear.addEventListener("mousedown", (e) => e.preventDefault());
+  clear.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); select(null); });
+
+  row.append(input, clear);
+  pop.append(quick, row);
+  pop.addEventListener("mousedown", (e) => e.stopPropagation());
+
   const r = anchor.getBoundingClientRect();
-  Object.assign(input.style, { position: "fixed", left: `${r.left}px`, top: `${r.bottom}px`, width: "1px", height: "1px", opacity: "0", border: "0", padding: "0" });
-  document.body.appendChild(input);
-  let done = false;
-  const finish = () => { if (!done) { done = true; setTimeout(() => input.remove(), 0); } };
-  input.addEventListener("change", () => { onPick(input.value || null); finish(); });
-  input.addEventListener("blur", finish);
-  input.focus();
-  try { input.showPicker(); } catch { input.click(); }
+  pop.style.position = "fixed";
+  pop.style.zIndex = "1200";
+  pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 260))}px`;
+  pop.style.top = `${Math.min(r.bottom + 6, window.innerHeight - 120)}px`;
+  document.body.appendChild(pop);
+
+  const rect = pop.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - rect.width - 8));
+  const top = r.bottom + 6 + rect.height <= window.innerHeight - 8
+    ? r.bottom + 6
+    : Math.max(8, r.top - rect.height - 6);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  requestAnimationFrame(() => {
+    if (closed) return;
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", close);
+    input.focus();
+  });
 }
 
 // MARK: 改期、快速添加、撤销（计划页、日历用）

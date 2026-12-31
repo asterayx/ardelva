@@ -102,6 +102,7 @@
     box-shadow: var(--shadow-1); border: 1px solid var(--hairline);
   }
   .topbar.has-capsule + .page .page-title:not(.org-title) { display: none; }
+  .toasts { bottom: calc(72px + var(--sab)); }
 }
 @media (min-width: 821px) { .topbar .tb-capsule { display: none; } }
 
@@ -426,6 +427,7 @@
 
 .dt-chips { display: inline-flex; gap: 4px; flex-wrap: nowrap; overflow: hidden; vertical-align: middle; max-width: 100%; }
 .dt-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--r-lg); font-size: var(--fs-xs); white-space: nowrap; border: 0; font-family: inherit; line-height: 20px; }
+.dt-chip-more { background: var(--fill-hover); color: var(--ink-2); font-variant-numeric: tabular-nums; flex: none; }
 button.dt-chip { cursor: pointer; }
 .c-gray { background: var(--fill-active); color: var(--ink); }
 .c-red { background: rgba(214, 69, 65, 0.16); color: #A3302C; }
@@ -693,6 +695,8 @@ button.dt-chip { cursor: pointer; }
 .dt-view-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px; color: var(--ink-3); font-size: var(--fs-sm); }
 .dt-alt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .dt-alt-pick { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--ink-2); }
+.dt-alt-pick span { white-space: nowrap; flex-shrink: 0; }
+.dt-alt-pick .select { width: auto; }
 .dt-alt-note { font-size: var(--fs-xs); color: var(--ink-3); }
 
 /* 看板视图 */
@@ -709,7 +713,7 @@ button.dt-chip { cursor: pointer; }
 .dt-bcard-title { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); line-height: var(--lh-tight); word-break: break-word; }
 .dt-bcard-meta { display: flex; flex-direction: column; gap: 4px; }
 .dt-bcard-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); color: var(--ink-2); }
-.dt-bcard-k { color: var(--ink-3); flex: none; }
+.dt-bcard-k { color: var(--ink-3); flex: none; white-space: nowrap; }
 .dt-bcard-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-lane-add { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px dashed var(--hairline); background: transparent; color: var(--ink-2); border-radius: var(--r-md); padding: 6px 8px; font-size: var(--fs-xs); cursor: pointer; }
 .dt-lane-add:hover { background: var(--card); color: var(--ink); border-color: var(--accent); }
@@ -744,7 +748,7 @@ button.dt-chip { cursor: pointer; }
 .dt-card-title { font-size: var(--fs-md); font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-card-body { display: flex; flex-direction: column; gap: 6px; }
 .dt-card-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); padding: 2px 4px; border-radius: var(--r-xs); }
-.dt-card-label { color: var(--ink-3); flex: none; }
+.dt-card-label { color: var(--ink-3); flex: none; white-space: nowrap; }
 .dt-card-val { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-card-add { min-height: 120px; border: 1px dashed var(--hairline); background: transparent; border-radius: var(--r-xl); color: var(--ink-2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: var(--fs-sm); cursor: pointer; }
 .dt-card-add:hover { background: var(--fill-hover); color: var(--ink); border-color: var(--accent); }
@@ -993,6 +997,8 @@ button.dt-chip { cursor: pointer; }
   box-shadow: var(--shadow-4);
   z-index: calc(var(--z-popover) + 1);
 }
+.dt-pop.dt-pop-in-modal { z-index: calc(var(--z-dialog) + 20); }
+.dt-pop-scrim.dt-pop-in-modal { z-index: calc(var(--z-dialog) + 19); }
 .dt-sheet-handle {
   width: 36px;
   height: 4px;

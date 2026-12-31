@@ -68,6 +68,6 @@ export async function openNoteLink(full: string, options?:{confirm?:(title:strin
     return;
   }
   if (sub && n.kind === "md") setPendingSub(n.id, sub);
-  navigate(`/notes/${n.id}`);
+  navigate(sub && n.kind === "md" ? `/notes/${n.id}#${encodeURIComponent(sub)}` : `/notes/${n.id}`);
   } catch(e) { floatTip(e instanceof Error?e.message:String(e),undefined,true); }
 }

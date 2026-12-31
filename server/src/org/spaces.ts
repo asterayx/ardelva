@@ -706,7 +706,7 @@ export class Spaces {
       return {items};
     }
 
-    if (this.enterprise && get && !op && (space==="templates" || space==="names")) {
+    if (get && !op && (space==="templates" || space==="names")) {
       // Name filtering happens on the device. Never send personal search terms
       // to the organization. Document content is authorized again when opened.
       const templates=space==="templates";
@@ -734,6 +734,23 @@ export class Spaces {
         }
       }
       return result;
+    }
+    if (get && !op && space === "discover") {
+      const readable = new Set(this.readableRooms(actor, manager || demoReader).map((r) => r.id));
+      const spaces = db
+        .exec<Pick<SpaceRow, "id" | "name">>("SELECT id,name FROM spaces WHERE archived=0 ORDER BY rowid DESC")
+        .toArray()
+        .flatMap((room) => {
+          if (readable.has(room.id)) return [];
+          const cat = this.category(room.id);
+          if (cat === "common") return [];
+          return [{ id: room.id, name: room.name, category: cat }];
+        });
+      const requests = db
+        .exec<{ space: string }>("SELECT space FROM space_requests WHERE actor=?", actor)
+        .toArray()
+        .map((r) => r.space);
+      return { spaces, requests };
     }
     if (space==="shared" && get && this.enterprise) {
       const docs=db.exec<ItemRow & {space:string}>(`SELECT DISTINCT i.* FROM space_items i JOIN spaces s ON i.space=s.id
@@ -941,6 +958,19 @@ export class Spaces {
       db.exec("UPDATE spaces SET archived=?,version=version+1 WHERE id=?", s.archived ? 0 : now, space);
       this.audit(actor, s.archived ? "space.reopen" : "space.archive", space);
       return { ok: true };
+    }
+    if (op === "rename" && !id && !get) {
+      check(category !== "common" && !demoReader && (manager || rank === 4));
+      check(b.version === s.version, "内容已更改，请刷新", 409);
+      const name = short(b.name);
+      const dup = db
+        .exec<{ id: string }>("SELECT id FROM spaces WHERE id<>? AND archived=0 AND lower(name)=lower(?)", space, name)
+        .toArray();
+      check(!dup.length, "空间名称已存在", 409);
+      db.exec("UPDATE spaces SET name=?,version=version+1 WHERE id=?", name, space);
+      this.audit(actor, "space.rename_space", space);
+      const updated = db.exec<SpaceRow>("SELECT * FROM spaces WHERE id=?", space).one();
+      return { ok: true, ...updated, category };
     }
     if ((!op || op==="index") && get) {
       const revision = db.exec<{rev:number}>("SELECT rev FROM space_list_rev WHERE space=?", space).toArray()[0]?.rev ?? 0;

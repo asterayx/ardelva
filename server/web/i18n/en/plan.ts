@@ -443,4 +443,7 @@ export const plan: Record<string, string> = {
   "安全事件和高优先级的邮件，推送到已登录的 Apple 设备，点开看详情": "Security alerts and high-priority emails are pushed to your signed-in Apple devices—tap to view details",
   "还没有连接邮箱。连接后，需要跟进的重要邮件会出现在这里。": "No email connected yet. Once connected, important emails that need follow-up will appear here.",
   "去设置邮件": "Set up email",
+  "忙碌": "Busy",
+  "双击空白时段": "Double-click an empty time slot",
+  "至 {date}": "Until {date}",
 };

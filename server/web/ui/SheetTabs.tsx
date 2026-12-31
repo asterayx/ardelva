@@ -26,6 +26,7 @@ export function SheetTabs({ current, sheets, refresh, status }: {
   };
   const save = async () => {
     if (busy || !name.trim()) return;
+    setError("");
     setBusy(true);
     try {
       if (edit==="new") {
@@ -63,7 +64,7 @@ export function SheetTabs({ current, sheets, refresh, status }: {
       <button className="btn primary" disabled={busy||!name.trim()} onClick={()=>void save()}>{edit==="new"?t("新建"):t("保存")}</button>
     </>}>
       <label className="field"><span>{t("名称")}</span><input className="input" autoFocus onFocus={e=>e.target.select()} value={name}
-        onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing)void save()}}/></label>
+        onChange={e=>{setName(e.target.value);if(error)setError("");}} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing)void save()}}/></label>
       {error && <p role="alert" className="error-text">{error}</p>}
     </Modal>}
   </>;

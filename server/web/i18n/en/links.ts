@@ -46,4 +46,9 @@ export const links: Record<string, string> = {
   "允许公开分享": "Allow public sharing",
   "还需服务器和成员所属的所有组织允许。关闭后，已有的公开链接也会暂停访问。": "The server and all organizations the member belongs to must allow public sharing. Turning this off also suspends existing public links.",
   "创建分享链接": "Create shared link",
+  "到期日期": "Due date",
+  "小时": "Hour",
+  "分钟": "Minute",
+  "自定义": "Custom",
+  "请按 YYYY-MM-DD 格式填写日期": "Enter a date in YYYY-MM-DD format",
 };

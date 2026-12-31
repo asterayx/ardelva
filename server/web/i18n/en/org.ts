@@ -207,4 +207,10 @@ export const org: Record<string, string> = {
   "引用 {n} 份资料": "{n} {n:source:sources} cited",
   "第 {n} 版": "Version {n}",
   "热词 {terms} 个，替换词 {fixes} 个": "{terms} {terms:hint:hints}, {fixes} {fixes:correction:corrections}",
+  "前往设置 → 组织": "Go to Settings → Organization",
+  "加入团队": "Join a team",
+  "在设置中打开「组织」，通过邀请链接加入，或联系管理员开通。": "Open Organization in Settings to join via an invite link, or contact your admin.",
+  "当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。": "Creating organizations is disabled on this site. Join via an invite link, or contact your admin.",
+  "演示组织仅供查看": "Demo organization is read-only",
+  "演示组织仅供查看，无法通过邀请链接加入其他组织。": "The demo organization is read-only and cannot join other organizations via invite links.",
 };

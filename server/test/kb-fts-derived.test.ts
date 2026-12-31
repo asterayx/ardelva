@@ -635,7 +635,8 @@ test("P1-03 派生故障隔离与原子移动/删除：INSERT/UPDATE/DELETE 独�
   await svc.move({ from: "x/a.md" }, "x/a1.md", null);
   sql.exec("DROP TRIGGER fail_derived_upd_one;");
   assert.equal(svc.read({ path: "x/a1.md" }).note.rev, 2);
-  assert.equal(svc.revisions(s1.note.id).length, 2);
+  // 纯重命名未改变正文内容（hash 相同），不重复写入内容一致的历史快照（#601）
+  assert.equal(svc.revisions(s1.note.id).length, 1);
 
   // 3) 目录移动时分别在第一篇、中间篇、最后一篇注入 note_derived UPDATE 异常：移动全部完成，无悬空 path_key
   for (const [idx, [fromDir, toDir, targetId]] of [

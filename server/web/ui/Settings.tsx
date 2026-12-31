@@ -47,8 +47,9 @@ const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
 type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
 
 export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
-  const hash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
+  const rawHash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
     (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
+  const hash = rawHash === "shares" ? "sharing" : rawHash;
   const active = tabs.find(([id]) => id === hash)?.[0] ?? "appearance";
 
   function select(index: number) {
@@ -216,7 +217,7 @@ function LanguageRow() {
       <div className="row-main">{t("语言")}<div className="row-meta">{t("界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效")}</div></div>
       <div className="segmented">
         {([["zh", "中文"], ["en", "English"]] as [Lang, string][]).map(([k, l]) =>
-          <button key={k} className={lang === k ? "on" : ""} disabled={busy} onClick={() => void pick(k)}>{l}</button>)}
+          <button key={k} aria-pressed={lang === k} className={lang === k ? "on" : ""} disabled={busy} onClick={() => void pick(k)}>{l}</button>)}
       </div>
     </div>
   );

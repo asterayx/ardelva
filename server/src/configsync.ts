@@ -94,6 +94,13 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
             c.settings.brand = normalizeBrand(v);
             continue;
           }
+          if (k === "maxSteps") {
+            if (typeof v !== "number" || !Number.isFinite(v) || v < 1) {
+              bad("每次回复最多工具轮数至少为 1"); continue;
+            }
+            c.settings.maxSteps = Math.trunc(v);
+            continue;
+          }
           (c.settings as unknown as Record<string, unknown>)[k] = v;
         }
         break;

@@ -17,6 +17,15 @@ import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
 type DeviceChange = { kind: "tables" | "notes"; id: string | null };
+const LOCAL_READ_TOOLS = new Set(["note_list", "note_search", "note_read", "table_list", "table_query"]);
+
+let latestTablesSeq = 0;
+export function getTablesSeq(): number {
+  return Math.max(latestTablesSeq, useTablesVersion.getState().seq);
+}
+export function useTablesSeq(): number {
+  return useTablesVersion((s) => s.seq);
+}
 
 function refreshDevice(change: DeviceChange) {
   if (change?.kind === "tables") useTablesVersion.getState().bump(change.id);
@@ -266,7 +275,7 @@ class Sync {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
         // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知。服务器指定了别的设备时不通知（那台设备会弹）
-        if ((NotesAPI.isLocalNoteWrite(ev.call.name) || NotesAPI.isLocalFolderTool(ev.call.name)) && !ev.call.confirm) break;
+        if ((NotesAPI.isLocalNoteWrite(ev.call.name) || NotesAPI.isLocalFolderTool(ev.call.name) || (auth.localLibrary && LOCAL_READ_TOOLS.has(ev.call.name))) && !ev.call.confirm) break;
         const elsewhere = !!ev.call.deviceId && ev.call.deviceId !== this.sessionId;
         if (!autoRunnable(ev.call, this.sessionId) && !elsewhere) {
           const conv = s.conversations.find((c) => c.id === ev.convId);
@@ -308,10 +317,13 @@ class Sync {
       case "calendar_changed":
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
         break;
-      case "tables_changed":
+      case "tables_changed": {
+        const seq = typeof ev.tablesSeq === "number" ? ev.tablesSeq : undefined;
+        if (seq !== undefined && seq > latestTablesSeq) latestTablesSeq = seq;
         if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
-        else if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null);
+        else if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null, seq);
         break;
+      }
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));
         break;
@@ -322,19 +334,45 @@ class Sync {
     if (shell && (ev.type === "hello_ack" || ev.type === "run" || ev.type === "client_call")) this.runDeviceTools();
   }
 
-  // 即使用户已切到知识库页，也要完成本轮写入。按调用顺序新建、追加，
-  // 仅在浏览器事务提交后回传状态，绝不把个人库正文发回服务器。
+  // 即使用户已切到知识库页，也要完成本轮本机知识库工具调用（新建/追加笔记、文件夹工具，以及只读笔记/表格查询）。
+  // 写入仅在浏览器事务提交后回传状态，绝不把个人库正文发回服务器（只读工具按模型请求返回查询结果）。
   private async saveLocalNotes(run: RunRecord) {
-    if (!run.localLibraryId || run.localLibraryId !== auth.localLibraryId || run.state === "running") return;
+    if (!auth.localLibrary || auth.changed() || run.state === "running") return;
+    const sameLibrary = !!run.localLibraryId && run.localLibraryId === auth.localLibraryId;
+    const canRunLocalTable = !run.localLibraryId || sameLibrary;
+    if (!sameLibrary && !canRunLocalTable) return;
     const key = `notes:${run.logId}:${run.step}`;
     if (this.running.has(key)) return;
     this.running.add(key);
     try {
       for (const p of run.pending) {
-        if (p.kind !== "client_tool" || p.confirm || !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name))) continue;
+        if (p.kind !== "client_tool" || p.confirm) continue;
+        const isWrite = sameLibrary && (NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name));
+        const isReadNote = sameLibrary && (p.name === "note_list" || p.name === "note_search" || p.name === "note_read");
+        const isReadTable = canRunLocalTable && (p.name === "table_list" || p.name === "table_query");
+        if (!isWrite && !isReadNote && !isReadTable) continue;
         if (this.stopped || auth.changed()) return;
         let failed = false;
         let result = "已保存到用户当前浏览器的个人知识库。";
+        if (isReadNote || isReadTable) {
+          try {
+            const { runLocalReadTool } = await import("./device");
+            result = await runLocalReadTool(p.name, p.arguments);
+          } catch (e) {
+            if (e instanceof DOMException && e.name === "AbortError") return;
+            failed = true;
+            result = e instanceof Error ? e.message : String(e);
+          }
+          if (this.stopped || auth.changed()) return;
+          try {
+            await API.toolResult(run.convId, p.callId, result, failed, p.requestId);
+            useStore.getState().markHandled(callKey(run, p));
+          } catch (e) {
+            if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);
+            return;
+          }
+          continue;
+        }
         try {
           if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.requestId ?? p.callId,p.name,p.arguments);
           else await NotesAPI.saveAssistantNote(run.convId, p.requestId ?? p.callId, p.name, p.arguments);

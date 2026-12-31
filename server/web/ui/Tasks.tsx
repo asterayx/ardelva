@@ -11,31 +11,36 @@ const WEEK = lang === "zh" ? ["一", "二", "三", "四", "五", "六", "日"]
   : Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 1 + i).toLocaleDateString(locale, { weekday: "short" }));
 
 function canonicalSchedule(s: Schedule): Schedule {
+  const until = s.type !== "once" && s.until?.trim() ? s.until.trim() : undefined;
   if (s.type === "daily") {
     const w = s.weekdays?.length ? [...new Set(s.weekdays)].sort((a, b) => a - b) : null;
-    return { type: "daily", time: s.time, weekdays: !w || w.length === 7 ? null : w };
+    return { type: "daily", time: s.time, weekdays: !w || w.length === 7 ? null : w, ...(until ? { until } : {}) };
   }
+  if (s.type === "monthly") return { type: "monthly", day: s.day, time: s.time, ...(until ? { until } : {}) };
+  if (s.type === "interval") return { type: "interval", minutes: s.minutes, ...(until ? { until } : {}) };
   return s;
 }
 
 export function describe(s: Schedule): string {
+  const until = s.type !== "once" && s.until?.trim() ? s.until.trim() : null;
+  const withUntil = (base: string) => (until ? `${base} · ${t("至 {date}", { date: until })}` : base);
   switch (s.type) {
     case "once": return t("{when}（一次）", { when: new Date(s.at).toLocaleString(locale, { month: lang === "zh" ? "numeric" : "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) });
     case "daily": {
       const w = s.weekdays;
-      if (!w || w.length === 7) return t("每天 {time}", { time: s.time });
-      if (w.join() === "1,2,3,4,5") return t("工作日 {time}", { time: s.time });
-      if (w.join() === "6,7") return t("周末 {time}", { time: s.time });
-      return t("每周{days} {time}", { days: w.map((d) => WEEK[d - 1]).join(lang === "zh" ? "、" : ", "), time: s.time });
+      if (!w || w.length === 7) return withUntil(t("每天 {time}", { time: s.time }));
+      if (w.join() === "1,2,3,4,5") return withUntil(t("工作日 {time}", { time: s.time }));
+      if (w.join() === "6,7") return withUntil(t("周末 {time}", { time: s.time }));
+      return withUntil(t("每周{days} {time}", { days: w.map((d) => WEEK[d - 1]).join(lang === "zh" ? "、" : ", "), time: s.time }));
     }
-    case "monthly": return t("每月 {day} 日 {time}", { day: s.day, time: s.time });
+    case "monthly": return withUntil(t("每月 {day} 日 {time}", { day: s.day, time: s.time }));
     // 用最大的整单位说：10080 分钟是「每周」，不是「每 168 小时」
     case "interval": {
       const weeks = s.minutes / 10080, days = s.minutes / 1440, hours = s.minutes / 60;
-      if (Number.isInteger(weeks)) return weeks === 1 ? t("每周") : t("每 {n} 周", { n: weeks });
-      if (Number.isInteger(days)) return days === 1 ? t("每天") : t("每 {n} 天", { n: days });
-      if (Number.isInteger(hours)) return hours === 1 ? t("每小时") : t("每 {n} 小时", { n: hours });
-      return t("每 {n} 分钟", { n: s.minutes });
+      if (Number.isInteger(weeks)) return withUntil(weeks === 1 ? t("每周") : t("每 {n} 周", { n: weeks }));
+      if (Number.isInteger(days)) return withUntil(days === 1 ? t("每天") : t("每 {n} 天", { n: days }));
+      if (Number.isInteger(hours)) return withUntil(hours === 1 ? t("每小时") : t("每 {n} 小时", { n: hours }));
+      return withUntil(t("每 {n} 分钟", { n: s.minutes }));
     }
   }
 }
@@ -158,28 +163,32 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
   const [weekdays, setWeekdays] = useState<number[]>(s0.type === "daily" && s0.weekdays ? s0.weekdays : [1, 2, 3, 4, 5, 6, 7]);
   const [day, setDay] = useState(s0.type === "monthly" ? s0.day : 1);
   const [minutes, setMinutes] = useState(s0.type === "interval" ? s0.minutes : 120);
+  const [until, setUntil] = useState(s0.type !== "once" && s0.until ? s0.until : "");
   const [initialAt, setInitialAt] = useState(() => localInput(s0.type === "once" ? s0.at : Date.now() + 3600_000));
   const [at, setAt] = useState(initialAt);
   const [error, setError] = useState<string | null>(null);
   const [latest, setLatest] = useState<ScheduledTask | null>(null);
 
   const schedule = (): Schedule => {
+    const end = until.trim() ? until.trim() : null;
     switch (type) {
       case "once": return { type, at: new Date(at).getTime() };
-      case "daily": return canonicalSchedule({ type, time, weekdays: weekdays.length === 7 ? null : [...weekdays].sort((a, b) => a - b) });
-      case "monthly": return { type, day, time };
-      case "interval": return { type, minutes };
+      case "daily": return canonicalSchedule({ type, time, weekdays: weekdays.length === 7 ? null : [...weekdays].sort((a, b) => a - b), until: end });
+      case "monthly": return canonicalSchedule({ type, day, time, until: end });
+      case "interval": return canonicalSchedule({ type, minutes, until: end });
     }
   };
-  const valid = type === "daily" ? !!time && weekdays.length > 0
+  const untilValid = type === "once" || !until.trim() || /^\d{4}-\d{2}-\d{2}$/.test(until.trim());
+  const valid = untilValid && (type === "daily" ? !!time && weekdays.length > 0
     : type === "monthly" ? !!time && Number.isInteger(day) && day >= 1 && day <= 31
     : type === "interval" ? Number.isInteger(minutes) && minutes >= 30
-    : (baseline?.enabled === false && s0.type === "once" && at === initialAt) || new Date(at).getTime() > Date.now();
+    : (baseline?.enabled === false && s0.type === "once" && at === initialAt) || new Date(at).getTime() > Date.now());
   const [busy, setBusy] = useState(false);
   const dirty = title !== (baseline?.title ?? "") || prompt !== (baseline?.prompt ?? "") || notify !== (baseline?.notify ?? true)
     || (baseline?.timeZone ? timeZone !== baseline.timeZone : false)
     || type !== s0.type || time !== ("time" in s0 ? s0.time : "08:00") || at !== initialAt
     || day !== (s0.type === "monthly" ? s0.day : 1) || minutes !== (s0.type === "interval" ? s0.minutes : 120)
+    || (type !== "once" && until.trim() !== (s0.type !== "once" && s0.until ? s0.until : ""))
     || [...weekdays].sort().join() !== [...(s0.type === "daily" && s0.weekdays || [1,2,3,4,5,6,7])].sort().join();
   const close = useDraftClose(dirty, busy, onClose);
   const loadLatest = (fresh: ScheduledTask) => {
@@ -195,6 +204,7 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
     setWeekdays(cs.type === "daily" && cs.weekdays ? cs.weekdays : [1, 2, 3, 4, 5, 6, 7]);
     setDay(cs.type === "monthly" ? cs.day : 1);
     setMinutes(cs.type === "interval" ? cs.minutes : 120);
+    setUntil(cs.type !== "once" && cs.until ? cs.until : "");
     setInitialAt(freshAt);
     setAt(freshAt);
     setLatest(null);
@@ -271,6 +281,15 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
           </div>
         )}
         {type === "once" && <input className="input" type="datetime-local" aria-label={t("时间")} value={at} onChange={(e) => setAt(e.target.value)} style={{ width: 240, marginBottom: 14 }} />}
+        {type !== "once" && (
+          <label className="field">
+            <span>{t("结束日期（可选）")}</span>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input className="input" type="date" value={until} onChange={(e) => setUntil(e.target.value)} style={{ width: 180 }} />
+              {until && <button type="button" className="btn ghost sm" onClick={() => setUntil("")}>{t("清除")}</button>}
+            </div>
+          </label>
+        )}
         <div className="hint" style={{ marginBottom: 12, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span>{t("执行时区：{tz}", { tz: timeZone })}</span>
           {browserTz && timeZone !== browserTz && (

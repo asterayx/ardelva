@@ -10,17 +10,21 @@ import "katex/dist/katex.min.css";
 import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
 import { shellPrint } from "../lib/shell";
-import { NotesAPI, type NoteMeta } from "../lib/notes";
-import { printableMarkdown, withTitle } from "../../src/notes/print";
+import { NotesAPI, baseName, type NoteMeta } from "../lib/notes";
+import { printableMarkdown, withTitle, type QueryBlockLang } from "../../src/notes/print";
+import { PRIORITY_SIGN, runTaskQuery, type NoteTask } from "../../src/notes/todo";
+import { pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "../../src/notes/pages";
+import { parseFrontmatterEntries, splitFrontmatterBlock, type PropValue } from "../../src/notes/properties";
 import { brandFontIsSerif, brandFontStack, type HeaderSlot, type PrintBrand } from "../../src/notes/brand";
 import { printSelection } from "../lib/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
+import { remarkCjkAutolink } from "../markdown/cjkAutolink";
 import { remarkSafeHtml } from "../markdown/safeHtml";
 import { renderMermaidImageUrl } from "../markdown/mermaid";
 import { extractSvgDimensions, safeMediaHref, svgToDataUrl, type SafeAlign } from "../../src/notes/safeHtml";
-import { locale, t as tr } from "../lib/i18n";
+import { lang as uiLang, locale, t as tr } from "../lib/i18n";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
 // 浏览器自己的页眉页脚（网址、日期）要在打印窗口里关掉（Chrome：「更多设置 → 页眉和页脚」；Safari 默认没有）。
@@ -190,7 +194,54 @@ async function loadNote(id: string): Promise<{ md: string; title: string; path: 
   const paths = all.map((n) => n.path);
   const read = async (p: string) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; };
   const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id, n.path).catch(() => null) : null; };
-  const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image, view: spec => Tables.view(spec) });
+  const todayStr = today();
+  const en = uiLang === "en";
+  let tasksPromise: Promise<{ today: string; tasks: (NoteTask & { path: string })[] } | null> | null = null;
+  let pagesPromise: Promise<{ today: string; exclude: string[]; pages: PageEntry[] } | null> | null = null;
+  const fm = splitFrontmatterBlock(content);
+  const selfProps: Record<string, PropValue> = fm
+    ? Object.fromEntries(
+      parseFrontmatterEntries(fm.fm)
+        .filter((e): e is { kind: "prop"; prop: { key: string; type: never; value: PropValue } } => e.kind === "prop")
+        .map((e) => [e.prop.key, e.prop.value]),
+    )
+    : {};
+  const query = async (kind: QueryBlockLang, body: string): Promise<string | null> => {
+    const src = body.trim();
+    if (kind === "tasks") {
+      tasksPromise ??= api<{ today: string; tasks: (NoteTask & { path: string })[] }>("GET", "/notes/tasks?all=1").catch(() => null);
+      const data = await tasksPromise;
+      if (!data) return null;
+      const r = runTaskQuery(data.tasks, src, data.today || todayStr);
+      if (!r.tasks.length) return en ? "*(No matching tasks)*" : "*（没有符合条件的待办）*";
+      const shown = r.tasks.slice(0, 200);
+      const lines = shown.map((tk) => {
+        const mark = tk.done ? "x" : tk.cancelled ? "-" : " ";
+        const due = tk.due ? ` 📅 ${tk.due}` : "";
+        const prio = tk.priority ? ` ${PRIORITY_SIGN[tk.priority]}` : "";
+        const from = tk.path !== note.path ? ` — ${baseName(tk.path)}` : "";
+        return `- [${mark}] ${tk.text}${due}${prio}${from}`;
+      });
+      if (r.total > shown.length) {
+        lines.push(en ? `…${r.total} tasks in total, showing first ${shown.length}` : `…共 ${r.total} 条，仅展示前 ${shown.length} 条`);
+      }
+      return lines.join("\n");
+    }
+    if (kind === "pages") {
+      pagesPromise ??= api<{ today: string; exclude: string[]; pages: PageEntry[] }>("GET", "/notes/pages").catch(() => null);
+      const data = await pagesPromise;
+      if (!data) return null;
+      const r = runPageQuery(data.pages, parsePageQuery(src), {
+        today: data.today || todayStr,
+        exclude: data.exclude,
+        self: { path: note.path, props: selfProps },
+      });
+      if (!r.pages.length) return en ? "*(No matching pages)*" : "*（没有符合条件的页面）*";
+      return pageResultText(r, en ? "en" : "zh");
+    }
+    return null;
+  };
+  const md = await printableMarkdown(content, note.path, { paths, today: todayStr, read, image, view: spec => Tables.view(spec), query });
   const t = withTitle(md, note.path);
   // 设置里的品牌（读不到时照常导出，只是不加品牌）；Logo 下载成 blob 地址
   return { md: t.md, title: t.title, path: note.path, updated: note.mtime, brand:null };
@@ -357,10 +408,23 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
     return () => { live = false; };
   }, [state, paged]);
 
+  const goBack = () => {
+    const q = new URLSearchParams(window.location.search);
+    const org = q.get("org");
+    const space = q.get("space");
+    if (org && space) {
+      const params = new URLSearchParams({ org, space });
+      if (id) params.set("item", id);
+      location.assign(`/spaces?${params.toString()}`);
+      return;
+    }
+    location.assign(id ? `/notes/${encodeURIComponent(id)}` : "/notes");
+  };
+
   return (
     <div className="print-shell">
       <div className="print-bar">
-        <button className="btn ghost sm" onClick={() => (history.length > 1 ? history.back() : location.assign(`/notes/${id}`))}><ArrowLeft size={15} />{tr("返回")}</button>
+        <button className="btn ghost sm" onClick={goBack}><ArrowLeft size={15} />{tr("返回")}</button>
         <div className="print-bar-title">{state?.title ?? tr("导出 PDF")}</div>
         {choices.length>0 && <select className="select" style={{width:"auto",maxWidth:"32vw"}} aria-label={tr("品牌模板")}
           value={new URLSearchParams(location.search).get("brand") ?? "auto"}
@@ -385,7 +449,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       {state && !paged && (
         <div ref={source} className="print-doc print-source" aria-hidden>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkSafeHtml]}
+            remarkPlugins={[remarkGfm, remarkCjkAutolink, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkSafeHtml]}
             rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
             components={components}
             urlTransform={(url) => (url.startsWith("blob:") ? url : /^data:image\//i.test(url.trim()) ? safeMediaHref(url) ?? "" : defaultUrlTransform(url))}

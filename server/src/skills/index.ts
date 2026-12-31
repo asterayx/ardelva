@@ -164,6 +164,12 @@ export class SkillsService {
   /// 技能文件夹（按账号语言；规则见 notes/lang.ts 的 localName）
   dir(): string { return this.d.notes.folder?.("skills") ?? SKILLS_DIR; }
 
+  private inferBuiltinSource(folder: string): string | null {
+    const key = pathKey(folder);
+    const match = BUILTIN_SKILLS.find((b) => Object.values(b.folder).some((f) => pathKey(f) === key));
+    return match ? BUILTIN_PREFIX + match.id : null;
+  }
+
   list(): SkillInfo[] {
     const dir = this.dir();
     const entries = this.d.notes.entriesUnder(dir);
@@ -178,7 +184,7 @@ export class SkillsService {
       out.push({
         folder, name: h.name || folder, description: h.description.slice(0, MAX_DESCRIPTION), path: e.path, id: e.id,
         files: inside.length, size: inside.reduce((a, x) => a + (x.size || 0), 0), mtime: Math.max(...inside.map((x) => x.mtime)),
-        source: src.get(pathKey(folder)) ?? null,
+        source: src.get(pathKey(folder)) ?? this.inferBuiltinSource(folder),
       });
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -455,7 +461,7 @@ export class SkillsService {
 
   /// 按原来的来源重新导入
   async update(folder: string, device: string | null): Promise<ImportResult> {
-    const src = this.sources().get(pathKey(folder));
+    const src = this.sources().get(pathKey(folder)) ?? this.inferBuiltinSource(folder);
     if (src?.startsWith(BUILTIN_PREFIX)) return this.addBuiltin(src.slice(BUILTIN_PREFIX.length), device);
     if (!src || !src.startsWith("https://github.com/")) throw new SkillError("这个技能不是从 GitHub 导入的，请重新上传");
     return this.importGitHub(src, device);

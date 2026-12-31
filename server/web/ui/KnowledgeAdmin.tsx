@@ -18,14 +18,21 @@ const tplName = (n: NoteMeta, folder: string) => n.path.slice(folder.length + 1)
 export function TemplatesPage({ menu }: { menu: ReactNode }) {
   const [settings] = useNoteSettings();
   const notesMap = useNotes((s) => s.notes);
+  const notesVersion = useNotes((s) => s.version);
   const loaded = useNotes((s) => s.loaded);
   const types = usePages((s) => s.types);
   const [, navigate] = useLocation();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
-  useEffect(() => { void usePages.getState().refresh().catch(() => undefined); }, [notesMap]);
+  useEffect(() => {
+    if (!useNotes.getState().loaded) void useNotes.getState().refresh();
+    if (!usePages.getState().loaded) void usePages.getState().refresh().catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    const timer = setTimeout(() => void usePages.getState().refresh().catch(() => undefined), 150);
+    return () => clearTimeout(timer);
+  }, [notesVersion]);
 
   const list = useMemo(() => templatesIn(Object.values(notesMap).filter((n) => !n.deleted), settings), [notesMap, settings]);
   const typeOf = (n: NoteMeta) => types.find((x) => x.template?.toLowerCase() === n.path.toLowerCase()) ?? null;

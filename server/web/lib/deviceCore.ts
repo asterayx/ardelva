@@ -428,8 +428,9 @@ export async function executeLocalCore(
     return { response, events };
   } catch (e) {
     failed = true;
-    // Replaying the whole request could charge for a second model/search call.
-    if (apps && e instanceof StaleSnapshot) {
+    // Replaying a mutating/billable request could charge for a second model/search call;
+    // read-only GET requests can safely rethrow StaleSnapshot to auto-retry in withLibrary.
+    if (apps && (init.method ?? "GET").toUpperCase() !== "GET" && e instanceof StaleSnapshot) {
       response = Response.json({ error: "本地表格已改变，请重新选择" }, { status: 409 });
       return { response, events: [] };
     }

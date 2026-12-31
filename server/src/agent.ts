@@ -57,7 +57,7 @@ import {
   type PushDevice,
   type PushKind,
 } from "./push";
-import { completeText } from "./llm";
+import { completeText, LLMError } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { runStats, summarySince } from "./runStats";
 import { statsPeriod } from "./calendar/time";
@@ -93,7 +93,7 @@ import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef }
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService, type CallNotesJob, type CallNotesResult } from "./meetings";
 import { hydrateQuote, refreshQuote } from "./tables/rates";
 import { usesQuote } from "./tables/special";
-import { TablesService } from "./tables";
+import { TablesService, localTableTools } from "./tables";
 import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
@@ -308,7 +308,7 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.localLibrary
           ? (run.localLibraryId ? localNoteTools(this.getNotes.tools()) : [])
           : this.getNotes.tools()),
-        ...(this.localLibrary ? [] : this.getTables.tools()),
+        ...(this.localLibrary ? localTableTools() : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
         ...(this.localLibrary || this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
@@ -459,6 +459,7 @@ export class UserAgent extends DurableObject<Env> {
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/meetings/`,
       notes: this.notes,
+      localLibrary: () => this.localLibrary,
       settings: () => noteSettings(this.store.config().settings),
       timeZone: () => this.timeZone(),
       transcribe: (audio, type, hints, signal, context) => {
@@ -3120,6 +3121,11 @@ export class UserAgent extends DurableObject<Env> {
         });
       } catch (error) {
         if (error instanceof AppError || error instanceof ReplicaError) return fail(error.message, error.status);
+        if (error instanceof AssistError) return error.code ? json({ code: error.code, error: error.message }, error.status) : fail(error.message, error.status);
+        if (error instanceof LLMError) {
+          const status = error.status === 429 ? 429 : error.status >= 400 && error.status < 500 ? 422 : 502;
+          return fail(error.message ? `模型请求失败（${error.message}），请检查模型配置或稍后重试` : "模型请求失败，请检查模型配置或稍后重试", status);
+        }
         throw error;
       }
     }

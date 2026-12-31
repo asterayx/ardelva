@@ -26,6 +26,9 @@ let beforeReset: (() => Promise<void>) | undefined;
 export function onSessionEnd(fn: () => Promise<void>) { beforeReset = fn; }
 export async function finishSession() { await beforeReset?.(); }
 
+const freshConversations = new Set<string>();
+export function markFreshConversation(id: string) { freshConversations.add(id); }
+
 export const auth = {
   // 已加载的页面始终使用登录时的身份，不能在旧任务里读到另一标签页的新令牌。
   get userId(): string { return identity?.userId ?? ""; },
@@ -55,7 +58,7 @@ export const auth = {
     }
     const previous = storedToken();
     const res = await fetch("/api/me", {cache:"no-store", credentials:"same-origin", redirect:"error",
-      headers:{authorization:"Bearer " + token, "x-ardelva-browser":"1"}});
+      headers:{authorization:"Bearer " + token, "x-ardelva-browser":"1", "x-ardelva-lang": lang}});
     if (!res.ok) throw new APIError((await res.json().catch(()=>null))?.error || String(res.status), res.status);
     const me = await res.json();
     if (previous && storedToken() === previous) localStorage.removeItem(TOKEN_KEY);
@@ -63,6 +66,7 @@ export const auth = {
   },
   clear() {
     if (this.changed()) return;
+    freshConversations.clear();
     try {
       for (const key of Object.keys(sessionStorage)) {
         if (key.startsWith("space-draft:")) sessionStorage.removeItem(key);
@@ -335,7 +339,7 @@ export const API = {
   /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
   trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
-  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false, waitForTurn?: () => Promise<void>): Promise<Receipt> => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string, recovered?: (messages: ChatMessage[], run: RunRecord | null) => void, retry = false, waitForTurn?: () => Promise<void>, fresh = false): Promise<Receipt> => {
     const owner = auth.userId, library = auth.localLibraryId;
     const checkOwner = () => {
       if (auth.changed() || owner !== auth.userId || library !== auth.localLibraryId) throw new APIError(t("请重新登录"), 401);
@@ -365,7 +369,8 @@ export const API = {
       checkOwner();
     }
     if (auth.localLibrary) {
-      const folder = message.context?.folder ?? (await API.conversation(id).catch(() => null))?.conversation.subject;
+      const isFresh = fresh || freshConversations.has(id);
+      const folder = message.context?.folder ?? (isFresh ? undefined : (await API.conversation(id).catch(() => null))?.conversation.subject);
       checkOwner();
       if (folder && (message.context?.folder || "kind" in folder && folder.kind === "folder")) {
         const data = await api<{text:string}>("GET", "/notes/_folder?id=" + encodeURIComponent(folder.id));
@@ -394,7 +399,9 @@ export const API = {
         if (receipt) return receipt;
       }
       try {
-        return await deliver(id, message.id, post, lookup);
+        const receipt = await deliver(id, message.id, post, lookup);
+        freshConversations.delete(id);
+        return receipt;
       } catch (e) {
         if (waitForTurn && e instanceof APIError && e.status === 409 && e.code === "conversation_busy") {
           busy = true;

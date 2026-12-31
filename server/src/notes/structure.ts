@@ -36,13 +36,15 @@ interface Line { text: string; from: number; to: number }
 function splitLines(md: string): Line[] {
   const out: Line[] = [];
   let from = 0;
-  for (const text of md.split("\n")) {
+  for (const raw of md.split("\n")) {
+    const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     out.push({ text, from, to: from + text.length });
-    from += text.length + 1;
+    from += raw.length + 1;
   }
   return out;
 }
 
+const FM_DELIM = /^---[ \t]*$/;
 const HEADING = /^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 const FENCE = /^\s*(```|~~~)/;
 const LIST = /^(\s*)([-*+]|\d+[.)])[ \t]+/;
@@ -56,8 +58,8 @@ export function parseStructure(md: string): NoteStructure {
   const headings: Heading[] = [];
   const blocks: Block[] = [];
   let i = 0;
-  if (lines[0]?.text === "---") {
-    for (i = 1; i < lines.length && lines[i].text !== "---"; i++);
+  if (lines[0] && FM_DELIM.test(lines[0].text)) {
+    for (i = 1; i < lines.length && !FM_DELIM.test(lines[i].text); i++);
     i = i < lines.length ? i + 1 : 0;
   }
   let cur: { kind: Block["kind"]; start: number; end: number; indent: number } | null = null;
@@ -147,7 +149,7 @@ export function extractSubpath(md: string, sub: string | undefined): string | nu
   const { heading, block } = parseSubpath(sub);
   if (block) return findBlock(md, block)?.text ?? null;
   if (heading) return findSection(md, heading)?.text ?? null;
-  const fm = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(md);
+  const fm = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(\r?\n|$)/.exec(md);
   return fm ? md.slice(fm[0].length).replace(/^\s+/, "") : md;
 }
 

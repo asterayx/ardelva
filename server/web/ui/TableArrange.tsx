@@ -1,16 +1,16 @@
 import {useState,type PointerEvent as ReactPointer} from "react";
-import {ArrowUp,ArrowDown,ArrowLeft,ArrowRight,Move,Maximize2,Pin,PinOff,Plus,Trash2} from "lucide-react";
-import {Tables,type TableMeta,type Column,type RowOut} from "../lib/tables";
+import {ArrowUp,ArrowDown,ArrowLeft,ArrowRight,Copy,Move,Maximize2,Pin,PinOff,Plus,Trash2} from "lucide-react";
+import {isReadOnlyColumn,Tables,type TableMeta,type Column,type RowOut} from "../lib/tables";
 import {Modal,errorText,toast,useContextMenu,type MenuItem} from "./common";
 import {t} from "../lib/i18n";
 
 type Axis="row"|"column";
 type Destination={title:string;max:number;run:(n:number)=>void};
 export type Drop=(axis:Axis,from:number,to:number,after:boolean)=>void;
-export function useArrange({id,table,columns,rows,total,selected,ordered,open,remove,inserted,refresh,setMeta,pinnedRows,onTogglePinRow}:{
+export function useArrange({id,table,columns,rows,total,selected,ordered,open,remove,inserted,refresh,setMeta,pinnedRows,onTogglePinRow,onUndo}:{
   id:string;table:TableMeta|null;columns:Column[];rows:RowOut[];total:number;selected:Set<string>;ordered:boolean;
   open:(id:string)=>void;remove:(ids:Set<string>)=>void;inserted:(id:string)=>void;refresh:()=>void;setMeta:(m:TableMeta)=>void;
-  pinnedRows?:ReadonlySet<string>;onTogglePinRow?:(rowId:string)=>void;
+  pinnedRows?:ReadonlySet<string>;onTogglePinRow?:(rowId:string)=>void;onUndo?:(logIds?:number[])=>void;
 }){
   const menu=useContextMenu();
   const [target,setTarget]=useState<Destination>();
@@ -30,8 +30,23 @@ export function useArrange({id,table,columns,rows,total,selected,ordered,open,re
   };
   const insert=(anchor:string,below:boolean,count:number)=>void run(async()=>{
     const result=await Tables.insert(id,Array.from({length:count},()=>({})),below?anchor:null,below?undefined:anchor);
+    onUndo?.(result.logIds);
     inserted(result.rows[0].id);
   });
+  const duplicateRow=(row:RowOut)=>{
+    if(!table)return;
+    const copied:Record<string,unknown>={};
+    for(const c of table.columns){
+      if(isReadOnlyColumn(c))continue;
+      const v=row.values[c.id];
+      if(v!==undefined&&v!==null)copied[c.id]=Array.isArray(v)?[...v]:v;
+    }
+    void run(async()=>{
+      const result=await Tables.insert(id,[copied],row.id);
+      onUndo?.(result.logIds);
+      if(result.rows[0])inserted(result.rows[0].id);
+    });
+  };
   const rowMenu=(el:HTMLElement,i:number)=>{
     const row=rows[i],ids=rowIds(i);
     const first=rows.findIndex(r=>r.id===ids[0]),last=rows.findIndex(r=>r.id===ids.at(-1));
@@ -39,6 +54,7 @@ export function useArrange({id,table,columns,rows,total,selected,ordered,open,re
     const isPinned=!!pinnedRows?.has(row.id);
     menu.open(el,[
       {label:t("展开这一行"),icon:Maximize2,run:()=>open(row.id)},
+      {label:t("复制行"),icon:Copy,run:()=>duplicateRow(row)},
       ...(onTogglePinRow?[{label:isPinned?t("取消锁定这一行"):t("锁定这一行"),icon:isPinned?PinOff:Pin,run:()=>onTogglePinRow(row.id)}]:[]),
       ...(!ordered?[{heading:t("请先清除排序、筛选和搜索")}]:[]),
       {label:size===1?t("在上方插入行"):t("在上方插入 {n} 行",{n:size}),disabled:!ordered||size>1000,icon:Plus,run:()=>insert(ids[0],false,size)},

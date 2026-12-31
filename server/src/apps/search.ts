@@ -1,6 +1,6 @@
 import { DEFAULT_SEARCH_MCP, defaultSearchMCPEnabled, usesDefaultSearch } from "../defaults";
 import type { UserConfig, ServiceConfig } from "../protocol";
-import { MCPClient } from "../tools/mcp";
+import { getCachedMCPClient } from "../tools/parallel";
 import { webSearch, type SearchHit } from "../tools/search";
 import { fetchSignal, pickService } from "../tools/util";
 import { AppError, check } from "./index";
@@ -25,7 +25,7 @@ export async function searchLeads(cfg:UserConfig, query:string,
         baseURL:"",model:"",language:"",extraHeaders:parallel?preset.headers:""};
       return (await webSearch(config,parallel?await secret("mcp."+preset.id):key!,query,10,signal)).hits;
     }
-    const client=new MCPClient(preset,await secret("mcp."+preset.id));
+    const client=await getCachedMCPClient(preset,await secret("mcp."+preset.id));
     const result=await client.callTool("web_search_exa",{query,numResults:10},fetchSignal(signal,30000));
     if(result.isError)throw Error();
     const hits:SearchHit[]=[];

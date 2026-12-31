@@ -85,6 +85,7 @@
 .call-card h4 { font-family: var(--serif); font-weight: 600; font-size: var(--fs-xl); margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
 .call-card .detail { font-family: var(--mono); font-size: var(--fs-sm); white-space: pre-wrap; word-break: break-word; color: var(--ink-2); background: var(--code-bg); border-radius: var(--r-md); padding: 8px 12px; margin: 10px 0 12px; max-height: 220px; overflow: auto; }
 .call-card .actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.call-card.approval-batch { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; }
 .question-options { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .question-opt {
   display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;

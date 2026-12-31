@@ -315,11 +315,11 @@ export const newMessage = (role: Role, init: Partial<ChatMessage> = {}): ChatMes
 
 export type Schedule =
   | { type: "once"; at: number }
-  /// weekdays：1 = 周一 … 7 = 周日；不填为每天
-  | { type: "daily"; time: string; weekdays?: number[] | null }
-  | { type: "monthly"; day: number; time: string }
+  /// weekdays：1 = 周一 … 7 = 周日；不填为每天；until：可选结束日期（YYYY-MM-DD，含当天）
+  | { type: "daily"; time: string; weekdays?: number[] | null; until?: string | null }
+  | { type: "monthly"; day: number; time: string; until?: string | null }
   /// 每隔多少分钟（最少 30）
-  | { type: "interval"; minutes: number };
+  | { type: "interval"; minutes: number; until?: string | null };
 
 export interface ScheduledTask {
   /** Monotonic task snapshot, absent on legacy rows. */

@@ -75,7 +75,10 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
     redirect: "follow",
     signal: fetchSignal(signal, 30_000),
   });
-  if (resp.status < 200 || resp.status >= 400) throw new ToolError(`网页返回 HTTP ${resp.status}`);
+  if (resp.status < 200 || resp.status >= 400) {
+    await resp.body?.cancel().catch(() => undefined);
+    throw new ToolError(`网页返回 HTTP ${resp.status}`);
+  }
   const ctype = resp.headers.get("Content-Type") ?? "";
   const data = await readCapped(resp, MAX_PAGE_BYTES);
   if (isPDF(data)) return pdfPage(url, data, docs);
@@ -330,11 +333,40 @@ export async function readWebPage(url: URL, config: UserConfig, ctx: PageContext
   return { title, content, source };
 }
 
+/// 默认未配置 Key 的 Jina Reader 触发 401/429 后冷却 10 分钟，期间自动降级到本机提取
+const JINA_COOLDOWN_MS = 10 * 60_000;
+let jinaCooldownUntil = 0;
+
+export function resetJinaCooldown() {
+  jinaCooldownUntil = 0;
+}
+
+export function clearPageCache() {
+  pageCache.clear();
+}
+
 async function loadWebPage(url: URL, config: UserConfig, ctx: PageContext, engine?: string): Promise<Page> {
   const cfg = pickService(config, "extract", engine);
   return cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${url}`, async () => {
+    const readLocal = async () => {
+      await ctx.beforeSend?.();
+      return withApiLabel({ kind: "extract", service: "本机提取" }, () => localExtract(url, ctx.signal, ctx.docDeps?.()));
+    };
     const read = async (s: ServiceConfig | undefined) => {
       const key = s ? await getSecret(ctx, `service.${s.id}`) : "";
+      if (!engine && s?.kind === "jinaReader" && !key) {
+        if (Date.now() < jinaCooldownUntil) return readLocal();
+        await ctx.beforeSend?.();
+        try {
+          return await withApiLabel({ kind: "extract", service: s.name }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
+        } catch (e) {
+          if (!ctx.signal.aborted && /\bHTTP (?:401|429)\b/.test((e as Error)?.message ?? String(e))) {
+            jinaCooldownUntil = Date.now() + JINA_COOLDOWN_MS;
+            return readLocal();
+          }
+          throw e;
+        }
+      }
       await ctx.beforeSend?.();
       return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
     };

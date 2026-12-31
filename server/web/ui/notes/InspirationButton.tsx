@@ -38,7 +38,7 @@ export function LegacyTranslateLink() {
     });
     return () => { active = false; };
   }, [navigate]);
-  return null;
+  return <div className="empty page-loading">{t("正在跳转…")}</div>;
 }
 
 export function InspirationButton({ mobile = false }: { mobile?: boolean }) {

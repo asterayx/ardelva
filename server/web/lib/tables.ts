@@ -5,19 +5,38 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, libraryFetch, APIError, saveBlob } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, FormulaSuggestion, PublicFormField, PublicFormView, QueryResult, RollupFn, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, FormulaSuggestion, PublicFormField, PublicFormView, QueryResult as BaseQueryResult, RollupFn, RowLogEntry, RowOut, RowSuggestionView, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
 export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
-export type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, LookupConfig, PublicFormField, PublicFormView, QueryResult, RollupConfig, RollupFn, RowOut, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export type { AutomationAction, AutomationLogEntry, AutomationTrigger, Column, ColumnAiConfig, ColumnSummaryValue, ColumnType, Choice, CondColor, CondFormatRule, DashboardChart, FilterGroup, FormFieldConfig, LookupConfig, PublicFormField, PublicFormView, RollupConfig, RollupFn, RowOut, SummaryFn, TableAutomation, TableFormConfig, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, FormulaSuggestion } from "../../src/tables/types";
+export type QueryResult = BaseQueryResult & { tableRows?: number };
 export { COND_COLORS, ROLLUP_FNS, SUMMARY_FNS, isReadOnlyColumn, layouts } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
-/// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
-export const useTablesVersion = create<{ list: number; tables: Record<string, number>; bump(id: string | null): void }>((set) => ({
+/// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容；seq / tableSeq 记录最新已知的 tablesSeq
+export const useTablesVersion = create<{
+  list: number;
+  tables: Record<string, number>;
+  seq: number;
+  tableSeq: Record<string, number>;
+  bump(id: string | null, tablesSeq?: number): void;
+}>((set) => ({
   list: 0,
   tables: {},
-  bump: (id) => set((s) => (id ? { list: s.list + 1, tables: { ...s.tables, [id]: (s.tables[id] ?? 0) + 1 } } : { list: s.list + 1 })),
+  seq: 0,
+  tableSeq: {},
+  bump: (id, tablesSeq) =>
+    set((s) => {
+      const nextSeq = typeof tablesSeq === "number" && tablesSeq > s.seq ? tablesSeq : s.seq;
+      const nextTableSeq =
+        id && typeof tablesSeq === "number" && tablesSeq > (s.tableSeq[id] ?? 0)
+          ? { ...s.tableSeq, [id]: tablesSeq }
+          : s.tableSeq;
+      return id
+        ? { list: s.list + 1, tables: { ...s.tables, [id]: (s.tables[id] ?? 0) + 1 }, seq: nextSeq, tableSeq: nextTableSeq }
+        : { list: s.list + 1, seq: nextSeq, tableSeq: nextTableSeq };
+    }),
 }));
 
 // Only library navigation groups sheets. App bindings and relation pickers need every table.
@@ -102,7 +121,8 @@ export const Tables = {
   acceptSuggestion: (id: string, sid: string) => api<{ row: RowOut }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/accept`),
   rejectSuggestion: (id: string, sid: string) => api<{ ok: boolean }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/reject`),
   /// 声明式 view 块
-  view: (spec: ViewSpecV1, offset = 0) => api<ViewResultV1>("POST", "/tables/view", { spec, page: { offset } }),
+  view: (spec: ViewSpecV1 | (ViewSpecV1 & { query: ViewSpecV1["query"] & { search?: string } }), offset = 0) =>
+    api<ViewResultV1>("POST", "/tables/view", { spec, page: { offset } }),
   /// 笔记里的 Markdown 表格转成表格（第一行是列名）
   fromMarkdown: (name: string, markdown: string) => api<TableMeta>("POST", "/tables/from-markdown", { name, markdown }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
@@ -116,6 +136,7 @@ export const Tables = {
   moveBook:(id:string,folder:string)=>api<TableMeta>("PATCH", `/tables/${enc(id)}/folder`, {folder}),
   renameBook: (id:string,name:string) => api<TableMeta>("PATCH", `/tables/${enc(id)}/workbook`, {name}),
   remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
+  purge: (id: string) => api<{ ok: true }>("DELETE", `/tables/${enc(id)}?permanent=1`),
   restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
   query: (id: string, b: { view?: string; filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[]; summaries?: Record<string, SummaryFn> }) =>
     api<QueryResult & {seq:number}>("POST", `/tables/${enc(id)}/query`, b),

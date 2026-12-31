@@ -258,4 +258,13 @@ export const editor: Record<string, string> = {
   "粘贴后的表格超过单篇笔记 1 MB 上限，未写入": "Pasted table would exceed the 1 MB note limit and was not inserted",
   "正文已有新编辑，请用 ⌘Z 撤销": "Document has newer edits; use ⌘Z to undo",
   "目标笔记已变化，请重新扫描后再转链接": "Target note changed; please rescan before linking",
+  "当前值无法转换为{type}，已保留原值": "Couldn't convert value to {type}; kept original value",
+  "请输入有效数字": "Enter a valid number",
+  "type 可设为「会议」（开启录音转写）、「手帐」、「日程」、「项目」、「人」等；正文中输入的 #标签 也会在「标签」页中汇总。": "Set type to “meeting” (enables recording & transcription), “journal”, “schedule”, “project”, “person”, etc. #tags written in the body also appear on the Tags tab.",
+  "返回属性面板": "Back to properties",
+  "跳回正文中的引用": "Jump back to reference",
+  "选择到期日": "Choose due date",
+  "自定义日期": "Custom date",
+  "请先将光标放在待办或正文行上": "Place the cursor on a task or body line first",
+  "结束日期（可选）": "End date (optional)",
 };

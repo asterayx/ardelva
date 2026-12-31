@@ -199,13 +199,17 @@ function cleanViewFilter(f: ViewFilter): ViewFilter | null {
   return { column: f.column, op: f.op, value: f.value };
 }
 
+export type DashboardViewSpec = ViewSpecV1 & {
+  query: ViewSpecV1["query"] & { search?: string };
+};
+
 export function dashboardChartToViewSpec(
   tableId: string,
   viewId: string | undefined,
   chart: DashboardChart,
   columns: Column[],
-  local?: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any" },
-): ViewSpecV1 {
+  local?: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; search?: string },
+): DashboardViewSpec {
   const gCol = columns.find((c) => c.id === chart.groupBy);
   const isDate = gCol?.type === "date";
   const cleanFilters = (local?.filters ?? []).map(cleanViewFilter).filter((x): x is ViewFilter => !!x);
@@ -215,6 +219,7 @@ export function dashboardChartToViewSpec(
       filters: (g.filters ?? []).map(cleanViewFilter).filter((x): x is ViewFilter => !!x),
     }))
     .filter((g) => g.filters.length > 0);
+  const trimmedSearch = local?.search?.trim();
   return {
     version: 1,
     source: { kind: "table", tableId, ...(viewId ? { viewId } : {}) },
@@ -234,6 +239,7 @@ export function dashboardChartToViewSpec(
       ...(cleanFilters.length ? { filters: cleanFilters } : {}),
       ...(cleanGroups.length ? { filterGroups: cleanGroups } : {}),
       ...(local?.match && (cleanFilters.length || cleanGroups.length) ? { match: local.match } : {}),
+      ...(trimmedSearch ? { search: trimmedSearch } : {}),
     },
     presentation: { kind: "chart", chartType: chart.chartType },
   };

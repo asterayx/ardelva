@@ -7,6 +7,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
+import { remarkCjkAutolink } from "../markdown/cjkAutolink";
 import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import type {
   ShareContent,
@@ -54,7 +55,7 @@ const SharedMermaid = memo(function SharedMermaid({ code }: { code: string }) {
 
 // ReactMarkdown 的 remarkPlugins 与 components 必须保持稳定引用：
 // 若内联创建 components，每次父组件重渲染都会让 pre 换新函数身份，导致 SharedMermaid 反复卸载重挂、高度塌陷抖动。
-const SHARED_REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
+const SHARED_REMARK_PLUGINS = [remarkGfm, remarkCjkAutolink, remarkCjkFriendly];
 const SHARED_MD_COMPONENTS: Components = {
   a: ({ children }) => <span>{children}</span>,
   img: ({ alt }) => <span className="muted">〔{alt || t("图片")}〕</span>,
@@ -127,6 +128,29 @@ export function ShareDialog({ target, close }: { target?: Source; close: () => v
   );
 }
 
+type ExpiryPreset = "0" | "1" | "7" | "30" | "custom";
+const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
+
+function splitLocalExpiry(ts: number) {
+  const d = new Date(ts || Date.now() + 86400000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    hour: pad(d.getHours()),
+    minute: pad(d.getMinutes()),
+  };
+}
+
+function parseLocalExpiry(dateStr: string, hourStr: string, minStr: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return 0;
+  const y = Number(m[1]), mo = Number(m[2]), da = Number(m[3]);
+  const d = new Date(y, mo - 1, da, Number(hourStr), Number(minStr), 0, 0);
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) return 0;
+  return d.getTime();
+}
+
 function Policy({
   nativeCopy,
   expires,
@@ -143,25 +167,88 @@ function Policy({
   locked?: boolean;
 }) {
   const { copy, result } = useCopyFeedback();
-  const local = new Date(expires);
-  const value = expires ? new Date(expires - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  const [preset, setPreset] = useState<ExpiryPreset>(() => (expires ? "custom" : "0"));
+  const initialParts = splitLocalExpiry(expires);
+  const [dateStr, setDateStr] = useState(initialParts.date);
+  const [hourStr, setHourStr] = useState(initialParts.hour);
+  const [minStr, setMinStr] = useState(initialParts.minute);
+  const pickPreset = (next: ExpiryPreset) => {
+    setPreset(next);
+    if (next === "0") {
+      setExpires(0);
+    } else if (next === "custom") {
+      const parts = splitLocalExpiry(expires || Date.now() + 86400000);
+      setDateStr(parts.date);
+      setHourStr(parts.hour);
+      setMinStr(parts.minute);
+      setExpires(parseLocalExpiry(parts.date, parts.hour, parts.minute));
+    } else {
+      const days = Number(next);
+      setExpires(Date.now() + days * 86400000);
+    }
+  };
+  const updateCustom = (d: string, h: string, m: string) => {
+    setDateStr(d);
+    setHourStr(h);
+    setMinStr(m);
+    setExpires(parseLocalExpiry(d, h, m));
+  };
+  const customInvalid = preset === "custom" && !parseLocalExpiry(dateStr, hourStr, minStr);
   return (
     <div className="link-policy">
-      <label>
-        {t("有效期")}
-        <input
-          type="datetime-local"
-          className="input"
-          value={value}
-          onChange={(e) => setExpires(Date.parse(e.target.value) || 0)}
-        />
-      </label>
-      <div className="link-actions">
-        {[0, 1, 7, 30].map((d) => (
-          <button key={d} className="btn sm" onClick={() => setExpires(d ? Date.now() + d * 86400000 : 0)}>
-            {d ? t("{n} 天", { n: d }) : t("永久")}
-          </button>
-        ))}
+      <div className="field">
+        <span>{t("有效期")}</span>
+        <div className="link-actions" role="group" aria-label={t("有效期")}>
+          {(["0", "1", "7", "30", "custom"] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={preset === k}
+              className={`btn sm${preset === k ? " primary" : ""}`}
+              onClick={() => pickPreset(k)}
+            >
+              {k === "0" ? t("永久") : k === "custom" ? t("自定义") : t("{n} 天", { n: Number(k) })}
+            </button>
+          ))}
+        </div>
+        {preset !== "0" && preset !== "custom" && expires > 0 && (
+          <small>{t("到期时间")} {formatTime(expires)}</small>
+        )}
+        {preset === "custom" && (
+          <>
+            <div className="link-expiry-custom">
+              <input
+                type="text"
+                inputMode="numeric"
+                className="input mono"
+                aria-label={t("到期日期")}
+                aria-invalid={customInvalid || undefined}
+                placeholder="YYYY-MM-DD"
+                maxLength={10}
+                value={dateStr}
+                onChange={(e) => updateCustom(e.target.value, hourStr, minStr)}
+              />
+              <select
+                className="select"
+                aria-label={t("小时")}
+                value={hourStr}
+                onChange={(e) => updateCustom(dateStr, e.target.value, minStr)}
+              >
+                {HOURS.map((h) => <option key={h} value={h}>{h}</option>)}
+              </select>
+              <span aria-hidden="true">:</span>
+              <select
+                className="select"
+                aria-label={t("分钟")}
+                value={minStr}
+                onChange={(e) => updateCustom(dateStr, hourStr, e.target.value)}
+              >
+                {MINUTES.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            {customInvalid && <small className="error-text" role="alert">{t("请按 YYYY-MM-DD 格式填写日期")}</small>}
+          </>
+        )}
       </div>
       <label>
         {t("访问密码")}

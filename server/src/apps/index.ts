@@ -1,4 +1,5 @@
 import { customerLimit, specialize, fieldKinds, results, type Definition, type Sources, type Binding, type SavedApp } from "./types";
+import { catalogColumns, customerColumns } from "./cases";
 import type { ChatMessage } from "../protocol";
 import type { TablesService } from "../tables";
 import { completeStructured, StructuredValidationError } from "../llm/structured";
@@ -121,14 +122,8 @@ export class LightApps {
     const bindings = def.scenario==="weekly"?[]:input.bindings.map(b => this.binding(b));
     if(def.scenario==="quote" || def.scenario==="leads"){
       check(bindings.length===1,"请绑定一张表格");
-      const {id,fields}=bindings[0];
-      if(fields){
-        const columns=this.deps.tables().get(id)!.columns;
-        const type=(id:string)=>columns.find(c=>c.id===id)?.type;
-        check((!fields.name || type(fields.name)==="text") &&
-          (!fields.value || (fields.value!==fields.name && type(fields.value)===(def.scenario==="quote"?"number":"text"))),
-          def.scenario==="quote"?"产品表需要可见的名称文本列和目录价数字列":"客户表需要可见的客户名称和来源链接文本列");
-      }
+      if(def.scenario==="quote") catalogColumns(this.deps.tables(), bindings[0]);
+      else customerColumns(this.deps.tables(), bindings[0]);
     }
     const id = input.id === undefined ? crypto.randomUUID() : str(input.id);
     const version = input.version ?? 0;

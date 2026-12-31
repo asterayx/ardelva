@@ -38,8 +38,40 @@ export function parseLocalDateTime(s: string, tz: string): number {
 
 export const MIN_INTERVAL = 30;
 
+export type ScheduleWithUntil =
+  | { type: "once"; at: number }
+  | { type: "daily"; time: string; weekdays?: number[] | null; until?: string | null }
+  | { type: "monthly"; day: number; time: string; until?: string | null }
+  | { type: "interval"; minutes: number; until?: string | null };
+
+function parseUntil(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw !== "string") throw new ToolError("结束日期格式应为 YYYY-MM-DD");
+  const s = raw.trim();
+  if (!s) return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) throw new ToolError(`结束日期格式应为 YYYY-MM-DD，收到：${raw}`);
+  const [y, month, d] = m.slice(1, 4).map(Number);
+  const day = new Date(Date.UTC(y, month - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== month - 1 || day.getUTCDate() !== d) {
+    throw new ToolError(`无效的结束日期：${raw}`);
+  }
+  return s;
+}
+
+function untilOf(s: ScheduleWithUntil | Schedule | undefined): string | undefined {
+  if (!s || s.type === "once") return undefined;
+  const u = (s as { until?: string | null }).until;
+  return typeof u === "string" && u.trim() ? u.trim() : undefined;
+}
+
+function localYmd(ms: number, tz: string): string {
+  const p = localParts(ms, tz);
+  return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
+}
+
 /// 校验并规范化
-export function normalizeSchedule(raw: any, tz: string): Schedule {
+export function normalizeSchedule(raw: any, tz: string): ScheduleWithUntil {
   if (!raw || typeof raw !== "object") throw new ToolError("缺少 schedule");
   switch (raw.type) {
     case "once": {
@@ -49,24 +81,27 @@ export function normalizeSchedule(raw: any, tz: string): Schedule {
     }
     case "daily": {
       parseHM(raw.time);
+      const until = parseUntil(raw.until);
       let weekdays: number[] | null = null;
       if (Array.isArray(raw.weekdays) && raw.weekdays.length) {
         weekdays = [...new Set<number>(raw.weekdays.map(Number).filter((n: number) => n >= 1 && n <= 7))].sort();
         if (!weekdays.length) throw new ToolError("weekdays 应为 1-7（1 = 周一）");
         if (weekdays.length === 7) weekdays = null;
       }
-      return { type: "daily", time: raw.time.trim(), weekdays };
+      return { type: "daily", time: raw.time.trim(), weekdays, ...(until ? { until } : {}) };
     }
     case "monthly": {
       parseHM(raw.time);
+      const until = parseUntil(raw.until);
       const day = Math.round(Number(raw.day));
       if (!(day >= 1 && day <= 31)) throw new ToolError("day 应为 1-31");
-      return { type: "monthly", day, time: raw.time.trim() };
+      return { type: "monthly", day, time: raw.time.trim(), ...(until ? { until } : {}) };
     }
     case "interval": {
+      const until = parseUntil(raw.until);
       const minutes = Math.round(Number(raw.minutes));
       if (!(minutes >= MIN_INTERVAL)) throw new ToolError(`间隔最少 ${MIN_INTERVAL} 分钟`);
-      return { type: "interval", minutes };
+      return { type: "interval", minutes, ...(until ? { until } : {}) };
     }
   }
   throw new ToolError(`未知的 schedule.type：${raw.type}（once / daily / monthly / interval）`);
@@ -79,21 +114,29 @@ function validTimeZone(tz?: string | null): string | null {
   try { new Intl.DateTimeFormat("en-US", { timeZone: s }); return s; } catch { return null; }
 }
 
-function canonicalSchedule(s: Schedule | undefined): Schedule | undefined {
-  if (!s || s.type !== "daily") return s;
-  const w = Array.isArray(s.weekdays) && s.weekdays.length
-    ? [...new Set(s.weekdays.map(Number).filter((n) => n >= 1 && n <= 7))].sort()
-    : null;
-  return { type: "daily", time: s.time.trim(), weekdays: !w || w.length === 7 ? null : w };
+function canonicalSchedule(s: ScheduleWithUntil | Schedule | undefined): ScheduleWithUntil | undefined {
+  if (!s) return s;
+  const until = untilOf(s);
+  if (s.type === "daily") {
+    const w = Array.isArray(s.weekdays) && s.weekdays.length
+      ? [...new Set(s.weekdays.map(Number).filter((n) => n >= 1 && n <= 7))].sort()
+      : null;
+    return { type: "daily", time: s.time.trim(), weekdays: !w || w.length === 7 ? null : w, ...(until ? { until } : {}) };
+  }
+  if (s.type === "monthly") return { type: "monthly", day: s.day, time: s.time.trim(), ...(until ? { until } : {}) };
+  if (s.type === "interval") return { type: "interval", minutes: s.minutes, ...(until ? { until } : {}) };
+  return s;
 }
 
 /// 晚于 after 的下一次运行时间；没有下一次时返回 null
-export function nextRun(s: Schedule, after: number, tz: string): number | null {
+export function nextRun(s: ScheduleWithUntil, after: number, tz: string): number | null {
+  let next: number | null = null;
   switch (s.type) {
     case "once":
       return s.at > after ? s.at : null;
     case "interval":
-      return after + Math.max(MIN_INTERVAL, s.minutes) * 60_000;
+      next = after + Math.max(MIN_INTERVAL, s.minutes) * 60_000;
+      break;
     case "daily": {
       const { h, min } = parseHM(s.time);
       const base = localParts(after, tz);
@@ -102,9 +145,9 @@ export function nextRun(s: Schedule, after: number, tz: string): number | null {
         const y = day.getUTCFullYear(), m = day.getUTCMonth() + 1, d = day.getUTCDate();
         if (s.weekdays?.length && !s.weekdays.includes(weekday(y, m, d))) continue;
         const t = zonedTime(y, m, d, h, min, tz);
-        if (t > after) return t;
+        if (t > after) { next = t; break; }
       }
-      return null;
+      break;
     }
     case "monthly": {
       const { h, min } = parseHM(s.time);
@@ -114,26 +157,31 @@ export function nextRun(s: Schedule, after: number, tz: string): number | null {
         const y = first.getUTCFullYear(), m = first.getUTCMonth() + 1;
         const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
         const t = zonedTime(y, m, Math.min(s.day, last), h, min, tz);
-        if (t > after) return t;
+        if (t > after) { next = t; break; }
       }
-      return null;
+      break;
     }
   }
+  const until = untilOf(s);
+  if (next !== null && until && localYmd(next, tz) > until) return null;
+  return next;
 }
 
 const WEEK = ["", "一", "二", "三", "四", "五", "六", "日"];
-export function describeSchedule(s: Schedule, tz: string): string {
+export function describeSchedule(s: ScheduleWithUntil, tz: string): string {
+  const until = untilOf(s);
+  const suffix = until ? `（至 ${until}）` : "";
   switch (s.type) {
     case "once": {
       const p = localParts(s.at, tz);
       return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")} ${String(p.h).padStart(2, "0")}:${String(p.min).padStart(2, "0")} 一次`;
     }
     case "daily":
-      return s.weekdays?.length && s.weekdays.length < 7 ? `每周${s.weekdays.map((w) => WEEK[w]).join("、")} ${s.time}` : `每天 ${s.time}`;
+      return (s.weekdays?.length && s.weekdays.length < 7 ? `每周${s.weekdays.map((w) => WEEK[w]).join("、")} ${s.time}` : `每天 ${s.time}`) + suffix;
     case "monthly":
-      return `每月 ${s.day} 日 ${s.time}`;
+      return `每月 ${s.day} 日 ${s.time}` + suffix;
     case "interval":
-      return s.minutes % 60 === 0 ? `每 ${s.minutes / 60} 小时` : `每 ${s.minutes} 分钟`;
+      return (s.minutes % 60 === 0 ? `每 ${s.minutes / 60} 小时` : `每 ${s.minutes} 分钟`) + suffix;
   }
 }
 
@@ -264,6 +312,8 @@ export class TaskService {
         // 对话里还有任务没结束：过几分钟再试，一天之内都没轮到才放弃。直接关掉的话这次提醒就丢了
         if (!fired && now - t.schedule.at < ONCE_RETRY_WINDOW) t.nextRunAt = now + ONCE_RETRY_MS;
         else { t.enabled = false; t.nextRunAt = null; }
+      } else if (t.nextRunAt === null) {
+        t.enabled = false;
       }
       this.store.saveTask(t);
       if (fired) n++;
@@ -296,8 +346,19 @@ export class TaskService {
         this.store.saveTask(t);
         continue;
       }
-      if (!t.enabled || t.schedule.type === "once" || t.schedule.type === "interval") continue;
+      if (!t.enabled || t.schedule.type === "once") continue;
+      if (t.schedule.type === "interval") {
+        const until = untilOf(t.schedule);
+        if (until && t.nextRunAt != null && localYmd(t.nextRunAt, tz) > until) {
+          t.nextRunAt = null;
+          t.enabled = false;
+          this.store.saveTask(t);
+          changed = true;
+        }
+        continue;
+      }
       t.nextRunAt = nextRun(t.schedule, now, tz);
+      if (t.nextRunAt === null) t.enabled = false;
       this.store.saveTask(t);
       changed = true;
     }
@@ -374,7 +435,7 @@ export class TaskService {
     const tz = () => this.h.timeZone();
     const scheduleSchema = {
       type: "object",
-      description: "运行时间。once：{type:'once', at:'YYYY-MM-DD HH:MM'}（用户本地时间）；daily：{type:'daily', time:'HH:MM', weekdays:[1..7]（可选，1=周一）}；monthly：{type:'monthly', day:1-31, time:'HH:MM'}；interval：{type:'interval', minutes:≥30}",
+      description: "运行时间。once：{type:'once', at:'YYYY-MM-DD HH:MM'}（用户本地时间）；daily：{type:'daily', time:'HH:MM', weekdays:[1..7]（可选，1=周一）, until:'YYYY-MM-DD'（可选，截止日期，含当天）}；monthly：{type:'monthly', day:1-31, time:'HH:MM', until:'YYYY-MM-DD'（可选）}；interval：{type:'interval', minutes:≥30, until:'YYYY-MM-DD'（可选）}",
       properties: {
         type: { type: "string", enum: ["once", "daily", "monthly", "interval"] },
         at: { type: "string", description: "once：本地时间 YYYY-MM-DD HH:MM" },
@@ -382,6 +443,7 @@ export class TaskService {
         weekdays: { type: "array", items: { type: "integer" }, description: "daily：只在这些星期运行，1=周一 … 7=周日" },
         day: { type: "integer", description: "monthly：几号" },
         minutes: { type: "integer", description: "interval：间隔分钟数" },
+        until: { type: "string", description: "daily / monthly / interval 可选：截止日期 YYYY-MM-DD（含当天），超过后自动停用" },
       },
       required: ["type"],
     };

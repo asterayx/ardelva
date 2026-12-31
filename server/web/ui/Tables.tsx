@@ -82,6 +82,7 @@ import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ShareDialog } from "./LinkSharing";
 import { FormConfigDialog, AutomationsDialog } from "./TableExtras";
 import { API, auth, saveBlob } from "../lib/api";
+import { getTablesSeq } from "../lib/sync";
 import { showPersonal } from "../lib/libraryNavigation";
 import { ImportDialog } from "./TableImport";
 import { ChartDialog } from "./Chart";
@@ -168,6 +169,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const [creating, setCreating] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
   const [, navigate] = useLocation();
   // 知识库「新建表格」：/tables?new=1 直接打开新建框
   const search = useSearch();
@@ -194,6 +196,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
 
   return (
     <>
+      {confirm.node}
       <TopBar menu={menu} title="" capsule={t("表格")}>
         {tableHost.agent && canMakeApp() && <button className="btn sm" onClick={()=>openApps()}>{t("我的应用")}</button>}
       </TopBar>
@@ -236,6 +239,10 @@ function TablesHome({ menu }: { menu: ReactNode }) {
                     </div>
                     <div className="row-actions">
                       <button className="btn sm" onClick={async () => { try { await Tables.restore(tb.id); load(); } catch (e) { setError(errorText(e)); } }}><RotateCcw size={13} />{t("恢复")}</button>
+                      <button className="btn sm danger" onClick={async () => {
+                        if (!await confirm.ask(t("彻底删除表格「{name}」？删除后无法恢复。", { name: tb.name }), { confirm: t("彻底删除"), danger: true })) return;
+                        try { await Tables.purge(tb.id); load(); } catch (e) { setError(errorText(e)); }
+                      }}><Trash2 size={13} />{t("彻底删除")}</button>
                     </div>
                   </div>
                 ))}
@@ -304,6 +311,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [rows, setRows] = useState<RowOut[]>([]);
   const [total, setTotal] = useState(0);
+  const [tableRows, setTableRows] = useState<number | null>(null);
   const [paging, setPaging] = useState(false);
   const [rowError, setRowError] = useState<{ message: string; append: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -420,15 +428,28 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   };
   /// 还没回来的保存：这时按撤销要等它（保存回来才知道撤销哪一条）
   const saving = useRef(new Set<Promise<unknown>>());
+  /// 本端最近一次保存返回的 tablesSeq 及改动的列 id，用于跳过不需要重排/重筛的自回声全量刷新（#373）
+  const lastLocalSeqRef = useRef(0);
+  const lastLocalColsRef = useRef<Set<string>>(new Set());
   const summaryReqRef = useRef(0);
   const snapshot = useRef({ rows, selected });
   snapshot.current = { rows, selected };
   const summariesRef = useRef<Record<string, SummaryFn> | undefined>(undefined);
   summariesRef.current = view?.summaries;
+  const metaViewRef = useRef({ meta, view, loaded });
+  metaViewRef.current = { meta, view, loaded };
+  const recordLocalEdit = (seq: number | undefined, colIds: string[]) => {
+    if (typeof seq !== "number" || !colIds.length) return;
+    if (seq > lastLocalSeqRef.current) lastLocalSeqRef.current = seq;
+    for (const cid of colIds) lastLocalColsRef.current.add(cid);
+  };
   useEffect(() => {
     setUndoStack([]);
     setRedoStack([]);
     setRangeInfo(null);
+    setTableRows(null);
+    lastLocalSeqRef.current = 0;
+    lastLocalColsRef.current.clear();
   }, [id]);
   const pushUndo = useCallback((logIds?: number[], source: "local" | "server" = "local") => {
     if (!logIds?.length) return;
@@ -491,6 +512,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       setSourceSeq(r.seq);
       setRows(merged);
       setTotal(r.total);
+      if (typeof r.tableRows === "number") setTableRows(r.tableRows);
       if (!previous) {
         summaryReqRef.current++;
         setSummaries(r.summaries ?? {});
@@ -500,12 +522,61 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     }
     finally { if (req === reqRef.current) setPaging(false); }
   }, [id, view?.id, viewKey, search, inserted]);
+  const prevReloadRef = useRef({ loadRows, version, search, fxVersion, schemaRefresh });
   useEffect(() => {
-    setPaging(true);
-    // Coalesce the write response and the matching change notification.
-    const h = setTimeout(() => void loadRows(), search ? 250 : snapshot.current.rows.length ? 50 : 0);
+    const prev = prevReloadRef.current;
+    prevReloadRef.current = { loadRows, version, search, fxVersion, schemaRefresh };
+    const onlyVersionChanged =
+      prev.loadRows === loadRows &&
+      prev.search === search &&
+      prev.fxVersion === fxVersion &&
+      prev.schemaRefresh === schemaRefresh &&
+      prev.version !== version;
+    const prevParts = prev.version.split(",");
+    const curParts = version.split(",");
+    const relatedTableChanged =
+      curParts.length !== prevParts.length ||
+      curParts.slice(1).some((part, idx) => part !== prevParts[idx + 1]);
+    const onlySelfVersion = onlyVersionChanged && !relatedTableChanged;
+
+    const canSkipSelfEcho = (): boolean => {
+      if (!onlySelfVersion) return false;
+      const { meta: curMeta, view: curView, loaded: isLoaded } = metaViewRef.current;
+      if (!curMeta || !curView || !isLoaded || !snapshot.current.rows.length) return false;
+      if (search.trim()) return false;
+      const edited = lastLocalColsRef.current;
+      if (!edited.size || lastLocalSeqRef.current <= 0) return false;
+      const latestSeq = useTablesVersion.getState().tableSeq[id] || getTablesSeq();
+      if (latestSeq <= 0 || latestSeq > lastLocalSeqRef.current) return false;
+      if (curView.sorts.some((s) => edited.has(s.column))) return false;
+      if (curView.filters.some((f) => edited.has(f.column))) return false;
+      if (curView.filterGroups?.some((g) => g.filters.some((f) => edited.has(f.column)))) return false;
+      for (const c of curMeta.columns) {
+        if (c.type !== "formula") continue;
+        if (!c.formula || c.sheetOps) return false;
+        for (const cid of edited) {
+          const colName = curMeta.columns.find((x) => x.id === cid)?.name;
+          if (c.formula.includes(cid) || (colName && c.formula.includes(`{${colName}}`))) return false;
+        }
+      }
+      return true;
+    };
+
+    if (canSkipSelfEcho()) return;
+
+    if (!onlySelfVersion) setPaging(true);
+    // Coalesce rapid version-triggered updates (80ms) and avoid overlapping full-page loops.
+    const delay = search ? 250 : onlySelfVersion ? 80 : snapshot.current.rows.length ? 80 : 0;
+    const h = setTimeout(() => {
+      if (canSkipSelfEcho()) {
+        setPaging(false);
+        return;
+      }
+      lastLocalColsRef.current.clear();
+      void loadRows();
+    }, delay);
     return () => { clearTimeout(h); reqRef.current++; };
-  }, [loadRows, version, search,fxVersion,schemaRefresh]);
+  }, [id, loadRows, version, search, fxVersion, schemaRefresh]);
   useEffect(() => {
     summaryReqRef.current++;
     setSelected(new Set());
@@ -613,6 +684,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       const res = await request;
       settle();
       replaceRows(res.rows);
+      if (typeof res.seq === "number") setSourceSeq(res.seq);
+      recordLocalEdit(res.seq, [colId]);
       pushUndo(res.logIds);
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) {
@@ -624,6 +697,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     const res = await Tables.updateRows(id, [{ id: rowId, values: { [colId]: value }, ...(expectedRev !== undefined ? { expectedRev } : {}) }]);
     replaceRows(res.rows);
     if (typeof res.seq === "number") setSourceSeq(res.seq);
+    recordLocalEdit(res.seq, [colId]);
     pushUndo(res.logIds);
     if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     return { row: res.rows[0], seq: res.seq };
@@ -646,11 +720,15 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             return added.length ? [...list, ...added] : list;
           });
           setTotal((n) => n + res.inserted.length);
+          setTableRows((n) => (n !== null ? n + res.inserted.length : n));
         }
         allLogs.push(...res.logIds);
       } else if (updates.length) {
         const res = await Tables.updateRows(id, updates);
         replaceRows(res.rows);
+        if (typeof res.seq === "number") setSourceSeq(res.seq);
+        const editedCols = [...new Set(updates.flatMap((u) => Object.keys(u.values)))];
+        recordLocalEdit(res.seq, editedCols);
         allLogs.push(...res.logIds);
       } else if (inserts.length) {
         const res = await Tables.insert(id, inserts);
@@ -661,6 +739,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           return added.length ? [...list, ...added] : list;
         });
         setTotal((n) => n + res.rows.length);
+        setTableRows((n) => (n !== null ? n + res.rows.length : n));
       }
       pushUndo(allLogs);
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
@@ -773,6 +852,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           if (!snapshot.current.rows.some((r) => r.id === row.id)) {
             setRows((list) => (list.some((r) => r.id === row.id) ? list : [...list, row]));
             setTotal((n) => n + 1);
+            setTableRows((n) => (n !== null ? n + 1 : n));
           }
           if (view.summaries && Object.keys(view.summaries).length) refreshSummaries();
           return row;
@@ -793,6 +873,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if(!snapshot.current.rows.some(r=>r.id===row.id)){
         setRows(list=>list.some(r=>r.id===row.id)?list:[...list,row]);
         setTotal(n=>n+1);
+        setTableRows((n) => (n !== null ? n + 1 : n));
       }
       if (view.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) {
@@ -819,6 +900,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       if(snapshot.current.rows===rows){
         setRows(list=>list.filter(r=>!selection.has(r.id)));
         setTotal(n=>Math.max(0,n-ids.length));
+        setTableRows((n) => (n !== null ? Math.max(0, n - ids.length) : n));
       }
       if (view?.summaries && Object.keys(view.summaries).length) refreshSummaries();
     } catch (e) { toast(errorText(e)); void loadRows(); }
@@ -906,11 +988,13 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
   const viewMenu = (el: HTMLElement, v: TableView) => {
     if (!meta) return;
+    const isDefault = v.id === meta.views[0]?.id;
     ctx.open(el, [
       { label: t("改名"), icon: Pencil, run: () => setRenamingView({ id: v.id, name: v.name }) },
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(v) },
       { label: t("复制视图"), icon: Copy, run: () => void setViews([...meta.views, { ...v, id: "", name: t("{name} 副本", { name: v.name }) }], "") },
-      { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1, run: async () => {
+      { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1 || isDefault, run: async () => {
+        if (isDefault) return;
         if (!(await confirm.ask(t("删除视图「{name}」？", { name: v.name }), { body: t("该视图的筛选、排序和列布局将被永久删除。"), confirm: t("删除"), danger: true }))) return;
         await setViews(meta.views.filter((x) => x.id !== v.id));
         setViewId(null);
@@ -964,7 +1048,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const arrange=useArrange({id,table:meta,columns,rows,total,selected,
     ordered,open:setRowDialog,
     remove:ids=>void deleteSelected(ids),inserted:setInserted,refresh:()=>refreshSchema(n=>n+1),setMeta,
-    pinnedRows:pinnedRowSet,onTogglePinRow:togglePinRow});
+    pinnedRows:pinnedRowSet,onTogglePinRow:togglePinRow,onUndo:pushUndo});
   useEffect(()=>{setMerging(false);paint.setActive(false);},[view?.id,viewKey,search]);
   if (missing) {
     return <>
@@ -1103,7 +1187,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
               onContextMenu={(e) => { e.preventDefault(); viewMenu(e.currentTarget, v); }}>
               {v.name}
             </button>
-            {v.id === view.id && <button className="dt-view-more" aria-label={t("视图选项")} onClick={e=>viewMenu(e.currentTarget,v)}><Ellipsis size={14}/></button>}
+            {v.id === view.id && <button className="dt-view-more" aria-label={t("视图选项：{name}", { name: v.name })} onClick={e=>viewMenu(e.currentTarget,v)}><Ellipsis size={14}/></button>}
             </div>
           ))}
           <button className="icon-btn xs" title={t("新建视图")} aria-label={t("新建视图")} onClick={() => void setViews([...meta.views, { id: "", name: t("视图 {n}", { n: meta.views.length + 1 }), filters: [], sorts: [], hidden: [] }], "")}><Plus size={14} /></button>
@@ -1291,7 +1375,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             {rowError && <div className="error-text" role="alert">{rowError.message}{" "}
               <button className="btn sm" disabled={paging} onClick={() => void loadRows(rowError.append ? { rows, seq: sourceSeq } : undefined)}>{t("重试")}</button>
             </div>}
-            {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>}
+            {loaded && !rowError && <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: tableRows ?? meta.rows }) : t("共 {n} 行", { n: total })}</span>}
             {rangeInfo && rangeInfo.count > 1 && (
               <span className="dt-range-stats">
                 {t("已选 {n} 格", { n: rangeInfo.count })}
@@ -2722,14 +2806,18 @@ function InlineEditor({ col, value, seed, all, onDone }: { col: Column; value: C
 
 function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLElement; onClose: () => void; children: ReactNode; width?: number }) {
   const ref = useRef<HTMLDivElement>(null);
+  const anchorModal = anchor.closest(".modal-scrim");
   const [sheet, setSheet] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches);
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight?: number }>(() => place(anchor, width));
   useEffect(() => {
     const down = (e: PointerEvent) => {
       const el = e.target as Node;
       if (ref.current?.contains(el) || anchor.contains(el)) return;
-      // 弹框里又弹出的框（确认框等）不算点外面
-      if ((el as HTMLElement).closest?.(".modal-scrim, .ctx-menu")) return;
+      // 弹框里又弹出的框（确认框、右键菜单等）不算点外面；但若 Popover 本身在弹框内，点同一弹框的其余区域应关闭
+      const targetEl = el as HTMLElement;
+      if (targetEl.closest?.(".ctx-menu")) return;
+      const hitModal = targetEl.closest?.(".modal-scrim") ?? null;
+      if (hitModal && hitModal !== anchorModal) return;
       const active = document.activeElement as HTMLElement | null;
       if (active && ref.current?.contains(active)) active.blur();
       onClose();
@@ -2745,7 +2833,7 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
     window.addEventListener("resize", reflow);
     mq.addEventListener("change", reflow);
     return () => { window.removeEventListener("pointerdown", down, true); window.removeEventListener("keydown", key, true); window.removeEventListener("resize", reflow); mq.removeEventListener("change", reflow); };
-  }, [anchor, onClose, width]);
+  }, [anchor, anchorModal, onClose, width]);
   useEffect(() => {
     if (sheet) return;
     const el = ref.current;
@@ -2770,11 +2858,12 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
       setPos((p) => ({ ...p, top: nextTop, maxHeight: nextMax }));
     }
   });
+  const modalClass = anchorModal ? " dt-pop-in-modal" : "";
   if (sheet) {
     return createPortal(
       <>
-        <div className="dt-pop-scrim" aria-hidden="true" onClick={onClose} />
-        <div ref={ref} className="dt-pop dt-pop-sheet" role="dialog" aria-modal="true">
+        <div className={`dt-pop-scrim${modalClass}`} aria-hidden="true" onClick={onClose} />
+        <div ref={ref} className={`dt-pop dt-pop-sheet${modalClass}`} role="dialog" aria-modal="true">
           <div className="dt-sheet-handle" aria-hidden="true" />
           {children}
         </div>
@@ -2783,7 +2872,7 @@ function Popover({ anchor, onClose, children, width = 280 }: { anchor: HTMLEleme
     );
   }
   return createPortal(
-    <div ref={ref} className="dt-pop" style={{ left: pos.left, top: pos.top, width: Math.min(width, innerWidth - 16), maxHeight: pos.maxHeight, overflowY: pos.maxHeight ? "auto" : undefined }}>{children}</div>,
+    <div ref={ref} className={`dt-pop${modalClass}`} style={{ left: pos.left, top: pos.top, width: Math.min(width, innerWidth - 16), maxHeight: pos.maxHeight, overflowY: pos.maxHeight ? "auto" : undefined }}>{children}</div>,
     document.body,
   );
 }
@@ -3061,9 +3150,13 @@ function FilterEditor({ table, view, onChange }: { table: TableMeta; view: Table
 function FilterValue({ tableId, col, op, value, onChange }: { tableId: string; col: Column; op: FilterOp; value: unknown; onChange: (v: unknown) => void }) {
   const [text, setText] = useState(value === undefined || value === null ? "" : Array.isArray(value) ? value.join(", ") : String(value));
   const [relItems, setRelItems] = useState<{ id: string; title: string }[]>([]);
+  const commitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   useEffect(() => {
     setText(value === undefined || value === null ? "" : Array.isArray(value) ? value.join(", ") : String(value));
   }, [value]);
+  useEffect(() => () => { clearTimeout(commitTimer.current); }, [col.id, op]);
   useEffect(() => {
     if (col.type !== "relation") return;
     let active = true;
@@ -3133,9 +3226,17 @@ function FilterValue({ tableId, col, op, value, onChange }: { tableId: string; c
       </select>
     );
   }
+  const scheduleCommit = (next: string) => {
+    clearTimeout(commitTimer.current);
+    commitTimer.current = setTimeout(() => {
+      commitTimer.current = undefined;
+      onChangeRef.current(next);
+    }, 300);
+  };
   return <input className="input" value={text} placeholder={t("值")}
-    onChange={(e) => setText(e.target.value)} onBlur={() => text !== String(value ?? "") && onChange(text)}
-    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) onChange(text); }} />;
+    onChange={(e) => { const next = e.target.value; setText(next); scheduleCommit(next); }}
+    onBlur={() => { clearTimeout(commitTimer.current); commitTimer.current = undefined; if (text !== String(value ?? "")) onChange(text); }}
+    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { clearTimeout(commitTimer.current); commitTimer.current = undefined; onChange(text); } }} />;
 }
 
 function BulkEditDialog({ table, count, onClose, onApply }: {
@@ -3391,12 +3492,12 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
       <button className="btn primary" disabled={!name.trim() || busy || invalid || lookupInvalid || rollupInvalid || (type === "formula" && !formula.trim())} onClick={save}>{t("保存")}</button>
     </>}>
       {!editing&&type==="text"&&<label className="field"><span>{t("插入列数")}</span><input type="number" className="input" min={1} max={120-table.columns.length} value={count||""} onChange={e=>setCount(Number(e.target.value))}/></label>}
-      <label className="field"><span>{t("列名")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <label className="field"><span>{t("列名")}</span><input className="input" autoFocus value={name} onChange={(e) => { setName(e.target.value); setError(null); }} /></label>
       <div className="field"><span>{t("类型")}</span>
         <div className="dt-types">
           {types.map((k) => {
             const Icon = TYPE_ICON[k];
-            return <button key={k} type="button" className={`dt-type ${type === k ? "on" : ""}`} onClick={() => setType(k)}><Icon size={14} />{typeLabel(k)}</button>;
+            return <button key={k} type="button" className={`dt-type ${type === k ? "on" : ""}`} onClick={() => { setType(k); setError(null); }}><Icon size={14} />{typeLabel(k)}</button>;
           })}
         </div>
         {editing && column && type !== column.type && <p className="hint">{t("换类型时，已有的值按显示的文字转换；转换不了的会清空。")}</p>}
@@ -3551,7 +3652,7 @@ function ColumnDialog({ table, tables, column, before, after, onClose, onSaved }
             tables={tables}
             editingCol={column}
             value={formula}
-            onChange={setFormula}
+            onChange={(v) => { setFormula(v); setError(null); }}
           /></>
           }
         </div>
@@ -3823,7 +3924,7 @@ function FieldEditor({ table, col, row, onSave, onPick }: { table: TableMeta; co
   useEffect(() => setText(initial), [initial]);
   const commit = () => { if (text !== initial) onSave(col.type === "date" ? text.replace("T", " ") : text); };
   if (isReadOnlyColumn(col)) {
-    return <div className="dt-form-ro"><CellView table={table} col={col} row={row} /></div>;
+    return <div className="dt-form-ro"><CellView table={table} col={col} row={row} expanded /></div>;
   }
   switch (col.type) {
     case "checkbox":
@@ -3834,7 +3935,7 @@ function FieldEditor({ table, col, row, onSave, onPick }: { table: TableMeta; co
       return (
         <button className="dt-form-pick" onClick={(e) => onPick(e.currentTarget)}>
           {(col.type === "relation" ? (row.links[col.id] ?? []).length : Array.isArray(v) ? v.length : v ? 1 : 0)
-            ? <CellView table={table} col={col} row={row} />
+            ? <CellView table={table} col={col} row={row} expanded />
             : <span className="dt-placeholder">{col.type === "attachment" ? t("上传附件…") : col.type === "relation" ? t("选择…") : t("选择选项…")}</span>}
         </button>
       );

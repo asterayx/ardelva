@@ -1156,12 +1156,52 @@ class PropertiesWidget extends WidgetType {
       noteId: this.noteId,
       onChange: (props) => commitEntries(props.map((prop) => ({ kind: "prop", prop }))),
       onChangeEntries: commitEntries,
-      onRaw: () => { if (view.state.readOnly) return; view.dispatch({ selection: { anchor: 4 } }); view.focus(); },
+      onRaw: () => {
+        if (view.state.readOnly) return;
+        const line = view.state.doc.line(Math.min(2, view.state.doc.lines));
+        view.dispatch({ selection: { anchor: line.from } });
+        view.focus();
+      },
     }));
     this.resize = observeResize(dom, view);
     return dom;
   }
   destroy() { this.resize?.disconnect(); this.resize = null; const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// 原始 YAML 属性块顶部的快捷栏：点一下把光标移出 frontmatter，切回属性面板（无需手动在 --- 后敲空行）
+class RawFrontmatterBarWidget extends WidgetType {
+  constructor(readonly fmTo: number) { super(); }
+  eq(o: RawFrontmatterBarWidget) { return o.fmTo === this.fmTo; }
+  toDOM(view: EditorView) {
+    const bar = document.createElement("div");
+    bar.className = "cm-fm-raw-bar";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cm-fm-back-btn";
+    btn.textContent = tl("返回属性面板");
+    btn.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const doc = view.state.doc;
+      let end = Math.min(this.fmTo, doc.length);
+      if (doc.lines > 1 && doc.line(1).text === "---") {
+        for (let i = 2; i <= doc.lines; i++) {
+          if (doc.line(i).text.trim() === "---") { end = doc.line(i).to; break; }
+        }
+      }
+      if (end < doc.length) {
+        view.dispatch({ selection: { anchor: Math.min(end + 1, doc.length) }, scrollIntoView: true });
+      } else {
+        view.dispatch({ changes: { from: end, insert: "\n" }, selection: { anchor: end + 1 }, scrollIntoView: true });
+      }
+      view.focus();
+    });
+    bar.append(btn);
+    return bar;
+  }
   ignoreEvent() { return true; }
 }
 
@@ -1412,6 +1452,8 @@ function buildDecorations(scanned: ScannedDoc, state: EditorState, o: LiveOption
             widget: new PropertiesWidget(b.fm, b.props, b.entries, ro, hostNote?.id, o.library ? [...new Set(o.library.list().flatMap((n) => n.tags))] : undefined),
             block: true,
           }).range(b.from, b.to));
+        } else {
+          decos.push(Decoration.widget({ widget: new RawFrontmatterBarWidget(b.to), block: true, side: -1 }).range(b.from));
         }
         break;
       }

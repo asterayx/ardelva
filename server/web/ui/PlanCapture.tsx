@@ -77,7 +77,7 @@ export function usePlanCapture(read: () => PlanSource | Promise<PlanSource>, onC
       setEvents(pending);
     } catch (e) {
       if (current() && e instanceof APIError && e.code === "model_required") setNeedsModel(true);
-      else if (current()) toast(errorText(e));
+      else if (current()) toast(errorText(e), undefined, { error: true });
     } finally {
       if (current()) setBusy(false);
     }

@@ -122,6 +122,50 @@ function buildExploreSystemPrompt(language: "zh" | "en", timeZone: string, nowTe
   ].join("\n");
 }
 
+const MAX_MEMORY_SEARCH_CONCURRENCY = 2;
+const MAX_TOOL_CONCURRENCY = 4;
+
+function createLimiter(max: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>((resolve) => queue.push(resolve));
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      queue.shift()?.();
+    }
+  };
+}
+
+function canonicalValue(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonicalValue);
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+      const val = (v as Record<string, unknown>)[k];
+      if (val !== undefined) out[k] = canonicalValue(val);
+    }
+    return out;
+  }
+  return v;
+}
+
+function dedupKey(toolName: string, args: Record<string, unknown>): string {
+  return `${toolName}:${JSON.stringify(canonicalValue(args))}`;
+}
+
+function isTransientExploreError(err: unknown): boolean {
+  const e = err as { name?: string; message?: string; status?: number; retryable?: boolean; exhausted?: boolean } | null;
+  if (!e || e.name === "AbortError" || e.exhausted) return false;
+  if (typeof e.status === "number" && e.status >= 400 && e.status < 500 && e.status !== 429) return false;
+  if (e.retryable === true) return true;
+  const msg = String(e.message ?? err);
+  return /RequestFailed|network connection lost|fetch failed|ECONNRESET|ETIMEDOUT|socket|terminated|没有响应|没有输出/i.test(msg);
+}
+
 async function runSingleReadTool(
   tool: AgentToolDef,
   args: Record<string, unknown>,
@@ -181,6 +225,9 @@ export async function runExploreSubagent(
   let subTainted = false;
   let totalCalls = 0;
   const subKnown = { hosts: new Set<string>(), urls: new Set<string>() };
+  const memoryLimiter = createLimiter(MAX_MEMORY_SEARCH_CONCURRENCY);
+  const toolLimiter = createLimiter(MAX_TOOL_CONCURRENCY);
+  const dedupCache = new Map<string, Promise<ToolOutput>>();
 
   try {
     ctx.reportStatus?.(deps.language === "en" ? "Exploring sources…" : "探索资料中…");
@@ -198,16 +245,24 @@ export async function runExploreSubagent(
           ]
         : messages;
 
-      const res = await withApiLabel({ kind: "llm", note: "explore" }, () => client.complete({
-        system,
-        messages: stepMessages,
-        tools: specs,
-        toolChoice: isFinalStep ? "none" : undefined,
-        signal: combinedSignal,
-        effort: "low",
-        noStream: true,
-        beforeSend: resolved.beforeSend,
-      }));
+      let res;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await withApiLabel({ kind: "llm", note: "explore" }, () => client.complete({
+            system,
+            messages: stepMessages,
+            tools: specs,
+            toolChoice: isFinalStep ? "none" : undefined,
+            signal: combinedSignal,
+            effort: "low",
+            beforeSend: resolved.beforeSend,
+          }));
+          break;
+        } catch (err) {
+          if (attempt === 0 && !combinedSignal.aborted && isTransientExploreError(err)) continue;
+          throw err;
+        }
+      }
 
       if (!res.toolCalls.length || isFinalStep) {
         const summary = res.text.trim() || (deps.language === "en" ? "No relevant evidence found." : "未检索到相关资料。");
@@ -250,8 +305,22 @@ export async function runExploreSubagent(
         } catch (e) {
           return { call, out: { text: `权限或前置校验失败：${(e as Error)?.message ?? e}`, isError: true } as ToolOutput };
         }
-        totalCalls += 1;
-        const out = await runSingleReadTool(tool, parsed, { ...ctx, signal: combinedSignal });
+        const key = dedupKey(call.name, parsed);
+        let pending = dedupCache.get(key);
+        if (!pending) {
+          totalCalls += 1;
+          const runLimited = () => toolLimiter(() =>
+            call.name === "memory_search"
+              ? memoryLimiter(() => runSingleReadTool(tool, parsed, { ...ctx, signal: combinedSignal }))
+              : runSingleReadTool(tool, parsed, { ...ctx, signal: combinedSignal }),
+          );
+          pending = runLimited().then((out) => {
+            if (out.isError) dedupCache.delete(key);
+            return out;
+          });
+          dedupCache.set(key, pending);
+        }
+        const out = await pending;
         if (!out.isError) recordSearchSources(call.name, out.text, subKnown.hosts, subKnown.urls);
         // External/untrusted error bodies (e.g. malformed upstream JSON) also enter the subagent LLM context,
         // so only deterministic local config/validation errors remain untainted.
