@@ -1,6 +1,7 @@
 import { packLibrary, packFilter } from "./dailyPacks";
 import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
 import {Snapshot,analyze,describe} from "./analytics";
+import { localCatalog } from "./localCatalog";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
@@ -1697,6 +1698,7 @@ export class Org extends DurableObject<Env> {
   private info(me: MemberRow): OrgInfo {
     return {
       single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("knowledge.space") && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      ...(this.index && isAdmin(me.role) ? { hasKnowledgeIndex: true } : {}),
       ...(this.kv("knowledge.space") && this.env.ANALYTICS && spacesEnabled(this.env) && isAdmin(me.role) &&
         (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env, me.user_id)))
         ? { canManageKnowledge: true } : {}),
@@ -2494,6 +2496,7 @@ export class Org extends DurableObject<Env> {
           custom:customServiceNames(orgRuntimeConfig(this.env,this.storedConfig())),
         },
         internalAI: internalBases(this.env),
+        localCatalog: localCatalog(this.env),
         blocked: (["providers","services"] as const).flatMap(coll =>
           this.storedConfig()[coll].filter(x => !orgAllows(this.env,coll,x,managedPersonal)).map(x => coll+"."+x.id)),
         config: publicConfig(this.asUserConfig(this.storedConfig())),
