@@ -352,8 +352,12 @@ async function main() {
       assert.ok(tool, "应有工具结果：" + JSON.stringify(c2.messages.map((m) => [m.role, m.text?.slice(0, 200)])));
       assert.ok(!tool.isError, "run_python 出错：" + tool.text);
       assert.match(tool.text, /退出码：0/);
-      const f = tool.files?.find((x) => x.filename === "chart.svg");
-      assert.ok(f, "应生成 chart.svg：" + tool.text);
+      // 同名文件只在最终回复中交付最新版，工具消息仅记录执行结果。
+      assert.ok(c2.messages.slice(0, -1).every((m) => !m.files?.length));
+      const reply = c2.messages.at(-1);
+      assert.equal(reply.role, "assistant");
+      assert.deepEqual(reply.files?.map((x) => x.filename), ["chart.svg"], "应交付 chart.svg：" + tool.text);
+      const [f] = reply.files;
       svgKey = f.remoteKey;
       const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
       assert.equal(blob.status, 200);
