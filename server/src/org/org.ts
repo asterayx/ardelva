@@ -230,8 +230,13 @@ export class Org extends DurableObject<Env> {
     };
   }
 
+  // The curated library can provide services to its own team requests only.
+  private get managesPersonal() {
+    return this.id !== KNOWLEDGE_ID && managedServices(this.env);
+  }
+
   private config(managedPersonal = false): OrgConfig {
-    return orgRuntimeConfig(this.env, this.storedConfig(), managedPersonal && managedServices(this.env));
+    return orgRuntimeConfig(this.env, this.storedConfig(), managedPersonal && this.managesPersonal);
   }
 
   // Retain blocked legacy entries for explicit removal and key cleanup.
@@ -724,6 +729,8 @@ export class Org extends DurableObject<Env> {
         const inv = this.sql.exec<{ id: string; email: string; role: OrgRole; expires: number; invited_by: string }>("SELECT * FROM invites WHERE id = ?", String(b.inviteId ?? "")).toArray()[0];
         if (!inv || inv.expires <= Date.now()) return fail("邀请已失效", 404);
         if (!u.email || !u.emailVerified || normEmail(u.email) !== inv.email) return fail("这个邀请是发给另一个邮箱的", 403);
+        if (!b.decline && this.sql.exec("SELECT 1 FROM members WHERE user_id=? AND status='removed'",u.userId).toArray().length)
+          return fail("已被移出组织，请联系管理员恢复成员资格",403);
         if (b.preview) return json({ok:true});
         this.ctx.storage.transactionSync(() => {
           if (!b.decline && !this.member(u.userId)) identity.bind(u.userId,proof,inv.email);
@@ -813,7 +820,7 @@ export class Org extends DurableObject<Env> {
         const scope=()=>{
           const member=visitor ?? this.member(actor);
           if(!member)throw new SpaceError("不是组织成员",403);
-          if(!companyKnowledgeAllowed(this.id,this.policies(),managedServices(this.env),model))throw new SpaceError(POLICY_REFUSED,422);
+          if(!companyKnowledgeAllowed(this.id,this.policies(),this.managesPersonal,model))throw new SpaceError(POLICY_REFUSED,422);
           const admin=isAdmin(member.role);
           const canReadAll=admin || !!visitor || isDemoVisitor(this.env,actor);
           return {admin,rooms:this.spaces.readableRooms(actor,canReadAll).map(s=>s.id),denied:this.spaces.hidden(actor,canReadAll)};
@@ -872,13 +879,14 @@ export class Org extends DurableObject<Env> {
         return spaceJSON({org:this.id,company:this.name,...result,partial:partial||result.partial});
       }
       case "/internal/overlay": {
+        if (this.id === KNOWLEDGE_ID && b.managedPersonal === true) return json({entry:null});
         const demo = this.demoMember(b);
         const me = demo ?? this.member(String(b.userId ?? ""));
         if (!me) return json({ entry: null });
         const policy = this.policies();
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
-          teamPersonalApi: demo || (managedServices(this.env) && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
+          teamPersonalApi: demo || (this.managesPersonal && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
           teamApiPriority: policy.teamApiPriority,
           ownProviders: demo ? true : policy.membersOwnProviders === "on", invitePolicy: demo ? "admins" : policy.invite,
           config: demo ? {...this.config(),mcpServers:[],customTools:[]} : this.config(b.managedPersonal === true), configRev: Number(this.kv("configRev") ?? 0),
@@ -888,6 +896,7 @@ export class Org extends DurableObject<Env> {
         return json({ entry });
       }
       case "/internal/secrets": {
+        if (this.id === KNOWLEDGE_ID && b.managedPersonal === true) return fail("精选知识库密钥不能用于个人服务",403);
         // 成员的 UserAgent 调用模型、服务时用（解密后只在服务器内部传递，不会返回给任何客户端）
         const uid = String(b.userId ?? "");
         const checkAccess = () => {
@@ -1566,7 +1575,7 @@ export class Org extends DurableObject<Env> {
   private info(me: MemberRow): OrgInfo {
     return {
       single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
-      managedServices: managedServices(this.env), spacesEnabled: spacesEnabled(this.env),
+      managedServices: this.managesPersonal, spacesEnabled: spacesEnabled(this.env),
       canConfigureIdentity: isAdmin(me.role) && !this.isDefault && this.env.DEMO_SSO !== "on",
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,
       ...(this.kv("example") === "1" ? { sampleCount: this.sql.exec<{n:number}>(
@@ -1609,10 +1618,13 @@ export class Org extends DurableObject<Env> {
       const identity = new OrgIdentity(this.sql,this.env,this.id);
       if (m === "GET") return json(identity.settings());
       if (m === "PUT") {
-        const settings = await identity.save(body<Parameters<OrgIdentity["save"]>[0]>(), () => {
-          if (!isAdmin(this.member(actor)?.role)) throw new HttpError("需要组织管理员权限",403);
-        });
-        this.audit(actor,"identity.change",null,settings.providers.map(p=>p.kind).join(","));
+        const settings = await identity.save(body<Parameters<OrgIdentity["save"]>[0]>(), write =>
+          this.ctx.storage.transactionSync(() => {
+            if (!isAdmin(this.member(actor)?.role)) throw new HttpError("需要组织管理员权限",403);
+            const next = write();
+            this.audit(actor,"identity.change",null,next.providers.map(p=>p.kind).join(","));
+            return next;
+          }));
         return json(settings);
       }
     }
@@ -1667,7 +1679,7 @@ export class Org extends DurableObject<Env> {
       return spaceJSON(next);
     }
 
-    if (path==="/reindex" && this.env.ORG_SINGLE==="on" && m==="POST") {
+    if (path==="/reindex" && this.index && m==="POST") {
       needAdmin();
       const retry=body<{retry?:boolean}>().retry===true;
       this.ctx.storage.transactionSync(()=>{
@@ -1694,11 +1706,11 @@ export class Org extends DurableObject<Env> {
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       const ai = req.headers.get("x-space-ai")==="1";
+      const readOnlyKnowledge = this.id === KNOWLEDGE_ID && !(me.role === "owner" && knowledgeAdmin(this.env, actor));
       if (this.id === KNOWLEDGE_ID) {
-        const curator = me.role === "owner" && knowledgeAdmin(this.env, actor);
-        if (!curator && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
+        if (readOnlyKnowledge && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
           return fail("精选知识库仅供阅读",403);
-        if (m !== "GET" && (!seg[1] || ["access","handover","parent","archive"].includes(seg[2])))
+        if (m !== "GET" && (!seg[1] || (seg[2]==="rename" && !seg[3]) || ["access","handover","parent","archive"].includes(seg[2])))
           return fail("保留知识库的权限和名称不可更改",403);
       }
       if (viewer && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path)))) {
@@ -1847,7 +1859,7 @@ export class Org extends DurableObject<Env> {
           }));
         }
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
-          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin && !viewer, file, viewer, undefined, auditedReads);
+          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin && !viewer && !readOnlyKnowledge, file, viewer, undefined, auditedReads, readOnlyKnowledge);
         const afterIO = (file?: ObjectFile) => {
           if (!isDemoReadHeader && !this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
           return run(file);
@@ -1877,7 +1889,7 @@ export class Org extends DurableObject<Env> {
         }
         if (m === "GET" && seg.length===4 && seg[2] === "detail" && result && typeof result==="object") {
           const speech = activeService(this.asUserConfig(this.config()), "speech");
-          return spaceJSON({...result, canDictate:!viewer && ((this.policies().teamPersonalApi==="on" && req.headers.has("x-personal-speech")) || speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
+          return spaceJSON({...result, canDictate:!viewer && !readOnlyKnowledge && ((this.policies().teamPersonalApi==="on" && req.headers.has("x-personal-speech")) || speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
         }
         if (result instanceof FileUpload)
           return spaceJSON(await this.spaceFiles.upload(result, file =>
@@ -2327,7 +2339,7 @@ export class Org extends DurableObject<Env> {
 
     // 组织配置：模型服务商、外部服务、工具、MCP（和个人配置一样的编辑方式；密钥只写不读）
     if (seg[0] === "config") {
-      const managedPersonal = managedServices(this.env);
+      const managedPersonal = this.managesPersonal;
       const state = () => ({
         managedPersonal,
         internalAI: internalBases(this.env),
@@ -2452,7 +2464,7 @@ export class Org extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.setKV("policies", JSON.stringify(next));
         if (next.teamPersonalApi !== cur.teamPersonalApi || next.teamApiPriority !== cur.teamApiPriority ||
-            (managedServices(this.env) && next.membersOwnProviders !== cur.membersOwnProviders))
+            (this.managesPersonal && next.membersOwnProviders !== cur.membersOwnProviders))
           this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
         const changes = (Object.keys(next) as (keyof OrgPolicies)[]).filter((k) => next[k] !== cur[k]).map((k) => `${k}: ${cur[k]} → ${next[k]}`);
         if (changes.length) {

@@ -92,8 +92,8 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
               <div className="row-title">{inv.orgName}<span className="chip accent" style={{ marginLeft: 8 }}>{t("邀请你加入")}</span></div>
               <div className="row-meta"><span>{roleLabel(inv.role)}</span><span>{t("{time} 前有效", { time: new Date(inv.expires).toLocaleDateString(locale) })}</span></div>
             </div>
-            <button className="btn sm ghost" onClick={() => act(async () => { await Orgs.decline(inv.orgId, inv.inviteId); load(); })}>{t("拒绝")}</button>
-            <button className="btn sm primary" onClick={() => act(async () => { await acceptInvite(inv.orgId, inv.inviteId); load(); })}>{t("接受")}</button>
+            <button className="btn sm ghost" disabled={busy} onClick={() => act(async () => { await Orgs.decline(inv.orgId, inv.inviteId); load(); })}>{t("拒绝")}</button>
+            <button className="btn sm primary" disabled={busy} onClick={() => act(async () => { await acceptInvite(inv.orgId, inv.inviteId); load(); })}>{t("接受")}</button>
           </div>
         ))}
         {mine.orgs.map((o) => (

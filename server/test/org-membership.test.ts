@@ -99,8 +99,9 @@ test("读取密钥期间组织配置已变化，丢弃在途响应", async () =>
 test("Workspace requires a signed matching hd and verified email regardless of email suffix", () => {
   const provider = {kind:"google" as const, domain:"example.com", issuer:"https://accounts.google.com",clientId:"id"};
   const claims = {sub:"person", nonce:"n", email:"user@example.com",email_verified:true,hd:"EXAMPLE.COM"};
+  assert.equal(checkIdentity(provider,{...claims,aud:["id","other"],azp:"id"},"n"),"user@example.com");
   assert.equal(checkIdentity(provider,claims,"n"),"user@example.com");
-  for (const patch of [{hd:undefined},{hd:"elsewhere.org"},{hd:"fake.example.com"},{nonce:"wrong"},{email_verified:false},{azp:"other"}])
+  for (const patch of [{hd:undefined},{hd:"elsewhere.org"},{hd:"fake.example.com"},{nonce:"wrong"},{email_verified:false},{azp:"other"},{aud:["id","other"]}])
     assert.throws(()=>checkIdentity(provider,{...claims,...patch},"n"));
 });
 
@@ -125,12 +126,37 @@ test("curated entries are added once and a local withdrawal survives a cold star
   assert.equal(db.exec("SELECT id FROM spaces").toArray().length,1);
 });
 
+test("read-only knowledge caps a former curator without granting access to other rooms", () => {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('owner','Admin','active')");
+  const spaces = new Spaces(db,()=>{});
+  seedKnowledge(db,spaces,"owner");
+  db.exec("INSERT INTO spaces VALUES('private','Other','someone',0,1)");
+  const list = spaces.run("owner","GET",["spaces"],{},false,false,true,undefined,false,undefined,undefined,true) as {spaces:{id:string;role:string}[]};
+  assert.deepEqual(list.spaces.map(s=>s.role),["reader"]);
+  const {id} = list.spaces[0];
+  const room = spaces.run("owner","GET",["spaces",id],{},false,false,true,undefined,false,undefined,undefined,true) as {role:string;manager:boolean};
+  assert.equal(room.role,"reader");
+  assert.equal(room.manager,false);
+  assert.throws(()=>spaces.run("owner","POST",["spaces",id,"create"],{title:"no",kind:"note"},false,false,true,undefined,false,undefined,undefined,true));
+});
+
 test("Google authorization binds a signed Workspace token to one unexpired invitation", async t => {
   const db = fakeSql();
   db.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
   const identity = new OrgIdentity(db,{ MASTER_KEY:"testing" } as Env,"example");
   const input = {kind:"google" as const, domain:"example.org",clientId:"workspace-client",secret:"test-only-secret",revision:""};
-  const settings = await identity.save(input,()=>{});
+  await assert.rejects(identity.save(input,write=>{
+    db.exec("BEGIN");
+    try { write(); throw new Error("audit failed"); }
+    finally { db.exec("ROLLBACK"); }
+  }), /audit failed/);
+  assert.deepEqual(identity.settings().providers,[]);
+  const settings = await identity.save(input,write=>write());
   assert.ok(!JSON.stringify(settings).includes(input.secret));
   assert.ok(!JSON.stringify(db.exec("SELECT * FROM kv").toArray()).includes(input.secret));
   const {privateKey,publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});
@@ -138,6 +164,7 @@ test("Google authorization binds a signed Workspace token to one unexpired invit
   let nonce = "";
   const encode = (x:unknown) => Buffer.from(JSON.stringify(x)).toString("base64url");
   let domain = "other.org";
+  let audience: {aud:string | string[]; azp?:string} = {aud:input.clientId};
   t.mock.method(globalThis,"fetch",async (url:string, options:RequestInit)=>{
     if (url==="https://www.googleapis.com/oauth2/v3/certs") return Response.json({keys:[jwk]});
     assert.equal(url,"https://oauth2.googleapis.com/token");
@@ -146,7 +173,7 @@ test("Google authorization binds a signed Workspace token to one unexpired invit
     assert.equal(form.get("redirect_uri"),"https://app.example.org/auth/org/google/callback");
     assert.ok(form.get("code_verifier"));
     const payload = encode({alg:"RS256",kid:jwk.kid})+"."+encode({
-      iss:"https://accounts.google.com",aud:input.clientId,hd:domain,sub:"google-42",
+      iss:"https://accounts.google.com",...audience,hd:domain,sub:"google-42",
       email:"test@example.org",email_verified:true,exp:Math.floor(Date.now()/1000)+600,nonce,
     });
     return Response.json({id_token:payload+"."+sign("sha256",Buffer.from(payload),privateKey).toString("base64url")});
@@ -162,6 +189,11 @@ test("Google authorization binds a signed Workspace token to one unexpired invit
   await assert.rejects(identity.verify("user","invite:one",expired));
   await assert.rejects(identity.verify("user","invite:one",await start()),/Workspace/);
   domain="example.org";
+  audience = {aud:[input.clientId, "second"]};
+  await assert.rejects(identity.verify("user","invite:one",await start()));
+  audience.azp = "second";
+  await assert.rejects(identity.verify("user","invite:one",await start()));
+  audience.azp = input.clientId;
   const active=await start();
   await assert.rejects(identity.verify("other","invite:one",active));
   const proof = await identity.verify("user","invite:one",active);

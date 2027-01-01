@@ -212,6 +212,13 @@ export class UserAgent extends DurableObject<Env> {
       this.store.setOverlay(null);
       this.store.bumpConfigRev();
     }
+    // Drop any pre-upgrade personal overlay for the curated library before it can be used.
+    const cached = this.store.overlay();
+    if (cached?.orgs.some(o => o.id === KNOWLEDGE_ID)) {
+      const orgs = cached.orgs.filter(o => o.id !== KNOWLEDGE_ID);
+      this.store.setOverlay(orgs.length ? {orgs} : null);
+      this.store.bumpConfigRev();
+    }
     this.membership = new Membership(env, this.store, () => this.userId, () => this.caller(), () => this.configChanged());
     this.usageQueue = new UsageQueue(ctx.storage.sql);
     this.apiLog = new ApiLog(ctx.storage.sql, (org, input, output) => {
@@ -675,13 +682,14 @@ export class UserAgent extends DurableObject<Env> {
     if (bytes === null) return fail("内容过长", 413);
     const b = bytes ? await new Response(bytes).json<any>().catch(() => ({})) : {};
     const done = async (r: { org?: OrgSummary }) => {
-      if (r.org && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
+      if (r.org && r.org.id !== KNOWLEDGE_ID && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
     };
     if (seg.length === 1 && m === "GET") {
       const r = await call(directoryStub(this.env), "/internal/me", { user });
       const cached = this.store.overlay()?.orgs ?? [];
-      if (r.orgs.length !== cached.length || r.orgs.some((o: OrgSummary) =>
+      const personal = r.orgs.filter((o: OrgSummary) => o.id !== KNOWLEDGE_ID);
+      if (personal.length !== cached.length || personal.some((o: OrgSummary) =>
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }

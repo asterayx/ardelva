@@ -440,6 +440,34 @@ async function cloudRound() {
   assert.match(csv, /org\.create/);
   assert.equal(csv.match(/,invite.create,"batch/g)?.length, 200);
   log("audit ok");
+
+  // A managed deployment still uses the curated service exclusively inside its library.
+  const library = (await tester.ok("POST","/orgs",{knowledge:true})).org;
+  const K = "/o/"+library.id;
+  const curatedId = uuid(), key="provider."+curatedId;
+  await tester.ok("POST",K+"/config/ops",{baseRev:0,ops:[
+    {op:"put",coll:"providers",item:provider(curatedId,"library-only")},
+    {op:"select",providerID:curatedId}],secrets:{[key]:"library-key"}});
+  await tester.ok("PUT",K+"/policies",{membersOwnProviders:"off"});
+  const before = await alice.ok("GET","/config");
+  const invite = await tester.ok("POST",K+"/invite-links",{role:"member"});
+  await alice.ok("POST","/orgs/join",{code:invite.code});
+  const after = await alice.ok("GET","/config");
+  assert.deepEqual(after.org,before.org);
+  assert.deepEqual(after.secretKeys,before.secretKeys);
+  assert.deepEqual(after.config,before.config);
+  assert.equal((await alice.ok("GET",K)).managedServices,false);
+  assert.equal((await alice.no("POST",K+"/reindex",{retry:true})).status,403);
+  assert.equal((await tester.ok("POST",K+"/reindex",{retry:true})).ok,true);
+  assert.equal((await tester.ok("POST",K+"/reindex",{})).ok,true);
+  assert.equal((await alice.no("POST",O+"/reindex",{})).status,404);
+  const room=(await alice.ok("GET",K+"/spaces")).spaces[0].id;
+  const path=K+"/spaces/"+room;
+  assert.equal((await tester.no("POST",path+"/rename",{version:1,name:"changed"})).status,403);
+  llmAuth.length=0;
+  await alice.ok("POST",path+"/knowledge/"+room,{text:"Ardelva Knowledge 使用指南",scope:"current"});
+  assert.deepEqual(llmAuth,["Bearer library-key"]);
+  log("managed library stays out of personal services, reindex and team credentials ok");
 }
 
 // MARK: 第二轮：私有化部署的默认组织
@@ -622,6 +650,14 @@ async function separateRound() {
   assert.deepEqual(llmAuth,["Bearer curated"],JSON.stringify(answer));
   await checkPersonal();
   log("knowledge organization: reservation, reader access and organization credentials ok");
+  await founder.ok("PATCH",K+"/members/lt-bob",{role:"admin"});
+  const capped=await bob.ok("GET",path);
+  assert.equal(capped.role,"reader");
+  assert.equal(capped.manager,false);
+  assert.equal(capped.readOnlyKnowledge,true);
+  assert.equal((await bob.ok("GET",path+"/detail/"+items[0].id)).canDictate,false);
+  assert.equal((await bob.no("POST",path+"/create",{kind:"note",title:"admin write"})).status,403);
+  await founder.ok("PATCH",K+"/members/lt-bob",{role:"member"});
   const endpoint=K+"/identity";
   const state = await founder.ok("GET",endpoint);
   assert.deepEqual(state.issuers,[ISSUER]);
@@ -676,6 +712,11 @@ async function separateRound() {
   await other.ok("POST","/orgs/join",{...join,proof:await authorize(other,join,DAVE)});
   assert.equal((await other.ok("GET",K)).role,"member");
   await founder.ok("DELETE",K+"/members/lt-bob");
+  await founder.ok("POST",K+"/invites",{emails:[BOB.email],role:"member"});
+  const removed=(await bob.ok("GET","/orgs")).invites.find(i=>i.orgId===org.id);
+  const blocked=await bob.no("POST","/orgs/identity",{orgId:org.id,inviteId:removed.inviteId,kind:"logto"});
+  assert.equal(blocked.status,403);
+  assert.match(blocked.error,/恢复成员资格/);
   assert.equal((await bob.no("GET",path)).status,404);
   assert.equal((await bob.no("POST",queryPath,question)).status,403);
   await checkPersonal();
@@ -727,7 +768,7 @@ async function main() {
     return log("ALL PASSED");
   }
   // 云端模拟部署显式指定个人默认模型，私有化部署仍不预置模型。
-  let st = await startServer(["ORG_SERVICE_MODE=managed", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+  let st = await startServer(["ORG_SERVICE_MODE=managed","SERVER_DEFAULT_ADMINS=tester", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
     log("round 1: legacy managed accounts");
     await cloudRound();

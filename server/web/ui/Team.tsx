@@ -457,6 +457,7 @@ export function TeamPage({
   const [mine, setMine] = useState<MyOrgs | null>(() => knownMine?.user === auth.userId ? knownMine.mine : null);
   const [error, setError] = useState("");
   const [setupOpen, setSetupOpen] = useState(false);
+  const [accepting, setAccepting] = useState(false);
 
   const reloadMine = () => {
     const user = auth.userId;
@@ -511,8 +512,16 @@ export function TeamPage({
                   <div key={inv.inviteId} className="team-admin-row">
                     <div><strong>{inv.orgName}</strong> <small className="hint">{inv.role}</small></div>
                     <div style={{ display: "flex", gap: 6 }}>
-                      <button className="btn sm primary" onClick={() => acceptInvite(inv.orgId, inv.inviteId).then(() => { reloadMine(); toast(t("已加入组织")); }).catch(e => toast(errorText(e)))}>{t("接受")}</button>
-                      <button className="btn sm ghost" onClick={() => Orgs.decline(inv.orgId, inv.inviteId).then(reloadMine).catch(e => toast(errorText(e)))}>{t("拒绝")}</button>
+                      <button className="btn sm primary" disabled={accepting} onClick={async () => {
+                        setAccepting(true);
+                        try {
+                          await acceptInvite(inv.orgId, inv.inviteId);
+                          reloadMine();
+                          toast(t("已加入组织"));
+                        } catch (e) { toast(errorText(e)); }
+                        finally { setAccepting(false); }
+                      }}>{t("接受")}</button>
+                      <button className="btn sm ghost" disabled={accepting} onClick={() => Orgs.decline(inv.orgId, inv.inviteId).then(reloadMine).catch(e => toast(errorText(e)))}>{t("拒绝")}</button>
                     </div>
                   </div>
                 ))}

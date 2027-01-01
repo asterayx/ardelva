@@ -12,6 +12,7 @@ export const org: Record<string, string> = {
   "Workspace 主域名": "Workspace primary domain",
   "请部署管理员设置 Logto 签发地址。": "Ask the deployment administrator to configure a Logto issuer.",
   "移除此验证方式？": "Remove this verification method?",
+  "请在弹出的窗口中验证工作账号。若已关闭窗口，可取消后重试。": "Verify your work account in the pop-up. If you closed it, cancel and try again.",
   "工作账号验证未完成": "Work account verification did not finish",
   "验证工作账号": "Verify work account",
   "请允许弹出登录窗口": "Allow pop-ups to sign in",

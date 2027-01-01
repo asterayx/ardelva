@@ -20,8 +20,8 @@ const google: Discovery = {
   jwks_uri: "https://www.googleapis.com/oauth2/v3/certs",
 };
 
-export function checkIdentity(provider: OrgLogin, claims: IdClaims & { hd?: string; azp?: string }, nonce: string) {
-  if (claims.nonce !== nonce || claims.azp !== undefined && claims.azp !== provider.clientId ||
+export function checkIdentity(provider: OrgLogin, claims: IdClaims & { hd?: string; azp?: string; aud?: string | string[] }, nonce: string) {
+  if (claims.nonce !== nonce || ((claims.azp !== undefined || (Array.isArray(claims.aud) && claims.aud.length > 1)) && claims.azp !== provider.clientId) ||
       claims.email_verified !== true || typeof claims.email !== "string" || !normEmail(claims.email))
     throw new IdentityError("组织身份验证失败，请使用已验证邮箱");
   // Google documents hd as the tenant assertion. Never infer it from email.
@@ -55,7 +55,7 @@ export class OrgIdentity {
     const {providers,revision} = this.config();
     return {revision, issuers:this.issuers(), providers:providers.map(({sealed,...p}) => p)};
   }
-  async save(input: Partial<OrgLogin> & {revision?:string; secret?:string; remove?:boolean}, authorize:()=>void) {
+  async save(input: Partial<OrgLogin> & {revision?:string; secret?:string; remove?:boolean}, commit:(write:()=>OrgLoginSettings)=>OrgLoginSettings) {
     const {kind, revision} = input;
     const current = this.config();
     if (kind !== "google" && kind !== "logto") throw new IdentityError("不支持此登录方式",400);
@@ -73,10 +73,11 @@ export class OrgIdentity {
       const sealed = await this.box().seal(input.secret.trim());
       providers.push({kind, issuer, domain, clientId, sealed});
     }
-    authorize();
-    if (revision !== this.config().revision) throw new IdentityError("配置已更新，请刷新",409);
-    this.db.exec("INSERT OR REPLACE INTO kv VALUES('org.identity',?)", JSON.stringify({revision:randomToken(), providers}));
-    return this.settings();
+    return commit(() => {
+      if (revision !== this.config().revision) throw new IdentityError("配置已更新，请刷新",409);
+      this.db.exec("INSERT OR REPLACE INTO kv VALUES('org.identity',?)", JSON.stringify({revision:randomToken(), providers}));
+      return this.settings();
+    });
   }
   private endpoints(p: Stored): Discovery {
     if (p.kind === "google") return google;

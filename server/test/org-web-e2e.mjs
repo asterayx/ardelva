@@ -6,10 +6,11 @@ import http from "node:http";
 
 const issuer="http://127.0.0.1:18786/oidc";
 const {privateKey,publicKey}=generateKeyPairSync("ec",{namedCurve:"P-256"});
-let nonce;
+let nonce, holdLogin = false;
 function logtoReply(req,res) {
   const url = new URL(req.url,issuer);
   if (url.pathname==="/oidc/auth") {
+    if (holdLogin) return res.writeHead(200,{"content-type":"text/html"}).end("<p>Waiting for work login</p>");
     nonce=url.searchParams.get("nonce");
     const dest=new URL(url.searchParams.get("redirect_uri"));
     dest.searchParams.set("state",url.searchParams.get("state"));
@@ -214,12 +215,17 @@ try {
   await click("Ardelva Knowledge");
   await page.getByRole("dialog").getByRole("button",{name:"创建",exact:true}).click();
   const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
+  const google = page.locator("details").filter({has:page.locator("summary",{hasText:"Google Workspace"})});
+  await google.locator("summary").click();
+  await google.getByLabel("Workspace 主域名").fill("draft.example.org");
   await logto.locator("summary").click();
   await logto.locator("select").selectOption(issuer);
   await logto.getByLabel("Client ID").fill("org-web");
   await logto.getByLabel("Client Secret").fill("local-only");
   await logto.getByRole("button",{name:"保存"}).click();
   await logto.locator("summary",{hasText:issuer}).waitFor();
+  assert.equal(await google.getByLabel("Workspace 主域名").inputValue(),"draft.example.org");
+  assert.equal(await google.getByLabel("Workspace 主域名").isVisible(),true);
   const libraryId = new URL(page.url()).pathname.split("/").pop();
   await click("生成链接");
   const invitation=await page.locator(".notice .mono").innerText();
@@ -231,8 +237,24 @@ try {
   await member.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
   assert.equal(await member.getByRole("button",{name:"Ardelva Knowledge"}).count(),0);
   await member.goto(invitation);
-  await member.getByRole("button",{name:"加入",exact:true}).click();
+  const join = member.getByRole("button",{name:"加入",exact:true});
   const prompt=member.getByRole("dialog");
+  holdLogin = true;
+  for (const close of ["manual","cancel"]) {
+    await join.click();
+    const opened = member.context().waitForEvent("page");
+    await prompt.getByRole("button",{name:"确定",exact:true}).click();
+    const popup = await opened;
+    await popup.getByText("Waiting for work login").waitFor();
+    assert.equal(await join.isDisabled(),true);
+    if (close==="manual") await popup.close();
+    else await prompt.getByRole("button",{name:"取消",exact:true}).click();
+    await prompt.waitFor({state:"hidden",timeout:6000});
+    await member.getByText("工作账号验证未完成").waitFor({timeout:6000});
+    assert.equal(await join.isEnabled(),true);
+  }
+  holdLogin = false;
+  await join.click();
   await prompt.getByLabel("验证工作账号",{exact:true}).waitFor();
   await prompt.getByRole("button",{name:"确定",exact:true}).click();
   await member.waitForURL(dev.base+"/org/"+libraryId);
@@ -241,6 +263,10 @@ try {
   await member.getByText(/Ardelva Knowledge 使用指南/).first().click();
   await member.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
   assert.equal(await member.getByRole("button",{name:"新建空间"}).count(),0);
+  await member.locator(".row-menu > button").last().click();
+  await member.getByText("复制全文",{exact:true}).waitFor();
+  assert.equal(await member.getByText("导出 PDF",{exact:true}).count(),0);
+  assert.equal(await member.getByText("置顶",{exact:true}).count(),0);
   await member.close();
   await page.goto(orgUrl);
   // 语言属于账号：中文浏览器第一次登录定成了中文，改成英文要改账号设置（只改本机的会被账号语言盖掉）

@@ -199,7 +199,9 @@ export default {
     if (big) return big;
     if (req.method === "GET" && /^\/auth\/org\/(google|logto)\/callback$/.test(url.pathname)) {
       // Static callback, no interpolation of query values and no session creation.
-      return new Response(`<!doctype html><meta charset="utf-8"><title>Ardelva</title><script>
+      return new Response(`<!doctype html><meta charset="utf-8"><title>Ardelva</title>
+      <p>请返回原页面查看验证结果，可以关闭此窗口。</p>
+      <p>Return to the original page for the verification result. You can close this window.</p><script>
         const q = new URLSearchParams(location.search), state = q.get("state");
         history.replaceState(null,"",location.pathname);
         if (state && /^[A-Za-z0-9_-]{43}$/.test(state)) {
