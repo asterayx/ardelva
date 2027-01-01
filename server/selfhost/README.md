@@ -272,3 +272,7 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 - 私有化部署的端到端测试（包括真实的 Docker 沙盒）不随每次推送运行，以节省 CI 和部署时间。改动了运行环境相关的代码、或者给客户部署前，在 GitHub Actions 里手动运行 `selfhost` 工作流；本地运行：`npm run build && npm run selfhost:prepare && npm run test:selfhost`。
 
 新安装使用 `PERSONAL_STORAGE=sync`。企业资料保存在服务器，个人库在本机读写并与同一用户的服务器副本双向同步。Web 端请使用 HTTPS 或 localhost。升级已有实例时先备份，在环境文件中明确设置 `PERSONAL_STORAGE=sync` 并重启，更新所有客户端。旧版仅本机资料需要用户确认关联。详见[个人知识库同步](../../docs/personal-library-sync.md)。
+
+## 可选的 Ardelva Knowledge
+
+需要一个独立的标准知识组织时，先核对单组织占用情况、创建者白名单和分析型表格运行条件，再按[部署与更新手册](../../docs/ardelva-knowledge-deployment.md)初始化。知识包独立分发，默认不会下载数据或开通模型服务。见[数据来源和许可范围](../../docs/ardelva-knowledge-sources.md)。
