@@ -330,7 +330,8 @@ export class UserAgent extends DurableObject<Env> {
       deviceCapabilities: (id) => this.sessions.get(id)?.capabilities ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      companyTools: () => [...this.companySkills.tools(), ...this.companySearch.tools()],
+      companyTools: request => request ? this.companySearch.tools(request) : [...this.companySkills.tools(), ...this.companySearch.tools()],
+      packEvidence: (request,config) => this.companySearch.evidence(request,config),
       extraTools: (run) => run.localLibraryId && this.store.conversation(run.convId)?.subject?.kind === "folder"
         ? localFolderTools(this.getNotes.tools()) : [
         ...this.tasks.tools(),
@@ -3206,6 +3207,7 @@ export class UserAgent extends DurableObject<Env> {
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
     if (path === "/skills/company-brand" && (m === "GET" || m === "POST")) return json({pages:await this.companySkills.brandPages(url.searchParams.get("org")??undefined,m==="POST")});
+    if (path === "/skills/knowledge" && m === "GET") return json({libraries:await this.companySearch.library()});
     if (path === "/skills/company" && m === "GET") return json({skills:await this.companySkills.list()});
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (seg[0] === "brand" && seg[1] === "import" && m === "GET") {
