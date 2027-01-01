@@ -681,7 +681,9 @@ export class UserAgent extends DurableObject<Env> {
     const user = this.caller();
     const bytes = m === "POST" ? await limitedBody(req, 64 * 1024) : undefined;
     if (bytes === null) return fail("内容过长", 413);
-    const b = bytes ? await new Response(bytes).json<any>().catch(() => ({})) : {};
+    const strict = seg[1] === "community" || seg[1] === "identity";
+    const b = bytes ? await new Response(bytes).json<any>().catch(() => strict ? null : {}) : {};
+    if (strict && (!b || typeof b !== "object" || Array.isArray(b))) return fail("无效请求", 400);
     const done = async (r: { org?: OrgSummary }) => {
       if (r.org && r.org.id !== KNOWLEDGE_ID && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
@@ -694,10 +696,20 @@ export class UserAgent extends DurableObject<Env> {
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
+    if (seg.length === 2 && seg[1] === "community" && m === "POST") {
+      // Neither membership target, account nor role can be supplied by the client.
+      if (Object.keys(b).some(k => k !== "proof"))
+        return fail("无效请求", 400);
+      return done(await call(orgStub(this.env, KNOWLEDGE_ID), "/internal/join-community", {user, proof:b.proof}));
+    }
     if (seg.length === 2 && seg[1] === "knowledge" && m === "POST")
       return done(await call(directoryStub(this.env), "/internal/knowledge", { user }));
     if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example, knowledge: b.knowledge === true }));
     if (seg.length === 2 && seg[1] === "identity" && m === "POST") {
+      if (b.community === true) {
+        if (Object.keys(b).some(k => k !== "community" && k !== "kind")) return fail("无效请求", 400);
+        return json(await call(orgStub(this.env, KNOWLEDGE_ID), "/internal/community-identity", {user, origin:url.origin, kind:b.kind}));
+      }
       const [orgId, token, extra] = b.code ? String(b.code).split(".") : [String(b.orgId ?? "")];
       if (!ORG_ID.test(orgId) || extra !== undefined || (b.code && !token)) return fail("邀请无效",400);
       return json(await call(orgStub(this.env, orgId), "/internal/identity", {
