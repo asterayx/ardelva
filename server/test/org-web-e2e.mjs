@@ -25,7 +25,7 @@ function logtoReply(req,res) {
   res.end(JSON.stringify({id_token:payload+"."+signature.toString("base64url")}));
 }
 
-const dev = await startDevServer(18785, undefined, {"member-token":"member"}, "SERVER_DEFAULT_ADMINS=tester\nORG_LOGTO_ISSUERS="+issuer+"\nORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\nALLOW_PRIVATE_HOSTS=127.0.0.1\n");
+const dev = await startDevServer(18785, undefined, {"member-token":"member","community-token":"community-reader"}, "SERVER_DEFAULT_ADMINS=tester\nORG_LOGTO_ISSUERS="+issuer+"\nORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\nALLOW_PRIVATE_HOSTS=127.0.0.1\n");
 // 假的 LiveKit：只核对签名，返回空的房间列表
 const LK_SECRET = "org-web-livekit-secret-123456";
 const livekit = http.createServer((req, res) => {
@@ -85,6 +85,9 @@ try {
   assert.equal(await priority.inputValue(),"organization");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await tab("成员");
+  await click("退出组织");
+  await page.getByRole("dialog").getByText(/联系管理员恢复成员资格/).waitFor();
+  await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
   const tree = page.locator(".member-tree");
   await tree.locator(".mt-group").filter({hasText:"研发"}).click();
   await tree.getByText("陈澄 · 示例").click();
@@ -249,6 +252,53 @@ try {
   await tab("模型和服务");
   await sources.locator(".row",{hasText:"对话模型"}).getByText("已被组织策略停用").waitFor();
   await tab("邀请");
+  const libraryId = new URL(page.url()).pathname.split("/").pop();
+  const communityPage = await browser.newPage({locale:"zh-CN", viewport:{width:390,height:844}});
+  communityPage.on("pageerror",e=>errors.push(e.message));
+  await communityPage.goto(dev.base+"/settings#org");
+  await communityPage.getByPlaceholder("访问令牌").fill("community-token");
+  await communityPage.getByRole("button",{name:"进入",exact:true}).click();
+  const joinCommunity=communityPage.getByRole("button",{name:"加入社区",exact:true});
+  await joinCommunity.waitFor();
+  for (const route of ["/team","/spaces"]) {
+    await communityPage.goto(dev.base+route);
+    await communityPage.getByText(/在「组织」中加入 Ardelva Community/).waitFor();
+    if (route === "/team") {
+      const card = communityPage.locator(".team-section-card");
+      await card.getByText(/你也可以建立企业组织/).waitFor();
+      const create = card.getByRole("button",{name:"建立企业组织",exact:true});
+      const settings = card.getByRole("link",{name:"前往设置 → 组织",exact:true});
+      assert.doesNotMatch(await create.getAttribute("class"), /primary/);
+      assert.match(await settings.getAttribute("class"), /primary/);
+      for (const width of [1100,320,390]) {
+        await communityPage.setViewportSize({width,height:844});
+        const a = await create.boundingBox(), b = await settings.boundingBox();
+        assert.ok(a && b && (b.x - a.x - a.width >= 7.5 || b.y - a.y - a.height >= 7.5), JSON.stringify({width,a,b}));
+      }
+    }
+  }
+  await communityPage.getByRole("link",{name:"组织",exact:true}).click();
+  await joinCommunity.waitFor();
+  await communityPage.getByText("Ardelva Community",{exact:true}).waitFor();
+  assert.ok(await communityPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await joinCommunity.click();
+  await communityPage.waitForURL(dev.base+"/spaces?org="+libraryId);
+  await communityPage.locator(".team-grid button").first().click();
+  await communityPage.getByText(/Ardelva Knowledge 使用指南/).first().click();
+  await communityPage.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
+  assert.equal(await communityPage.getByRole("button",{name:"新建空间"}).count(),0);
+  await communityPage.goto(dev.base+"/settings#org");
+  await communityPage.locator('a[href="/org/'+libraryId+'"]').first().waitFor();
+  assert.equal(await joinCommunity.count(),0);
+  await communityPage.locator('a[href="/org/'+libraryId+'"]').first().click();
+  await communityPage.getByRole("button",{name:"退出组织",exact:true}).click();
+  const leave = communityPage.getByRole("dialog");
+  await leave.getByText(/退出后将无法访问 Ardelva Knowledge.*重新加入社区/).waitFor();
+  assert.equal(await leave.getByText(/联系管理员恢复成员资格/).count(),0);
+  await leave.getByRole("button",{name:"退出组织",exact:true}).click();
+  await joinCommunity.click();
+  await communityPage.waitForURL(dev.base+"/spaces?org="+libraryId);
+  await communityPage.close();
   const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
   const google = page.locator("details").filter({has:page.locator("summary",{hasText:"Google Workspace"})});
   await google.locator("summary").click();
@@ -261,7 +311,6 @@ try {
   await logto.locator("summary",{hasText:issuer}).waitFor();
   assert.equal(await google.getByLabel("Workspace 主域名").inputValue(),"draft.example.org");
   assert.equal(await google.getByLabel("Workspace 主域名").isVisible(),true);
-  const libraryId = new URL(page.url()).pathname.split("/").pop();
   await click("生成链接");
   const invitation=await page.locator(".notice .mono").innerText();
   const member = await browser.newPage({locale:"zh-CN"});
@@ -269,7 +318,7 @@ try {
   await member.goto(dev.base+"/settings#org");
   await member.getByPlaceholder("访问令牌").fill("member-token");
   await member.getByRole("button",{name:"进入",exact:true}).click();
-  await member.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
+  await member.getByRole("button",{name:"加入社区",exact:true}).waitFor();
   assert.equal(await member.getByRole("button",{name:"Ardelva Community"}).count(),0);
   await member.goto(invitation);
   const join = member.getByRole("button",{name:"加入",exact:true});

@@ -1,3 +1,4 @@
+import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
 import {Snapshot,analyze,describe} from "./analytics";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
@@ -55,7 +56,7 @@ import { emptyConfig } from "../types";
 import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from "../configsync";
 import { OrgIdentity, IdentityError } from "./identity";
 import { customServiceNames, communityDefaults, inheritedID, initialModes, updateModes } from "./community";
-import { knowledgeAdmin, reservedName, seedKnowledge } from "./knowledgeOrg";
+import { communityEnabled, knowledgeAdmin, reservedName, seedKnowledge } from "./knowledgeOrg";
 import { SecretBox } from "../secure";
 import { randomToken, sha256 } from "../oidc";
 import {
@@ -189,7 +190,7 @@ export class Org extends DurableObject<Env> {
         }
       }
     }
-    if (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID) this.initKnowledge();
+    if (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID || this.kv("knowledge.space")) this.initKnowledge();
     if (this.id && (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID)) {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
       if (owner) this.ctx.storage.transactionSync(() => this.ensureLibrary(owner.user_id));
@@ -258,8 +259,15 @@ export class Org extends DurableObject<Env> {
   }
 
   private ensureLibrary(owner: string) {
-    if (this.id === KNOWLEDGE_ID) seedKnowledge(this.sql, this.spaces, owner);
-    else this.spaces.ensureCommon(owner);
+    if (this.id !== KNOWLEDGE_ID) {
+      this.spaces.ensureCommon(owner, !!this.kv("knowledge.space"));
+      return;
+    }
+    seedKnowledge(this.sql, this.spaces, owner);
+    // Preserve the curated guide on deployments without analytical tables.
+    // On upgrade, initialize the package catalog inside the same common space.
+    if (this.env.ANALYTICS && !this.kv("knowledge.space"))
+      this.setKV("knowledge.space", initializeKnowledge(this.sql, this.spaces, owner));
   }
 
   private policies(): OrgPolicies {
@@ -531,16 +539,20 @@ export class Org extends DurableObject<Env> {
       this.deleteInvite(i.id, i.email);
   }
 
-  private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
-    const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
-    if (cur?.status === "active") return false;
-    if (cur?.status === "sample") throw new HttpError("成员不存在", 404);
-    if (cur?.status === "removed" && via !== "restore") throw new HttpError("邀请链接无效或已过期", 404);
+  private checkCapacity(role: OrgRole) {
     // The configured owner may sign in after the rest of the organization.
     const reserveOwner = this.isDefault && this.env.DEFAULT_ORG_OWNER && role !== "owner" && this.ownerCount() === 0;
     const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status IN ('active','sample')").one().n;
     if (active >= MAX_MEMBERS - (reserveOwner ? 1 : 0))
       throw new HttpError("组织已满（上限 200 人），请联系管理员", 409);
+  }
+
+  private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
+    const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
+    if (cur?.status === "active") return false;
+    if (cur?.status === "sample") throw new HttpError("成员不存在", 404);
+    if (cur?.status === "removed" && via !== "restore") throw new HttpError("邀请链接无效或已过期", 404);
+    this.checkCapacity(role);
     this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status, member_epoch) VALUES (?, ?, ?, ?, ?, 'active', 1)
       ON CONFLICT(user_id) DO UPDATE SET
         email = excluded.email,
@@ -564,7 +576,7 @@ export class Org extends DurableObject<Env> {
     try {
       if (url.pathname.startsWith("/internal/")) {
         const res = await this.internal(url.pathname, await req.json<any>().catch(() => ({})));
-        if (res.ok && ["/internal/join", "/internal/join-default", "/internal/join-demo-member", "/internal/accept", "/internal/join-link"].includes(url.pathname)) {
+        if (res.ok && ["/internal/join", "/internal/join-default", "/internal/join-demo-member", "/internal/accept", "/internal/join-link", "/internal/join-community"].includes(url.pathname)) {
           if (url.pathname === "/internal/join-default") await this.sync();
           else await this.syncCommitted();
         }
@@ -573,6 +585,7 @@ export class Org extends DurableObject<Env> {
       const m = /^\/api\/o\/([^/]+)(\/.*)?$/.exec(url.pathname);
       if (!m || m[1] !== this.id) return fail("组织不存在", 404);
       if (req.headers.get("x-demo-read")==="1") {
+        if (this.kv("knowledge.space")) return fail("组织不存在",404);
         const path = m[2] || "/";
         if (this.env.DEMO_SSO!=="on" || this.env.ORG_SINGLE!=="on" || !(demoReadAllowed(req.method,path) || (req.headers.get("x-space-ai")==="1" && demoAIPreparation(req.method,path))))
           return fail("演示组织仅供查看",403);
@@ -640,7 +653,7 @@ export class Org extends DurableObject<Env> {
   }
 
   private demoMember(b: {demoReader?:boolean;userId?:string}): MemberRow | undefined {
-    if (b.demoReader !== true || !isDemoVisitor(this.env, b.userId ?? "")) return undefined;
+    if (this.kv("knowledge.space") || b.demoReader !== true || !isDemoVisitor(this.env, b.userId ?? "")) return undefined;
     const existing = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", b.userId!).toArray()[0];
     if (existing?.status === "removed") return undefined;
     return existing ?? { user_id: b.userId!, name: null, email: null, role: "member", joined: 0, status: "active" };
@@ -700,12 +713,18 @@ export class Org extends DurableObject<Env> {
         // 建组织的人成为 owner（Directory 调用）
         if (!this.id) return fail("组织不存在", 404);
         const role = ORG_ROLES.includes(b.role) ? b.role as OrgRole : "member";
+        if (b.knowledge === true) this.initKnowledge();
         if (this.id === KNOWLEDGE_ID && (!knowledgeAdmin(this.env, b.user.userId) || b.example)) return fail("需要部署管理员权限",403);
         if (b.via === "create" && this.member(b.user.userId)?.role === "owner") return json({ ok: true });
+        if (this.kv("knowledge.space")) return fail("组织已初始化",409);
         if (this.activeMembers().length && role === "owner") return fail("组织已有成员", 409);
         this.ctx.storage.transactionSync(() => {
           this.addMember(b.user, role, b.via ?? "create");
-          if(role === "owner") this.ensureLibrary(b.user.userId);
+          if (role === "owner" && b.knowledge === true) {
+            this.setKV("policies",JSON.stringify({teamPersonalApi:"off",teamApiPriority:"organization",invite:"admins"}));
+            const space = initializeKnowledge(this.sql,this.spaces,b.user.userId);
+            this.setKV("knowledge.space",space);
+          } else if(role === "owner") this.ensureLibrary(b.user.userId);
           if (b.via === "create") this.audit(b.user.userId, "org.create", null, this.name);
           if (b.via === "create" && b.example === true && role === "owner") {
             seedExample(this.sql, this.spaces, b.user.userId, this.id);
@@ -740,6 +759,7 @@ export class Org extends DurableObject<Env> {
         return json({ joined, role: this.member(u.userId)?.role ?? null });
       }
       case "/internal/join-demo-member": {
+        if (this.kv("knowledge.space")) return fail("组织不存在",404);
         if (!this.id || this.env.DEMO_SSO !== "on" || this.env.ORG_SINGLE !== "on") return fail("组织不存在", 404);
         const u = b.user as DirectoryUser;
         if (!u?.userId || !isDemoVisitor(this.env, u.userId)) return fail("无效请求", 403);
@@ -765,6 +785,38 @@ export class Org extends DurableObject<Env> {
         if (rosterChanged) await this.flushImHubOutbox();
         const cur = this.member(u.userId);
         return json({ joined: !!cur, role: cur?.role ?? null });
+      }
+      case "/internal/community-identity":
+      case "/internal/join-community": {
+        const u = b.user as DirectoryUser;
+        if (!u?.userId || this.id !== KNOWLEDGE_ID || !communityEnabled(this.env) || !this.ownerCount())
+          return fail("组织不存在", 404);
+        const current = this.member(u.userId);
+        const preview = path === "/internal/community-identity";
+        const joined = (role: OrgRole) => json({org:{id:this.id, name:this.name, role}});
+        if (current) return preview ? json({providers:[]}) : joined(current.role);
+        const checkRemoval = () => {
+          if (this.sql.exec("SELECT 1 FROM members WHERE user_id=? AND status='removed'",u.userId).toArray().length)
+            throw new HttpError("已被移出组织，请联系管理员恢复成员资格",403);
+        };
+        checkRemoval();
+        const identity = new OrgIdentity(this.sql, this.env, this.id);
+        if (preview) {
+          // Avoid opening an OAuth window when no seat is available. The
+          // membership transaction checks capacity again after verification.
+          this.checkCapacity("member");
+          return json(await identity.start(u.userId, "community", b.origin, b.kind));
+        }
+        const proof = await identity.verify(u.userId, "community", b.proof);
+        return this.ctx.storage.transactionSync(() => {
+          // A concurrent invitation or join may have completed during verification.
+          const existing = this.member(u.userId);
+          if (existing) return joined(existing.role);
+          checkRemoval();
+          identity.bind(u.userId, proof);
+          this.addMember(u, "member", "community");
+          return joined("member");
+        });
       }
       case "/internal/identity": {
         const check = b.token
@@ -862,7 +914,7 @@ export class Org extends DurableObject<Env> {
       case "/internal/member-search": {
         // 私人对话里的助理按发起人身份检索企业库（organizations.md §8.1）：每次都按当前成员资格和
         // 空间授权重新算范围，不建跨空间汇总索引；返回前再核对一次，权限变了就不返回。
-        if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return fail("未启用企业检索",404);
+        if(!this.index || !spacesEnabled(this.env))return fail("未启用企业检索",404);
         const text=typeof b.text==="string" ? b.text.trim() : "";
         if(!text || text.length>500)return fail("问题需要 1 至 500 个字");
         // 演示站的 SSO 访客只读：范围和网页上的只读入口一样（未归档的空间），不写成员表。
@@ -939,6 +991,7 @@ export class Org extends DurableObject<Env> {
         const policy = this.policies();
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
+          ...(this.id === KNOWLEDGE_ID || this.kv("knowledge.space") ? {knowledge:true} : {}),
           teamPersonalApi: demo || (this.managesPersonal && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
           teamApiPriority: policy.teamApiPriority,
           ownProviders: demo ? true : policy.membersOwnProviders === "on", invitePolicy: demo ? "admins" : policy.invite,
@@ -1012,13 +1065,14 @@ export class Org extends DurableObject<Env> {
         const members: Record<string, { name: string; email: string | null; status: string; memberEpoch: number }> = {};
         for (const r of rows) {
           const visitorMember = isDemoVisitor(this.env, r.user_id);
+          const hideEmail = this.id === KNOWLEDGE_ID;
           const demoEmail = this.demoPeople?.get(r.user_id)?.email;
-          const fallbackName = visitorMember
+          const fallbackName = hideEmail ? r.user_id : visitorMember
             ? (r.email ? r.email.split("@")[0] : "演示成员")
             : (r.email || r.user_id);
           members[r.user_id] = {
             name: r.name || fallbackName || r.user_id,
-            email: demoEmail ?? (visitorMember ? null : r.email),
+            email: demoEmail ?? (visitorMember || hideEmail ? null : r.email),
             status: r.status,
             memberEpoch: Number(r.member_epoch) || 1,
           };
@@ -1093,7 +1147,7 @@ export class Org extends DurableObject<Env> {
             ownerUserId,
           ).toArray()[0];
           if (!row || !row.enabled) return fail("成员未开启对外助理", 403);
-          const ownerName = owner.name || owner.email || owner.user_id;
+          const ownerName = owner.name || (this.id !== KNOWLEDGE_ID && owner.email) || owner.user_id;
           botMeta = {
             actorId: botActorId,
             actorType: "user_assistant",
@@ -1286,7 +1340,7 @@ export class Org extends DurableObject<Env> {
        ORDER BY COALESCE(NULLIF(ma.display_name, ''), NULLIF(m.name, ''), m.user_id) ASC`,
     ).toArray();
     return rows.map((r) => {
-      const ownerName = r.member_name || r.member_email || r.user_id;
+      const ownerName = r.member_name || (this.id !== KNOWLEDGE_ID && r.member_email) || r.user_id;
       return {
         userId: r.user_id,
         actorId: userAssistantActor(r.user_id),
@@ -1302,7 +1356,7 @@ export class Org extends DurableObject<Env> {
   }
 
   private myMemberAssistant(me: MemberRow): MemberAssistantInfo {
-    const ownerName = me.name || me.email || me.user_id;
+    const ownerName = me.name || (this.id !== KNOWLEDGE_ID && me.email) || me.user_id;
     const row = this.sql.exec<MemberAssistantRow>(
       "SELECT * FROM member_assistants WHERE user_id = ?",
       me.user_id,
@@ -1627,7 +1681,10 @@ export class Org extends DurableObject<Env> {
 
   private info(me: MemberRow): OrgInfo {
     return {
-      single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("knowledge.space") && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      ...(this.kv("knowledge.space") && this.env.ANALYTICS && spacesEnabled(this.env) && isAdmin(me.role) &&
+        (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env, me.user_id)))
+        ? { canManageKnowledge: true } : {}),
       managedServices: this.managesPersonal, spacesEnabled: spacesEnabled(this.env),
       canConfigureIdentity: isAdmin(me.role) && !this.isDefault && this.env.DEMO_SSO !== "on",
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,
@@ -1665,6 +1722,20 @@ export class Org extends DurableObject<Env> {
     const viewer = isDemoReadHeader || isDemoMem;
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
+    }
+    if (seg[0] === "knowledge") {
+      const space = this.kv("knowledge.space");
+      if (!space || !spacesEnabled(this.env)) return fail("组织不存在",404);
+      const verify = () => {
+        const current = this.member(actor);
+        if (!current || !isAdmin(current.role) || viewer || req.headers.has("x-space-ai") ||
+            (this.id === KNOWLEDGE_ID && (current.role !== "owner" || !knowledgeAdmin(this.env, actor))))
+          throw new SpaceError("需要组织管理员权限",403);
+        this.spaces.run(actor,"POST",["spaces",space,"stage"],{},false,false,true);
+      };
+      return json(await knowledgeRequest(this.ctx.storage,this.spaces,this.spaceFiles,space,actor,m,seg.slice(1),body<Form>(),
+        verify, revision => describe(this.env,this.id,space,revision),
+        (action,id,version)=>this.audit(actor,action,id,version)));
     }
     if (path === "/identity" && this.env.DEMO_SSO !== "on" && !this.isDefault) {
       needAdmin();
@@ -1761,7 +1832,11 @@ export class Org extends DurableObject<Env> {
       const ai = req.headers.get("x-space-ai")==="1";
       const readOnlyKnowledge = this.id === KNOWLEDGE_ID && !(me.role === "owner" && knowledgeAdmin(this.env, actor));
       if (this.id === KNOWLEDGE_ID) {
-        if (readOnlyKnowledge && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
+        const packageRead = this.kv("knowledge.space") && (
+          (m === "POST" && /^\/spaces\/[0-9a-f-]+\/analytics\/[0-9a-f-]+$/.test(path)) ||
+          (m === "GET" && /^\/spaces\/[0-9a-f-]+\/item\/[0-9a-f-]+$/.test(path))
+        );
+        if (readOnlyKnowledge && !packageRead && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
           return fail("精选知识库仅供阅读",403);
         if (m !== "GET" && (!seg[1] || (seg[2]==="rename" && !seg[3]) || ["access","handover","parent","archive"].includes(seg[2])))
           return fail("保留知识库的权限和名称不可更改",403);
@@ -1983,10 +2058,11 @@ export class Org extends DurableObject<Env> {
         for (const r of this.sql.exec<{ group_id: string; user_id: string }>("SELECT group_id, user_id FROM group_members").toArray()) {
           groups.set(r.user_id, [...(groups.get(r.user_id) ?? []), r.group_id]);
         }
+        const hideEmails = viewer || (this.id === KNOWLEDGE_ID && !isAdmin(me.role));
         const removed = url.searchParams.get("removed") === "1";
         if (removed) needAdmin();
         const rows = this.sql.exec<MemberRow>("SELECT * FROM members WHERE status IN (?,?) ORDER BY joined", removed ? "removed" : "active", removed ? "removed" : "sample").toArray();
-        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: this.demoPeople?.get(r.user_id)?.email ?? (viewer && r.user_id !== actor ? null : r.email), name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
+        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: this.demoPeople?.get(r.user_id)?.email ?? (hideEmails && r.user_id !== actor ? null : r.email), name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
       }
       const uid = seg[1] === "me" ? actor : seg[1];
       const target = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", uid ?? "").toArray()[0];
@@ -2026,7 +2102,10 @@ export class Org extends DurableObject<Env> {
           );
           this.spaces.remove(uid);
           this.revokeInvitations(uid);
-          this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
+          // A voluntary Community exit allows a fresh member join. An
+          // administrator removal still requires explicit restoration.
+          const status = self && this.id === KNOWLEDGE_ID ? "left" : "removed";
+          this.sql.exec("UPDATE members SET status = ? WHERE user_id = ?", status, uid);
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);
           this.sql.exec("UPDATE member_assistants SET enabled = 0, updated_at = ? WHERE user_id = ?", Date.now(), uid);

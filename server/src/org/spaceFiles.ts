@@ -60,6 +60,17 @@ export class SpaceFiles {
     }
   }
 
+  // Only call inside the publishing transaction with a server-issued staging record.
+  pending(id: string, size: number) {
+    check(
+      this.db.exec("SELECT 1 FROM pending_space_files WHERE id=? AND created>?", id, Date.now() - lifetime)
+        .toArray().length,
+      "附件已过期，请重新上传",
+      409,
+    );
+    return new ObjectFile(id, size);
+  }
+
   async read(file: ObjectFile, recheck: () => unknown) {
     let bytes: ArrayBuffer;
     try {

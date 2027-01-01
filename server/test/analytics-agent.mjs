@@ -4,11 +4,40 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 
-export async function checkAgent(dev, { org, space, id, revision, sum, expected }) {
+export async function checkAgent(
+  dev,
+  { org, space, id, revision, sum, expected, managed = false, skills = [], sandbox = false },
+) {
   const prompt = "请检索企业分析表，按全部交易统计行数和交易金额。";
   const uuid = () => crypto.randomUUID().toUpperCase();
   const token = uuid();
   const replies = [];
+  let context = "";
+  const note = "Sandbox-" + uuid() + ".md";
+  // Pass an actual aggregate to a shared script inside the Docker sandbox.
+  const extra = () => {
+    const index = replies.length - 2 - skills.length;
+    if (!sandbox || index < 0) return;
+    const count = JSON.parse(replies[1]).data.rows[0].n;
+    assert.match(String(count), /^\d+$/);
+    const path = "/workspace/company-skills/" + org + "/" + skills[0].id + "/scripts/run.py";
+    const code = [
+      "import os, runpy",
+      "assert os.getuid() != 0 and os.listdir('/sys/class/net') == ['lo']",
+      "calculate = runpy.run_path(" + JSON.stringify(path) + ")['calculate']",
+      'print("CHECK", calculate(' + count + "))",
+    ].join("\n");
+    const content = replies[2 + skills.length];
+    return [
+      { name: "run_python", args: { code } },
+      { name: "note_create", args: { path: note, content } },
+      {
+        name: "table_create",
+        args: { name: note, columns: [{ name: "Result", type: "text" }], rows: [{ Result: content }] },
+      },
+    ][index];
+  };
+
   const llm = createServer(async (req, res) => {
     if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
     let buf = "";
@@ -22,7 +51,11 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected 
       );
     const last = input.messages.at(-1);
     if (last.role === "tool") replies.push(last.content);
-    const request = [{ list: true }, { org, space, tableId: id, query: sum }][replies.length];
+    context = JSON.stringify(input.messages);
+    const skill = skills[replies.length - 2];
+    const tool = extra();
+    const request =
+      [{ list: true }, { org, space, tableId: id, query: sum }][replies.length] ?? skill ?? tool;
     const delta = request
       ? {
           tool_calls: [
@@ -30,8 +63,14 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected 
               index: 0,
               id: "call_" + replies.length,
               function: {
-                name: "company_search",
-                arguments: JSON.stringify({ query: prompt, analytics: JSON.stringify(request) }),
+                name: tool ? tool.name : skill ? "company_skill_load" : "company_search",
+                arguments: JSON.stringify(
+                  tool
+                    ? tool.args
+                    : skill
+                      ? { name: "company:" + org + ":" + skill.id, file: "scripts/run.py" }
+                      : { query: prompt, analytics: JSON.stringify(request) },
+                ),
               },
             },
           ],
@@ -71,10 +110,23 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected 
       refusalFallback: false,
       serverWebSearch: false,
     };
-    await call("PUT", "/config", {
-      config: { ...config, providers: [provider], selectedProviderID: pid },
-      secrets: { ["provider." + pid]: token },
-    });
+    if (managed) {
+      await dev.api("POST", "/o/" + org + "/config/ops", {
+        baseRev: 0,
+        ops: [
+          { op: "put", coll: "providers", item: provider },
+          { op: "select", providerID: pid },
+        ],
+        secrets: { ["provider." + pid]: token },
+      });
+      const { config: visible } = await call("GET", "/config");
+      assert.ok(visible.providers.some((p) => p.id === pid && p.managedBy?.id === org));
+      await call("POST", "/config/ops", { ops: [{ op: "select", providerID: pid }] });
+    } else
+      await call("PUT", "/config", {
+        config: { ...config, providers: [provider], selectedProviderID: pid },
+        secrets: { ["provider." + pid]: token },
+      });
     const path = "/conversations/" + uuid();
     await call("POST", path + "/send", {
       message: {
@@ -88,13 +140,13 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected 
       },
     });
     let done = false;
-    for (let i = 0; i < 100; ++i) {
+    for (let i = 0; i < (sandbox ? 420 : 100); ++i) {
       await wait(300);
       const conv = await call("GET", path);
       if (!conv.run && conv.messages?.length) {
         assert.equal(
           replies.length,
-          2,
+          2 + skills.length + (sandbox ? 3 : 0),
           JSON.stringify(conv.messages.map((m) => [m.role, m.text?.slice(0, 200)])),
         );
         done = true;
@@ -106,6 +158,40 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected 
     assert.ok(replies[1]?.includes(revision), JSON.stringify(replies));
     assert.ok(replies[1].includes(expected.sales) && replies[1].includes(expected.n));
     assert.ok(!replies[1].includes('"cost"'));
+    for (const [i, skill] of skills.entries()) {
+      assert.ok(replies[i + 2].includes("company:" + org + ":" + skill.id), replies[i + 2]);
+      assert.ok(context.includes(skill.marker), "missing script from " + skill.id);
+    }
+    if (sandbox) {
+      const result = "CHECK " + (Number(expected.n) + 1);
+      assert.ok(replies[2 + skills.length].includes(result), replies[2 + skills.length]);
+      assert.ok((await call("GET", "/notes/file?path=" + note)).content.includes(result));
+      const personalTable = /\/tables\/([a-z0-9]+)/.exec(replies.at(-1));
+      assert.ok(personalTable, replies.at(-1));
+      const rows = await call("POST", "/tables/" + personalTable[1] + "/query", {});
+      assert.ok(JSON.stringify(rows).includes(result));
+      assert.deepEqual(await call("POST", "/o/" + org + "/spaces/" + space + "/search", { query: note }), []);
+      const preference = "旅行记录使用当地时间 " + uuid();
+      await call("POST", "/memory", { content: preference, category: "偏好" });
+      const memory = await call("GET", "/memory");
+      assert.ok(memory.memories.some((m) => m.content === preference));
+      assert.ok(!JSON.stringify(await dev.api("GET", "/memory")).includes(preference));
+      const task = await call("POST", "/tasks", {
+        title: "日记提醒",
+        prompt: "提醒我写日记",
+        schedule: { type: "once", at: Date.now() + 3000 },
+      });
+      for (let i = 0; i < 90; ++i) {
+        await wait(500);
+        const state = await call("GET", "/tasks/" + task.id);
+        if (!state.enabled && state.lastRunAt) {
+          const conv = await call("GET", "/conversations/" + task.convId);
+          if (!conv.run && conv.messages.some((m) => m.role === "assistant" && !m.isError)) break;
+        }
+        assert.ok(i < 89, "scheduled conversation did not finish");
+      }
+      console.log("Sandbox + analytics + personal note and table + memory + scheduled conversation passed");
+    }
     const audit = await dev.api("GET", "/o/" + org + "/audit");
     assert.equal(audit.filter((a) => a.action === "assistant.knowledge" && a.detail?.includes(id)).length, 2);
   } finally {
