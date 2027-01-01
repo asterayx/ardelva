@@ -1,7 +1,7 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
 
-import { KNOWLEDGE_ID, KNOWLEDGE_NAME } from "./model";
+import { KNOWLEDGE_ID, COMMUNITY_NAME, KNOWLEDGE_NAME } from "./model";
 import { knowledgeAdmin, reservedName } from "./knowledgeOrg";
 import { isDemoVisitor } from "./demoRead";
 import { canCreateOrg, spacesEnabled } from "./deployment";
@@ -46,6 +46,8 @@ export class Directory extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS published_sites_owner ON published_sites(kind, user_id);
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    this.sql.exec("UPDATE orgs SET name=? WHERE id=? AND name=?", COMMUNITY_NAME, KNOWLEDGE_ID, KNOWLEDGE_NAME);
+    this.sql.exec("UPDATE creations SET name=? WHERE org_id=? AND name=?", JSON.stringify([COMMUNITY_NAME,false]), KNOWLEDGE_ID, JSON.stringify([KNOWLEDGE_NAME,false]));
   }
 
   // Only an explicitly authorized founder may reserve the instance. Persist the
@@ -107,7 +109,7 @@ export class Directory extends DurableObject<Env> {
         case "/internal/create-org": {
           const knowledge = b.knowledge === true;
           if (knowledge ? !knowledgeAdmin(this.env, b.user?.userId) : !this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
-          const name = knowledge ? KNOWLEDGE_NAME : String(b.name ?? "").trim().slice(0, 80);
+          const name = knowledge ? COMMUNITY_NAME : String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
           const example = b.example === true;
           if (knowledge && example || !knowledge && reservedName(name)) return json({error:"此名称由部署管理员保留"},403);

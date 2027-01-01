@@ -4,7 +4,7 @@ import type { Spaces } from "./spaces";
 import { KNOWLEDGE_ID, KNOWLEDGE_NAME } from "./model";
 
 export const reservedName = (name: string) =>
-  name.normalize("NFKC").replace(/[\s\p{Cf}]+/gu, "").toLowerCase() === "ardelvaknowledge";
+  ["ardelvacommunity","ardelvaknowledge"].includes(name.normalize("NFKC").replace(/[\s\p{Cf}]+/gu, "").toLowerCase());
 
 export const knowledgeAdmin = (env: Env, userId: string) =>
   !!userId && env.ORG_SINGLE !== "on" && env.DEMO_SSO !== "on" && spacesEnabled(env) &&

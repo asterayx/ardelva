@@ -304,7 +304,7 @@ export type ConversationSummary = Conversation & { preview: string; providerSetu
 
 export interface Me { demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null; pushConfigured?: boolean }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
-export interface ConfigState { deployment?: {locked:string[];freeSearch:boolean;canTest:boolean}; localAI?: import("../../src/localModels").LocalAI; managedPersonal?: boolean; internalAI?: string[]; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
+export interface ConfigState { community?: import("../../src/org/model").CommunityState; deployment?: {locked:string[];freeSearch:boolean;canTest:boolean}; localAI?: import("../../src/localModels").LocalAI; managedPersonal?: boolean; internalAI?: string[]; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 /// origin：服务器认的对外地址（私有化部署的 PUBLIC_URL）
 type Health = { demoSSO?: boolean; ok: boolean; login: "oidc" | "token"; origin?: string };
