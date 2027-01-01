@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startDevServer } from "./embed/host.mjs";
 
-export async function teamHost(port, token, users, analytics = false) {
+export async function teamHost(port, token, users, analytics = false, {single = true, managed = false} = {}) {
   if (process.env.TEAM_HOST !== "selfhost") return startDevServer(port, token, users);
   // Keep the production build and Vite fixtures independent when both suites run.
   port += 1000;
@@ -19,7 +19,7 @@ export async function teamHost(port, token, users, analytics = false) {
       Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64") +
       "\nPUBLIC_URL=" + (analytics ? base : "https://agent.example.test") + "\nAUTH_TOKENS=" +
       JSON.stringify({ ...users, [token]: "tester" }) +
-      "\nDEFAULT_SEARCH_MCP=off\n" + (analytics ? "ANALYTICAL_TABLES=on\nORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nALLOW_PRIVATE_HOSTS=127.0.0.1\n" : ""),
+      "\nDEFAULT_SEARCH_MCP=off\n" + (analytics ? `ANALYTICAL_TABLES=on\nORG_SINGLE=${single?"on":"off"}\nORG_SERVICE_MODE=${managed?"managed":"separate"}\nORG_CREATE=allowlist\nORG_CREATORS=tester\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` : ""),
   );
   const proc = spawn(process.execPath, [fileURLToPath(new URL("../selfhost/server.mjs", import.meta.url))], {
     detached: true,

@@ -59,7 +59,7 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   const [code, setCode] = useState("");
   const [, go] = useLocation();
   const configVersion = useStore((s) => s.configVersion);
-  const { error, act, setError } = useAct();
+  const { error, busy, act, setError } = useAct();
   const { data: mine, load, failure, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.mine(signal), [configVersion]));
   if (failure instanceof APIError && failure.status === 404) return null;
   if (!mine) return <div className="section"><h2>{t("组织")}</h2>{status}</div>;
@@ -111,6 +111,15 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         </div>
       )}
       {error && <p className="error-text">{error}</p>}
+      {mine.canInitializeKnowledge && <div className="org-example">
+        <div><strong>Ardelva Knowledge</strong>
+          <p className="hint">{t("建立七个公共知识目录，成员默认只读。知识包由部署管理员离线安装。")}</p></div>
+        <button className="btn sm" disabled={busy} onClick={async () => {
+          if (await askConfirm(t("创建 Ardelva Knowledge 并成为所有者？单组织部署将使用唯一的组织名额。"))) {
+            await act(async () => { const { org } = await Orgs.knowledge(); load(); go("/org/" + org.id); });
+          }
+        }}>{t("创建知识组织")}</button>
+      </div>}
       {!mine.single && mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
         <div><strong>{t("体验团队协作")}</strong>
           <p className="hint">{t("用示例成员、会议纪要和表格了解团队空间。")}</p></div>

@@ -102,6 +102,7 @@ export interface UsageReport { days: number; total: { runs: number; inputTokens:
 
 /// 用户所在组织给个人配置叠加的部分（UserAgent 保存，见 overlay.ts）
 export interface OrgOverlayEntry extends TeamPolicy {
+  knowledge?: boolean;
   id: string;
   name: string;
   role: OrgRole;

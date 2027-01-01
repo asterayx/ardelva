@@ -48,9 +48,15 @@ export class Directory extends DurableObject<Env> {
 
   // Only an explicitly authorized founder may reserve the instance. Persist the
   // reservation before the first RPC so retries after interruption reuse the same Org.
+  private knowledgeCreator(uid: string) {
+    return this.env.ORG_CREATE?.trim().toLowerCase() === "allowlist" && canCreateOrg(this.env, uid)
+      && spacesEnabled(this.env) && this.env.DEMO_SSO !== "on";
+  }
+
   private canStart(uid: string) {
     if (!canCreateOrg(this.env, uid)) return false;
     if (this.env.ORG_SINGLE !== "on") return true;
+    if (this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length) return false;
     if (this.env.DEFAULT_ORG?.trim() || this.env.ORG_CREATE !== "allowlist") return false;
     const r = this.sql.exec<{value:string}>("SELECT value FROM kv WHERE key='founder'").toArray()[0];
     if (r) return JSON.parse(r.value).uid === uid;
@@ -64,6 +70,7 @@ export class Directory extends DurableObject<Env> {
       switch (path) {
         // 登录 / 打开组织列表：记下资料，加入默认组织，返回所在组织和待处理的邀请
         case "/internal/demo-company": {
+          if (this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length) return json({},404);
           if(this.env.DEMO_SSO!=="on" || this.env.ORG_SINGLE!=="on")return json({},404);
           const rows=this.sql.exec("SELECT id,name FROM orgs LIMIT 2").toArray();
           return rows.length===1 ? json(rows[0]) : json({error:"演示组织尚未就绪"},503);
@@ -96,10 +103,32 @@ export class Directory extends DurableObject<Env> {
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);
           await this.ensureDefault(u);
-          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId), spacesEnabled: spacesEnabled(this.env) });
+          const canInitializeKnowledge = this.knowledgeCreator(u.userId) && this.canStart(u.userId) &&
+            !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge' OR (key='founder' AND ?=1)", +(this.env.ORG_SINGLE==="on")).toArray().length;
+          return json({ ...(canInitializeKnowledge ? { canInitializeKnowledge } : {}), orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId), spacesEnabled: spacesEnabled(this.env) });
         }
         case "/internal/orgs-of":
           return json({ orgs: this.orgsOf(String(b.userId ?? ""), true) });
+        case "/internal/knowledge": {
+          // Reserve before any RPC, including in multi-organization deployments.
+          const uid = b.user?.userId;
+          if (!uid || !this.knowledgeCreator(uid))
+            return json({error:"需要指定组织创建者并启用团队空间，关闭访客演示"},403);
+          const single = this.env.ORG_SINGLE === "on";
+          const name = "Ardelva Knowledge";
+          const prior = this.sql.exec<{value:string}>("SELECT value FROM kv WHERE key='knowledge'").toArray()[0];
+          const lock = prior ? JSON.parse(prior.value) : {id:randomId("o-"),uid};
+          if (single && (this.env.DEFAULT_ORG?.trim() ||
+              this.sql.exec("SELECT 1 FROM kv WHERE key='founder' UNION ALL SELECT 1 FROM orgs WHERE id<>? LIMIT 1",lock.id).toArray().length))
+            return json({error:"单组织实例已占用，请使用独立实例或已启用多组织的部署"},409);
+          if (lock.uid !== uid) return json({error:"请使用原初始化账号"},403);
+          if (!prior) this.sql.exec("INSERT INTO kv VALUES('knowledge',?)",JSON.stringify(lock));
+          const user = this.saveUser(b.user);
+          if (!this.sql.exec("SELECT 1 FROM orgs WHERE id=?",lock.id).toArray().length)
+            await this.createOrg(name,false,lock.id);
+          await call(orgStub(this.env,lock.id),"/internal/join",{user,role:"owner",via:"create",knowledge:true});
+          return json({org:{id:lock.id,name,role:"owner"}});
+        }
         case "/internal/create-org": {
           if (!this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
           const name = String(b.name ?? "").trim().slice(0, 80);

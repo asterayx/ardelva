@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 
-export async function checkAgent(dev, { org, space, id, revision, sum, expected }) {
+export async function checkAgent(dev, { org, space, id, revision, sum, expected, managed = false }) {
   const prompt = "请检索企业分析表，按全部交易统计行数和交易金额。";
   const uuid = () => crypto.randomUUID().toUpperCase();
   const token = uuid();
@@ -71,7 +71,16 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected 
       refusalFallback: false,
       serverWebSearch: false,
     };
-    await call("PUT", "/config", {
+    if (managed) {
+      await dev.api("POST", "/o/" + org + "/config/ops", {
+        baseRev: 0,
+        ops: [{op:"put",coll:"providers",item:provider},{op:"select",providerID:pid}],
+        secrets: { ["provider." + pid]: token },
+      });
+      const { config: visible } = await call("GET", "/config");
+      assert.ok(visible.providers.some(p => p.id===pid && p.managedBy?.id===org));
+      await call("POST", "/config/ops", {ops:[{op:"select",providerID:pid}]});
+    } else await call("PUT", "/config", {
       config: { ...config, providers: [provider], selectedProviderID: pid },
       secrets: { ["provider." + pid]: token },
     });

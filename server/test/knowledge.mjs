@@ -1,0 +1,231 @@
+// Exercise real authentication, Org transactions, retrieval and the analytical binding.
+// External providers are replaced only by a loopback HTTP fixture.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { teamHost } from "./team-host.mjs";
+
+process.env.TEAM_HOST = "selfhost";
+const users = { a: "alice", b: "bob", c: "carol" };
+const dev = await teamHost(18770, "owner", users, true);
+const calls = [];
+const secret = randomUUID();
+const model = createServer(async (req, res) => {
+  let raw = "";
+  for await (const bytes of req) raw += bytes;
+  const data = JSON.parse(raw);
+  calls.push([req.url, req.headers.authorization]);
+  res.setHeader("content-type", "application/json");
+  if (req.url.endsWith("/embeddings"))
+    return res.end(JSON.stringify({ data: data.input.map((_, index) => ({ index, embedding: [1, 0] })) }));
+  if (req.url.endsWith("/rerank"))
+    return res.end(JSON.stringify({ results: data.documents.map((_, index) => ({ index, relevance_score: 1 })) }));
+  res.end(
+    JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "授权资料" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 15, completion_tokens: 5 },
+    }),
+  );
+});
+const hash = (text) => createHash("sha256").update(text).digest("hex");
+function note(path, text) {
+  return { path, text, hash: hash(text) };
+}
+const call = async (token, method, path, data, status = 200) => {
+  const r = await fetch(dev.base + "/api" + path, {
+    method,
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const body = await r.text();
+  assert.equal(r.status, status, path + " " + body.slice(0, 180));
+  assert.ok(!body.includes(secret));
+  return JSON.parse(body);
+};
+const post = (token, path, data, status) => call(token, "POST", path, data, status);
+const get = (token, path, status) => call(token, "GET", path, undefined, status);
+try {
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  assert.equal((await get("owner", "/orgs")).canInitializeKnowledge, true);
+  assert.ok(!(await get("a", "/orgs")).canInitializeKnowledge);
+  await post("a", "/orgs/knowledge", {}, 403);
+  const [{ org }, retry] = await Promise.all([1, 2].map(() => post("owner", "/orgs/knowledge", {})));
+  assert.equal(retry.org.id, org.id);
+  assert.equal(org.name, "Ardelva Knowledge");
+  const o = "/o/" + org.id,
+    k = o + "/knowledge";
+  assert.equal((await get("owner", o)).policies.teamPersonalApi, "off");
+  const { space, sources } = await get("owner", k);
+  assert.equal(sources.length, 15);
+  assert.ok(!(await get("owner", "/orgs")).canInitializeKnowledge);
+  await post("owner", k + "/M05/part", {}, 403);
+  await post("owner", k + "/M04/part", { part: 0, payload: "[" }, 400);
+  await post(
+    "owner",
+    k + "/M04/part",
+    { part: 0, payload: JSON.stringify([{ ...note("x.md", "abc"), text: "tampered" }]) },
+    400,
+  );
+  const p = o + "/spaces/" + space;
+  const q = p + "/knowledge/" + space,
+    question = { text: "采购流程", scope: "current" };
+  const { code } = await post("owner", o + "/invite-links", { role: "member", days: 1, maxUses: 2 });
+  for (const member of ["a", "b"]) await post(member, "/orgs/join", { code });
+  await get("c", p, 404);
+  const room = await get("a", p);
+  assert.equal(room.role, "reader");
+  assert.equal(room.items.filter((i) => i.title.endsWith("/README.md")).length, 7);
+  await get("a", k, 403);
+  await post("a", k + "/M04/part", {}, 403);
+  await post("b", k + "/M04/publish", {}, 403);
+  await post("a", o + "/config/ops", { ops: [], baseRev: 0 }, 403);
+  await post("b", p + "/create", { kind: "note", title: "unauthorized" }, 403);
+  const push = async (entries, previous = null, enabled = 0, status = 200) => {
+    const payload = JSON.stringify(entries);
+    const { hash: part } = await post("owner", k + "/M04/part", { part: 0, payload });
+    assert.equal(hash(payload), part);
+    const version = hash(part);
+    await post("owner", k + "/M04/publish", { parts: [part], version, previous, enabled }, status);
+    return version;
+  };
+  const table = execFileSync(
+    "python3",
+    ["-B", "selfhost/analytics/synthetic.py", join(dev.data, "state"), org.id, space, "1000"],
+    { encoding: "utf8" },
+  ).trim();
+  const entries = [note("Procedure.md", "采购流程 供应商"), { path: "Orders", revision: table, hash: table }];
+  const version = await push(entries);
+  assert.ok((await post("owner", k + "/index", {})).processed > 0);
+  assert.equal((await post("owner", k + "/index", {})).processed, 0);
+  const items = async () => (await get("a", p)).items;
+  const doc = (await items()).find((i) => i.title.endsWith("/Procedure.md"));
+  const sheet = (await items()).find((i) => i.title.endsWith("/Orders"));
+  await push(entries, version, 1);
+  await push([note("Procedure.md", "uncommitted"), note("Procedure.md", "duplicate")], version, 1, 409);
+  const detail = p + "/item/" + doc.id;
+  assert.equal((await get("a", detail)).text, entries[0].text);
+  assert.equal((await get("a", detail)).rev, 1);
+  assert.ok((await post("a", p + "/search", { query: "供应商" })).some((i) => i.id === doc.id));
+  for (const op of ["save", "delete"]) await post("a", p + "/" + op + "/" + doc.id, { rev: 1, text: "x" }, 403);
+  await post("a", p + "/addRow/" + sheet.id, {}, 403);
+  await post("a", p + "/publishSnapshot/" + sheet.id, { revision: table }, 403);
+  assert.equal(
+    (await post("b", p + "/analytics/" + sheet.id, { kind: "aggregate", metrics: [{ fn: "count", id: "n" }] }))
+      .matched,
+    1000,
+  );
+  await call("a", "PUT", "/notes/file", { path: "report.md", baseRev: 0, content: "个人成果" });
+  const baseURL = "http://127.0.0.1:" + model.address().port + "/v1";
+  const provider = {
+    id: "MODEL",
+    name: "Local",
+    format: "openai",
+    baseURL,
+    model: "mock",
+    maxTokens: 512,
+    stream: false,
+    extraHeaders: "",
+    authStyle: "bearer",
+  };
+  const ops = [
+    { op: "put", coll: "providers", item: provider },
+    { op: "select", providerID: "MODEL" },
+  ];
+  await post("a", "/config/ops", { ops, secrets: { "provider.MODEL": "personal" } });
+  await post("a", q, question, 409);
+  assert.equal(calls.length, 0);
+  await post("owner", o + "/config/ops", {
+    baseRev: 0,
+    ops: [
+      ...ops,
+      ...["openaiEmbedding", "rerankAPI"].map((kind, i) => ({
+        op: "put",
+        coll: "services",
+        item: { kind, id: i ? "RERANK" : "EMBED", name: kind, model: "mock", baseURL, extraHeaders: "" },
+      })),
+    ],
+    secrets: { "provider.MODEL": secret, "service.EMBED": secret, "service.RERANK": secret },
+  });
+  await post("owner", "/orgs/knowledge", {});
+  assert.equal((await get("owner", k)).space, space);
+  for (let i = 0; i < 80; i++) {
+    if (!(await get("owner", o + "/index-status")).pending) break;
+    await sleep(250);
+  }
+  for (const member of ["a", "b"]) {
+    const answer = await post(member, q, question);
+    assert.ok(answer.sources.some((x) => x.id === doc.id));
+    assert.deepEqual(answer.methods, ["全文", "向量", "重排"]);
+    assert.equal(answer.answer, "授权资料");
+  }
+  assert.ok(calls.length >= 6 && calls.every(([, key]) => key === "Bearer " + secret));
+  assert.equal((await get("owner", o + "/usage")).total.runs, 2);
+  await post("owner", k + "/M04/disable", { previous: version, enabled: 1, version });
+  await get("a", detail, 404);
+  await push([note("Procedure.md", "采购流程 第二版"), entries[1]], version, 0);
+  assert.equal((await get("a", detail)).text, "采购流程 第二版");
+  await call("owner", "DELETE", o + "/members/alice");
+  await get("a", detail, 404);
+  await post("a", q, question, 403);
+  console.log("knowledge permissions, updates and organization services passed");
+} finally {
+  model.close();
+  model.closeAllConnections();
+  await dev.stop();
+}
+const occupied = await teamHost(18771, "owner", users, true);
+try {
+  const { org } = await occupied.api("POST", "/orgs", { name: "Existing" });
+  await assert.rejects(occupied.api("POST", "/orgs/knowledge", {}), /409/);
+  assert.equal((await occupied.api("GET", "/o/" + org.id)).name, "Existing");
+} finally {
+  await occupied.stop();
+}
+const multi = await teamHost(18772, "owner", users, true, { single: false });
+try {
+  const { org: customer } = await multi.api("POST", "/orgs", { name: "Ardelva Knowledge" });
+  const { org } = await multi.api("POST", "/orgs/knowledge", {});
+  assert.notEqual(org.id, customer.id);
+  assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");
+  assert.equal((await multi.api("GET", "/o/" + org.id)).policies.teamPersonalApi, "off");
+  assert.equal((await multi.api("GET", "/o/" + org.id + "/spaces")).spaces.length, 1);
+  await assert.rejects(multi.api("GET", "/o/" + customer.id + "/knowledge"), /404/);
+  await multi.api("POST", "/o/" + org.id + "/knowledge/index", {});
+} finally {
+  await multi.stop();
+}
+const managed = await teamHost(18773, "owner", { member: "member" }, true, { managed: true });
+try {
+  const { org } = await managed.api("POST", "/orgs/knowledge", {});
+  const o = "/o/" + org.id;
+  const { space } = await managed.api("GET", o + "/knowledge");
+  const { code } = await managed.api("POST", o + "/invite-links", { role: "member", days: 1, maxUses: 1 });
+  const res = await fetch(managed.base + "/api/orgs/join", {
+    method: "POST",
+    headers: { authorization: "Bearer member", "content-type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  assert.ok(res.ok);
+  const revision = execFileSync(
+    "python3",
+    ["-B", "selfhost/analytics/synthetic.py", join(managed.data, "state"), org.id, space, "1000"],
+    { encoding: "utf8" },
+  ).trim();
+  const base = o + "/spaces/" + space + "/";
+  const { id } = await managed.api("POST", base + "create", { kind: "table", title: "Orders", revision });
+  const sum = {
+    kind: "aggregate",
+    metrics: [
+      { fn: "count", id: "n" },
+      { fn: "sum", columnId: "amount", id: "sales" },
+    ],
+  };
+  const expected = (await managed.api("POST", base + "analytics/" + id, sum)).rows[0];
+  const { checkAgent } = await import("./analytics-agent.mjs");
+  await checkAgent(managed, { org: org.id, space, id, revision, sum, expected, managed: true });
+} finally {
+  await managed.stop();
+}

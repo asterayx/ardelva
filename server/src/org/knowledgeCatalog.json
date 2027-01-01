@@ -1,0 +1,288 @@
+{
+  "categories": [
+    {
+      "id": "01",
+      "name": "Enterprise Management",
+      "zh": "企业管理",
+      "prompts": [
+        "比较 GitLab 与 37signals 的组织管理方式。",
+        "制定研发企业的人力资源制度。",
+        "生成高级研发工程师招聘方案。",
+        "设计团队决策及责任分配机制。",
+        "编制新员工入职手册。"
+      ]
+    },
+    {
+      "id": "02",
+      "name": "Legal & Compliance",
+      "zh": "法务合规",
+      "prompts": [
+        "查询指定法律条款及官方出处。",
+        "编制劳动用工合规检查清单。",
+        "审查采购合同潜在法律风险。",
+        "比较历史法规版本。",
+        "制定企业个人信息保护制度。"
+      ]
+    },
+    {
+      "id": "03",
+      "name": "Business Operations",
+      "zh": "企业运营",
+      "prompts": [
+        "设计销售订单到交付结算的完整 SOP。",
+        "编制采购与供应商管理制度。",
+        "制定生产计划及物料需求管理规范。",
+        "设计库存与质量检验流程。",
+        "梳理业务单据与财务核算的关系。"
+      ]
+    },
+    {
+      "id": "04",
+      "name": "Retail Intelligence",
+      "zh": "商业分析",
+      "prompts": [
+        "分析百万行真实交易数据。",
+        "生成月度销售趋势图。",
+        "识别主要贡献客户。",
+        "分析商品取消订单及退货。",
+        "完成 RFM 客户分层。",
+        "生成 CEO 年度经营分析报告。"
+      ]
+    },
+    {
+      "id": "05",
+      "name": "Investment Research",
+      "zh": "财务投研",
+      "prompts": [
+        "比较 NVIDIA 与 AMD 的经营数据。",
+        "比较 Arista、Cisco 与 Broadcom 的经营效率。",
+        "分析十家上市公司的研发投入。",
+        "分析 AI 基础设施产业的资本支出。",
+        "生成具有原始数据引用的行业研究报告。"
+      ]
+    },
+    {
+      "id": "06",
+      "name": "Global Markets",
+      "zh": "全球市场",
+      "prompts": [
+        "比较东南亚市场规模。",
+        "分析主要国家制造业发展趋势。",
+        "比较互联网及通信基础设施。",
+        "分析外商直接投资。",
+        "生成海外市场进入报告。"
+      ]
+    },
+    {
+      "id": "07",
+      "name": "Engineering & Product Development",
+      "zh": "工程与产品研发",
+      "prompts": [
+        "基于 NASA 手册制定产品研发计划。",
+        "生成需求追溯矩阵。",
+        "制定设计评审规范。",
+        "使用 NIST 实验数据进行 SPC 分析。",
+        "完成产品可靠性分析。",
+        "制定软件工程质量规范。",
+        "设计可复现的工程验证实验。"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "M01",
+      "name": "GitLab Handbook",
+      "category": "01",
+      "format": "markdown",
+      "source_url": "https://handbook.gitlab.com/handbook/",
+      "license": "CC-BY-SA-4.0",
+      "download": "https://gitlab.com/gitlab-com/content-sites/handbook/-/archive/main/handbook-main.zip",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M02",
+      "name": "37signals Manager Playbook",
+      "category": "01",
+      "format": "markdown",
+      "source_url": "https://github.com/basecamp/manager-playbook",
+      "license": "MIT",
+      "download": "https://codeload.github.com/basecamp/manager-playbook/zip/refs/heads/main",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M03",
+      "name": "China Laws & Regulations",
+      "category": "02",
+      "format": "markdown+table",
+      "source_url": "https://www.gov.cn/",
+      "license": "PRC Copyright Law Art. 5 (official texts only)",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M04",
+      "name": "ERPNext Business Knowledge",
+      "category": "03",
+      "format": "markdown",
+      "source_url": "https://github.com/frappe/erpnext_documentation",
+      "license": "CC-BY-SA-3.0",
+      "download": "https://codeload.github.com/frappe/erpnext_documentation/zip/refs/heads/master",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "T01",
+      "name": "UCI Online Retail II",
+      "category": "04",
+      "format": "table",
+      "source_url": "https://archive.ics.uci.edu/dataset/502/online+retail+ii",
+      "license": "CC-BY-4.0",
+      "download": "https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "T02",
+      "name": "SEC Financial Statements",
+      "category": "05",
+      "format": "table",
+      "source_url": "https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets",
+      "license": "EDGAR numerical facts only",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "T03",
+      "name": "SEC Financial Notes",
+      "category": "05",
+      "format": "table",
+      "source_url": "https://www.sec.gov/data-research/sec-markets-data/financial-statement-notes-data-sets",
+      "license": "EDGAR numerical facts only",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "T04",
+      "name": "World Bank WDI",
+      "category": "06",
+      "format": "table",
+      "source_url": "https://data.worldbank.org/",
+      "license": "CC-BY-4.0 per series",
+      "download": "https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M05",
+      "name": "NASA Systems Engineering Handbook",
+      "category": "07",
+      "format": "markdown",
+      "source_url": "https://www.nasa.gov/reference/systems-engineering-handbook/",
+      "license": "NASA media guidelines, exceptions",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M06",
+      "name": "NIST Engineering Statistics",
+      "category": "07",
+      "format": "markdown+table",
+      "source_url": "https://www.itl.nist.gov/div898/handbook/",
+      "license": "NIST unmarked public information, credited NBS data only",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M07",
+      "name": "Microsoft Engineering Playbook",
+      "category": "07",
+      "format": "markdown",
+      "source_url": "https://github.com/microsoft/code-with-engineering-playbook",
+      "license": "CC-BY-4.0",
+      "download": "https://codeload.github.com/microsoft/code-with-engineering-playbook/zip/refs/heads/main",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M08",
+      "name": "Google Engineering Practices",
+      "category": "07",
+      "format": "markdown",
+      "source_url": "https://github.com/google/eng-practices",
+      "license": "CC-BY-3.0",
+      "download": "https://codeload.github.com/google/eng-practices/zip/refs/heads/master",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M09",
+      "name": "The Turing Way",
+      "category": "07",
+      "format": "markdown",
+      "source_url": "https://github.com/the-turing-way/the-turing-way",
+      "license": "CC-BY-4.0",
+      "download": "https://codeload.github.com/the-turing-way/the-turing-way/zip/refs/heads/main",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M10",
+      "name": "GOV.UK Service Manual",
+      "category": "07",
+      "format": "markdown",
+      "source_url": "https://www.gov.uk/service-manual",
+      "license": "OGL-3.0",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "M11",
+      "name": "Azure Architecture Center",
+      "category": "07",
+      "format": "markdown",
+      "source_url": "https://learn.microsoft.com/azure/architecture/",
+      "license": "CC-BY-4.0 subject to source check",
+      "download": "https://codeload.github.com/MicrosoftDocs/architecture-center/zip/refs/heads/main",
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    }
+  ]
+}

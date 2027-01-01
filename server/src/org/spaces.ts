@@ -143,8 +143,8 @@ export class Spaces {
     }
     if(this.enterprise)check(documentName(title,kind).toLowerCase()!=="readme.md","README.md 是空间首页，请从首页编辑",409);
   }
-  ensureCommon(owner: string) {
-    if (!this.enterprise) return;
+  ensureCommon(owner: string, knowledge = false) {
+    if (!this.enterprise && !knowledge) return;
     // Existing spaces get one versioned homepage without replacing user content.
     for (const s of this.db.exec<SpaceRow>(`SELECT * FROM spaces s WHERE NOT EXISTS
         (SELECT 1 FROM space_items i WHERE i.space=s.id AND json_extract(i.extra,'$.home')=1)`).toArray())
@@ -153,10 +153,11 @@ export class Spaces {
     db.exec("UPDATE space_categories SET category='department' WHERE category IN ('project','topic')");
     let common = db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;
     if (!common) {
-      const {id} = this.run(owner,"POST",["spaces"],{name:"全员空间",all:true}) as {id:string};
+      const {id} = this.run(owner,"POST",["spaces"],{name:knowledge ? "Public Library" : "全员空间",all:true}) as {id:string};
       db.exec("UPDATE space_categories SET category='common' WHERE space=?",id);
       common=id;
     }
+    if (knowledge) return common;
     for (const {title,text} of organizationTemplates) {
       const key="template.seeded."+title;
       if(db.exec("SELECT 1 FROM kv WHERE key=?",key).toArray().length) continue;
