@@ -35,6 +35,27 @@ notes.example.com {
 - 恢复时只使用可信备份。先停止旧服务，解压匹配版本到新目录，执行 export COMPOSE_PROJECT_NAME=ardelva-restored，再运行 bash install.sh --restore /绝对路径/backup.tar.gz。使用和原安装相同的端口。后续操作保持这个项目名。确认登录、笔记和附件正常再切换入口。回滚时用升级前的镜像与同一时间的备份恢复到空卷，勿让旧版直接打开升级后的库。
 - 每个实例只允许一个 Node 进程及本地磁盘。禁止多副本、网络文件系统、向应用挂载 Docker socket 或直接使用旧版 workerd 卷。之前的 workerd 安装请继续使用其原有工具。
 
+## 企业知识库分析表（可选）
+
+默认关闭。需要时在 `private/ardelva.env` 设置 `ANALYTICAL_TABLES=on`，按上文重建应用容器。开启后管理员可把 CSV、XLSX 导入为企业空间中的只读表格，使用表格分页、筛选、排序、查询和 Markdown 动态视图。已启用企业助理的实例可用 company_search 查询授权数据。协作表的编辑和容量限制不变。分析表没有逐行授权，不适合含行级访问限制的业务。
+
+数据库位于应用卷的 `/data/node-v1/analytics`。应用的受控查询进程仅执行固定的 Python 标准库程序，每个查询使用独立只读 SQLite 连接。用户代码继续在工具容器中执行，无法访问此卷。不要给工具容器挂载数据卷。备份前请等待导入结束，预留原始文件、暂存文件、索引、历史版本和备份所需空间。备份和恢复均按原生 catalog 检查组织引用，缺失快照会中止。关闭功能不删除已有快照。
+
+管理员在企业空间地址栏取得 org 和 space。以下命令在安装目录执行，使用与服务相同的系统用户。先将 org 和 space 设为实际 ID。示例导入独立的合成验收表，仅在测试空间使用。
+
+```bash
+docker compose exec -T app python3 -B /app/analytics/synthetic.py /data/node-v1 "$org" "$space" 1200000
+```
+
+业务导入使用只读挂载，避免将原始文件写入静态网站。下例把 schema.json 和 orders.csv 放到管理员控制的 input 目录，确保容器内 node 用户可读。XLSX 使用相同入口，文件名保留 .xlsx 后缀。
+
+```bash
+docker compose run --rm -T --no-deps --pull never -v "$PWD/input:/input:ro" --entrypoint python3 app \
+  -B /app/analytics/stage.py /data/node-v1 "$org" "$space" /input/schema.json /input/orders.csv
+```
+
+schema.json 需要 source、license、count、columns，样例见镜像内 /app/analytics/retail.json。导入成功后标准输出为 revision。通过有组织及空间管理权限的账号，在既有登录会话向 `/api/o/ORG/spaces/SPACE/create` 发送 POST JSON `{"kind":"table","title":"Orders","revision":"导入返回的哈希"}`。替换时向同一空间的 `publishSnapshot/TABLE` 发送 `{"previous":"当前哈希","revision":"新哈希"}`。表 ID 和字段定义保持稳定。发布前的文件不会出现在知识库中。不要手工更新组织数据库。
+
 ## 默认双容器与 Python 隔离
 
 主安装包已包含应用和常驻工具镜像，安装后可直接使用 AI 的 run_python、OCR、图片转换、音频切分及 PDF 导出。需要支持 cgroups 的 Linux Docker，安装程序会拒绝 cgroup 驱动为 none 的机器。正式部署前请确认 CPU、内存、进程数控制器实际可用。建议使用 overlay2，VFS 启动大镜像时会额外复制数据。工具容器设置 1 CPU、1536 MiB 内存和 160 个进程的总上限，主应用和操作系统还需要额外资源。
@@ -69,6 +90,8 @@ docker compose up -d --pull never --wait
 ## 开发与发布
 
 在源仓库 server 目录使用 Node 24，运行 npm ci、npm run vps:build 和 npm run vps:test。用 ENV_FILE 和 DATA_DIR 指向配置和独立数据目录，再运行 npm run vps:start。设置 ARDELVA_TEST_RUNTIME=node 后运行 npm run test:e2e 和 npm run test:im 可验证原生服务。不要用测试配置提供真实服务。
+
+原生分析回归使用 `TEAM_HOST=vps npm run test:analytics`。设 `ANALYTICS_BROWSER=1` 包含 Chromium 验证，`TEAM_HOST=vps npm run test:analytics-load` 另测 120 万行。直接在宿主机运行需 Python 3.11+、SQLite 3.37+。构建应用镜像后，可设置 ARDELVA_IMAGE 并执行 `node runtime/node/test/analytics-container.mjs` 验证导入、发布、备份和独立卷恢复。该专项只启动 app，使用临时项目和回环端口，可附加 RETAIL_ZIP 和 RETAIL_REFERENCE 验证 UCI 数据。完整安装包和工具容器仍由发行流程验证。
 
 只有创建 vps-v主版本.次版本.修订号 形式的数字版本标签才会启动 vps-release.yml。两种架构分别验证原生 API、镜像、离线安装、重装和恢复，产物在 Actions 中下载。交付前确认整个工作流通过。常规 CI 和 CF 部署保持原有入口。
 
