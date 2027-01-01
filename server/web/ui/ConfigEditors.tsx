@@ -200,13 +200,13 @@ function EditModal({ title, onClose, onSave, children, disabled }: { title: stri
 }
 
 /// 预设选择：点「添加」后弹出的列表
-function PresetPicker<T extends { name: string }>({ title, presets, describe, onPick, onClose }: { title: string; presets: T[]; describe: (p: T) => string; onPick: (p: T) => void; onClose: () => void }) {
+function PresetPicker<T extends { name: string }>({ title, presets, describe, disabled, onPick, onClose }: { title: string; presets: T[]; disabled?: (p:T)=>boolean; describe: (p: T) => string; onPick: (p: T) => void; onClose: () => void }) {
   return (
     <Modal title={title} onClose={onClose}>
       <div className="list modal-scroll" style={{ marginTop: 4 }}>
         {presets.map((p, i) => (
-          <button key={i} className="row row-button" onClick={() => onPick(p)}>
-            <div className="row-main"><div className="row-title">{p.name}</div><div className="row-meta">{describe(p)}</div></div>
+          <button key={i} className="row row-button" disabled={disabled?.(p)} onClick={() => onPick(p)}>
+            <div className="row-main"><div className="row-title">{p.name}</div><div className="row-meta">{disabled?.(p) ? t("部署策略未允许此服务商") : describe(p)}</div></div>
           </button>
         ))}
       </div>
@@ -543,7 +543,11 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
           {config.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>}
-      {picking && <PresetPicker title={t("添加模型服务商")} presets={orgId && state.internalAI ? state.internalAI.flatMap(baseURL => providerPresets.filter(p => p.baseURL === "https://" || p.baseURL === baseURL).map(p => ({ ...p, baseURL }))) : providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
+      {picking && <PresetPicker title={t("添加模型服务商")} presets={chatChoices(state)}
+        disabled={p=>!!state.internalAI && !state.internalAI.includes(p.baseURL)}
+        describe={p=>state.internalAI || state.localCatalog?.chat.some(m=>m.baseURL===p.baseURL)
+          ? [p.format,p.model].filter(Boolean).join(" · ")
+          : p.baseURL==="https://" ? t("填写自己的地址") : [p.baseURL,p.model].filter(Boolean).join(" · ")}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ProviderModal provider={editing} orgId={orgId} rev={state.rev} hasKey={secretKeys.includes(`provider.${editing.id}`)} configState={state} onClose={() => setEditing(null)}
         onSave={async (p, key) => {
@@ -655,15 +659,31 @@ function ProviderModal({ provider, hasKey, configState, onClose, onSave, orgId, 
 
 // MARK: - 外部服务
 
-function orgServicePresets(cat: ServiceCategory, urls: string[]) {
-  const local = servicePresets[cat].filter(p => p.kind === "appleSpeech");
-  const kind = cat === "speech" ? "openaiTranscription" : cat === "embedding" ? "openaiEmbedding" : "rerankAPI";
-  return [...local, ...urls.flatMap(baseURL => {
-    const known = servicePresets[cat].filter(p => p.kind === kind && p.baseURL === baseURL);
-    const custom = { ...servicePresets[cat].find(p => p.kind === kind)!, name: baseURL, baseURL,
-      model: "", dimensions: null, qwenTemplate: false };
-    return [...known, custom];
-  })];
+function chatChoices(state:ConfigState) {
+  const local=state.localCatalog?.chat.map(item=>({
+    ...providerPresets.find(p=>p.format==="openai" && p.baseURL==="https://")!,
+    ...item, name:t("服务器本机")+" · "+item.name, maxTokens:0,
+  })) ?? [];
+  const presets=state.internalAI ? [
+    ...state.internalAI.flatMap((baseURL,i)=>providerPresets.filter(p=>p.baseURL==="https://")
+      .map(p=>({...p,baseURL,name:t("内部接口 {n}",{n:i+1})+" · "+p.name}))),
+    ...providerPresets.filter(p=>p.baseURL!=="https://")
+  ] : providerPresets;
+  return [...local,...presets];
+}
+
+function serviceChoices(cat:ServiceCategory,state:ConfigState) {
+  const local=state.localCatalog?.services.filter(s=>kindCategory[s.kind]===cat)
+    .map(s=>({...s,name:t("服务器本机")+" · "+s.name,extraHeaders:""})) ?? [];
+  const presets=servicePresets[cat];
+  const urls=state.internalAI;
+  if (!urls || !["speech","embedding","rerank"].includes(cat)) return [...local,...presets];
+  const kind=cat==="speech"?"openaiTranscription":cat==="embedding"?"openaiEmbedding":"rerankAPI";
+  const custom=urls.map((baseURL,i)=>({
+    name:t("内部接口 {n}",{n:i+1})+" · "+kinds[kind].label,baseURL,kind,
+    model:"",language:"",extraHeaders:"",
+  } as Omit<ServiceConfig,"id">));
+  return [...local,...custom,...presets.filter(p=>p.baseURL!=="https://")];
 }
 
 function ServicesSection({ state, apply, organization, initialCategory }: { initialCategory?: ServiceCategory; state: ConfigState; apply: Apply; organization?: boolean }) {
@@ -741,6 +761,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
                 {(s.kind === "appleMaps" || s.kind==="appleTTS") && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
+                {s.serverDefault && serverEndpoint(state.localAI,s.baseURL) && <span className="chip">{t("服务器本机")}</span>}
                 {(state.localAI || state.deployment) && !s.serverDefault && !s.managedBy && !serverEndpoint(state.localAI, s.baseURL) &&
                   !["localExtract","appleSpeech","appleTTS","appleMaps"].includes(s.kind) && <span className="chip">{t("个人外部 API")}</span>}
                 <ManagedChip by={s.managedBy} />
@@ -761,7 +782,10 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
       {error && <p className="error-text">{error}</p>}
       {!organization && !locked && !state.org?.restricted &&
         <PersonalConnections key={cat} state={state} apply={apply} category={cat} />}
-      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={organization && state.internalAI && ["speech","embedding","rerank"].includes(cat) ? orgServicePresets(cat, state.internalAI ?? []) : servicePresets[cat]} describe={(p) => kinds[p.kind].label}
+      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={serviceChoices(cat,state)}
+        disabled={p=>!!state.internalAI && ["speech","embedding","rerank"].includes(cat) &&
+          p.kind!=="appleSpeech" && !state.internalAI.includes(p.kind==="deepgram" ? "https://api.deepgram.com/v1" : p.baseURL)}
+        describe={p=>[kinds[p.kind].label,p.model!==p.name && p.model].filter(Boolean).join(" · ")}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ServiceModal rev={state.rev} organization={organization} service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} configState={state} onClose={() => setEditing(null)}
         onSave={async (s, key) => {

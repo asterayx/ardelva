@@ -95,7 +95,7 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
   </Modal>
 }
 
-function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initial:CenterReport["index"]}){
+export function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initial?:CenterReport["index"]}){
   const [status,setStatus]=useState(initial);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -116,10 +116,10 @@ function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initia
     }
     const wake=()=>{if(!document.hidden)reload(n=>n+1);};
     document.addEventListener("visibilitychange",wake);
-    if(revision)void refresh();
+    if(revision || !initial)void refresh();
     else timer=window.setTimeout(refresh,initial.pending?2500:30000);
     return ()=>{active=false;clearTimeout(timer);document.removeEventListener("visibilitychange",wake);};
-  },[base,revision,initial.pending]);
+  },[base,revision,initial?.pending]);
   async function rebuild(retry:boolean){
     if(!retry&&!await askConfirm(t("在后台重新计算全部文档向量？原文会保留，重建期间仍可使用全文检索。")))return;
     setBusy(true);
@@ -129,6 +129,10 @@ function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initia
     }catch(e){setError(errorText(e));}
     finally{setBusy(false);}
   }
+  if(!status)return <section className="ent-index" aria-label={t("知识索引")}>
+    <h3>{t("知识索引")}</h3>
+    {error ? <><p role="alert">{error}</p><button className="btn sm" onClick={()=>reload(n=>n+1)}>{t("刷新索引状态")}</button></> : <p role="status">{t("加载中…")}</p>}
+  </section>;
   const {model,total,ready,pending,failed,updated,lexical}=status;
   const percent=total?Math.floor(100*ready/total):0;
   const state=!model?"未配置向量模型":!total?"暂无可索引文档":pending?"后台索引中":failed?"部分索引失败":"索引已就绪";

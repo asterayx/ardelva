@@ -1,4 +1,10 @@
-import type { Provider } from "./protocol";
+import type { Provider, ServiceConfig } from "./protocol";
+
+export type LocalService = Pick<ServiceConfig,"name"|"kind"|"baseURL"|"model"|"dimensions"|"qwenTemplate"|"language"|"realtime"|"voice">;
+export interface LocalCatalog {
+  chat: {name:string;model:string;baseURL:string}[];
+  services: LocalService[];
+}
 
 export interface ChatModel { id: string; name: string; aliases?: string[] }
 export interface LocalAI { baseURL: string; chat: ChatModel[] }

@@ -218,6 +218,10 @@ try {
   await click("Ardelva Community");
   await page.getByRole("dialog").getByRole("button",{name:"创建",exact:true}).click();
   await tab("模型和服务");
+  await tab("管理中心");
+  await page.getByRole("progressbar",{name:"索引覆盖率"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"重建知识索引"}).count(),0);
+  await tab("模型和服务");
   const sources=page.locator("section").filter({has:page.getByRole("heading",{name:"社区服务来源"})}).last();
   await sources.getByLabel("对话模型",{exact:true}).waitFor();
   assert.deepEqual(await sources.locator("select").evaluateAll(xs=>xs.map(x=>x.value)),Array(6).fill("server"));
@@ -287,6 +291,10 @@ try {
   await communityPage.getByText(/Ardelva Knowledge 使用指南/).first().click();
   await communityPage.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
   assert.equal(await communityPage.getByRole("button",{name:"新建空间"}).count(),0);
+  await communityPage.goto(dev.base+"/org/"+libraryId+"?tab=overview");
+  await communityPage.locator(".org-tabs").waitFor();
+  assert.equal(await communityPage.locator(".ent-index").count(),0);
+  assert.equal(await communityPage.locator(".org-tabs").getByText("管理中心").count(),0);
   await communityPage.goto(dev.base+"/settings#org");
   await communityPage.locator('a[href="/org/'+libraryId+'"]').first().waitFor();
   assert.equal(await joinCommunity.count(),0);
