@@ -14,6 +14,7 @@
 //   SELFHOST_RUNTIME  无沙盒默认 miniflare，可切回 wrangler。提供 SELFHOST_SANDBOX_IMAGE 时可用 Miniflare 同时启用分析表与 Docker。
 //   SANDBOX_PLATFORM  沙盒镜像的架构 linux/amd64 或 linux/arm64，默认和宿主机 Docker 一样
 import http from "node:http";
+import { knowledgeManager } from "./knowledge/manager.mjs";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
@@ -180,9 +181,15 @@ function blocked(path, req) {
 /// 和 PUBLIC_URL 对不上，写操作和 WebSocket 都被同源检查拒绝。对外地址只看 PUBLIC_URL（checkEnv 要求必填）。
 const INTERNAL_HOST = `127.0.0.1:${INTERNAL_PORT}`;
 
+const manage = knowledgeManager(DATA_DIR, "http://" + INTERNAL_HOST);
 const server = http.createServer((req, res) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
+  const match = /^\/api\/o\/(o-[a-z0-9]{20})\/knowledge\/manager$/.exec(path);
+  if (match) {
+    void manage(req, res, match[1]);
+    return;
+  }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
     headers: buildForwardHeaders(req, INTERNAL_HOST),

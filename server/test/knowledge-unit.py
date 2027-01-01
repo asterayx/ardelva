@@ -11,6 +11,30 @@ from install import checked, digest, encode, batches
 
 
 class KnowledgePackage(unittest.TestCase):
+    def test_managed_archives(self):
+        from managed import AssetRedirect, extract, prepare
+        from urllib.request import Request
+
+        handler = AssetRedirect()
+        req = Request("https://api.github.com/", headers={"Authorization": "Bearer example"})
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "", {}, "https://example.org/redirect")
+        redirected = handler.redirect_request(req, None, 302, "", {},
+                                              "https://release-assets.githubusercontent.com/file")
+        self.assertFalse(redirected.has_header("Authorization"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "knowledge.tar.gz").write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                extract(root, "knowledge.tar.gz", {"P08"})
+            version = json.loads((Path(__file__).resolve().parents[1] /
+                                  "selfhost/knowledge/approved.json").read_text())["P08"][-1]
+            folder = root / ("P08-" + version[:16])
+            folder.mkdir()
+            (folder / "manifest.yaml").write_text("{}")
+            with self.assertRaisesRegex(SystemExit, "integrity"):
+                prepare(root, [{"id": "P08", "hash": version}], None)
+
     def test_personal_scripts(self):
         from personal.P08.run import HEX, calculate, change, najia
         from personal.P09.run import calculate as scan
