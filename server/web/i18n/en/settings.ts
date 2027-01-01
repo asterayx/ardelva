@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "默认（自动探测）": "Default (auto-detect)",
   "配置服务器默认项": "Configure server default",
   "启用服务器默认项": "Enable server default",
   "测试只使用当前草稿。保存后所有使用此默认项的账号立即生效。": "Tests use this draft only. Saving applies it immediately to everyone using this default.",

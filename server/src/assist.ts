@@ -251,9 +251,13 @@ export async function complete(
   const p = providerFor(deps.config(), req.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
   const fastNoReasoning = req.effort === "none";
-  const configured = resolveEffort(p, () => (req.effort === "none" ? "low" : req.effort) ?? "medium");
-  const direct = !req.noStream && !req.responseFormat && req.directLookup && configured==="low" && autoEffort(p) &&
+  // The existing short-budget retrieval path also runs without a browser session.
+  // Keep its low fallback independent of whether the chat picker has been opened.
+  const shortBudget = !req.noStream && !req.responseFormat && req.directLookup &&
     p.format==="openai" && /^inkling-2-small$/i.test(p.model);
+  const configured = resolveEffort(p, () => (req.effort === "none" ? "low" : req.effort) ?? "medium")
+    ?? (shortBudget && req.effort === "low" ? "low" : null);
+  const direct = shortBudget && configured==="low" && (!p.effort || autoEffort(p));
   const tryQuick = fastNoReasoning || !!direct;
   let started=false;
   const first=new AbortController();

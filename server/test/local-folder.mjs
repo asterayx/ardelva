@@ -6,6 +6,12 @@ const synced=process.argv.includes("--sync");
 const model=http.createServer(async(req,res)=>{
  let body="";for await(const chunk of req)body+=chunk;
  const input=JSON.parse(body);requests.push(input);
+ // The picker can probe before the first folder command. This mock ignores
+ // unknown effort values, but probes must never receive tools or note text.
+ if(input.reasoning_effort==="unsupported_probe"){
+   res.writeHead(200,{"content-type":"application/json"});
+   return res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"OK"}}]}));
+ }
  const results=input.messages.filter(m=>m.role==="tool");
  const name=(synced?"":"folder_")+(results.length===0?"note_read":"note_append");
  const args=results.length===0?{path:"项目/记录.md"}:{path:"项目/记录.md",content:"整理完成-LOCAL"};
@@ -40,7 +46,12 @@ try{
  });
  assert.match(content,/LOCAL-SOURCE/);assert.match(content,/整理完成-LOCAL/);
  assert.equal((content.match(/整理完成-LOCAL/g)||[]).length,1);
- if(!synced) assert.ok(requests[0].tools.length===7 && requests[0].tools.every(t=>t.function.name.startsWith("folder_note_")));
+ for(const probe of requests.filter(r=>r.reasoning_effort==="unsupported_probe")){
+   assert.equal(probe.tools,undefined);
+   assert.deepEqual(probe.messages,[{role:"user",content:"Reply OK"}]);
+ }
+ const first=requests.find(r=>r.reasoning_effort!=="unsupported_probe");
+ if(!synced) assert.ok(first.tools.length===7 && first.tools.every(t=>t.function.name.startsWith("folder_note_")));
  assert.ok(requests.some(r=>JSON.stringify(r.messages).includes("LOCAL-SOURCE")));
  if(!synced) assert.deepEqual(leaks,[]);
  assert.ok(!requests.some(r=>JSON.stringify(r.messages).includes("OUTSIDE-SECRET")));

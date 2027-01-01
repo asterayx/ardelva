@@ -1,5 +1,5 @@
 // 按问题自动选择思考强度（reasoning effort）。
-// 推理模型不指定时通常按 high 思考（Inkling 2 Small 默认就是 high），连「你好」也要想很久。
+// 默认仅在已验证可选档位时自动判断。
 // 服务商的 effort 设为 auto 时，每一轮按用户这条消息的内容挑一档：简单的 low、一般的 medium、复杂的 high。
 // 只用规则判断，不额外请求模型，不增加延迟。放在服务器上做，网页、iOS、定时任务都用同一套判断。
 import type { Attachment, Provider } from "../protocol";
@@ -60,33 +60,11 @@ export function classifyEffort({ text, attachments, scheduled }: EffortInput): E
   return n <= 30 ? "low" : "medium";
 }
 
-/// 这个服务商是否按问题自动选择：effort 设为 auto；Inkling 没设时也自动（它不指定时按 high 思考）
-export function autoEffort(p: Provider): boolean {
-  if (p.effort === "auto") return true;
-  return !p.effort && /inkling/i.test(p.model);
-}
-
-export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high"];
-
-/// 手动可选、随消息发送的档位（各服务商实际接受的见 effortChoices）
-export const EFFORT_CHOICES = ["low", "medium", "high", "max"] as const;
+export function autoEffort(p:Provider):boolean { return p.effort==="auto"; }
+export const EFFORT_LEVELS: readonly EffortLevel[] = ["low","medium","high"];
+export const EFFORT_CHOICES = ["none","minimal","low","medium","high","xhigh","max"] as const;
 export type EffortChoiceValue = typeof EFFORT_CHOICES[number];
-
-/// 由低到高的全部档位，用来把服务不接受的档位换成最接近的
-const LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-/// Inkling 只接受 low、high、max（不传按 high 思考）：medium、none、minimal、xhigh 都返回 400
-const INKLING_LEVELS = ["low", "high", "max"] as const;
-
-/// 服务商接受的 reasoning_effort；null 表示不知道，按原样发送
-export function effortLevels(p: Pick<Provider, "model">): readonly string[] | null {
-  return /inkling/i.test(p.model) ? INKLING_LEVELS : null;
-}
-
-/// 输入框旁可选的档位（不含「自动」）
-export function effortChoices(p: Pick<Provider, "model">): readonly EffortChoiceValue[] {
-  return effortLevels(p) ? INKLING_LEVELS : ["low", "medium", "high"];
-}
+const LADDER:readonly string[]=EFFORT_CHOICES;
 
 /// 把档位换成 allowed 里最接近的：同档优先，没有就往高找一档（medium → high、none → low），再没有往低找
 export function nearestEffort(effort: string, allowed: readonly string[]): string {
@@ -98,24 +76,13 @@ export function nearestEffort(effort: string, allowed: readonly string[]): strin
   return effort;
 }
 
-/// 实际发给这个服务商的档位：已知接受哪几档的，换成最接近的一档
-export function sendableEffort(p: Pick<Provider, "model">, effort: string | null): string | null {
-  const levels = effortLevels(p);
-  return effort && levels ? nearestEffort(effort, levels) : effort;
-}
-
-/// 一次请求实际使用的 effort：
-/// - 用户在输入框旁手动选了档位（override）：服务商支持思考强度（自动或设了固定值）时以用户选的为准
-/// - 服务商是自动：用 pick() 的结果
-/// - 否则用服务商里固定的值（空表示不传）
-export function resolveEffort(p: Provider, pick: () => EffortLevel, override?: string | null): string | null {
-  const supported = autoEffort(p) || !!p.effort;
-  if (override && supported && (EFFORT_CHOICES as readonly string[]).includes(override)) return sendableEffort(p, override);
-  if (autoEffort(p)) return sendableEffort(p, pick());
-  return sendableEffort(p, p.effort || null);
-}
-
-/// 客户端能否在输入框旁手动选档：服务商支持思考强度时才显示
-export function effortSelectable(p: Provider | undefined | null): boolean {
-  return !!p && (autoEffort(p) || !!p.effort);
+// Unverified providers retain their explicitly configured effort only.
+export function resolveEffort(p: Provider, pick: () => EffortLevel, override?: string | null,
+    verified?: readonly EffortChoiceValue[]): string | null {
+  if (verified && !verified.length) return null;
+  if (!verified && !p.effort) return null;
+  if (override && EFFORT_CHOICES.some(v=>v===override))
+    return verified ? nearestEffort(override, verified) : override;
+  const value = !p.effort || autoEffort(p) ? pick() : p.effort;
+  return verified ? nearestEffort(value, verified) : value;
 }
