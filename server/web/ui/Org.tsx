@@ -286,8 +286,10 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
           </div>
           {tab === "knowledge" && info.canManageKnowledge && admin && <KnowledgeManager key={id} org={id}/>}
           {tab === "overview" && admin && (info.single ? <Center info={info}/> :
-            <div className="ent-center"><IndexStatus key={info.id} org={info.id} readOnly/></div>)}
-          {tab==="overview" && admin && info.hasKnowledgeUsage && <KnowledgeUsage key={info.id} org={info.id}/>}
+            <div className="ent-center">
+              <IndexStatus key={info.id} org={info.id} readOnly/>
+              {info.hasKnowledgeUsage && <KnowledgeUsage key={"usage-"+info.id} org={info.id}/>}
+            </div>)}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
           {tab === "chat" && extra?.node}

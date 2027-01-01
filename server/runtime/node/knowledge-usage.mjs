@@ -8,6 +8,7 @@ const {data,org,space,shared}=workerData;
 if (![org,space].every(s=>/^[a-zA-Z0-9_-]{1,128}$/.test(s))) throw Error("Invalid scope");
 const root=join(data,"node-v1");
 const catalog=new DatabaseSync(join(root,"catalog.db"),{readOnly:true});
+catalog.exec("PRAGMA busy_timeout=3000");
 const row=catalog.prepare("SELECT id FROM objects WHERE kind='ORG' AND name=?").get(org);
 catalog.close();
 if (!/^[a-f0-9]{64}$/.test(row?.id)) throw Error("Unknown organization");
@@ -40,7 +41,14 @@ if (shared) {
     if (!stat) return 0;
     if (stat.isFile()) return stat.size;
     if (!stat.isDirectory()) return 0;
-    return readdirSync(path).reduce((sum,name)=>sum+size(join(path,name)),0);
+    let names;
+    try { names=readdirSync(path); }
+    catch (error) {
+      // A concurrent installer can remove its staging directory after lstat.
+      if (error.code==="ENOENT") return 0;
+      throw error;
+    }
+    return names.reduce((sum,name)=>sum+size(join(path,name)),0);
   }
   result.cache=size(join(data,"knowledge"));
 }

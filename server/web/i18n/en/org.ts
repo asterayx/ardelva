@@ -8,6 +8,7 @@ export const org: Record<string, string> = {
   "知识包空间占用": "Knowledge pack storage",
   "刷新空间占用": "Refresh storage usage",
   "分析表": "Analytical tables",
+  "尚未安装知识包": "No knowledge packages installed yet",
   "服务器共享安装缓存（另计）": "Shared server installation cache (separate)",
   "按已安装版本统计正文、分析表和向量，不含附件、历史版本和数据库开销。数据缓存一分钟。": "Includes text, analytical tables and vectors for installed versions. Attachments, prior versions and database overhead are excluded. Cached for one minute.",
   "安装": "Install",

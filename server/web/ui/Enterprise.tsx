@@ -1,4 +1,5 @@
 import { compareNames, isReadme } from "../lib/libraryOrder";
+import { KnowledgeUsage } from "./KnowledgeManager";
 import { OriginStatus } from "./OriginStatus";
 import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
@@ -175,6 +176,7 @@ export function Center({info,readOnly}:{info:OrgInfo;readOnly?:boolean}) {
     <div className="ent-metrics">{([["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
       ["表格待审",report.pending],["讨论消息",report.comments],["分享记录",report.shares],["附件 MB",(report.files/1048576).toFixed(1)]] as const).map(([title,n])=><div key={title}><small>{t(title)}</small><strong>{n}</strong></div>)}</div>
     {report.index&&<IndexStatus readOnly={readOnly} key={info.id} org={info.id} initial={report.index}/>}
+    {!readOnly && info.hasKnowledgeUsage && <KnowledgeUsage key={"usage-"+info.id} org={info.id}/>}
     <h3>{t("知识资产")}</h3><p className="hint">{report.kinds.map(x=>labels[String(x.kind)]+" "+x.n).join("　")}</p>
     {report.rooms.map(s=><Link className="ent-room" key={String(s.id)} href={"/spaces?org="+info.id+"&space="+s.id}><b>{String(s.name)}</b><small>{t("{n} 项 · 近期更新 {m} 项",{n:Number(s.items),m:Number(s.changed)})}　›</small></Link>)}
     <h3>{t("团队助理 · 服务健康")}</h3>

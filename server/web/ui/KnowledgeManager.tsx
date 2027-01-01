@@ -83,10 +83,11 @@ export function KnowledgeUsage({org}:{org:string}) {
     {error&&<p role="alert">{error}</p>}
     {!data&&!error&&<span role="status">{t("加载中…")}</span>}
     {data&&<>
+      {packs.size===0 && <p className="hint">{t("尚未安装知识包")}</p>}
       {[...packs].sort(([a],[b])=>a.localeCompare(b)).map(([id,row])=>
         <div className="row" key={id}>
           <div className="row-main">
-            <div className="row-title">{id} · {title(id)??id}</div>
+            <div className="row-title">{title(id) ? `${id} · ${title(id)}` : id}</div>
             <div className="ent-index-counts">
               <span>{t("正文")} {bytes(row.documents)}</span>
               <span>{t("分析表")} {bytes(row.tables)}</span>

@@ -246,7 +246,11 @@ test("knowledge usage counts active package revisions once, scoped to the organi
     INSERT INTO team_passages VALUES ('note',1,zeroblob(12),1),('note',2,zeroblob(8),1);
   `);
   db.close();
+  // The catalog may be committing a concurrent write as the stats reader starts.
+  const writer=new DatabaseSync(join(root,"catalog.db"));
+  writer.exec("BEGIN EXCLUSIVE");
   const worker=new Worker(new URL("../knowledge-usage.mjs",import.meta.url),{workerData:{data,org,space,shared:false}});
+  worker.once("online",()=>setTimeout(()=>{writer.exec("ROLLBACK");writer.close();},150));
   const [report]=await once(worker,"message");
   assert.equal(report.cache,undefined);
   assert.deepEqual(report.sources,[{source:"P10",assets:2,documents:6,vectors:8,tables:56}]);
