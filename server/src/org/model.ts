@@ -2,6 +2,12 @@
 import type { CustomToolDef, MCPServer, Provider, ServiceConfig } from "../protocol";
 
 export const KNOWLEDGE_ID = "o-ardelvaknowledge0001";
+// Keep the deployed ID so old invitations, memberships and space IDs stay valid.
+export const COMMUNITY_NAME = "Ardelva Community";
+export const communityRoles = ["chat","embedding","rerank","speech","search","extract"] as const;
+export type CommunityRole = typeof communityRoles[number];
+export type CommunityModes = Record<CommunityRole,"server"|"custom"|"off">;
+export type CommunityState = { modes: CommunityModes; names: Partial<Record<CommunityRole,string>>; custom: Partial<Record<CommunityRole,string>>; blocked: CommunityRole[] };
 export const KNOWLEDGE_NAME = "Ardelva Knowledge";
 export const MAX_MEMBERS = 200;
 export type OrgRole = "owner" | "admin" | "member";

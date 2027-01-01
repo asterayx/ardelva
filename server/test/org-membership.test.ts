@@ -1,3 +1,6 @@
+import { communityDefaults, initialModes, updateModes } from "../src/org/community";
+import { teamServices } from "../src/org/teamServices";
+import { defaultProvider } from "../src/defaults";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -6,7 +9,7 @@ import { seedKnowledge } from "../src/org/knowledgeOrg";
 import { Spaces } from "../src/org/spaces";
 import { fakeSql } from "./memory-helpers";
 import { Membership } from "../src/org/membership";
-import { emptyOrgConfig, type OrgOverlay } from "../src/org/model";
+import { communityRoles, emptyOrgConfig, type OrgOverlay } from "../src/org/model";
 import { emptyConfig, type Env } from "../src/types";
 
 function fixture() {
@@ -200,4 +203,65 @@ test("Google authorization binds a signed Workspace token to one unexpired invit
   identity.bind("user",proof,"test@example.org");
   await assert.rejects(identity.verify("user","invite:one",active));
   assert.equal(db.exec("SELECT subject FROM org_identities").one().subject,"google-42");
+});
+
+test("Community scopes all six deployment services, credentials and disabled routes", () => {
+  const baseURL="https://internal.example/v1";
+  const defaults={
+    chat:{baseURL,model:"shared-chat"}, speech:{baseURL,model:"shared-speech"},
+    embedding:{baseURL,model:"shared-vector",dimensions:1024},rerank:{baseURL,model:"shared-rank"},
+    search:{kind:"exa"}, extract:{kind:"localExtract"}, tts:{kind:"appleTTS"}
+  };
+  const env={SERVER_DEFAULTS:JSON.stringify(defaults),ORG_INTERNAL_AI_URLS:baseURL,
+    SERVER_CHAT_API_KEY:"only-chat",SERVER_SEARCH_API_KEY:"only-search",SERVER_EMBEDDING_API_KEY:"only-vector"} as Env;
+  const plan=communityDefaults(env);
+  const raw=emptyOrgConfig(),modes=initialModes(raw);
+  const active=plan.resolve(raw,modes);
+  assert.equal(active.providers.length,1);
+  assert.equal(active.services.length,5);
+  assert(!JSON.stringify([plan.stamp,active]).includes("only-"));
+  const routes=teamServices({config:active});
+  assert.equal(routes.llm?.item.model,"shared-chat");
+  assert.equal(plan.credential("provider."+routes.llm!.item.id,modes),"only-chat");
+  assert.equal(plan.credential("service."+routes.service("embedding")!.item.id,modes),"only-vector");
+  assert.equal(plan.credential("service."+routes.service("search")!.item.id,modes),"only-search");
+  assert.equal(routes.service("tts"),undefined);
+  assert.equal(plan.credential("provider."+routes.llm!.item.id,{...modes,chat:"off"}),undefined);
+  assert.equal(plan.credential("provider."+routes.llm!.item.id,{...modes,chat:"custom"}),undefined);
+  for (const role of communityRoles) {
+    const off=teamServices({config:plan.resolve(raw,{...modes,[role]:"off"})});
+    assert.equal(role==="chat"?off.llm:off.service(role),undefined);
+    assert.equal(off.llm===undefined,role==="chat");
+    assert.equal(off.extract===undefined,role==="extract");
+    assert.equal(off.speech===undefined,role==="speech");
+    assert.equal(off.rerank===undefined,role==="rerank");
+  }
+  assert.deepEqual(raw,emptyOrgConfig());
+  const rotated=communityDefaults({...env,SERVER_CHAT_API_KEY:"rotated"},plan.stamp);
+  assert.equal(rotated.stamp,plan.stamp);
+  assert.equal(rotated.credential("provider."+routes.llm!.item.id,modes),"rotated");
+  const moved=communityDefaults({...env,SERVER_DEFAULTS:JSON.stringify({...defaults,chat:{...defaults.chat,model:"replacement"}})},plan.stamp);
+  assert.equal(moved.credential("provider."+routes.llm!.item.id,modes),undefined);
+  assert.equal(moved.resolve(raw,modes).activeServiceIDs.embedding,active.activeServiceIDs.embedding);
+  const blocked=communityDefaults({...env,ORG_INTERNAL_AI_URLS:""});
+  assert.deepEqual(blocked.blocked.sort(),["chat","embedding","rerank","speech"]);
+  assert.equal(blocked.resolve(raw,modes).providers.length,0);
+  assert.equal(blocked.credential("provider."+routes.llm!.item.id,modes),undefined);
+});
+
+test("Community retains old custom destinations, without falling through from custom/off to free search", () => {
+  const stored=emptyOrgConfig();
+  stored.providers=[defaultProvider("https://custom.example/v1","custom")];
+  const modes=initialModes(stored);
+  assert.equal(modes.chat,"custom");
+  const plan=communityDefaults({SERVER_DEFAULTS:'{"search":{"kind":"free"}}'} as Env);
+  assert.equal(plan.resolve(stored,modes).mcpServers.length,2);
+  assert.equal(plan.resolve(stored,modes).providers[0].model,"custom");
+  assert.equal(plan.resolve(stored,{...modes,chat:"server"}).providers.length,0);
+  assert.equal(plan.resolve(stored,{...modes,chat:"off"}).providers.length,0);
+  for (const search of ["custom","off"] as const)
+    assert.deepEqual(plan.resolve(stored,{...modes,search}).mcpServers,[]);
+  for(const invalid of [{chat:"personal"},{speech:false},{other:"off"},[],null])
+    assert.equal(updateModes(modes,invalid),undefined);
+  assert.deepEqual(updateModes(modes,{search:"off"}),{...modes,search:"off"});
 });
