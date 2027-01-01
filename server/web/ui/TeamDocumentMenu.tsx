@@ -1,3 +1,4 @@
+import { useLocation } from "wouter";
 import { forumAPI } from "../lib/forum";
 import { copyDocument } from "./notes/documentCopy";
 import { post } from "../embed/bridge";
@@ -20,6 +21,7 @@ type Props={native?:boolean;item:Entry;s:SpaceData;base:string;editor:boolean;ca
 };
 export function TeamDocumentMenu(p:Props){
   const {item,s,base}=p;
+  const [,navigate]=useLocation();
   const readOnlySpace = s.demoReader || s.readOnlyKnowledge;
   const [panel,setPanel]=useState<"rename"|"move"|"icon"|"history"|"share"|"policy">();
   const [snapshot,setSnapshot]=useState<Entry>(item);
@@ -93,9 +95,11 @@ export function TeamDocumentMenu(p:Props){
     {label:t("讨论"),icon:MessageSquare,run:p.discussion},
     ...(s.readOnlyKnowledge && !s.demoReader && !p.native && item.kind==="note" ? [{
       label:t("在论坛讨论这篇资料"),icon:MessageSquare,run:()=>run(async()=>{
+        const from=location.href;
         const settings=await forumAPI(org).settings(new AbortController().signal);
+        if (from!==location.href) return;
         if (!settings.enabled || settings.readOnly || settings.knowledge?.space!==space) throw Error(t("论坛未开启"));
-        location.assign("/team/"+encodeURIComponent(org)+"/forum?article="+encodeURIComponent(item.id));
+        navigate("/team/"+encodeURIComponent(org)+"/forum?article="+encodeURIComponent(item.id));
       }),
     }] : []),
     {label:t("协作记录"),icon:History,run:p.activity},

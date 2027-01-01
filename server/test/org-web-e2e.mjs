@@ -430,8 +430,11 @@ try {
   await member.getByText("复制全文",{exact:true}).waitFor();
   assert.equal(await member.getByText("导出 PDF",{exact:true}).count(),0);
   assert.equal(await member.getByText("置顶",{exact:true}).count(),0);
+  // Keep the app and any in-progress call alive when following this link.
+  await member.evaluate(()=>{window.forumNavigationMarker=true;});
   await member.getByText("在论坛讨论这篇资料",{exact:true}).click();
   await prompt.getByLabel("关联公共库文档（可选）").waitFor();
+  assert.equal(await member.evaluate(()=>window.forumNavigationMarker),true);
   const guideURL=await prompt.getByLabel("关联公共库文档（可选）").inputValue();
   assert.equal(new URL(guideURL).searchParams.get("org"),libraryId);
   // Community is on by default. Opening an ordinary organization keeps the
