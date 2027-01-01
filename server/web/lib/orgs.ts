@@ -1,7 +1,7 @@
 // 组织：我的组织和邀请（/api/orgs），组织管理（/api/o/<组织ID>/…，由服务端检查权限）
 import { api, auth, type ConfigState } from "./api";
 import type {
-  AuditEntry, OrgGroup, OrgInfo, OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
+  CommunityModes, AuditEntry, OrgGroup, OrgInfo, OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
 } from "../../src/org/model";
 import type { AssistantInboxItem, MemberAssistantInfo, OrgBotInfo } from "../../src/im/types";
 
@@ -59,7 +59,7 @@ export const Orgs = {
   createLink: (id: string, opts: { role: OrgRole; days: number; maxUses: number }) => api<{ id: string; code: string }>("POST", o(id, "/invite-links"), opts),
   revokeLink: (id: string, linkId: string) => api("DELETE", o(id, `/invite-links/${linkId}`)),
   config: (id: string, signal?: AbortSignal) => api<ConfigState>("GET", o(id, "/config"), undefined, { signal }),
-  configOps: (id: string, baseRev: number, ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", o(id, "/config/ops"), { baseRev, ops, secrets }),
+  configOps: (id: string, baseRev: number, ops: unknown[], secrets?: Record<string, string>, modes?: Partial<CommunityModes>) => api<ConfigState>("POST", o(id, "/config/ops"), { baseRev, ops, secrets, modes }),
   testRtc: (id: string, serviceId?: string) => api<{ ok: boolean; rooms?: number; source?: string; url?: string; error?: string }>("POST", o(id, "/config/rtc-test"), { serviceId }),
   setPolicies: (id: string, p: Partial<OrgPolicies>) => api<OrgInfo>("PUT", o(id, "/policies"), p),
   audit: (id: string, before?: number, signal?: AbortSignal) => api<AuditEntry[]>("GET", o(id, `/audit?limit=50${before ? `&before=${before}` : ""}`), undefined, { signal }),

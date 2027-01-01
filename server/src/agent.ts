@@ -958,6 +958,7 @@ export class UserAgent extends DurableObject<Env> {
           try{target=assertPublicURL(writing.url)}catch{return fail("请提供公开的 HTTP 或 HTTPS 网址")}
           if(target.username||target.password)return fail("请移除网址中的登录信息");
           const extract=routes.extract;
+          if (orgId===KNOWLEDGE_ID && !extract) return fail("组织服务不可用",403);
           const signal=req.signal;
           const verify=async()=>{
             const fresh=await stub.fetch(endpoint(source),{method:"POST",headers,body,signal});

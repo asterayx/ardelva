@@ -78,6 +78,10 @@ const llm = http.createServer((req, res) => {
       res.writeHead(200,{"content-type":"audio/mpeg"});
       return res.end("managed audio");
     }
+    if (req.url === "/v1/embeddings" || req.url === "/v1/rerank") {
+      res.writeHead(503);
+      return res.end("{}");
+    }
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
@@ -445,7 +449,7 @@ async function cloudRound() {
   const library = (await tester.ok("POST","/orgs",{knowledge:true})).org;
   const K = "/o/"+library.id;
   const curatedId = uuid(), key="provider."+curatedId;
-  await tester.ok("POST",K+"/config/ops",{baseRev:0,ops:[
+  await tester.ok("POST",K+"/config/ops",{baseRev:0,modes:{chat:"custom",embedding:"off",rerank:"off"},ops:[
     {op:"put",coll:"providers",item:provider(curatedId,"library-only")},
     {op:"select",providerID:curatedId}],secrets:{[key]:"library-key"}});
   await tester.ok("PUT",K+"/policies",{membersOwnProviders:"off"});
@@ -623,7 +627,10 @@ async function separateRound() {
   assert.equal((await alice.no("POST","/orgs",{knowledge:true})).status,403);
   assert.equal((await alice.no("POST","/orgs",{name:"Ardelva　 KNOwledge"})).status,403);
   assert.equal((await alice.no("PATCH",rooms[0].O,{name:"Ardelva Knowledge"})).status,403);
+  assert.equal((await alice.no("POST","/orgs",{name:"Ardelva　COMMUNITY"})).status,403);
   const {org} = await founder.ok("POST","/orgs",{knowledge:true});
+  assert.equal(org.name,"Ardelva Community");
+  assert.equal((await founder.ok("GET","/orgs")).orgs.find(o=>o.id===org.id).name,org.name);
   assert.equal((await founder.ok("POST","/orgs",{knowledge:true})).org.id,org.id);
   const K = "/o/"+org.id;
   assert.equal((await founder.no("PATCH",K,{name:"Other"})).status,403);
@@ -634,6 +641,7 @@ async function separateRound() {
   assert.equal(spaces.length,1);
   assert.equal(spaces[0].role,"reader");
   assert.equal(spaces[0].category,"common");
+  assert.equal(spaces[0].name,"Ardelva Knowledge");
   const path=K+"/spaces/"+spaces[0].id;
   const {items}=await bob.ok("GET",path);
   assert.equal(items.length,1);
@@ -643,11 +651,41 @@ async function separateRound() {
   assert.equal((await founder.no("POST",path+"/access",{subject:"*",role:"editor",version:1})).status,403);
   const queryPath = path+"/knowledge/"+spaces[0].id;
   const question = {text:"Ardelva Knowledge 使用指南",scope:"current"};
+  const configPath=K+"/config/ops";
+  const cfg=await founder.ok("GET",K+"/config");
+  assert.equal(Object.keys(cfg.community.modes).length,6);
+  assert.ok(Object.values(cfg.community.modes).every(v=>v==="server"));
+  assert.equal(cfg.config.providers.length,0);
+  assert.equal((await founder.no("PUT",K+"/policies",{teamPersonalApi:"on"})).status,400);
+  assert.equal((await alice.no("POST",rooms[0].O+"/config/ops",{baseRev:(await alice.ok("GET",rooms[0].O+"/config")).rev,modes:{chat:"server"}})).status,400);
+  assert.equal(cfg.community.names.chat,"Community-test");
+  assert(!JSON.stringify(cfg).includes("deployment-test-key"));
+  assert.equal((await bob.no("POST",configPath,{baseRev:0,modes:{chat:"off"}})).status,403);
+  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{invalid:"off"}})).status,400);
+  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"personal"}})).status,400);
+  llmAuth.length=0;
+  await bob.ok("POST",queryPath,question);
+  assert.deepEqual(llmAuth,["Bearer deployment-test-key"]);
+  const serviceAudit = async () => (await founder.ok("GET",K+"/audit?limit=100"))
+    .filter(a => ["policy.change","config.change"].includes(a.action));
+  const disabled = await founder.ok("POST",configPath,{baseRev:0,modes:{chat:"off",search:"server"}});
+  const repeated = await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"off"}});
+  assert.deepEqual(repeated, disabled);
+  assert.deepEqual((await serviceAudit()).map(a=>[a.action,a.detail]), [["policy.change","chat: server → off"]]);
+  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"server"}})).status,409);
   assert.equal((await bob.no("POST",queryPath,question)).status,409);
-  await founder.ok("POST",K+"/config/ops",{baseRev:0,...setProvider("curated")});
+  await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"custom"},...setProvider("curated")});
+  const audit = await serviceAudit();
+  assert.equal(audit.filter(a=>a.action==="config.change").length,1);
+  assert.ok(audit.some(a=>a.action==="policy.change" && a.detail==="chat: off → custom"));
   llmAuth.length=0;
   const answer=await bob.ok("POST",queryPath,question);
   assert.deepEqual(llmAuth,["Bearer curated"],JSON.stringify(answer));
+  await founder.ok("POST",configPath,{baseRev:2,modes:{chat:"server"}});
+  await bob.ok("POST",queryPath,question);
+  await founder.ok("POST",configPath,{baseRev:3,modes:{chat:"custom"}});
+  await bob.ok("POST",queryPath,question);
+  assert.deepEqual(llmAuth,["Bearer curated","Bearer deployment-test-key","Bearer curated"]);
   await checkPersonal();
   log("knowledge organization: reservation, reader access and organization credentials ok");
   await founder.ok("PATCH",K+"/members/lt-bob",{role:"admin"});
@@ -779,7 +817,9 @@ async function main() {
     await selfhostRound();
   } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
   st = await startServer(["SERVER_DEFAULT_ADMINS=tester", "ORG_CREATE=allowlist", "ORG_CREATORS=lt-alice,lt-bobby", "ORG_SERVICE_MODE=separate",
-    "DEFAULT_SEARCH_MCP=on", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+    "DEFAULT_SEARCH_MCP=on", "SERVER_CHAT_API_KEY=deployment-test-key",
+    "SERVER_DEFAULTS="+JSON.stringify({chat:{model:"Community-test",baseURL:`http://127.0.0.1:${LLM_PORT}/v1`},search:{kind:"free"}}),
+    `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
     await separateRound();
   } catch (e) { console.error(st.out.slice(-2000)); throw e; } finally { await stop(st); }

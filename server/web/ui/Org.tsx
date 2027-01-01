@@ -8,7 +8,8 @@ import { Link, useLocation, useSearch } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
 import { APIError, api, apiResponse, auth, saveBlob } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
-import { canInviteAs, isAdmin, KNOWLEDGE_ID, MAX_MEMBERS } from "../../src/org/model";
+import { canInviteAs, isAdmin, KNOWLEDGE_ID, COMMUNITY_NAME, communityRoles, type CommunityModes, MAX_MEMBERS } from "../../src/org/model";
+import { serviceCategory } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm, askConfirm } from "./common";
@@ -77,11 +78,11 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
       <div className="section-head">
         <h2>{t("组织")}</h2>
         {mine.canCreateKnowledge && <button className="btn sm" onClick={() => act(async () => {
-          if (await askConfirm(t("创建仅成员可读的精选知识库？"), {confirm:t("创建")})) {
+          if (await askConfirm(t("创建 Ardelva Community 及成员只读的 Ardelva Knowledge 公共库？"), {confirm:t("创建")})) {
             const {org} = await Orgs.createKnowledge();
             go("/org/" + org.id + "?tab=invites");
           }
-        })}><Plus size={14}/>Ardelva Knowledge</button>}
+        })}><Plus size={14}/>{COMMUNITY_NAME}</button>}
         {mine.canCreate && <button className="btn sm" onClick={() => setCreating("blank")}><Plus size={14} />{t("新建组织")}</button>}
       </div>
       <div className="list">
@@ -504,17 +505,59 @@ function InvitesTab({ info }: { info: OrgInfo }) {
 
 function ConfigTab({ info }: { info: OrgInfo }) {
   const { data: state, setData, status, load } = useLoad(useCallback((signal: AbortSignal) => Orgs.config(info.id, signal), [info.id]));
-  const apply = useCallback(async (ops: Record<string, unknown>[], secrets?: Record<string, string>) => {
+  const {busy, error, act} = useAct();
+  const apply = useCallback(async (ops: Record<string, unknown>[], secrets?: Record<string, string>, modes?: Partial<CommunityModes>) => {
     if (!state) return;
-    try { setData(await Orgs.configOps(info.id, state.rev, ops, secrets)); }
-    catch (e) {
-      if (e instanceof APIError && e.status === 409) { toast(errorText(e)); setData(null); load(); }
+    try {
+      setData(await Orgs.configOps(info.id, state.rev, ops, secrets, modes));
+      if (modes) toast(t("已保存"));
+    } catch (e) {
+      if (e instanceof APIError && e.status === 409) {
+        toast(errorText(e));
+        setData(null);
+        load();
+        if (modes) return;
+      }
       throw e;
     }
   }, [info.id, state, load, setData]);
+  const community=state?.community;
+  const blocked = new Set(state?.blocked);
+  const customBlocked = (role: keyof CommunityModes) => role === "chat"
+    ? state?.config.providers.some(p => blocked.has("providers." + p.id))
+    : state?.config.services.some(s => serviceCategory[s.kind] === role && blocked.has("services." + s.id));
+  const labels={chat:t("对话模型"),embedding:t("向量化"),rerank:t("重排"),speech:t("语音识别"),search:t("网页搜索"),extract:t("网页提取")};
   return (
     <>
-      <p className="hint">{info.managedServices === false ? t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>
+      {community ? <section className="section">
+        <h3>{t("社区服务来源")}</h3>
+        <p className="hint">{t("每项选择立即保存，仅在社区内生效。未配置或禁用时不会使用成员的个人 API。")}</p>
+        <div className="list">
+          {communityRoles.map(role=>{
+            const mode=community.modes[role];
+            const source=mode==="off" ? t("禁用") : mode==="custom" ? community.custom[role] ?? (customBlocked(role) ? t("已被组织策略停用") : t("请在下方添加独立配置"))
+              : community.blocked.includes(role) ? t("已被组织策略停用") : community.names[role] ?? t("服务器未配置");
+            return <label className="row" key={role} style={{alignItems:"center",flexWrap:"wrap"}}>
+              <span className="row-main">
+                <span className="row-title">{labels[role]}</span>
+                <span className="row-meta">{source}</span>
+              </span>
+              <select className="select" style={{width:"auto",flex:"none"}} aria-label={labels[role]} value={mode} disabled={busy}
+                onChange={e=>{
+                  const choice=e.target.value;
+                  void act(() => apply([], undefined, { [role]: choice }));
+                }}>
+                <option value="server">{t("跟随服务器")}</option>
+                <option value="custom">{t("独立配置")}</option>
+                <option value="off">{t("禁用")}</option>
+              </select>
+            </label>;
+          })}
+        </div>
+        {error && <p className="error-text" role="alert">{error}</p>}
+        <h3>{t("独立配置")}</h3>
+        <p className="hint">{t("下方模型和服务仅在选择独立配置时使用。切换来源会保留已保存的配置和密钥。")}</p>
+      </section> : info.id!==KNOWLEDGE_ID && <p className="hint">{info.managedServices === false ? t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>}
       {status}
       {state && <OrgConfigSections orgId={info.id} state={state} apply={apply} />}
     </>
@@ -563,6 +606,7 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           </div>
           <Toggle checked={info.policies.membersOwnProviders === "on"} onChange={(v) => set({ membersOwnProviders: v ? "on" : "off" })} />
         </div>}
+        {info.id!==KNOWLEDGE_ID && <>
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("允许组织库使用个人 API")}</div>
@@ -583,6 +627,7 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
             <option value="organization">{t("组织优先")}</option>
           </select>
         </div>
+        </>}
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("普通成员可以邀请别人")}</div>

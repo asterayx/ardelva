@@ -18,7 +18,7 @@ DEMO_SSO=off
 ANALYTICAL_TABLES=on
 ```
 
-单组织专用实例不设 DEFAULT_ORG、DEFAULT_ORG_OWNER。若已有客户组织，请使用独立实例或已有多组织部署，不清空现有配置。多组织部署请设置 SERVER_DEFAULT_ADMINS 为获准的账号 ID，开启团队空间和分析表，使用固定的 Ardelva Knowledge 组织。仅仍有部署管理员身份的所有者可安装。旧的同名客户组织不会被接管。单组织普通向导与本入口互斥。创建者白名单只填获准初始化的账号。若白名单有多人，首位执行此操作的获准账号成为所有者。
+单组织专用实例不设 DEFAULT_ORG、DEFAULT_ORG_OWNER。若已有客户组织，请使用独立实例或已有多组织部署，不清空现有配置。多组织部署请设置 SERVER_DEFAULT_ADMINS 为获准的账号 ID，开启团队空间和分析表，使用固定的 Ardelva Community 组织及其 Ardelva Knowledge 公共库。仅仍有部署管理员身份的所有者可安装。旧的同名客户组织不会被接管。单组织普通向导与本入口互斥。创建者白名单只填获准初始化的账号。若白名单有多人，首位执行此操作的获准账号成为所有者。
 
 分析型表格使用 Miniflare 和本地持久卷。以下示例关闭 Python。需要两者同时使用时，请按[组合部署步骤](ardelva-knowledge-phase2.md#同时运行-python-和分析表)配置本地 Docker 镜像。源码环境先构建，线上部署按既有服务管理流程处理。
 

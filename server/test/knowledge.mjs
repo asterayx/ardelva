@@ -258,6 +258,7 @@ try {
   const { org } = await multi.api("POST", "/orgs/knowledge", {});
   assert.notEqual(org.id, customer.id);
   assert.equal(org.id, "o-ardelvaknowledge0001");
+  assert.equal(org.name, "Ardelva Community");
   assert.equal((await multi.api("POST", "/orgs", { knowledge: true })).org.id, org.id);
   const catalog = await multi.api("GET", "/o/" + org.id + "/knowledge");
   assert.equal(catalog.sources.length, 19);
