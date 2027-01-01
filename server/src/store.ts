@@ -1,3 +1,5 @@
+import { reconcileLocal } from "./localPolicy";
+import type { LocalAI } from "./localModels";
 import { addMissingColumns } from "./schema";
 import { excerptOf } from "./notes/pages";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
@@ -10,7 +12,7 @@ import { mergeOverlay, stripOverlay } from "./org/overlay";
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
   /// defaultSearchMCP：是否预置免费搜索 MCP（env.DEFAULT_SEARCH_MCP，默认开启）
-  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels } = {}) {}
+  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels; localAI?: LocalAI } = {}) {}
 
   private get searchMCP() { return this.opts.defaultSearchMCP !== false; }
 
@@ -136,6 +138,13 @@ export class Store {
             changed = true;
           }
         }
+        if (this.opts.localAI) {
+          const pinned = reconcileLocal(c, this.opts.localAI, this.opts.defaultModels?.model);
+          if (JSON.stringify(pinned) !== JSON.stringify(c)) {
+            Object.assign(c, pinned);
+            changed = true;
+          }
+        }
         if (changed) {
           this.setConfig(c);
           this.bumpConfigRev();
@@ -143,7 +152,8 @@ export class Store {
       }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
       else {
-        this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
+        const fresh = defaultConfig(this.searchMCP, this.opts.defaultModels);
+        this.setConfig(this.opts.localAI ? reconcileLocal(fresh, this.opts.localAI, this.opts.defaultModels?.model) : fresh);
         // 语言等第一个带 Accept-Language 的请求来定（见 Agent.chooseLanguage）
         this.setKV("language.pending", "1");
       }

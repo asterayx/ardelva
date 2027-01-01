@@ -1,11 +1,11 @@
 // 账号下的配置编辑：服务商、外部服务、自定义工具、MCP、助理设置。
 // 每次修改只把「改动」发给服务端（POST /api/config/ops），其他设备收到 config_changed 后自己拉取。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ListOrdered, Mic, RefreshCw, Search, Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
+import { Info, RefreshCw, Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { api, API, APIError, auth, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
-import { localChat, type ChatModel } from "../../src/localModels";
-import { defaultProvider, isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
+import { localChat, serverEndpoint } from "../../src/localModels";
+import { isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { credentialProviders, linkedCredential } from "../../src/personalConnections";
 import { effortLevels } from "../../src/llm/effort";
 import { useStore } from "../lib/store";
@@ -118,7 +118,7 @@ function KeyStatus({state, item}: {state: ConfigState; item: Provider | ServiceC
   if (saved) return <span className="chip">{t("已填 Key")}</span>;
   if (sharesKey(state, item)) return <span className="chip">{t("使用共享密钥")}</span>;
   if (item.managedBy) return null;
-  if (!service && localChat(state.localAI, item)) return <span className="chip">{t("服务器本机")}</span>;
+  if (serverEndpoint(state.localAI, item.baseURL)) return <span className="chip">{t("服务器默认")}</span>;
   if (!service) return <span className="chip">{t("无 API Key")}</span>;
   return kindFlags.needsKey(item.kind) ? <span className="chip danger">{t("缺少 API Key")}</span> : null;
 }
@@ -280,13 +280,12 @@ function PersonalConnections({state,apply,category}:{state:ConfigState;apply:App
 
 // MARK: - 模型服务商
 
-type Inventory = string[] | null | undefined;
-
-function useInventory(enabled: boolean) {
-  const [models, setModels] = useState<Inventory>();
+function ServerModelInfo({state, provider}: {state: ConfigState; provider: Provider}) {
+  const [open, setOpen] = useState(false);
+  const [models, setModels] = useState<string[] | null>();
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
-    if (!enabled) return;
+    if (!open) return;
     let current = true;
     setModels(undefined);
     api<{models: string[]}>("GET", "/config/local-models").then(
@@ -294,81 +293,30 @@ function useInventory(enabled: boolean) {
       () => { if (current) setModels(null); }
     );
     return () => { current = false; };
-  }, [enabled, refresh]);
-  return {models, reload: () => setRefresh(n => n + 1)};
-}
-
-function ModelOverview({state, apply, models, reload}: {
-  state: ConfigState; apply: Apply; models: Inventory; reload: () => void;
-}) {
-  const {config, localAI: ai} = state;
-  const [show, setShow] = useState<ServiceCategory>();
-  const {error, act} = useAct();
-  const [saving, setSaving] = useState(false);
+  }, [open, refresh]);
+  const ai = state.localAI;
   if (!ai) return null;
-  const current = config.providers.find(p => p.id === config.selectedProviderID) ?? config.providers[0];
-  const selected = localChat(ai, current);
-  const status = (id: string) => <span className={models?.includes(id) ? "chip ok" : "chip"}>
-    {models === undefined ? t("正在检查…") : models === null ? t("状态未知") : models.includes(id) ? t("已加载") : t("未加载")}
-  </span>;
-  const select = async (model: ChatModel) => {
-    if (!models?.includes(model.id) || auth.demoReader || saving) return;
-    const saved = config.providers.find(p => !p.managedBy && localChat(ai, p) === model && models.includes(p.model));
-    const provider = saved ?? {...defaultProvider(ai.baseURL, model.id), name: model.name};
-    const ops: Op[] = saved ? [] : [{op: "put", coll: "providers", item: provider}];
-    setSaving(true);
-    try { await act(() => apply([...ops, {op: "select", providerID: provider.id}])); }
-    finally { setSaving(false); }
-  };
-  const services = [
-    ["speech", t("语音识别"), t("听写与录音转写"), Mic],
-    ["embedding", t("向量化"), t("记忆与知识库的语义检索"), Search],
-    ["rerank", t("重排"), t("按相关性排列检索结果"), ListOrdered],
-  ] as const;
-  return <div className="section model-overview">
-    <div className="section-head"><h2>{t("服务器本机 · 对话模型")}</h2>
-      <button className="btn sm" disabled={models === undefined} onClick={reload}><RefreshCw size={14}/>{t("刷新")}</button>
-    </div>
-    <div className="list">
-      {ai.chat.map(model => {
-        const using = selected === model;
-        const alias = using && current.model !== model.id ? current.model : null;
-        return <div className="row" key={model.id}>
+  const pinned = localChat(ai, provider);
+  return <>
+    <button className="icon-btn" title={t("本机模型详情")} aria-label={t("本机模型详情")} onClick={() => setOpen(true)}><Info size={16}/></button>
+    {open && <Modal closeButton title={t("本机模型详情")} onClose={() => setOpen(false)}
+      actions={<button className="btn sm" disabled={models === undefined} onClick={() => setRefresh(n => n + 1)}><RefreshCw size={14}/>{t("刷新")}</button>}>
+      <div className="list">
+        {ai.chat.map(m => <div className="row" key={m.id}>
           <div className="row-main">
-            <div className="row-title">{model.name} {using && <span className="chip accent">{t("当前模型")}</span>}</div>
-            <div className="row-meta"><span className="mono">{model.id}</span>{alias && <span>{t("调用别名 {alias}", {alias})}</span>}</div>
+            <div className="row-title">{m.name}</div>
+            {pinned === m && <div className="row-meta">{t("服务器默认")}
+              {provider.model !== m.id && <span>{t("调用别名 {alias}", {alias:provider.model})}</span>}</div>}
           </div>
-          {status(model.id)}
-          {models?.includes(model.id) && (!using || !models.includes(current.model)) &&
-            <button className="btn sm" disabled={saving || auth.demoReader} onClick={() => void select(model)}>{t("设为当前模型")}</button>}
-        </div>;
-      })}
-    </div>
-    <p className="hint">{models === null ? t("无法读取本机网关，请稍后刷新。") :
-      t("加载状态来自本机网关。选择模型只改变对话配置，不会启动或停止推理服务。")}</p>
-    {error && <p className="error-text">{error}</p>}
-    <div className="section-head"><h2>{t("当前语音与检索服务")}</h2></div>
-    <div className="list">
-      {services.map(([cat, title, detail, Icon]) => {
-        const list = config.services.filter(s => kindCategory[s.kind] === cat);
-        const service = list.find(s => s.id === config.activeServiceIDs[cat]) ?? list[0];
-        const local = service?.baseURL.trim().replace(/\/+$/, "") === ai.baseURL;
-        return <button key={cat} className="row row-button" onClick={() => setShow(cat)}>
-          <Icon size={17}/>
-          <div className="row-main">
-            <div className="row-title">{title}</div>
-            <div className="row-meta"><span>{detail}</span><span className="mono">{service?.model || service?.name || t("未配置服务")}</span></div>
-          </div>
-          {local && <span className="chip">{t("服务器本机")}</span>}
-          {local && service.model && status(service.model)}
-          <ChevronRight size={16}/>
-        </button>;
-      })}
-    </div>
-    {show && <Modal closeButton title={categories.find(c => c.id === show)!.title} onClose={() => setShow(undefined)}>
-      <ServicesSection state={state} apply={apply} initialCategory={show}/>
+          <span className={models?.includes(m.id) ? "chip ok" : "chip"}>
+            {models === undefined ? t("正在检查…") : models === null ? t("状态未知") : models.includes(m.id) ? t("已加载") : t("未加载")}
+          </span>
+        </div>)}
+      </div>
+      <p className="hint">{models === null ? t("无法读取本机网关，请稍后刷新。") :
+        t("本机模型由部署管理员统一管理。加载状态来自服务器网关。")}</p>
     </Modal>}
-  </div>;
+  </>;
 }
 
 function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId?: string }) {
@@ -379,27 +327,25 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
   const { error, act } = useAct();
   const demoLocked = auth.demoReader;
   const demoTitle = demoLocked ? t("演示组织仅供查看") : undefined;
-  const selected = config.selectedProviderID ?? config.providers[0]?.id;
+  const selected = config.providers.find(p => p.id === config.selectedProviderID)?.id ?? config.providers[0]?.id;
+  const ai = orgId ? undefined : state.localAI;
   const ids = config.providers.map((p) => p.id);
-  const {models, reload} = useInventory(!!state.localAI && !orgId);
-  const hasProviderKey = (p: Provider) => !!localChat(state.localAI, p) || !!p.managedBy || secretKeys.includes("provider." + p.id) || sharesKey(state, p);
+  const hasProviderKey = (p: Provider) => serverEndpoint(ai,p.baseURL) || !!p.managedBy || secretKeys.includes("provider." + p.id) || sharesKey(state, p);
 
   return (
-    <>
-    {!orgId && state.localAI && <ModelOverview state={state} apply={apply} models={models} reload={reload}/>}
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai ? t("添加外部 API") : t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => {
-          const blockedByManaged = i > 0 && !!config.providers[i - 1]?.managedBy;
+          const blockedByManaged = i > 0 && (!!config.providers[i - 1]?.managedBy || serverEndpoint(ai, config.providers[i-1].baseURL));
+          const fixed = serverEndpoint(ai, p.baseURL);
           const missingKey = !hasProviderKey(p);
-          const offline = !!localChat(state.localAI, p) && !models?.includes(p.model);
           return (
           <div className="row" key={p.id} style={{ alignItems: "center" }}>
-            <button className={`radio${p.id === selected ? " on" : ""}`} disabled={demoLocked || offline || state.blocked?.includes("providers."+p.id)}
+            <button className={`radio${p.id === selected ? " on" : ""}`} aria-pressed={p.id === selected} disabled={demoLocked || state.blocked?.includes("providers."+p.id)}
               title={demoTitle ?? (missingKey ? t("请先为该模型配置 API Key") : t("设为当前模型"))}
-              aria-label={t("设为当前模型")}
+              aria-label={ai ? t("使用 {name}", {name:p.name}) : t("设为当前模型")}
               onClick={() => {
                 if (demoLocked) return;
                 if (missingKey) {
@@ -411,14 +357,16 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
             <div className="row-main">
               <div className="row-title">{p.name}</div>
               <div className="row-meta">
-                <span className="mono">{p.model || t("未填写模型")}</span>
-                <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>
+                {!fixed && <span className="mono">{p.model || t("未填写模型")}</span>}
+                {ai && !fixed && !p.managedBy && <span className="chip">{t("个人外部 API")}</span>}
+                {!fixed && <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>}
                 <ManagedChip by={p.managedBy} />
                 {state.blocked?.includes("providers."+p.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
                 <KeyStatus state={state} item={p} />
               </div>
             </div>
-            {!p.managedBy && <div className="row-actions">
+            {fixed && !p.managedBy && <ServerModelInfo state={state} provider={p}/>}
+            {!fixed && !p.managedBy && <div className="row-actions">
               <button className="icon-btn" title={demoTitle ?? (blockedByManaged ? t("不能移到组织模型上方") : t("上移"))} aria-label={t("上移")} disabled={i === 0 || blockedByManaged || demoLocked} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
               <button className="icon-btn" title={demoTitle ?? t("下移")} aria-label={t("下移")} disabled={i === ids.length - 1 || demoLocked} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
               <button className="icon-btn" title={demoTitle ?? t("编辑")} aria-label={t("编辑")} disabled={demoLocked} onClick={() => setEditing(p)}><Pencil size={15} /></button>
@@ -453,7 +401,6 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
         }} />}
       {node}
     </div>
-    </>
   );
 }
 
@@ -499,10 +446,12 @@ function ProviderModal({ provider, hasKey, configState, onClose, onSave, orgId, 
   const saved = !!provider.id && key == null && provider.baseURL === p.baseURL &&
     provider.format === p.format && provider.extraHeaders === p.extraHeaders &&
     provider.authStyle === p.authStyle && provider.anthropicVersion === p.anthropicVersion;
-  const baseURLValid = isValidHttpUrl(p.baseURL);
+  const reserved = serverEndpoint(configState.localAI, p.baseURL);
+  const baseURLValid = !reserved && isValidHttpUrl(p.baseURL);
   const modelValid = p.model.trim().length > 0;
   return (
     <EditModal title={provider.id ? t("编辑服务商") : t("添加服务商")} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !baseURLValid || !modelValid || (p.contextWindow != null && (!Number.isSafeInteger(p.contextWindow) || p.contextWindow <= 0))}>
+      {configState.localAI && <p className="hint">{t("选用个人 API 后，对话内容和相关上下文会发送给该服务商。密钥只保存在你的账号下。")}</p>}
       <Text label={t("名称")} value={p.name} onChange={(v) => set("name", v)} />
       <div className="field"><span>{t("接口格式")}</span>
         <div className="segmented" style={{ justifySelf: "start" }}>
@@ -511,7 +460,7 @@ function ProviderModal({ provider, hasKey, configState, onClose, onSave, orgId, 
         </div>
       </div>
       <Text label="Base URL" mono value={p.baseURL} onChange={(v) => set("baseURL", v)} placeholder="https://api.example.com/v1"
-        invalid={!baseURLValid} error={!baseURLValid ? t("请输入有效的 http:// 或 https:// 地址") : undefined}
+        invalid={!baseURLValid} error={reserved ? t("该地址由服务器管理，请填写外部 API 地址。") : !baseURLValid ? t("请输入有效的 http:// 或 https:// 地址") : undefined}
         hint={t("也可以直接填完整的 …/chat/completions 或 …/messages 地址")} />
       <Text label={t("模型")} mono value={p.model} onChange={(v) => set("model", v)}
         invalid={!modelValid} error={!modelValid ? t("请填写模型名称") : undefined} />
@@ -611,6 +560,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
             <button className={`radio${s.id === active ? " on" : ""}`} disabled={demoLocked || state.blocked?.includes("services."+s.id)} title={demoTitle ?? (s.id === active && cat === "search" ? t("恢复自动选择") : t("设为当前使用"))} aria-label={t("设为当前使用")}
               onClick={async () => {
                 if (demoLocked) return;
+                if (cat !== "search" && s.id === active) return;
                 if (!organization && (cat === "embedding" || cat === "rerank") &&
                   !await ask(t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。"))) return;
                 await act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]));
@@ -621,12 +571,14 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
                 {s.kind === "appleMaps" && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
+                {state.localAI && !s.managedBy && s.baseURL && !serverEndpoint(state.localAI, s.baseURL) &&
+                  ["speech","embedding","rerank"].includes(cat) && <span className="chip">{t("个人外部 API")}</span>}
                 <ManagedChip by={s.managedBy} />
                 {state.blocked?.includes("services."+s.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
                 <KeyStatus state={state} item={s} />
               </div>
             </div>
-            {!s.managedBy && <div className="row-actions">
+            {!s.managedBy && !serverEndpoint(state.localAI,s.baseURL) && <div className="row-actions">
               <button className="icon-btn" disabled={demoLocked} title={demoTitle ?? t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
               <button className="icon-btn" disabled={demoLocked} title={demoTitle ?? t("删除")} aria-label={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
@@ -684,7 +636,8 @@ function ServiceModal({ rev, organization, service, hasKey, configState, onClose
     (!service.id || key !== null || s.model !== service.model || s.dimensions !== service.dimensions ||
       s.baseURL !== service.baseURL || s.extraHeaders !== service.extraHeaders || s.qwenTemplate !== service.qwenTemplate);
   useEffect(() => confirm(false), [s.model, s.dimensions, s.baseURL, s.extraHeaders, s.qwenTemplate, key]);
-  const baseURLValid = !kindFlags.usesBaseURL(k) || !s.baseURL.trim() || isValidHttpUrl(s.baseURL);
+  const reserved = serverEndpoint(configState.localAI, s.baseURL);
+  const baseURLValid = !reserved && (!kindFlags.usesBaseURL(k) || !s.baseURL.trim() || isValidHttpUrl(s.baseURL));
   return (
     <EditModal title={service.id ? t("编辑服务") : t("添加服务")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || !baseURLValid || (retrieval && !confirmed)}>
       {!organization && service.id && (cat === "extract" || (cat === "maps" && k !== "appleMaps")) &&
@@ -693,7 +646,7 @@ function ServiceModal({ rev, organization, service, hasKey, configState, onClose
       <p className="hint" style={{ marginTop: 0 }}>{kinds[k]?.hint}</p>
       <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />
       {kindFlags.usesBaseURL(k) && <Text label="Base URL" mono value={s.baseURL} onChange={(v) => set("baseURL", v)}
-        invalid={!baseURLValid} error={!baseURLValid ? t("请输入有效的 http:// 或 https:// 地址") : undefined} />}
+        invalid={!baseURLValid} error={reserved ? t("该地址由服务器管理，请填写外部 API 地址。") : !baseURLValid ? t("请输入有效的 http:// 或 https:// 地址") : undefined} />}
       {kindFlags.usesModel(k) && <Text label={t("模型")} mono value={s.model} onChange={(v) => set("model", v)} />}
       {kindFlags.usesVoice(k) && <Text label={t("声音")} mono value={s.voice ?? ""} onChange={(v) => set("voice", v)} placeholder="alloy" />}
       {kindFlags.usesLanguage(k) && <Text label={t("语言")} mono value={s.language} onChange={(v) => set("language", v)} placeholder={t("留空自动")} />}

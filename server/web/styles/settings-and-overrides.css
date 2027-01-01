@@ -553,16 +553,3 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
   color: var(--ink); font: inherit; font-size: var(--fs-sm); outline: none;
 }
 .page-find-miss { color: var(--danger); font-size: var(--fs-xs); white-space: nowrap; padding: 0 4px; }
-
-
-.model-overview .row {align-items:center; flex-wrap:wrap}
-.model-overview .row-main {overflow-wrap:anywhere; min-width:8rem}
-.model-overview .row-meta {gap:4px 10px}
-.model-overview .hint {margin:8px 0 20px}
-@media (max-width: 540px) {
-  .model-overview .row-button {display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto; gap:4px 8px}
-  .model-overview .row-button .row-main {grid-area:1/2/3/3; min-width:0}
-  .model-overview .row-button svg {grid-row:1/3}
-  .model-overview .row-button svg:last-child {grid-column:4}
-  .model-overview .row-button .chip {grid-column:3; justify-self:end}
-}

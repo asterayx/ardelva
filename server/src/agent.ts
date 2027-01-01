@@ -24,7 +24,8 @@ import { demoRead, demoAIRequest, isDemoVisitor, demoPersonalSync } from "./org/
 import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
-import { localAI } from "./localModels";
+import { localAI, serverEndpoint } from "./localModels";
+import { localEditError } from "./localPolicy";
 import { modelCatalog } from "./llm/catalog";
 import { EFFORT_CHOICES } from "./llm/effort";
 import { managedServices } from "./org/deployment";
@@ -200,7 +201,7 @@ export class UserAgent extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     configureNetGuard(env);
-    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
+    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env), localAI: localAI(env) });
     this.store.init();
     // A previously managed account may still have an on-disk overlay.
     if (!managedServices(env) && !isDemoVisitor(env,this.store.getKV("userId") ?? "") && this.store.overlay()) {
@@ -628,6 +629,7 @@ export class UserAgent extends DurableObject<Env> {
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
     if (managed != null) return managed;
+    if (this.localSecret(key)) return "";
     const raw = this.store.secretRaw(key);
     if (raw) return this.box.open(raw);
     if (restricted(this.store.overlay())) return "";
@@ -1146,6 +1148,15 @@ export class UserAgent extends DurableObject<Env> {
     const p = this.memoryProvider();
     if (!p || !p.model) throw new Error("没有可用的模型服务");
     return completeText(p, await this.secret(`provider.${p.id}`), system, user, signal);
+  }
+
+  private localSecret(key: string): boolean {
+    const ai = localAI(this.env);
+    if (!ai) return false;
+    const [kind,id] = key.split(".");
+    const c = this.store.personalConfig();
+    const list = kind === "provider" ? c.providers : kind === "service" ? c.services : [];
+    return list.some(entry => entry.id === id && serverEndpoint(ai,entry.baseURL));
   }
 
   /// 密钥只能写：给出的键覆盖，空字符串删除
@@ -2286,7 +2297,7 @@ export class UserAgent extends DurableObject<Env> {
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
         this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
-      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
+      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys().filter(k => !this.localSecret(k))), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };
   }
@@ -2674,6 +2685,9 @@ export class UserAgent extends DurableObject<Env> {
       if (m === "PUT") {
         // 旧版 iOS：整份覆盖。新客户端用 POST /config/ops
         const body = await req.json<{ config?: UserConfig; secrets?: Record<string, string> }>();
+        const current = this.store.config();
+        const violation = localEditError(localAI(this.env), current, body.config ?? current, body.secrets);
+        if (violation) return fail(violation, 403);
         if (body.config) {
           const { clientTools, ...rest } = body.config;
           if (clientTools) this.store.setKV("legacyClientTools", JSON.stringify(clientTools));
@@ -2758,6 +2772,9 @@ export class UserAgent extends DurableObject<Env> {
       if (blocked) return fail(blocked, 403);
       const r = applyOps(this.store.config(), Array.isArray(body.ops) ? body.ops : []);
       if (r.errors.length) return fail(r.errors.join("；"));
+      const violation = localEditError(localAI(this.env), this.store.config(), r.config, body.secrets,
+        Array.isArray(body.ops) ? body.ops : []);
+      if (violation) return fail(violation, 403);
       // 切换语言：还没设置过的笔记文件夹，旧语言的默认文件夹已经存在就固定下来（见 notes/lang.ts）
       Object.assign(r.config.settings, pinFolderSettings(this.store.config().settings, r.config.settings, (p) => this.notes.exists(p)));
       this.store.setConfig(r.config);

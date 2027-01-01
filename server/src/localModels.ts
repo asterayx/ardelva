@@ -31,3 +31,16 @@ export function localChat(ai: LocalAI | undefined, provider?: Provider) {
   if (!ai || !provider || provider.format !== "openai" || provider.baseURL.trim().replace(/\/+$/, "") !== ai.baseURL) return;
   return ai.chat.find(m => m.id === provider.model || m.aliases?.includes(provider.model));
 }
+
+// Reserve the entire gateway, including alternate OpenAI paths, for the deployment.
+// URL parsing canonicalizes numeric IPv4 forms and default ports.
+export function serverEndpoint(ai: LocalAI | undefined, value: unknown): boolean {
+  if (!ai || typeof value !== "string") return false;
+  try {
+    const target = new URL(value);
+    const gateway = new URL(ai.baseURL);
+    return target.hostname.replace(/\.$/, "") === gateway.hostname.replace(/\.$/, "") &&
+      (target.port || (target.protocol === "https:" ? "443" : "80")) ===
+      (gateway.port || (gateway.protocol === "https:" ? "443" : "80"));
+  } catch { return false; }
+}
