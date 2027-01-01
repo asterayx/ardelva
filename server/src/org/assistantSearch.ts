@@ -1,3 +1,4 @@
+import { resolvePacks, type PackScope, type ReadingPack } from "./packScope";
 // 私人对话里的助理检索企业库（docs/architecture/organizations.md §8.1）。
 // 检索和策略判断都由各组织的 Org 按发起人当前的成员资格、空间授权和组织策略完成；
 // 这里不缓存结果、不建跨空间索引。结果是别人写的内容，按 §8.4 当作外部内容（untrusted），
@@ -45,8 +46,45 @@ export class CompanySearch {
   constructor(private env: Env, private user: () => Caller, private model: (config: import("../types").UserConfig) => ModelOwner,
     private demo: () => boolean, private hasKnowledge: () => boolean = () => false) {}
 
-  tools(): AgentToolDef[] {
-    if (!orgsEnabled(this.env) || (this.env.ORG_SINGLE !== "on" && !this.hasKnowledge())) return [];
+  async library() {
+    if(!orgsEnabled(this.env)||this.demo())return [];
+    const user=this.user();
+    const mine=await call<{orgs:{id:string}[]}>(directoryStub(this.env),"/internal/me",{user});
+    const libraries=await Promise.all(mine.orgs.map(async o=>{
+      try {
+        return await call<{org:string;space:string;packs:ReadingPack[]}>(orgStub(this.env,o.id),"/internal/pack-library",{userId:user.userId});
+      } catch(e) {
+        if(e instanceof InternalError && [403,404].includes(e.status))return;
+        throw e;
+      }
+    }));
+    return libraries.flatMap(l=>l?.packs.length?[l]:[]);
+  }
+
+  async scope(request:PackScope) {
+    const libraries=await this.library();
+    const packs=resolvePacks(request,libraries.flatMap(l=>l.packs));
+    const matching=libraries.filter(l=>l.packs.some(p=>packs.includes(p)));
+    if(matching.length!==1)throw new ToolError("请在单个组织内选择知识包");
+    return {org:matching[0].org,packs:packs.map(p=>p.id),names:packs.map(p=>p.zh)};
+  }
+
+  async evidence(request:PackScope,config:import("../types").UserConfig){
+    if(!request.question)throw new ToolError("请在知识包名称后输入问题");
+    const chosen=await this.scope(request);
+    const query=request.question.slice(0,500);
+    const actor=this.user().userId;
+    const input={userId:actor,text:query,model:this.model(config),packs:chosen.packs};
+    const stub=orgStub(this.env,chosen.org);
+    const result=await call<Result>(stub,"/internal/member-search",input);
+    const tables=this.env.ANALYTICS?await call<{tables:{title:string;space:string;id:string}[]}>(stub,
+      "/internal/member-search",{...input,analytics:{list:true}}):null;
+    return "本轮只检索这些公共知识包："+chosen.names.join("、")+"。只依据可核对资料回答，附上来源链接。表格问题使用 company_search 精确查询。"+
+      (tables?.tables.length?"可用分析表："+JSON.stringify({org:chosen.org,tables:tables.tables}):"")+"\n"+formatCompanyResults([result]);
+  }
+
+  tools(request?: PackScope): AgentToolDef[] {
+    if (request?.mode==="personal" || !orgsEnabled(this.env) || (!request && this.env.ORG_SINGLE !== "on" && !this.hasKnowledge())) return [];
     return [{
       name: "company_search", where: "server", sideEffect: false, untrusted: true, exploreDomain: "enterprise",
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；个人笔记用 note_search。",
@@ -66,7 +104,8 @@ export class CompanySearch {
         const user = this.user();
         // 演示站的 SSO 访客不是成员：只读检索演示组织，Org 按只读访客的范围算（和企业技能同一个标记）。
         const demo = this.demo();
-        const orgs = demo ? [await call<{id: string}>(directoryStub(this.env), "/internal/demo-company", {})]
+        const choice=request?await this.scope(request):undefined;
+        const orgs = choice ? [{id:choice.org}] : demo ? [await call<{id: string}>(directoryStub(this.env), "/internal/demo-company", {})]
           : (await call<{orgs: {id: string}[]}>(directoryStub(this.env), "/internal/me", {user})).orgs;
         if (!orgs.length) throw new ToolError("你还没有加入企业");
         const model = this.model(ctx.config);
@@ -80,7 +119,7 @@ export class CompanySearch {
             if(analytics && this.env.ANALYTICS && !demo){
               if (selection?.org !== undefined && selection.org !== o.id) continue;
               const data=await call<{tables:{id:string; title:string; space:string}[]; truncated?:boolean}>(orgStub(this.env,o.id),"/internal/member-search",
-                {userId:user.userId,text:query,model,analytics});
+                {userId:user.userId,text:query,model,analytics,packs:choice?.packs});
               if (selection?.list !== true) return {text:JSON.stringify({org:o.id,data})};
               listed = true;
               for (const table of data.tables) {
@@ -92,7 +131,7 @@ export class CompanySearch {
               truncated ||= !!data.truncated;
               continue;
             }
-            results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model, ...(demo ? {demoReader: true} : {})}));
+            results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model, packs:choice?.packs, ...(demo ? {demoReader: true} : {})}));
           } catch (e) {
             if (e instanceof InternalError && e.status === 422) { refused++; continue; }
             if (e instanceof InternalError && [403, 404].includes(e.status)) continue;

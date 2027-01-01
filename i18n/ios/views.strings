@@ -673,3 +673,11 @@
 "正在记录纪要" = "Recording notes";
 "退出全屏" = "Exit full screen";
 "音视频通话" = "Audio & Video Call";
+"知识包" = "Knowledge packs";
+"清除范围" = "Clear selection";
+"使用所选知识包" = "Use selected packs";
+"公共知识包" = "Shared knowledge packs";
+"自动匹配" = "Auto-match";
+"仅本条消息生效。公共范围按组织策略检索，不自动查找个人笔记。自动匹配根据问题关键词选择已安装的包。" = "For this message only. Shared searches follow organization policy and skip automatic personal note retrieval. Auto-match picks installed packs by keyword.";
+"暂无可访问的知识包，请确认组织成员资格和安装状态。" = "No packs available. Check your organization membership and installed packs.";
+"请先连接服务器" = "Connect to the server first";

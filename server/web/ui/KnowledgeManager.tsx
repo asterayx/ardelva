@@ -3,7 +3,7 @@ import { CheckCircle2, RefreshCw } from "lucide-react";
 import catalog from "../../src/org/knowledgeCatalog.json";
 import { api } from "../lib/api";
 import { lang, t } from "../lib/i18n";
-import { askConfirm, errorText, formatTime } from "./common";
+import { askConfirm, errorText, formatTime, formatSize } from "./common";
 import { OfficialKnowledge, officialLabel, type OfficialAction, type OfficialSource } from "./OfficialKnowledge";
 
 const actions = ["install", "verify", "update", "rollback", "uninstall"] as const;
@@ -14,14 +14,18 @@ type Pack = {
   items: { id: string; current: string | null; latest: string; prior?: string; ready: boolean; assets: number }[];
   allowed: Action[];
 };
+type Preview = {proof:string; size:number; versions:{
+  source:string; version:string; size:number; reason:"current"|"newer"|"protected"|"rollback"|"remove"
+}[]};
 type Status = {
   packs: Pack[];
   official?: OfficialSource[];
-  job?: { action: Action | OfficialAction; source?: string; packs: string[]; state: "running" | "done" | "failed"; reason?: string; started: number };
+  job?: { action: Action | OfficialAction | "history" | "cleanup"; source?: string; packs: string[]; state: "running" | "done" | "failed"; reason?: string; started: number };
 };
-function label(action: Action | OfficialAction) {
+function label(action: Action | OfficialAction | "history" | "cleanup") {
   if (action === "prepare" || action === "publish" || action === "disable" || action === "discard")
     return officialLabel(action);
+  if(action==="history" || action==="cleanup")return t("历史版本清理");
   return { install: t("安装"), verify: t("校验"), update: t("更新知识包"), rollback: t("回滚"), uninstall: t("卸载") }[action];
 }
 function title(id: string) {
@@ -108,11 +112,15 @@ export function KnowledgeManager({ org }: { org: string }) {
   const [data, setData] = useState<Status>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [ids, select] = useState<string[]>([]);
+  const [ids, setIds] = useState<string[]>([]);
+  const [keep,setKeep] = useState(1);
+  const [history,preview] = useState<Preview>();
+  function select(ids:string[]){ setIds(ids); preview(undefined); }
   const job = data?.job;
   const running = job?.state === "running";
   const locked = busy || running;
   const load = useCallback(async (signal?: AbortSignal) => {
+    preview(undefined);
     try {
       const status = await api<Status>("GET", path, undefined, { signal, cache: "no-store" });
       if (!signal?.aborted) { setData(status); setError(""); }
@@ -137,7 +145,27 @@ export function KnowledgeManager({ org }: { org: string }) {
 
   const packs = data?.packs ?? [];
   const selected = packs.filter(p => ids.includes(p.pack));
+  async function inspect(plan?:Preview) {
+    const selection = selected.map(({pack, revision}) => ({pack, revision}));
+    if(plan && !await askConfirm(t("清理旧版本")+" · "+formatSize(plan.size), {
+      body:t("将永久删除标记为待清理的版本，无法撤销。"),danger:true,confirm:t("清理旧版本")
+    }))return;
+    setBusy(true);
+    preview(undefined);
+    setError("");
+    try {
+      const result=await api<{history:Preview}>("POST",path,{
+        action:plan?"cleanup":"history",selection,keep,proof:plan?.proof
+      });
+      if(plan) {
+        await load();
+        await inspect();
+      } else preview(result.history);
+    } catch(e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
   const run = async (action: Action) => {
+    preview(undefined);
     const selection = selected.map(({pack, revision}) => ({pack, revision}));
     const names = selected.map(p => title(p.pack)).join(" · ");
     if (action !== "verify" && !await askConfirm(label(action) + " · " + names, {
@@ -196,6 +224,29 @@ export function KnowledgeManager({ org }: { org: string }) {
           disabled={locked || !selected.length || !selected.every(p => p.allowed.includes(a))}
           onClick={() => void run(a)}>{label(a)}</button>)}
       </div>
+      <details>
+        <summary>{t("历史版本清理")}</summary>
+        <p className="hint">{t("只清理所选来源已校验的旧版解压目录。保留当前版、更新版、归档、数据快照和个人记录。")}</p>
+        <div className="km-actions">
+          <label>{t("每个来源保留的回滚版本数")} <select disabled={locked} value={keep}
+            onChange={e => { setKeep(Number(e.target.value)); preview(undefined); }}>
+            {[1,2,3,5,10].map(n => <option key={n} value={n}>{n}</option>)}
+          </select></label>
+          <button className="btn sm" disabled={locked || !selected.some(p=>p.items.some(s=>s.current))}
+            onClick={()=>void inspect()}>{t("预览空间")}</button>
+          {history && <button className="btn sm" disabled={locked || !history.size}
+            onClick={()=>void inspect(history)}>{t("清理旧版本")} · {formatSize(history.size)}</button>}
+        </div>
+        {busy && <p role="status">{t("处理中…")}</p>}
+        {history && <>
+          {!history.size && <p role="status">{t("没有可清理的旧版本。")}</p>}
+          {history.versions.map(v=><div key={v.source+v.version}>
+            {v.source} · <code title={v.version}>{v.version.slice(0,12)}</code> · {
+              {current:t("当前版本"),rollback:t("保留回滚"),newer:t("保留新版"),protected:t("未通过校验，已保留"),remove:t("待清理")}[v.reason]
+            } · {v.reason==="protected"?"—":formatSize(v.size)}
+          </div>)}
+        </>}
+      </details>
     </>}
     {packs.map(({ pack, items, allowed }) => {
       const installed = items.filter(s => s.current).length;
