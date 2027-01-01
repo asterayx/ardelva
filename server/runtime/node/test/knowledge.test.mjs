@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -52,6 +52,15 @@ cmp -s - token`, { mode: 0o700 });
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.trim().endsWith("setup.mjs " + expected));
   }
+  const official = (args) => spawnSync("bash", ["install.sh", "--knowledge-only", ...args],
+    { cwd, encoding: "utf8", env: { PATH: cwd + ":" + process.env.PATH } });
+  writeFileSync(token, "");
+  assert.equal(official(["M05"]).status, 1);
+  assert.equal(official(["M05", "--authorize-official","M05","bad id"]).status, 1);
+  assert.equal(official(["M05", "--authorize-official","M01","audit"]).status, 1);
+  const both = official(["M05,M11", "--authorize-official","M05","NASA-Test", "--authorize-official","M11","Azure-Test"]);
+  assert.equal(both.status, 0, both.stderr);
+  assert.match(both.stdout, /setup.mjs none M05 NASA-Test M11 Azure-Test/);
 });
 
 test("native knowledge setup rejects a damaged archive, reuses its organization and retries safely", async t => {
@@ -68,7 +77,29 @@ test("native knowledge setup rejects a damaged archive, reuses its organization 
   mkdirSync(root);
   const archive = join(root, "P08.tar.gz");
   writeFileSync(archive, "corrupt");
-  const server = spawn(process.execPath, ["dist/vps/server.mjs"], { env, stdio: ["ignore","pipe","inherit"] });
+  let entrypoint = "dist/vps/server.mjs";
+  if (process.env.VPS_TEST_OFFICIAL === "1") {
+    // Isolate the test transport in a disposable copy, with no test hooks in the app.
+    const bundle = temp(t);
+    cpSync("dist/vps", bundle, {recursive:true});
+    entrypoint = join(bundle,"server.mjs");
+    appendFileSync(join(bundle, "knowledge/direct.py"), `
+def downloader(source):
+    assert source == "M11"
+    def fetch(url, dest):
+        allowed(source, url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if url.endswith(".svg"):
+            dest.write_text('<svg xmlns="http://www.w3.org/2000/svg"><circle r="3"/></svg>')
+        else:
+            dest.write_text(f'<link rel="canonical" href="{url}"><main><h1>Synthetic article</h1>'
+                + '<div class="content"><p>' + 'Synthetic example. ' * 90
+                + '</p><img src="/en-us/azure/architecture/example.svg" alt="Sample"></div></main>')
+        return dest
+    return fetch
+`);
+  }
+  const server = spawn(process.execPath, [entrypoint], { env, stdio: ["ignore","pipe","inherit"] });
   t.after(async () => {
     if (server.exitCode === null && server.signalCode === null) {
       const stopped = once(server, "exit");
@@ -103,6 +134,73 @@ test("native knowledge setup rejects a damaged archive, reuses its organization 
   assert.equal(before.packs.length, 11);
   assert.equal(before.job.reason, "archive");
   assert.ok(before.packs.every(p => p.items.every(s => !s.current)));
+  const post = (body, token = owner) => fetch("http://127.0.0.1:" + env.PORT + "/api/" + path, {
+    method:"POST", headers: { authorization:"Bearer " + token, "content-type":"application/json", connection:"close" },
+    body:JSON.stringify(body),
+  });
+  assert.deepEqual(before.official.map(s => s.id), ["M05","M11"]);
+  const request = { action:"prepare", source:"M11", revision:before.official[1].revision, basis:"Test-Only" };
+  assert.equal((await post(request)).status, 400);
+  assert.equal((await post({...request,authorized:true,basis:"a b"})).status, 400);
+  assert.equal((await post({...request,authorized:true,source:"M01"})).status, 409);
+  assert.equal((await post({...request,authorized:true,revision:"stale"})).status, 409);
+  assert.ok([403,404].includes((await post({...request,authorized:true},member)).status));
+  assert.ok(before.official.every(s => !s.current && !s.review));
+  const officialDir = join(root,"official",first[0].id,"M05");
+  mkdirSync(officialDir, {recursive:true});
+  writeFileSync(join(officialDir,"manifest.yaml"),"broken");
+  const damaged = (await get()).official[0];
+  assert.equal(damaged.damaged,true);
+  assert.equal((await post({source:"M05",action:"discard",revision:damaged.revision})).status,200);
+  assert.equal((await get()).official[0].damaged,false);
+  if (process.env.VPS_TEST_OFFICIAL === "1") {
+    const wizard = () => spawnSync(process.execPath, ["dist/vps/knowledge/setup.mjs","none","M11",request.basis],
+      { env, encoding:"utf8", input:"", timeout:60000 });
+    const prepare = wizard();
+    assert.equal(prepare.status, 0, prepare.stderr);
+    const after = await get();
+    const entry = after.official[1];
+    assert.equal(entry.current, null);
+    assert.ok(entry.review.files.includes("Guide.md"));
+    assert.equal(entry.review.files.filter(f => f.startsWith("Text/")).length, 13);
+    assert.match(wizard().stdout, /已有待审版本/);
+    assert.equal((await get()).job.started, after.job.started);
+    const preview = { source:"M11", revision:entry.revision, action:"preview", confirm:entry.review.digest };
+    assert.equal((await post({...preview,file:"../../.github-token"})).status, 400);
+    assert.ok([403,404].includes((await post({...preview,file:"Guide.md"},member)).status));
+    assert.match((await (await post({...preview,file:"Guide.md"})).json()).text, /Synthetic/);
+    const guide = join(root,"official",first[0].id,"M11","Guide.md");
+    const original = readFileSync(guide);
+    appendFileSync(guide, "changed");
+    assert.equal((await post({...preview,file:"Guide.md"})).status,409);
+    writeFileSync(guide,original);
+    const publish = { ...preview, action:"publish", basis:request.basis };
+    assert.equal((await post(publish)).status, 400);
+    assert.equal((await post({...publish,reviewed:true,confirm:"0".repeat(64)})).status, 409);
+    assert.equal((await post({...publish,reviewed:true,basis:"wrong"})).status, 400);
+    const runJob = async body => {
+      assert.equal((await post(body)).status, 202);
+      for(let n=0;n<150;n++) {
+        await new Promise(resolve=>setTimeout(resolve,200));
+        const status=await get();
+        if(status.job.state==="running") continue;
+        assert.equal(status.job.state,"done",status.job.reason);
+        return status.official[1];
+      }
+      assert.fail("Official job timed out");
+    };
+    const installed = await runJob({...publish,reviewed:true});
+    assert.equal(installed.current, entry.review.digest);
+    assert.equal(installed.review, null);
+    assert.equal((await post({...publish,reviewed:true})).status, 409);
+    assert.equal(wizard().status,0);
+    const next=(await get()).official[1];
+    assert.equal((await post({source:"M11",action:"discard",revision:next.revision,confirm:next.review.digest})).status,200);
+    const active=(await get()).official[1];
+    assert.equal(active.current,installed.current);
+    const disabled=await runJob({source:"M11",action:"disable",revision:active.revision,confirm:active.current});
+    assert.equal(disabled.current,null);
+  }
   if (process.env.VPS_KNOWLEDGE_ARCHIVE) {
     copyFileSync(process.env.VPS_KNOWLEDGE_ARCHIVE, archive);
     const retry = run();

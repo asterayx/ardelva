@@ -8,6 +8,8 @@ docker compose version >/dev/null
 # Non-interactive installs, upgrades and restores keep their old defaults.
 knowledge=
 token_file=
+declare -A approved=()
+official=()
 only=0
 positional=()
 while (( $# )); do
@@ -17,6 +19,12 @@ while (( $# )); do
       if [[ "$1" == --knowledge-only ]]; then only=1; fi
       knowledge=${2:?请提供知识包编号、all 或 none}
       shift 2 ;;
+    --authorize-official)
+      [[ "${2:-}" == M05 || "${2:-}" == M11 ]] || { echo "仅支持 M05 或 M11" >&2; exit 1; }
+      [[ "${3:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,95}$ && -z "${approved[$2]:-}" ]] ||
+        { echo "请为每个来源提供一次有效的非敏感授权记录编号" >&2; exit 1; }
+      approved[$2]=$3
+      shift 3 ;;
     --knowledge-token-file)
       token_file=${2:?请提供只读令牌文件的绝对路径}
       [[ "$token_file" = /* && -f "$token_file" && -s "$token_file" && -r "$token_file" ]] ||
@@ -29,10 +37,10 @@ while (( $# )); do
 done
 set -- "${positional[@]}"
 if [[ "${1:-}" == --restore ]]; then
-  [[ $# == 2 && -z "$knowledge$token_file" ]] || { echo "请先完成恢复，再单独安装知识包" >&2; exit 1; }
+  [[ $# == 2 && -z "$knowledge$token_file" && ${#approved[@]} == 0 ]] || { echo "请先完成恢复，再单独安装知识包" >&2; exit 1; }
 elif (( $# > 1 )); then
   echo "只能指定一个服务地址" >&2; exit 1
-elif [[ -z "$knowledge" && ! -e private/ardelva.env && -t 0 ]]; then
+elif [[ -z "$knowledge" && ${#approved[@]} == 0 && ! -e private/ardelva.env && -t 0 ]]; then
   cat >&2 <<'MENU'
 Ardelva Knowledge · 选择预装知识包
   专业工作智能
@@ -43,28 +51,53 @@ Ardelva Knowledge · 选择预装知识包
     08 易学占筮        09 中国古典文学    10 地理与旅行
     11 食品营养与生活管理
 选包将启用分析表，创建或复用知识组织。建议预留 50 GB。
-专业包使用完整归档，个人包支持独立下载。NASA 与 Azure 另行授权。
+专业包使用完整归档，个人包支持独立下载。
+  官网图文扩展（可单选或追加，如 08,M05。all 和 work 均不包含）
+    M05 NASA 系统工程手册       M11 Azure Architecture Center 选集
+  仅在确认授权后下载。请在管理中心审阅图文并确认安装。
 MENU
   read -r -p "输入编号（逗号分隔）、all、work 或 life，回车跳过：" knowledge
 fi
-case "$knowledge" in
-  ""|none) knowledge= ;;
-  all) knowledge=01,02,03,04,05,06,07,08,09,10,11 ;;
-  work) knowledge=01,02,03,04,05,06,07 ;;
-  life) knowledge=08,09,10,11 ;;
-  *)
-    knowledge=${knowledge//，/,}
-    knowledge=${knowledge// /}
-    [[ "$knowledge" =~ ^(0?[1-9]|1[01])(,(0?[1-9]|1[01]))*$ ]] ||
-      { echo "无效的知识包编号，允许 01 至 11" >&2; exit 1; }
-    IFS=, read -ra selected <<< "$knowledge"
-    knowledge=
-    for id in "${selected[@]}"; do
-      printf -v id '%02d' "$((10#$id))"
-      if [[ ",$knowledge," != *",$id,"* ]]; then knowledge+="${knowledge:+,}$id"; fi
-    done ;;
-esac
-if [[ -z "$knowledge" && ( -n "$token_file" || "$only" == 1 ) ]]; then
+knowledge=${knowledge//，/,}
+knowledge=${knowledge// /}
+[[ "$knowledge" != ,* && "$knowledge" != *, && "$knowledge" != *,,* ]] || { echo "无效的知识包编号" >&2; exit 1; }
+IFS=, read -ra selected <<< "$knowledge"
+knowledge=
+declare -A requested=()
+for id in "${selected[@]}"; do
+  case "$id" in
+    none) [[ ${#selected[@]} == 1 ]] || exit 1; continue ;;
+    M05|M11) requested[$id]=1; continue ;;
+    all) group=({01..11}) ;;
+    work) group=({01..07}) ;;
+    life) group=({08..11}) ;;
+    [1-9]|0[1-9]|10|11) printf -v id '%02d' "$((10#$id))"; group=("$id") ;;
+    *) echo "无效的知识包编号，允许 01 至 11、M05、M11" >&2; exit 1 ;;
+  esac
+  for pack in "${group[@]}"; do
+    if [[ ",$knowledge," != *",$pack,"* ]]; then knowledge+="${knowledge:+,}$pack"; fi
+  done
+done
+for source in M05 M11; do
+  [[ -n "${requested[$source]:-}${approved[$source]:-}" ]] || continue
+  if [[ -z "${approved[$source]:-}" ]]; then
+    [[ -t 0 ]] || { echo "无人值守需明确指定 --authorize-official $source 授权记录编号" >&2; exit 1; }
+    if [[ "$source" == M05 ]]; then
+      echo "NASA 手册。核实第三方图表、照片、标识及署名要求，勿暗示 NASA 背书。"
+      echo "https://www.sti.nasa.gov/disclaimers/  https://www.nasa.gov/nasa-brand-center/images-and-media/"
+    else
+      echo "Azure 选集。需覆盖文章及图示的专项许可或书面授权，Learn 通用条款不足。"
+      echo "https://learn.microsoft.com/en-us/legal/termsofuse"
+    fi
+    read -r -p "确认 $source 允许下载、转换及组织内共享，请输入非敏感授权记录编号（回车跳过）：" ref
+    [[ -n "$ref" ]] || continue
+    [[ "$ref" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,95}$ ]] || { echo "授权记录编号格式无效" >&2; exit 1; }
+    approved[$source]=$ref
+  fi
+  official+=("$source" "${approved[$source]}")
+done
+provision="${knowledge}${official[*]}"
+if [[ ( -z "$knowledge" && -n "$token_file" ) || ( -z "$provision" && "$only" == 1 ) ]]; then
   echo "请先选择知识包" >&2; exit 1
 fi
 github=
@@ -82,9 +115,10 @@ if [[ -n "$knowledge" ]]; then
   fi
 fi
 install_knowledge() {
-  [[ -n "$knowledge" ]] || return 0
-  if ! printf '%s' "$github" | docker compose exec -T app node /app/knowledge/setup.mjs "$knowledge"; then
-    echo "知识包安装未完成。保留现有服务，修复后运行 bash install.sh --knowledge-only $knowledge 重试。" >&2
+  [[ -n "$provision" ]] || return 0
+  if ! printf '%s' "$github" | docker compose exec -T app node /app/knowledge/setup.mjs "${knowledge:-none}" "${official[@]}"; then
+    echo "保留现有服务。请在知识包管理页面检查状态并重试。" >&2
+    if [[ -n "$knowledge" ]]; then echo "离线包可用 bash install.sh --knowledge-only $knowledge 重试。" >&2; fi
     return 1
   fi
 }
@@ -148,7 +182,7 @@ if [[ ! -e "$config" ]]; then
       echo 'SERVER_DEFAULT_ADMINS=owner'
       echo 'SERVER_DEFAULTS={"extract":{"kind":"localExtract"},"tts":{"kind":"appleTTS"}}'
       echo 'PERSONAL_STORAGE=sync'
-      if [[ -n "$knowledge" ]]; then echo 'ANALYTICAL_TABLES=on'; else echo 'ANALYTICAL_TABLES=off'; fi
+      if [[ -n "$provision" ]]; then echo 'ANALYTICAL_TABLES=on'; else echo 'ANALYTICAL_TABLES=off'; fi
       echo 'ORG_CREATE=allowlist'
       echo 'ORG_CREATORS=owner'
       echo 'ORG_SERVICE_MODE=separate'
@@ -177,7 +211,7 @@ else
       echo "找不到原数据卷，请检查 Compose 项目名称或从备份恢复" >&2
       exit 1
     }
-  if [[ -n "$knowledge" ]] && ! grep -qx 'ANALYTICAL_TABLES=on' "$config"; then
+  if [[ -n "$provision" ]] && ! grep -qx 'ANALYTICAL_TABLES=on' "$config"; then
     echo "已选择知识包，将启用分析表并保留原有账号与密钥。"
     temp=$(mktemp private/.install.XXXXXXXX)
     trap 'rm -f "$temp"' EXIT

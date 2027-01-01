@@ -41,8 +41,8 @@ export function plan(sources, available) {
   });
 }
 
-function run(input, job) {
-  const child = spawn("python3", ["-IB", runner], {
+function run(input, job, script = runner) {
+  const child = spawn("python3", ["-IB", script], {
     env: { PATH: process.env.PATH, ARDELVA_URL: input.url },
     timeout: 3600000,
   });
@@ -56,12 +56,12 @@ function run(input, job) {
   child.on("error", () => { job.state = "failed"; });
   child.on("close", code => {
     job.state = code === 0 ? "done" : "failed";
-    if (code !== 0) job.reason = /^(archive|integrity|conflict|download|publish)$/m.exec(tail)?.[0] ?? "runtime";
+    if (code !== 0) job.reason = /^(archive|integrity|conflict|download|publish|official-download|conversion)$/m.exec(tail)?.[0] ?? "runtime";
   });
 }
 
 export function knowledgeManager(data, url, {
-  authorize = fetch, state = "state", repository = process.env.KNOWLEDGE_RELEASE_REPO || "",
+  authorize = fetch, state = "state", official = false, repository = process.env.KNOWLEDGE_RELEASE_REPO || "",
 } = {}) {
   const jobs = new Map();
   const root = join(data, "knowledge");
@@ -90,7 +90,8 @@ export function knowledgeManager(data, url, {
           id.startsWith("P") && existsSync(join(root, id + ".tar.gz")));
       const packs = plan(sources, available);
       const last = jobs.get(org);
-      if (!write) return send(200, { packs, job: last });
+      const extension = official ? await import(new URL("./official.mjs", import.meta.url)) : null;
+      if (!write) return send(200, { packs, job: last, official: extension?.officialSources(root, org, sources) });
       let raw = "";
       req.setEncoding("utf8");
       for await (const chunk of req) {
@@ -100,6 +101,17 @@ export function knowledgeManager(data, url, {
       let body;
       try { body = JSON.parse(raw); } catch { return send(400, {}); }
       const { action, selection } = body ?? {};
+      if (extension && body?.source !== undefined) {
+        if ([...jobs.values()].some(j => j.state === "running")) return send(409, { error: "Package operation busy" });
+        return extension.officialRequest({ root, data, org, sources, body, send, headers,
+          start(script, input) {
+            const job = { action, source: input.source, packs: [], state: "running", started: Date.now() };
+            run({ ...input, url }, job, script);
+            jobs.set(org, job);
+            send(202, { job });
+          },
+        });
+      }
       if (!actions.includes(action) || !Array.isArray(selection) || !selection.length ||
           selection.length > packs.length || new Set(selection.map(s => s?.pack)).size !== selection.length)
         return send(400, {});

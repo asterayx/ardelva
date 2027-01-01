@@ -102,16 +102,18 @@ def documents(path, meta):
     return notes, attachments
 
 
-def publish(org, id, path, version, basis):
+def publish(org, id, path, version, basis, *, api=api, expected=None):
     meta = external_inventory(id, path, version, basis)
     notes, attachments = documents(path, meta)
     root = f"o/{org}/knowledge"
     source = next(s for s in api(root)["sources"] if s["id"] == id)
+    if expected is not None and expected != [source.get("version"), bool(source.get("enabled"))]:
+        raise ValueError("source changed since review")
     if source.get("mode") != "external_install" or source.get("terms") != meta["terms"]:
         raise ValueError("server policy mismatch")
     if source.get("enabled") and source["version"] == version:
         print(id, "unchanged")
-        index(root)
+        index(root, api=api)
         return
     confirm = {"source": id, "version": version, "basis": basis, "use": "internal"}
     scope = encode([id, version, basis, meta["terms"]])
@@ -150,7 +152,7 @@ def publish(org, id, path, version, basis):
             },
         )
     )
-    index(root)
+    index(root, api=api)
 
 
 def main():

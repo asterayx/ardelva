@@ -70,6 +70,8 @@ python3 -B "$K/install.py" install --org "$ORG" --state "$DATA_DIR/state" "$PACK
 
 ## 可选的官网直连安装
 
+VPS 用户可通过[安装向导和知识包管理页面](../server/runtime/node/README.md#官网图文扩展)下载、查看并确认安装，应用镜像已包含所需转换工具。以下是源码环境的独立命令行流程。
+
 M05 为 NASA Systems Engineering Handbook，M11 为 Azure Architecture Center 选集。两者独立启用，默认目录只有官方链接。客户在自己的受控环境运行命令。Ardelva 不提供这些资料的镜像。未确认相应权限时只保留链接。
 
 先在客户环境安装 Python 3.11+ 和转换依赖。NASA 还需 Poppler 的 pdftotext 与 pdftoppm。以下命令从 server 目录运行。查看条款和地址不联网。

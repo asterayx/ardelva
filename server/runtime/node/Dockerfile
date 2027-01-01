@@ -2,9 +2,13 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
 ENV HOST=0.0.0.0 PORT=8787 DATA_DIR=/data ENV_FILE=/config/ardelva.env NODE_ENV=production
-# Only the fixed analytics worker and operator imports use the standard library.
-RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# The official-source converters run in the application, never in user Python sessions.
+COPY dist/vps/knowledge/requirements.txt /tmp/knowledge-requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv poppler-utils ca-certificates \
+    && python3 -m venv /opt/knowledge \
+    && /opt/knowledge/bin/pip install --no-cache-dir --only-binary=:all: -r /tmp/knowledge-requirements.txt \
+    && rm -rf /var/lib/apt/lists/* /tmp/knowledge-requirements.txt
+ENV PATH="/opt/knowledge/bin:${PATH}"
 RUN mkdir /data /config && chown node:node /data && touch /data/.volume
 COPY --chown=node:node dist/vps/ /app/
 USER node

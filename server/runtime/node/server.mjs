@@ -136,7 +136,7 @@ const server = http.createServer(async(req,res)=>{
   const managerPath = managerModule && /^\/api\/o\/(o-[a-z0-9]{20})\/knowledge\/manager$/.exec(req.url);
   if (managerPath && !Object.keys(req.headers).some(k => k.startsWith("mf-"))) {
     manage ??= managerModule.knowledgeManager(data, "http://127.0.0.1:" + server.address().port, {
-      state: "node-v1",
+      state: "node-v1", official: true,
       repository: process.env.KNOWLEDGE_RELEASE_REPO || "asterayx/ardelva-knowledge",
       authorize: (url, options) => gateway.fetch(new Request(origin.origin + new URL(url).pathname, options), env),
     });

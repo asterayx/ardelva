@@ -43,6 +43,11 @@ for (const file of ["worker.py","query.py","stage.py","synthetic.py","retail.py"
 // Keep the operator and approved inventories out of the public client bundle.
 // manager.mjs resolves its sibling files relative to its own URL.
 mkdirSync("dist/vps/knowledge", { recursive: true });
-for (const file of ["manager.mjs", "managed.py", "install.py", "approved.json"])
+for (const file of ["manager.mjs", "managed.py", "install.py", "approved.json", "requirements.txt",
+  "external.py", "direct.py", "acquire.py", "sec.py", "build.py", "documents.py",
+  "nasa.py", "nasa-figures.json", "azure.py"])
   copyFileSync("selfhost/knowledge/" + file, "dist/vps/knowledge/" + file);
+copyFileSync("src/org/knowledgeCatalog.json", "dist/vps/knowledge/knowledgeCatalog.json");
+copyFileSync("runtime/node/official.mjs", "dist/vps/knowledge/official.mjs");
+copyFileSync("runtime/node/official.py", "dist/vps/knowledge/official.py");
 copyFileSync("runtime/node/knowledge-setup.mjs", "dist/vps/knowledge/setup.mjs");

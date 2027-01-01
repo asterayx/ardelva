@@ -4,6 +4,7 @@ import catalog from "../../src/org/knowledgeCatalog.json";
 import { api } from "../lib/api";
 import { lang, t } from "../lib/i18n";
 import { askConfirm, errorText, formatTime } from "./common";
+import { OfficialKnowledge, officialLabel, type OfficialAction, type OfficialSource } from "./OfficialKnowledge";
 
 const actions = ["install", "verify", "update", "rollback", "uninstall"] as const;
 type Action = typeof actions[number];
@@ -15,9 +16,12 @@ type Pack = {
 };
 type Status = {
   packs: Pack[];
-  job?: { action: Action; packs: string[]; state: "running" | "done" | "failed"; reason?: string; started: number };
+  official?: OfficialSource[];
+  job?: { action: Action | OfficialAction; source?: string; packs: string[]; state: "running" | "done" | "failed"; reason?: string; started: number };
 };
-function label(action: Action) {
+function label(action: Action | OfficialAction) {
+  if (action === "prepare" || action === "publish" || action === "disable" || action === "discard")
+    return officialLabel(action);
   return { install: t("安装"), verify: t("校验"), update: t("更新知识包"), rollback: t("回滚"), uninstall: t("卸载") }[action];
 }
 function title(id: string) {
@@ -26,6 +30,8 @@ function title(id: string) {
 }
 function failure(reason?: string) {
   switch (reason) {
+    case "official-download": return t("官网获取失败，请检查网络、来源地址和图文格式。");
+    case "conversion": return t("图文转换或完整性检查失败，请核对官网版本及转换工具。");
     case "download": return t("下载失败，请检查私有仓库、只读凭据和网络连接。");
     case "archive": return t("归档损坏或摘要不符，请重新获取安装包。");
     case "integrity": return t("文件校验未通过，请检查来源目录及审核清单。");
@@ -80,20 +86,43 @@ export function KnowledgeManager({ org }: { org: string }) {
     setBusy(true);
     setError("");
     try {
-      setData(await api<Status>("POST", path, { action, selection }));
+      const next = await api<Status>("POST", path, { action, selection });
+      setData(previous => ({ ...previous, ...next }));
     } catch (e) {
       await load();
       setError(errorText(e));
     } finally { setBusy(false); }
   };
 
+  const runOfficial = async (action: OfficialAction, body: Record<string, unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await api("POST", path, { action, ...body });
+      await load();
+    } catch (e) {
+      await load();
+      setError(errorText(e));
+    } finally { setBusy(false); }
+  };
   return <section className="km" aria-label={t("知识包管理")}>
     <div className="km-head">
-      <strong>{t("离线知识包")}</strong>
+      <strong>{t("知识包管理")}</strong>
       <button className="btn ghost sm" disabled={busy} onClick={() => void load()}><RefreshCw size={14}/>{t("刷新")}</button>
     </div>
-    <p className="hint">{t("校验检查已装版本的离线文件，未安装时检查可用版本。NASA 与 Azure 单独授权和维护。")}</p>
     {!data && !error && <p role="status">{t("正在载入…")}</p>}
+      {job && <p role="status" className={job.state === "failed" ? "error-text" : "hint"}>
+        {formatTime(job.started)} · {label(job.action)} {job.source || job.packs.join(", ")} · {running ? t("处理中…") :
+          job.state === "done" ? t("已完成") : failure(job.reason)}
+      </p>}
+    {error && <p role="alert" className="error-text">{error}</p>}
+    {!!data?.official?.length && <>
+      <h3>{t("官网图文扩展")} · 07 {title("07")}</h3>
+      <p className="hint">{t("独立于离线包。下载后仅管理员可审阅，确认安装后成员才能访问。")}</p>
+      {data.official.map(item => <OfficialKnowledge key={org + item.revision} item={item} path={path} locked={locked} run={runOfficial}/>)}
+    </>}
+    <h3>{t("离线知识包")}</h3>
+    <p className="hint">{t("校验检查已装版本的离线文件，未安装时检查可用版本。NASA 与 Azure 单独授权和维护。")}</p>
     {data && <>
       {packs.some(p => p.items.some(s => !s.ready)) &&
         <p className="notice">{t("部分来源缺少安装包。请在服务器的 knowledge 目录放入已审核的归档或配置私有发布源。")}</p>}
@@ -104,12 +133,7 @@ export function KnowledgeManager({ org }: { org: string }) {
           disabled={locked || !selected.length || !selected.every(p => p.allowed.includes(a))}
           onClick={() => void run(a)}>{label(a)}</button>)}
       </div>
-      {job && <p role="status" className={job.state === "failed" ? "error-text" : "hint"}>
-        {formatTime(job.started)} · {label(job.action)} {job.packs.join(", ")} · {running ? t("处理中…") :
-          job.state === "done" ? t("已完成") : failure(job.reason)}
-      </p>}
     </>}
-    {error && <p role="alert" className="error-text">{error}</p>}
     {packs.map(({ pack, items, allowed }) => {
       const installed = items.filter(s => s.current).length;
       const checked = ids.includes(pack);
