@@ -84,6 +84,7 @@ struct ChatView: View {
     @Environment(MemoryManager.self) private var memory
     @Environment(CloudSession.self) private var cloud
     @Environment(TTSPlayer.self) private var tts
+    @State private var showingPacks = false
     @State private var input = ""
     /// 思考强度选择，记在本机，下次沿用
     @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
@@ -374,6 +375,22 @@ struct ChatView: View {
                     attachMenu
                     if store.currentProvider?.supportsEffort == true { effortMenu }
                     executionModeMenu
+                    if host == nil && cloud.api != nil {
+                        Button { showingPacks = true } label: {
+                            Image(systemName: "books.vertical").frame(width: 36, height: 44)
+                        }
+                        .accessibilityLabel("知识包")
+                        .disabled(isRunningHere)
+                        .sheet(isPresented: $showingPacks) {
+                            ReadingPackShelf(choose: { prefix, labels in
+                                let names = labels.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+                                let rest = input.replacingOccurrences(
+                                    of: #"(?i)^\s*(?:@(?:\#(names))(?=[\s:：,@，]|$)[\s:：,，]*)+"#,
+                                    with: "", options: .regularExpression)
+                                input = (prefix.isEmpty ? "" : prefix + " ") + rest
+                            })
+                        }
+                    }
                 }
                 inputField
                     .padding(.horizontal, inputFocused ? 10 : 4)

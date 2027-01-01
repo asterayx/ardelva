@@ -660,7 +660,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
           {id && conv && <ConversationMenu id={id} title={conv.title} />}
         </TopBar>
         <BrandLinkHost personalScope={!!conv?.subject && (conv.subject.kind!=="note" || inNote(conv))}><MessageList onSend={send} onOpenFile={openFileInPane} id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} /></BrandLinkHost>
-        <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={handleStop} placeholder={t("问点什么，或者记一笔…")} />
+        <Composer daily key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={handleStop} placeholder={t("问点什么，或者记一笔…")} />
         {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
       </div>
       {id && filesOpen && !wide && <div className="conv-files-scrim" aria-hidden="true" onClick={closeFilesPane} />}

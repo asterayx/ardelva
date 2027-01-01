@@ -12,7 +12,7 @@ const catalog = JSON.parse(readFileSync(existsSync(catalogURL) ? catalogURL :
   new URL("../../src/org/knowledgeCatalog.json", import.meta.url)));
 const individual = new Map(catalog.sources.map(s => [s.id, "P" + s.category + ".tar.gz"]));
 const runner = fileURLToPath(new URL("./managed.py", import.meta.url));
-const actions = ["install", "update", "rollback", "verify", "uninstall"];
+const actions = ["install", "update", "rollback", "verify", "uninstall", "history", "cleanup"];
 const directory = (id, hash) => id + "-" + hash.slice(0, 16);
 
 export function plan(sources, available) {
@@ -53,15 +53,18 @@ function run(input, job) {
   // Never put a user's cookie or token in argv, the job record, or logs.
   child.stdin.on("error", () => {});
   child.stdin.end(JSON.stringify(input));
-  child.stdout.resume();
+  let output = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => { output = (output + chunk).slice(-65536); });
   child.stderr.setEncoding("utf8");
   let tail = "";
   child.stderr.on("data", chunk => { tail = (tail + chunk).slice(-256); });
   child.on("error", () => { job.state = "failed"; });
-  child.on("close", code => {
+  return new Promise(resolve => child.on("close", code => {
     job.state = code === 0 ? "done" : "failed";
     if (code !== 0) job.reason = /^(archive|integrity|conflict|download|publish)$/m.exec(tail)?.[0] ?? "runtime";
-  });
+    resolve(output);
+  }));
 }
 
 export function knowledgeManager(data, url) {
@@ -106,21 +109,40 @@ export function knowledgeManager(data, url) {
       if (!actions.includes(action) || !Array.isArray(selection) || !selection.length ||
           selection.length > packs.length || new Set(selection.map(s => s?.pack)).size !== selection.length)
         return send(400, {});
+      const history = action === "history" || action === "cleanup";
+      const keep = body.keep ?? 1;
+      if (history && (!Number.isInteger(keep) || keep < 1 || keep > 10 ||
+          action === "cleanup" && !/^[a-f0-9]{64}$/.test(body.proof))) return send(400, {});
       const targets = [];
       for (const selected of selection) {
         const pack = packs.find(p => p.pack === selected?.pack);
-        if (!pack || pack.revision !== selected.revision || !pack.allowed.includes(action))
+        if (!pack || pack.revision !== selected.revision || (!history && !pack.allowed.includes(action)))
           return send(409, { error: "Refresh the package list" });
         for (const s of pack.items) {
+          if (history) {
+            if (s.current) targets.push({ id: s.id, current: s.current });
+            continue;
+          }
           if (action === "uninstall" && !s.current || action === "rollback" && !s.prior) continue;
           const hash = action === "rollback" ? s.prior : action === "verify" ? s.current || s.latest :
             action === "uninstall" ? s.current : s.latest;
           targets.push({ id: s.id, current: s.current, hash });
         }
       }
+      if (!targets.length) return send(409, { error: "No installed sources" });
       // One staging writer per instance, including concurrent requests with slow bodies.
       if ([...jobs.values()].some(j => j.state === "running")) return send(409, { error: "Package operation busy" });
       const job = { action, packs: selection.map(s => s.pack), state: "running", started: Date.now() };
+      if (history) {
+        jobs.set(org, job);
+        try {
+          const result = await run({ url, org, data, headers, action, targets, keep, proof: body.proof }, job);
+          if (job.state !== "done") return send(409, { error: "Refresh package history and try again" });
+          return send(200, { history: JSON.parse(result) });
+        } finally {
+          if (jobs.get(org) === job) jobs.delete(org);
+        }
+      }
       run({ url, org, data, headers, action, targets, repository: remote ? repository : null }, job);
       jobs.set(org, job);
       send(202, { packs, job });

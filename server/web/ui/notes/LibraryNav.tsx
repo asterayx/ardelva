@@ -1,3 +1,4 @@
+import { DailyPacks } from "../DailyPacks";
 import {BookDirectory} from "../Directory";
 import { canMakeApp, openApps } from "../../lib/lightApps";
 import { AppWindow } from "lucide-react";
@@ -112,6 +113,7 @@ export function LibraryNav({
             </button>
           )}
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
+          <DailyPacks org={org?.id}/>
           <KnowledgeShortcuts org={org?.id} />
         </div>}
         {sidebar && (

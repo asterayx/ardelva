@@ -1,3 +1,4 @@
+import { packLibrary, packFilter } from "./dailyPacks";
 import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
 import {Snapshot,analyze,describe} from "./analytics";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
@@ -911,6 +912,15 @@ export class Org extends DurableObject<Env> {
         }
         return json(content);
       }
+      case "/internal/pack-library": {
+        const actor=String(b.userId??"");
+        const member=this.member(actor);
+        const space=this.kv("knowledge.space");
+        if(!space || !member || !spacesEnabled(this.env) || isDemoVisitor(this.env,actor))return json({packs:[]});
+        const admin=isAdmin(member.role);
+        if(!this.spaces.readableRooms(actor,admin).some(s=>s.id===space))return json({packs:[]});
+        return json({org:this.id,space,packs:packLibrary(this.sql,space,this.spaces.hidden(actor,admin))});
+      }
       case "/internal/member-search": {
         // 私人对话里的助理按发起人身份检索企业库（organizations.md §8.1）：每次都按当前成员资格和
         // 空间授权重新算范围，不建跨空间汇总索引；返回前再核对一次，权限变了就不返回。
@@ -928,7 +938,12 @@ export class Org extends DurableObject<Env> {
           if(!companyKnowledgeAllowed(this.id,this.policies(),this.managesPersonal,model))throw new SpaceError(POLICY_REFUSED,422);
           const admin=isAdmin(member.role);
           const canReadAll=admin || !!visitor || isDemoVisitor(this.env,actor);
-          return {admin,rooms:this.spaces.readableRooms(actor,canReadAll).map(s=>s.id),denied:this.spaces.hidden(actor,canReadAll)};
+          const rooms=this.spaces.readableRooms(actor,canReadAll).map(s=>s.id);
+          const denied=this.spaces.hidden(actor,canReadAll);
+          if(b.packs===undefined)return {admin,rooms,denied};
+          const space=this.kv("knowledge.space");
+          if(visitor || !space || !rooms.includes(space))throw new SpaceError("知识包不可用",403);
+          return {admin,rooms:[space],denied:packFilter(this.sql,space,b.packs,denied)};
         };
         const first=scope();
         if(b.analytics && this.env.ANALYTICS && !visitor && !isDemoVisitor(this.env,actor)){
@@ -976,7 +991,7 @@ export class Org extends DurableObject<Env> {
         };
         const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,first.rooms,text,first.denied));
         const config=this.asUserConfig(this.config());
-        const provider=this.shardProvider(config,actor,first.rooms,first.denied,scope);
+        const provider=b.packs===undefined?this.shardProvider(config,actor,first.rooms,first.denied,scope):undefined;
         const result=await rankPassages(this.sql,docs,text,config,k=>this.readSecret(k),validate,
           first.rooms,first.denied,complete,AbortSignal.timeout(18000),Number(this.env.ORG_VECTOR_LIMIT),provider);
         validate(result.sources);
