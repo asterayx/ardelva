@@ -18,7 +18,8 @@ test("VPS wizard keeps credentials off argv and validates selections before Comp
   mkdirSync(join(cwd, "private"));
   for (const file of ["private/ardelva.env", ".env", "SHA256SUMS"]) writeFileSync(join(cwd, file), "# test");
   copyFileSync("runtime/node/install.sh", join(cwd, "install.sh"));
-  const secret = randomBytes(20).toString("hex");
+  // Include the longer dotted format used for GitHub App installation tokens.
+  const secret = "ghs_test." + randomBytes(520).toString("base64url") + ".test";
   const token = join(cwd, "token");
   writeFileSync(token, secret);
   // Only exercise argument handling here. The next case runs the actual app.
@@ -36,6 +37,14 @@ cmp -s - token`, { mode: 0o700 });
     assert.ok(!(result.stdout + result.stderr).includes(secret));
     return result;
   }
+  for (const value of ["line1\nline2", "a".repeat(4097), "token with spaces"]) {
+    writeFileSync(token, value);
+    const rejected = run("08");
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /令牌格式/);
+    assert.ok(!(rejected.stdout + rejected.stderr).includes(value));
+  }
+  writeFileSync(token, secret);
   for (const invalid of ["12", "01,", "00", "../", "08;exit", "none"]) assert.notEqual(run(invalid).status, 0);
   for (const [value, expected] of [["8， 11,08","08,11"],["life","08,09,10,11"],["work","01,02,03,04,05,06,07"],
     ["all","01,02,03,04,05,06,07,08,09,10,11"]]) {

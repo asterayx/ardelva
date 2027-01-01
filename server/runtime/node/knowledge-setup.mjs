@@ -32,7 +32,7 @@ async function setup() {
   const owner = Object.entries(JSON.parse(cfg.AUTH_TOKENS || "{}")).find(([, id]) => id === "owner");
   if (!owner) fail("自动安装需要原部署的 owner 登录令牌。自定义登录请使用知识包管理页面。");
   const github = readFileSync(0, "utf8").trim();
-  if (github && !/^[A-Za-z0-9_-]{1,512}$/.test(github)) fail("GitHub 只读令牌格式错误");
+  if (github && !/^[A-Za-z0-9_.=-]{1,4096}$/.test(github)) fail("GitHub 只读令牌格式错误");
 
   async function api(path, payload) {
     // Large synchronous SQLite commits can outlast a pooled connection.

@@ -76,7 +76,7 @@ if [[ -n "$knowledge" ]]; then
     read -r -s -p "GitHub 仓库 Contents 只读令牌（回车使用已有凭据或缓存）：" github
     echo >&2
   fi
-  [[ -z "$github" || "$github" =~ ^[A-Za-z0-9_-]{1,512}$ ]] || { echo "GitHub 令牌格式错误" >&2; exit 1; }
+  [[ -z "$github" || "$github" =~ ^[A-Za-z0-9_.=-]{1,4096}$ ]] || { echo "GitHub 令牌格式错误" >&2; exit 1; }
   if [[ ! -e private/ardelva.env && -z "$github" ]]; then
     echo "首次自动下载需提供只读令牌。可用 --knowledge none 跳过预装。" >&2; exit 1
   fi
