@@ -1,24 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { Check, ChevronLeft, CircleHelp, List, MessageSquare, Plus, Quote, RefreshCw, Settings, User } from "lucide-react";
+import { Check, ChevronLeft, CircleHelp, Star, List, MessageSquare, Plus, Quote, RefreshCw, Settings, User } from "lucide-react";
 import { APIError, newID } from "../lib/api";
 import { t } from "../lib/i18n";
-import { forumAPI, forumQuery, forumSearch, type ForumAPI, type ForumBoard, type ForumDetail,
+import { forumAPI, forumQuery, forumSearch, type ForumDetail,
   type ForumPage, type ForumQuery, type ForumReply, type ForumSettings, type ForumTopic } from "../lib/forum";
 import { onTeamPageActive, isTeamPageActive } from "../lib/teamEmbed";
 import { Modal, TopBar, errorText, formatTime, toast, useConfirm, useDraftClose } from "./common";
 import { TeamMarkdown } from "./TeamMarkdown";
 import { TeamTabs, TeamTitle, teamPath, type TeamScope } from "./TeamNavigation";
+import { boardName, useAction, type Scope } from "./forumActions";
+import { ForumInbox, ForumReview, PostActions } from "./ForumModeration";
 import "./forum.css";
 
 const filters = [
   ["all", t("全部讨论"), List], ["open", t("待解答"), CircleHelp],
-  ["solved", t("已解决"), Check], ["mine", t("我的主题"), User],
+  ["solved", t("已解决"), Check], ["mine", t("我的主题"), User], ["following", t("我的关注"), Star],
 ] as const;
-
-function boardName(board: ForumBoard) {
-  return board.id.startsWith("b-") ? board.name : t(board.name);
-}
 
 function author(post: ForumTopic | ForumReply) {
   return post.mine ? t("我") : post.author ? t("成员 {code}", {code:post.author}) : t("已退出成员");
@@ -31,36 +29,6 @@ export function ForumShortcuts({orgId}: {orgId:string}) {
       key={key} href={teamPath(orgId,"forum")+forumSearch({filter:key})}><Icon size={16} />{label}</Link>)}
   </nav>;
 }
-
-// A completed write can outlive its origin page. Only that page may consume
-// the response or navigate, even if its replacement has the same topic ID.
-function useAction(checkAccess: () => void) {
-  const live = useRef(true);
-  const pending = useRef(false);
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState("");
-  useLayoutEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const run = async <T,>(write: () => Promise<T>, saved: (result: T) => void) => {
-    if (!live.current || pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await write();
-      if (live.current) saved(result);
-    } catch (e) {
-      if (!live.current) return;
-      setError(t(errorText(e)));
-      if (e instanceof APIError && [403,404].includes(e.status)) checkAccess();
-    } finally {
-      pending.current = false;
-      if (live.current) setBusy(false);
-    }
-  };
-  return {busy, error, run};
-}
-
-type Scope = { api:ForumAPI; settings:ForumSettings; checkAccess:()=>void };
 
 function ForumAdmin({api,settings,checkAccess,updated,close}: Scope & {
   updated:(settings:ForumSettings)=>void; close:()=>void;
@@ -127,13 +95,13 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
   };
   return <Modal title={heading} onClose={cancel} actions={<>
     <button className="btn ghost" onClick={cancel} disabled={busy}>{t("取消")}</button>
-    <button className="btn primary" disabled={busy || !body.trim() || !!isTopic && !title.trim()} onClick={submit}>
+    <button className="btn primary" disabled={busy || (draft.kind === "new" && settings.boards.some(b=>b.id===board && b.mutedUntil>Date.now())) || !body.trim() || !!isTopic && !title.trim()} onClick={submit}>
       {editing ? t("保存") : isTopic ? t("发布主题") : t("发布回复")}
     </button>
   </>}>
     {draft.kind === "new" && <label className="field">{t("版块")}
       <select className="select" value={board} onChange={e=>setBoard(e.target.value)} disabled={busy}>
-        {settings.boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}</option>)}
+        {settings.boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}{b.mutedUntil>Date.now() ? t("（禁言中）") : ""}</option>)}
       </select>
     </label>}
     {isTopic && <label className="field">{t("主题标题")}
@@ -180,6 +148,8 @@ function ForumList({orgId,settings,query,page}: {
           <span className="forum-row-main">
             <span className="forum-meta">
               {board && <span className="chip">{boardName(board)}</span>}
+              {topic.pinned && <span className="chip">{t("已置顶")}</span>}
+              {topic.locked && <span className="chip">{t("已锁定")}</span>}
               {topic.accepted && <span className="forum-accepted"><Check size={14} />{t("已解决")}</span>}
             </span>
             <strong>{topic.title}</strong>
@@ -199,6 +169,8 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
   const {topic,replies} = page;
   const {busy,error,run} = useAction(checkAccess);
   const board = settings.boards.find(b=>b.id===topic.board);
+  const writable = !settings.readOnly && !topic.locked && !(board && board.mutedUntil > Date.now());
+  const controls = {api,settings,checkAccess,topic,board,refresh};
   const meta = (post: ForumTopic | ForumReply) => <span className="forum-meta">
     {author(post)} · {formatTime(post.created)}
     {post.version > 1 && <span>{t("已编辑")}</span>}
@@ -207,12 +179,20 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
     <article className="team-section-card forum-post">
       <div className="forum-meta">
         {board && <span className="chip">{boardName(board)}</span>}
-        {topic.accepted && <span className="forum-accepted"><Check size={14}/>{t("已解决")}</span>}
+        {topic.pinned && <span className="chip">{t("已置顶")}</span>}
+              {topic.locked && <span className="chip">{t("已锁定")}</span>}
+              {topic.accepted && <span className="forum-accepted"><Check size={14}/>{t("已解决")}</span>}
         {meta(topic)}
       </div>
       <h2>{topic.title}</h2>
       <div className="md"><TeamMarkdown forum text={topic.body} /></div>
-      {topic.mine && !settings.readOnly && <button className="btn sm ghost" onClick={()=>edit({kind:"edit",topic})}>{t("编辑主题")}</button>}
+      {!settings.readOnly && <div className="forum-actions">
+        <button className="btn sm" disabled={busy} onClick={()=>void run(()=>api.follow(topic.id,!topic.following),refresh)}>
+          <Star size={14}/>{topic.following ? t("取消关注") : t("关注主题")}
+        </button>
+        <PostActions {...controls} />
+      </div>}
+      {topic.mine && writable && <button className="btn sm ghost" onClick={()=>edit({kind:"edit",topic})}>{t("编辑主题")}</button>}
     </article>
     <h3>{t("{n} 条回复",{n:topic.replies})}</h3>
     {error && <p role="alert" className="error-text">{error}</p>}
@@ -225,7 +205,8 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
         </div>
         {reply.quotePreview && <blockquote className="forum-quote">{reply.quotePreview}</blockquote>}
         <div className="md"><TeamMarkdown forum text={reply.body} /></div>
-        {!settings.readOnly && <div className="forum-actions">
+        {!settings.readOnly && <PostActions {...controls} reply={reply} />}
+        {writable && <div className="forum-actions">
           <button className="btn sm ghost" onClick={()=>edit({kind:"reply",topic,quote:reply})}><Quote size={14}/>{t("引用回复")}</button>
           {reply.mine && <button className="btn sm ghost" onClick={()=>edit({kind:"edit",topic,reply})}>{t("编辑回复")}</button>}
           {topic.mine && <button className="btn sm" disabled={busy}
@@ -268,6 +249,8 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
   const reload = () => refresh(x=>x+1);
   const thread = page && "topic" in page ? page : undefined;
   const next = page?.next;
+  const mute = settings.boards.find(b=>b.id===(thread?.topic.board || query.board))?.mutedUntil;
+  const muted = mute && mute>Date.now() ? mute : 0;
   const saved = (id?:string) => {
     setDraft(null);
     if (id) navigate(root+"/"+id);
@@ -280,10 +263,15 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
     <div className="team-section-head">
       {topicId ? <Link href={root+forumSearch(query)} className="btn sm ghost"><ChevronLeft size={15}/>{t("返回讨论")}</Link>
         : <h2>{filters.find(([id])=>id===query.filter)?.[1]}</h2>}
-      {!settings.readOnly && (thread ?
+      {!!muted && <span className="hint">{t("本版禁言至 {date}",{date:formatTime(muted)})}</span>}
+      {!settings.readOnly && !muted && !thread?.topic.locked && (thread ?
         <button className="btn primary" onClick={()=>setDraft({kind:"reply",topic:thread.topic})}>{t("回复主题")}</button> :
         !topicId && <button className="btn primary" onClick={()=>setDraft({kind:"new",board:query.board})}><Plus size={16}/>{t("发起讨论")}</button>)}
     </div>
+    {!topicId && !settings.readOnly && <div className="forum-actions">
+      <ForumInbox {...scope} root={root} />
+      {settings.boards.some(b=>b.moderate) && <ForumReview {...scope} refresh={reload}/>}
+    </div>}
     {!topicId && <ForumList orgId={orgId} settings={settings} query={query} page={page && "topics" in page ? page : undefined} />}
     {error ? <p role="alert" className="error-text">{error} <button className="btn sm" onClick={reload}>{t("重试")}</button></p>
       : !page ? <p role="status" className="hint">{t("正在加载…")}</p>

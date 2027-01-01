@@ -1,10 +1,10 @@
 import { api } from "./api";
-import type { ForumSettings, ForumPage, ForumDetail } from "../../src/org/forumTypes";
+import type { ForumSettings, ForumPage, ForumDetail, ForumAction, ForumNotifications, ForumQueue } from "../../src/org/forumTypes";
 
 export type { ForumSettings, ForumPage, ForumDetail, ForumTopic, ForumReply, ForumBoard } from "../../src/org/forumTypes";
 
 export type ForumQuery = {
-  filter: "all" | "open" | "solved" | "mine";
+  filter: "all" | "open" | "solved" | "mine" | "following";
   board: string;
   q: string;
 };
@@ -13,7 +13,7 @@ export function forumQuery(search: string): ForumQuery {
   const params = new URLSearchParams(search);
   const filter = params.get("filter");
   return {
-    filter: filter === "open" || filter === "solved" || filter === "mine" ? filter : "all",
+    filter: filter === "open" || filter === "solved" || filter === "mine" || filter === "following" ? filter : "all",
     board: params.get("board") ?? "",
     q: (params.get("q") ?? "").trim().slice(0, 100),
   };
@@ -42,6 +42,19 @@ export function forumAPI(org: string) {
       api<ForumPage>("GET", path + "/topics" + forumSearch(query,cursor), undefined, {signal}),
     detail: (id: string, cursor: string, signal: AbortSignal) =>
       api<ForumDetail>("GET", topic(id) + forumSearch(undefined,cursor), undefined, {signal}),
+    follow: (id:string, following:boolean) => api<Changed>("PUT",topic(id)+"/follow",{following}),
+    report: (target:Target,reason:string) => api<Changed>("POST",path+"/reports",{...target,reason}),
+    moderate: (target:Target,action:ForumAction,reason:string) =>
+      api<Changed>("PUT",path+"/moderation",{...target,action,reason}),
+    queue: (board:string,cursor:string,signal:AbortSignal) =>
+      api<ForumQueue>("GET",path+"/moderation"+forumSearch({board},cursor),undefined,{signal}),
+    moderator: (board:string,author:string,enabled:boolean) =>
+      api<Changed>("PUT",path+"/moderators",{board,author,enabled}),
+    mute: (board:string,author:string,minutes:number,reason:string) =>
+      api<Changed>("PUT",path+"/mutes",{board,author,minutes,reason}),
+    alerts: (cursor:string,signal:AbortSignal) =>
+      api<ForumNotifications>("GET",path+"/notifications"+forumSearch({},cursor),undefined,{signal}),
+    read: (id?:string) => api<Changed>("PUT",path+"/notifications",id ? {id} : {all:true}),
     create: (board: string, title: string, body: string, requestId: string) =>
       api<Saved>("POST", path + "/topics", {board,title,body,requestId}),
     reply: (id: string, body: string, requestId: string, quote?: string) =>
@@ -56,3 +69,5 @@ export function forumAPI(org: string) {
 }
 
 export type ForumAPI = ReturnType<typeof forumAPI>;
+
+export type Target = {topic:string; reply?:string|null; version:number; caseId?:string};

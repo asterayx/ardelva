@@ -2,10 +2,13 @@ import { buildTextQuery, indexTokens } from "../rag/textSearch";
 import { isAdmin, KNOWLEDGE_ID, type OrgRole } from "./model";
 import { check, short, SpaceError, type Form } from "./spaceError";
 import { randomId } from "./stubs";
+import { ForumModeration, initModeration } from "./forumModeration";
 import type { ForumDetail, ForumPage, ForumReply, ForumSettings, ForumTopic } from "./forumTypes";
 
 const PAGE = 30;
-type Topic = Omit<ForumTopic, "mine"> & { seq: number };
+type Topic = Omit<ForumTopic, "mine" | "pinned" | "locked" | "following"> & {
+  seq: number; pinned: number; locked: number; following: number;
+};
 type Reply = Omit<ForumReply, "mine" | "quotePreview"> & { seq: number; quotePreview: string | null };
 type Member = { role: OrgRole; member_epoch: number };
 const titleOf = (input: unknown, max = 120) => {
@@ -29,8 +32,9 @@ const authors = `JOIN forum_authors a ON a.id = p.author
   LEFT JOIN members m ON m.user_id = a.uid AND m.member_epoch = a.epoch AND m.status = 'active'`;
 const postFields = `p.id,p.seq,p.created,p.body,p.version,
   CASE WHEN m.user_id IS NULL THEN '' ELSE p.author END AS author`;
-const topics = `SELECT ${postFields}, p.title,p.board,p.updated,p.accepted,
-  (SELECT COUNT(*) FROM forum_replies r WHERE r.topic=p.id) replies
+const topics = `SELECT ${postFields}, p.title,p.board,p.updated,p.accepted,p.locked,p.pinned,
+  EXISTS(SELECT 1 FROM forum_follows f WHERE f.author=? AND f.topic=p.id) following,
+  (SELECT COUNT(*) FROM forum_replies r WHERE r.topic=p.id AND r.hidden=0) replies
   FROM forum_topics p ${authors}`;
 
 // Construct and execute inside the Org's same synchronous transaction. The
@@ -95,6 +99,7 @@ export class Forum {
       }
       this.db.exec("INSERT INTO kv(key,value) VALUES('forum.schema',?)", this.fts ? "fts1" : "scan1");
     }
+    initModeration(this.db);
     this.author = this.db.exec<{id:string}>("SELECT id FROM forum_authors WHERE uid=? AND epoch=?",
       this.actor, this.member.member_epoch).toArray()[0]?.id ?? "";
   }
@@ -120,8 +125,12 @@ export class Forum {
     }
   }
 
+  private get governance() {
+    return new ForumModeration(this.db, this.actor, this.author, this.admin, this.readOnly, this.audit);
+  }
+
   private settings(enabled: boolean): ForumSettings {
-    const boards = enabled ? this.db.exec<{id:string;name:string}>("SELECT id,name FROM forum_boards ORDER BY rowid").toArray() : [];
+    const boards = enabled ? this.governance.boards() : [];
     return { enabled, boards, admin: this.admin, readOnly: this.readOnly };
   }
 
@@ -150,14 +159,14 @@ export class Forum {
     this.db.exec("INSERT INTO forum_fts(rowid,tokens) VALUES(?,?)", id, indexTokens(body));
   }
 
-  private publicTopic({seq, ...topic}: Topic): ForumTopic {
-    return {...topic, mine: !!this.author && topic.author === this.author};
+  private publicTopic({seq, locked, pinned, following, ...topic}: Topic): ForumTopic {
+    return {...topic, locked: !!locked, pinned: !!pinned, following: !!following, mine: !!this.author && topic.author === this.author};
   }
 
   private list(params: URLSearchParams): ForumPage {
     const board = params.get("board"), q = (params.get("q") ?? "").trim();
     const filter = params.get("filter") || "all", cursor = params.get("cursor");
-    const where: string[] = [];
+    const where = ["p.hidden=0"];
     const args: (string|number)[] = [];
     check(q.length <= 100 && !q.includes("\0"), "无效的搜索词", 400);
     if (board) {
@@ -167,14 +176,17 @@ export class Forum {
     if (filter === "mine") {
       where.push("p.author=?");
       args.push(this.author);
+    } else if (filter === "following") {
+      where.push("EXISTS(SELECT 1 FROM forum_follows f WHERE f.author=? AND f.topic=p.id)");
+      args.push(this.author);
     } else if (filter === "open") where.push("p.accepted IS NULL");
     else if (filter === "solved") where.push("p.accepted IS NOT NULL");
     else check(filter === "all", "无效的筛选条件", 400);
     if (cursor) {
-      const key = /^(\d{1,15}):(t-[a-z0-9]{20})$/.exec(cursor);
+      const key = /^(?:([01]):)?(\d{1,15}):(t-[a-z0-9]{20})$/.exec(cursor);
       check(key, "无效的分页参数", 400);
-      where.push("(p.updated,p.id)<(?,?)");
-      args.push(Number(key[1]), key[2]);
+      where.push("(p.pinned,p.updated,p.id)<(?,?,?)");
+      args.push(Number(key[1] ?? 0), Number(key[2]), key[3]);
     }
     if (q) {
       // FTS reduces candidates only. Recheck the authoritative title, body and
@@ -190,26 +202,26 @@ export class Forum {
       const rest = candidates(true);
       args.push(q);
       where.push(`p.id IN (
-        SELECT id FROM forum_topics WHERE ${first}(instr(lower(title),lower(?)) OR instr(lower(body),lower(?)))
-        UNION SELECT topic FROM forum_replies WHERE ${rest}instr(lower(body),lower(?)))`);
+        SELECT id FROM forum_topics WHERE hidden=0 AND ${first}(instr(lower(title),lower(?)) OR instr(lower(body),lower(?)))
+        UNION SELECT topic FROM forum_replies WHERE hidden=0 AND ${rest}instr(lower(body),lower(?)))`);
     }
-    const rows = this.db.exec<Topic>(`${topics} ${where.length ? "WHERE " + where.join(" AND ") : ""}
-      ORDER BY p.updated DESC,p.id DESC LIMIT ${PAGE + 1}`, ...args).toArray();
+    const rows = this.db.exec<Topic>(`${topics} WHERE ${where.join(" AND ")}
+      ORDER BY p.pinned DESC,p.updated DESC,p.id DESC LIMIT ${PAGE + 1}`, this.author, ...args).toArray();
     const end = rows[PAGE - 1];
-    return {topics: rows.slice(0,PAGE).map(row => this.publicTopic(row)), next: rows.length > PAGE ? end.updated + ":" + end.id : null};
+    return {topics: rows.slice(0,PAGE).map(row => this.publicTopic(row)), next: rows.length > PAGE ? end.pinned + ":" + end.updated + ":" + end.id : null};
   }
 
   private topic(id: string): Topic {
-    const topic = this.db.exec<Topic>(topics + " WHERE p.id=?", id).toArray()[0];
+    const topic = this.db.exec<Topic>(topics + " WHERE p.id=? AND p.hidden=0", this.author, id).toArray()[0];
     check(topic, "主题不存在", 404);
     return topic;
   }
 
   private detail(topic: Topic, cursor: string | null): ForumDetail {
     check(!cursor || /^\d{1,15}$/.test(cursor), "无效的分页参数", 400);
-    const rows = this.db.exec<Reply>(`SELECT ${postFields},p.quote,substr(q.body,1,120) quotePreview
-      FROM forum_replies p ${authors} LEFT JOIN forum_replies q ON q.id=p.quote AND q.topic=p.topic
-      WHERE p.topic=? AND p.seq>? ORDER BY p.seq LIMIT ${PAGE + 1}`, topic.id, Number(cursor)).toArray();
+    const rows = this.db.exec<Reply>(`SELECT ${postFields},q.id AS quote,substr(q.body,1,120) quotePreview
+      FROM forum_replies p ${authors} LEFT JOIN forum_replies q ON q.id=p.quote AND q.topic=p.topic AND q.hidden=0
+      WHERE p.hidden=0 AND p.topic=? AND p.seq>? ORDER BY p.seq LIMIT ${PAGE + 1}`, topic.id, Number(cursor)).toArray();
     const replies = rows.slice(0,PAGE).map(({seq, quotePreview, ...r}) => ({
       ...r, mine: !!this.author && r.author === this.author, ...(quotePreview ? {quotePreview} : {}),
     }));
@@ -218,10 +230,12 @@ export class Forum {
 
   private postTopic(data: Form) {
     const board = this.board(data.board), title = titleOf(data.title), body = bodyOf(data.body), request = requestId(data.requestId);
+    this.governance.requirePosting(board);
     const author = this.writer();
-    const old = this.db.exec<{id:string;board:string;title:string;body:string}>(
-      "SELECT id,board,title,body FROM forum_topics WHERE author=? AND request_id=?", author, request).toArray()[0];
+    const old = this.db.exec<{id:string;hidden:number;board:string;title:string;body:string}>(
+      "SELECT id,hidden,board,title,body FROM forum_topics WHERE author=? AND request_id=?", author, request).toArray()[0];
     if (old) {
+      check(!old.hidden, "主题不存在", 404);
       check(old.title === title && old.board === board && old.body === body, "请求编号已使用", 409);
       return {id: old.id};
     }
@@ -234,13 +248,15 @@ export class Forum {
   }
 
   private postReply(topic: Topic, data: Form) {
+    this.governance.requirePosting(topic.board, topic.locked);
     const body = bodyOf(data.body), request = requestId(data.requestId);
     const quote = data.quote == null ? null : short(data.quote, 64);
     if (quote) this.reply(topic, quote);
     const author = this.writer();
-    const old = this.db.exec<{id:string;topic:string;body:string;quote:string|null}>(
-      "SELECT id,topic,body,quote FROM forum_replies WHERE author=? AND request_id=?", author, request).toArray()[0];
+    const old = this.db.exec<{id:string;hidden:number;topic:string;body:string;quote:string|null}>(
+      "SELECT id,hidden,topic,body,quote FROM forum_replies WHERE author=? AND request_id=?", author, request).toArray()[0];
     if (old) {
+      check(!old.hidden, "回复不存在", 404);
       check(old.topic === topic.id && old.quote === quote && old.body === body, "请求编号已使用", 409);
       return {id: old.id};
     }
@@ -255,12 +271,13 @@ export class Forum {
 
   private reply(topic: Topic, id: string) {
     const reply = this.db.exec<{seq:number;author:string;version:number}>(
-      "SELECT seq,author,version FROM forum_replies WHERE id=? AND topic=?", id, topic.id).toArray()[0];
+      "SELECT seq,author,version FROM forum_replies WHERE id=? AND topic=? AND hidden=0", id, topic.id).toArray()[0];
     check(reply, "回复不存在", 404);
     return reply;
   }
 
   private accept(topic: Topic, data: Form) {
+    this.governance.requirePosting(topic.board, topic.locked);
     check(this.author && topic.author === this.author);
     const id = data.reply === null ? null : short(data.reply, 64);
     if (id) this.reply(topic, id);
@@ -272,6 +289,7 @@ export class Forum {
   }
 
   private edit(topic: Topic, replyId: string | undefined, data: Form) {
+    this.governance.requirePosting(topic.board, topic.locked);
     const post = replyId ? this.reply(topic, replyId) : topic;
     check(this.author && post.author === this.author);
     check(post.version === data.version, "内容已更新，请刷新后重试", 409);
@@ -309,7 +327,24 @@ export class Forum {
     if (enabled) this.init();
     if (setting && (method === "GET" || method === "PUT")) return this.settings(enabled);
     check(enabled, "论坛未开启", 404);
-    if (section === "boards" && path.length === 1 && method === "POST") return this.addBoard(data);
+    if (path.length === 1) {
+      if (section === "boards" && method === "POST") return this.addBoard(data);
+      if (section === "moderators" && method === "PUT") return this.governance.moderator(this.board(data.board), data);
+      if (section === "mutes" && method === "PUT") return this.governance.mute(this.board(data.board), data);
+      if (section === "reports" && method === "POST") {
+        this.limit();
+        this.writer();
+        return this.governance.report(data);
+      }
+      if (section === "moderation") {
+        if (method === "GET") return this.governance.queue(this.board(params.get("board")), params.get("cursor"));
+        if (method === "PUT") return this.governance.moderate(data);
+      }
+      if (section === "notifications") {
+        if (method === "GET") return this.governance.notifications(params.get("cursor"));
+        if (method === "PUT") return this.governance.read(data);
+      }
+    }
     if (section === "topics") {
       if (!id && method === "GET") return this.list(params);
       if (!id && method === "POST") return this.postTopic(data);
@@ -317,6 +352,10 @@ export class Forum {
         const topic = this.topic(id);
         if (!action && method === "GET") return this.detail(topic, params.get("cursor"));
         if (!action && method === "PUT") return this.edit(topic, undefined, data);
+        if (path.length === 3 && action === "follow" && method === "PUT") {
+          this.writer();
+          return this.governance.follow(topic.id, data);
+        }
         if (path.length === 3 && action === "accept" && method === "PUT") return this.accept(topic, data);
         if (path.length === 3 && action === "replies" && method === "POST") return this.postReply(topic, data);
         if (path.length === 4 && action === "replies" && method === "PUT") return this.edit(topic, target, data);
