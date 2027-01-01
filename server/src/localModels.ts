@@ -1,4 +1,10 @@
-import type { Provider } from "./protocol";
+import type { Provider, ServiceConfig } from "./protocol";
+
+export type LocalService = Pick<ServiceConfig,"name"|"kind"|"baseURL"|"model"|"dimensions"|"qwenTemplate"|"language"|"realtime"|"voice">;
+export interface LocalCatalog {
+  chat: {name:string;model:string;baseURL:string}[];
+  services: LocalService[];
+}
 
 export interface ChatModel { id: string; name: string; aliases?: string[] }
 export interface LocalAI { baseURL: string; chat: ChatModel[] }
@@ -30,6 +36,15 @@ export function localAI(env: Deployment): LocalAI | undefined {
 export function localChat(ai: LocalAI | undefined, provider?: Provider) {
   if (!ai || !provider || provider.format !== "openai" || provider.baseURL.trim().replace(/\/+$/, "") !== ai.baseURL) return;
   return ai.chat.find(m => m.id === provider.model || m.aliases?.includes(provider.model));
+}
+
+// Display metadata for configured services only. Never use this for gateway
+// reservation, keyless chat selection or network access decisions.
+export function isLoopbackService(baseURL: string): boolean {
+  try {
+    const url = new URL(baseURL);
+    return /^https?:$/.test(url.protocol) && /^(?:127(?:\.\d+){3}|localhost|\[::1\])$/.test(url.hostname);
+  } catch { return false; }
 }
 
 // Reserve the entire gateway, including alternate OpenAI paths, for the deployment.
