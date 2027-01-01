@@ -1,0 +1,117 @@
+import json
+import sqlite3
+import sys
+import subprocess
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'selfhost' / 'analytics'))
+from stage import stage
+from query import execute
+from verify import check
+
+
+class Tables(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / 't.csv'
+        self.path.write_text('Name,Price,Flag,Secret\na,2.02,true,1\na,2.02,false,2\n,1.00,true,3\nb,3.40,true,4\n')
+        self.manifest = dict(source='Test', license='CC0', count=4, columns=[
+            dict(id='s', name='Name', type='string', nullable=True),
+            dict(id='p', name='Price', type='decimal', scale=2),
+            dict(id='f', name='Flag', type='boolean'),
+            dict(id='h', name='Secret', type='integer', access='hidden'),
+        ])
+        self.revision = self.publish()
+
+    def publish(self):
+        return stage(self.root, 'org', 'space', self.manifest, self.path)
+
+    def query(self, **query):
+        return execute(self.root, dict(org='org', space='space', revision=self.revision,
+                                       admin=False, query=query))
+
+    def test_paging(self):
+        for desc in (True, False):
+            for key in ('s', 'p', 'f'):
+                params = dict(sorts=[dict(column=key, desc=desc)], limit=1)
+                seen = []
+                for i in range(4):
+                    r = self.query(**params)
+                    seen.append(r['rows'][0]['rowId'])
+                    params.update(cursor=r.get('cursor'), offset=i+1)
+                self.assertEqual(sorted(seen), ['1', '2', '3', '4'])
+        cursor = self.query(limit=1)['cursor']
+        with self.assertRaises(ValueError):
+            self.query(limit=1, cursor=cursor, offset=1, search='b')
+
+    def test_exact(self):
+        r = self.query(kind='aggregate', metrics=[dict(fn=fn, id=fn, columnId='p')
+                       for fn in ['sum', 'avg', 'count_distinct', 'min', 'max']])
+        self.assertEqual(r['rows'][0], dict(sum='8.44', avg='2.110000000000', avg_ratio=['8.44', '4'],
+                                            min='1.00', max='3.40', count_distinct='3'))
+        self.assertEqual(self.query(filterGroups=[dict(match='any', filters=[
+            dict(column='s', op='in', value=['b']),dict(column='s', op='empty')])])['matched'],2)
+        self.assertEqual(self.query(filters=[dict(column='s', op='eq', value="' OR 1 --")])['matched'],0)
+
+    def test_denied(self):
+        for query in [dict(columns=['h']), dict(filters=[dict(column='h',op='empty')]),
+                      dict(sorts=[dict(column='s;delete')]),dict(sql='select 1'),dict(limit=101)]:
+            with self.assertRaises((ValueError,KeyError)):
+                self.query(**query)
+        with self.assertRaises(sqlite3.OperationalError):
+            execute(self.root, dict(org='foreign', space='space', revision=self.revision,admin=True,query={}))
+
+    def test_import(self):
+        self.assertEqual(self.publish(), self.revision)
+        self.manifest['rowAccess'] = 'own'
+        with self.assertRaises(ValueError):
+            self.publish()
+        del self.manifest['rowAccess']
+        for value in ['0.001','92233720368547758.09']:
+            self.path.write_text('Name,Price,Flag,Secret\na,'+value+',true,1\n')
+            with self.assertRaises(ValueError):
+                self.publish()
+        self.assertEqual(len(list(self.root.rglob('*.sqlite'))),1)
+        self.assertEqual(self.query()['total'],4)
+
+    def test_restore(self):
+        directory = self.root/'v3/do/example-Org'
+        directory.mkdir(parents=True)
+        db = sqlite3.connect(directory/'org.sqlite')
+        db.executescript("create table kv(key,value); insert into kv values('id','org');"
+                         "create table space_items(space,kind,extra);")
+        db.execute("insert into space_items values('space','table',?)",
+                   (json.dumps(dict(analyticalRevision=self.revision)),))
+        db.commit()
+        db.close()
+        self.assertEqual(check(self.root),1)
+        # Exercise the original shell backup and rollback on a stopped fixture.
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder)
+            service = temp/'systemctl'
+            service.write_text('#!/bin/sh\nexit 3\n')
+            service.chmod(0o700)
+            (temp/'ardelva.env').write_text('MASTER_KEY=fixture\nANALYTICAL_TABLES=on\n')
+            import shutil
+            shutil.copytree(self.root, temp/'state')
+            env = dict(os.environ, DATA_DIR=folder, PATH=folder+':'+os.environ['PATH'])
+            scripts = Path(__file__).resolve().parents[1]/'selfhost'
+            subprocess.run(['bash',scripts/'backup.sh'],env=env,check=True)
+            archive = next((temp/'backups').glob('*.tar.gz'))
+            next(temp.glob('state/analytics/*/*/*.sqlite')).rename(temp/'missing')
+            self.assertNotEqual(subprocess.run(['bash',scripts/'backup.sh'], env=env,
+                                               capture_output=True).returncode,0)
+            subprocess.run(['bash',scripts/'restore.sh',archive],env=env,check=True)
+            self.assertEqual(check(temp/'state'),1)
+        next(self.root.glob('analytics/*/*/*.sqlite')).rename(self.root/'missing')
+        with self.assertRaises(sqlite3.OperationalError):
+            check(self.root)
+
+
+if __name__ == '__main__':
+    unittest.main()

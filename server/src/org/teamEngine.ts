@@ -10,6 +10,7 @@ import type { Field, RecordData } from "./spaceTypes";
 import { check, short, SpaceError, type Form } from "./spaceError";
 
 export type Config = {
+  snapshotSchema?: string;
   fields: Field[];
   ownOnly: boolean;
   sharedView: string;
@@ -153,6 +154,8 @@ export class TeamEngine {
     if (!row) return null;
     if (id === this.root) this.generation = row.generation;
     const c = JSON.parse(row.config) as Config;
+    // A transactional relation must never treat a snapshot as an empty table.
+    if (c.snapshotSchema && id !== this.root) return null;
     c.fields = c.fields.map((f) => ({ ...f, type: f.type ?? "text" }));
     const model: Model = {
       id,

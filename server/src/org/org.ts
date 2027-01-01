@@ -1,3 +1,4 @@
+import {Snapshot,analyze,describe} from "./analytics";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
 import { shouldPromoteDefaultOwner } from "./defaultOwner";
@@ -786,6 +787,29 @@ export class Org extends DurableObject<Env> {
           return {admin,rooms:this.spaces.readableRooms(actor,canReadAll).map(s=>s.id),denied:this.spaces.hidden(actor,canReadAll)};
         };
         const first=scope();
+        if(b.analytics && this.env.ANALYTICS && !visitor && !isDemoVisitor(this.env,actor)){
+          const a=b.analytics as Form;
+          if(a.list===true){
+            const denied=new Set(first.denied);
+            const tables=[];
+            for(const row of this.sql.exec<{id:string;space:string;title:string}>(
+              "SELECT id,space,title FROM space_items WHERE deleted=0 AND kind='table' AND json_extract(extra,'$.analyticalRevision') IS NOT NULL")){
+              if(!denied.has(row.id) && first.rooms.includes(row.space))tables.push(row);
+              if(tables.length===50)break;
+            }
+            return spaceJSON({tables,limit:50});
+          }
+          const resolve=(id:string)=>{
+            const current=scope();
+            if(!current.rooms.includes(String(a.space)) || current.denied.includes(id))throw new SpaceError("没有操作权限",403);
+            return this.spaces.run(actor,"POST",["spaces",String(a.space),"analytics",id],{},true,false,current.admin) as Snapshot;
+          };
+          const query=a.query as Form;
+          if(!query || typeof query!=="object" || Array.isArray(query) || Number(query.limit??20)>20)throw new SpaceError("查询超出限制",400);
+          const result=await analyze(this.env,this.id,resolve,String(a.tableId),"analytics",{...query,limit:query.limit??20});
+          if(JSON.stringify(result).length>16000)throw new SpaceError("查询超出限制",400);
+          return spaceJSON(result);
+        }
         if(!first.rooms.length)return spaceJSON({sources:[],methods:[],partial:false});
         const validate=(docs:Passage[])=>{
           const now=scope(), denied=new Set(now.denied);
@@ -1696,6 +1720,12 @@ export class Org extends DurableObject<Env> {
           : body<Form>();
         if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试",409);
+        const resolveSnapshot=(id:string)=>{
+          const current=this.member(actor);
+          if(!current || viewer || isDemoVisitor(this.env,actor))throw new SpaceError("没有操作权限",403);
+          return this.spaces.run(actor,"POST",["spaces",seg[1],"analytics",id],{},
+            req.headers.get("x-space-ai")==="1",false,isAdmin(current.role)) as Snapshot;
+        };
         if(seg[2]==="pdf" && m==="POST" && seg.length===4) {
           if(viewer)throw new SpaceError("没有操作权限",403);
           const refs=new Map<string,string>();
@@ -1730,6 +1760,7 @@ export class Org extends DurableObject<Env> {
               if(!i)throw new SpaceError("找不到文档或无权访问",404);
               detail(i.id);
               const member=this.member(actor);if(!member)throw new SpaceError("没有操作权限",403);
+              if(i.analyticalRevision)return await analyze(this.env,this.id,resolveSnapshot,i.id,"renderView",{spec},req.signal) as import("../views/protocol").ViewResultV1;
               return this.spaces.run(actor,"POST",["spaces",seg[1],"renderView",i.id],{spec,page:{offset:0}},false,false,isAdmin(member.role)) as import("../views/protocol").ViewResultV1;
             }});
           const pdf=await renderPDF({sandbox:()=>defaultSandboxGetter(this.env,`org-pdf:${this.id}:${actor}`),newId:()=>crypto.randomUUID(),recordSandbox:()=>{}},result.job,result.files,timeZone);
@@ -1737,6 +1768,21 @@ export class Org extends DurableObject<Env> {
           if(!pdf)return fail("PDF 生成失败",503);
           this.audit(actor,"space.export.pdf",entry.id);
           return spaceJSON({name:pdfFileName(result.job.title,result.job.path),bytes:bytesToBase64(pdf)});
+        }
+        if(m==="POST" && ((seg.length===3 && seg[2]==="create" && args.kind==="table" && args.revision!==undefined)
+          || (seg.length===4 && seg[2]==="publishSnapshot"))){
+          const verify=()=>{
+            const current=this.member(actor);
+            if(!current || viewer || !isAdmin(current.role) || isDemoVisitor(this.env,actor) || req.headers.get("x-space-ai")==="1")
+              throw new SpaceError("需要组织管理员权限",403);
+            this.spaces.run(actor,"POST",["spaces",seg[1],"stage"],{},false,false,true);
+          };
+          verify();
+          const snapshot=await describe(this.env,this.id,seg[1],args.revision);
+          return spaceJSON(this.ctx.storage.transactionSync(()=>{
+            verify();
+            return this.spaces.run(actor,m,seg,args,false,false,true,undefined,false,snapshot);
+          }));
         }
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
           req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin && !viewer, file, viewer);
@@ -1756,6 +1802,8 @@ export class Org extends DurableObject<Env> {
           }
           return out;
         });
+        if(result instanceof Snapshot)
+          return spaceJSON(await analyze(this.env,this.id,resolveSnapshot,result.tableId,seg[2],args,req.signal));
         if (imRosterQueued) await this.flushImHubOutbox();
         if (!readOnly && this.id && hasPendingTextSearch(this.sql, "space_items")) {
           this.ctx.waitUntil(this.scheduleMaintenance());

@@ -1,3 +1,4 @@
+import {Snapshot} from "./analytics";
 import { projectAttachments, stillReferenced } from "./attachments";
 import { COMPANY_BRAND, COMPANY_BRAND_SKILL } from "./companySkills";
 import { taskDocument, taskMetadata, updateTaskDocument } from "./taskMarkdown";
@@ -688,6 +689,7 @@ export class Spaces {
     orgAdmin = false,
     uploaded?: ObjectFile,
     demoReader = false,
+    snapshot?: {revision:string;signature:string;fields:import("./spaceTypes").Field[]},
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
@@ -1079,6 +1081,10 @@ export class Spaces {
       }
       return {created, skipped:BUILTIN_SKILLS.length-created};
     }
+    if(op==="stage" && !get){
+      check(admin && !demoReader && !internalAI && !id);
+      return {ok:true};
+    }
     if (op === "create" && !get) {
       check(editor);
       const kind = b.kind as ItemKind;
@@ -1119,7 +1125,11 @@ export class Spaces {
         check(originalAccess.inherit||s.owner===actor||manager||grant(db,origin,actor)>=2);
       }
       let text = splitDocument(content(b.text ?? "")).content;
-      if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
+      if (snapshot) {
+        check(kind==="table" && admin && !demoReader && !internalAI && b.revision===snapshot.revision);
+        db.exec("INSERT INTO space_tables(item,config) VALUES (?,?)", key,
+          JSON.stringify({fields:snapshot.fields,ownOnly:false,sharedView:"",snapshotSchema:snapshot.signature}));
+      } else if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
         if (!uploaded) {
           const data = content(b.bytes, 8 * 1024 * 1024);
@@ -1131,6 +1141,7 @@ export class Spaces {
       }
       if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
       const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false, ...factProposal(db,space,key,b,{},admin) } : {};
+      if(snapshot)Object.assign(extra,{analyticalRevision:snapshot.revision});
       if (kind === "file" && b.attachmentSource !== undefined) Object.assign(extra, {attachmentSource:short(b.attachmentSource)});
       if(kind === "task") Object.assign(extra, { taskMarkdown: true });
       if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
@@ -1203,6 +1214,29 @@ export class Spaces {
         pinned: true,
         space,
       };
+    }
+    if(item.analyticalRevision && item.kind==="table"){
+      check(!demoReader);
+      if(!get && op==="publishSnapshot"){
+        check(admin && snapshot && !internalAI && orgAdmin);
+        if(item.analyticalRevision===snapshot.revision)return {id,rev:item.rev};
+        check(b.previous===item.analyticalRevision,"版本已变化",409);
+        const engine=new TeamEngine(db,id,actor,admin);
+        const config=engine.config();
+        check(!config.ownOnly && config.snapshotSchema===snapshot.signature,"分析表字段不匹配",400);
+        db.exec("UPDATE space_tables SET config=?,generation=generation+1 WHERE item=?",
+          JSON.stringify({...config,fields:snapshot.fields}),id);
+        db.exec("UPDATE space_items SET extra=json_set(extra,'$.analyticalRevision',?),modified=?,rev=rev+1 WHERE id=?",
+          snapshot.revision,now,id);
+        db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)",id,item.rev+1,"",actor,now);
+        this.audit(actor,"space.table.publish",id);
+        return {id,rev:item.rev+1};
+      }
+      if(!get && ["analytics","renderView","page"].includes(op)){
+        if(internalAI)check(rank>=1);
+        return new Snapshot(id,item.title,space,item.analyticalRevision,admin);
+      }
+      check(!["summary","descriptor","item"].includes(op),"分析表只读",403);
     }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
     if (!get && op==="renderView") {
@@ -1645,6 +1679,7 @@ export class Spaces {
           .toArray()[0];
         check(applicant && this.rank(s, applicant.author) >= 2);
       }
+      check(!item.analyticalRevision,"分析表只读",403);
       const result = sheet.change(op, b, editor);
       if (
         op === "columns" ||

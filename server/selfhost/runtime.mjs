@@ -1,3 +1,4 @@
+import { analyticsBinding } from "./analytics/binding.mjs";
 // 无容器的私有化部署不需要 wrangler dev 的开发代理、文件监听和调试器。
 // 仍由 Wrangler 解析同一份配置、环境文件、静态资源路由和 Durable Object 迁移。
 import { readFileSync, readdirSync } from "node:fs";
@@ -21,6 +22,7 @@ const chunks = readdirSync(root, { recursive: true, withFileTypes: true })
 const level = (process.env.LOG_LEVEL || "info").toUpperCase();
 const mf = new Miniflare(convertV4MiniflareOptions({
   ...workerOptions, name: cfg.name, bindings,
+  serviceBindings: { ...workerOptions.serviceBindings, ...(bindings.ANALYTICAL_TABLES === "on" ? { ANALYTICS: analyticsBinding(state) } : {}) },
   modulesRoot: root, modulesRules: undefined,
   modules: [main, ...chunks].map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path })),
   host: "127.0.0.1", port: Number(port), cf: false, logRequests: false,

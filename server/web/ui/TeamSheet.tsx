@@ -1,3 +1,4 @@
+import { AnalyticsSheet,type AnalysisPage } from "./AnalyticsSheet";
 import {paintStyle,useTablePaint} from "./TablePaint";
 import { SheetMembers } from "./MemberTree";
 import {TableGrid, useGridDensity} from "./TableGrid";
@@ -49,7 +50,7 @@ type Props = {
   counter: number;
   native: boolean;
 };
-type PageOptions = { query: string; offset: number; sort: string; desc: boolean; view: string };
+type PageOptions = AnalysisPage;
 type Change =
   | Sheet
   | { unchanged: true; cursor: Sheet["cursor"] }
@@ -88,7 +89,7 @@ export function TeamSheet(props: Props) {
         show(next);
         remember(identity);
         fail("");
-        if (params.offset === 20000) change({ ...params, offset: next.offset });
+        if (!next.analytics && params.offset === 20000) change({ ...params, offset: next.offset });
         else if (!prev && next.view && !params.query) change({ ...params, query: next.view });
       })
       .catch((e) => {
@@ -106,7 +107,7 @@ export function TeamSheet(props: Props) {
       });
     return () => c.abort();
   }, [params, refresh, counter, identity]);
-  const patch = (options: Partial<PageOptions>) => change((p) => ({ ...p, offset: 0, ...options }));
+  const patch = (options: Partial<PageOptions>) => change((p) => ({ ...p, offset: 0, after: undefined, ...options }));
   const submit: Send = async (op, data) => {
     if (["columns", "addField", "view"].includes(op)) await props.submit(op, data);
     else await api("POST", base + "/" + op + "/" + item.id, data);
@@ -125,6 +126,7 @@ export function TeamSheet(props: Props) {
         </p>
       )}
       {page && rev === identity ? (
+        page.analytics ? <AnalyticsSheet key={identity} {...{sheet:page,params,patch,loading}}/> :
         <SheetEditor onDirectorySave={(created)=>{
           last.current=undefined;
           if(created)patch({query:"",view:""});

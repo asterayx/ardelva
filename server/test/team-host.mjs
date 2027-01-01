@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startDevServer } from "./embed/host.mjs";
 
-export async function teamHost(port, token, users) {
+export async function teamHost(port, token, users, analytics = false) {
   if (process.env.TEAM_HOST !== "selfhost") return startDevServer(port, token, users);
   // Keep the production build and Vite fixtures independent when both suites run.
   port += 1000;
@@ -17,9 +17,9 @@ export async function teamHost(port, token, users) {
     join(data, "ardelva.env"),
     "MASTER_KEY=" +
       Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64") +
-      "\nPUBLIC_URL=https://agent.example.test\nAUTH_TOKENS=" +
+      "\nPUBLIC_URL=" + (analytics ? base : "https://agent.example.test") + "\nAUTH_TOKENS=" +
       JSON.stringify({ ...users, [token]: "tester" }) +
-      "\nDEFAULT_SEARCH_MCP=off\n",
+      "\nDEFAULT_SEARCH_MCP=off\n" + (analytics ? "ANALYTICAL_TABLES=on\n" : ""),
   );
   const proc = spawn(process.execPath, [fileURLToPath(new URL("../selfhost/server.mjs", import.meta.url))], {
     detached: true,
@@ -97,6 +97,7 @@ export async function teamHost(port, token, users) {
       if ((await fetch(base + "/api/health")).ok)
         return {
           base,
+          data,
           api,
           token,
           stop,

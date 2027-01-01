@@ -127,3 +127,19 @@ test("演示站的 SSO 访客只读检索演示组织：不查成员资格，带
   assert.deepEqual(calls, [["https://do/internal/member-search",
     { userId: "dev", text: "交付验收", model: { org: null, restricted: false }, demoReader: true }]]);
 });
+
+test("分析表查询沿用企业工具、当前身份和模型策略", async () => {
+  const calls: unknown[] = [];
+  const org = {fetch: async (url:string, init:RequestInit) => {
+    calls.push([url, JSON.parse(String(init.body))]);
+    return Response.json({revision:"abc",matched:42,rows:[{count:"42"}]});
+  }};
+  const env = { ORG_SINGLE:"on", ANALYTICS:{}, ORG:{idFromName:()=>ORG,get:()=>org},
+    DIRECTORY:{idFromName:()=>"",get:()=>({fetch:async()=>Response.json({orgs:[{id:ORG}]})})} } as unknown as Env;
+  const [search] = tool(env);
+  const analytics={space:"sales",tableId:"orders",query:{kind:"aggregate",metrics:[{id:"count",fn:"count"}]}};
+  const text="有多少笔交易？";
+  const result=await search.run!({query:text, analytics:JSON.stringify(analytics)},ctx);
+  assert.equal(JSON.parse(result.text).data.rows[0].count,"42");
+  assert.deepEqual(calls,[["https://do/internal/member-search",{userId:"dev",text,model:{org:null,restricted:false},analytics}]]);
+});

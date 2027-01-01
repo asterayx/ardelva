@@ -1,6 +1,7 @@
 export * from "./protocol";
 
 export interface Env {
+  ANALYTICS?: Fetcher;
   USER: DurableObjectNamespace;
   FILES: R2Bucket;
   ASSETS?: Fetcher;

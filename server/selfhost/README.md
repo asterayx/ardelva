@@ -4,6 +4,8 @@
 
 **和云端版是同一份代码、同一份构建产物**：`npm run build` 生成的 `dist/` 原样在本机运行，只是运行环境不同。私有化部署不需要改任何代码，也没有单独维护的分支。
 
+私有化无容器模式可选启用[分析型表格](../../docs/architecture/analytical-tables.md)。需要 Python 3.11+，快照与其他数据一起保存在 state 中。
+
 ## 怎么做到的
 
 云端版和私有化版的完整架构（含架构图）见 [docs/architecture](../../docs/architecture/README.md)。

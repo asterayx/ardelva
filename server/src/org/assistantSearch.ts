@@ -50,10 +50,19 @@ export class CompanySearch {
     return [{
       name: "company_search", where: "server", sideEffect: false, untrusted: true, exploreDomain: "enterprise",
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；个人笔记用 note_search。",
-      schema: Schema.object({query: Schema.string("检索内容，1 至 500 个字，用具体的名词和关键词")}, ["query"]),
+      schema: Schema.object({
+        ...(this.env.ANALYTICS ? {analytics:Schema.string('分析表精确查询 JSON 字符串。先 {"list":true} 获取 space 和 id，再 {"space":"…","tableId":"…","query":{"limit":1}} 看 columns 和来源。query 支持 view v1 的 rows、filters、filterGroups、sorts、aggregate、多个 groupBy、metrics，limit≤20，单排序，join:{tableId,left,right} 右表唯一键。按字段 id 查询。金额用返回的十进制值。注明 revision、口径、截断。可用 view 代码块生成动态图表。')} : {}),
+        query: Schema.string("检索内容，1 至 500 个字，用具体的名词和关键词")}, ["query"]),
       run: async (args, ctx) => {
         const query = (argString(args, "query") ?? "").trim();
         if (!query || query.length > 500) throw new ToolError("检索内容需要 1 至 500 个字");
+        const raw=argString(args,"analytics");
+        let analytics: unknown;
+        if (raw) {
+          try { analytics=JSON.parse(raw); } catch { throw new ToolError("分析查询无效"); }
+          if(!analytics || typeof analytics!=="object" || Array.isArray(analytics) || !this.env.ANALYTICS || this.demo())
+            throw new ToolError("分析查询无效");
+        }
         const user = this.user();
         // 演示站的 SSO 访客不是成员：只读检索演示组织，Org 按只读访客的范围算（和企业技能同一个标记）。
         const demo = this.demo();
@@ -65,6 +74,11 @@ export class CompanySearch {
         let refused = 0;
         for (const o of orgs) {
           try {
+            if(analytics && this.env.ANALYTICS && !demo){
+              const data=await call(orgStub(this.env,o.id),"/internal/member-search",
+                {userId:user.userId,text:query,model,analytics});
+              return {text:JSON.stringify({org:o.id,data})};
+            }
             results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model, ...(demo ? {demoReader: true} : {})}));
           } catch (e) {
             if (e instanceof InternalError && e.status === 422) { refused++; continue; }
