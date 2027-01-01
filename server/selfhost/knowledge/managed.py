@@ -96,6 +96,10 @@ def prepare(root, targets, repository):
             if name not in ARCHIVES or not (root / name).exists() and (root / "knowledge.tar.gz").exists():
                 name = "knowledge.tar.gz"
             pending.setdefault(name, set()).add(folder)
+    # A mixed selection already needs the full release. Avoid downloading
+    # the same personal sources a second time as individual archives.
+    if "knowledge.tar.gz" in pending:
+        pending = {"knowledge.tar.gz": set().union(*pending.values())}
     for name, folders in pending.items():
         if not (root / name).exists() and repository:
             try:
@@ -144,7 +148,7 @@ def main(job):
             call(root + "/" + key + "/disable", dict(version=source["version"], previous=source["version"],
                                                       enabled=source["enabled"]))
         else:
-            result = install(root + "/" + key, data / "state", org, status["space"], source,
+            result = install(root + "/" + key, data / job.get("state", "state"), org, status["space"], source,
                              paths[key], approved, api=call)
             if result.get("version") != target["hash"]:
                 sys.exit("conflict")

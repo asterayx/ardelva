@@ -1,9 +1,99 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 sha256sum --check --quiet SHA256SUMS
 docker compose version >/dev/null
+# Non-interactive installs, upgrades and restores keep their old defaults.
+knowledge=
+token_file=
+only=0
+positional=()
+while (( $# )); do
+  case "$1" in
+    --knowledge|--knowledge-only)
+      [[ -z "$knowledge" ]] || { echo "请只指定一次知识包选项" >&2; exit 1; }
+      if [[ "$1" == --knowledge-only ]]; then only=1; fi
+      knowledge=${2:?请提供知识包编号、all 或 none}
+      shift 2 ;;
+    --knowledge-token-file)
+      token_file=${2:?请提供只读令牌文件的绝对路径}
+      [[ "$token_file" = /* && -f "$token_file" && -s "$token_file" && -r "$token_file" ]] ||
+        { echo "无法读取只读令牌文件" >&2; exit 1; }
+      shift 2 ;;
+    --restore) positional+=("$1" "${2:?请指定备份文件的绝对路径}"); shift 2 ;;
+    --*) echo "未知安装参数" >&2; exit 1 ;;
+    *) positional+=("$1"); shift ;;
+  esac
+done
+set -- "${positional[@]}"
+if [[ "${1:-}" == --restore ]]; then
+  [[ $# == 2 && -z "$knowledge$token_file" ]] || { echo "请先完成恢复，再单独安装知识包" >&2; exit 1; }
+elif (( $# > 1 )); then
+  echo "只能指定一个服务地址" >&2; exit 1
+elif [[ -z "$knowledge" && ! -e private/ardelva.env && -t 0 ]]; then
+  cat >&2 <<'MENU'
+Ardelva Knowledge · 选择预装知识包
+  专业工作智能
+    01 企业管理        02 法务合规        03 企业运营
+    04 商业分析        05 财务投研        06 全球市场
+    07 工程与产品研发
+  个人生活智能
+    08 易学占筮        09 中国古典文学    10 地理与旅行
+    11 食品营养与生活管理
+选包将启用分析表，创建或复用知识组织。建议预留 50 GB。
+专业包使用完整归档，个人包支持独立下载。NASA 与 Azure 另行授权。
+MENU
+  read -r -p "输入编号（逗号分隔）、all、work 或 life，回车跳过：" knowledge
+fi
+case "$knowledge" in
+  ""|none) knowledge= ;;
+  all) knowledge=01,02,03,04,05,06,07,08,09,10,11 ;;
+  work) knowledge=01,02,03,04,05,06,07 ;;
+  life) knowledge=08,09,10,11 ;;
+  *)
+    knowledge=${knowledge//，/,}
+    knowledge=${knowledge// /}
+    [[ "$knowledge" =~ ^(0?[1-9]|1[01])(,(0?[1-9]|1[01]))*$ ]] ||
+      { echo "无效的知识包编号，允许 01 至 11" >&2; exit 1; }
+    IFS=, read -ra selected <<< "$knowledge"
+    knowledge=
+    for id in "${selected[@]}"; do
+      printf -v id '%02d' "$((10#$id))"
+      if [[ ",$knowledge," != *",$id,"* ]]; then knowledge+="${knowledge:+,}$id"; fi
+    done ;;
+esac
+if [[ -z "$knowledge" && ( -n "$token_file" || "$only" == 1 ) ]]; then
+  echo "请先选择知识包" >&2; exit 1
+fi
+github=
+if [[ -n "$knowledge" ]]; then
+  echo "所选知识包 $knowledge。新令牌会保存在应用私有卷，供管理中心下载后续知识包。" >&2
+  if [[ -n "$token_file" ]]; then
+    github=$(<"$token_file")
+  elif [[ -t 0 ]]; then
+    read -r -s -p "GitHub 仓库 Contents 只读令牌（回车使用已有凭据或缓存）：" github
+    echo >&2
+  fi
+  [[ -z "$github" || "$github" =~ ^[A-Za-z0-9_.=-]{1,4096}$ ]] || { echo "GitHub 令牌格式错误" >&2; exit 1; }
+  if [[ ! -e private/ardelva.env && -z "$github" ]]; then
+    echo "首次自动下载需提供只读令牌。可用 --knowledge none 跳过预装。" >&2; exit 1
+  fi
+fi
+install_knowledge() {
+  [[ -n "$knowledge" ]] || return 0
+  if ! printf '%s' "$github" | docker compose exec -T app node /app/knowledge/setup.mjs "$knowledge"; then
+    echo "知识包安装未完成。保留现有服务，修复后运行 bash install.sh --knowledge-only $knowledge 重试。" >&2
+    return 1
+  fi
+}
+if (( only )); then
+  [[ $# == 0 && -f private/ardelva.env && -s .env ]] || { echo "请在已安装目录中重试" >&2; exit 1; }
+  install_knowledge
+  exit 0
+fi
+
 image=$(cat image.txt)
 if [[ -e compose.override.yaml ]]; then
   echo "升级前请停用旧版沙箱，升级后再启用同版扩展" >&2; exit 1
@@ -58,7 +148,7 @@ if [[ ! -e "$config" ]]; then
       echo 'SERVER_DEFAULT_ADMINS=owner'
       echo 'SERVER_DEFAULTS={"extract":{"kind":"localExtract"},"tts":{"kind":"appleTTS"}}'
       echo 'PERSONAL_STORAGE=sync'
-      echo 'ANALYTICAL_TABLES=off'
+      if [[ -n "$knowledge" ]]; then echo 'ANALYTICAL_TABLES=on'; else echo 'ANALYTICAL_TABLES=off'; fi
       echo 'ORG_CREATE=allowlist'
       echo 'ORG_CREATORS=owner'
       echo 'ORG_SERVICE_MODE=separate'
@@ -87,6 +177,15 @@ else
       echo "找不到原数据卷，请检查 Compose 项目名称或从备份恢复" >&2
       exit 1
     }
+  if [[ -n "$knowledge" ]] && ! grep -qx 'ANALYTICAL_TABLES=on' "$config"; then
+    echo "已选择知识包，将启用分析表并保留原有账号与密钥。"
+    temp=$(mktemp private/.install.XXXXXXXX)
+    trap 'rm -f "$temp"' EXIT
+    sed '/^[[:space:]]*ANALYTICAL_TABLES[[:space:]]*=/d' "$config" > "$temp"
+    printf '\nANALYTICAL_TABLES=on\n' >> "$temp"
+    chmod 444 "$temp"
+    mv "$temp" "$config"
+  fi
 fi
 printf 'ARDELVA_IMAGE=%s\nARDELVA_TOOLS_IMAGE=%s\nARDELVA_PORT=%s\n' "$image" "$tools" "$port" > .env
 docker compose up -d --pull never --force-recreate --wait --wait-timeout 90
@@ -94,3 +193,4 @@ echo "已启动，监听 127.0.0.1:$port"
 if [[ -n "$token" ]]; then
   printf '首次登录令牌（请保密） %s\n' "$token"
 fi
+install_knowledge

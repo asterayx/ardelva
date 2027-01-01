@@ -60,14 +60,11 @@ function run(input, job) {
   });
 }
 
-export function knowledgeManager(data, url) {
+export function knowledgeManager(data, url, {
+  authorize = fetch, state = "state", repository = process.env.KNOWLEDGE_RELEASE_REPO || "",
+} = {}) {
   const jobs = new Map();
   const root = join(data, "knowledge");
-  const repository = process.env.KNOWLEDGE_RELEASE_REPO || "";
-  const remote = /^[\w.-]+\/[\w.-]+$/.test(repository) && existsSync(join(root, ".github-token"));
-  const available = (id, hash, latest) => existsSync(join(root, directory(id, hash))) ||
-    latest && (remote || existsSync(join(root, "knowledge.tar.gz")) ||
-      id.startsWith("P") && existsSync(join(root, id + ".tar.gz")));
   return async (req, res, org) => {
     const send = (code, body) => {
       res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store",
@@ -81,12 +78,16 @@ export function knowledgeManager(data, url) {
       for (const key of ["authorization", "cookie", "origin", "x-ardelva", "x-ardelva-user", "x-ardelva-lang"]) {
         if (req.headers[key]) headers[key] = req.headers[key];
       }
-      const auth = await fetch(url + "/api/o/" + org + "/knowledge" + (write ? "/authorize" : ""), {
+      const auth = await authorize(url + "/api/o/" + org + "/knowledge" + (write ? "/authorize" : ""), {
         method: req.method, headers: { ...headers, "content-type": "application/json" },
         body: write ? "{}" : undefined, redirect: "error", signal: AbortSignal.timeout(300000),
       });
       if (!auth.ok) return send(auth.status, { error: "Knowledge access denied" });
       const { sources } = await auth.json();
+      const remote = /^[\w.-]+\/[\w.-]+$/.test(repository) && existsSync(join(root, ".github-token"));
+      const available = (id, hash, latest) => existsSync(join(root, directory(id, hash))) ||
+        latest && (remote || existsSync(join(root, "knowledge.tar.gz")) ||
+          id.startsWith("P") && existsSync(join(root, id + ".tar.gz")));
       const packs = plan(sources, available);
       const last = jobs.get(org);
       if (!write) return send(200, { packs, job: last });
@@ -117,7 +118,7 @@ export function knowledgeManager(data, url) {
       // One staging writer per instance, including concurrent requests with slow bodies.
       if ([...jobs.values()].some(j => j.state === "running")) return send(409, { error: "Package operation busy" });
       const job = { action, packs: selection.map(s => s.pack), state: "running", started: Date.now() };
-      run({ url, org, data, headers, action, targets, repository: remote ? repository : null }, job);
+      run({ url, org, data, state, headers, action, targets, repository: remote ? repository : null }, job);
       jobs.set(org, job);
       send(202, { packs, job });
     } catch {
