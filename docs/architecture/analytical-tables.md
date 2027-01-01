@@ -21,7 +21,7 @@ flowchart LR
 
 ## 部署与发布
 
-在 server 目录执行。需要 Python 3.11+ 和 SQLite 3.37+，使用 Python 标准库。Docker 镜像包含 Python，宿主机安装需自行配置。使用和服务相同的系统账号导入，数据库权限为 0400。为分析任务配置足够的本地临时空间。不要让非管理员写入 state 或 Web 静态目录。将 ardelva.env 的 ANALYTICAL_TABLES 设为 on，使用 SANDBOX=off 构建部署配置。云端、Wrangler 和容器沙盒启动路径不注册此绑定。
+在 server 目录执行。需要 Python 3.11+ 和 SQLite 3.37+，使用 Python 标准库。Docker 镜像包含 Python，宿主机安装需自行配置。使用和服务相同的系统账号导入，数据库权限为 0400。为分析任务配置足够的本地临时空间。不要让非管理员写入 state 或 Web 静态目录。将 ardelva.env 的 ANALYTICAL_TABLES 设为 on，使用 Miniflare。下面的示例关闭 Python，同时运行两者请按[本地沙盒配置](../ardelva-knowledge-phase2.md#同时运行-python-和分析表)操作。云端和 Wrangler 不注册此绑定。
 
 ~~~sh
 npm ci

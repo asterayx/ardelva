@@ -1,3 +1,4 @@
+import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
 import {Snapshot,analyze,describe} from "./analytics";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
@@ -189,7 +190,7 @@ export class Org extends DurableObject<Env> {
         }
       }
     }
-    if (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID) this.initKnowledge();
+    if (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID || this.kv("knowledge.space")) this.initKnowledge();
     if (this.id && (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID)) {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
       if (owner) this.ctx.storage.transactionSync(() => this.ensureLibrary(owner.user_id));
@@ -258,8 +259,15 @@ export class Org extends DurableObject<Env> {
   }
 
   private ensureLibrary(owner: string) {
-    if (this.id === KNOWLEDGE_ID) seedKnowledge(this.sql, this.spaces, owner);
-    else this.spaces.ensureCommon(owner);
+    if (this.id !== KNOWLEDGE_ID) {
+      this.spaces.ensureCommon(owner, !!this.kv("knowledge.space"));
+      return;
+    }
+    seedKnowledge(this.sql, this.spaces, owner);
+    // Preserve the curated guide on deployments without analytical tables.
+    // On upgrade, initialize the package catalog inside the same common space.
+    if (this.env.ANALYTICS && !this.kv("knowledge.space"))
+      this.setKV("knowledge.space", initializeKnowledge(this.sql, this.spaces, owner));
   }
 
   private policies(): OrgPolicies {
@@ -573,6 +581,7 @@ export class Org extends DurableObject<Env> {
       const m = /^\/api\/o\/([^/]+)(\/.*)?$/.exec(url.pathname);
       if (!m || m[1] !== this.id) return fail("组织不存在", 404);
       if (req.headers.get("x-demo-read")==="1") {
+        if (this.kv("knowledge.space")) return fail("组织不存在",404);
         const path = m[2] || "/";
         if (this.env.DEMO_SSO!=="on" || this.env.ORG_SINGLE!=="on" || !(demoReadAllowed(req.method,path) || (req.headers.get("x-space-ai")==="1" && demoAIPreparation(req.method,path))))
           return fail("演示组织仅供查看",403);
@@ -640,7 +649,7 @@ export class Org extends DurableObject<Env> {
   }
 
   private demoMember(b: {demoReader?:boolean;userId?:string}): MemberRow | undefined {
-    if (b.demoReader !== true || !isDemoVisitor(this.env, b.userId ?? "")) return undefined;
+    if (this.kv("knowledge.space") || b.demoReader !== true || !isDemoVisitor(this.env, b.userId ?? "")) return undefined;
     const existing = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", b.userId!).toArray()[0];
     if (existing?.status === "removed") return undefined;
     return existing ?? { user_id: b.userId!, name: null, email: null, role: "member", joined: 0, status: "active" };
@@ -700,12 +709,18 @@ export class Org extends DurableObject<Env> {
         // 建组织的人成为 owner（Directory 调用）
         if (!this.id) return fail("组织不存在", 404);
         const role = ORG_ROLES.includes(b.role) ? b.role as OrgRole : "member";
+        if (b.knowledge === true) this.initKnowledge();
         if (this.id === KNOWLEDGE_ID && (!knowledgeAdmin(this.env, b.user.userId) || b.example)) return fail("需要部署管理员权限",403);
         if (b.via === "create" && this.member(b.user.userId)?.role === "owner") return json({ ok: true });
+        if (this.kv("knowledge.space")) return fail("组织已初始化",409);
         if (this.activeMembers().length && role === "owner") return fail("组织已有成员", 409);
         this.ctx.storage.transactionSync(() => {
           this.addMember(b.user, role, b.via ?? "create");
-          if(role === "owner") this.ensureLibrary(b.user.userId);
+          if (role === "owner" && b.knowledge === true) {
+            this.setKV("policies",JSON.stringify({teamPersonalApi:"off",teamApiPriority:"organization",invite:"admins"}));
+            const space = initializeKnowledge(this.sql,this.spaces,b.user.userId);
+            this.setKV("knowledge.space",space);
+          } else if(role === "owner") this.ensureLibrary(b.user.userId);
           if (b.via === "create") this.audit(b.user.userId, "org.create", null, this.name);
           if (b.via === "create" && b.example === true && role === "owner") {
             seedExample(this.sql, this.spaces, b.user.userId, this.id);
@@ -740,6 +755,7 @@ export class Org extends DurableObject<Env> {
         return json({ joined, role: this.member(u.userId)?.role ?? null });
       }
       case "/internal/join-demo-member": {
+        if (this.kv("knowledge.space")) return fail("组织不存在",404);
         if (!this.id || this.env.DEMO_SSO !== "on" || this.env.ORG_SINGLE !== "on") return fail("组织不存在", 404);
         const u = b.user as DirectoryUser;
         if (!u?.userId || !isDemoVisitor(this.env, u.userId)) return fail("无效请求", 403);
@@ -862,7 +878,7 @@ export class Org extends DurableObject<Env> {
       case "/internal/member-search": {
         // 私人对话里的助理按发起人身份检索企业库（organizations.md §8.1）：每次都按当前成员资格和
         // 空间授权重新算范围，不建跨空间汇总索引；返回前再核对一次，权限变了就不返回。
-        if(this.env.ORG_SINGLE!=="on" || !spacesEnabled(this.env))return fail("未启用企业检索",404);
+        if(!this.index || !spacesEnabled(this.env))return fail("未启用企业检索",404);
         const text=typeof b.text==="string" ? b.text.trim() : "";
         if(!text || text.length>500)return fail("问题需要 1 至 500 个字");
         // 演示站的 SSO 访客只读：范围和网页上的只读入口一样（未归档的空间），不写成员表。
@@ -939,6 +955,7 @@ export class Org extends DurableObject<Env> {
         const policy = this.policies();
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
+          ...(this.id === KNOWLEDGE_ID || this.kv("knowledge.space") ? {knowledge:true} : {}),
           teamPersonalApi: demo || (this.managesPersonal && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
           teamApiPriority: policy.teamApiPriority,
           ownProviders: demo ? true : policy.membersOwnProviders === "on", invitePolicy: demo ? "admins" : policy.invite,
@@ -1627,7 +1644,7 @@ export class Org extends DurableObject<Env> {
 
   private info(me: MemberRow): OrgInfo {
     return {
-      single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("knowledge.space") && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
       managedServices: this.managesPersonal, spacesEnabled: spacesEnabled(this.env),
       canConfigureIdentity: isAdmin(me.role) && !this.isDefault && this.env.DEMO_SSO !== "on",
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,
@@ -1665,6 +1682,20 @@ export class Org extends DurableObject<Env> {
     const viewer = isDemoReadHeader || isDemoMem;
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
+    }
+    if (seg[0] === "knowledge") {
+      const space = this.kv("knowledge.space");
+      if (!space || !spacesEnabled(this.env)) return fail("组织不存在",404);
+      const verify = () => {
+        const current = this.member(actor);
+        if (!current || !isAdmin(current.role) || viewer || req.headers.has("x-space-ai") ||
+            (this.id === KNOWLEDGE_ID && (current.role !== "owner" || !knowledgeAdmin(this.env, actor))))
+          throw new SpaceError("需要组织管理员权限",403);
+        this.spaces.run(actor,"POST",["spaces",space,"stage"],{},false,false,true);
+      };
+      return json(await knowledgeRequest(this.ctx.storage,this.spaces,this.spaceFiles,space,actor,m,seg.slice(1),body<Form>(),
+        verify, revision => describe(this.env,this.id,space,revision),
+        (action,id,version)=>this.audit(actor,action,id,version)));
     }
     if (path === "/identity" && this.env.DEMO_SSO !== "on" && !this.isDefault) {
       needAdmin();
@@ -1761,7 +1792,11 @@ export class Org extends DurableObject<Env> {
       const ai = req.headers.get("x-space-ai")==="1";
       const readOnlyKnowledge = this.id === KNOWLEDGE_ID && !(me.role === "owner" && knowledgeAdmin(this.env, actor));
       if (this.id === KNOWLEDGE_ID) {
-        if (readOnlyKnowledge && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
+        const packageRead = this.kv("knowledge.space") && (
+          (m === "POST" && /^\/spaces\/[0-9a-f-]+\/analytics\/[0-9a-f-]+$/.test(path)) ||
+          (m === "GET" && /^\/spaces\/[0-9a-f-]+\/item\/[0-9a-f-]+$/.test(path))
+        );
+        if (readOnlyKnowledge && !packageRead && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
           return fail("精选知识库仅供阅读",403);
         if (m !== "GET" && (!seg[1] || (seg[2]==="rename" && !seg[3]) || ["access","handover","parent","archive"].includes(seg[2])))
           return fail("保留知识库的权限和名称不可更改",403);

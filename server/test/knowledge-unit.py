@@ -1,0 +1,265 @@
+"""Offline trust boundary. Only standard library dependencies in deployment."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "selfhost/knowledge"))
+from install import checked, digest, encode, batches
+
+
+class KnowledgePackage(unittest.TestCase):
+    def test_personal_scripts(self):
+        from personal.P08.run import HEX, calculate, change, najia
+        from personal.P09.run import calculate as scan
+        from personal.P10.run import calculate as trip
+        from personal.P11.run import calculate as meal
+
+        self.assertEqual(len(set(HEX)), 64)
+        for bits in HEX:
+            chart = najia(bits)
+            self.assertEqual(abs(chart["shi"] - chart["ying"]), 3)
+            self.assertEqual(len(chart["chart"]), 6)
+            for dest in HEX:
+                self.assertEqual(change(bits, [i + 1 for i in range(6) if bits[i] != dest[i]]), dest)
+        self.assertEqual(calculate({"mode": "zhouyi", "lines": [9] * 6})["special"], "用九")
+        self.assertEqual(calculate({"mode": "najia", "lines": [7] * 6, "date": "2024-02-10"})["day"], "甲辰")
+        self.assertEqual(calculate({"mode": "meihua", "numbers": [8, 8]})["moving"], [4])
+        with self.assertRaises(ValueError):
+            calculate({"mode": "yilin", "lines": [0] * 6})
+        self.assertEqual(scan(dict(text="明月", quote="月明"))["offset"], -1)
+        self.assertEqual(scan(dict(text="明月", tones=["平仄"], pattern=["中平"]))["mismatches"], [[1, 2]])
+        self.assertEqual(trip(dict(mode="distance", points=[[0, 0], [0, 1]]))["km"], 111.2)
+        with self.assertRaises(ValueError):
+            trip(dict(mode="time", instant="2026-01-01", zones=[]))
+        food = dict(item="protein", unit="g", grams=200, per100=10, wastePercent=25)
+        result = meal(dict(mode="nutrients", rows=[food, dict(food, per100=None)]))[0]
+        self.assertEqual(result["knownSubtotal"], "15")
+        self.assertIsNone(result["total"])
+        self.assertEqual(result["missingRows"], [1])
+        self.assertEqual(
+            meal(dict(mode="shopping", rows=[dict(item="米", unit="g", quantity=20)], stock={"米/g": 30}))[0][
+                "total"
+            ],
+            "0",
+        )
+        with self.assertRaises(ValueError):
+            meal(dict(mode="nutrients", rows=[dict(food, wastePercent=101)]))
+
+    def test_personal_assets(self):
+        from personal import ROOT
+        from personal.skills import CONFIG, companions
+        from types import SimpleNamespace
+
+        for code, n in zip(("P08", "P09", "P10", "P11"), (4, 7, 7, 8)):
+            notes = {}
+            tables = [dict(name=line.split("|")[3]) for line in CONFIG[code].splitlines()]
+            companions(SimpleNamespace(id=code, prefix="test/", tables=tables, note=notes.__setitem__))
+            roots = [p.removesuffix("SKILL.md") for p in notes if p.endswith("/SKILL.md")]
+            self.assertEqual(len(roots), n)
+            for root in roots:
+                for f in ("scripts/run.py", "references.md", "template.md"):
+                    self.assertTrue(notes[root + f])
+            for name, url in json.loads((ROOT / code / "sources.json").read_text()).items():
+                self.assertEqual(Path(name).name, name)
+                self.assertTrue(url.startswith("https://"))
+
+    def test_private_editions(self):
+        from personal.P08.editions import assets, prepare, scans
+
+        books = list(scans())
+        self.assertEqual(len({b[0] for b in books}), 20)
+        self.assertEqual(sum(b[4] for b in books), 1977)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            name, *_ = next(assets("scans"))
+            (cache / name).write_bytes(b"changed")
+            for basis in [" ", "fixture"]:
+                with self.assertRaises(ValueError):
+                    prepare("scans", cache / "review", basis, cache)
+                self.assertFalse((cache / "review").exists())
+
+    def test_transcriptions(self):
+        import hashlib
+        from unittest.mock import patch
+        from personal.P08.editions import TRANSCRIPTIONS, transcription
+
+        for key in TRANSCRIPTIONS:
+            with self.assertRaisesRegex(ValueError, "edition changed"):
+                list(transcription(key, b"changed"))
+            sample = "卷首\n卷一\n" + "".join("易隐卷" + n + "\n正文\n" for n in "一二三四五六七八")
+            data = sample.replace("\n", "\r\n").encode("utf-16")
+            with patch.dict(TRANSCRIPTIONS, {key: ("", "", hashlib.sha256(data).hexdigest())}):
+                chunks = list(transcription(key, data))
+                self.assertEqual(len(chunks), 9 if key == "yiyin" else 1)
+                self.assertEqual("".join(body for _, body in chunks), sample)
+
+    def test_world_heritage(self):
+        from personal.travel import unesco
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            meta = dict(
+                license="CC BY-SA 4.0",
+                modified="2026-12-27",
+                license_url="https://creativecommons.org/licenses/by-sa/4.0/",
+            )
+
+            def rights():
+                (path / "rights.json").write_text(json.dumps(dict(metas=dict(default=meta))))
+
+            rights()
+            site = dict(
+                id_no="438",
+                name_en="Wall",
+                name_zh=None,
+                category="Cultural",
+                geo_point_2d=None,
+                date_inscribed=1987,
+                iso_codes=["CN"],
+                states_names=["China"],
+                region="Asia",
+                criteria_txt="(i)",
+                short_description_en="<b>A</b> &amp; B",
+                short_description_zh=None,
+            )
+            data = path / "whc.json"
+            data.write_text(json.dumps([site]))
+            (row,) = unesco(path)
+            self.assertEqual(row[9:12], (None, None, "A & B"))
+            for invalid in [[site, site], [dict(site, geo_point_2d={"lat": -91, "lon": 10})]]:
+                data.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    list(unesco(path))
+            data.write_text(json.dumps([site]))
+            meta["license"] = "changed"
+            rights()
+            with self.assertRaises(ValueError):
+                list(unesco(path))
+
+    def test_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for name in ["LICENSE", "SOURCES.md", "README.md", "ATTRIBUTION.md", "table.csv"]:
+                (path / name).write_text("a\n")
+            manifest = {
+                "id": "T01",
+                "files": {f.name: digest(f) for f in path.iterdir()},
+                "tables": [{"file": "table.csv"}],
+                "redistribution_status": "reviewed",
+            }
+            file = path / "manifest.yaml"
+            file.write_text(encode(manifest))
+            approved = {"T01": [digest(file)]}
+            self.assertEqual(checked(path, approved)[1], manifest)
+            with self.assertRaises(ValueError):
+                checked(path, {})
+            (path / "table.csv").write_text("b\n")
+            with self.assertRaises(ValueError):
+                checked(path, approved)
+            (path / "table.csv").write_text("a\n")
+            (path / "injection.md").symlink_to(path / "README.md")
+            with self.assertRaises(ValueError):
+                checked(path, approved)
+            (path / "injection.md").unlink()
+            manifest["redistribution_status"] = "quarantined"
+            file.write_text(encode(manifest))
+            with self.assertRaises(ValueError):
+                checked(path, {"T01": [digest(file)]})
+
+    def test_nasa_illustrations(self):
+        folder = Path(__file__).resolve().parents[1] / "selfhost/knowledge"
+        mapping = json.loads((folder / "nasa-figures.json").read_text())
+        self.assertEqual(len(mapping), 75)
+        codes = {code for group in mapping.values() for code in group.split(",")}
+        self.assertEqual(sum(c.startswith("F") for c in codes), 46)
+        self.assertEqual(sum(c.startswith("T") for c in codes), 22)
+        self.assertEqual(mapping["seh_table_6-6_1_p1.jpg"], "T6.6-1")
+        self.assertNotIn("M05", json.loads((folder / "approved.json").read_text()))
+        self.assertEqual(
+            json.loads((folder / "editions.json").read_text())["M05"]["redistribution_status"], "quarantined"
+        )
+
+    def test_external_policy(self):
+        from direct import allowed
+
+        folder = Path(__file__).resolve().parents[1] / "selfhost/knowledge"
+        catalog = json.loads((folder / "../../src/org/knowledgeCatalog.json").read_text())
+        external = {s["id"] for s in catalog["sources"] if s.get("install_mode") == "external_install"}
+        self.assertEqual(external, {"M05", "M11"})
+        self.assertFalse(external.intersection(json.loads((folder / "approved.json").read_text())))
+        for url in (
+            "http://www.nasa.gov/",
+            "https://www.nasa.gov.example/",
+            "https://www.nasa.gov@localhost/",
+            "https://learn.microsoft.com/",
+        ):
+            with self.assertRaises(ValueError):
+                allowed("M05", url)
+        allowed("M05", "https://science.nasa.gov/handbook.pdf")
+        allowed("M11", "https://learn.microsoft.com/en-us/azure/architecture/")
+
+    def test_external_conversion(self):
+        try:
+            import bs4, markdownify  # noqa: F401
+        except ImportError:
+            self.skipTest("install selfhost/knowledge/requirements.txt for conversion tests")
+        from unittest.mock import patch
+        from external import prepare, documents, external_inventory, inventory
+        from azure import validate
+
+        def fixture(url, file):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            if file.suffix == ".svg":
+                file.write_text(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>'
+                )
+            else:
+                file.write_text(
+                    f'<link rel="canonical" href="{url}"><main><h1>Test</h1><div class="content">'
+                    + "<p>Internal test only</p>" * 100
+                    + '<img src="diagram.svg" alt="Test diagram"></div></main>'
+                )
+            return file
+
+        with tempfile.TemporaryDirectory() as tmp, patch("direct.downloader", return_value=fixture):
+            work = Path(tmp) / "new"
+            prepare("M11", work, "TEST-ONLY")
+            path = next((work / "review").iterdir())
+            version, meta = inventory(path)
+            with self.assertRaises(ValueError):
+                checked(path, {"M11": [version]})
+            for source, digest, basis in (
+                ("M05", version, "TEST-ONLY"),
+                ("M11", "0" * 64, "TEST-ONLY"),
+                ("M11", version, "OTHER"),
+            ):
+                with self.assertRaises(ValueError):
+                    external_inventory(source, path, digest, basis)
+            external_inventory("M11", path, version, "TEST-ONLY")
+            notes, assets = documents(path, meta)
+            self.assertEqual(
+                len(
+                    [n for n in notes if "![[07. Engineering & Product Development/M11/Assets/" in n["text"]]
+                ),
+                13,
+            )
+            self.assertIn("images.json", assets)
+            image = next((path / "Assets").iterdir())
+            image.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
+            with self.assertRaises(ValueError):
+                validate(image)
+            with self.assertRaises(ValueError):
+                external_inventory("M11", path, version, "TEST-ONLY")
+
+    def test_batches(self):
+        items = [{"path": str(i), "text": "资料" * 1000} for i in range(211)]
+        parts = list(batches(items))
+        self.assertTrue(all(len(p.encode()) <= 450000 for p in parts))
+        self.assertEqual(items, [i for p in parts for i in json.loads(p)])
+
+
+if __name__ == "__main__":
+    unittest.main()

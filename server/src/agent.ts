@@ -309,7 +309,7 @@ export class UserAgent extends DurableObject<Env> {
     this.companySearch = new CompanySearch(env,()=>this.caller(),config=>{
       const provider=config.providers.find(p=>p.id===config.selectedProviderID) ?? config.providers[0];
       return {org:provider?.managedBy?.id ?? null,restricted:restricted(this.store.overlay())};
-    },()=>this.demoVisitor);
+    },()=>this.demoVisitor,()=>!!this.store.overlay()?.orgs.some(o=>o.knowledge));
     this.runner = new Runner({
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
@@ -693,6 +693,8 @@ export class UserAgent extends DurableObject<Env> {
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
+    if (seg.length === 2 && seg[1] === "knowledge" && m === "POST")
+      return done(await call(directoryStub(this.env), "/internal/knowledge", { user }));
     if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example, knowledge: b.knowledge === true }));
     if (seg.length === 2 && seg[1] === "identity" && m === "POST") {
       const [orgId, token, extra] = b.code ? String(b.code).split(".") : [String(b.orgId ?? "")];
@@ -910,7 +912,10 @@ export class UserAgent extends DurableObject<Env> {
     }
     const historyRoute = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/knowledge-history$/.exec(url.pathname);
     if (historyRoute && req.method === "GET") {
-      if (this.env.ORG_SINGLE !== "on" && orgId !== KNOWLEDGE_ID) return fail("未启用企业检索",404);
+      if (this.env.ORG_SINGLE !== "on") {
+        const { entry } = await call(orgStub(this.env,orgId),"/internal/overlay",{userId:this.userId});
+        if (!entry?.knowledge) return fail("未启用企业检索",404);
+      }
       const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before) || before < 0) return fail("无效请求");
       const page = new KnowledgeHistory(this.ctx.storage.sql).list(orgId,historyRoute[1],before);
@@ -927,7 +932,6 @@ export class UserAgent extends DurableObject<Env> {
     // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆或工具。
     const ask = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(?:ask|analyze|synthesize|knowledge)\/([0-9a-f-]+)$/.exec(url.pathname);
     const knowledge=url.pathname.includes("/knowledge/");
-    if(ask && knowledge && this.env.ORG_SINGLE!=="on" && orgId!==KNOWLEDGE_ID)return fail("未启用企业检索",404);
     const synthesis = url.pathname.includes("/synthesize/");
     const analysis = synthesis || url.pathname.includes("/analyze/");
     const source = synthesis ? "evidence" : analysis ? "summary" : "context";
@@ -943,6 +947,7 @@ export class UserAgent extends DurableObject<Env> {
       const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId, demoReader:this.demoVisitor });
       if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
       headers.set("x-org-config-rev",String(entry.configRev));
+      if (knowledge && this.env.ORG_SINGLE !== "on" && !entry.knowledge) return fail("未启用企业检索",404);
       const routes=this.teamRoutes(entry);
       // Fetching a URL is an extraction request and consumes no model quota.
       if (synthesis) {
@@ -992,7 +997,7 @@ export class UserAgent extends DurableObject<Env> {
       const prior = saved?.context;
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
         return fail("对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。",409);
-      const ticket = !personal && (this.env.ORG_SINGLE==="on" || orgId===KNOWLEDGE_ID) ? await call<{day:string}>(stub,"/internal/start-team",{
+      const ticket = !personal && (this.env.ORG_SINGLE==="on" || entry.knowledge) ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
       }) : null;

@@ -119,6 +119,15 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         </div>
       )}
       {error && <p className="error-text">{error}</p>}
+      {mine.canInitializeKnowledge && <div className="org-example">
+        <div><strong>Ardelva Knowledge</strong>
+          <p className="hint">{t("建立十一个公共知识目录，成员默认只读。知识包由部署管理员离线安装。")}</p></div>
+        <button className="btn sm" disabled={busy} onClick={async () => {
+          if (await askConfirm(t("创建 Ardelva Knowledge 并成为所有者？单组织部署将使用唯一的组织名额。"))) {
+            await act(async () => { const { org } = await Orgs.knowledge(); load(); go("/org/" + org.id); });
+          }
+        }}>{t("创建知识组织")}</button>
+      </div>}
       {!mine.single && mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
         <div><strong>{t("体验团队协作")}</strong>
           <p className="hint">{t("用示例成员、会议纪要和表格了解团队空间。")}</p></div>
@@ -678,6 +687,9 @@ export function UsageTab({ info }: { info: OrgInfo }) {
 }
 
 const ACTIONS: Record<string, string> = {
+  "knowledge.external.confirm": "确认外部知识源授权",
+  "knowledge.publish": "发布知识源版本",
+  "knowledge.disable": "停用知识源",
   "space.table.publish": "发布表格快照",
   "space.cell": "修改单元格", "space.batch": "批量修改", "space.append": "批量新增",
   "space.addRow": "添加记录", "space.deleteRow": "删除记录", "space.restoreRow": "恢复记录",
