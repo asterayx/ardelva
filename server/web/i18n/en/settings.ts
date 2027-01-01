@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "默认（自动探测）": "Default (auto-detect)",
   "状态未知": "Unknown",
   "已加载": "Loaded",
   "未加载": "Not loaded",

@@ -4,12 +4,13 @@ import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, type LLMUsage, LLMError,
   effortOf, emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
-import { nearestEffort, sendableEffort } from "./effort";
+import { nearestEffort, EFFORT_CHOICES } from "./effort";
+import { effortIdentity } from "./detectEffort";
+
+// Retry hints are scoped to the actual key for non-interactive callers.
+const hints = new Map<string,{levels:string[];expires:number}>();
 
 /// OpenAI Chat Completions 格式客户端：OpenAI、Inkling（vLLM）、DeepSeek、OpenRouter、通义、Kimi 等
-/// 报错里说过只接受哪几档 reasoning_effort 的服务（地址 + 模型 → 接受的档位）。
-/// 已知的（Inkling）在 effort.ts 里写好，不用先被拒；这里只记其他服务，在内存里，进程重启后再被拒一次就又记上
-const learnedEffortLevels = new Map<string, string[]>();
 /// 报错里拒绝过 response_format 的服务（地址 + 模型 → 降级级别：schema 表示不支持 json_schema 退到 json_object；all 表示完全不传 response_format）
 const learnedResponseFormatFallback = new Map<string, "schema" | "all">();
 const OPENAI_SCHEMA_BUG_RE = /invalid schema for response_format|additionalProperties.*required|must have ['"]?additionalProperties|schema.*must be/i;
@@ -57,12 +58,11 @@ export class OpenAIClient implements LLMClient {
     const mistral = /^mistral-5-(flash|nano)$/.test(p.model) && rootBase(p) === "https://api.mistral.ai/v1";
     if (mistral && o.cacheKey) settings.prompt_cache_key = o.cacheKey;
     const effortKey = rootBase(p) + " " + p.model;
-    // 服务只接受某几档时直接换成最接近的一档，不先被拒（Inkling 不认 medium、none，以前每步白等 3–8 秒）
-    const requested = sendableEffort(p, effortOf(p, o));
-    const learned = learnedEffortLevels.get(effortKey);
-    const effort = requested && learned ? nearestEffort(requested, learned) : requested;
-    if (effort) settings.reasoning_effort = mistral
-      ? ({medium:"high", xhigh:"max"} as Record<string,string>)[effort] ?? effort : effort;
+    const requested = effortOf(p,o);
+    const scope = requested && !o.beforeSend ? await effortIdentity(p,providerHeaders(p,this.apiKey)) : null;
+    const hint = scope ? hints.get(scope) : undefined;
+    const effort = requested && hint && Date.now()<hint.expires ? nearestEffort(requested,hint.levels) : requested;
+    if (effort) settings.reasoning_effort = effort;
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
@@ -93,14 +93,18 @@ export class OpenAIClient implements LLMClient {
         break;
       } catch (error) {
         if (retryRound >= 3 || !(error instanceof LLMError) || (error.status !== 400 && error.status !== 422)) throw error;
-        // 1. 兼容服务只接受某几档 reasoning_effort：记下来换成最接近的一档重发
+        // 1. 兼容服务只接受某几档 reasoning_effort：本次请求换成最接近的一档重发
         const allowed = error.status === 400
           ? error.message.match(/reasoning_effort\s+should be one of\s*\[([^\]]+)\]/i)?.[1]
             .match(/["']([^"']+)["']/g)?.map((value) => value.slice(1, -1))
           : undefined;
         const retryEffort = effort && allowed?.length && !allowed.includes(effort) ? nearestEffort(effort, allowed) : null;
-        if (retryEffort && allowed?.includes(retryEffort) && body.reasoning_effort !== retryEffort) {
-          learnedEffortLevels.set(effortKey, allowed);
+        if (retryEffort && allowed && allowed.includes(retryEffort) && body.reasoning_effort !== retryEffort) {
+          if (!EFFORT_CHOICES.some(x=>x===retryEffort)) throw error;
+          if (scope) {
+            if (hints.size>=128) hints.delete(hints.keys().next().value!);
+            hints.set(scope,{levels:allowed,expires:Date.now()+300000});
+          }
           body.reasoning_effort = retryEffort;
           continue;
         }

@@ -29,6 +29,7 @@ import { probeDefault } from "./probeDefaults";
 import { serverDefaults, roleOf, type Role, type Plan } from "./serverDefaults";
 import { localEditError } from "./localPolicy";
 import { modelCatalog } from "./llm/catalog";
+import { detectEffort } from "./llm/detectEffort";
 import { EFFORT_CHOICES } from "./llm/effort";
 import { managedServices } from "./org/deployment";
 import type { ShareView } from "./shareContent";
@@ -2718,6 +2719,21 @@ export class UserAgent extends DurableObject<Env> {
     }
     if (seg[0] === "orgs") return this.orgsRoute(req, seg, url);
 
+    if (path === "/config/effort" && m === "POST") {
+      const selected = () => {
+        const c=this.store.config();
+        return c.providers.find(p=>p.id===c.selectedProviderID) ?? c.providers[0];
+      };
+      const p=selected();
+      if (!p || p.format!=="openai") return json({levels:[]});
+      const key=await this.secret("provider."+p.id);
+      const unchanged=()=>JSON.stringify(selected())===JSON.stringify(p);
+      if (!unchanged()) return fail("模型配置已更改",409);
+      const levels=await detectEffort(p,key,true);
+      if (!unchanged()) return fail("模型配置已更改",409);
+      return Response.json({providerId:p.id,model:p.model,levels:levels??null},
+        {headers:{"cache-control":"private, no-store"}});
+    }
     if (path === "/config") {
       if (m === "GET") return json(this.configState());
       if (m === "PUT") {

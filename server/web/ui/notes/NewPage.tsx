@@ -3,7 +3,7 @@ import {useOrganizationTemplates,type OrganizationTemplate} from "./Organization
 // 侧栏「＋ 新建」、⌥N、笔记页「新建页面」、页面树和缺失链接都打开这个框。
 // 父子关系由「上级」属性（本地链接）表示，和文件放在哪个文件夹无关；位置默认：链接里写的路径 > 模板类型的默认文件夹 > 当前页面所在的文件夹。
 import { t } from "../../lib/i18n";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Building2, CalendarDays, CornerLeftUp, File, FileText, FolderKanban, LayoutTemplate, PenLine, RotateCcw, Table2, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
 import { linkKey } from "../../../src/notes/paths";
@@ -11,6 +11,7 @@ import type { NoteSettings } from "../../../src/notes/template";
 import type { PageType } from "../../lib/pages";
 import { Modal } from "../common";
 import { templatesIn } from "./Templates";
+import { preparePageTemplates } from "./templateStartup";
 
 export interface NewPageInit {
   name: string;
@@ -41,6 +42,17 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   onDaily?: () => void;
 }) {
   const shared=useOrganizationTemplates();
+  const [attempt, retry] = useState(0);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  useEffect(() => {
+    let live = true;
+    setState("loading");
+    preparePageTemplates().then(
+      () => { if (live) setState("ready"); },
+      () => { if (live) setState("error"); },
+    );
+    return () => { live = false; };
+  }, [attempt]);
   const dailyTpl = `${settings.templateFolder}/${settings.dailyTemplate}.md`.toLowerCase();
   const tplName = (t: NoteMeta) => t.path.slice(settings.templateFolder.length + 1).replace(/\.md$/i, "");
   const templates = useMemo(() => {
@@ -58,12 +70,18 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   const folderFor = (t: NoteMeta | undefined) => init.linkDir ?? typeOfTpl(t)?.folder ?? init.dir;
 
   const [name, setName] = useState(init.name);
-  const [tplId, setTplId] = useState<string>(preset?.id ?? "");
-  const [folder, setFolder] = useState(() => folderFor(preset));
-  const [touched, setTouched] = useState(false);
+  // undefined follows the folder preset as the index arrives. An explicit
+  // blank page ("") and a typed destination must survive late responses.
+  const [picked, setTplId] = useState<string>();
+  const tplId = picked ?? preset?.id ?? "";
+  const tpl = templates.find((t) => t.id === tplId);
+  const [destination, setFolder] = useState<string>();
+  const folder = destination ?? folderFor(tpl);
   const [withParent, setWithParent] = useState(!!init.parent);
   const [busy, setBusy] = useState(false);
-  const tpl = templates.find((t) => t.id === tplId);
+  const blank = !tplId && (state === "ready" || picked === "");
+  const blocked = busy || !name.trim() || (state !== "ready" && picked === undefined)
+    || (!!tplId && !tpl && !shared.some(x => "org/" + x.id === tplId));
 
   const folders = useMemo(() => {
     const set = new Set<string>();
@@ -76,12 +94,8 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
     return k ? notes.filter((n) => n.kind === "md" && !n.deleted && linkKey(n.path) === k) : [];
   }, [name, notes]);
 
-  const pick = (id: string) => {
-    setTplId(id);
-    if (!touched) setFolder(folderFor(templates.find((t) => t.id === id)));
-  };
   const submit = async () => {
-    if (!name.trim() || busy) return;
+    if (blocked) return;
     setBusy(true);
     try {
       await onCreate({ dir: folder.trim().replace(/^\/+|\/+$/g, ""), name: name.trim(), template: tpl, shared:shared.find(x=>"org/"+x.id===tplId), parent: withParent && init.parent ? baseName(init.parent.path) : undefined });
@@ -91,19 +105,21 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   return (
     <Modal title={t("新建页面")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!name.trim() || busy} onClick={() => void submit()}>{t("新建")}</button>
+      <button className="btn primary" disabled={blocked} onClick={() => void submit()}>{t("新建")}</button>
     </>}>
       <div className="newpage">
+        {state === "loading" && <span role="status">{t("正在加载模板…")}</span>}
+        {state === "error" && <div role="alert">{t("模板加载失败，可选择已有模板或空白页。")} <button className="btn ghost" onClick={() => retry(n => n + 1)}>{t("立即重试")}</button></div>}
         <div className="newpage-types" role="radiogroup" aria-label={t("类型")}>
-          {onDaily && <button className="newpage-type" onClick={onDaily} title={t("打开今天的手帐（没有就按日记模板新建）")}><CalendarDays size={18} strokeWidth={1.6} />{t("今日手帐")}</button>}
+          {onDaily && <button className="newpage-type" disabled={state === "loading"} onClick={onDaily} title={t("打开今天的手帐（没有就按日记模板新建）")}><CalendarDays size={18} strokeWidth={1.6} />{t("今日手帐")}</button>}
           {templates.map((tp) => {
             const n = tplName(tp); const Icon = ICONS[n] ?? LayoutTemplate; const ty = typeOfTpl(tp);
-            return <button key={tp.id} role="radio" aria-checked={tplId === tp.id} className={`newpage-type ${tplId === tp.id ? "on" : ""}`} onClick={() => pick(tp.id)}
+            return <button key={tp.id} role="radio" aria-checked={tplId === tp.id} className={`newpage-type ${tplId === tp.id ? "on" : ""}`} onClick={() => setTplId(tp.id)}
               title={ty?.folder ? t("默认放在「{folder}」", { folder: ty.folder }) : undefined}><Icon size={18} strokeWidth={1.6} />{t(n)}</button>;
           })}
-          <button role="radio" aria-checked={!tplId} className={`newpage-type ${!tplId ? "on" : ""}`} onClick={() => pick("")}><File size={18} strokeWidth={1.6} />{t("空白页")}</button>
+          <button role="radio" aria-checked={blank} className={`newpage-type ${blank ? "on" : ""}`} onClick={() => setTplId("")}><File size={18} strokeWidth={1.6} />{t("空白页")}</button>
         </div>
-        {!!shared.length&&<select className="select" aria-label={t("组织模板")} value={tplId.startsWith("org/")?tplId:""} onChange={e=>pick(e.target.value)}>
+        {!!shared.length&&<select className="select" aria-label={t("组织模板")} value={tplId.startsWith("org/")?tplId:""} onChange={e=>setTplId(e.target.value)}>
           <option value="">{t("组织模板")}</option>
           {shared.map(x=><option key={x.id} value={"org/"+x.id}>{x.title}</option>)}
         </select>}
@@ -113,7 +129,7 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
           ? t("已经有同名页面「{path}」等 {n} 篇。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。", { path: same[0].path.replace(/\.md$/i, ""), n: same.length, name: name.trim() })
           : t("已经有同名页面「{path}」。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。", { path: same[0].path.replace(/\.md$/i, ""), name: name.trim() })}</p>}
         <label>{t("放在")}
-          <input className="input" list="newpage-folders" value={folder} placeholder={t("（最外层）")} onChange={(e) => { setFolder(e.target.value); setTouched(true); }}
+          <input className="input" list="newpage-folders" value={folder} placeholder={t("（最外层）")} onChange={(e) => setFolder(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
           <datalist id="newpage-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
         </label>

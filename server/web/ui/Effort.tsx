@@ -1,19 +1,22 @@
 // 输入框旁的思考强度选择：自动（服务器按问题判断）或手动固定一档。选择记在本机浏览器里，下次打开沿用。
-// 当前服务商不支持思考强度（没设 effort 的非推理模型）时不显示。
+// OpenAI 兼容接口只显示当前配置实际接受的档位。
 import { useEffect, useRef, useState } from "react";
 import { Brain, BrainCircuit, Check, ChevronDown, Gauge, Sparkles, Zap, type LucideIcon } from "lucide-react";
-import { API, type UserConfig } from "../lib/api";
+import { API, api, type UserConfig } from "../lib/api";
 import { useStore } from "../lib/store";
-import { effortChoices, effortSelectable, nearestEffort, type EffortChoiceValue } from "../../src/llm/effort";
+import { EFFORT_CHOICES, nearestEffort, type EffortChoiceValue } from "../../src/llm/effort";
 import { t } from "../lib/i18n";
 
 export type EffortChoice = "auto" | EffortChoiceValue;
 
 const effortOptions = (): { value: EffortChoice; label: string; hint: string; icon: LucideIcon }[] => [
   { value: "auto", label: t("自动"), hint: t("按问题自动选择，简单的少想、复杂的多想"), icon: Sparkles },
+  { value: "none", label: t("不思考"), hint: t("关闭推理"), icon: Zap },
+  { value: "minimal", label: t("极简"), hint: t("最低推理强度"), icon: Zap },
   { value: "low", label: t("快速"), hint: t("少思考，回答最快"), icon: Zap },
   { value: "medium", label: t("均衡"), hint: t("适度思考"), icon: Gauge },
   { value: "high", label: t("深度思考"), hint: t("复杂任务，想得更久更周全"), icon: Brain },
+  { value: "xhigh", label: t("超深思考"), hint: t("提高推理强度"), icon: BrainCircuit },
   { value: "max", label: t("最深思考"), hint: t("最难的任务，想得最久"), icon: BrainCircuit },
 ];
 
@@ -27,21 +30,39 @@ export function useEffortChoice(): [EffortChoice, (v: EffortChoice) => void] {
   return [v, (x) => { setV(x); localStorage.setItem(KEY, x); }];
 }
 
-/// 当前选中的服务商可选的档位（不含「自动」）；不支持思考强度时为 null（配置变化时重新读取）。
-/// Inkling 是 low / high / max，其他是 low / medium / high（见 llm/effort.ts 的 effortChoices）
+// Only advertise validated levels for the active OpenAI-compatible provider.
 export function useEffortChoices(): readonly EffortChoiceValue[] | null {
   const version = useStore((s) => s.configVersion);
   const [choices, setChoices] = useState<readonly EffortChoiceValue[] | null>(null);
   useEffect(() => {
-    API.config().then((c) => {
-      const p = selectedProvider(c.config);
-      setChoices(p && effortSelectable(p) ? effortChoices(p) : null);
-    }).catch(() => undefined);
+    let closed=false;
+    let timer:number;
+    setChoices(null);
+    async function update() {
+      let wait=300000;
+      try {
+        const p=selectedProvider((await API.config()).config);
+        if (closed) return;
+        if (!p) {setChoices(null);return;}
+        if (p.format!=="openai") {
+          setChoices(p.effort?["low","medium","high"]:null);
+          return;
+        }
+        const caps = await api<{ providerId?: string; model?: string; levels: string[] | null }>("POST", "/config/effort", {});
+        if (closed) return;
+        if (caps.providerId!==p.id || caps.model!==p.model) {setChoices(null);return;}
+        if (!caps.levels) wait=65000;
+        const levels=EFFORT_CHOICES.filter(v=>caps.levels?.includes(v));
+        setChoices(levels.length>0?levels:null);
+      } catch {if(!closed)setChoices(null); wait=65000;}
+      finally {if(!closed)timer=window.setTimeout(update,wait);}
+    }
+    void update();
+    return ()=>{closed=true;window.clearTimeout(timer);};
   }, [version]);
   return choices;
 }
 
-/// 这台浏览器记的档位换成当前服务商有的一档（换了服务商后，比如 Inkling 上的「均衡」按「深度思考」）
 export function effortFor(value: EffortChoice, choices: readonly EffortChoiceValue[] | null): EffortChoice {
   return value === "auto" || !choices ? value : nearestEffort(value, choices) as EffortChoiceValue;
 }

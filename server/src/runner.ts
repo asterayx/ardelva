@@ -17,6 +17,7 @@ import type {
 import { newMessage } from "./types";
 import type { Store } from "./store";
 import { type AttachmentCache, LLMError, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
+import { detectEffort } from "./llm/detectEffort";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { restricted } from "./org/overlay";
@@ -678,6 +679,10 @@ export class Runner {
     if (!provider) { this.note(convId, "请先在设置 → 模型服务商中添加服务商。", "error", true); return this.finish(convId, "error", "没有服务商"); }
     if (!provider.model) { this.note(convId, `服务商「${provider.name}」还没有填写模型 ID。`, "error", true); return this.finish(convId, "error", "没有模型 ID"); }
     const snapshot = this.modelRoute(provider);
+    // Cache lookup only. Do not issue capability requests from scheduled or background tasks.
+    const detected = provider.format==="openai"
+      ? await detectEffort(provider,await this.h.secret("provider."+provider.id),false)
+      : undefined;
     const client = llmClient(provider, "");
     const maxSteps = effectiveMaxSteps(this.config.settings.maxSteps);
     const checkRoute = async (headers: Headers) => {
@@ -828,7 +833,7 @@ export class Runner {
       this.setStatus(run, "思考中…");
       const effort = resolveEffort(provider,
         () => classifyEffort({ text: trig?.text ?? "", attachments: trig?.attachments, scheduled: trig?.origin === "scheduled" }),
-        trig?.effort);
+        trig?.effort, detected);
 
       if (pinned && trigger?.context && stepNo===1) this.checkedSource(run!, trigger.context);
       const placeholder = newMessage("assistant", { sourceFormat: provider.format });

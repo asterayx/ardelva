@@ -5,11 +5,52 @@ import { firefox, webkit } from "playwright";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
 // This suite injects HTTP failures into the legacy server-side todo API.
-const dev = await startDevServer(18775, "embed-test-token", {}, "PERSONAL_STORAGE=server\n");
+const dev = await startDevServer(18775, "embed-test-token", { "first-library-token": "first-library" }, "PERSONAL_STORAGE=server\n");
 let browser;
 try {
   const engine = process.env.WEB_ENGINE ?? "chromium";
   browser = engine === "chromium" ? await launchBrowser() : await ({ firefox, webkit })[engine].launch();
+  // The first creation dialog can open before the personal templates have arrived.
+  // Hold the seed response across Enter, then verify the actual saved Markdown.
+  const first = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
+  const seed = Promise.withResolvers();
+  let attempts = 0;
+  await first.route("**/api/notes/seed-templates", async route => {
+    attempts++;
+    await seed.promise;
+    await route.continue();
+  });
+  await first.goto(dev.base + "/notes");
+  await first.getByPlaceholder("访问令牌").fill("first-library-token");
+  await first.getByRole("button", { name: "进入", exact: true }).click();
+  const side = first.locator(".sidebar");
+  await side.locator(".conn a[href='/settings']").waitFor();
+  assert.equal(await side.locator("a[href='/settings']").count(), 1);
+  assert.equal(await side.locator(".conn-account").innerText(), "first-library");
+  assert.ok(await side.locator(".conn").evaluate(row => {
+    const boxes = Array.from(row.children, c => c.getBoundingClientRect());
+    return boxes.every(b => Math.abs(b.top + b.height / 2 - (boxes[0].top + boxes[0].height / 2)) < 2)
+      && row.scrollWidth <= row.clientWidth + 1;
+  }));
+  await first.keyboard.press("Alt+n");
+  const title = first.locator(".newpage input").first();
+  await title.fill("首次建文");
+  await title.press("Enter");
+  assert.ok(await first.getByRole("dialog").getByRole("button", {name: "新建", exact: true}).isDisabled());
+  seed.resolve();
+  await first.getByRole("radio", {name: "文档", exact: true}).click();
+  const saved = first.waitForResponse(r => r.url().endsWith("/api/notes/file") && r.request().method() === "PUT");
+  await title.press("Enter");
+  const response = await saved;
+  assert.equal(response.status(), 200);
+  const body = response.request().postDataJSON();
+  assert.match(body.content, /type: 文档/);
+  assert.match(body.content, /# 首次建文/);
+  assert.match(body.content, /## 背景/);
+  assert.equal(attempts, 1);
+  await first.close();
+  console.log("✓ 个人库首次建文等待模板并保存文档正文，设置和账号同排");
+
   const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 320, height: 568 }, hasTouch: true });
   page.setDefaultTimeout(30000);
   const errors = [];
