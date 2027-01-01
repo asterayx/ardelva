@@ -11,6 +11,61 @@ from install import checked, digest, encode, batches
 
 
 class KnowledgePackage(unittest.TestCase):
+    def test_personal_scripts(self):
+        from personal.P08.run import HEX, calculate, change, najia
+        from personal.P09.run import calculate as scan
+        from personal.P10.run import calculate as trip
+        from personal.P11.run import calculate as meal
+
+        self.assertEqual(len(set(HEX)), 64)
+        for bits in HEX:
+            chart = najia(bits)
+            self.assertEqual(abs(chart["shi"] - chart["ying"]), 3)
+            self.assertEqual(len(chart["chart"]), 6)
+            for dest in HEX:
+                self.assertEqual(change(bits, [i + 1 for i in range(6) if bits[i] != dest[i]]), dest)
+        self.assertEqual(calculate({"mode": "zhouyi", "lines": [9] * 6})["special"], "用九")
+        self.assertEqual(calculate({"mode": "najia", "lines": [7] * 6, "date": "2024-02-10"})["day"], "甲辰")
+        self.assertEqual(calculate({"mode": "meihua", "numbers": [8, 8]})["moving"], [4])
+        with self.assertRaises(ValueError):
+            calculate({"mode": "yilin", "lines": [0] * 6})
+        self.assertEqual(scan(dict(text="明月", quote="月明"))["offset"], -1)
+        self.assertEqual(scan(dict(text="明月", tones=["平仄"], pattern=["中平"]))["mismatches"], [[1, 2]])
+        self.assertEqual(trip(dict(mode="distance", points=[[0, 0], [0, 1]]))["km"], 111.2)
+        with self.assertRaises(ValueError):
+            trip(dict(mode="time", instant="2026-01-01", zones=[]))
+        food = dict(item="protein", unit="g", grams=200, per100=10, wastePercent=25)
+        result = meal(dict(mode="nutrients", rows=[food, dict(food, per100=None)]))[0]
+        self.assertEqual(result["knownSubtotal"], "15")
+        self.assertIsNone(result["total"])
+        self.assertEqual(result["missingRows"], [1])
+        self.assertEqual(
+            meal(dict(mode="shopping", rows=[dict(item="米", unit="g", quantity=20)], stock={"米/g": 30}))[0][
+                "total"
+            ],
+            "0",
+        )
+        with self.assertRaises(ValueError):
+            meal(dict(mode="nutrients", rows=[dict(food, wastePercent=101)]))
+
+    def test_personal_assets(self):
+        from personal import ROOT
+        from personal.skills import CONFIG, companions
+        from types import SimpleNamespace
+
+        for code, n in zip(("P08", "P09", "P10", "P11"), (4, 7, 7, 8)):
+            notes = {}
+            tables = [dict(name=line.split("|")[3]) for line in CONFIG[code].splitlines()]
+            companions(SimpleNamespace(id=code, prefix="test/", tables=tables, note=notes.__setitem__))
+            roots = [p.removesuffix("SKILL.md") for p in notes if p.endswith("/SKILL.md")]
+            self.assertEqual(len(roots), n)
+            for root in roots:
+                for f in ("scripts/run.py", "references.md", "template.md"):
+                    self.assertTrue(notes[root + f])
+            for name, url in json.loads((ROOT / code / "sources.json").read_text()).items():
+                self.assertEqual(Path(name).name, name)
+                self.assertTrue(url.startswith("https://"))
+
     def test_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

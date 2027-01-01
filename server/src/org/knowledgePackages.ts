@@ -22,7 +22,24 @@ export function initializeKnowledge(db: SqlStorage, spaces: Spaces, actor: strin
     CREATE TABLE knowledge_parts(source TEXT, actor TEXT, part INTEGER, hash TEXT, payload TEXT,
       PRIMARY KEY(source,actor,part));
   `);
+  ensureCatalog(db, spaces, actor, space);
+  return space;
+}
+
+// Keep stable paths and existing edits when upgrading a seven-pack organization.
+function ensureCatalog(db: SqlStorage, spaces: Spaces, actor: string, space: string) {
+  const create = (title: string, text: string) => {
+    if (
+      !db.exec("SELECT 1 FROM space_items WHERE space=? AND title=? COLLATE NOCASE", space, title).toArray()
+        .length
+    )
+      spaces.run(actor, "POST", ["spaces", space, "create"], { kind: "note", title, text });
+  };
+  const lines = ["# Ardelva Knowledge"];
   for (const c of catalog.categories) {
+    if (c.id === "01") lines.push("## Professional Intelligence · 专业工作智能");
+    if (c.id === "08") lines.push("## Personal Intelligence · 个人生活智能");
+    lines.push("- [[" + directory(c.id) + "/README.md|" + c.id + " " + c.zh + " · " + c.name + "]]");
     const sources = catalog.sources.filter((s) => s.category === c.id);
     const text = [
       "# " + c.name + " · " + c.zh,
@@ -33,13 +50,16 @@ export function initializeKnowledge(db: SqlStorage, spaces: Spaces, actor: strin
       ...c.prompts.map((p) => "- " + p),
       "请注明原始出处、版本、统计口径和缺失项，将结果保存到个人库。",
     ].join("\n\n");
-    spaces.run(actor, "POST", ["spaces", space, "create"], {
-      kind: "note",
-      title: directory(c.id) + "/README.md",
-      text,
-    });
+    create(directory(c.id) + "/README.md", text);
   }
-  return space;
+  create(
+    "Ardelva Knowledge.md",
+    [
+      ...lines,
+      "## Skills · Templates",
+      "共享技能与模板由管理员安装维护。个人问题、记录和生成成果请保存至个人库。",
+    ].join("\n\n"),
+  );
 }
 
 async function sha256(input: string | Uint8Array) {
@@ -65,7 +85,7 @@ async function validate(asset: Asset) {
   check(
     asset.revision !== undefined
       ? asset.revision === asset.hash && asset.text === undefined
-      : path.endsWith(".md") &&
+      : (path.endsWith(".md") || /^Skills\/p\d{2}-[a-z0-9-]+\/scripts\/run\.py$/.test(path)) &&
           typeof asset.text === "string" &&
           asset.text.length <= 250000 &&
           asset.hash === (await sha256(asset.text)),
@@ -92,8 +112,9 @@ export async function knowledgeRequest(
   verify();
   const db = storage.sql;
   if (method === "GET" && !segments.length) {
-    const sources = catalog.sources.map(({ id, install_mode, terms, notice, source_url }) => ({
+    const sources = catalog.sources.map(({ id, category, install_mode, terms, notice, source_url }) => ({
       id,
+      category,
       mode: install_mode ?? "bundled",
       terms,
       notice,
@@ -254,7 +275,19 @@ export async function knowledgeRequest(
       "版本已变化",
       409,
     );
+    if (!disable) ensureCatalog(db, spaces, actor, space);
     const prefix = directory(source.category) + "/" + id + "/";
+    const titleFor = (path: string) => {
+      if (id.startsWith("P") && /^(Skills|Templates)\//.test(path)) {
+        check(
+          path.startsWith("Skills/p" + source.category + "-") || path.startsWith("Templates/" + id + "/"),
+          "共享路径与来源不符",
+          400,
+        );
+        return path;
+      }
+      return prefix + path;
+    };
     const seen = new Set<string>();
     const write = (action: string, target: string, body: Form, snapshot?: Snapshot, file?: ObjectFile) =>
       spaces.run(
@@ -278,7 +311,7 @@ export async function knowledgeRequest(
         )
         .toArray()[0];
       check(
-        row && row.rev === a.rev && !row.deleted === !!a.active && row.title === prefix + a.path,
+        row && row.rev === a.rev && !row.deleted === !!a.active && row.title === titleFor(a.path),
         "管理员已修改资料，请先核对版本",
         409,
       );
@@ -286,7 +319,7 @@ export async function knowledgeRequest(
     }
     let changed = 0;
     for (const a of entries()) {
-      const title = prefix + a.path;
+      const title = titleFor(a.path);
       check(!seen.has(title.toLowerCase()), "重复文件", 409);
       seen.add(title.toLowerCase());
       const prior = db
@@ -338,7 +371,7 @@ export async function knowledgeRequest(
     for (const prior of db
       .exec<Installed>("SELECT * FROM knowledge_assets WHERE source=? AND active=1", id)
       .toArray()) {
-      if (seen.has((prefix + prior.path).toLowerCase())) continue;
+      if (seen.has(titleFor(prior.path).toLowerCase())) continue;
       write("delete", prior.item, { rev: current(prior) });
       db.exec("UPDATE knowledge_assets SET active=0,rev=rev+1 WHERE item=?", prior.item);
       changed++;

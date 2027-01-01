@@ -106,6 +106,11 @@ def links(id):
 
 
 def acquire(id, raw):
+    if id.startswith("P"):
+        urls = json.loads((HERE / "personal" / id / "sources.json").read_text())
+        for name, url in urls.items():
+            fetch(url, raw / id / name)
+        return
     if id in ("T02", "T03"):
         return sec_download(id, raw / id)
     if id not in ("M03", "M05", "M06", "M10", "M11"):

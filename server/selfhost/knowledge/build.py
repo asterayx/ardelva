@@ -141,6 +141,12 @@ class Package:
             redistribution_status="reviewed" if self.id not in EXTERNAL else "quarantined",
             excluded=self.excluded,
         )
+        if self.id.startswith("P"):
+            meta.update(
+                package_bytes=sum((self.folder / k).stat().st_size for k in files),
+                dependencies=["analytical-tables", "company-skills", "python-3.11"],
+                skills=[n for n in files if n.endswith("/SKILL.md")],
+            )
         if basis and self.id in EXTERNAL:
             meta["internal_basis"] = basis
         # Status is part of the pinned manifest. No new inputs inherit a review.
@@ -180,7 +186,11 @@ def build(id, raw, out, approvals, through_fy, basis=None):
         license_text = (
             "Creative Commons Attribution 4.0 International https://creativecommons.org/licenses/by/4.0/"
         )
-        if id == "T01":
+        if id.startswith("P"):
+            from personal import assemble
+
+            inputs, revision, license_text = assemble(pkg, raw / id)
+        elif id == "T01":
             pkg.retail(archive)
         elif id == "T04":
             import wdi
@@ -217,11 +227,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--only", nargs="+", choices=SOURCES, default=[s for s in SOURCES if s not in EXTERNAL]
     )
+    parser.add_argument("--pack", choices=[c["id"] for c in CATALOG["categories"]])
     parser.add_argument("--through-fy", type=int, default=2026)
     parser.add_argument("--approvals", type=Path, default=HERE / "approved.json")
     args = parser.parse_args()
     failed = []
     for id in args.only:
+        if args.pack and SOURCES[id]["category"] != args.pack:
+            continue
         try:
             if id in EXTERNAL and args.action == "fetch":
                 raise ValueError("use external.py prepare after checking terms")

@@ -1,5 +1,7 @@
 # Ardelva Knowledge 部署与维护
 
+新版请先看[第二阶段 11 包的部署、来源、验收与运行限制](ardelva-knowledge-phase2.md)。下文首版统计仅涉及原 7 个专业包。
+
 先阅读[私有部署](../server/selfhost/README.md)、[架构](architecture/ardelva-knowledge.md)及[许可清单](ardelva-knowledge-sources.md)。命令从仓库 server 目录执行。离线安装只需 Python 3.11+ 标准库，构建需额外依赖。安装包、备份、原料、日志和审批文件放在仓库外，限制写权限。
 
 ## 准备实例
@@ -43,7 +45,7 @@ python3 -B "$K/install.py" status --org "$ORG"
 
 ## 离线安装
 
-只从授权渠道接收可信制品。先对照[验收记录](ardelva-knowledge-acceptance.md)的归档摘要，在空目录解包。当前制品直接包含 13 个版本目录。安装器需要与运行实例相同的 state 卷和写权限，容器环境按同一映射路径、同一服务用户执行。不要把测试卷指到客户环境。
+只从授权渠道接收可信制品。先对照[验收记录](ardelva-knowledge-acceptance.md)的归档摘要，在空目录解包。首版归档直接包含 13 个版本目录。安装器需要与运行实例相同的 state 卷和写权限，容器环境按同一映射路径、同一服务用户执行。不要把测试卷指到客户环境。
 
 ```sh
 BUNDLE=/srv/inbox/ardelva-knowledge-2027-01-01.tar.gz
@@ -122,7 +124,7 @@ python3 -B "$K/build.py" fetch "$RAW" --only M02 T01
 python3 -B "$K/build.py" build "$RAW" --out "$OUT" --only M02 T01
 ```
 
-省略 --only 只处理 13 个常规来源，单一失败不会跳过后续来源。普通 fetch 拒绝 M05 和 M11，请使用上面的独立流程。缓存和隔离目录不进入发布制品。SEC 截止财年默认为 2026，新披露后显式指定 --through-fy。启用新版本前按以下步骤操作。
+省略 --only 会处理全部 17 个离线来源，包括 4 个个人包，单一失败不会跳过后续来源。普通 fetch 拒绝 M05 和 M11，请使用上面的独立流程。缓存和隔离目录不进入发布制品。SEC 截止财年默认为 2026，新披露后显式指定 --through-fy。启用新版本前按以下步骤操作。
 
 1. 核对来源、版本、哈希、许可、第三方权利、署名、特殊访问限制。检查下载错误、manifest.excluded、章节、视图引用、表行数、单位和差异。任何缺失都可能在目标版本删除旧项目。不得批准未经核实的删减。
 2. 新输入默认 pending-verification。独立审核人员确认**该份具体内容**后，将构建输出 proposed reviewed digest 对应的完整 SHA-256 加入受保护的审批 JSON，结构参照 approved.json。保留可回滚旧摘要。该值是将状态改为 reviewed 后、键排序的紧凑 UTF-8 JSON 加一个换行的摘要。只信任与包分开维护的审批记录，不能从收到的包读取批准清单。

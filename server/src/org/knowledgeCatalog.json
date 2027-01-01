@@ -86,6 +86,54 @@
         "制定软件工程质量规范。",
         "设计可复现的工程验证实验。"
       ]
+    },
+    {
+      "id": "08",
+      "name": "I Ching & Divination",
+      "zh": "易学占筮",
+      "prompts": [
+        "检索乾卦初九原文",
+        "复算六爻动变",
+        "核对纳甲世应",
+        "按数起梅花卦",
+        "查找本卦与之卦的林辞"
+      ]
+    },
+    {
+      "id": "09",
+      "name": "Chinese Literature",
+      "zh": "中国古典文学",
+      "prompts": [
+        "按作者核对唐诗",
+        "追溯典故",
+        "查词并列出备选名",
+        "对照古籍注疏",
+        "检查五言句式"
+      ]
+    },
+    {
+      "id": "10",
+      "name": "Geography & Travel",
+      "zh": "地理与旅行",
+      "prompts": [
+        "按国家查找城市",
+        "对照中英文旅行指南",
+        "筛选人文景点",
+        "核对时区",
+        "编制分币种预算"
+      ]
+    },
+    {
+      "id": "11",
+      "name": "Nutrition & Personal Life",
+      "zh": "食品营养与生活管理",
+      "prompts": [
+        "核对每百克含量",
+        "按可食重量计算营养",
+        "换算家庭份量",
+        "汇总采购开销",
+        "按周记录缺失项"
+      ]
     }
   ],
   "sources": [
@@ -295,6 +343,58 @@
         "https://learn.microsoft.com/en-us/legal/termsofuse"
       ],
       "notice": "Microsoft Learn 通用条款不足以授权企业内网复制、转换或共享图片。须有明确覆盖所选文章和图示的专项许可或书面授权。"
+    },
+    {
+      "id": "P08",
+      "category": "08",
+      "name": "I Ching & Divination",
+      "format": "mixed",
+      "source_url": "https://www.kanripo.org/",
+      "license": "CC BY-SA 4.0 (Kanseki Repository, Wikisource)",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "P09",
+      "category": "09",
+      "name": "Chinese Literature",
+      "format": "mixed",
+      "source_url": "https://github.com/chinese-poetry/chinese-poetry",
+      "license": "MIT (poetry), CC BY-SA 4.0 (Kanseki, CC-CEDICT)",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "P10",
+      "category": "10",
+      "name": "Geography & Travel",
+      "format": "mixed",
+      "source_url": "https://www.wikivoyage.org/",
+      "license": "CC BY-SA 4.0 (Wikivoyage), CC BY 4.0 (GeoNames), CC0 (Wikidata)",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
+    },
+    {
+      "id": "P11",
+      "category": "11",
+      "name": "Nutrition & Personal Life",
+      "format": "mixed",
+      "source_url": "https://fdc.nal.usda.gov/download-datasets/",
+      "license": "CC0 1.0 (USDA), Open Government Data License Taiwan 1.0",
+      "download": null,
+      "source_revision": null,
+      "retrieved_at": null,
+      "content_hash": null,
+      "redistribution_status": "pending-verification"
     }
   ]
 }

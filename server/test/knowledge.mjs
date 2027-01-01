@@ -22,7 +22,9 @@ const model = createServer(async (req, res) => {
   if (req.url.endsWith("/embeddings"))
     return res.end(JSON.stringify({ data: data.input.map((_, index) => ({ index, embedding: [1, 0] })) }));
   if (req.url.endsWith("/rerank"))
-    return res.end(JSON.stringify({ results: data.documents.map((_, index) => ({ index, relevance_score: 1 })) }));
+    return res.end(
+      JSON.stringify({ results: data.documents.map((_, index) => ({ index, relevance_score: 1 })) }),
+    );
   res.end(
     JSON.stringify({
       choices: [{ message: { role: "assistant", content: "授权资料" }, finish_reason: "stop" }],
@@ -59,7 +61,7 @@ try {
     k = o + "/knowledge";
   assert.equal((await get("owner", o)).policies.teamPersonalApi, "off");
   const { space, sources } = await get("owner", k);
-  assert.equal(sources.length, 15);
+  assert.equal(sources.length, 19);
   assert.ok(!(await get("owner", "/orgs")).canInitializeKnowledge);
   await post("owner", k + "/M05/part", {}, 403);
   await post("owner", k + "/M04/part", { part: 0, payload: "[" }, 400);
@@ -77,7 +79,7 @@ try {
   await get("c", p, 404);
   const room = await get("a", p);
   assert.equal(room.role, "reader");
-  assert.equal(room.items.filter((i) => i.title.endsWith("/README.md")).length, 7);
+  assert.equal(room.items.filter((i) => i.title.endsWith("/README.md")).length, 11);
   await get("a", k, 403);
   await post("a", k + "/M04/part", {}, 403);
   await post("b", k + "/M04/publish", {}, 403);
@@ -169,12 +171,17 @@ try {
   assert.equal((await get("a", detail)).text, entries[0].text);
   assert.equal((await get("a", detail)).rev, 1);
   assert.ok((await post("a", p + "/search", { query: "供应商" })).some((i) => i.id === doc.id));
-  for (const op of ["save", "delete"]) await post("a", p + "/" + op + "/" + doc.id, { rev: 1, text: "x" }, 403);
+  for (const op of ["save", "delete"])
+    await post("a", p + "/" + op + "/" + doc.id, { rev: 1, text: "x" }, 403);
   await post("a", p + "/addRow/" + sheet.id, {}, 403);
   await post("a", p + "/publishSnapshot/" + sheet.id, { revision: table }, 403);
   assert.equal(
-    (await post("b", p + "/analytics/" + sheet.id, { kind: "aggregate", metrics: [{ fn: "count", id: "n" }] }))
-      .matched,
+    (
+      await post("b", p + "/analytics/" + sheet.id, {
+        kind: "aggregate",
+        metrics: [{ fn: "count", id: "n" }],
+      })
+    ).matched,
     1000,
   );
   await call("a", "PUT", "/notes/file", { path: "report.md", baseRev: 0, content: "个人成果" });
@@ -284,8 +291,41 @@ try {
     ],
   };
   const expected = (await managed.api("POST", base + "analytics/" + id, sum)).rows[0];
+  const route = o + "/knowledge/P08";
+  const root = "Skills/p08-test/";
+  const marker = "sample_for_company_skill";
+  const payload = JSON.stringify([
+    note(root + "SKILL.md", "---\nname: 测试技能\ndescription: 测试\n---\n读取 scripts/run.py"),
+    note(root + "scripts/run.py", "print('" + marker + "')"),
+    note("Templates/P08/test.md", "copy to personal library"),
+  ]);
+  const { hash: part } = await managed.api("POST", route + "/part", { part: 0, payload });
+  const version = hash(part);
+  await managed.api("POST", route + "/publish", { parts: [part], version, previous: null, enabled: 0 });
+  const entries = async () => {
+    const response = await fetch(managed.base + "/api" + o + "/spaces/" + space, {
+      headers: { authorization: "Bearer member" },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).items;
+  };
+  const skill = (await entries()).find((item) => item.title === root + "SKILL.md");
+  assert.ok(skill);
   const { checkAgent } = await import("./analytics-agent.mjs");
-  await checkAgent(managed, { org: org.id, space, id, revision, sum, expected, managed: true });
+  await checkAgent(managed, {
+    org: org.id,
+    space,
+    id,
+    revision,
+    sum,
+    expected,
+    managed: true,
+    skills: [{ id: skill.id, marker }],
+  });
+  await managed.api("POST", route + "/disable", { version, previous: version, enabled: 1 });
+  assert.ok(
+    !(await entries()).some((item) => item.title.startsWith(root) || item.title.startsWith("Templates/P08/")),
+  );
 } finally {
   await managed.stop();
 }

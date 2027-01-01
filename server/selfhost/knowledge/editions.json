@@ -144,6 +144,116 @@
     "source_revision": "0010eae2156a17519dcf07383f20462dc58a71bacd36c2a4e89ae5986380336f",
     "source_url": "https://learn.microsoft.com/azure/architecture/"
   },
+  "P08": {
+    "category": "08",
+    "content_hash": "ab1f9727e6362eb9ac041dc271806e338d3d823c2ccf45567521b9c686a58c4a",
+    "dependencies": [
+      "analytical-tables",
+      "company-skills",
+      "python-3.11"
+    ],
+    "download": null,
+    "format": "mixed",
+    "id": "P08",
+    "license": "CC BY-SA 4.0 (Kanseki Repository, Wikisource)",
+    "name": "I Ching & Divination",
+    "package_bytes": 6800788,
+    "redistribution_status": "reviewed",
+    "retrieved_at": "2027-01-01T10:51:22.027056+00:00",
+    "skills": [
+      "Skills/p08-meihua/SKILL.md",
+      "Skills/p08-yilin/SKILL.md",
+      "Skills/p08-zhouyi/SKILL.md",
+      "Skills/p08-najia/SKILL.md"
+    ],
+    "source_revision": "ab1f9727e6362eb9ac041dc271806e338d3d823c2ccf45567521b9c686a58c4a",
+    "source_url": "https://www.kanripo.org/"
+  },
+  "P09": {
+    "category": "09",
+    "content_hash": "f3ba5a22e1906ec1d4199c7ae08010ddbdce801ee6a7e657c3d5084da879f924",
+    "dependencies": [
+      "analytical-tables",
+      "company-skills",
+      "python-3.11"
+    ],
+    "download": null,
+    "format": "mixed",
+    "id": "P09",
+    "license": "MIT (poetry), CC BY-SA 4.0 (Kanseki, CC-CEDICT)",
+    "name": "Chinese Literature",
+    "package_bytes": 227219624,
+    "redistribution_status": "reviewed",
+    "retrieved_at": "2027-01-01T10:44:41.157241+00:00",
+    "skills": [
+      "Skills/p09-name/SKILL.md",
+      "Skills/p09-study/SKILL.md",
+      "Skills/p09-read/SKILL.md",
+      "Skills/p09-allusion/SKILL.md",
+      "Skills/p09-poetry/SKILL.md",
+      "Skills/p09-comment/SKILL.md",
+      "Skills/p09-meter/SKILL.md"
+    ],
+    "source_revision": "f3ba5a22e1906ec1d4199c7ae08010ddbdce801ee6a7e657c3d5084da879f924",
+    "source_url": "https://github.com/chinese-poetry/chinese-poetry"
+  },
+  "P10": {
+    "category": "10",
+    "content_hash": "7a5a4f1be8aec8ef25857688f52fc9e73c257dd8bdef4b9e18187550aa946e2d",
+    "dependencies": [
+      "analytical-tables",
+      "company-skills",
+      "python-3.11"
+    ],
+    "download": null,
+    "format": "mixed",
+    "id": "P10",
+    "license": "CC BY-SA 4.0 (Wikivoyage), CC BY 4.0 (GeoNames), CC0 (Wikidata)",
+    "name": "Geography & Travel",
+    "package_bytes": 442707797,
+    "redistribution_status": "reviewed",
+    "retrieved_at": "2027-01-01T10:54:52.856144+00:00",
+    "skills": [
+      "Skills/p10-heritage/SKILL.md",
+      "Skills/p10-culture/SKILL.md",
+      "Skills/p10-drive/SKILL.md",
+      "Skills/p10-plan/SKILL.md",
+      "Skills/p10-business/SKILL.md",
+      "Skills/p10-budget/SKILL.md",
+      "Skills/p10-journal/SKILL.md"
+    ],
+    "source_revision": "7a5a4f1be8aec8ef25857688f52fc9e73c257dd8bdef4b9e18187550aa946e2d",
+    "source_url": "https://www.wikivoyage.org/"
+  },
+  "P11": {
+    "category": "11",
+    "content_hash": "240436407e8d1123a4b2b41f64a6c9d858e050c8127c40986b6fc3a5df10cc00",
+    "dependencies": [
+      "analytical-tables",
+      "company-skills",
+      "python-3.11"
+    ],
+    "download": null,
+    "format": "mixed",
+    "id": "P11",
+    "license": "CC0 1.0 (USDA), Open Government Data License Taiwan 1.0",
+    "name": "Nutrition & Personal Life",
+    "package_bytes": 98213580,
+    "redistribution_status": "reviewed",
+    "retrieved_at": "2027-01-01T10:45:03.585057+00:00",
+    "skills": [
+      "Skills/p11-shopping/SKILL.md",
+      "Skills/p11-compare/SKILL.md",
+      "Skills/p11-cost/SKILL.md",
+      "Skills/p11-week/SKILL.md",
+      "Skills/p11-diary/SKILL.md",
+      "Skills/p11-report/SKILL.md",
+      "Skills/p11-recipe/SKILL.md",
+      "Skills/p11-daily/SKILL.md"
+    ],
+    "source_revision": "240436407e8d1123a4b2b41f64a6c9d858e050c8127c40986b6fc3a5df10cc00",
+    "source_url": "https://fdc.nal.usda.gov/download-datasets/"
+  },
   "T01": {
     "category": "04",
     "content_hash": "c9aca99f4fd391131554708be7f9d8828a54d5af60ec4e9f2474fcfdfa25f8c9",

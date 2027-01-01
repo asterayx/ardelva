@@ -1,5 +1,7 @@
 # Ardelva Knowledge 来源与许可审查
 
+新版请先看[第二阶段 11 包的部署、来源、验收与运行限制](ardelva-knowledge-phase2.md)。下文首版统计仅涉及原 7 个专业包。
+
 审查对象为构建机 UTC 2027-01-01 留存的首版选集。逐源记录见 [editions.json](../server/selfhost/knowledge/editions.json)，含实际获取时间（缓存文件最后写入时间）、原料清单摘要、版本和处置。原料清单以文件名和 SHA-256 的规范 JSON 求摘要，仓库另记提交。SEC 原 ZIP 的 SHA-256 和字节数在各包 Source Index 中。安装核验以独立 [approved.json](../server/selfhost/knowledge/approved.json) 中的完整 manifest SHA-256 为准。
 
 **范围**　reviewed 表示按下列许可选择了具体版本和内容。没有为上游所有第三方材料背书，也没有获得额外商业许可。首次对外分发前应逐项复核例外、数据保护及目标地区要求。本次仅交付本地验收制品。M05、M11 与商业制品隔离，无离线批准摘要。客户有内部使用依据时可[独立获取与安装](ardelva-knowledge-deployment.md#可选的官网直连安装)。外部引用、网页、图标、商标、品牌背书及被链接作品均不授予随包使用权。

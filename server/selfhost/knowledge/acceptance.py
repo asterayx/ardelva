@@ -6,17 +6,17 @@ import re
 from install import api
 
 
-def check(org, space):
+def check(org, space, personal=False):
     if not re.fullmatch(r"o-[a-z0-9]{20}", org) or not re.fullmatch(r"[a-f0-9-]{36}", space):
         raise ValueError("invalid scope")
     root = f"o/{org}/spaces/{space}"
     room = api(root)
     assert room["role"] == "reader"
     items = {i["title"]: i["id"] for i in room["items"]}
-    assert len([t for t in items if t.count("/") == 1 and t.endswith("/README.md")]) == 7
+    assert len([t for t in items if t.count("/") == 1 and t.endswith("/README.md")]) == 11
 
     def find(suffix):
-        (item,) = [i for t, i in items.items() if t.endswith("/" + suffix)]
+        (item,) = [i for t, i in items.items() if t == suffix or t.endswith("/" + suffix)]
         return item
 
     def read(suffix):
@@ -40,6 +40,27 @@ def check(org, space):
         "eda_section4_eda4251.htm.md",
     ]:
         assert "Source ·" in read(doc)
+    # Member lookups in authentic handbooks, laws, process documentation and engineering guides.
+    for path, phrase in [
+        ("M02/Text/1-1s.md", "Getting the Most Out of 1:1s"),
+        ("M02/Text/hiring.md", "Hiring a New Teammate"),
+        ("M02/Text/onboarding.md", "Onboarding Employees"),
+        ("M02/Text/giving-feedback.md", "Giving Feedback"),
+        ("中华人民共和国个人信息保护法 2021-08-20.md", "敏感个人信息"),
+        ("中华人民共和国公司法 2023-12-29.md", "股东会"),
+        ("中华人民共和国专利法 2020-10-17.md", "发明专利"),
+        ("中华人民共和国著作权法 2020-11-11.md", "信息网络传播权"),
+        ("中华人民共和国劳动合同法 2012-12-28.md", "试用期"),
+        ("M04/Text/buying/purchase-order.md", "Purchase Order"),
+        ("M04/Text/stock/delivery-note.md", "Delivery Note"),
+        ("M04/Text/manufacturing/bill-of-materials.md", "Bill Of Materials"),
+        ("M07/Text/CI-CD/continuous-integration.md", "Continuous Integration"),
+        ("M08/Text/review/developer/handling-comments.md", "reviewer comments"),
+        ("M08/Text/review/developer/small-cls.md", "Small CLs"),
+        ("M10/Text/agile-delivery.md", "Agile delivery"),
+    ]:
+        body = read(path)
+        assert phrase in body and "Source ·" in body, path
     assert any(
         i["id"] == find("中华人民共和国劳动合同法 2012-12-28.md")
         for i in api(root + "/search", {"query": "劳动合同法"})
@@ -51,6 +72,8 @@ def check(org, space):
         query("Transactions", **aggregate, filters=[dict(column="customer", op="empty")])["matched"] == 243007
     )
     assert len(api(root + "/page/" + find("Transactions"), {})["rows"]) > 0
+    uk = query("Transactions", **aggregate, filters=filters(country="United Kingdom"))
+    assert 0 < int(uk["rows"][0]["n"]) < 1067371
     monthly = dict(
         version=1,
         source=dict(kind="table", tableId=find("Transactions")),
@@ -113,6 +136,10 @@ def check(org, space):
         spec = json.loads(read(title + ".md").split("```view\n")[1].split("\n")[0])
         data = api(root + "/renderView/" + items[spec["source"]["tableId"]], {"spec": spec})
         assert data["source"]["revision"] and data["markdown"]
+    if personal:
+        from personal.acceptance import scenarios
+
+        scenarios(items, read, query, filters)
     print("Public Library checks passed")
 
 
@@ -120,5 +147,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--org", required=True)
     cli.add_argument("--space", required=True)
+    cli.add_argument("--personal", action="store_true")
     args = cli.parse_args()
-    check(args.org, args.space)
+    check(args.org, args.space, args.personal)

@@ -121,7 +121,7 @@ def install(root, state, org, space, source, path, approved):
         entries.append(dict(path=table["name"], revision=revision, hash=revision))
         print(table["name"], revision, table["schema"]["count"], flush=True)
     for name, h in meta["files"].items():
-        if name.endswith(".md") or name == "LICENSE":
+        if name.endswith((".md", ".py")) or name == "LICENSE":
             text = (path / name).read_text()
             if sha(text) != h:
                 raise ValueError("file changed during installation")
@@ -149,13 +149,46 @@ def index(root):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("action", choices=["init", "status", "verify", "install", "disable", "index"])
+    cli.add_argument(
+        "action",
+        choices=[
+            "init",
+            "status",
+            "verify",
+            "install",
+            "disable",
+            "index",
+            "list",
+            "update",
+            "rollback",
+            "uninstall",
+        ],
+    )
     cli.add_argument("packages", nargs="*", type=Path)
     cli.add_argument("--org")
     cli.add_argument("--state", type=Path)
     cli.add_argument("--source")
+    cli.add_argument("--pack")
     cli.add_argument("--approvals", type=Path, default=HERE / "approved.json")
     args = cli.parse_args()
+    if args.action == "list":
+        catalog = json.loads((HERE / "../../src/org/knowledgeCatalog.json").read_text())
+        for c in catalog["categories"]:
+            print(
+                c["id"],
+                c["name"],
+                c["zh"],
+                *[s["id"] for s in catalog["sources"] if s["category"] == c["id"]],
+            )
+        return
+    if args.pack and not re.fullmatch(r"0[1-9]|1[01]", args.pack):
+        cli.error("invalid --pack")
+    if args.pack and args.packages:
+        args.packages = [
+            p for p in args.packages if json.loads((p / "manifest.yaml").read_text())["category"] == args.pack
+        ]
+        if not args.packages:
+            cli.error("no matching editions")
     if args.action == "init":
         print(encode(api("orgs/knowledge", {})))
         return
@@ -174,16 +207,24 @@ def main():
         print(json.dumps(status, indent=2))
     elif args.action == "index":
         index(root)
-    elif args.action == "disable":
-        if args.source not in sources or not sources[args.source].get("enabled"):
-            cli.error("specify an enabled --source")
-        s = sources[args.source]
-        print(
-            api(
-                root + "/" + args.source + "/disable",
-                dict(version=s["version"], previous=s["version"], enabled=s["enabled"]),
-            )
-        )
+    elif args.action in ("disable", "uninstall"):
+        if bool(args.source) == bool(args.pack):
+            cli.error("specify one --source or --pack")
+        targets = [
+            s
+            for s in sources.values()
+            if (s.get("category") == args.pack if args.pack else s["id"] == args.source)
+        ]
+        if not targets:
+            cli.error("unknown source or pack")
+        for s in targets:
+            if s.get("enabled"):
+                print(
+                    api(
+                        root + "/" + s["id"] + "/disable",
+                        dict(version=s["version"], previous=s["version"], enabled=s["enabled"]),
+                    )
+                )
     else:
         if not args.packages or not args.state or not args.state.is_dir():
             cli.error("provide --state and package directories")

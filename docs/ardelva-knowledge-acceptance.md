@@ -1,5 +1,7 @@
 # Ardelva Knowledge 首版验收记录
 
+新版请先看[第二阶段 11 包的部署、来源、验收与运行限制](ardelva-knowledge-phase2.md)。下文首版统计仅涉及原 7 个专业包。
+
 [部署及复现](ardelva-knowledge-deployment.md) · [许可与数据边界](ardelva-knowledge-sources.md) · [实现](architecture/ardelva-knowledge.md)
 
 构建机时间 2027-01-01 UTC，基线 demo 8030a6e1。Linux x86_64，4 核 CPU 配额、16 GiB 内存上限，Node 24.22.3，Python 3.12.14，Miniflare 无沙盒，回环 HTTP。未接触生产数据。构建、测试和类型检查有并发，时间仅供该环境规划。

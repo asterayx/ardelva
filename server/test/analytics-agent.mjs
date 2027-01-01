@@ -4,11 +4,15 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 
-export async function checkAgent(dev, { org, space, id, revision, sum, expected, managed = false }) {
+export async function checkAgent(
+  dev,
+  { org, space, id, revision, sum, expected, managed = false, skills = [] },
+) {
   const prompt = "请检索企业分析表，按全部交易统计行数和交易金额。";
   const uuid = () => crypto.randomUUID().toUpperCase();
   const token = uuid();
   const replies = [];
+  let context = "";
   const llm = createServer(async (req, res) => {
     if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
     let buf = "";
@@ -22,7 +26,9 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected,
       );
     const last = input.messages.at(-1);
     if (last.role === "tool") replies.push(last.content);
-    const request = [{ list: true }, { org, space, tableId: id, query: sum }][replies.length];
+    context = JSON.stringify(input.messages);
+    const skill = skills[replies.length - 2];
+    const request = [{ list: true }, { org, space, tableId: id, query: sum }][replies.length] ?? skill;
     const delta = request
       ? {
           tool_calls: [
@@ -30,8 +36,12 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected,
               index: 0,
               id: "call_" + replies.length,
               function: {
-                name: "company_search",
-                arguments: JSON.stringify({ query: prompt, analytics: JSON.stringify(request) }),
+                name: skill ? "company_skill_load" : "company_search",
+                arguments: JSON.stringify(
+                  skill
+                    ? { name: "company:" + org + ":" + skill.id, file: "scripts/run.py" }
+                    : { query: prompt, analytics: JSON.stringify(request) },
+                ),
               },
             },
           ],
@@ -74,16 +84,20 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected,
     if (managed) {
       await dev.api("POST", "/o/" + org + "/config/ops", {
         baseRev: 0,
-        ops: [{op:"put",coll:"providers",item:provider},{op:"select",providerID:pid}],
+        ops: [
+          { op: "put", coll: "providers", item: provider },
+          { op: "select", providerID: pid },
+        ],
         secrets: { ["provider." + pid]: token },
       });
       const { config: visible } = await call("GET", "/config");
-      assert.ok(visible.providers.some(p => p.id===pid && p.managedBy?.id===org));
-      await call("POST", "/config/ops", {ops:[{op:"select",providerID:pid}]});
-    } else await call("PUT", "/config", {
-      config: { ...config, providers: [provider], selectedProviderID: pid },
-      secrets: { ["provider." + pid]: token },
-    });
+      assert.ok(visible.providers.some((p) => p.id === pid && p.managedBy?.id === org));
+      await call("POST", "/config/ops", { ops: [{ op: "select", providerID: pid }] });
+    } else
+      await call("PUT", "/config", {
+        config: { ...config, providers: [provider], selectedProviderID: pid },
+        secrets: { ["provider." + pid]: token },
+      });
     const path = "/conversations/" + uuid();
     await call("POST", path + "/send", {
       message: {
@@ -103,7 +117,7 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected,
       if (!conv.run && conv.messages?.length) {
         assert.equal(
           replies.length,
-          2,
+          2 + skills.length,
           JSON.stringify(conv.messages.map((m) => [m.role, m.text?.slice(0, 200)])),
         );
         done = true;
@@ -115,6 +129,10 @@ export async function checkAgent(dev, { org, space, id, revision, sum, expected,
     assert.ok(replies[1]?.includes(revision), JSON.stringify(replies));
     assert.ok(replies[1].includes(expected.sales) && replies[1].includes(expected.n));
     assert.ok(!replies[1].includes('"cost"'));
+    for (const [i, skill] of skills.entries()) {
+      assert.ok(replies[i + 2].includes("company:" + org + ":" + skill.id), replies[i + 2]);
+      assert.ok(context.includes(skill.marker), "missing script from " + skill.id);
+    }
     const audit = await dev.api("GET", "/o/" + org + "/audit");
     assert.equal(audit.filter((a) => a.action === "assistant.knowledge" && a.detail?.includes(id)).length, 2);
   } finally {
