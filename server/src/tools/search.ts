@@ -1,7 +1,7 @@
 import { parallelResults } from "./parallel";
 // search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
-import { hasDefaultSearch } from "../defaults";
+import { hasDefaultSearch, usesDefaultSearch } from "../defaults";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, ServiceKind, UserConfig } from "../types";
 import { applyHeaderLines, baseOf, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
@@ -120,8 +120,8 @@ export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: 
 }
 
 export function searchTool(config: UserConfig): AgentToolDef {
-  const services = servicesOf(config, "search");
-  const automatic = !services.some(s => s.id === config.activeServiceIDs?.search)
+  const services = usesDefaultSearch(config) ? [] : servicesOf(config, "search");
+  const automatic = !services[0]?.serverDefault && !services.some(s => s.id === config.activeServiceIDs?.search)
     && ["exa","parallelSearch"].includes(services[0]?.kind);
   const primary = automatic && services.find(s => s.kind === "parallelSearch");
   const engines = services.map((s) => s.name);
@@ -141,7 +141,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
       const q = argString(args, "query");
       if (!q) throw new ToolError("query 为空");
       const engine = argString(args, "engine");
-      const cfg = primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
+      const cfg = !services.length ? undefined : primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
       if (!cfg && hasDefaultSearch(config)) throw new ToolError("默认搜索暂时不可用，请稍后重试。");
       if (!cfg) throw new ToolError("还没有配置搜索服务。请直接告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave），不要用 fetch_webpage 去抓取搜索引擎页面来替代搜索。");
       const run = async (service: ServiceConfig) => {

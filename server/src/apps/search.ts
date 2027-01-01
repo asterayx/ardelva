@@ -8,17 +8,17 @@ import { AppError, check } from "./index";
 // Only the fixed search endpoints are eligible. Never dispatch a model-selected
 // tool, send the query to a second provider on failure, or bypass MCP approval.
 export async function searchLeads(cfg:UserConfig, query:string,
-  env:{DEFAULT_SEARCH_MCP?:string;DEFAULT_EXA_API_KEY?:string}, restricted:boolean,
+  env:{SERVER_DEFAULTS?:string;DEFAULT_SEARCH_MCP?:string;DEFAULT_EXA_API_KEY?:string}, restricted:boolean,
   secret:(key:string)=>Promise<string>, signal?:AbortSignal):Promise<SearchHit[]> {
   check(!cfg.settings.disabledBuiltins?.includes("search"),"网页搜索已关闭",403);
-  const service=pickService(cfg,"search");
+  const service=usesDefaultSearch(cfg) ? undefined : pickService(cfg,"search");
   try {
     if(service)return (await webSearch(service,await secret("service."+service.id),query,10,signal)).hits;
     check(!restricted && defaultSearchMCPEnabled(env) && usesDefaultSearch(cfg),"请先在设置中配置网页搜索服务",409);
     const preset=DEFAULT_SEARCH_MCP.map(d=>cfg.mcpServers.find(s=>
       s.id===d.id && s.url===d.url && s.enabled && !s.requiresApproval)).find(Boolean);
     check(preset,"请先在设置中配置网页搜索服务",409);
-    const key=env.DEFAULT_EXA_API_KEY?.trim();
+    const key=env.SERVER_DEFAULTS ? undefined : env.DEFAULT_EXA_API_KEY?.trim();
     const parallel=preset.id===DEFAULT_SEARCH_MCP[0].id;
     if(parallel || key){
       const config:ServiceConfig={id:preset.id,name:preset.name,kind:parallel?"parallelSearch":"exa",

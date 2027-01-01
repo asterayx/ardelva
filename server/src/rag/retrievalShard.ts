@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../platform/objects";
 import { ShardState, shardName, type Stamp, type Ticket, type PageRow } from "./shardState";
 
 // Only server-held namespace bindings can call these methods.

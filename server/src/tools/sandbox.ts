@@ -51,7 +51,10 @@ export interface SandboxHandle {
 export type SandboxGetter = (env: Env, name: string) => SandboxHandle;
 
 /// 每个对话一个沙箱：同一对话里多次调用共享 /workspace 里的文件
-export const sandboxName = (userId: string, convId: string) => `py:${userId}:${convId}`;
+// Escape separators before constructing the shared key. The user ID is supplied
+// by authentication, while a client may choose a conversation identifier.
+const keyPart = (s: string) => s.replace(/[%:#]/g, encodeURIComponent);
+export const sandboxName = (userId: string, convId: string) => `py:${keyPart(userId)}:${keyPart(convId)}`;
 
 /// Sandbox Durable Object 和容器的通道卡住时，错误信息里带这一句（sandbox-do.ts 的 guard）
 export const SANDBOX_STUCK = "沙盒容器没有响应";

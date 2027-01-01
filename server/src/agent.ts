@@ -24,6 +24,10 @@ import { demoRead, demoAIRequest, isDemoVisitor, demoPersonalSync } from "./org/
 import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
+import { localAI, serverEndpoint } from "./localModels";
+import { probeDefault } from "./probeDefaults";
+import { serverDefaults, roleOf, type Role, type Plan } from "./serverDefaults";
+import { localEditError } from "./localPolicy";
 import { modelCatalog } from "./llm/catalog";
 import { EFFORT_CHOICES } from "./llm/effort";
 import { managedServices } from "./org/deployment";
@@ -34,8 +38,8 @@ import { Sites } from "./sites";
 import { isSiteKind } from "./siteContent";
 import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
-import { DurableObject } from "cloudflare:workers";
-import { connect } from "cloudflare:sockets";
+import { DurableObject, socketPair, upgrade } from "./platform/objects";
+import { connect, speechFetch } from "./platform/network";
 import { assertMailConnectAllowed, assertPublicResolvedHost, configureNetGuard } from "./netguard";
 import { checkOrigin } from "./originCheck";
 
@@ -46,7 +50,7 @@ import { activeService } from "./tools/util";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
-import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
+import { defaultProvider, defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
 import { SecretBox } from "./secure";
 import {
@@ -80,7 +84,7 @@ import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjson
 import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
-import { assertPublicURL, safeFetch } from "./netguard";
+import { assertPublicURL } from "./netguard";
 import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
@@ -165,6 +169,7 @@ export class UserAgent extends DurableObject<Env> {
     );
   }
   private store: Store;
+  private readonly plan?: Plan;
   private apiLog: ApiLog;
   private sessions: Sessions;
   private box: SecretBox;
@@ -199,7 +204,8 @@ export class UserAgent extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     configureNetGuard(env);
-    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
+    this.plan = serverDefaults(env);
+    this.store = new Store(ctx.storage.sql, { plan:this.plan, defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: this.plan ? undefined : defaultModelsFromEnv(env), localAI: localAI(env) });
     this.store.init();
     // A previously managed account may still have an on-disk overlay.
     if (!managedServices(env) && !isDemoVisitor(env,this.store.getKV("userId") ?? "") && this.store.overlay()) {
@@ -627,6 +633,8 @@ export class UserAgent extends DurableObject<Env> {
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
     if (managed != null) return managed;
+    const deployed = this.serverKey(key);
+    if (deployed !== undefined) return deployed;
     const raw = this.store.secretRaw(key);
     if (raw) return this.box.open(raw);
     if (restricted(this.store.overlay())) return "";
@@ -708,6 +716,8 @@ export class UserAgent extends DurableObject<Env> {
         {userId:this.userId,key,rev:entry.configRev,demoReader:this.demoVisitor})).value;
       current();
       if (!personal) throw new InternalError("组织密钥无效",403);
+      const deployed=this.serverKey(key);
+      if (deployed!==undefined) return deployed;
       const raw=this.store.secretRaw(key);
       const linked=!raw && linkedCredential(personal,key);
       return this.box.open(linked ? this.store.secretRaw(linked) : raw);
@@ -1145,6 +1155,23 @@ export class UserAgent extends DurableObject<Env> {
     const p = this.memoryProvider();
     if (!p || !p.model) throw new Error("没有可用的模型服务");
     return completeText(p, await this.secret(`provider.${p.id}`), system, user, signal);
+  }
+
+  private serverKey(key: string): string | undefined {
+    const ai = localAI(this.env);
+    if (!ai && !this.plan) return;
+    const [kind,id] = key.split(".");
+    if (!id || key !== kind+"."+id) return;
+    const c = this.store.personalConfig();
+    const list = kind === "provider" ? c.providers : kind === "service" ? c.services : [];
+    const item = list.find(x=>x.id===id);
+    if (item?.serverDefault && this.plan) return this.plan.keys[roleOf(item) as Role] ?? "";
+    if (item && serverEndpoint(ai,item.baseURL)) return "";
+  }
+
+  private canProbeDefaults() {
+    return !!this.plan && !!this.userId && !restricted(this.store.overlay()) &&
+      (this.env.SERVER_DEFAULT_ADMINS ?? "").split(",").some(id=>id.trim()===this.userId);
   }
 
   /// 密钥只能写：给出的键覆盖，空字符串删除
@@ -2281,10 +2308,13 @@ export class UserAgent extends DurableObject<Env> {
   private configState() {
     const o = this.store.overlay();
     return {
+      localAI: restricted(o) ? undefined : localAI(this.env),
+      deployment: !this.plan || restricted(o) ? undefined :
+        {locked:this.plan.locked,freeSearch:this.plan.free,canTest:this.canProbeDefaults()},
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
-        this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
-      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
+        this.store.personalConfig()[coll].filter(item => !("serverDefault" in item && item.serverDefault) && orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
+      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys().filter(k => this.serverKey(k)===undefined && !this.store.hiddenDefaults().has(k))), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };
   }
@@ -2672,6 +2702,18 @@ export class UserAgent extends DurableObject<Env> {
       if (m === "PUT") {
         // 旧版 iOS：整份覆盖。新客户端用 POST /config/ops
         const body = await req.json<{ config?: UserConfig; secrets?: Record<string, string> }>();
+        const current = this.store.config();
+        // Older clients omit the server-owned marker when echoing a full config.
+        // Restore it by ID before comparing all fields against the trusted records.
+        if (this.plan && body.config) {
+          for (const coll of ["providers","services"] as const) {
+            const pinned = new Set(current[coll].filter(x=>x.serverDefault).map(x=>x.id));
+            if (Array.isArray(body.config[coll]))
+              for (const item of body.config[coll]) if (item && pinned.has(item.id)) item.serverDefault=true;
+          }
+        }
+        const violation = localEditError(localAI(this.env), current, body.config ?? current, body.secrets, [], this.plan, this.store.hiddenDefaults());
+        if (violation) return fail(violation, 403);
         if (body.config) {
           const { clientTools, ...rest } = body.config;
           if (clientTools) this.store.setKV("legacyClientTools", JSON.stringify(clientTools));
@@ -2713,7 +2755,7 @@ export class UserAgent extends DurableObject<Env> {
       const { id, input, baseRev } = await req.json<{ id:string; input:string; baseRev:number }>();
       const c = this.store.config();
       const service = c.services.find(s => s.id === id && !s.managedBy);
-      if (!service || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (!service || service.serverDefault || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
       const maps = isServerMaps(service);
       if ((!maps && serviceCategory[service.kind] !== "extract") ||
           c.settings.disabledBuiltins?.includes(maps ? "location" : "web")) return fail("无法使用该服务商", 403);
@@ -2732,10 +2774,20 @@ export class UserAgent extends DurableObject<Env> {
         return json({text:page.content.slice(0,500)});
       } catch { return fail("服务测试失败",502); }
     }
+    if (path.startsWith("/config/test-default/") && m === "POST") {
+      if (!this.plan || !this.canProbeDefaults()) return fail("无权限",403);
+      return probeDefault(this.plan, path.slice("/config/test-default/".length), req);
+    }
+    if (path === "/config/local-models" && m === "GET") {
+      const ai = localAI(this.env);
+      if (!ai || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      // Deployment endpoint only. Never forward a personal key or user-defined headers.
+      return modelCatalog(defaultProvider(ai.baseURL, ai.chat[0].id), "");
+    }
     if (path === "/config/models" && m === "POST") {
       const { id, baseURL } = await req.json<{ id: string; baseURL: string }>();
       const p = this.store.config().providers.find(item => item.id === id && !item.managedBy);
-      if (!p || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (!p || p.serverDefault || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
       if (p.baseURL !== baseURL) return fail("请先保存服务商设置", 409);
       const rev = this.store.configRev();
       const key = await this.secret("provider."+p.id);
@@ -2750,6 +2802,9 @@ export class UserAgent extends DurableObject<Env> {
       if (blocked) return fail(blocked, 403);
       const r = applyOps(this.store.config(), Array.isArray(body.ops) ? body.ops : []);
       if (r.errors.length) return fail(r.errors.join("；"));
+      const violation = localEditError(localAI(this.env), this.store.config(), r.config, body.secrets,
+        Array.isArray(body.ops) ? body.ops : [], this.plan, this.store.hiddenDefaults());
+      if (violation) return fail(violation, 403);
       // 切换语言：还没设置过的笔记文件夹，旧语言的默认文件夹已经存在就固定下来（见 notes/lang.ts）
       Object.assign(r.config.settings, pinFolderSettings(this.store.config().settings, r.config.settings, (p) => this.notes.exists(p)));
       this.store.setConfig(r.config);
@@ -3295,7 +3350,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private acceptSocket(req: Request, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
     const tags = [client, `s:${sid}`];
     if (isTestSession(sid)) {
@@ -3304,14 +3359,14 @@ export class UserAgent extends DurableObject<Env> {
       tags.push("expires:" + expiry);
     }
     this.ctx.acceptWebSocket(pair[1], tags);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   /// 实时语音识别（听写）：浏览器 ⇄ 识别服务的转发，见 speech-stream.ts。连接不休眠（转发期间对象一直在运行），结束就关
   private testSpeech = new Map<WebSocket,string>();
   private acceptSpeechStream(req: Request, url: URL, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const server = pair[1];
     server.accept();
     if (isTestSession(sid)) {
@@ -3332,7 +3387,7 @@ export class UserAgent extends DurableObject<Env> {
         const u = t.url.replace(/^ws/, "http");
         const headers = new Headers(t.headers);
         headers.set("upgrade", "websocket");
-        const resp = await safeFetch(u, { headers, redirect: "manual" });
+        const resp = await speechFetch(u, { headers, redirect: "manual" });
         const ws = resp.webSocket;
         if (!ws) { try { await resp.body?.cancel(); } catch { /* 忽略 */ } return { error: `HTTP ${resp.status}` }; }
         ws.accept();
@@ -3344,7 +3399,7 @@ export class UserAgent extends DurableObject<Env> {
       utteranceBytes: speechMaxUtteranceBytes(this.env.SPEECH_REALTIME_MAX_SEC),
       mode: speechRealtimeMode(this.env.SPEECH_REALTIME_MODE),
     });
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {

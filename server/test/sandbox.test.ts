@@ -426,3 +426,10 @@ test("图集元数据复用大小写无关与 /i/status 兜底，无协议头与
   assert.equal(requestedGallery(post, "https://example.com/x.com/alice/status/321 所有图片"), false);
 });
 
+
+test("sandbox identity separates user, conversation and generation delimiters", () => {
+  assert.notEqual(sandboxName("a:b", "c"), sandboxName("a", "b:c"));
+  assert.notEqual(sandboxName("a", "b#1"), sandboxName("a", "b") + "#1");
+  assert.notEqual(sandboxName("a", "b%231"), sandboxName("a", "b#1"));
+  assert.equal(sandboxName("alice", "abc"), "py:alice:abc");
+});
