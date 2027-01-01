@@ -642,6 +642,9 @@ export function UsageTab({ info }: { info: OrgInfo }) {
 }
 
 const ACTIONS: Record<string, string> = {
+  "knowledge.external.confirm": "确认外部知识源授权",
+  "knowledge.publish": "发布知识源版本",
+  "knowledge.disable": "停用知识源",
   "space.table.publish": "发布表格快照",
   "space.cell": "修改单元格", "space.batch": "批量修改", "space.append": "批量新增",
   "space.addRow": "添加记录", "space.deleteRow": "删除记录", "space.restoreRow": "恢复记录",
