@@ -1,13 +1,34 @@
 // 在隔离开发服务器上验证组织入口、网络错误、重试和剪贴板拒绝。
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import http from "node:http";
 
-const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\nALLOW_PRIVATE_HOSTS=127.0.0.1\n");
+const issuer="http://127.0.0.1:18786/oidc";
+const {privateKey,publicKey}=generateKeyPairSync("ec",{namedCurve:"P-256"});
+let nonce;
+function logtoReply(req,res) {
+  const url = new URL(req.url,issuer);
+  if (url.pathname==="/oidc/auth") {
+    nonce=url.searchParams.get("nonce");
+    const dest=new URL(url.searchParams.get("redirect_uri"));
+    dest.searchParams.set("state",url.searchParams.get("state"));
+    dest.searchParams.set("code","temporary");
+    return res.writeHead(302,{location:dest.href}).end();
+  }
+  if (url.pathname==="/oidc/jwks") return res.end(JSON.stringify({keys:[{...publicKey.export({format:"jwk"}),kid:"web"}]}));
+  const b64 = value=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const payload = b64({alg:"ES256",kid:"web"})+"."+b64({iss:issuer,aud:"org-web",sub:"staff",nonce,
+    email:"staff@example.org",email_verified:true,exp:Math.floor(Date.now()/1000)+300});
+  const signature=sign("sha256",Buffer.from(payload),{key:privateKey,dsaEncoding:"ieee-p1363"});
+  res.end(JSON.stringify({id_token:payload+"."+signature.toString("base64url")}));
+}
+
+const dev = await startDevServer(18785, undefined, {"member-token":"member"}, "SERVER_DEFAULT_ADMINS=tester\nORG_LOGTO_ISSUERS="+issuer+"\nORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\nALLOW_PRIVATE_HOSTS=127.0.0.1\n");
 // 假的 LiveKit：只核对签名，返回空的房间列表
 const LK_SECRET = "org-web-livekit-secret-123456";
 const livekit = http.createServer((req, res) => {
+  if(req.url.startsWith("/oidc/")) return logtoReply(req,res);
   const [head, body, sig] = (req.headers.authorization ?? "").replace(/^Bearer /, "").split(".");
   const ok = sig === createHmac("sha256", LK_SECRET).update(`${head}.${body}`).digest("base64url");
   res.writeHead(ok ? 200 : 401, { "content-type": "application/json" }).end(ok ? '{"rooms":[]}' : '{"code":"unauthenticated","msg":"invalid token"}');
@@ -187,6 +208,41 @@ try {
   assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).configured, false);
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
+  // The work account is verified in a separate popup. A personal token remains
+  // the identity used for membership and for the read-only knowledge library.
+  await page.goto(dev.base + "/settings#org");
+  await click("Ardelva Knowledge");
+  await page.getByRole("dialog").getByRole("button",{name:"创建",exact:true}).click();
+  const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
+  await logto.locator("summary").click();
+  await logto.locator("select").selectOption(issuer);
+  await logto.getByLabel("Client ID").fill("org-web");
+  await logto.getByLabel("Client Secret").fill("local-only");
+  await logto.getByRole("button",{name:"保存"}).click();
+  await logto.locator("summary",{hasText:issuer}).waitFor();
+  const libraryId = new URL(page.url()).pathname.split("/").pop();
+  await click("生成链接");
+  const invitation=await page.locator(".notice .mono").innerText();
+  const member = await browser.newPage({locale:"zh-CN"});
+  member.on("pageerror",e=>errors.push(e.message));
+  await member.goto(dev.base+"/settings#org");
+  await member.getByPlaceholder("访问令牌").fill("member-token");
+  await member.getByRole("button",{name:"进入",exact:true}).click();
+  await member.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
+  assert.equal(await member.getByRole("button",{name:"Ardelva Knowledge"}).count(),0);
+  await member.goto(invitation);
+  await member.getByRole("button",{name:"加入",exact:true}).click();
+  const prompt=member.getByRole("dialog");
+  await prompt.getByLabel("验证工作账号",{exact:true}).waitFor();
+  await prompt.getByRole("button",{name:"确定",exact:true}).click();
+  await member.waitForURL(dev.base+"/org/"+libraryId);
+  await member.goto(dev.base+"/spaces?org="+libraryId);
+  await member.locator(".team-grid button").first().click();
+  await member.getByText(/Ardelva Knowledge 使用指南/).first().click();
+  await member.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
+  assert.equal(await member.getByRole("button",{name:"新建空间"}).count(),0);
+  await member.close();
+  await page.goto(orgUrl);
   // 语言属于账号：中文浏览器第一次登录定成了中文，改成英文要改账号设置（只改本机的会被账号语言盖掉）
   await dev.api("POST", "/config/ops", { ops: [{ op: "settings", patch: { language: "en" } }] });
   await page.reload();

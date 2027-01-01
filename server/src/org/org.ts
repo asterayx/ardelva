@@ -53,10 +53,12 @@ import { DurableObject } from "../platform/objects";
 import type { Env, Provider, UserConfig } from "../types";
 import { emptyConfig } from "../types";
 import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from "../configsync";
+import { OrgIdentity, IdentityError } from "./identity";
+import { knowledgeAdmin, reservedName, seedKnowledge } from "./knowledgeOrg";
 import { SecretBox } from "../secure";
 import { randomToken, sha256 } from "../oidc";
 import {
-  canInviteAs, emptyOrgConfig, isAdmin, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
+  canInviteAs, emptyOrgConfig, isAdmin, KNOWLEDGE_ID, KNOWLEDGE_NAME, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
   type AuditEntry, type OrgConfig, type OrgGroup, type OrgInfo, type OrgInvite, type OrgInviteLink, type OrgMember,
   type OrgOverlayEntry, type OrgPolicies, type OrgRole, type UsageReport,
 } from "./model";
@@ -103,7 +105,7 @@ export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
   private readonly demoPeople?: DemoContacts;
   private spaces: Spaces;
-  private readonly index?:KnowledgeIndex;
+  private index?:KnowledgeIndex;
   private coordinator?:ShardCoordinator;
   private spaceFiles: SpaceFiles;
   private dek?: Promise<SecretBox>;
@@ -185,11 +187,11 @@ export class Org extends DurableObject<Env> {
           });
         }
       }
-      this.index=new KnowledgeIndex(ctx.storage,()=>retrievalService(this.asUserConfig(this.config()),"embedding"),k=>this.readSecret(k));
     }
-    if (this.id && env.ORG_SINGLE === "on") {
+    if (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID) this.initKnowledge();
+    if (this.id && (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID)) {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
-      if (owner) this.ctx.storage.transactionSync(() => this.spaces.ensureCommon(owner.user_id));
+      if (owner) this.ctx.storage.transactionSync(() => this.ensureLibrary(owner.user_id));
     }
     if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
   }
@@ -206,14 +208,24 @@ export class Org extends DurableObject<Env> {
   private get name() { return this.kv("name") ?? ""; }
   private get isDefault() { return this.kv("isDefault") === "1"; }
 
+  private initKnowledge() {
+    this.index ??= new KnowledgeIndex(this.ctx.storage,
+      () => retrievalService(this.asUserConfig(this.config()), "embedding"), k => this.readSecret(k));
+  }
+
+  private ensureLibrary(owner: string) {
+    if (this.id === KNOWLEDGE_ID) seedKnowledge(this.sql, this.spaces, owner);
+    else this.spaces.ensureCommon(owner);
+  }
+
   private policies(): OrgPolicies {
     const p = JSON.parse(this.kv("policies") ?? "{}") as Partial<OrgPolicies>;
     return {
       // 私有化部署的默认组织：默认只能用组织配置的服务（数据只发到组织指定的服务）
       membersOwnProviders: p.membersOwnProviders ?? (this.isDefault ? "off" : "on"),
-      teamPersonalApi: p.teamPersonalApi ?? "on",
-      teamApiPriority: p.teamApiPriority ?? "personal",
-      invite: p.invite ?? "members",
+      teamPersonalApi: p.teamPersonalApi ?? (this.id === KNOWLEDGE_ID ? "off" : "on"),
+      teamApiPriority: p.teamApiPriority ?? (this.id === KNOWLEDGE_ID ? "organization" : "personal"),
+      invite: p.invite ?? (this.id === KNOWLEDGE_ID ? "admins" : "members"),
       publicLinks: p.publicLinks ?? "off",
     };
   }
@@ -371,7 +383,7 @@ export class Org extends DurableObject<Env> {
   private async scheduleMaintenance() {
     const now=Date.now();
     const due=this.index?.next();
-    const directory=this.index && this.kv("directory.dirty")==="1" &&
+    const directory=this.env.ORG_SINGLE==="on" && this.index && this.kv("directory.dirty")==="1" &&
       this.sql.exec("SELECT 1 FROM space_categories WHERE category='common' LIMIT 1").toArray().length;
     const ftsPending = hasPendingTextSearch(this.sql, "space_items");
     const imOutboxDue = this.sql.exec<{ t: number | null }>("SELECT MIN(next_retry_at) t FROM im_hub_outbox").one().t;
@@ -425,7 +437,7 @@ export class Org extends DurableObject<Env> {
       else this.ftsBackoffMs = 15_000;
 
       if(this.index){
-        if(this.kv("directory.dirty")==="1")this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
+        if(this.env.ORG_SINGLE==="on" && this.kv("directory.dirty")==="1")this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
         await this.index.run();
       }
       // 索引批处理或 FTS 续跑可能每几秒唤醒一次；每日维护段保持按天节奏
@@ -541,6 +553,7 @@ export class Org extends DurableObject<Env> {
       }
       return res;
     } catch (e) {
+      if (e instanceof IdentityError) return fail(e.message, e.status);
       if (e instanceof TableError) return fail(e.message, 400);
       if (e instanceof SpaceError) return fail(e.message, e.status);
       if (!(e instanceof HttpError)) console.error("org", e);
@@ -615,6 +628,8 @@ export class Org extends DurableObject<Env> {
         if (this.id) return this.id === b.orgId && this.name === b.name && this.isDefault === !!b.isDefault
           ? json({ok:true}) : fail("组织已存在", 409);
         if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
+        if (b.orgId === KNOWLEDGE_ID && (b.isDefault || b.name !== KNOWLEDGE_NAME)) return fail("保留组织配置无效",403);
+        if (b.orgId === KNOWLEDGE_ID) this.initKnowledge();
         this.setKV("id", b.orgId);
         this.setKV("name", String(b.name ?? "").slice(0, 80));
         this.setKV("created", String(Date.now()));
@@ -627,11 +642,12 @@ export class Org extends DurableObject<Env> {
         // 建组织的人成为 owner（Directory 调用）
         if (!this.id) return fail("组织不存在", 404);
         const role = ORG_ROLES.includes(b.role) ? b.role as OrgRole : "member";
+        if (this.id === KNOWLEDGE_ID && (!knowledgeAdmin(this.env, b.user.userId) || b.example)) return fail("需要部署管理员权限",403);
         if (b.via === "create" && this.member(b.user.userId)?.role === "owner") return json({ ok: true });
         if (this.activeMembers().length && role === "owner") return fail("组织已有成员", 409);
         this.ctx.storage.transactionSync(() => {
           this.addMember(b.user, role, b.via ?? "create");
-          if(role === "owner") this.spaces.ensureCommon(b.user.userId);
+          if(role === "owner") this.ensureLibrary(b.user.userId);
           if (b.via === "create") this.audit(b.user.userId, "org.create", null, this.name);
           if (b.via === "create" && b.example === true && role === "owner") {
             seedExample(this.sql, this.spaces, b.user.userId, this.id);
@@ -692,12 +708,25 @@ export class Org extends DurableObject<Env> {
         const cur = this.member(u.userId);
         return json({ joined: !!cur, role: cur?.role ?? null });
       }
+      case "/internal/identity": {
+        const check = b.token
+          ? await this.internal("/internal/link-info", {token:b.token, userId:b.user.userId})
+          : await this.internal("/internal/accept", {user:b.user, inviteId:b.inviteId, preview:true});
+        if (!check.ok) return check;
+        if (this.member(b.user.userId)) return json({providers:[]});
+        const invitation = b.token ? "link:"+await sha256(b.token) : "invite:"+b.inviteId;
+        return json(await new OrgIdentity(this.sql,this.env,this.id).start(b.user.userId, invitation, b.origin, b.kind));
+      }
       case "/internal/accept": {
         const u = b.user as DirectoryUser;
+        const identity = new OrgIdentity(this.sql,this.env,this.id);
+        const proof = b.proof ? await identity.verify(u.userId, "invite:"+b.inviteId, b.proof) : null;
         const inv = this.sql.exec<{ id: string; email: string; role: OrgRole; expires: number; invited_by: string }>("SELECT * FROM invites WHERE id = ?", String(b.inviteId ?? "")).toArray()[0];
         if (!inv || inv.expires <= Date.now()) return fail("邀请已失效", 404);
         if (!u.email || !u.emailVerified || normEmail(u.email) !== inv.email) return fail("这个邀请是发给另一个邮箱的", 403);
+        if (b.preview) return json({ok:true});
         this.ctx.storage.transactionSync(() => {
+          if (!b.decline && !this.member(u.userId)) identity.bind(u.userId,proof,inv.email);
           if (b.decline) this.audit(u.userId, "invite.decline", inv.email);
           else this.addMember(u, inv.role, "invite", u.userId);
           this.deleteInvite(inv.id, inv.email);
@@ -708,6 +737,8 @@ export class Org extends DurableObject<Env> {
       case "/internal/link-info":
       case "/internal/join-link": {
         const hash = await sha256(String(b.token ?? ""));
+        const identity = new OrgIdentity(this.sql,this.env,this.id);
+        const proof = b.proof ? await identity.verify(b.user.userId, "link:"+hash, b.proof) : null;
         return this.ctx.storage.transactionSync(() => {
           const l = this.sql.exec<{ id: string; role: OrgRole; expires: number; max_uses: number; uses: number }>("SELECT * FROM invite_links WHERE token_hash = ?", hash).toArray()[0];
           const joining = path === "/internal/join-link";
@@ -716,6 +747,7 @@ export class Org extends DurableObject<Env> {
             return fail("邀请链接无效或已过期", 404);
           if (!l || l.expires <= Date.now() || (!member && l.max_uses > 0 && l.uses >= l.max_uses)) return fail("邀请链接无效或已过期", 404);
           if (!joining) return json({ orgId: this.id, orgName: this.name, role: l.role, member: !!member });
+          if (!member) identity.bind(b.user.userId, proof);
           if (!member && this.addMember(b.user, l.role, "link")) this.sql.exec("UPDATE invite_links SET uses = uses + 1 WHERE id = ?", l.id);
           return json({ ok: true, org: { id: this.id, name: this.name, role: member?.role ?? l.role } });
         });
@@ -1535,6 +1567,7 @@ export class Org extends DurableObject<Env> {
     return {
       single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
       managedServices: managedServices(this.env), spacesEnabled: spacesEnabled(this.env),
+      canConfigureIdentity: isAdmin(me.role) && !this.isDefault && this.env.DEMO_SSO !== "on",
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,
       ...(this.kv("example") === "1" ? { sampleCount: this.sql.exec<{n:number}>(
         "SELECT COUNT(*) n FROM members WHERE status='sample'").one().n } : {}),
@@ -1570,6 +1603,18 @@ export class Org extends DurableObject<Env> {
     const viewer = isDemoReadHeader || isDemoMem;
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
+    }
+    if (path === "/identity" && this.env.DEMO_SSO !== "on" && !this.isDefault) {
+      needAdmin();
+      const identity = new OrgIdentity(this.sql,this.env,this.id);
+      if (m === "GET") return json(identity.settings());
+      if (m === "PUT") {
+        const settings = await identity.save(body<Parameters<OrgIdentity["save"]>[0]>(), () => {
+          if (!isAdmin(this.member(actor)?.role)) throw new HttpError("需要组织管理员权限",403);
+        });
+        this.audit(actor,"identity.change",null,settings.providers.map(p=>p.kind).join(","));
+        return json(settings);
+      }
     }
     if (seg[0] === "brand") {
       const current = () => {
@@ -1649,6 +1694,13 @@ export class Org extends DurableObject<Env> {
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       const ai = req.headers.get("x-space-ai")==="1";
+      if (this.id === KNOWLEDGE_ID) {
+        const curator = me.role === "owner" && knowledgeAdmin(this.env, actor);
+        if (!curator && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path))))
+          return fail("精选知识库仅供阅读",403);
+        if (m !== "GET" && (!seg[1] || ["access","handover","parent","archive"].includes(seg[2])))
+          return fail("保留知识库的权限和名称不可更改",403);
+      }
       if (viewer && !(demoReadAllowed(m, path) || (ai && demoAIPreparation(m, path)))) {
         return fail("演示知识库仅供查看", 403);
       }
@@ -1667,13 +1719,13 @@ export class Org extends DurableObject<Env> {
           const batch=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,question,this.spaces.hidden(actor,canReadAllSpaces)));
           return spaceJSON({sources:relevantPassages(question,batch.docs),partial:batch.partial});
         }
-        if (ai && m==="POST" && seg[2]==="history-access" && this.env.ORG_SINGLE==="on") {
+        if (ai && m==="POST" && seg[2]==="history-access" && this.index) {
           const rooms = this.spaces.knowledgeRooms(actor,canReadAllSpaces,seg[1],"all",[]);
           const { dependencies } = body<{dependencies:Parameters<typeof visibleTurns>[1]}>();
           if (!Array.isArray(dependencies) || dependencies.length>100) return fail("无效请求");
           return json(visibleTurns(this.sql,dependencies,rooms,this.spaces.hidden(actor,canReadAllSpaces)));
         }
-        if (this.env.ORG_SINGLE==="on" && req.headers.get("x-space-ai")==="1" && m==="POST" &&
+        if (this.index && req.headers.get("x-space-ai")==="1" && m==="POST" &&
             (seg[2]==="retrieve" || seg[2]==="verify")) {
           const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];personalRerank?:boolean;historySources?:Passage[];previousQuestion?:string;configRev:number}>();
           if(typeof b.text!=="string"||!b.text.trim()||b.text.length>500)return fail("问题需要 1 至 500 个字");
@@ -1846,6 +1898,7 @@ export class Org extends DurableObject<Env> {
         const b = body<{ name?: string }>();
         const name = String(b.name ?? "").trim().slice(0, 80);
         if (!name) return fail("请填写组织名称");
+        if (name !== this.name && (this.id === KNOWLEDGE_ID || reservedName(name))) return fail("此名称由部署管理员保留",403);
         if (name !== this.name) {
           this.ctx.storage.transactionSync(() => {
             this.audit(actor, "org.rename", null, `${this.name} → ${name}`);
@@ -1879,6 +1932,7 @@ export class Org extends DurableObject<Env> {
         if (!target || target.status !== "active") return fail("成员不存在", 404);
         if (!b.role || !ORG_ROLES.includes(b.role)) return fail("角色无效");
         if (target.role === "owner" && b.role !== "owner" && this.ownerCount() <= 1) return fail("组织至少要有一个所有者", 409);
+        if (this.id === KNOWLEDGE_ID && (b.role === "owner" || target.role === "owner")) return fail("保留组织不可转让",403);
         if (b.role !== target.role) {
           this.ctx.storage.transactionSync(() => {
             if (roleRank[b.role!] < roleRank[target.role]) this.revokeInvitations(uid);

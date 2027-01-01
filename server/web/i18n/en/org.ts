@@ -1,5 +1,21 @@
 // English for organizations (web/ui/Org.tsx and the org notes in ConfigEditors). Key = the Chinese source string.
 export const org: Record<string, string> = {
+  "请选择 Logto 签发地址": "Select a Logto issuer",
+  "近期精选": "Recent selections",
+  "创建后设置工作账号验证": "Set up work account verification after creation",
+  "创建仅成员可读的精选知识库？": "Create a curated library that only members can read?",
+  "精选知识库仅供成员阅读，问答使用组织配置的服务。": "Members can read the curated library and ask questions using the organization's services.",
+  "加入组织时验证工作账号": "Verify work accounts when joining",
+  "启用后，新成员接受邀请时须通过其中一种验证。已有成员和个人登录不受影响。": "New members must verify with one of the enabled providers when accepting an invitation. This does not affect existing members or personal sign-in.",
+  "未配置": "Not configured",
+  "回调地址": "Callback URL",
+  "Workspace 主域名": "Workspace primary domain",
+  "请部署管理员设置 Logto 签发地址。": "Ask the deployment administrator to configure a Logto issuer.",
+  "移除此验证方式？": "Remove this verification method?",
+  "工作账号验证未完成": "Work account verification did not finish",
+  "验证工作账号": "Verify work account",
+  "请允许弹出登录窗口": "Allow pop-ups to sign in",
+  "修改工作账号验证": "Changed work account verification",
   // 企业管理中心 · 组织运行概览
   "加载组织概览…": "Loading organization overview…",
   "组织运行概览": "Organization activity",
@@ -119,8 +135,8 @@ export const org: Record<string, string> = {
   "已邀请 {n} 人": "Invited {n} {n:person:people}",
   "撤销邀请": "Revoke invite",
   "邀请链接": "Invite links",
-  "拿到链接并登录的人可以直接加入，适合没有邮箱或用访问令牌登录的成员。链接只显示一次。":
-    "Anyone who signs in with the link can join directly. Useful for people without an email or who sign in with an access token. The link is shown only once.",
+  "成员登录后可用链接加入。若已启用工作账号验证，还须完成验证。链接只显示一次。":
+    "Invitees sign in and verify a work account if required. The link is shown only once.",
   "{n} 天内有效": "Valid for {n} {n:day:days}",
   "最多 {n} 人": "Up to {n} {n:person:people}",
   "不限人数": "No limit",

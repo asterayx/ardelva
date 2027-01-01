@@ -1,5 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { checkIdentity, OrgIdentity } from "../src/org/identity";
+import { seedKnowledge } from "../src/org/knowledgeOrg";
+import { Spaces } from "../src/org/spaces";
+import { fakeSql } from "./memory-helpers";
 import { Membership } from "../src/org/membership";
 import { emptyOrgConfig, type OrgOverlay } from "../src/org/model";
 import { emptyConfig, type Env } from "../src/types";
@@ -88,4 +93,79 @@ test("读取密钥期间组织配置已变化，丢弃在途响应", async () =>
     return Response.json({ value: "obsolete" });
   };
   await assert.rejects(f.membership.secret("provider.A"), { status: 409 });
+});
+
+
+test("Workspace requires a signed matching hd and verified email regardless of email suffix", () => {
+  const provider = {kind:"google" as const, domain:"example.com", issuer:"https://accounts.google.com",clientId:"id"};
+  const claims = {sub:"person", nonce:"n", email:"user@example.com",email_verified:true,hd:"EXAMPLE.COM"};
+  assert.equal(checkIdentity(provider,claims,"n"),"user@example.com");
+  for (const patch of [{hd:undefined},{hd:"elsewhere.org"},{hd:"fake.example.com"},{nonce:"wrong"},{email_verified:false},{azp:"other"}])
+    assert.throws(()=>checkIdentity(provider,{...claims,...patch},"n"));
+});
+
+test("curated entries are added once and a local withdrawal survives a cold start", () => {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
+    CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE groups(id TEXT PRIMARY KEY);
+    CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
+  db.exec("INSERT INTO members VALUES('owner','Admin','active')");
+  const start = () => seedKnowledge(db,new Spaces(db,()=>{}),"owner");
+  start();
+  const entries = () => db.exec("SELECT space,id,title,deleted FROM space_items ORDER BY id").toArray();
+  const initial = entries();
+  assert.ok(initial.length>0);
+  start();
+  assert.deepEqual(entries(),initial);
+  db.exec("UPDATE space_items SET deleted=1 WHERE id=?",initial[0].id);
+  const withdrawn=entries();
+  start();
+  assert.deepEqual(entries(),withdrawn);
+  assert.equal(db.exec("SELECT id FROM spaces").toArray().length,1);
+});
+
+test("Google authorization binds a signed Workspace token to one unexpired invitation", async t => {
+  const db = fakeSql();
+  db.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
+  const identity = new OrgIdentity(db,{ MASTER_KEY:"testing" } as Env,"example");
+  const input = {kind:"google" as const, domain:"example.org",clientId:"workspace-client",secret:"test-only-secret",revision:""};
+  const settings = await identity.save(input,()=>{});
+  assert.ok(!JSON.stringify(settings).includes(input.secret));
+  assert.ok(!JSON.stringify(db.exec("SELECT * FROM kv").toArray()).includes(input.secret));
+  const {privateKey,publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+  const jwk = {...publicKey.export({format:"jwk"}),kid:"test-only",alg:"RS256",use:"sig"};
+  let nonce = "";
+  const encode = (x:unknown) => Buffer.from(JSON.stringify(x)).toString("base64url");
+  let domain = "other.org";
+  t.mock.method(globalThis,"fetch",async (url:string, options:RequestInit)=>{
+    if (url==="https://www.googleapis.com/oauth2/v3/certs") return Response.json({keys:[jwk]});
+    assert.equal(url,"https://oauth2.googleapis.com/token");
+    const form = new URLSearchParams(String(options.body));
+    assert.equal(form.get("client_secret"),input.secret);
+    assert.equal(form.get("redirect_uri"),"https://app.example.org/auth/org/google/callback");
+    assert.ok(form.get("code_verifier"));
+    const payload = encode({alg:"RS256",kid:jwk.kid})+"."+encode({
+      iss:"https://accounts.google.com",aud:input.clientId,hd:domain,sub:"google-42",
+      email:"test@example.org",email_verified:true,exp:Math.floor(Date.now()/1000)+600,nonce,
+    });
+    return Response.json({id_token:payload+"."+sign("sha256",Buffer.from(payload),privateKey).toString("base64url")});
+  });
+  async function start() {
+    const flow = await identity.start("user","invite:one","https://app.example.org","google");
+    assert.ok(flow.url && flow.state);
+    nonce = new URL(flow.url).searchParams.get("nonce")!;
+    return {state:flow.state,authorizationCode:"test-code"};
+  }
+  const expired=await start();
+  db.exec("UPDATE org_auth_flows SET expires=0");
+  await assert.rejects(identity.verify("user","invite:one",expired));
+  await assert.rejects(identity.verify("user","invite:one",await start()),/Workspace/);
+  domain="example.org";
+  const active=await start();
+  await assert.rejects(identity.verify("other","invite:one",active));
+  const proof = await identity.verify("user","invite:one",active);
+  identity.bind("user",proof,"test@example.org");
+  await assert.rejects(identity.verify("user","invite:one",active));
+  assert.equal(db.exec("SELECT subject FROM org_identities").one().subject,"google-42");
 });

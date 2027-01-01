@@ -197,6 +197,20 @@ export default {
     // 请求头声明的大小超限：读进内存之前就拒绝
     const big = tooLarge(req, env);
     if (big) return big;
+    if (req.method === "GET" && /^\/auth\/org\/(google|logto)\/callback$/.test(url.pathname)) {
+      // Static callback, no interpolation of query values and no session creation.
+      return new Response(`<!doctype html><meta charset="utf-8"><title>Ardelva</title><script>
+        const q = new URLSearchParams(location.search), state = q.get("state");
+        history.replaceState(null,"",location.pathname);
+        if (state && /^[A-Za-z0-9_-]{43}$/.test(state)) {
+          const channel = new BroadcastChannel("org-auth:"+state);
+          channel.postMessage({state,authorizationCode:q.get("code"),path:location.pathname});
+          channel.close();
+        }
+        window.close();
+      </script>`, {headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store",
+        "referrer-policy":"no-referrer","content-security-policy":"default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'none'"}});
+    }
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     // 不用登录就能调、又值得猜的接口（兑换码、跳转码、分享链接、公开站点、公开收集表单）：按来源限速
     if (req.method === "POST" && (url.pathname.startsWith("/auth/") || url.pathname === "/api/link/read" || url.pathname === "/api/site/read" || url.pathname === "/api/form/read" || url.pathname === "/api/form/submit")) {

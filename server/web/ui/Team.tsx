@@ -1,4 +1,5 @@
 // 团队一级模块：消息（1:1 / 自聊空间 / 群聊 / 部门群）、通讯录（复用 MemberTree / RosterEditor）与组织管理
+import { acceptInvite } from "./OrgIdentity";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type PointerEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import {
@@ -510,7 +511,7 @@ export function TeamPage({
                   <div key={inv.inviteId} className="team-admin-row">
                     <div><strong>{inv.orgName}</strong> <small className="hint">{inv.role}</small></div>
                     <div style={{ display: "flex", gap: 6 }}>
-                      <button className="btn sm primary" onClick={() => Orgs.accept(inv.orgId, inv.inviteId).then(() => { reloadMine(); toast(t("已加入组织")); }).catch(e => toast(errorText(e)))}>{t("接受")}</button>
+                      <button className="btn sm primary" onClick={() => acceptInvite(inv.orgId, inv.inviteId).then(() => { reloadMine(); toast(t("已加入组织")); }).catch(e => toast(errorText(e)))}>{t("接受")}</button>
                       <button className="btn sm ghost" onClick={() => Orgs.decline(inv.orgId, inv.inviteId).then(reloadMine).catch(e => toast(errorText(e)))}>{t("拒绝")}</button>
                     </div>
                   </div>

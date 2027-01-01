@@ -1,3 +1,4 @@
+import { acceptInvite } from "./OrgIdentity";
 import { AttachmentImage } from "./AttachmentImage";
 import { imageType } from "../lib/teamImage";
 import { NoteIcon } from "./notes/NoteIcon";
@@ -15,6 +16,7 @@ import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
 import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree } from "./Enterprise";
+import { KNOWLEDGE_ID } from "../../src/org/model";
 import { KnowledgeAsk } from "./KnowledgeAsk";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
@@ -237,7 +239,7 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
             <section className="team-card team-line" key={i.inviteId}>
               <strong>{i.orgName} · {t("邀请你加入")}</strong>
               <button className="btn primary" disabled={busy} onClick={() => run(async () => {
-                const r = await Orgs.accept(i.orgId, i.inviteId);
+                const r = await acceptInvite(i.orgId, i.inviteId);
                 select(r.org.id);
                 refresh();
               })}>{t("接受")}</button>
@@ -317,7 +319,7 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
   if (space)
     return (
       <Room directory={directory} org={org} resource={resource}
-        rooms={enterprise?data?.spaces:undefined} navigate={open}
+        rooms={enterprise || org===KNOWLEDGE_ID ? data?.spaces : undefined} navigate={open}
         initial={native ? initial : route.item}
         key={space}
         base={base + "/" + space}
@@ -339,7 +341,8 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
       {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
         {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
       </details>}
-      {!demoReader&&(
+      {org===KNOWLEDGE_ID && <p className="hint">{t("精选知识库仅供成员阅读，问答使用组织配置的服务。")}</p>}
+      {!demoReader && org!==KNOWLEDGE_ID && (
         <div className="team-line">
           <button type="button" className="btn sm primary" onClick={() => setSpaceModal("create")}>
             <Plus size={15} />{t("新建空间")}
@@ -379,7 +382,7 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
           </button>
         </form>
       )}
-      {!demoReader && hits && (
+      {!demoReader && org!==KNOWLEDGE_ID && hits && (
         <div className="team-card">
           <TeamAssistant {...{ base, hits }} />
         </div>
@@ -874,7 +877,7 @@ function Room({
                 ["items", rooms ? t("首页") : t("内容")],
                 ...(rooms ? [["directory", t("目录")]] : []),
                 ["members", t("成员")],
-                ...(s.demoReader ? [] : [["inbox", t("通知")]]),
+                ...(s.demoReader || org===KNOWLEDGE_ID ? [] : [["inbox", t("通知")]]),
                 ...(editor ? [["trash", t("回收站")]] : []),
               ].map(([id, name]) => (
                 <button
@@ -901,8 +904,8 @@ function Room({
             </div>}
             {tab === "members" ? (
               <>
-                {s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
-                <Access {...{ s, send, back, admin: admin || !!s.manager, onRename: () => setRenamingSpace(true) }} />
+                {org!==KNOWLEDGE_ID && s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
+                <Access {...{ s, send, back, admin: org!==KNOWLEDGE_ID && (admin || !!s.manager), onRename: () => setRenamingSpace(true) }} />
               </>
             ) : tab === "inbox" ? (
               <>
@@ -936,7 +939,14 @@ function Room({
                 {rooms && (tab==="items" || tab==="directory") ? <>
                   <div className="space-start" hidden={tab!=="items"}>
                     <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
-                        welcome={home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
+                        welcome={org===KNOWLEDGE_ID ? <section className="section">
+                          <h3>{t("近期精选")}</h3>
+                          <p className="hint">{t("精选知识库仅供成员阅读，问答使用组织配置的服务。")}</p>
+                          {s.items.filter(i=>!i.deleted&&!isResource(i.title)).slice(0,8).map(i=>
+                            <button type="button" key={i.id} className="team-row" onClick={()=>go(i.id)}>
+                              <strong>{i.title}</strong><ChevronRight size={14}/>
+                            </button>)}
+                        </section> : home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
                           <p className="hint">{t("空间首页尚未填写。")}</p>}
                         documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
                         open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>

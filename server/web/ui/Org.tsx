@@ -1,3 +1,4 @@
+import { acceptInvite, joinInvite, OrgIdentitySettings } from "./OrgIdentity";
 import type { Vocabulary } from "../../src/org/vocabulary";
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
@@ -7,7 +8,7 @@ import { Link, useLocation, useSearch } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
 import { APIError, api, apiResponse, auth, saveBlob } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
-import { canInviteAs, isAdmin, MAX_MEMBERS } from "../../src/org/model";
+import { canInviteAs, isAdmin, KNOWLEDGE_ID, MAX_MEMBERS } from "../../src/org/model";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm, askConfirm } from "./common";
@@ -75,6 +76,12 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
     <div className="section">
       <div className="section-head">
         <h2>{t("组织")}</h2>
+        {mine.canCreateKnowledge && <button className="btn sm" onClick={() => act(async () => {
+          if (await askConfirm(t("创建仅成员可读的精选知识库？"), {confirm:t("创建")})) {
+            const {org} = await Orgs.createKnowledge();
+            go("/org/" + org.id + "?tab=invites");
+          }
+        })}><Plus size={14}/>Ardelva Knowledge</button>}
         {mine.canCreate && <button className="btn sm" onClick={() => setCreating("blank")}><Plus size={14} />{t("新建组织")}</button>}
       </div>
       <div className="list">
@@ -86,7 +93,7 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
               <div className="row-meta"><span>{roleLabel(inv.role)}</span><span>{t("{time} 前有效", { time: new Date(inv.expires).toLocaleDateString(locale) })}</span></div>
             </div>
             <button className="btn sm ghost" onClick={() => act(async () => { await Orgs.decline(inv.orgId, inv.inviteId); load(); })}>{t("拒绝")}</button>
-            <button className="btn sm primary" onClick={() => act(async () => { await Orgs.accept(inv.orgId, inv.inviteId); load(); })}>{t("接受")}</button>
+            <button className="btn sm primary" onClick={() => act(async () => { await acceptInvite(inv.orgId, inv.inviteId); load(); })}>{t("接受")}</button>
           </div>
         ))}
         {mine.orgs.map((o) => (
@@ -123,15 +130,17 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         description={creating === "example"
           ? t("你将成为所有者。系统会生成 29 名无法登录的示例成员、6 个部门和 6 个团队空间，内含示例文档、纪要和工时表。不会发送邮件或调用模型。")
           : t("你将成为所有者。创建后可邀请成员、分组、配置组织模型和建立团队空间。个人笔记不会自动共享。")}
-        onSave={async (name) => { const r = await Orgs.create(name, creating === "example"); go(`/org/${r.org.id}`); }} />}
+        offerIdentity={creating==="blank"}
+        onSave={async (name,verify) => { const r = await Orgs.create(name, creating === "example"); go(`/org/${r.org.id}`+(verify?"?tab=invites":"")); }} />}
     </div>
   );
 }
 
-function NameModal({ title, label, initial = "", description, onClose, onSave }: { description?: string; title: string; label: string; initial?: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+function NameModal({ title, label, initial = "", description, offerIdentity, onClose, onSave }: { offerIdentity?: boolean; description?: string; title: string; label: string; initial?: string; onClose: () => void; onSave: (name: string, verify:boolean) => Promise<void> }) {
+  const [verify,setVerify]=useState(false);
   const [name, setName] = useState(initial);
   const { error, busy, act } = useAct();
-  const save = () => !busy && act(async () => { await onSave(name.trim()); onClose(); });
+  const save = () => !busy && act(async () => { await onSave(name.trim(),verify); onClose(); });
   return (
     <Modal title={title} onClose={() => { if (!busy) onClose(); }} actions={<>
       {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
@@ -142,6 +151,7 @@ function NameModal({ title, label, initial = "", description, onClose, onSave }:
       <label className="field"><span>{label}</span>
         <input className="input" autoFocus disabled={busy} maxLength={description ? 80 : undefined} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) void save(); }} />
       </label>
+      {offerIdentity && <label><input type="checkbox" checked={verify} onChange={e=>setVerify(e.target.checked)}/> {t("创建后设置工作账号验证")}</label>}
     </Modal>
   );
 }
@@ -168,7 +178,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
         {info && <div style={{ display: "flex", gap: 8 }}>
           {info.member
             ? <button className="btn primary" onClick={() => go(`/org/${info.orgId}`)}>{t("打开组织")}</button>
-            : <button className="btn primary" disabled={busy} onClick={() => act(async () => { const r = await Orgs.join(code); go(`/org/${r.org.id}`); })}>{t("加入")}</button>}
+            : <button className="btn primary" disabled={busy} onClick={() => act(async () => { const r = await joinInvite(code); go(`/org/${r.org.id}`); })}>{t("加入")}</button>}
           <button className="btn ghost" onClick={() => go("/settings#org")}>{t("取消")}</button>
         </div>}
         {error && <p className="error-text">{error}</p>}
@@ -302,7 +312,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
               if (await ask(t("将「{name}」的角色改为「{role}」？", { name: m.name || m.email || m.userId, role: label })))
                 void act(async () => { await Orgs.setRole(info.id, m.userId, role); load(); });
             }}>
-            {(["owner", "admin", "member"] as OrgRole[]).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+            {(["owner", "admin", "member"] as OrgRole[]).filter(r => info.id!==KNOWLEDGE_ID || r!=="owner").map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
           </select>
           : <span className={`chip${m.role === "member" ? "" : " accent"}`}>{roleLabel(m.role)}</span>}
         {admin && !m.sample && m.userId !== me && (info.role === "owner" || m.role === "member") &&
@@ -414,6 +424,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
   const [invites, links] = data ?? [null, null];
   return (
     <>
+      {info.canConfigureIdentity && <OrgIdentitySettings key={info.id} id={info.id}/>}
       <div className="section">
         <div className="section-head"><h2>{t("按邮箱邀请")}</h2></div>
         <p className="hint" style={{ marginBottom: 8 }}>{t("对方用这个邮箱登录后，在「设置 → 组织」里接受邀请。邮箱要经过登录服务确认。邀请 14 天内有效。")}</p>
@@ -446,7 +457,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
       </div>
       {admin && <div className="section" onChange={() => setError(null)}>
         <div className="section-head"><h2>{t("邀请链接")}</h2></div>
-        <p className="hint" style={{ marginBottom: 8 }}>{t("拿到链接并登录的人可以直接加入，适合没有邮箱或用访问令牌登录的成员。链接只显示一次。")}</p>
+        <p className="hint" style={{ marginBottom: 8 }}>{t("成员登录后可用链接加入。若已启用工作账号验证，还须完成验证。链接只显示一次。")}</p>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {canInviteAs(info.role, "admin", info.policies.invite, true) && <select aria-label={t("邀请角色")} className="select" style={{ width: "auto" }} value={linkOpts.role} onChange={(e) => setLinkOpts((o) => ({ ...o, role: e.target.value as OrgRole }))}>
             <option value="member">{roleLabel("member")}</option>
@@ -534,7 +545,7 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
       <div className="list">
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main"><div className="row-title">{t("组织名称")}</div><div className="row-meta"><span>{info.name}</span></div></div>
-          <button className="btn sm" onClick={() => setRenaming(true)}><Pencil size={14} />{t("改名")}</button>
+          {info.id!==KNOWLEDGE_ID && <button className="btn sm" onClick={() => setRenaming(true)}><Pencil size={14} />{t("改名")}</button>}
         </div>
         {info.managedServices !== false && <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
@@ -635,7 +646,7 @@ const ACTIONS: Record<string, string> = {
   "group.create": "新建组", "group.rename": "组改名", "group.delete": "删除组", "group.members": "修改组成员",
   "invite.create": "邀请", "invite.revoke": "撤销邀请", "invite.decline": "拒绝邀请", "link.create": "生成邀请链接", "link.revoke": "作废邀请链接",
   "share.create": "创建分享链接", "share.publish": "发布新版本", "share.revoke": "撤销链接",
-  "config.change": "修改组织配置", "policy.change": "修改组织设置", "audit.export": "导出审计日志",
+  "identity.change": "修改工作账号验证", "config.change": "修改组织配置", "policy.change": "修改组织设置", "audit.export": "导出审计日志",
   "org.initialize": "初始化组织", "quota.change": "修改用量上限", "brand.publish": "发布品牌",
   "speech.vocabulary": "修改语音词库", "knowledge.rebuild": "重建知识索引", "knowledge.retry": "重试知识索引",
   "assistant.knowledge": "助理检索组织知识", "space.knowledge": "检索空间知识",
