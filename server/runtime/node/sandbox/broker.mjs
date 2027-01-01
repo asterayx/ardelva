@@ -1,17 +1,18 @@
-// Trusted, local control plane. Only this service can contact a dedicated
+// Local control plane. Only the optional dynamic broker can contact a dedicated
 // Docker daemon. Never accept a command, image, mount, environment or
 // container ID from the application. Python and attachments go on stdin.
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync,unlinkSync } from "node:fs";
+import { chmodSync,chownSync,unlinkSync } from "node:fs";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 
 const socket=process.env.SANDBOX_SOCKET || "/ipc/sandbox.sock";
 const image=process.env.SANDBOX_IMAGE;
-if (!/^ardelva-sandbox:[a-zA-Z0-9_.-]+$/.test(image)) throw Error("Invalid sandbox image");
-const MiB=1024*1024, idle=600_000, limit=4, maxFile=128*MiB;
+const resident=process.env.SANDBOX_RESIDENT==="1"?await import("./resident.mjs"):null;
+if (!resident && !/^ardelva-sandbox:[a-zA-Z0-9_.-]+$/.test(image)) throw Error("Invalid sandbox image");
+const MiB=1024*1024, idle=600_000, limit=resident?32:4, maxFile=128*MiB;
 const boxes=new Map();
 const validId=id=>typeof id==="string" && /^[a-zA-Z0-9-]{1,64}$/.test(id);
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
@@ -23,9 +24,10 @@ function checkPath(path) {
 }
 
 // Drain both streams even when a script exceeds its displayed output budget.
-async function collect(stream,cap,tail) {
+async function collect(stream,cap,tail,onStart) {
   let bytes=0,size=0,parts=[];
   for await (const data of stream) {
+    if(!bytes) onStart?.();
     bytes+=data.length;
     if(tail){
       parts.push(data);size+=data.length;
@@ -49,6 +51,13 @@ async function remove(box) {
   if(!box.removing) box.removing=(async()=>{
     box.closed=true;
     await box.started.catch(()=>{});
+    if(resident){
+      box.stop?.();
+      await box.running?.catch(()=>{});
+      resident.destroy(box);
+      boxes.delete(box.key);
+      return;
+    }
     const r=await cli(["rm","-f",box.name]);
     if(r.code!==0 && !r.err.data.toString().includes("No such container")) throw Error("worker cleanup failed");
     boxes.delete(box.key);
@@ -56,6 +65,7 @@ async function remove(box) {
   return box.removing;
 }
 async function start(box) {
+  if(resident) return resident.create(box);
   const r=await cli(["run","--pull=never","--rm","-d","--name",box.name,
     "--label","ardelva.worker=1","--user=65534:65534","--network=none","--read-only",
     "--cap-drop=ALL","--security-opt=no-new-privileges","--log-driver=none",
@@ -71,9 +81,20 @@ async function execute(box,op,args,input) {
   await box.started;
   if(box.closed) fail(409,"workspace closed");
   if(op==="prepare") return false;
+  const invoke=()=>{
+    if(op==="run"&&box.pending.get(args.id)?.cancelled) fail(409,"cancelled");
+    return runCommand(box,op,args,input);
+  };
+  if(!resident) return invoke();
+  box.running=resident.serialized(box,invoke);
+  try {return await box.running;}
+  finally {box.running=null;}
+}
+async function runCommand(box,op,args,input) {
   if(op!=="run"){
     const cap=op==="read"?maxFile:8*MiB;
-    const r=await cli(["exec","-i",box.name,"python3","-I","/opt/files.py",op,args.path],input,cap);
+    const r=resident?await resident.command(box,[op,args.path],input,cap,60000,collect)
+      :await cli(["exec","-i",box.name,"python3","-I","/opt/files.py",op,args.path],input,cap);
     if(r.code!==0 || r.out.bytes>cap) fail(422,"workspace file operation failed");
     if(op==="read") return r.out.data;
     return op==="list"?JSON.parse(r.out.data.toString()):true;
@@ -86,8 +107,9 @@ async function execute(box,op,args,input) {
     remove(box).catch(()=>console.error("Worker removal will retry"));
   },timeout*1000);
   try {
-    const r=await cli(["exec","-i",box.name,"python3","-u","-"],input,65536,(timeout+30)*1000);
-    if(task.timedOut||task.cancelled) await remove(box);
+    const r=resident?await resident.command(box,["run"],input,65536,(timeout+1)*1000,collect)
+      :await cli(["exec","-i",box.name,"python3","-u","-"],input,65536,(timeout+30)*1000);
+    if(!resident&&(task.timedOut||task.cancelled)) await remove(box);
     if(r.code===null) fail(504,"worker did not respond");
     return {exitCode:task.timedOut?124:task.cancelled?137:r.code,timedOut:!!task.timedOut,
       durationMs:Date.now()-before,stdout:r.out.data.toString(),stderr:r.err.data.toString(),
@@ -143,7 +165,11 @@ async function handle(req) {
       return execute(box,op,args,Buffer.concat(chunks));
     });
     box.tail=job.catch(()=>{});
-    try {return await job;}
+    try {
+      const result=await job;
+      if(box.removing) await box.removing;
+      return result;
+    }
     finally {
       if(op==="run") box.pending.delete(args.id);
       box.last=Date.now();box.busy--;
@@ -162,9 +188,11 @@ const gc=setInterval(()=>{
   for(const b of boxes.values()) if(b.closed||(!b.busy&&Date.now()-b.last>idle))
     remove(b).catch(()=>console.error("Retrying expired worker cleanup"));
 },10000);
+if(resident) await resident.init(collect);
 try {unlinkSync(socket);} catch(e){if(e.code!=="ENOENT") throw e;}
 server.listen(socket,()=>{
-  chmodSync(socket,0o666); // shared only with the app via a private volume
+  if(resident) chownSync(socket,0,1000);
+  chmodSync(socket,resident?0o660:0o666); // shared only with the app via a private volume
   console.log("Sandbox broker ready");
 });
 async function shutdown(){

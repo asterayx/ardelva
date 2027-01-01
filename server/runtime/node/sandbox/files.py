@@ -44,7 +44,8 @@ parts = path.split("/")
 if parts[:2] != ["", "workspace"] or any(p in ("", ".", "..") for p in parts[2:]):
     raise ValueError("invalid path")
 parts = parts[2:]
-root = os.open("/workspace", DIRECTORY)
+# Both launchers pin cwd to the active workspace before dropping into this helper.
+root = os.open(".", DIRECTORY)
 if action == "list":
     files = []
     try:

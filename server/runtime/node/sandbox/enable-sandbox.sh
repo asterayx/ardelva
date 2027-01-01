@@ -19,6 +19,7 @@ if [[ "$(docker info --format '{{.CgroupDriver}}')" == none ]]; then
 fi
 docker image load -i sandbox-images.tar
 docker image inspect "ardelva-broker:$tag" "ardelva-sandbox:$tag" >/dev/null
+docker compose -f compose.yaml -f compose.sandbox.yaml config --quiet
 cp compose.sandbox.yaml compose.override.yaml
 docker compose up -d --pull never --wait --wait-timeout 120
-echo '已开启本机沙箱'
+echo '已切换为动态沙箱'

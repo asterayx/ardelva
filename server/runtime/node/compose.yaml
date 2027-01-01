@@ -10,10 +10,16 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
+    environment:
+      SANDBOX_SOCKET: /ipc/sandbox.sock
+    depends_on:
+      tools:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${ARDELVA_PORT:-8787}:8787"
     volumes:
       - data:/data
+      - ipc:/ipc:ro
       - type: bind
         source: ./private/ardelva.env
         target: /config/ardelva.env
@@ -21,5 +27,32 @@ services:
         bind:
           create_host_path: false
     stop_grace_period: 35s
+  tools:
+    image: ${ARDELVA_TOOLS_IMAGE:?set ARDELVA_TOOLS_IMAGE to the matching tools image}
+    init: true
+    environment:
+      SANDBOX_RESIDENT: "1"
+    restart: unless-stopped
+    read_only: true
+    network_mode: none
+    ipc: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, KILL, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 160
+    tmpfs:
+      - /pool:nosuid,nodev,noexec,size=768m,mode=0711
+    volumes:
+      - ipc:/ipc
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:net').connect('/ipc/sandbox.sock').end()"]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+    stop_grace_period: 15s
 volumes:
+  ipc:
   data:

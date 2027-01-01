@@ -1,14 +1,6 @@
 # Optional override. The app has a private Unix socket, never the Docker API.
 services:
-  app:
-    environment:
-      SANDBOX_SOCKET: /ipc/sandbox.sock
-    depends_on:
-      broker:
-        condition: service_healthy
-    volumes:
-      - ipc:/ipc:ro
-  broker:
+  tools: !override
     image: ardelva-broker:RELEASE_TAG
     environment:
       SANDBOX_IMAGE: ardelva-sandbox:RELEASE_TAG

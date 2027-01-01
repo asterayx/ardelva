@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 sha256sum --check --quiet SHA256SUMS
 docker compose version >/dev/null
 image=$(cat image.txt)
-if [[ -e compose.override.yaml ]] && grep -q "ardelva-broker:" compose.override.yaml && ! grep -Fxq "    image: ardelva-broker:${image#ardelva-vps:}" compose.override.yaml; then
+if [[ -e compose.override.yaml ]]; then
   echo "升级前请停用旧版沙箱，升级后再启用同版扩展" >&2; exit 1
 fi
 [[ "$image" =~ ^ardelva-vps:[a-zA-Z0-9_.-]+-(amd64|arm64)$ ]]
@@ -34,8 +34,13 @@ elif [[ ! -e "$config" ]]; then
 elif (( $# )); then
   echo "已有配置，请直接运行 bash install.sh 升级" >&2; exit 1
 fi
+tools="ardelva-tools:${image#ardelva-vps:}"
+if [[ "$(docker info --format '{{.CgroupDriver}}')" == none ]]; then
+  echo "工具容器需要启用 Docker cgroups，请在受支持的主机上安装。" >&2; exit 1
+fi
 docker image load -i image.tar
-export ARDELVA_IMAGE="$image" ARDELVA_PORT="$port"
+docker image inspect "$image" "$tools" >/dev/null
+export ARDELVA_TOOLS_IMAGE="$tools" ARDELVA_IMAGE="$image" ARDELVA_PORT="$port"
 if [[ ! -e "$config" ]]; then
   temp=$(mktemp private/.install.XXXXXXXX)
   trap 'rm -f "$temp"' EXIT
@@ -80,7 +85,7 @@ else
       exit 1
     }
 fi
-printf 'ARDELVA_IMAGE=%s\nARDELVA_PORT=%s\n' "$image" "$port" > .env
+printf 'ARDELVA_IMAGE=%s\nARDELVA_TOOLS_IMAGE=%s\nARDELVA_PORT=%s\n' "$image" "$tools" "$port" > .env
 docker compose up -d --pull never --force-recreate --wait --wait-timeout 90
 echo "已启动，监听 127.0.0.1:$port"
 if [[ -n "$token" ]]; then
