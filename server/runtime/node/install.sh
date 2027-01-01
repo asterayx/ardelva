@@ -55,6 +55,8 @@ if [[ ! -e "$config" ]]; then
       echo "MASTER_KEY=$key"
       printf 'AUTH_TOKENS={"%s":"owner"}\n' "$token"
       echo 'DEFAULT_SEARCH_MCP=off'
+      echo 'SERVER_DEFAULT_ADMINS=owner'
+      echo 'SERVER_DEFAULTS={"extract":{"kind":"localExtract"},"tts":{"kind":"appleTTS"}}'
       echo 'PERSONAL_STORAGE=sync'
       echo 'ORG_CREATE=allowlist'
       echo 'ORG_CREATORS=owner'

@@ -28,9 +28,10 @@ export function defaultSearchMCPEnabled(env: { DEFAULT_SEARCH_MCP?: string }): b
 const defaultSearchIDs = new Set(DEFAULT_SEARCH_MCP.map((s) => s.id));
 export const isDefaultSearchMCP = (s: MCPServer) => s.defaultSearch === true || defaultSearchIDs.has(s.id.toUpperCase());
 
-/// 账号没有配置任何搜索服务时才用预置的搜索 MCP
+/// 未配置搜索服务，或明确选回免费搜索时使用预置 MCP
 export const usesDefaultSearch = (c: UserConfig) =>
-  !(c.services ?? []).some((s) => serviceCategory[s.kind] === "search") && !(c.settings?.disabledBuiltins ?? []).includes("search");
+  (!(c.services ?? []).some((s) => serviceCategory[s.kind] === "search") ||
+    (c.activeServiceIDs?.search === DEFAULT_SEARCH_MCP[0].id && c.mcpServers?.some(isDefaultSearchMCP))) && !(c.settings?.disabledBuiltins ?? []).includes("search");
 
 /// 没有独立搜索服务，但有启用的默认搜索。连接失败与尚未配置需要分别提示。
 export const hasDefaultSearch = (c: UserConfig) =>

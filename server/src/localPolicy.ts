@@ -1,3 +1,4 @@
+import { roleOf, type Plan, type Role } from "./serverDefaults";
 import { defaultConfig } from "./defaults";
 import { localChat, serverEndpoint, type LocalAI } from "./localModels";
 import type { UserConfig } from "./protocol";
@@ -28,7 +29,7 @@ export function reconcileLocal(c: UserConfig, ai: LocalAI, model?: string): User
     selectedProviderID:remap(c.selectedProviderID) ?? fixed.id, activeServiceIDs, settings};
 }
 
-const locked = "服务器本机模型由部署管理员配置，请使用个人外部 API。";
+const locked = "服务器默认服务由部署管理员配置。";
 const upper = (s: string) => s.toUpperCase();
 const fields = (item: object) => JSON.stringify(Object.entries(item)
   .filter(([,v]) => v != null).sort(([a],[b]) => a.localeCompare(b)));
@@ -36,27 +37,32 @@ const fields = (item: object) => JSON.stringify(Object.entries(item)
 // Validate before applying changes or clearing obsolete secrets. Check both the
 // final document (including legacy PUT) and individual operations in a batch.
 export function localEditError(ai: LocalAI | undefined, current: UserConfig, next: UserConfig,
-  secrets?: Record<string, string>, ops: ConfigOp[] = []): string | undefined {
-  if (!ai) return;
+  secrets?: Record<string, string>, ops: ConfigOp[] = [], plan?: Plan, hidden = new Set<string>()): string | undefined {
+  if (!ai && !plan) return;
+  const protectedItem = (p: {serverDefault?:boolean; baseURL:string}) =>
+    p.serverDefault || serverEndpoint(ai,p.baseURL);
   for (const coll of ["providers", "services"] as const) {
     const prefix = coll === "providers" ? "provider." : "service.";
-    const reserved = new Map(current[coll].filter(p => serverEndpoint(ai,p.baseURL)).map(p => [upper(p.id),p]));
+    const reserved = new Map(current[coll].filter(protectedItem).map(p => [upper(p.id),p]));
     const seen = new Set<string>();
     if (!Array.isArray(next[coll])) return locked;
     for (const p of next[coll]) {
       if (!p || typeof p.id !== "string" || (p.baseURL != null && typeof p.baseURL !== "string") || seen.has(upper(p.id))) return locked;
       seen.add(upper(p.id));
       const fixed = reserved.get(upper(p.id));
-      if (fixed ? fields(p) !== fields(fixed) : serverEndpoint(ai,p.baseURL)) return locked;
+      if (hidden.has(prefix+upper(p.id))) return locked;
+      if (fixed ? fields(p) !== fields(fixed) : protectedItem(p)) return locked;
+      if (!fixed && !p.managedBy && plan?.locked.includes(coll==="providers" ? "chat" : roleOf(p) as Role)) return locked;
     }
     for (const id of reserved.keys()) if (!seen.has(id)) return locked;
     if (coll === "providers" && next.selectedProviderID && !seen.has(next.selectedProviderID)) return locked;
     for (const key of Object.keys(secrets ?? {}))
-      if (key.startsWith(prefix) && reserved.has(upper(key.slice(prefix.length)))) return locked;
+      if (key.startsWith(prefix) && (reserved.has(upper(key.slice(prefix.length))) ||
+          hidden.has(prefix+upper(key.slice(prefix.length))))) return locked;
     for (const op of ops) {
-      if (op.op === "delete" && op.coll === coll && reserved.has(upper(String(op.id)))) return locked;
+      if (op.op === "delete" && op.coll === coll && (reserved.has(upper(String(op.id))) || hidden.has(prefix+upper(String(op.id))))) return locked;
       if (op.op === "put" && op.coll === coll &&
-          (reserved.has(upper(op.item.id)) || serverEndpoint(ai,op.item.baseURL))) return locked;
+          (reserved.has(upper(op.item.id)) || hidden.has(prefix+upper(op.item.id)) || op.item.serverDefault || serverEndpoint(ai,op.item.baseURL))) return locked;
     }
   }
 }

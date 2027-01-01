@@ -72,17 +72,37 @@ docker compose up -d --pull never --wait
 
 只有创建 vps-v主版本.次版本.修订号 形式的数字版本标签才会启动 vps-release.yml。两种架构分别验证原生 API、镜像、离线安装、重装和恢复，产物在 Actions 中下载。交付前确认整个工作流通过。常规 CI 和 CF 部署保持原有入口。
 
-### 本机模型列表
+### 服务器默认服务
 
-仅在自托管网关无需用户 API Key 时启用。将以下配置写入 private/ardelva.env。地址须能从应用容器访问。模型 ID 应与网关 GET /v1/models 返回的值一致，aliases 用于将已有配置中的别名归到同一个模型。
+新装 VPS 在 private/ardelva.env 中预置本机提取和 Apple 设备朗读。对话、搜索、转写、向量化、重排留空。管理员可以独立添加、修改或移除每个默认项。未配置的类别仍允许用户添加个人 API。设置 SERVER_DEFAULTS 后它是默认项的唯一来源，省略某个类别或设为 null 表示不提供该默认服务。未设置此变量的旧部署继续使用原来的 DEFAULT_LLM_* 和 DEFAULT_SEARCH_MCP 逻辑。
+
+编辑现有配置行，SERVER_DEFAULTS 需为**单行 JSON**。示例中 inference 是应用容器能访问的网关。请替换示例地址和模型 ID。仅在需要访问内网时设置 ALLOW_PRIVATE_HOSTS。
+
+```dotenv
+SERVER_DEFAULT_ADMINS=owner
+ALLOW_PRIVATE_HOSTS=inference
+SERVER_DEFAULTS={"chat":{"name":"Chat A","baseURL":"http://inference:8000/v1","model":"chat-a"},"search":{"kind":"free"},"extract":{"kind":"localExtract"},"speech":{"baseURL":"http://inference:8000/v1","model":"asr"},"embedding":{"baseURL":"http://inference:8000/v1","model":"embed","dimensions":1024},"rerank":{"baseURL":"http://inference:8000/v1","model":"rerank"},"tts":{"kind":"appleTTS"}}
+```
+
+| 类别 | 配置 | 独立密钥变量 |
+| --- | --- | --- |
+| chat | baseURL、model，可选 format 为 openai 或 anthropic | SERVER_CHAT_API_KEY |
+| search | kind 为 free、searxng、tavily、exa、parallelSearch、brave 或 serper。searxng 需 baseURL | SERVER_SEARCH_API_KEY |
+| extract | kind 为 localExtract、parallelExtract、jinaReader、firecrawl 或 tavilyExtract | SERVER_EXTRACT_API_KEY |
+| speech | baseURL、model，可选 language、realtime。使用 deepgram 时只需 kind 和 model | SERVER_SPEECH_API_KEY |
+| embedding | baseURL、model，可选 dimensions 和 qwenTemplate | SERVER_EMBEDDING_API_KEY |
+| rerank | baseURL、model，可选 qwenTemplate | SERVER_RERANK_API_KEY |
+| tts | kind 为 appleTTS，或 openaiTTS 加 baseURL、model 和可选 voice | SERVER_TTS_API_KEY |
+
+将密钥单独放在同一个私有环境文件，勿写入 JSON、地址、镜像或仓库。不同类别即使使用同一供应商也需各自指定密钥。free 使用 Parallel 和 Exa 免费 MCP，不读取服务密钥。搜索词会发送给外部供应商，受免费额度限制。用户可以在「MCP 服务器」中分别关闭这两项。
+
+在类别对象中设置 "allowPersonal":false 可暂时停用该类别的个人 API。恢复允许后原选择和密钥仍然保留。普通用户可在「设置 → 模型服务商」或「设置 → 服务」中选择服务器默认或个人 API。服务器默认项只读。切换对话服务不会连带切换转写和检索服务。启用外部服务会将相应的对话上下文、录音、文档片段或查询发往选定的供应商。
+
+如需展示本机模型加载状态，额外设置以下两行。网关须支持免密钥 GET /v1/models，地址与 chat.baseURL 一致。该主机和端口保留给服务器，普通用户不能借助个人配置切换本机模型。
 
 ```dotenv
 DEFAULT_LLM_BASE_URL=http://inference:8000/v1
-ALLOW_PRIVATE_HOSTS=inference
-DEFAULT_LLM_MODEL=chat-a
 LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":"chat-b","name":"Chat B"}]
 ```
 
-重建应用容器后，部署管理员通过 DEFAULT_LLM_MODEL 指定唯一的服务器默认模型。修改部署配置后重建应用容器，新旧账号使用相同的服务器默认项。已选择个人 API 的账号保留原选择。本机模型在服务商列表中只有一个选项。点击详情可查看 LOCAL_CHAT_MODELS 中各模型的加载状态，网页不能加载权重、切换服务器默认模型或编辑本机服务。网关不可用时显示状态未知。
-
-每个账号可在「设置 → 模型服务商」添加独立的个人外部 API 并选择使用，也可以随时选回「服务器默认」。选用外部 API 会将对话和相关上下文发给相应服务商。语音识别、向量化、重排分别选择，默认使用本机服务。组织限制个人配置时沿用组织策略。部署网关所在的主机和端口为服务器保留，个人 API 需使用其他地址。
+备份配置后运行 `docker compose up -d --no-deps --force-recreate --pull never --wait app`。格式错误会阻止启动，此时恢复备份并重新运行命令。选用个人 API 的账号保留选择。SERVER_DEFAULT_ADMINS 是允许测试的用户 ID 列表，用逗号分隔。管理员在设置中逐项点击「测试服务器默认项」即可发起真实请求，可能产生费用。检查使用固定公开样例，语音识别需自行选择不超过 5 MB 的测试录音。Apple 系统朗读仅能在设备上验证，服务器朗读可改用 openaiTTS。

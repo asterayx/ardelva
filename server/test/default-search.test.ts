@@ -202,3 +202,15 @@ test("云端读网页顺序，保留私有化开关和主动选择", () => {
   store.setConfig(c);
   assert.equal(new Store(db,{defaultModels:models}).config().activeServiceIDs.extract, c.activeServiceIDs.extract);
 });
+
+test("个人搜索和服务器免费搜索可反复切换，免费搜索失败不会使用个人密钥", async () => {
+  const c=defaultConfig();
+  c.services.push({id:"T",name:"Tavily",kind:"tavily",baseURL:"",model:"",language:"",extraHeaders:""});
+  c.activeServiceIDs.search="T";
+  assert.equal(usesDefaultSearch(c),false);
+  c.activeServiceIDs.search=PARALLEL.id;
+  assert.equal(hasDefaultSearch(c),true);
+  await assert.rejects(searchTool(c).run!({query:"x",engine:"Tavily"},{} as any),/默认搜索暂时不可用/);
+  c.activeServiceIDs.search="T";
+  assert.equal(hasDefaultSearch(c),false);
+});

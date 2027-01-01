@@ -4,6 +4,7 @@
 export type APIFormat = "openai" | "anthropic";
 
 export interface Provider {
+  serverDefault?: boolean;
   credentialOwner?: string | null;
   id: string;
   name: string;
@@ -41,6 +42,7 @@ export type ServiceKind =
   | "livekit";
 
 export interface ServiceConfig {
+  serverDefault?: boolean;
   credentialOwner?: string | null;
   id: string;
   name: string;

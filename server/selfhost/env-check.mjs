@@ -67,7 +67,13 @@ export function checkEnv(v) {
       "ORG_CREATORS 应为逗号分隔的用户 ID",
     );
   if (v.ALLOW_PRIVATE_HOSTS === "*") notes.push("已允许访问所有内网地址，建议按域名或网段限制");
-  if (!v.DEFAULT_LLM_BASE_URL) notes.push("新个人账号需自行配置模型 API");
+  if (v.SERVER_DEFAULT_ADMINS)
+    check(v.SERVER_DEFAULT_ADMINS.split(",").every(s=>userID.test(s.trim())), "SERVER_DEFAULT_ADMINS 应为逗号分隔的用户 ID");
+  let defaults;
+  if (v.SERVER_DEFAULTS != null) {
+    try { defaults = JSON.parse(v.SERVER_DEFAULTS); } catch { throw Error("SERVER_DEFAULTS JSON 无效"); }
+  }
+  if (!(defaults ? defaults.chat : v.DEFAULT_LLM_BASE_URL)) notes.push("新个人账号需自行配置模型 API");
   if (v.DEFAULT_SEARCH_MCP !== "off") notes.push("新个人账号默认启用外部搜索，请确认符合本单位数据政策");
   const rtcFields = [v.DEFAULT_RTC_URL, v.DEFAULT_RTC_API_KEY, v.DEFAULT_RTC_API_SECRET].map((x) => (x ?? "").trim());
   if (rtcFields.some(Boolean)) {

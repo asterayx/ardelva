@@ -14,9 +14,9 @@ export function linkedCredential(c: UserConfig, key: string): string | undefined
   if (!id || (prefix !== "provider" && prefix !== "service")) return;
   const items = prefix === "provider" ? c.providers : c.services;
   const target = items.find(x=>x.id===id);
-  if (!target?.credentialOwner || target.managedBy) return;
+  if (!target?.credentialOwner || target.managedBy || target.serverDefault) return;
   const owner = items.find(x=>x.id===target.credentialOwner);
-  if (!owner || owner.managedBy || owner.credentialOwner || owner.baseURL!==target.baseURL) return;
+  if (!owner || owner.serverDefault || owner.managedBy || owner.credentialOwner || owner.baseURL!==target.baseURL) return;
   if (!partners.some(([url,from,to])=>url===owner.baseURL && owner.model===from && target.model===to)) return;
   if ("kind" in target && "kind" in owner) {
     if (target.kind==="openaiTTS" ? owner.kind!=="openaiTranscription" :
@@ -27,10 +27,10 @@ export function linkedCredential(c: UserConfig, key: string): string | undefined
 
 /// 识别、朗读和记忆服务可以借用同一来源、同一管理范围内的模型密钥。设置页与调用端共用。
 export function credentialProviders(cfg: ServiceConfig, config: UserConfig) {
-  if (cfg.credentialOwner || ["https://api.voyageai.com/v1","https://api.jina.ai/v1","https://api.elevenlabs.io/v1"].includes(cfg.baseURL)) return [];
+  if (cfg.serverDefault || cfg.credentialOwner || ["https://api.voyageai.com/v1","https://api.jina.ai/v1","https://api.elevenlabs.io/v1"].includes(cfg.baseURL)) return [];
   const host = originOf(cfg.baseURL);
   if (!host) return [];
-  return (config.providers ?? []).filter(p => cfg.managedBy?.id === p.managedBy?.id && originOf(rootBase(p.baseURL)) === host);
+  return (config.providers ?? []).filter(p => !p.serverDefault && cfg.managedBy?.id === p.managedBy?.id && originOf(rootBase(p.baseURL)) === host);
 }
 
 function originOf(u: string): string | null {

@@ -41,6 +41,16 @@ export interface Env {
   SANDBOX?: DurableObjectNamespace<import("./tools/sandbox-do").Sandbox>;
   /// 可选：off 时不预置 Exa / Parallel 的免费搜索 MCP（私有化部署想让数据不出域时关掉）。默认开启
   DEFAULT_SEARCH_MCP?: string;
+  SERVER_DEFAULTS?: string;
+  SERVER_DEFAULT_ADMINS?: string;
+  SERVER_CHAT_API_KEY?: string;
+  SERVER_SEARCH_API_KEY?: string;
+  SERVER_EXTRACT_API_KEY?: string;
+  SERVER_SPEECH_API_KEY?: string;
+  SERVER_EMBEDDING_API_KEY?: string;
+  SERVER_RERANK_API_KEY?: string;
+  SERVER_TTS_API_KEY?: string;
+
   /// 可选：服务器的 Exa API Key。设置后，没有配置搜索服务的账号用它走 Exa 搜索接口（api.exa.ai），代替免 Key 的 Exa MCP
   DEFAULT_EXA_API_KEY?: string;
   /// 可选：读 X（Twitter）帖子和长文用的接口地址（FxEmbed 的 API，如 https://api.fxtwitter.com，可以自建）。

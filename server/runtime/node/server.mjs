@@ -1,3 +1,4 @@
+import { serverDefaults } from "../../src/serverDefaults.ts";
 import http from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -28,6 +29,8 @@ const env = {
   ...config,
   SELFHOSTED:"1"
 };
+const plan = serverDefaults(env);
+if (plan) env.DEFAULT_SEARCH_MCP = plan.free ? "on" : "off";
 for (const note of checkEnv(env)) console.warn(note);
 for (const key of ["SANDBOX","SHARDS","SELFHOST_DNS_GUARD"]) delete env[key];
 if (process.env.SANDBOX_SOCKET) env.SANDBOX = sandboxBinding(process.env.SANDBOX_SOCKET);
