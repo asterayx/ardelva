@@ -576,6 +576,9 @@ async function separateRound() {
     assert.deepEqual(report.total, { runs: 1, inputTokens: 120, outputTokens: 7 });
     assert.equal(report.byUser[0].userId, "lt-bob");
   }
+  // Preset presence and isolation were checked above. This credential check
+  // must only reach our mock model, even when the public MCPs are offline.
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "settings", patch: { disabledBuiltins: ["search"] } }] });
   const conv = uuid();
   await bob.ok("POST", "/conversations", { id: conv });
   await bob.ok("POST", "/conversations/" + conv + "/send", { message: { id: uuid(), role: "user", text: "个人", createdAt: Date.now() } });
