@@ -1,6 +1,6 @@
 // 单个 IM 会话（1:1 私聊 / 群聊 / 部门群）的 Durable Object：消息、成员可见水位、附件与单会话检索的唯一权威来源（SSOT）。
 // 严格遵循隐私铁律：任何读取消息、搜索、下载附件的接口均校验调用方在 room_members 中，组织管理员无隐含旁路读权。
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../platform/objects";
 import type { Env, Provider } from "../types";
 import { configureNetGuard } from "../netguard";
 import { isAdmin } from "../org/model";

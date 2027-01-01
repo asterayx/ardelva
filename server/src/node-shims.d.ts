@@ -5,3 +5,6 @@ declare module "node:async_hooks" {
     getStore(): T | undefined;
   }
 }
+declare module "node:crypto" {
+  export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
+}

@@ -1,7 +1,7 @@
 // 组织级实时通信中枢（每组织一个 Durable Object）：
 // 统一 WebSocket Hibernation 长连接、在线状态、会话目录与未读汇总、部门群同步、以及跨端离线推送调度。
 // 遵循 D8 隐私铁律：管理员治理接口仅暴露群组元数据，绝不返回 1:1 私聊或非本人群组的聊天正文。
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, socketPair, upgrade } from "../platform/objects";
 import type { Env } from "../types";
 import { isAdmin, type OrgRole } from "../org/model";
 import { call, callerFrom, orgStub, randomId, userAgentStub } from "../org/stubs";
@@ -518,7 +518,7 @@ export class OrgHub extends DurableObject<Env> {
     this.rememberOrg(orgId);
 
     const wasOnline = this.ctx.getWebSockets(`u:${userId}`).length > 0;
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [`u:${userId}`, `s:${sessionId}`]);
     const memberEpoch = access.memberEpoch ?? access.members[userId]?.memberEpoch ?? 1;
@@ -528,7 +528,7 @@ export class OrgHub extends DurableObject<Env> {
     if (!wasOnline) {
       this.broadcastAll({ type: "presence", userId, online: true }, server);
     }
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {

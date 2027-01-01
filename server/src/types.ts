@@ -41,6 +41,16 @@ export interface Env {
   SANDBOX?: DurableObjectNamespace<import("./tools/sandbox-do").Sandbox>;
   /// 可选：off 时不预置 Exa / Parallel 的免费搜索 MCP（私有化部署想让数据不出域时关掉）。默认开启
   DEFAULT_SEARCH_MCP?: string;
+  SERVER_DEFAULTS?: string;
+  SERVER_DEFAULT_ADMINS?: string;
+  SERVER_CHAT_API_KEY?: string;
+  SERVER_SEARCH_API_KEY?: string;
+  SERVER_EXTRACT_API_KEY?: string;
+  SERVER_SPEECH_API_KEY?: string;
+  SERVER_EMBEDDING_API_KEY?: string;
+  SERVER_RERANK_API_KEY?: string;
+  SERVER_TTS_API_KEY?: string;
+
   /// 可选：服务器的 Exa API Key。设置后，没有配置搜索服务的账号用它走 Exa 搜索接口（api.exa.ai），代替免 Key 的 Exa MCP
   DEFAULT_EXA_API_KEY?: string;
   /// 可选：读 X（Twitter）帖子和长文用的接口地址（FxEmbed 的 API，如 https://api.fxtwitter.com，可以自建）。
@@ -54,6 +64,7 @@ export interface Env {
   DEFAULT_LLM_BASE_URL?: string;
   ORG_INTERNAL_AI_URLS?: string;
   DEFAULT_LLM_MODEL?: string;
+  LOCAL_CHAT_MODELS?: string;
   /// 可选：登录会话多少天没用过就失效，默认 90；0 表示不过期
   SESSION_IDLE_DAYS?: string;
   /// 可选：在笔记助理栏里开始的对话多少天没动过就自动放进回收站（可以恢复），默认 7；0 表示不自动清理

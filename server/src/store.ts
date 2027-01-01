@@ -1,3 +1,6 @@
+import { effectiveDefaults, reconcileDefaults, restorePersonal, type Plan } from "./serverDefaults";
+import { reconcileLocal } from "./localPolicy";
+import type { LocalAI } from "./localModels";
 import { addMissingColumns } from "./schema";
 import { excerptOf } from "./notes/pages";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
@@ -10,9 +13,9 @@ import { mergeOverlay, stripOverlay } from "./org/overlay";
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
   /// defaultSearchMCP：是否预置免费搜索 MCP（env.DEFAULT_SEARCH_MCP，默认开启）
-  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels } = {}) {}
+  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels; localAI?: LocalAI; plan?: Plan } = {}) {}
 
-  private get searchMCP() { return this.opts.defaultSearchMCP !== false; }
+  private get searchMCP() { return this.opts.plan?.free ?? (this.opts.defaultSearchMCP !== false); }
 
   init() {
     this.sql.exec(`
@@ -136,6 +139,14 @@ export class Store {
             changed = true;
           }
         }
+        if (this.opts.plan || this.opts.localAI) {
+          const pinned = this.opts.plan ? reconcileDefaults(c,this.opts.plan,this.opts.localAI)
+            : reconcileLocal(c, this.opts.localAI!, this.opts.defaultModels?.model);
+          if (JSON.stringify(pinned) !== JSON.stringify(c)) {
+            Object.assign(c, pinned);
+            changed = true;
+          }
+        }
         if (changed) {
           this.setConfig(c);
           this.bumpConfigRev();
@@ -143,7 +154,9 @@ export class Store {
       }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
       else {
-        this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
+        const fresh = defaultConfig(this.searchMCP, this.opts.plan ? {} : this.opts.defaultModels);
+        if (this.opts.plan) fresh.services = fresh.services.filter(s=>s.kind==="appleMaps");
+        this.setConfig(this.opts.plan ? reconcileDefaults(fresh,this.opts.plan) : this.opts.localAI ? reconcileLocal(fresh, this.opts.localAI, this.opts.defaultModels?.model) : fresh);
         // 语言等第一个带 Accept-Language 的请求来定（见 Agent.chooseLanguage）
         this.setKV("language.pending", "1");
       }
@@ -151,13 +164,29 @@ export class Store {
       if (!this.getKV("migrated.parallelReaders")) this.setKV("migrated.parallelReaders", "1");
       if (!migrationDone) this.setKV(migrationKey, "1");
     }
-    return this.configCache!;
+    return effectiveDefaults(this.configCache!, this.opts.plan);
+  }
+
+  // Never permit writes to the credentials or IDs of temporarily hidden items.
+  hiddenDefaults() {
+    const plan = this.opts.plan;
+    if (!plan?.locked.length || !this.configCache) return new Set<string>();
+    const visible=this.personalConfig();
+    const hidden = new Set<string>();
+    for (const coll of ["providers","services"] as const) {
+      const prefix = coll==="providers" ? "provider." : "service.";
+      for (const item of this.configCache[coll])
+        if (!visible[coll].some(x=>x.id===item.id)) hidden.add(prefix+item.id.toUpperCase());
+    }
+    return hidden;
   }
   /// 保存配置。预置的搜索 MCP 不能删除、不能改地址：这里统一纠正，调用方保存后应以 config() 为准
   setConfig(c: UserConfig) {
     // 传进来的通常是 config()（叠加了组织配置）改过的：去掉组织的条目再保存
     const o = this.overlay();
-    if (o && this.configCache) c = stripOverlay(c, this.configCache, o);
+    if (o && this.configCache) c = stripOverlay(c, effectiveDefaults(this.configCache,this.opts.plan), o);
+    if (this.opts.plan && this.configCache && c!==this.configCache)
+      c = restorePersonal(c,this.configCache,this.opts.plan);
     // 旧客户端可以整份回写配置。组织来源只能由服务端叠加，不能从个人配置声明。
     for (const coll of collections) {
       if (c[coll].some(item => item.managedBy)) c = { ...c, [coll]: c[coll].filter(item => !item.managedBy) };

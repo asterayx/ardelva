@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { b64url, randomToken, sha256 } from "./oidc";
 import { detectImageMime, MAX_OG_COVER_BYTES } from "./ogCard";
 import type { ShareFile } from "./shareContent";
@@ -91,7 +92,7 @@ export class LinkAccess {
       return 429;
     const actual = await derive(proof.password, hash.split(".")[0]);
     const enc = new TextEncoder();
-    if (!crypto.subtle.timingSafeEqual(enc.encode(actual), enc.encode(hash))) return 403;
+    if (!timingSafeEqual(enc.encode(actual), enc.encode(hash))) return 403;
     const ticket = randomToken();
     const digest = await sha256(ticket);
     if (!this.sql.exec("UPDATE share_links SET failures=0 WHERE id=? AND secret=?", id, hash).rowsWritten)
