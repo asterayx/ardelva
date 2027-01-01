@@ -7,7 +7,6 @@ import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, 
 import { localChat, serverEndpoint } from "../../src/localModels";
 import { DEFAULT_SEARCH_MCP, isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { credentialProviders, linkedCredential } from "../../src/personalConnections";
-import { effortLevels } from "../../src/llm/effort";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
 import { defaultKinds, type Role } from "../../src/defaultRoles";
@@ -629,9 +628,9 @@ function ProviderModal({ provider, hasKey, configState, onClose, onSave, orgId, 
       <Switch label={t("支持图片输入")} checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint={t("关闭后图片附件只发送文字说明")} />
       <label className="field"><span>{t("思考强度（effort）")}</span>
         <select className="select" value={p.effort} onChange={(e) => set("effort", e.target.value)}>
-          <option value="">{/inkling/i.test(p.model) ? t("默认（Inkling：按问题自动）") : t("默认（不指定）")}</option>
+          <option value="">{t("默认（自动探测）")}</option>
           <option value="auto">{t("按问题自动")}</option>
-          {(effortLevels(p) ?? ["low", "medium", "high", "xhigh", "max"]).map((x) => <option key={x} value={x}>{x}</option>)}
+          {["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
         <span className="hint">{t("按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。")}</span>
       </label>

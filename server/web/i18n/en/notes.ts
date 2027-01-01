@@ -1,5 +1,7 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "正在加载模板…": "Loading templates\u2026",
+  "模板加载失败，可选择已有模板或空白页。": "Could not load templates. Choose an available template or a blank page.",
   "已保留本机编辑的转写稿，未写入新转写。": "Local edits were preserved. New transcript text was not applied.",
   "图片加载失败": "Image failed to load",
   "点「存为 PDF」，在系统打印窗口顶部的打印机列表里选择「保存为 PDF」即可导出。": "Tap “Save as PDF”, then pick “Save as PDF” from the printer dropdown at the top of the system print dialog.",

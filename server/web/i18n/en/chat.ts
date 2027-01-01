@@ -1,5 +1,11 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "不思考": "No reasoning",
+  "关闭推理": "Turn reasoning off",
+  "极简": "Minimal",
+  "最低推理强度": "Lowest reasoning effort",
+  "超深思考": "Extra deep",
+  "提高推理强度": "Increase reasoning effort",
   "继续搜索更早的消息": "Search older messages",
   "定时任务「{title}」会获得一个新的空对话。": "The scheduled task “{title}” will get a new, empty chat.",
   "同时停用任务。取消勾选后，任务仍会按计划执行。": "Pause the task too. Uncheck to keep running it on schedule.",
