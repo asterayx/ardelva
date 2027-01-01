@@ -60,7 +60,7 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   const [code, setCode] = useState("");
   const [, go] = useLocation();
   const configVersion = useStore((s) => s.configVersion);
-  const { error, act, setError } = useAct();
+  const { error, busy, act, setError } = useAct();
   const { data: mine, load, failure, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.mine(signal), [configVersion]));
   if (failure instanceof APIError && failure.status === 404) return null;
   if (!mine) return <div className="section"><h2>{t("组织")}</h2>{status}</div>;
