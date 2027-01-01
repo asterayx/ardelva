@@ -94,7 +94,6 @@ export const forum: Record<string,string> = {
   "审核结果": "Review outcome",
   "论坛通知": "Forum notifications",
   "全部已读": "Mark all as read",
-  "暂无通知": "No notifications",
   "版块管理": "Manage boards",
   "举报与隐藏内容": "Reports and hidden posts",
   "暂无审核项": "No posts to review",
