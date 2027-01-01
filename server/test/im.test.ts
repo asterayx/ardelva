@@ -1,3 +1,4 @@
+import { mayContact, type Communication } from "../src/im/communication";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -1765,5 +1766,22 @@ describe("IM Phase 3 bot triggering, anti-loop & prompt isolation (D10/D11)", ()
       useImStore.getState().reset();
       useHuddleStore.getState().setIncomingCalls([]);
     }
+  });
+});
+
+describe("organization contact policies",()=>{
+  it("keeps personal assistants scoped to their owner, independently of call permission",()=>{
+    const rules:Communication={policy:{directory:"private",directMessages:"consent",calls:"consent"},
+      grants:{directMessages:["friend"],calls:["other"]}};
+    assert.equal(mayContact(rules,"me","u:me","directMessages"),true);
+    assert.equal(mayContact(rules,"me","bot:org","directMessages"),true);
+    assert.equal(mayContact(rules,"me","u:friend","directMessages"),true);
+    assert.equal(mayContact(rules,"me","ua:friend","directMessages"),true);
+    assert.equal(mayContact(rules,"me","ua:other","directMessages"),false);
+    assert.equal(mayContact(rules,"me","u:friend","calls"),false);
+    assert.equal(mayContact(rules,"me","u:other","calls"),true);
+    rules.policy.calls="off";
+    assert.equal(mayContact(rules,"me","u:other","calls"),false);
+    assert.equal(mayContact(undefined,"me","u:other","calls"),false);
   });
 });

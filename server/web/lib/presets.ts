@@ -102,12 +102,15 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   ],
   maps: [svc(t("Apple 地图"), "appleMaps"), svc(t("高德地图"), "amap"), svc("Google Maps", "googleMaps")],
   embedding: [
+    svc("OpenAI · text-embedding-3-small", "openaiEmbedding", { baseURL: "https://api.openai.com/v1", model: "text-embedding-3-small", dimensions: 1024 }),
+    svc("SiliconFlow · BGE-M3", "openaiEmbedding", { baseURL: "https://api.siliconflow.cn/v1", model: "BAAI/bge-m3" }),
     svc("Voyage 4 Large", "openaiEmbedding", { baseURL: "https://api.voyageai.com/v1", model: "voyage-4-large", dimensions: 1024 }),
     svc("Jina Embeddings v4", "openaiEmbedding", { baseURL: "https://api.jina.ai/v1", model: "jina-embeddings-v4", dimensions: 1024 }),
     svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: modelGateway, model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
     svc(t("自定义向量模型"), "openaiEmbedding", { baseURL: "https://" }),
   ],
   rerank: [
+    svc("SiliconFlow · BGE Reranker", "rerankAPI", { baseURL: "https://api.siliconflow.cn/v1", model: "BAAI/bge-reranker-v2-m3" }),
     svc("Voyage Rerank 3 Lite", "rerankAPI", { baseURL: "https://api.voyageai.com/v1", model: "rerank-3-lite" }),
     svc("Jina Reranker v3", "rerankAPI", { baseURL: "https://api.jina.ai/v1", model: "jina-reranker-v3" }),
     svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: modelGateway, model: "Qwen3-Reranker-4B", qwenTemplate: true }),
