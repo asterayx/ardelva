@@ -30,6 +30,10 @@ test("deployment services probe independently and preserve existing personal sel
   const keys = Object.fromEntries(Object.values(paths).map(role=>[role,token()]));
   let broken;
   const gateway=createServer(async(req,res)=>{
+    if (req.url==="/oidc/.well-known/openid-configuration") {
+      const issuer=origin+"/oidc";
+      return res.end(JSON.stringify({issuer,authorization_endpoint:issuer+"/auth",token_endpoint:issuer+"/token",jwks_uri:issuer+"/keys"}));
+    }
     const role=paths[req.url];
     let data="";
     for await(const part of req) data+=part;
@@ -70,7 +74,7 @@ test("deployment services probe independently and preserve existing personal sel
   async function start(plan) {
     writeFileSync(join(dir,"ardelva.env"),[
       "MASTER_KEY="+master, "AUTH_TOKENS="+JSON.stringify({[alice]:"alice",[bob]:"bob"}),
-      "PUBLIC_URL="+base(port), "ALLOW_PRIVATE_HOSTS=127.0.0.1", "SERVER_DEFAULT_ADMINS=alice",
+      "PUBLIC_URL="+base(port), "ALLOW_PRIVATE_HOSTS=127.0.0.1", "SERVER_DEFAULT_ADMINS=alice", "SERVER_OIDC_ISSUER="+origin+"/oidc",
       "SERVER_DEFAULTS="+JSON.stringify(plan),
       ...Object.entries(keys).map(([role,key])=>"SERVER_"+role.toUpperCase()+"_API_KEY="+key)
     ].join("\n"),{mode:0o600});
@@ -99,6 +103,16 @@ test("deployment services probe independently and preserve existing personal sel
     assert.fail("chat timed out");
   }
   await start(plan);
+  assert.equal((await api(alice,"me")).ssoSetup.enabled,false);
+  assert.equal((await api(bob,"me")).ssoSetup,undefined);
+  const oidc={client:"web",secret:token()};
+  await api(bob,"config/sso",oidc,403);
+  assert.equal((await api(alice,"config/sso",oidc)).ok,true);
+  assert.equal((await api(alice,"health")).login,"oidc");
+  assert.equal((await api(alice,"me")).ssoSetup.enabled,true);
+  const redirect=await fetch(base(port)+"/auth/login",{redirect:"manual"});
+  assert.equal(redirect.status,302);
+  assert.equal(new URL(redirect.headers.get("location")).searchParams.get("redirect_uri"),base(port)+"/auth/callback");
   const snapshot=await api(alice);
   const {config:c}=snapshot;
   assert.equal(snapshot.deployment.canTest,true);
@@ -140,6 +154,8 @@ test("deployment services probe independently and preserve existing personal sel
   assert.deepEqual(calls.findLast(([role])=>role==="chat"),["chat","Bearer "+keys.chat]);
   await stop();
   await start({chat:{...service("new"),allowPersonal:false},search:{kind:"free"}});
+  assert.equal((await api(alice,"health")).login,"oidc");
+  assert.ok(!JSON.stringify(await api(alice,"me")).includes(oidc.secret));
   const locked=await api(alice);
   assert.equal(locked.config.providers.length,1);
   assert.equal(locked.config.selectedProviderID,p.id);
@@ -159,4 +175,42 @@ test("deployment services probe independently and preserve existing personal sel
   assert.equal(restored.config.mcpServers.filter(x=>x.defaultSearch).length,0);
   await chat(alice);
   assert.deepEqual(calls.findLast(([role])=>role==="chat"),["chat","Bearer "+personal]);
+  const edit="config/defaults/";
+  const original=await api(alice,edit+"chat");
+  assert.equal(original.hasKey,true);
+  assert.ok(!JSON.stringify(original).includes(keys.chat));
+  const updated=token();
+  const draft={version:original.version,config:service("hot"),key:updated};
+  await api(bob,edit+"chat",undefined,403);
+  for(const action of ["test","save"]) await api(bob,edit+"chat/"+action,draft,403);
+  await api(alice,edit+"chat/save",{...draft,config:{model:"bad"}},400);
+  assert.ok((await api(alice,edit+"chat/test",draft)).ok);
+  assert.deepEqual(calls.at(-1),["chat","Bearer "+updated]);
+  assert.equal((await api(bob)).config.providers[0].model,"final");
+  assert.ok((await api(alice,edit+"chat/test",{...draft,key:null,config:{...service("other"),baseURL:origin+"/v1/"}})).ok);
+  assert.deepEqual(calls.at(-1),["chat",undefined]);
+  const search=await api(alice,edit+"search");
+  const changed=await api(alice,edit+"chat/save",draft);
+  assert.equal(changed.hasKey,true);
+  assert.ok(!JSON.stringify(changed).includes(updated));
+  await api(alice,edit+"chat/save",draft,409);
+  assert.equal((await api(bob)).config.providers[0].model,"hot");
+  assert.equal((await api(alice)).config.selectedProviderID,mine.id);
+  await api(alice,edit+"search/save",{version:search.version,config:{kind:"free"}});
+  assert.equal((await api(bob)).config.mcpServers.filter(x=>x.defaultSearch).length,2);
+  assert.equal((await api(bob)).config.providers[0].model,"hot");
+  await api(alice,edit+"chat/save",{version:changed.version,config:{...draft.config,allowPersonal:false}});
+  assert.equal((await api(alice)).config.providers.length,1);
+  await stop();
+  await start(plan);
+  assert.equal((await api(bob)).config.providers[0].model,"hot");
+  assert.equal((await api(bob)).deployment.freeSearch,true);
+  await api(alice,check+"chat",{});
+  assert.deepEqual(calls.at(-1),["chat","Bearer "+updated]);
+  const saved=await api(alice,edit+"chat");
+  await api(alice,edit+"chat/save",{version:saved.version,config:null});
+  assert.equal((await api(bob)).config.providers.length,0);
+  assert.equal((await api(alice)).config.selectedProviderID,mine.id);
+  assert.equal((await api(alice,edit+"chat")).hasKey,false);
+  await api(alice,check+"chat",{},404);
 });

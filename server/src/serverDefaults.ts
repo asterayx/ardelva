@@ -1,10 +1,10 @@
 import { defaultProvider, DEFAULT_SEARCH_MCP } from "./defaults";
 import { serverEndpoint, type LocalAI } from "./localModels";
-import { serviceCategory, type Provider, type ServiceConfig, type ServiceKind, type UserConfig } from "./protocol";
+import { serviceCategory, type Provider, type ServiceConfig, type UserConfig } from "./protocol";
 import type { Env } from "./types";
 
-export const roles = ["chat","speech","embedding","rerank","search","extract","tts"] as const;
-export type Role = typeof roles[number];
+import { defaultKinds as kinds, roles, type Role } from "./defaultRoles";
+export { roles, type Role } from "./defaultRoles";
 export type Plan = {
   provider?: Provider;
   services: ServiceConfig[];
@@ -13,17 +13,11 @@ export type Plan = {
   keys: Partial<Record<Role,string>>;
 };
 
-const kinds: Record<Exclude<Role,"chat">, ServiceKind[]> = {
-  speech:["openaiTranscription","deepgram"], embedding:["openaiEmbedding"], rerank:["rerankAPI"],
-  search:["parallelSearch","exa","tavily","brave","serper","searxng"],
-  extract:["localExtract","parallelExtract","jinaReader","firecrawl","tavilyExtract"],
-  tts:["openaiTTS","appleTTS"],
-};
 const fields: Record<Role,string[]> = {
   chat:["format"], speech:["language","realtime"], embedding:["dimensions","qwenTemplate"],
   rerank:["qwenTemplate"], search:[], extract:[], tts:["voice"],
 };
-const keyNames = {
+export const keyNames = {
   chat:"SERVER_CHAT_API_KEY", speech:"SERVER_SPEECH_API_KEY", embedding:"SERVER_EMBEDDING_API_KEY",
   rerank:"SERVER_RERANK_API_KEY", search:"SERVER_SEARCH_API_KEY", extract:"SERVER_EXTRACT_API_KEY", tts:"SERVER_TTS_API_KEY",
 } as const;
@@ -96,7 +90,11 @@ export function reconcileDefaults(c:UserConfig, plan:Plan, legacy?:LocalAI): Use
   const previous = (x:Provider | ServiceConfig) => x.serverDefault || serverEndpoint(legacy,x.baseURL);
   const old = c.providers.filter(previous);
   const personal = c.providers.filter(p=>!previous(p));
-  const provider = plan.provider && {...plan.provider,id:old[0]?.id ?? plan.provider.id};
+  // Do not let an in-flight request for an old destination resolve the new key.
+  const priorProvider=old[0];
+  const provider = plan.provider && {...plan.provider,id:priorProvider &&
+    priorProvider.baseURL===plan.provider.baseURL && priorProvider.format===plan.provider.format
+      ? priorProvider.id : plan.provider.id};
   const remap = (id?:string|null) => old.some(p=>p.id===id) ? provider?.id ?? null : id;
   const settings={...c.settings};
   if (settings.memoryProviderID) settings.memoryProviderID=remap(settings.memoryProviderID);
@@ -110,7 +108,8 @@ export function reconcileDefaults(c:UserConfig, plan:Plan, legacy?:LocalAI): Use
     const i = own.findIndex(x=>x.kind===s.kind && ["localExtract","appleTTS"].includes(x.kind) &&
       !x.baseURL && !x.extraHeaders && !x.model && x.name===s.name);
     const stock = !existing && i>=0 ? own.splice(i,1)[0] : undefined;
-    return {...s,id:existing?.id ?? stock?.id ?? s.id};
+    return {...s,id:existing && existing.kind===s.kind && existing.baseURL===s.baseURL
+      ? existing.id : stock?.id ?? s.id};
   });
   for (const role of roles) {
     if (role==="chat") continue;

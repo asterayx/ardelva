@@ -74,9 +74,13 @@ docker compose up -d --pull never --wait
 
 ### 服务器默认服务
 
-新装 VPS 在 private/ardelva.env 中预置本机提取和 Apple 设备朗读。对话、搜索、转写、向量化、重排留空。管理员可以独立添加、修改或移除每个默认项。未配置的类别仍允许用户添加个人 API。设置 SERVER_DEFAULTS 后它是默认项的唯一来源，省略某个类别或设为 null 表示不提供该默认服务。未设置此变量的旧部署继续使用原来的 DEFAULT_LLM_* 和 DEFAULT_SEARCH_MCP 逻辑。
+新装 VPS 在 private/ardelva.env 中预置本机提取和 Apple 设备朗读。对话、搜索、转写、向量化、重排留空。管理员可以独立添加、修改或移除每个默认项。未配置的类别仍允许用户添加个人 API。SERVER_DEFAULTS 为网页提供初始值，省略某个类别或设为 null 表示不提供该默认服务。未设置此变量的旧部署继续使用原来的 DEFAULT_LLM_* 和 DEFAULT_SEARCH_MCP 逻辑。
 
-编辑现有配置行，SERVER_DEFAULTS 需为**单行 JSON**。示例中 inference 是应用容器能访问的网关。请替换示例地址和模型 ID。仅在需要访问内网时设置 ALLOW_PRIVATE_HOSTS。
+管理员在「设置 → 模型服务商」或「设置 → 外部服务 → 对应类别」点击「配置服务器默认项」。可先测试草稿再保存。测试会发起真实请求，可能产生费用，不会写入默认项。语音识别需选择不超过 5 MB 的录音，Apple 系统朗读只能在设备端验证。保存后当前 VPS 内的在线账号会收到变更通知，后续请求使用新配置，无需重启容器。更改地址或协议时需要重新输入 API Key。关闭默认项并保存会清除网页保存的该项及其密钥，不影响个人配置。并发修改同一项时，后保存的管理员需要重新打开表单。
+
+每类网页配置用 MASTER_KEY 加密保存在 node-v1/catalog.db，优先于同类环境配置，重启后仍生效。备份时同时保留数据卷和原 MASTER_KEY。未在网页保存的类别继续使用环境文件的配置。SERVER_DEFAULT_ADMINS 为有权编辑和测试的用户 ID 列表，用逗号分隔，请只授权可信的部署管理员。修改环境文件或管理员名单需要重建 app 容器。
+
+如需编辑环境文件，SERVER_DEFAULTS 需为**单行 JSON**。示例中 inference 是应用容器能访问的网关。请替换示例地址和模型 ID。仅在需要访问内网时设置 ALLOW_PRIVATE_HOSTS。
 
 ```dotenv
 SERVER_DEFAULT_ADMINS=owner
@@ -105,4 +109,10 @@ DEFAULT_LLM_BASE_URL=http://inference:8000/v1
 LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":"chat-b","name":"Chat B"}]
 ```
 
-备份配置后运行 `docker compose up -d --no-deps --force-recreate --pull never --wait app`。格式错误会阻止启动，此时恢复备份并重新运行命令。选用个人 API 的账号保留选择。SERVER_DEFAULT_ADMINS 是允许测试的用户 ID 列表，用逗号分隔。管理员在设置中逐项点击「测试服务器默认项」即可发起真实请求，可能产生费用。检查使用固定公开样例，语音识别需自行选择不超过 5 MB 的测试录音。Apple 系统朗读仅能在设备上验证，服务器朗读可改用 openaiTTS。
+备份环境文件后运行 `docker compose up -d --no-deps --force-recreate --pull never --wait app`。环境文件格式错误会阻止启动，此时恢复备份并重新运行命令。
+
+### 同时提供令牌与 SSO 登录
+
+保留 AUTH_TOKENS，设置 SERVER_OIDC_ISSUER 为可信 OIDC 签发者的 HTTPS 地址。在身份提供方创建传统网页应用，登记精确的 `https://你的域名/auth/callback`。用管理员令牌登录「设置 → 账号」，在「服务器单点登录」填写 Client ID 和 Client Secret，保存后无需重启。应用验证发现文档后启用 SSO，凭据加密保存在部署数据库。请在隐私窗口完成一次 SSO 登录验证回调与密钥。令牌登录仍可通过 `/?login=token` 使用。普通 SSO 用户不会自动取得管理员权限。需要限制可登录邮箱域时请配置 ALLOWED_EMAIL_DOMAINS。
+
+已在环境中完整指定 OIDC_ISSUER、OIDC_CLIENT_ID 和 OIDC_CLIENT_SECRET 的安装继续使用环境配置，不开放网页修改。请勿复用其他站点的密钥。

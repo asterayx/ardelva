@@ -158,6 +158,15 @@ function runtime(dir,env,classes,catalog,lock) {
     }
   },30_000);
   return {
+    defaults: {
+      read(role) { return catalog.prepare("SELECT v FROM settings WHERE k=?").get("default."+role)?.v; },
+      write(role,value) {
+        catalog.prepare("INSERT OR REPLACE INTO settings VALUES(?,?)").run("default."+role,value);
+      },
+      publish() {
+        for (const entry of live.values()) entry.object?.refreshDefaults?.();
+      }
+    },
     async close() {
       if (stopping) return;
       stopping=true;

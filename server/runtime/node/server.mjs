@@ -1,3 +1,4 @@
+import { defaultControl, configureSSO } from "../../src/defaultControl.ts";
 import { serverDefaults } from "../../src/serverDefaults.ts";
 import http from "node:http";
 import { Readable } from "node:stream";
@@ -70,6 +71,10 @@ env.ASSETS = {async fetch(req) {
   }});
 }};
 const host = createHost(data,env,{USER:UserAgent,ORG:Org,DIRECTORY:Directory,ORG_HUB:OrgHub,IM_ROOM:ImRoom});
+delete env.DEFAULT_CONTROL;
+delete env.SSO_CONTROL;
+if (plan) await configureSSO(env,host.defaults);
+if (plan) env.DEFAULT_CONTROL = await defaultControl(env,host.defaults);
 const ws = new WebSocketServer({noServer:true,maxPayload:8*1024*1024});
 async function route(req,signal) {
   let url,path;

@@ -7,7 +7,7 @@ import { Activity, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { navigate, useLocationProperty } from "wouter/use-browser-location";
 import { Bot, Boxes, CalendarDays, Mail, Network, Palette, Plug, Share2, SwatchBook, UserRound, Wrench, Building2, ChevronRight, Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
-import { API, type Me, type Session } from "../lib/api";
+import { api, API, type Me, type Session } from "../lib/api";
 import { useStore } from "../lib/store";
 import { ConfigSections } from "./ConfigEditors";
 import { CalendarSection } from "./CalendarSettings";
@@ -230,6 +230,36 @@ function LanguageRow() {
   );
 }
 
+function ServerLogin({setup}:{setup:NonNullable<Me["ssoSetup"]>}) {
+  const [client,setClient]=useState("");
+  const [secret,setSecret]=useState("");
+  const [saved,setSaved]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const save=async()=>{
+    setBusy(true);setError("");setSaved(false);
+    try {
+      await api("POST","/config/sso",{client,secret});
+      setSecret("");setClient("");setSaved(true);
+    } catch(e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <div className="section">
+    <div className="section-head"><h2>{t("服务器单点登录")}</h2>
+      <span className="chip">{saved||setup.enabled?t("已启用"):t("未设置")}</span></div>
+    <p className="hint">{t("在身份提供方登记下方回调地址。保存后保留令牌登录，请在隐私窗口验证 SSO。")}</p>
+    <p className="mono">{setup.issuer}</p><p className="mono">{location.origin}/auth/callback</p>
+    <label className="field"><span>Client ID</span>
+      <input className="input" autoComplete="off" value={client} onChange={e=>setClient(e.target.value)}/></label>
+    <label className="field"><span>Client Secret</span>
+      <input className="input" autoComplete="new-password" type="password" value={secret} onChange={e=>setSecret(e.target.value)}/></label>
+    {error&&<p className="error-text" role="alert">{error}</p>}
+    {saved&&<p role="status">{t("已保存，请验证 SSO 登录。")}</p>}
+    <button className="btn primary" disabled={busy||!client.trim()||!secret.trim()} onClick={save}>
+      {busy?t("正在保存…"):t("保存并启用 SSO")}</button>
+  </div>;
+}
+
 function AccountSection({ onLogout }: { onLogout: () => void }) {
   const [me, setMe] = useState<Me | null>(null);
   const [sessions, setSessions] = useState<Session[] | null>(null);
@@ -265,6 +295,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
       {me?.demoOrg && !legacy && sessions && <DemoTokens key={me.userId}
         items={sessions.filter(s => s.expires != null)}
         canCreate={sessions.some(s => s.current && (s.platform === "web" || s.platform === "web_mobile"))} reload={load} />}
+      {legacy && me?.ssoSetup && <ServerLogin setup={me.ssoSetup}/>}
       <OriginStatus />
       {shell && <ShellClientSection ask={ask} onError={setError} />}
       {devices && devices.length > 0 && <>

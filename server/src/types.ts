@@ -42,6 +42,9 @@ export interface Env {
   /// 可选：off 时不预置 Exa / Parallel 的免费搜索 MCP（私有化部署想让数据不出域时关掉）。默认开启
   DEFAULT_SEARCH_MCP?: string;
   SERVER_DEFAULTS?: string;
+  SERVER_OIDC_ISSUER?: string;
+  SSO_CONTROL?: (req:Request)=>Promise<Response>;
+  DEFAULT_CONTROL?: (req:Request, path:string)=>Promise<Response>;
   SERVER_DEFAULT_ADMINS?: string;
   SERVER_CHAT_API_KEY?: string;
   SERVER_SEARCH_API_KEY?: string;

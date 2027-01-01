@@ -169,7 +169,7 @@ export class UserAgent extends DurableObject<Env> {
     );
   }
   private store: Store;
-  private readonly plan?: Plan;
+  private plan?: Plan;
   private apiLog: ApiLog;
   private sessions: Sessions;
   private box: SecretBox;
@@ -1167,6 +1167,15 @@ export class UserAgent extends DurableObject<Env> {
     const item = list.find(x=>x.id===id);
     if (item?.serverDefault && this.plan) return this.plan.keys[roleOf(item) as Role] ?? "";
     if (item && serverEndpoint(ai,item.baseURL)) return "";
+  }
+
+  // Called by the single-writer VPS host after committing a deployment change.
+  refreshDefaults() {
+    const plan=serverDefaults(this.env);
+    if (!plan) return;
+    this.plan=plan;
+    this.store.replacePlan(plan);
+    this.configChanged();
   }
 
   private canProbeDefaults() {
@@ -2310,7 +2319,7 @@ export class UserAgent extends DurableObject<Env> {
     return {
       localAI: restricted(o) ? undefined : localAI(this.env),
       deployment: !this.plan || restricted(o) ? undefined :
-        {locked:this.plan.locked,freeSearch:this.plan.free,canTest:this.canProbeDefaults()},
+        {locked:this.plan.locked,freeSearch:this.plan.free,canTest:this.canProbeDefaults(),canEdit:!!this.env.DEFAULT_CONTROL && this.canProbeDefaults()},
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
         this.store.personalConfig()[coll].filter(item => !("serverDefault" in item && item.serverDefault) && orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
@@ -2342,10 +2351,17 @@ export class UserAgent extends DurableObject<Env> {
       return Response.json(await checkOrigin(this.env, { force: m === "POST" }), { headers: { "cache-control": "private, no-store" } });
     }
 
+    const ssoAdmin=sid==="legacy" && !!this.env.SSO_CONTROL && !this.demoVisitor && this.canProbeDefaults();
+    if (path==="/config/sso" && m==="POST") {
+      if (!ssoAdmin) return fail("无权限",403);
+      return this.env.SSO_CONTROL!(req);
+    }
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       const pushReady = anyPushConfigured(this.pushConfig());
-      return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
+      return json({ userId: this.userId,
+        ...(ssoAdmin?{ssoSetup:{issuer:this.env.SERVER_OIDC_ISSUER,enabled:!!this.env.OIDC_CLIENT_ID}}:{}),
+        ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
@@ -2773,6 +2789,11 @@ export class UserAgent extends DurableObject<Env> {
         const page = await extractPage(target, service, key, req.signal);
         return json({text:page.content.slice(0,500)});
       } catch { return fail("服务测试失败",502); }
+    }
+    if (path.startsWith("/config/defaults/")) {
+      if (!this.env.DEFAULT_CONTROL || !this.canProbeDefaults() || this.demoVisitor || isTestSession(sid))
+        return fail("无权限",403);
+      return this.env.DEFAULT_CONTROL(req,path.slice("/config/defaults/".length));
     }
     if (path.startsWith("/config/test-default/") && m === "POST") {
       if (!this.plan || !this.canProbeDefaults()) return fail("无权限",403);

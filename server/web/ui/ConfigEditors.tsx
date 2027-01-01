@@ -10,7 +10,8 @@ import { credentialProviders, linkedCredential } from "../../src/personalConnect
 import { effortLevels } from "../../src/llm/effort";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
-import { toast, Modal, Toggle, errorText, useConfirm } from "./common";
+import { defaultKinds, type Role } from "../../src/defaultRoles";
+import { toast, Modal, useDraftClose, Toggle, errorText, useConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { SearchIndexPanel } from "./Memory";
 import { CallServiceSection } from "./CallService";
@@ -280,6 +281,126 @@ function PersonalConnections({state,apply,category}:{state:ConfigState;apply:App
 
 // MARK: - 模型服务商
 
+type DefaultDraft = {
+  kind?:ServiceKind|"free"; format?:string; name?:string; model?:string; baseURL?:string;
+  language?:string; voice?:string; dimensions?:number; realtime?:boolean;
+  allowPersonal?:boolean; qwenTemplate?:boolean;
+};
+type DefaultRecord = {config:DefaultDraft|null; version:string; hasKey:boolean};
+type Probe = {ok:boolean;ms:number;parallel?:boolean;exa?:boolean;dimensions?:number};
+
+function DefaultEditor({role}:{role:Role}) {
+  const [record,setRecord]=useState<DefaultRecord>();
+  const [busy,setBusy]=useState(false);
+  const load=async()=>{
+    setBusy(true);
+    try { setRecord(await api<DefaultRecord>("GET","/config/defaults/"+role)); }
+    catch(e) { toast(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <button className="btn sm" disabled={busy} onClick={load}><Pencil size={14}/>{t("配置服务器默认项")}</button>
+    {record && <DefaultForm role={role} record={record} close={()=>setRecord(undefined)}/>}
+  </>;
+}
+
+function DefaultForm({role,record,close}:{role:Role;record:DefaultRecord;close:()=>void}) {
+  const [enabled,enable]=useState(!!record.config);
+  const [form,edit]=useState<DefaultDraft>(record.config ?? (role==="chat" ? {} :
+    {kind:role==="search" ? "free" : defaultKinds[role][0]}));
+  const [key,setKey]=useState<string|null>(null);
+  const [file,setFile]=useState<File>();
+  const [busy,setBusy]=useState<"save"|"test">();
+  const [error,setError]=useState("");
+  const [result,setResult]=useState("");
+  const [dirty,setDirty]=useState(false);
+  const dismiss=useDraftClose(dirty,!!busy,close);
+  const touch=()=>{setDirty(true);setError("");setResult("");};
+  const set=(patch:DefaultDraft)=>{touch();edit({...form,...patch});};
+  const kind=role==="chat" ? undefined : form.kind??defaultKinds[role][0];
+  const device=kind==="appleTTS";
+  const free=kind==="free";
+  const usesKey=!free && !device && kind!=="localExtract";
+  const usesURL=usesKey && !["parallelSearch","parallelExtract","deepgram"].includes(kind??"");
+  const model=!device && role!=="search" && role!=="extract";
+  const moved=form.kind!==record.config?.kind || form.format!==record.config?.format || form.baseURL!==record.config?.baseURL;
+  const invalid=(model && !form.model?.trim()) || (usesURL && (!!form.baseURL || model || kind==="searxng") && !isValidHttpUrl(form.baseURL??""));
+  const label=role==="chat" ? t("模型服务商") : categories.find(c=>c.id===role)!.title;
+  const act=async(action:"test"|"save")=>{
+    setBusy(action);setError("");setResult("");
+    try {
+      const data={config:enabled ? form : null,key,version:record.version};
+      const path="/config/defaults/"+role+"/"+action;
+      if (action==="save") {
+        await api("POST",path,data);
+        useStore.setState(x=>({configVersion:x.configVersion+1}));
+        toast(t("服务器默认项已保存并生效"));
+        close();
+        return;
+      }
+      let audio;
+      if (role==="speech") {
+        if (!file || file.size>5*1024*1024) throw Error(t("请选择不超过 5 MB 的测试录音。"));
+        audio=await new Promise<string>((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+          reader.onerror=()=>reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+      }
+      const r=await api<Probe>("POST",path,{...data,audio,mime:file?.type});
+      const status=(ok:boolean)=>ok?t("通过"):t("失败");
+      const detail=r.parallel!==undefined ? "Parallel "+status(r.parallel)+" · Exa "+status(!!r.exa)
+        : status(r.ok)+(r.dimensions?" · "+t("{n} 维",{n:r.dimensions}):"");
+      (r.ok?setResult:setError)(detail+" · "+r.ms+" ms");
+    } catch(e) { setError(errorText(e)); }
+    finally { setBusy(undefined); }
+  };
+  return <Modal title={t("服务器默认")+" · "+label} onClose={dismiss} actions={<>
+    {enabled && !device && <button className="btn" disabled={!!busy||invalid} onClick={()=>void act("test")}>{busy==="test"?t("正在检查…"):t("测试草稿")}</button>}
+    <button className="btn ghost" disabled={!!busy} onClick={dismiss}>{t("取消")}</button>
+    <button className="btn primary" disabled={!!busy || (enabled&&invalid)} onClick={()=>void act("save")}>{busy==="save"?t("正在保存…"):t("保存")}</button>
+  </>}>
+    <div className="modal-scroll">
+      <fieldset disabled={!!busy} style={{border:0,margin:0,padding:0,minWidth:0}}>
+        <Switch label={t("启用服务器默认项")} checked={enabled} onChange={v=>{touch();enable(v);}}/>
+        <p className="hint">{enabled?t("测试只使用当前草稿。保存后所有使用此默认项的账号立即生效。"):t("保存后移除此默认项及其密钥，用户仍可使用个人 API。")}</p>
+        {enabled && <>
+          {role==="chat" ? <label className="field"><span>{t("接口格式")}</span>
+            <select className="select" value={form.format??"openai"} onChange={e=>{set({format:e.target.value});setKey(null);}}>
+              <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option>
+            </select></label> :
+            <label className="field"><span>{t("服务类型")}</span>
+              <select className="select" value={kind} onChange={e=>{
+                touch();edit({kind:e.target.value as DefaultDraft["kind"],allowPersonal:form.allowPersonal});setKey(null);setFile(undefined);
+              }}>{defaultKinds[role].map(k=><option key={k} value={k}>{k==="free"?"Parallel + Exa (MCP)":kinds[k].label}</option>)}</select>
+            </label>}
+          {free ? <p className="hint">{t("搜索词会发送给外部服务。可在「MCP 服务器」中分别开启或关闭。")}</p> :
+            <Text label={t("名称")} value={form.name??""} onChange={v=>set({name:v||undefined})}/>}
+          {usesURL && <Text label="Base URL" value={form.baseURL??""} mono onChange={v=>set({baseURL:v.trim()||undefined})} placeholder="https://…"/>}
+          {model && <Text label={t("模型")} value={form.model??""} mono onChange={v=>set({model:v})}/>}
+          {usesKey && <SecretField label="API Key" saved={record.hasKey&&!moved} value={key} onChange={v=>{touch();setKey(v);}}
+            hint={moved&&record.hasKey?t("服务地址或类型已变更，原密钥不会转用。需要密钥时请重新填写。"):undefined}/>}
+          {role==="speech" && <>
+            <Text label={t("语言")} value={form.language??""} onChange={v=>set({language:v||undefined})}/>
+            {kind==="openaiTranscription" && <Switch label={t("实时识别")} checked={form.realtime!==false} onChange={realtime=>set({realtime})}/>}
+            <label className="field"><span>{t("选择测试录音，将发送到服务器默认转写服务，限 5 MB。")}</span>
+              <input type="file" accept="audio/*" onChange={e=>{setFile(e.target.files?.[0]);setResult("");setError("");}}/></label>
+          </>}
+          {role==="embedding" && <Text label={t("截断维度")} type="number" min={1} value={form.dimensions??""} onChange={v=>set({dimensions:v?Number(v):undefined})}/>}
+          {(role==="embedding"||role==="rerank") && <Switch label={t("套用 Qwen3 检索指令模板")} checked={!!form.qwenTemplate} onChange={qwenTemplate=>set({qwenTemplate})}/>}
+          {kind==="openaiTTS" && <Text label={t("声音")} value={form.voice??""} onChange={v=>set({voice:v||undefined})}/>}
+          {device && <p className="hint">{t("需在 Apple 设备上使用，网页端不支持")}</p>}
+          <Switch label={t("允许个人 API")} checked={form.allowPersonal!==false} onChange={allowPersonal=>set({allowPersonal})}
+            hint={t("关闭后暂时隐藏个人配置，重新允许后恢复。")}/>
+        </>}
+      </fieldset>
+    </div>
+    {error && <div className="error-text" role="alert">{error}</div>}
+    {result && <div role="status">{result}</div>}
+  </Modal>;
+}
+
 function TestDefault({role}: {role: string}) {
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
@@ -366,7 +487,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && !state.deployment?.locked.includes("chat") && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai || state.deployment ? t("添加外部 API") : t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!orgId && state.deployment?.canEdit && <DefaultEditor role="chat"/>}{!state.org?.restricted && !state.deployment?.locked.includes("chat") && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai || state.deployment ? t("添加外部 API") : t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => {
@@ -574,6 +695,8 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
           return !organization || state.managedPersonal || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts");
         }).map((c) => <button key={c.id} role="tab" aria-selected={cat === c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
+      {!organization && state.deployment?.canEdit && cat!=="maps" && cat!=="rtc" &&
+        <div className="section-head"><DefaultEditor key={cat} role={cat}/></div>}
       {organization && state.managedPersonal && cat === "tts" && <p className="hint">{t("组织提供的朗读服务仅供成员在个人库使用。")}</p>}
       <div className="list">
         {free && <div className="row">
