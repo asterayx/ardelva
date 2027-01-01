@@ -1,4 +1,4 @@
-import { acceptInvite, joinInvite, OrgIdentitySettings } from "./OrgIdentity";
+import { acceptInvite, joinCommunity, joinInvite, OrgIdentitySettings } from "./OrgIdentity";
 import type { Vocabulary } from "../../src/org/vocabulary";
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
@@ -66,6 +66,8 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   if (failure instanceof APIError && failure.status === 404) return null;
   if (!mine) return <div className="section"><h2>{t("组织")}</h2>{status}</div>;
 
+  const showCommunity = mine.communityAvailable && !auth.demoReader &&
+    !mine.orgs.some(o => o.id === KNOWLEDGE_ID) && !mine.invites.some(i => i.orgId === KNOWLEDGE_ID);
   const joinCode = () => {
     // 粘贴整个链接或只粘贴代码都行
     const c = code.trim().replace(/^.*\/join\//, "");
@@ -85,6 +87,17 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         })}><Plus size={14}/>{COMMUNITY_NAME}</button>}
         {mine.canCreate && <button className="btn sm" onClick={() => setCreating("blank")}><Plus size={14} />{t("新建组织")}</button>}
       </div>
+      {showCommunity && <div className="org-example">
+        <div>
+          <strong>{COMMUNITY_NAME}</strong>
+          <p className="hint">{t("加入后可只读访问 Ardelva Knowledge 公共库，搜索资料并提问。个人笔记不会自动共享。")}</p>
+        </div>
+        <button className="btn sm primary" disabled={busy} onClick={() => act(async () => {
+          const {org} = await joinCommunity();
+          toast(t("已加入组织"));
+          go("/spaces?org=" + encodeURIComponent(org.id));
+        })}>{t("加入社区")}</button>
+      </div>}
       <div className="list">
         {mine.invites.map((inv) => (
           <div className="row" key={inv.inviteId} style={{ alignItems: "center" }}>
@@ -104,9 +117,9 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}
-        {!mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。加入后才会显示团队空间。")}</div>}
+        {!showCommunity && !mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。加入后才会显示团队空间。")}</div>}
       </div>
-      {!mine.canCreate && !mine.orgs.length && (
+      {!showCommunity && !mine.canCreate && !mine.orgs.length && (
         <p className="hint" style={{ marginTop: 8 }}>{t("当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。")}</p>
       )}
       {auth.demoReader ? (

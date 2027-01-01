@@ -57,6 +57,8 @@ try {
   const [{ org }, retry] = await Promise.all([1, 2].map(() => post("owner", "/orgs/knowledge", {})));
   assert.equal(retry.org.id, org.id);
   assert.equal(org.name, "Ardelva Knowledge");
+  assert.ok(!(await get("a", "/orgs")).communityAvailable);
+  await post("a", "/orgs/community", {}, 404);
   const o = "/o/" + org.id,
     k = o + "/knowledge";
   assert.equal((await get("owner", o)).policies.teamPersonalApi, "off");
@@ -262,6 +264,18 @@ try {
   assert.equal((await multi.api("POST", "/orgs", { knowledge: true })).org.id, org.id);
   const catalog = await multi.api("GET", "/o/" + org.id + "/knowledge");
   assert.equal(catalog.sources.length, 19);
+  const asMember = (path, method = "GET") => fetch(multi.base + "/api" + path, {
+    method, headers: {authorization:"Bearer a","content-type":"application/json"},
+    body: method === "POST" ? "{}" : undefined,
+  });
+  assert.equal((await (await asMember("/orgs")).json()).communityAvailable, true);
+  const joined = await asMember("/orgs/community", "POST");
+  assert.equal(joined.status, 200);
+  assert.deepEqual((await joined.json()).org, {...org,role:"member"});
+  assert.equal((await asMember("/o/"+customer.id)).status, 404);
+  const listing = await (await asMember("/o/"+org.id+"/spaces")).json();
+  assert.equal(listing.spaces[0].role, "reader");
+  assert.equal((await asMember("/o/"+org.id+"/knowledge/index","POST")).status,403);
   assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");
   assert.equal((await multi.api("GET", "/o/" + org.id)).policies.teamPersonalApi, "off");
   assert.equal((await multi.api("GET", "/o/" + org.id + "/spaces")).spaces.length, 1);

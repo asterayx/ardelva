@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Org, storage } from "./mrag-scale-secure/runtime.mjs";
-import { COMMUNITY_NAME, KNOWLEDGE_ID } from "../src/org/model.ts";
+import { COMMUNITY_NAME, KNOWLEDGE_ID, MAX_MEMBERS } from "../src/org/model.ts";
 
 function defaults(model) {
   const baseURL = "https://models.invalid/v1";
@@ -48,4 +48,32 @@ test("Community initialization and hot refresh roll back routes, revision and in
   assert.equal(await org.readSecret("provider."+org.config().providers[0].id),"second-key");
   assert.equal(org.kv("configRev"),"1");
   assert.equal(state().index.epoch,before.index.epoch+1);
+});
+
+test("Only a provisioned multi-organization Community supports self-join, with the normal member cap", async t => {
+  const user = {userId:"me",name:"Member",email:null,emailVerified:false};
+  for (const [id,settings] of [
+    ["o-ordinary000000000000",{}],
+    [KNOWLEDGE_ID,{DEMO_SSO:"on"}],
+    [KNOWLEDGE_ID,{TEAM_SPACES:"off"}],
+    [KNOWLEDGE_ID,{ORG_SINGLE:"on"}],
+    [KNOWLEDGE_ID,{}],
+  ]) {
+    const store = storage();
+    t.after(() => store.close());
+    const org = new Org({storage:store,waitUntil(){}}, settings);
+    assert.ok((await org.internal("/internal/init",{orgId:id,name:COMMUNITY_NAME})).ok);
+    const join = () => org.internal("/internal/join-community",{user});
+    assert.equal((await join()).status,404);
+    store.sql.exec("INSERT INTO members (user_id,role,status,joined) VALUES ('founder','owner','active',1)");
+    if (id !== KNOWLEDGE_ID || Object.keys(settings).length) {
+      assert.equal((await join()).status,404);
+      assert.equal((await org.internal("/internal/community-identity",{user})).status,404);
+    } else {
+      for(let i=1;i<MAX_MEMBERS;i++)
+        store.sql.exec("INSERT INTO members (user_id,role,status,joined) VALUES (?,'member','active',1)","user"+i);
+      await assert.rejects(join(), e => e.status===409);
+    }
+    assert.equal(org.member(user.userId),null);
+  }
 });

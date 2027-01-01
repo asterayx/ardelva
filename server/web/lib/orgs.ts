@@ -10,7 +10,7 @@ export type {
   OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
 };
 
-export interface MyOrgs { single?: boolean; orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; canInitializeKnowledge?: boolean; canCreateKnowledge?: boolean; spacesEnabled?: boolean }
+export interface MyOrgs { communityAvailable?: boolean; single?: boolean; orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; canInitializeKnowledge?: boolean; canCreateKnowledge?: boolean; spacesEnabled?: boolean }
 
 export interface OrgAssistantsState {
   bots: OrgBotInfo[];
@@ -25,6 +25,7 @@ const o = (id: string, path = "") => `/o/${encodeURIComponent(id)}${path}`;
 export const Orgs = {
   mine: (signal?: AbortSignal) => api<MyOrgs>("GET", "/orgs", undefined, { signal }),
   knowledge: () => api<{ org: OrgSummary }>("POST", "/orgs/knowledge", {}),
+  joinCommunity: (proof?: unknown) => api<{org: OrgSummary}>("POST", "/orgs/community", {proof}),
   createKnowledge: () => api<{org: OrgSummary}>("POST", "/orgs", {knowledge:true}),
   create: async (name: string, example = false) => {
     const key = (example ? "org.example:" : "org.create:") + auth.userId;

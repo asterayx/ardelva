@@ -623,6 +623,10 @@ async function separateRound() {
     await checkPersonal();
   }
   const founder = tokenUser("founder", TOKEN);
+  const community = "/orgs/community";
+  assert.ok(!(await bob.ok("GET","/orgs")).communityAvailable);
+  assert.equal((await bob.no("POST",community,{})).status,404);
+  assert.equal((await new User("anonymous").no("POST",community,{})).status,401);
   assert.equal((await founder.ok("GET","/orgs")).canCreateKnowledge,true);
   assert.equal((await alice.no("POST","/orgs",{knowledge:true})).status,403);
   assert.equal((await alice.no("POST","/orgs",{name:"Ardelva　 KNOwledge"})).status,403);
@@ -635,8 +639,26 @@ async function separateRound() {
   const K = "/o/"+org.id;
   assert.equal((await founder.no("PATCH",K,{name:"Other"})).status,403);
   assert.equal((await alice.no("GET",K+"/spaces")).status,404);
-  const {code} = await founder.ok("POST", K+"/invite-links",{role:"member"});
-  await bob.ok("POST","/orgs/join",{code});
+  const discovery = await bob.ok("GET","/orgs");
+  assert.equal(discovery.communityAvailable,true);
+  assert.ok(!discovery.orgs.some(x=>x.id===org.id));
+  assert.ok(!(await founder.ok("GET","/orgs")).communityAvailable);
+  assert.equal((await founder.ok("POST",community,{})).org.role,"owner");
+  for(const invalid of [{orgId:rooms[0].O.slice(3)},{role:"admin"},{userId:"lt-alice"}])
+    assert.equal((await bob.no("POST",community,invalid)).status,400);
+  assert.equal((await bob.no("GET",rooms[0].O)).status,404);
+  const joins=await Promise.all([1,2].map(()=>bob.ok("POST",community,{})));
+  for(const result of joins) assert.deepEqual(result.org,{...org,role:"member"});
+  const joined=await bob.ok("GET","/orgs");
+  assert.ok(!joined.communityAvailable);
+  assert.equal(joined.orgs.filter(x=>x.id===org.id).length,1);
+  assert.equal((await founder.ok("GET",K+"/audit")).filter(a=>a.action==="member.join" && a.detail==="member · community").length,1);
+  assert.equal((await alice.no("GET",K)).status,404);
+  assert.equal((await bob.no("GET",K+"/config")).status,403);
+  await bob.ok("DELETE",K+"/members/me");
+  assert.equal((await bob.no("GET",K+"/spaces")).status,404);
+  assert.equal((await bob.ok("GET","/orgs")).communityAvailable,true);
+  assert.equal((await bob.ok("POST",community,{})).org.role,"member");
   const {spaces} = await bob.ok("GET",K+"/spaces");
   assert.equal(spaces.length,1);
   assert.equal(spaces[0].role,"reader");
@@ -740,6 +762,16 @@ async function separateRound() {
   const link=await founder.ok("POST",K+"/invite-links",{role:"member",maxUses:1});
   assert.equal((await alice.no("POST","/orgs/join",{code:link.code,proof})).status,403);
   await alice.ok("POST","/orgs/accept",{...invitation,proof});
+  const visitor=new User("community");
+  const visitorProfile={...BOB,sub:"visitor",email:"visitor@example.org"};
+  await visitor.login(visitorProfile);
+  assert.equal((await visitor.no("POST",community,{})).status,403);
+  assert.equal((await visitor.no("GET",K)).status,404);
+  const workProof=await authorize(visitor,{community:true},visitorProfile);
+  assert.equal((await visitor.no("POST","/orgs/join",{code:link.code,proof:workProof})).status,403);
+  assert.equal((await visitor.ok("POST",community,{proof:workProof})).org.role,"member");
+  assert.ok(!(await visitor.ok("GET",K+"/members")).some(m=>m.userId==="lt-alice" && m.email));
+  assert.equal((await visitor.no("POST",path+"/create",{kind:"note",title:"blocked"})).status,403);
   const other=new User("other");
   await other.login(DAVE);
   const join={code:link.code};
@@ -750,6 +782,8 @@ async function separateRound() {
   await other.ok("POST","/orgs/join",{...join,proof:await authorize(other,join,DAVE)});
   assert.equal((await other.ok("GET",K)).role,"member");
   await founder.ok("DELETE",K+"/members/lt-bob");
+  assert.equal((await bob.no("POST",community,{})).status,403);
+  assert.equal((await bob.no("POST","/orgs/identity",{community:true})).status,403);
   await founder.ok("POST",K+"/invites",{emails:[BOB.email],role:"member"});
   const removed=(await bob.ok("GET","/orgs")).invites.find(i=>i.orgId===org.id);
   const blocked=await bob.no("POST","/orgs/identity",{orgId:org.id,inviteId:removed.inviteId,kind:"logto"});
