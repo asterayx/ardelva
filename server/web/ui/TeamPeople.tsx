@@ -1,8 +1,10 @@
 // 团队里「找人」相关的界面：组织名录、选人、发起聊天 / 建群、拉人入群、成员小卡片。
 // 做法和 Slack、飞书一致：同一个选人框，选一个人就是私聊，选多个人就是群聊，群名可以不填。
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Bot, Check, MessageSquare, Phone, Search, UserCog, Video, X } from "lucide-react";
+import { Bot, Check, MessageSquare, Search, UserCog, X } from "lucide-react";
+import { PeerActions } from "./ContactPanel";
 import { auth } from "../lib/api";
+import { useStore } from "../lib/store";
 import { t } from "../lib/i18n";
 import { ImAPI, useImStore, type ImChannelSummary } from "../lib/im";
 import { Orgs, type OrgAssistantsState, type OrgGroup, type OrgMember } from "../lib/orgs";
@@ -77,15 +79,17 @@ export function defaultGroupName(names: string[]): string {
 }
 
 /// 名录：先用上次读到的，同时向服务器取最新的
-const directories = new Map<string, { people: TeamPerson[]; at: number }>();
+const directories = new Map<string, { version:number; people: TeamPerson[]; at: number }>();
 
 export function useTeamPeople(orgId: string | null, enabled = true) {
+  const version=useStore(s=>s.configVersion);
   const key = `${auth.userId ?? ""}:${orgId ?? ""}`;
+  const cache=()=>directories.get(key)?.version===version?directories.get(key):undefined;
   const [state, setState] = useState<{ key: string; people: TeamPerson[]; loading: boolean; error: string }>(
-    () => ({ key, people: directories.get(key)?.people ?? [], loading: true, error: "" }));
+    () => ({ key, people: cache()?.people ?? [], loading: true, error: "" }));
   useEffect(() => {
     if (!orgId || !enabled) return;
-    const cached = directories.get(key);
+    const cached = cache();
     setState({ key, people: cached?.people ?? [], loading: !cached, error: "" });
     if (cached && Date.now() - cached.at < 15_000) return;
     const c = new AbortController();
@@ -96,20 +100,20 @@ export function useTeamPeople(orgId: string | null, enabled = true) {
     ]).then(([m, g, a]) => {
       if (c.signal.aborted) return;
       const people = teamPeople(m, g, a);
-      directories.set(key, { people, at: Date.now() });
+      directories.set(key, { version, people, at: Date.now() });
       setState({ key, people, loading: false, error: "" });
     }).catch(e => {
       if (!c.signal.aborted) setState(s => ({ ...s, loading: false, error: errorText(e) }));
     });
     return () => c.abort();
-  }, [orgId, key, enabled]);
+  }, [orgId, key, enabled, version]);
   return state.key === key ? state : { key, people: [] as TeamPerson[], loading: true, error: "" };
 }
 
 /// 和这个人（或助手）的私聊：有就打开，没有就建
-export async function openDirectChat(orgId: string, actorId: string): Promise<ImChannelSummary> {
+export async function openDirectChat(orgId: string, actorId: string, forCall=false): Promise<ImChannelSummary> {
   const uid = actorUserId(actorId);
-  const { channel } = uid ? await ImAPI.createDm(orgId, uid) : await ImAPI.createActorDm(orgId, actorId);
+  const { channel } = uid ? await ImAPI.createDm(orgId, uid, forCall) : await ImAPI.createActorDm(orgId, actorId);
   useImStore.getState().upsertChannel(channel);
   return channel;
 }
@@ -353,9 +357,9 @@ export function PersonCard({ orgId, person, known: given, readOnly, onClose, onC
       )}
       {!readOnly && !known?.sample && (
         <div className="person-card-actions">
-          <button className="btn primary" onClick={onChat}><MessageSquare size={18} />{self ? t("给自己发消息") : t("发消息")}</button>
-          {!bot && !self && <button className="btn" onClick={() => onCall(false)}><Phone size={18} />{t("语音通话")}</button>}
-          {!bot && !self && <button className="btn" onClick={() => onCall(true)}><Video size={18} />{t("视频通话")}</button>}
+          {uid && !self && !bot
+            ? <PeerActions key={orgId+":"+uid} org={orgId} peer={uid} onChat={onChat} onCall={onCall}/>
+            : <button className="btn primary" onClick={onChat}><MessageSquare size={18} />{self ? t("给自己发消息") : t("发消息")}</button>}
         </div>
       )}
       {known?.sample && <p className="person-card-note">{t("示例成员仅供演示，不能聊天。")}</p>}

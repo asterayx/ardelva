@@ -49,6 +49,7 @@ import { SpaceError, type Form } from "./spaceTables";
 //
 // 外部请求都经过成员自己的 UserAgent 转发（/api/o/<组织ID>/…）：UserAgent 先校验登录会话，再带上 x-user-* 头（见 stubs.ts）。
 // 内部请求（/internal/…）来自 Directory 和 UserAgent。
+import { contactPolicy, contacts, initContacts, permissions } from "./contacts";
 import { DirectoryQueue, flushNotifications } from "./sync";
 import { recordUsage } from "./usage";
 import { DurableObject } from "../platform/objects";
@@ -167,8 +168,10 @@ export class Org extends DurableObject<Env> {
       );
     `);
     try { this.sql.exec("ALTER TABLE members ADD COLUMN member_epoch INTEGER NOT NULL DEFAULT 1"); } catch {}
+    initContacts(this.sql);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
-    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", this.thinEnabled);
+    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on", this.thinEnabled,
+      actor=>this.policies().directory!=="all" && !isAdmin(this.member(actor)?.role));
     initRoster(this.sql);
     if(env.ORG_SINGLE === "on") {
       initDirectoryNotes(this.sql);
@@ -275,6 +278,7 @@ export class Org extends DurableObject<Env> {
     const p = JSON.parse(this.kv("policies") ?? "{}") as Partial<OrgPolicies>;
     return {
       // 私有化部署的默认组织：默认只能用组织配置的服务（数据只发到组织指定的服务）
+      ...contactPolicy(this.id,p),
       membersOwnProviders: p.membersOwnProviders ?? (this.isDefault ? "off" : "on"),
       teamPersonalApi: this.id === KNOWLEDGE_ID ? "off" : p.teamPersonalApi ?? "on",
       teamApiPriority: this.id === KNOWLEDGE_ID ? "organization" : p.teamApiPriority ?? "personal",
@@ -1094,6 +1098,7 @@ export class Org extends DurableObject<Env> {
           };
         }
         return json({
+          communication: permissions(this.sql,uid,contactPolicy(this.id,this.policies())),
           active: !!me,
           role: me?.role ?? null,
           memberEpoch: me ? (members[uid]?.memberEpoch ?? 1) : 0,
@@ -2053,6 +2058,16 @@ export class Org extends DurableObject<Env> {
       }
     }
 
+    const restrictedDirectory=!admin && this.policies().directory!=="all";
+    if(path==="/contacts" && (m==="GET" || m==="POST")){
+      if(isDemoReadHeader || req.headers.has("x-space-ai") || (viewer && m!=="GET")) return fail("没有操作权限",403);
+      const policy=contactPolicy(this.id,this.policies());
+      // SSO demo members may start allowed chats. Never read their contact codes or pairs.
+      if(isDemoMem) return json({policy,contacts:[],readOnly:true});
+      if(m==="POST" && !data) return fail("无效请求",400);
+      return json(contacts(this.sql,actor,admin,policy,m==="POST"?body<Form>():undefined));
+    }
+
     // 成员
     if (seg[0] === "members") {
       if (seg.length === 1 && m === "GET") {
@@ -2064,7 +2079,7 @@ export class Org extends DurableObject<Env> {
         const removed = url.searchParams.get("removed") === "1";
         if (removed) needAdmin();
         const rows = this.sql.exec<MemberRow>("SELECT * FROM members WHERE status IN (?,?) ORDER BY joined", removed ? "removed" : "active", removed ? "removed" : "sample").toArray();
-        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: this.demoPeople?.get(r.user_id)?.email ?? (hideEmails && r.user_id !== actor ? null : r.email), name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
+        return json(rows.filter(r=>!restrictedDirectory || r.user_id===actor).map((r): OrgMember => ({ userId: r.user_id, email: this.demoPeople?.get(r.user_id)?.email ?? (hideEmails && r.user_id !== actor ? null : r.email), name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
       }
       const uid = seg[1] === "me" ? actor : seg[1];
       const target = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", uid ?? "").toArray()[0];
@@ -2145,7 +2160,7 @@ export class Org extends DurableObject<Env> {
           : [];
         return json({
           bots: this.listOrgBots(admin),
-          memberAssistants: this.listMemberAssistants(false),
+          memberAssistants: restrictedDirectory ? [] : this.listMemberAssistants(false),
           myAssistant: this.myMemberAssistant(me),
           spaces,
           models,
@@ -2326,7 +2341,7 @@ export class Org extends DurableObject<Env> {
           "SELECT id, name, parent FROM groups LEFT JOIN team_tree ON child=id ORDER BY name"
         ).toArray().map(g => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}), members: mem.get(g.id) ?? [] }));
       };
-      if (seg.length === 1 && m === "GET") return json(list());
+      if (seg.length === 1 && m === "GET") return json(restrictedDirectory ? [] : list());
       needAdmin();
       if (seg.length === 1 && m === "POST") {
         const name = String((body<{ name?: string }>()).name ?? "").trim().slice(0, 60);
@@ -2609,7 +2624,13 @@ export class Org extends DurableObject<Env> {
       if ((b.teamPersonalApi !== undefined && !["on","off"].includes(b.teamPersonalApi)) ||
           (b.teamApiPriority !== undefined && !["personal","organization"].includes(b.teamApiPriority)))
         return fail("无效请求",400);
+      if ((b.directory!==undefined && !["all","lookup","private"].includes(b.directory)) ||
+          [b.directMessages,b.calls].some(v=>v!==undefined && !["allow","consent","off"].includes(v)))
+        return fail("无效请求",400);
       const next: OrgPolicies = {
+        directory:b.directory??cur.directory,
+        directMessages:b.directMessages??cur.directMessages,
+        calls:b.calls??cur.calls,
         teamPersonalApi: b.teamPersonalApi ?? cur.teamPersonalApi,
         teamApiPriority: b.teamApiPriority ?? cur.teamApiPriority,
         membersOwnProviders: b.membersOwnProviders === "off" || b.membersOwnProviders === "on" ? b.membersOwnProviders : cur.membersOwnProviders,
@@ -2618,6 +2639,10 @@ export class Org extends DurableObject<Env> {
       };
       this.ctx.storage.transactionSync(() => {
         this.setKV("policies", JSON.stringify(next));
+        for (const kind of ["directMessages","calls"] as const)
+          if (next[kind]!==cur[kind]) this.sql.exec("DELETE FROM contact_pairs WHERE kind=?",kind);
+        if (next.directory!==cur.directory)
+          this.sql.exec("UPDATE space_list_rev SET rev=rev+1");
         if (next.teamPersonalApi !== cur.teamPersonalApi || next.teamApiPriority !== cur.teamApiPriority ||
             (this.managesPersonal && next.membersOwnProviders !== cur.membersOwnProviders))
           this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
