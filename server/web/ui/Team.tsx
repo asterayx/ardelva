@@ -1,4 +1,4 @@
-// 团队一级模块：消息（1:1 / 自聊空间 / 群聊 / 部门群）、通讯录（复用 MemberTree / RosterEditor）与组织管理
+// 团队一级模块：消息（1:1 / 自聊空间 / 群聊 / 部门群）、论坛、通讯录（复用 MemberTree / RosterEditor）与组织管理
 import { acceptInvite } from "./OrgIdentity";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type PointerEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -28,6 +28,8 @@ import {
   InviteModal, PersonAvatar, PersonCard, PersonRow, StartChatModal, avatarLetter, avatarTone, matchPeople,
   openDirectChat, selfDisplayName, useTeamPeople, type TeamPerson,
 } from "./TeamPeople";
+import { TeamTabs, TeamTitle, teamPath, type TeamSection } from "./TeamNavigation";
+import { TeamForum, ForumShortcuts } from "./TeamForum";
 import { TeamMarkdown } from "./TeamMarkdown";
 import { TeamContactsView } from "./TeamContacts";
 import { EnterpriseSetup } from "./Enterprise";
@@ -247,6 +249,7 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
   });
 
   const activeCh = /^\/team\/[^/]+\/c\/([^/]+)/.exec(location)?.[1];
+  const onForum = /^\/team\/[^/]+\/forum(?:\/|$)/.test(location);
   const onContacts = /\/contacts(?:\/|$)/.test(location);
   const onAdmin = /\/admin(?:\/|$)/.test(location) || location.startsWith("/org/");
   const curOrg = mine?.orgs.find(o => o.id === orgId);
@@ -314,7 +317,7 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
             value={orgId ?? ""}
             onChange={e => {
               rememberOrg(e.target.value);
-              navigate(`/team/${encodeURIComponent(e.target.value)}`);
+              navigate(teamPath(e.target.value, onForum ? "forum" : onContacts ? "contacts" : "messages"));
             }}
           >
             {mine.orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
@@ -322,24 +325,20 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
         ) : (
           <strong className="team-ch-name" style={{ paddingLeft: 4 }}>{curOrg?.name}</strong>
         )}
-        {!demoReader && orgId && (
+        {curOrg && isAdmin(curOrg.role) && !demoReader && (
+          <button className="icon-btn sm" title={t("管理")} aria-label={t("管理")} aria-current={onAdmin ? "page" : undefined}
+            onClick={() => navigate(teamPath(curOrg.id, "admin"))}><Settings size={16} /></button>
+        )}
+        {!demoReader && orgId && !onForum && (
           <button className="icon-btn sm" title={t("发起聊天")} aria-label={t("发起聊天")} onClick={() => setCreateMode("chat")}>
             <Plus size={16} />
           </button>
         )}
       </div>
 
-      {orgId && (
-        <div className={`segmented team-side-tabs ${curOrg && isAdmin(curOrg.role) ? "" : "two"}`} role="tablist">
-          <button className={!onContacts && !onAdmin ? "on" : ""} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}`)}>{t("消息")}</button>
-          <button className={onContacts ? "on" : ""} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/contacts`)}>{t("通讯录")}</button>
-          {curOrg && isAdmin(curOrg.role) && (
-            <button className={onAdmin ? "on" : ""} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/admin`)}>{t("管理")}</button>
-          )}
-        </div>
-      )}
+      {orgId && <TeamTabs orgId={orgId} section={onForum ? "forum" : onContacts ? "contacts" : onAdmin ? "admin" : "messages"} />}
 
-      <TeamFinder orgId={orgId} demoReader={demoReader} activeCh={activeChId}>
+      {onForum && orgId ? <ForumShortcuts orgId={orgId} /> : <TeamFinder orgId={orgId} demoReader={demoReader} activeCh={activeChId}>
         <div className="team-side-sections">
           {pinnedChannels.length > 0 && (
             <div className="team-side-sec">
@@ -415,7 +414,7 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
             )}
           </div>
         </div>
-      </TeamFinder>
+      </TeamFinder>}
 
       {createMode && orgId && (
         <StartChatModal
@@ -444,12 +443,13 @@ export function TeamPage({
   demoReader = false,
   orgId: routeOrgId,
   section = "messages",
-  channelId,
+  channelId, topicId,
 }: {
   menu: ReactNode;
   demoReader?: boolean;
   orgId?: string;
-  section?: "messages" | "contacts" | "admin";
+  section?: TeamSection;
+  topicId?: string;
   channelId?: string;
 }) {
   const [, navigate] = useLocation();
@@ -548,6 +548,15 @@ export function TeamPage({
     );
   }
 
+  if (section === "forum") {
+    // An obsolete deep link must never open a different organization's forum.
+    if (orgId !== routeOrgId) return <div className="team-page">
+      <TopBar menu={menu} title={t("论坛")} />
+      <div className="empty"><p role="alert">{t("无法访问此组织的论坛")}</p><Link href="/team">{t("返回团队")}</Link></div>
+    </div>;
+    return <TeamForum key={orgId + ":" + configVersion} menu={menu} orgId={orgId} orgName={curOrg.name}
+      orgs={mine.orgs} topicId={topicId} demoReader={demoReader || auth.demoReader} />;
+  }
   if (section === "contacts") {
     return <TeamContactsView orgId={orgId} orgName={curOrg.name} canManage={isAdmin(curOrg.role) && !demoReader} demoReader={demoReader} />;
   }
@@ -586,24 +595,15 @@ function TeamHomeView({ menu, orgId, orgName, isOrgAdmin, demoReader, orgs }: {
 
   return (
     <div className="team-page">
-      <TopBar menu={menu} title={orgs.length > 1 ? (
-        // 手机上没有侧栏，在标题这里换组织
-        <>
-          <select className="select team-org-select mobile-only" aria-label={t("选择组织")} value={orgId}
-            onChange={e => { rememberOrg(e.target.value); navigate(`/team/${encodeURIComponent(e.target.value)}`); }}>
-            {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-          </select>
-          <span className="team-desktop-only">{orgName}</span>
-        </>
-      ) : orgName}>
-        <button className="btn sm ghost team-bar-btn" title={t("通讯录")} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/contacts`)}><Users size={15} /><span>{t("通讯录")}</span></button>
+      <TopBar menu={menu} title={<TeamTitle section="messages" orgId={orgId} orgName={orgName} orgs={orgs} />}>
         {isOrgAdmin && !demoReader && (
-          <button className="btn sm ghost team-bar-btn" title={t("管理")} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/admin`)}><Settings size={15} /><span>{t("管理")}</span></button>
+          <button className="btn sm ghost team-bar-btn mobile-only" title={t("管理")} aria-label={t("管理")} onClick={() => navigate(`/team/${encodeURIComponent(orgId)}/admin`)}><Settings size={15} /><span>{t("管理")}</span></button>
         )}
         {!demoReader && (
           <button className="btn sm primary team-bar-btn" title={t("发起聊天")} onClick={() => setCreateMode("chat")}><Plus size={15} /><span>{t("发起聊天")}</span></button>
         )}
       </TopBar>
+      <TeamTabs mobile section="messages" orgId={orgId} />
       <div className="team-scroll team-home">
         {demoReader && (
           <div className="team-section-card">

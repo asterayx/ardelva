@@ -1,4 +1,5 @@
 import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
+import { Forum } from "./forum";
 import {Snapshot,analyze,describe} from "./analytics";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
 import { CompanySkillRepository } from "./companySkills";
@@ -1722,6 +1723,11 @@ export class Org extends DurableObject<Env> {
     const viewer = isDemoReadHeader || isDemoMem;
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
+    }
+    if (seg[0] === "forum") {
+      return json(this.ctx.storage.transactionSync(() =>
+        new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(actor, action, id, detail))
+          .run(m, seg.slice(1), url.searchParams, data)));
     }
     if (seg[0] === "knowledge") {
       const space = this.kv("knowledge.space");
