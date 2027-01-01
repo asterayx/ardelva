@@ -53,15 +53,17 @@
   },
   "M05": {
     "category": "07",
-    "content_hash": "2b4f02292e798f2794b69f0a6360a153617d272880308695eb0b4d1f1114a53b",
+    "content_hash": "b1ff9a4015d286272189fef2dcf186eb114ffe5bcc7d3c7d33d4347a7447be7e",
     "download": null,
     "format": "markdown",
     "id": "M05",
     "license": "NASA media guidelines, exceptions",
     "name": "NASA Systems Engineering Handbook",
+    "original_pdf": "https://science.nasa.gov/wp-content/uploads/2023/04/nasa_systems_engineering_handbook_0.pdf",
+    "original_pdf_sha256": "8eeb4887a4dc57a23049da7dd2ed556833cf98e214b240468d987873164ff688",
     "redistribution_status": "quarantined",
-    "retrieved_at": "2027-01-01T09:30:57.788767+00:00",
-    "source_revision": "2b4f02292e798f2794b69f0a6360a153617d272880308695eb0b4d1f1114a53b",
+    "retrieved_at": "2027-01-01T10:14:34.439762+00:00",
+    "source_revision": "NASA/SP-2016-6105 Rev 2",
     "source_url": "https://www.nasa.gov/reference/systems-engineering-handbook/"
   },
   "M06": {

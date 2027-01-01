@@ -10,7 +10,7 @@
 | M02 [37signals](https://github.com/basecamp/manager-playbook/blob/3bca666921c7019440064e4eed88a5dafb7c2c3b/LICENSE) | Playbook 文档仓库 17 篇 Markdown，包括 README。保留 2026 37signals MIT 版权、许可和免责声明。独立于 GitLab。 |
 | M03 [各机关原文](../server/selfhost/knowledge/laws.json) | 依据《著作权法》第五条第一项，独立提取官方法律文本和事实字段。未使用第三方整理库、注释、释义或数据库编排。18 份快照，详见下文。 |
 | M04 [Frappe 文档仓库](https://github.com/frappe/erpnext_documentation/blob/0d8e02e5508e/README.md) | README 专列 Documentation License 为 CC BY-SA 3.0。保留 Frappe 和贡献者署名，改编文本同许可共享。归档 v13 选取采购、库存、销售、生产、质量和财务等 21 篇，页面操作描述针对 ERPNext 实现，不能直接当作通用制度。无软件、演示账套或图片。 |
-| M05 [NASA Rev 2](https://ntrs.nasa.gov/citations/20170001761) | **隔离**。已转换六章和附录用于检查。公开使用标识不能解决第三方图文、承包人作品与[媒体使用条件](https://www.nasa.gov/nasa-brand-center/images-and-media/)的适用范围。需取得可商用版本及排除清单或逐段确认权利。暂以 M06、M07 和 M04 覆盖统计、评审与制造，不能称为 NASA 手册。 |
+| M05 [NASA Rev 2](https://ntrs.nasa.gov/citations/20170001761) | **隔离**。图文审阅版保留 297 页原版 PDF、六章、附录 A–T、图表与参考文献。公开使用标识不能解决第三方图文、承包人作品与[媒体使用条件](https://www.nasa.gov/nasa-brand-center/images-and-media/)的适用范围。需取得可商用版本及排除清单或逐段确认权利。暂以 M06、M07 和 M04 覆盖统计、评审与制造，不能称为 NASA 手册。 |
 | M06 [NIST/SEMATECH](https://www.itl.nist.gov/div898/handbook/) | 仅选 [NIST 使用声明](https://www.nist.gov/copyrights-disclaimers) 下无另行标识的 9 页及 H. S. Lew（NBS）[200 个梁挠度观测](https://www.itl.nist.gov/div898/handbook/datasets/LEW.DAT)。保留机构和作者，不推定整本手册所有合作内容属于公有领域。仅做文本版，导航表拆除，实验数据用动态视图。 |
 | M07 [Microsoft Engineering Playbook](https://github.com/microsoft/code-with-engineering-playbook) | 243 篇，保留文档 LICENSE（CC BY 4.0）与样例 LICENSE-CODE（MIT）。不附第三方依赖。 |
 | M08 [Google Engineering Practices](https://github.com/google/eng-practices) | 归档版 14 篇，CC BY 3.0 Unported。附原 LICENSE、出处及修改说明。 |
@@ -30,4 +30,19 @@
 - SEC 覆盖 NVDA、AMD、AVGO、MRVL、ANET、CSCO、DELL、SMCI、MSFT、ORCL。选取 2021Q1 至 2026Q3 的 23 份报表包，2021Q1 至 2025Q3 和 2025-10 至 2026-11 的 33 份附注包，以及十个 Companyfacts 响应。按 10-K、10-Q 和 /A 选取 2021–2026 财年。批量数据按受理期发布，早期季度和最新附注可能缺失。T02 仅对批量数据未见的 accession 补入 Companyfacts。非整套历史季度全覆盖。
 - 相同 accession 优先使用 Companyfacts 的 FY/FP，原 DERA 标签保留在 deraFY、deraPeriod。两源财年不一致的报表事实有 6,963 行，附注 18,236 行。DERA 可能把报告期日期规范到月末。比较时固定申报编号、会计期、时长、单位、维度和标签。/A、prevrpt 分别记录修订和先前报告标志，不据此推断重述。分部视图按 Segment 字样筛选，需核实各公司的维度。不得累加同一申报的比较期、附注和报表。
 - WDI 选取 2000–2025 年，266 个代码含地区、收入组及未分类，138 项指标，保留缺失观测。汇总前限定 groupType=economy。raw 保存原值，value 四位小数，正好一半时向偶数舍入。单位字段为空时显示指标原名，使用前核对定义和来源。包时间表示获取时间，不等于每条观测的更新时间。
-- Markdown 保留原文，部分相对链接转换成双链。附件、远程图、复杂嵌入、短代码、数学公式和跨站引用未做到离线等效。部分目录索引或被排除的目标可能需要访问原链接。不得依赖未核实的图表含义。
+- Markdown 保留原文，部分相对链接转换成双链。13 个可安装包中的附件、远程图、复杂嵌入、短代码、数学公式和跨站引用未做到离线等效。部分目录索引或被排除的目标可能需要访问原链接。不得依赖未核实的图表含义。
+
+## M05 独立图文审阅版
+
+以 [NASA Science 原版手册](https://science.nasa.gov/wp-content/uploads/2023/04/nasa_systems_engineering_handbook_0.pdf) 为版面与页码依据。保留原始 PDF 的封面、全部 297 页、公式、照片与书签。前置信息、前言及致谢提取自 PDF。正文与附录来自 NASA 官网的七篇文章，并补入 [References Cited](https://www.nasa.gov/general/references-sited/) 和 [Bibliography](https://www.nasa.gov/general/bibliography/)。网页正文保留英文，章节 5 和 6 根据 PDF 补上缺少的节标题。两版并非逐字相同，例如附录 I 的网页标题与印刷本有差异，正式引用以原版为准。
+
+在构建机安装 Poppler 命令行工具（pdftotext、pdftoppm），其余依赖和环境见[部署手册](ardelva-knowledge-deployment.md)。从 server 目录运行，RAW 和 REVIEW 指向仓库外的原料与独立审阅目录。
+
+```sh
+python3 -B selfhost/knowledge/build.py fetch "$RAW" --only M05
+python3 -B selfhost/knowledge/build.py build "$RAW" --out "$REVIEW" --only M05
+```
+
+打开版本目录的 Guide.md。Text 下的 Markdown 使用相对路径，移动时须一并保留 Assets、handbook.pdf 与 images.json。图表索引按 PDF 印刷页列出 46 幅图、22 张表。共 75 处本地图片，其中 74 份取自 NASA 图片文件，表 6.6-1 第一部分的旧站地址失效，使用同版 PDF 第 166 页（印刷页 156）整页渲染。表 4.2-1 和 4.2-2 共用一张图，部分长表分多张。表格保留原排版图片，未转换为分析表。外部文献仍需联网打开。图片出处、替代来源、原始 alt 和图表编号见 images.json。
+
+该版本仅供本地审阅。构建时锁定 PDF 摘要，核对全部图表编号和图片文件名。缺图、未知图或版本变化会中止构建。两次同缓存构建目录逐字节一致，解码检查 75 份图片，核验全部包内相对引用。正式安装器仍拒绝该版本，未纳入 13 个已发布来源。第四章引用的外部教材、附录定义、照片和图表等仍需核实商业再分发权。

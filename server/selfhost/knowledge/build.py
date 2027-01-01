@@ -120,6 +120,11 @@ class Package:
             + src["name"]
             + "\n\n"
             + citation
+            + (
+                "\n\n[图文版目录 / Illustrated edition](Guide.md) · [PDF](handbook.pdf) · 仅供审核"
+                if self.id == "M05"
+                else ""
+            )
             + "\n\nSee SOURCES, LICENSE, ATTRIBUTION and Analysis Examples.\n\n"
             + "\n".join(f"- {t['name']} · {t['schema']['count']} rows" for t in self.tables),
         )

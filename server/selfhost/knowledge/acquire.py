@@ -107,6 +107,10 @@ def acquire(id, raw):
         return fetch(SOURCES[id]["download"], raw / (id + ".zip"))
     folder = raw / id
     urls = links(id)
+    if id == "M05":
+        import nasa
+
+        return nasa.acquire(folder, urls, fetch)
     pending = list(urls)
     errors = []
     if id == "M06":

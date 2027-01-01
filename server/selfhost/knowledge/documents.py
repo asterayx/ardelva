@@ -170,6 +170,11 @@ def build(pkg, raw):
     if id in ROOT:
         return repository(pkg, raw / (id + ".zip"))
     folder = raw / id
+    if id == "M05":
+        import nasa
+        from acquire import links
+
+        return nasa.build(pkg, folder, links(id))
     urls = json.loads((folder / "urls.json").read_text())
     files = []
     laws = []
@@ -184,7 +189,7 @@ def build(pkg, raw):
         if id == "M03":
             laws.append(law(pkg, key, soup, url))
             continue
-        selector = {"M05": "main", "M06": "body", "M10": "main", "M11": "main .content"}[id]
+        selector = {"M06": "body", "M10": "main", "M11": "main .content"}[id]
         body = max(soup.select(selector), key=lambda a: len(a.get_text()))
         for node in body.select("script,style,nav,button,iframe,img,aside,form,svg,map"):
             node.decompose()

@@ -41,6 +41,19 @@ class KnowledgePackage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checked(path, {"T01": [digest(file)]})
 
+    def test_nasa_illustrations(self):
+        folder = Path(__file__).resolve().parents[1] / "selfhost/knowledge"
+        mapping = json.loads((folder / "nasa-figures.json").read_text())
+        self.assertEqual(len(mapping), 75)
+        codes = {code for group in mapping.values() for code in group.split(",")}
+        self.assertEqual(sum(c.startswith("F") for c in codes), 46)
+        self.assertEqual(sum(c.startswith("T") for c in codes), 22)
+        self.assertEqual(mapping["seh_table_6-6_1_p1.jpg"], "T6.6-1")
+        self.assertNotIn("M05", json.loads((folder / "approved.json").read_text()))
+        self.assertEqual(
+            json.loads((folder / "editions.json").read_text())["M05"]["redistribution_status"], "quarantined"
+        )
+
     def test_batches(self):
         items = [{"path": str(i), "text": "资料" * 1000} for i in range(211)]
         parts = list(batches(items))
