@@ -5,7 +5,7 @@ import {useOrganizationTemplates,type OrganizationTemplate} from "./Organization
 import { t } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { Building2, CalendarDays, CornerLeftUp, File, FileText, FolderKanban, LayoutTemplate, PenLine, RotateCcw, Table2, UserRound, Users, X, type LucideIcon } from "lucide-react";
-import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
+import { baseName, parentDir, useNotes, type NoteMeta } from "../../lib/notes";
 import { linkKey } from "../../../src/notes/paths";
 import type { NoteSettings } from "../../../src/notes/template";
 import type { PageType } from "../../lib/pages";
@@ -42,6 +42,7 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   onDaily?: () => void;
 }) {
   const shared=useOrganizationTemplates();
+  const loaded = useNotes(s => s.loaded);
   const [attempt, retry] = useState(0);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   useEffect(() => {
@@ -79,8 +80,11 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   const folder = destination ?? folderFor(tpl);
   const [withParent, setWithParent] = useState(!!init.parent);
   const [busy, setBusy] = useState(false);
-  const blank = !tplId && (state === "ready" || picked === "");
-  const blocked = busy || !name.trim() || (state !== "ready" && picked === undefined)
+  // A returning user with an existing catalog and no folder preset can still
+  // type a title and press Enter immediately, without waiting for the network.
+  const waiting = picked === undefined && state !== "ready" && (!!init.linkDir || !templates.length);
+  const blank = !tplId && !waiting;
+  const blocked = busy || !name.trim() || waiting
     || (!!tplId && !tpl && !shared.some(x => "org/" + x.id === tplId));
 
   const folders = useMemo(() => {
@@ -123,7 +127,7 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
           <option value="">{t("组织模板")}</option>
           {shared.map(x=><option key={x.id} value={"org/"+x.id}>{x.title}</option>)}
         </select>}
-        <input className="input" autoFocus value={name} placeholder={t("标题")} onChange={(e) => setName(e.target.value)}
+        <input className="input" autoFocus readOnly={!loaded && state === "loading"} value={name} placeholder={t("标题")} onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
         {same.length > 0 && <p className="newpage-warn">{same.length > 1
           ? t("已经有同名页面「{path}」等 {n} 篇。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。", { path: same[0].path.replace(/\.md$/i, ""), n: same.length, name: name.trim() })

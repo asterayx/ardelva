@@ -61,3 +61,17 @@ test("provider probes respect the same private-host policy as chat", async () =>
   assert.equal(await detectEffort(p, "mock", true), undefined);
   assert.equal(count(), 0);
 });
+
+test("measured capabilities take precedence over official wire aliases", async () => {
+  const { OpenAIClient } = await import("../src/llm/openai");
+  const p = defaultProvider("https://api.mistral.ai/v1", "arbitrary");
+  mock(["low", "medium"]);
+  assert.deepEqual(await detectEffort(p, "mock", true), ["low", "medium"]);
+  const sent: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)).reasoning_effort);
+    return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+  };
+  await new OpenAIClient(p, "mock").complete({system:"", messages:[], tools:[], noStream:true, effort:"medium"});
+  assert.deepEqual(sent, ["medium"]);
+});

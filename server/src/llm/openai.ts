@@ -5,7 +5,7 @@ import {
   effortOf, emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
 import { nearestEffort, EFFORT_CHOICES } from "./effort";
-import { effortIdentity } from "./detectEffort";
+import { detectEffort, effortIdentity } from "./detectEffort";
 
 // Retry hints are scoped to the actual key for non-interactive callers.
 const hints = new Map<string,{levels:string[];expires:number}>();
@@ -62,7 +62,15 @@ export class OpenAIClient implements LLMClient {
     const scope = requested && !o.beforeSend ? await effortIdentity(p,providerHeaders(p,this.apiKey)) : null;
     const hint = scope ? hints.get(scope) : undefined;
     const effort = requested && hint && Date.now()<hint.expires ? nearestEffort(requested,hint.levels) : requested;
-    if (effort) settings.reasoning_effort = effort;
+    // Calls outside the picker (e.g. a background job) can precede detection.
+    // Preserve the official API's wire aliases only until we have measured levels.
+    if (effort) {
+      const official = rootBase(p) === "https://api.mistral.ai/v1";
+      const levels = official ? await detectEffort(p, this.apiKey, false) : undefined;
+      if (!official) settings.reasoning_effort = effort;
+      else if (!levels) settings.reasoning_effort = ({ medium: "high", xhigh: "max" } as Record<string, string>)[effort] ?? effort;
+      else if (levels.length) settings.reasoning_effort = nearestEffort(effort, levels);
+    }
     if (o.thinkingTokenBudget != null) settings.thinking_token_budget = o.thinkingTokenBudget;
     if (o.tools.length) {
       settings.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
