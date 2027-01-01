@@ -278,6 +278,64 @@ class KnowledgePackage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 external_inventory("M11", path, version, "TEST-ONLY")
 
+    def test_offline_gate(self):
+        from offline import PREFIX
+        from offline_audit import audit, inspect_note
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Text").mkdir()
+            name = "Text/a.md"
+            prefix = PREFIX["M02"]
+            manifest = dict(id="M02", category="01", files=["README.md", name],
+                            tables=[], offline_reading=1)
+            (root / "manifest.yaml").write_text(json.dumps(manifest))
+            (root / "README.md").write_text(f"[[{prefix}{name}|chapter]]")
+            (root / name).write_text("# title\n[Read online](https://example.com)\nSource · example")
+            with self.assertRaisesRegex(ValueError, "missing offline body"):
+                audit(root)
+            (root / name).write_text("A complete paragraph on feedback and mentorship. " * 3)
+            with self.assertRaisesRegex(ValueError, "coverage regression"):
+                audit(root)
+            (root / "README.md").write_text("# Title")
+            with self.assertRaisesRegex(ValueError, "missing local reading path"):
+                audit(root)
+            for bad in (f"[[{prefix}missing.md|broken]]", "![figure](https://example.com/f.png)"):
+                with self.assertRaises(ValueError):
+                    inspect_note(name, bad, prefix, set())
+
+    def test_reading_continuations(self):
+        from reading import join_parts, reading_text, sequence, has_verse
+        self.assertFalse(has_verse("……。□□"))
+        self.assertTrue(has_verse("黃帝者"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            file = root / "Poems.csv"
+            file.write_text("work,part,body\na,1,甲\na,2,乙\n")
+            self.assertEqual(list(join_parts(root, "Poems", "work"))[0]["body"], "甲乙")
+            file.write_text("work,part,body\na,1,甲\na,3,乙\n")
+            with self.assertRaises(ValueError):
+                list(join_parts(root, "Poems", "work"))
+            self.assertFalse(reading_text("#+TITLE: 元数据\n<pb:1>"))
+            notes = {}
+            sequence(notes.__setitem__, "home.md", "目录", [("a.md","甲","一"), ("b.md","乙","二")])
+            self.assertIn("b.md|下一篇", notes["a.md"])
+            self.assertIn("a.md|上一篇", notes["b.md"])
+
+    def test_legacy_archive(self):
+        from managed import cached, PREVIOUS
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = "P09.tar.gz"
+            (root / name).write_bytes(b"R3")
+            with patch.dict(PREVIOUS, {name: digest(root / name)}):
+                self.assertFalse(cached(root, name, None))
+                self.assertTrue((root / name).exists())
+                self.assertFalse(cached(root, name, "owner/repo"))
+                self.assertEqual((root / ("r3-" + name)).read_bytes(), b"R3")
+                self.assertFalse((root / name).exists())
+
     def test_batches(self):
         items = [{"path": str(i), "text": "资料" * 1000} for i in range(211)]
         parts = list(batches(items))

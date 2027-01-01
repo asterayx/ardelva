@@ -13,14 +13,52 @@ from urllib import parse, request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from install import HERE, LocalOnly, api, checked, digest, index, install
 
-TAG = "knowledge-v2.0.0-r3"
-ARCHIVES = {
+TAG = "knowledge-v2.0.0-r4"
+PREVIOUS = {
     "knowledge.tar.gz": "e026e67b5f1c07a9304ac5e6d0ed400735dae26b4c340140276e68437d7f9888",
     "P08.tar.gz": "a79d1edb49a5a0c941f3c4a24107057ccbdafca7af154bbaa116ea0930247d0f",
     "P09.tar.gz": "3a36376d700400ac9b537acffad90407376a568cfc5eb57ddc76a03d48aab27d",
     "P10.tar.gz": "5fd8d56e24815e7ebd3ab9ced74aa6dbfc2101668789819f80218e282f363d1b",
     "P11.tar.gz": "e95952b0fb62571a1cb548bacbd1df994458bf4e4ab7346f9ef83ae7bdb38060",
 }
+
+
+ARCHIVES = {
+    "knowledge.tar.gz": "878b20846805691136fb1a5cb0b813e770ca1da09d5e257cc67e9eb785345827",
+    "P01.tar.gz": "1d79f2033cb35d4a99ef1c71a7eb5a817f4099493ceb1a5db5022e987e070fda",
+    "P02.tar.gz": "71d75c4c87e2f1b76aa4f185e23003d1304cace26e2a448042f29a38c5266e02",
+    "P03.tar.gz": "284bb3de5a8d80c1325cf0b277aaaac8644626009552a5eb23090b0438ec58fd",
+    "P04.tar.gz": "3a2207ea11c7a353819fcd71312b32e286f266de23e75ff9d05aadf4045bd134",
+    "P05.tar.gz": "7896c7b21b31d43a015915249cc695e48d8e596888cdd7d371c9f3e06d103adc",
+    "P06.tar.gz": "3f1964122fe90b515f6ff430e8773763f86bf7734d9af35f589caddbd3b48ed8",
+    "P07.tar.gz": "31ac37b6b2a41d9cd1a4c19370bd6412f78643f340c1b0587895656ab1262ae4",
+    "P08.tar.gz": "ae62a35825d617e33b7ff1d4df79079e5a4978a46dd7f167422cce96ec940830",
+    "P09.tar.gz": "0692876e0ddca6451155841bf008609e9d5e3c1b1959d5608834e64b990ea50d",
+    "P10.tar.gz": "4991fdacf7a79efbce59fd579d2702b4aadfc809eaaa7780e65611c681ac33dc",
+    "P11.tar.gz": "b656368d0d2b2ede760ad3fa54e0e81633373779b3cabef182875c45cde37835"
+}
+catalog = HERE / "knowledgeCatalog.json"
+if not catalog.exists():
+    catalog = HERE / "../../src/org/knowledgeCatalog.json"
+INDIVIDUAL = {s["id"]: "P" + s["category"] + ".tar.gz" for s in json.loads(catalog.read_text())["sources"]}
+
+
+def cached(root, name, repository):
+    path = root / name
+    if path.is_symlink():
+        raise ValueError("symlink")
+    if not path.exists():
+        return False
+    if name in PREVIOUS and digest(path) == PREVIOUS[name]:
+        # A verified old archive must not mask a current full or individual
+        # archive. Preserve the old file when downloading its replacement.
+        if repository:
+            saved = root / ("r3-" + name)
+            if saved.exists() or saved.is_symlink():
+                raise ValueError("legacy archive conflict")
+            path.rename(saved)
+        return False
+    return True
 
 
 class AssetRedirect(request.HTTPRedirectHandler):
@@ -48,7 +86,7 @@ def download(repository, root, name):
         path = Path(tmp) / name
         with request.build_opener(AssetRedirect()).open(req, timeout=120) as response, path.open("wb") as f:
             while block := response.read(1 << 20):
-                if f.tell() + len(block) > 400 << 20:
+                if f.tell() + len(block) > 768 << 20:
                     raise ValueError("archive too large")
                 f.write(block)
         with path.open("rb") as f:
@@ -85,6 +123,16 @@ def prepare(root, targets, repository):
     approved = json.loads((HERE / "approved.json").read_text())
     pending = {}
     paths = {}
+    status = {}
+
+    def available(name):
+        if name not in status:
+            try:
+                status[name] = cached(root, name, repository)
+            except Exception:
+                sys.exit("archive")
+        return status[name]
+
     for target in targets:
         source, version = target["id"], target["hash"]
         folder = source + "-" + version[:16]
@@ -92,12 +140,12 @@ def prepare(root, targets, repository):
         if not paths[source].exists():
             if version != approved[source][-1]:
                 sys.exit("integrity")
-            name = source + ".tar.gz"
-            if name not in ARCHIVES or not (root / name).exists() and (root / "knowledge.tar.gz").exists():
+            name = INDIVIDUAL[source]
+            if not available(name) and available("knowledge.tar.gz"):
                 name = "knowledge.tar.gz"
             pending.setdefault(name, set()).add(folder)
     for name, folders in pending.items():
-        if not (root / name).exists() and repository:
+        if not available(name) and repository:
             try:
                 download(repository, root, name)
             except Exception:
