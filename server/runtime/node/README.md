@@ -194,3 +194,24 @@ LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":
 5. 「系统状态」显示运行环境、运行时长、账号数量与 SSO 状态。刷新即可重新读取。
 
 网页配置加密保存在部署数据库，重启后恢复。旧版 OIDC 环境配置及上一版已保存的 SSO 账号继续使用原身份映射。其他签发者按 issuer 和 sub 区分，切换后不会按邮箱合并，切回原签发者可使用原账号。SERVER_OIDC_ISSUER 仅提供初始建议地址。修改网页设置无需重建容器。身份服务端点变更时请重新测试并启用。
+
+### 可选的运行参数与管理员监控
+
+在实例的 `private/ardelva.env` 中按需设置。保存后重启应用以重新读取配置。
+
+- `ALARM_CONCURRENCY` 为同时处理的对象闹钟数，默认 8，范围 1–32。单个对象仍串行处理。
+- `ALARM_INTERVAL_MS` 为扫描到期闹钟的间隔，默认 200 毫秒，范围 50–1000。缩短间隔会增加空闲时的数据库查询。越界配置会阻止启动。
+- `INFERENCE_GATEWAY_URL` 仅为 `SERVER_DEFAULTS` 已声明且省略 `baseURL` 的 chat、embedding、rerank、speech 提供共同的 API 基址。显式地址优先。各角色的密钥仍单独配置，内网网关仍需加入 `ALLOW_PRIVATE_HOSTS`。
+- 不配置 `TELEMETRY_SOCKET` 时，`/telemetry/` 返回 404。启用时只读挂载专用采集目录到容器，并允许应用用户连接该 Unix 套接字。不要挂载 Docker 套接字。页面和历史数据逐次检查 Ardelva 管理员身份。采集器独立运行，缺失时历史接口返回 503，不影响应用其他功能。
+
+示例（采集器目录挂载到 `/metrics`）
+
+```dotenv
+INFERENCE_GATEWAY_URL=http://inference:8000/v1
+ALLOW_PRIVATE_HOSTS=inference
+SERVER_DEFAULTS={"chat":{"name":"Chat","model":"model-id"}}
+TELEMETRY_SOCKET=/metrics/live.sock
+TELEMETRY_LAYOUT=[{"title":"推理","health":["llm.up"],"metrics":[{"key":"llm.queue","name":"排队","max":0},{"key":"llm.rate","name":"输出","unit":"tok/s"}]}]
+```
+
+采集器通过套接字接受 HTTP GET `/history?900`，时间范围可为 900、3600、21600、86400 或 604800 秒。按时间升序返回 application/json，例如 `[[1710000000,{"llm.up":1,"llm.queue":0,"llm.rate":25}]]`。每行包含 Unix 秒数和指标对象，键仅含字母、数字、下划线、句点、冒号和连字符，值为有限数或 null。最多 4096 行、4 MiB，8 秒超时。不要在指标中放入敏感信息，所有返回的指标均可被管理员读取。未设置布局时自动展示最新样本的前 100 项。布局中的 health 指标均大于 0 时显示在线，min/max 设置告警阈值，status 为 true 时按在线状态展示。

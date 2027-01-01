@@ -23,6 +23,7 @@ async function pruneCache(cache) {
 
 function isNeverCachedPath(pathname) {
   return (
+    pathname === "/telemetry" || pathname.startsWith("/telemetry/") ||
     pathname.startsWith("/api/") ||
     pathname === "/api" ||
     pathname.startsWith("/auth/") ||
