@@ -66,6 +66,7 @@ export const emptyOrgConfig = (): OrgConfig => ({ providers: [], services: [], c
 export interface OrgSummary { id: string; name: string; role: OrgRole }
 
 export interface OrgInfo {
+  hasKnowledgeIndex?: boolean;
   canManageKnowledge?: boolean;
   single?: boolean;
   about?: string;
