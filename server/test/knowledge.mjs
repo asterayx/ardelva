@@ -83,6 +83,66 @@ try {
   await post("b", k + "/M04/publish", {}, 403);
   await post("a", o + "/config/ops", { ops: [], baseRev: 0 }, 403);
   await post("b", p + "/create", { kind: "note", title: "unauthorized" }, 403);
+  assert.deepEqual(
+    sources.filter((s) => s.mode === "external_install").map((s) => s.id),
+    ["M05", "M11"],
+  );
+  for (const id of ["M05", "M11"]) {
+    const root = k + "/" + id,
+      version = hash("test-" + id);
+    const confirmation = { source: id, version, basis: "TEST-ONLY", use: "internal" };
+    const text = "external " + id;
+    const part = { part: 0, payload: JSON.stringify([note("Guide.md", text)]), confirmation };
+    const file = {
+      part: 1,
+      path: "Assets/test.png",
+      payload: Buffer.from(text).toString("base64"),
+      hash: hash(text),
+      confirmation,
+    };
+    await post("owner", root + "/part", { ...part, confirmation: undefined }, 403);
+    await post("owner", root + "/part", { ...part, confirmation: { ...confirmation, source: "M04" } }, 403);
+    await post(
+      "owner",
+      root + "/part",
+      { ...part, payload: JSON.stringify([{ ...note("bad.md", "bad"), object: { id: "untrusted" } }]) },
+      400,
+    );
+    await post("owner", root + "/file", { ...file, hash: hash("invalid") }, 400);
+    await post("owner", root + "/file", { ...file, path: "Assets/../file.png" }, 400);
+    await post("a", root + "/file", file, 403);
+    const upload = async () => [
+      (await post("owner", root + "/part", part)).hash,
+      (await post("owner", root + "/file", file)).hash,
+    ];
+    const publication = { previous: null, enabled: 0, version, confirmation, parts: await upload() };
+    const visible = async () => (await get("a", p)).items.filter((i) => i.title.includes("/" + id + "/"));
+    assert.equal((await visible()).length, 0);
+    await post("owner", root + "/publish", { ...publication, confirmation: undefined }, 403);
+    await post("owner", root + "/publish", { ...publication, version: hash("other") }, 403);
+    await post(
+      "owner",
+      root + "/publish",
+      { ...publication, confirmation: { ...confirmation, basis: "CHANGED" } },
+      409,
+    );
+    await post("a", root + "/publish", publication, 403);
+    assert.equal((await visible()).length, 0);
+    assert.equal((await post("owner", root + "/publish", publication)).assets, 2);
+    const items = await visible();
+    const asset = items.find((i) => i.kind === "file"),
+      guide = items.find((i) => i.kind === "note");
+    assert.equal((await get("a", p + "/file/" + asset.id)).bytes, file.payload);
+    assert.equal((await get("a", p + "/item/" + guide.id)).text, text);
+    await get("c", p + "/file/" + asset.id, 404);
+    await post("a", p + "/delete/" + asset.id, { rev: 1 }, 403);
+    await post("owner", root + "/disable", { version, previous: version, enabled: 1 });
+    await get("a", p + "/file/" + asset.id, 404);
+    await get("a", p + "/item/" + guide.id, 404);
+    await post("owner", root + "/publish", { ...publication, previous: version, parts: await upload() });
+    assert.equal((await get("a", p + "/file/" + asset.id)).bytes, file.payload);
+    await post("owner", root + "/disable", { version, previous: version, enabled: 1 });
+  }
   const push = async (entries, previous = null, enabled = 0, status = 200) => {
     const payload = JSON.stringify(entries);
     const { hash: part } = await post("owner", k + "/M04/part", { part: 0, payload });

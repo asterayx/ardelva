@@ -1,4 +1,4 @@
-"""Source-specific selection rules. Text-only editions, no third-party binaries."""
+"""Source-specific selection rules. Keep external editions separate from redistributable documents."""
 
 import gzip
 import json
@@ -170,11 +170,14 @@ def build(pkg, raw):
     if id in ROOT:
         return repository(pkg, raw / (id + ".zip"))
     folder = raw / id
-    if id == "M05":
-        import nasa
+    if id in ("M05", "M11"):
         from acquire import links
 
-        return nasa.build(pkg, folder, links(id))
+        if id == "M05":
+            import nasa as adapter
+        else:
+            import azure as adapter
+        return adapter.build(pkg, folder, links(id))
     urls = json.loads((folder / "urls.json").read_text())
     files = []
     laws = []
@@ -189,7 +192,7 @@ def build(pkg, raw):
         if id == "M03":
             laws.append(law(pkg, key, soup, url))
             continue
-        selector = {"M06": "body", "M10": "main", "M11": "main .content"}[id]
+        selector = {"M06": "body", "M10": "main"}[id]
         body = max(soup.select(selector), key=lambda a: len(a.get_text()))
         for node in body.select("script,style,nav,button,iframe,img,aside,form,svg,map"):
             node.decompose()

@@ -275,4 +275,4 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 
 ## 可选的 Ardelva Knowledge
 
-需要一个独立的标准知识组织时，先核对单组织占用情况、创建者白名单和分析型表格运行条件，再按[部署与更新手册](../../docs/ardelva-knowledge-deployment.md)初始化。知识包独立分发，默认不会下载数据或开通模型服务。见[数据来源和许可范围](../../docs/ardelva-knowledge-sources.md)。
+需要一个独立的标准知识组织时，先核对单组织占用情况、创建者白名单和分析型表格运行条件，再按[部署与更新手册](../../docs/ardelva-knowledge-deployment.md)初始化。知识包独立分发，默认不会下载数据或开通模型服务。NASA 和 Azure 由客户核实内部使用权限后分别[从官网获取并安装](../../docs/ardelva-knowledge-deployment.md#可选的官网直连安装)。见[数据来源和许可范围](../../docs/ardelva-knowledge-sources.md)。

@@ -14,6 +14,7 @@ from sec import CIKS, extract
 HERE = Path(__file__).resolve().parent
 CATALOG = json.loads((HERE / "../../src/org/knowledgeCatalog.json").read_text())
 SOURCES = {s["id"]: s for s in CATALOG["sources"]}
+EXTERNAL = {id for id, src in SOURCES.items() if src.get("install_mode") == "external_install"}
 
 
 def fetch(url, dest):
@@ -39,7 +40,7 @@ def fetch(url, dest):
         time.sleep(1)
         args.extend(["-A", "Ardelva Knowledge " + contact])
     tmp = dest.with_suffix(".partial")
-    if subprocess.run([*args, url, "-o", str(tmp)]).returncode:
+    if subprocess.run([*args, url, "-o", str(tmp)], check=False).returncode:
         raise ValueError("download failed: " + url)
     tmp.replace(dest)
     return dest
@@ -95,9 +96,13 @@ def links(id):
         pages = "design agile-delivery user-research measuring-success the-team technology service-standard helping-people-to-use-your-service"
         base += "/"
     if id == "M11":
-        pages = "patterns/circuit-breaker patterns/retry patterns/cache-aside patterns/cqrs patterns/event-sourcing guide/architecture-styles/microservices guide/design-principles/self-healing best-practices/auto-scaling best-practices/background-jobs best-practices/data-partitioning reference-architectures/hybrid-networking/index ai-ml/guide/ai-overview"
+        pages = "patterns/circuit-breaker patterns/retry patterns/cache-aside patterns/cqrs patterns/event-sourcing guide/architecture-styles/microservices guide/design-principles/self-healing best-practices/auto-scaling best-practices/background-jobs reference-architectures/hybrid-networking/hybrid-connectivity-options ai-ml/architecture/baseline-microsoft-foundry-chat"
         base = "https://learn.microsoft.com/en-us/azure/architecture/"
-    return {p.replace("/", "_"): base + p + ("/" if id == "M05" else "") for p in pages.split()}
+    urls = {p.replace("/", "_"): base + p + ("/" if id == "M05" else "") for p in pages.split()}
+    if id == "M11":
+        for slug in ("design-guides/partition-data", "reliability/disaster-recovery"):
+            urls[slug.replace("/", "_")] = "https://learn.microsoft.com/en-us/azure/well-architected/" + slug
+    return urls
 
 
 def acquire(id, raw):
@@ -107,10 +112,14 @@ def acquire(id, raw):
         return fetch(SOURCES[id]["download"], raw / (id + ".zip"))
     folder = raw / id
     urls = links(id)
-    if id == "M05":
-        import nasa
+    if id in EXTERNAL:
+        from direct import downloader
 
-        return nasa.acquire(folder, urls, fetch)
+        if id == "M05":
+            import nasa as adapter
+        else:
+            import azure as adapter
+        return adapter.acquire(folder, urls, downloader(id))
     pending = list(urls)
     errors = []
     if id == "M06":

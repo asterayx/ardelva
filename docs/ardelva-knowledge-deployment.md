@@ -66,6 +66,47 @@ python3 -B "$K/install.py" install --org "$ORG" --state "$DATA_DIR/state" "$PACK
 
 停用保留映射和原生历史。回滚采用旧版仍可信的完整包，同路径恢复到原 item。管理员修改过原件或表字段签名变更时发布中止。先比对历史与工作副本，不自动覆盖。破坏性 schema 迁移应使用独立实例验证，或在获准的新表路径发布并同步修订视图。勿直接编辑 SQLite 或清除仍有历史引用的快照。大包可能超过代理超时，核对状态后再试。未完成分块保留在管理员暂存区，成功发布后删除。部署前后通过 backup.sh、restore.sh 及 analytics/verify.py 验证，测试恢复到单独的空目录。备份含环境密钥，严禁随包分发。
 
+## 可选的官网直连安装
+
+M05 为 NASA Systems Engineering Handbook，M11 为 Azure Architecture Center 选集。两者独立启用，默认目录只有官方链接。客户在自己的受控环境运行命令。Ardelva 不提供这些资料的镜像。未确认相应权限时只保留链接。
+
+先在客户环境安装 Python 3.11+ 和转换依赖。NASA 还需 Poppler 的 pdftotext 与 pdftoppm。以下命令从 server 目录运行。查看条款和地址不联网。
+
+```sh
+K=selfhost/knowledge
+python3 -m venv /srv/knowledge/venv
+. /srv/knowledge/venv/bin/activate
+python3 -m pip install -r "$K/requirements.txt"
+python3 -B "$K/external.py" terms --source M05
+python3 -B "$K/external.py" terms --source M11
+```
+
+每次只选一个来源。核实[各来源条款及图文例外](ardelva-knowledge-sources.md)，包括下载、转换、保存和组织内使用。Azure 需有明确适用的专项许可或书面授权，不能仅依赖 Learn 通用条款。若开启外部模型、向量或重排服务，另核实允许向服务商发送相关内容。无此依据时保持相应服务关闭。
+
+将 SOURCE 设为 M05 或 M11，BASIS 设为可追溯的非敏感授权记录编号（3 至 96 位，首位英文字母或数字，其余可用英文字母、数字、点、下划线和连字符）。编号会出现在客户本地清单及组织审计中。授权文件由客户自行保管，不要传入文件正文、密钥或个人信息。编号只记录判断，无法授予权利。WORK 指向本次专用、尚未创建的私有目录。
+
+```sh
+: "${SOURCE:?choose M05 or M11}" "${BASIS:?use the verified permission reference}" "${WORK:?new private directory}"
+env -u ARDELVA_TOKEN python3 -B "$K/external.py" prepare --source "$SOURCE" --basis "$BASIS" --work "$WORK"
+```
+
+prepare 仅从该来源的 HTTPS 官方域名下载，拒绝跨到白名单外的重定向。NASA 使用 www.nasa.gov 和 science.nasa.gov，Azure 使用 learn.microsoft.com。单个文件最多 6 MiB。原料写入 WORK/raw，本地审阅版在 WORK/review 下。核对 Guide.md、正文、图表、images.json、LICENSE、出处、版本和 manifest.yaml。下载或检查失败时原有组织资料不变，排查后使用新的 WORK。不得将 WORK 加入安装镜像、共享缓存或跨客户备份。
+
+确认可用后，将 EDITION 设为该次审阅目录（含 manifest.yaml），CONFIRMED_SHA256 设为已核实的完整 64 位清单摘要。使用前文配置的客户实例地址、组织 ID 与管理员令牌。publish 只连接指定 Ardelva 实例，无需开放官方站点的网络访问。不要从未知来源的目录自动读取摘要并批准。
+
+```sh
+: "${EDITION:?reviewed edition directory}" "${CONFIRMED_SHA256:?reviewed manifest SHA-256}"
+python3 -B "$K/external.py" publish --org "$ORG" --source "$SOURCE" --basis "$BASIS" \
+  --edition "$EDITION" --confirm "$CONFIRMED_SHA256"
+python3 -B "$K/install.py" status --org "$ORG"
+```
+
+在公共库第 07 目录下打开对应来源的 Guide.md。默认成员只读，管理员可查 knowledge.external.confirm 和 knowledge.publish 审计。该流程不会创建公开链接，也不阻止已有阅读权限的人另行复制内容。中断后可重跑同一发布命令。重复发布相同启用版本会跳过写入并继续补建索引。若要更新，使用新的 WORK 和新审核摘要。授权到期时执行下列停用命令，成员将无法从原路径访问正文和附件。停用是软删除，另按许可核对历史、缓存、模型服务和备份的保留及清理要求。
+
+```sh
+python3 -B "$K/install.py" disable --org "$ORG" --source "$SOURCE"
+```
+
 ## 联网构建与审批
 
 仅在隔离构建机执行。使用独立虚拟环境、curl 和仓库源码。源数据下载与安装分开，不在构建机配置部署令牌。SEC_CONTACT 由构建环境注入可联系邮箱，用于 SEC 请求标识。串行下载并留出请求间隔，遇到访问限制停止并核实，勿并发重复拉取。每次更新使用新的 RAW 路径，旧路径仅用于失败续跑。缓存会复用已完成文件。
@@ -81,9 +122,9 @@ python3 -B "$K/build.py" fetch "$RAW" --only M02 T01
 python3 -B "$K/build.py" build "$RAW" --out "$OUT" --only M02 T01
 ```
 
-省略 --only 会逐项处理全部来源，单一失败不会跳过后续来源。M11 部分 URL 不可用，预期 fetch 非零，核对 errors.json 和退出报告。缓存和隔离目录不进入发布制品。SEC 截止财年默认为 2026，新披露后显式指定 --through-fy。启用新版本前按以下步骤操作。
+省略 --only 只处理 13 个常规来源，单一失败不会跳过后续来源。普通 fetch 拒绝 M05 和 M11，请使用上面的独立流程。缓存和隔离目录不进入发布制品。SEC 截止财年默认为 2026，新披露后显式指定 --through-fy。启用新版本前按以下步骤操作。
 
 1. 核对来源、版本、哈希、许可、第三方权利、署名、特殊访问限制。检查下载错误、manifest.excluded、章节、视图引用、表行数、单位和差异。任何缺失都可能在目标版本删除旧项目。不得批准未经核实的删减。
 2. 新输入默认 pending-verification。独立审核人员确认**该份具体内容**后，将构建输出 proposed reviewed digest 对应的完整 SHA-256 加入受保护的审批 JSON，结构参照 approved.json。保留可回滚旧摘要。该值是将状态改为 reviewed 后、键排序的紧凑 UTF-8 JSON 加一个换行的摘要。只信任与包分开维护的审批记录，不能从收到的包读取批准清单。
-3. 用同一缓存、代码和参数重新 build，加 `--approvals /srv/audit/approved.json` 并指定空发布目录。verify、install 同样传该参数。不同获取时间会改变摘要。M05、M11 即使有摘要仍须解除代码隔离并复审。按目录精确选择通过审核的版本归档，随附摘要，勿打包原始素材、账号、环境文件或测试数据。
+3. 用同一缓存、代码和参数重新 build，加 `--approvals /srv/audit/approved.json` 并指定空发布目录。verify、install 同样传该参数。不同获取时间会改变摘要。M05、M11 不适用本审批流程，添加摘要也不能随包安装。按目录精确选择通过审核的版本归档，随附摘要，勿打包原始素材、账号、环境文件或测试数据。
 4. 到隔离实例执行全量安装、成员验收、备份及恢复。验收脚本绑定首版数值，更换版本时用上游真实值独立更新断言。正式部署由管理员触发，无定时联网。建议按周检查法规，按季度及新申报检查 SEC，每月检查持续更新的手册和 WDI，固定档案只在许可或版本变化时复核。

@@ -28,7 +28,7 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def checked(path, approved):
+def inventory(path):
     # JSON is a YAML 1.2 subset. Trust the out-of-band audit record, never a self-attestation.
     file = path / "manifest.yaml"
     if path.is_symlink() or file.is_symlink():
@@ -36,8 +36,6 @@ def checked(path, approved):
     payload = file.read_bytes()
     version = hashlib.sha256(payload).hexdigest()
     meta = json.loads(payload)
-    if version not in approved.get(meta["id"], []) or meta["redistribution_status"] != "reviewed":
-        raise ValueError("unreviewed content or manifest mismatch")
     if not {"LICENSE", "README.md", "SOURCES.md", "ATTRIBUTION.md"} <= meta["files"].keys() or any(
         table["file"] not in meta["files"] for table in meta["tables"]
     ):
@@ -50,6 +48,17 @@ def checked(path, approved):
     for name, h in meta["files"].items():
         if digest(path / name) != h:
             raise ValueError("invalid digest " + name)
+    return version, meta
+
+
+def checked(path, approved):
+    version, meta = inventory(path)
+    if (
+        meta["id"] in ("M05", "M11")
+        or version not in approved.get(meta["id"], [])
+        or meta["redistribution_status"] != "reviewed"
+    ):
+        raise ValueError("unreviewed content or manifest mismatch")
     return version, meta
 
 

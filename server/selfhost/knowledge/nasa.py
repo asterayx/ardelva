@@ -20,7 +20,7 @@ REPLACEMENT = "seh_table_6-6_1_p1.jpg"
 FIGURES = json.loads(Path(__file__).with_name("nasa-figures.json").read_text())
 EXTRA = {name: f"https://www.nasa.gov/general/{name}/" for name in ("references-sited", "bibliography")}
 NOTICE = """NASA Systems Engineering Handbook, NASA/SP-2016-6105 Rev 2.
-For rights review only. No commercial redistribution approval.
+Internal use subject to applicable permissions. No commercial redistribution approval.
 Includes the original publication, third-party references, photos and artwork.
 The Markdown, indexing and local links are independent conversions. No NASA endorsement.
 https://ntrs.nasa.gov/citations/20170001761
@@ -206,8 +206,8 @@ def build(pkg, folder, urls):
         front.extend([f"## [{title}](../handbook.pdf#page={page})", content])
     pkg.note("Text/00.md", "\n\n".join(front))
     guide = [
-        f"# {REVISION} · 图文审阅版",
-        "本地审阅，未获商业再分发批准。正文与图表保留英文原文。NASA 未为本转换版背书。",
+        f"# {REVISION} · 图文版",
+        "限获准的内部用途，未获商业再分发批准。正文与图表保留英文原文。NASA 未为本转换版背书。",
         "[完整原版 PDF · 297 页](handbook.pdf) · [图表索引](Text/Illustrations.md) · [图片出处](images.json)",
         "[封面及版权信息、前言与致谢](Text/00.md) · [原版目录](handbook.pdf#page=3) · [专栏索引](handbook.pdf#page=7)",
     ]

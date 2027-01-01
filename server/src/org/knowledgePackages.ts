@@ -1,3 +1,5 @@
+import { FileUpload, type ObjectFile, type SpaceFiles } from "./spaceFiles";
+import { base64ToBytes } from "../secure";
 import { materialize } from "./knowledgeIndex";
 import catalog from "./knowledgeCatalog.json";
 import { check, short, SpaceError, type Form } from "./spaceError";
@@ -6,6 +8,7 @@ import type { describe } from "./analytics";
 
 type Snapshot = Awaited<ReturnType<typeof describe>>;
 type Asset = { path: string; text?: string; revision?: string; hash: string };
+type Staged = Asset & { object?: { id: string; size: number } | null };
 type Installed = { path: string; item: string; rev: number; hash: string; active: number };
 const directory = (id: string) => id + ". " + catalog.categories.find((c) => c.id === id)!.name;
 const digest = /^[0-9a-f]{64}$/;
@@ -39,8 +42,11 @@ export function initializeKnowledge(db: SqlStorage, spaces: Spaces, actor: strin
   return space;
 }
 
-async function sha256(input: string) {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+async function sha256(input: string | Uint8Array) {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    typeof input === "string" ? new TextEncoder().encode(input) : input,
+  );
   return Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
@@ -48,7 +54,8 @@ async function validate(asset: Asset) {
   check(asset && typeof asset === "object" && typeof asset.hash === "string", "无效文件", 400);
   const path = short(asset.path, 180);
   check(
-    path === asset.path &&
+    !("object" in asset) &&
+      path === asset.path &&
       path.split("/").every((p) => p.trim() === p && p && p !== "." && p !== "..") &&
       !/[\\\x00-\x1f]/.test(path) &&
       digest.test(asset.hash),
@@ -72,6 +79,7 @@ async function validate(asset: Asset) {
 export async function knowledgeRequest(
   storage: DurableObjectStorage,
   spaces: Spaces,
+  files: SpaceFiles,
   space: string,
   actor: string,
   method: string,
@@ -84,8 +92,12 @@ export async function knowledgeRequest(
   verify();
   const db = storage.sql;
   if (method === "GET" && !segments.length) {
-    const sources = catalog.sources.map(({ id }) => ({
+    const sources = catalog.sources.map(({ id, install_mode, terms, notice, source_url }) => ({
       id,
+      mode: install_mode ?? "bundled",
+      terms,
+      notice,
+      source_url,
       ...db.exec("SELECT version,enabled,updated FROM knowledge_releases WHERE source=?", id).toArray()[0],
       assets: db.exec("SELECT count(*) n FROM knowledge_assets WHERE source=? AND active=1", id).one().n,
       parts: db
@@ -123,19 +135,65 @@ export async function knowledgeRequest(
   const [id, op] = segments,
     source = catalog.sources.find((s) => s.id === id);
   check(method === "POST" && source && segments.length === 2, "无效请求", 400);
-  check(op === "disable" || (id !== "M05" && id !== "M11"), "来源尚未通过授权审核", 403);
-  if (op === "part") {
-    const { part, payload } = data;
+  const external = source.install_mode === "external_install";
+  if (op !== "disable" && !external)
+    check(source.redistribution_status !== "quarantined", "来源尚未通过授权审核", 403);
+  // This confirmation records the customer's decision for this source and edition.
+  // It never grants redistribution rights or modifies the offline approval list.
+  let scope = "";
+  if (op !== "disable" && external) {
+    const c = data.confirmation as Form | undefined;
     check(
-      typeof part === "number" &&
-        Number.isInteger(part) &&
-        part >= 0 &&
-        part < 4096 &&
-        typeof payload === "string" &&
-        payload.length <= 480000,
-      "无效请求",
-      400,
+      c?.source === id &&
+        c.use === "internal" &&
+        typeof c.version === "string" &&
+        digest.test(c.version) &&
+        typeof c.basis === "string" &&
+        /^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,95}$/.test(c.basis) &&
+        (op !== "publish" || data.version === c.version),
+      "请确认该版本的组织内部使用依据",
+      403,
     );
+    scope = JSON.stringify([id, c.version, c.basis, source.terms]);
+  }
+  if (op === "part" || op === "file") {
+    const { part, payload } = data;
+    check(typeof part === "number" && Number.isInteger(part) && part >= 0 && part < 4096, "无效请求", 400);
+    const stage = (hash: string, content: string) => {
+      verify();
+      db.exec("INSERT OR REPLACE INTO knowledge_parts VALUES(?,?,?,?,?)", id, actor, part, hash, content);
+      return { hash };
+    };
+    if (op === "file") {
+      check(external, "仅限外部来源", 403);
+      const path = short(data.path, 180);
+      check(
+        /^Assets\/[A-Za-z0-9_.-]+\.(jpg|jpeg|png|svg|pdf|json)$/i.test(path) &&
+          typeof payload === "string" &&
+          payload.length > 0 &&
+          payload.length <= 8 * 1024 * 1024 &&
+          payload.length % 4 === 0 &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(payload),
+        "附件无效",
+        400,
+      );
+      const hash = await sha256(base64ToBytes(payload));
+      check(hash === data.hash, "附件摘要不匹配", 400);
+      const partHash = await sha256(scope + "\n" + path + "\n" + hash);
+      verify();
+      const prior = db
+        .exec("SELECT hash FROM knowledge_assets WHERE source=? AND path=?", id, path)
+        .toArray()[0];
+      // File paths include their content hash. An existing immutable object can be restored.
+      if (prior) {
+        check(prior.hash === hash, "附件路径冲突", 409);
+        return stage(partHash, JSON.stringify({ scope, assets: [{ path, hash, object: null }] }));
+      }
+      return files.upload(new FileUpload(payload), (object) =>
+        stage(partHash, JSON.stringify({ scope, assets: [{ path, hash, object }] })),
+      );
+    }
+    check(typeof payload === "string" && payload.length <= 480000, "无效请求", 400);
     let assets: Asset[];
     try {
       assets = JSON.parse(payload);
@@ -144,10 +202,14 @@ export async function knowledgeRequest(
     }
     check(Array.isArray(assets) && assets.length > 0 && assets.length <= 100, "无效请求", 400);
     await Promise.all(assets.map(validate));
-    const hash = await sha256(payload);
-    verify();
-    db.exec("INSERT OR REPLACE INTO knowledge_parts VALUES(?,?,?,?,?)", id, actor, part, hash, payload);
-    return { hash };
+    if (external)
+      check(
+        assets.every((a) => a.revision === undefined),
+        "外部来源仅支持图文",
+        400,
+      );
+    const hash = await sha256(external ? scope + "\n" + payload : payload);
+    return stage(hash, external ? JSON.stringify({ scope, assets }) : payload);
   }
   const disable = op === "disable";
   check(disable || op === "publish", "无效请求", 400);
@@ -166,7 +228,9 @@ export async function knowledgeRequest(
         )
         .toArray()[0];
       check(row && row.hash === hash, "分块已更改，请重试", 409);
-      yield* JSON.parse(row.payload) as Asset[];
+      const stored = JSON.parse(row.payload);
+      if (external) check(stored.scope === scope, "授权或版本已更改", 409);
+      yield* (external ? stored.assets : stored) as Staged[];
     }
   }
   const snapshots = new Map<string, Snapshot>();
@@ -192,7 +256,7 @@ export async function knowledgeRequest(
     );
     const prefix = directory(source.category) + "/" + id + "/";
     const seen = new Set<string>();
-    const write = (action: string, target: string, body: Form, snapshot?: Snapshot) =>
+    const write = (action: string, target: string, body: Form, snapshot?: Snapshot, file?: ObjectFile) =>
       spaces.run(
         actor,
         "POST",
@@ -201,7 +265,7 @@ export async function knowledgeRequest(
         false,
         false,
         true,
-        undefined,
+        file,
         false,
         snapshot,
       ) as { id: string };
@@ -232,6 +296,7 @@ export async function knowledgeRequest(
       const body = snapshot ? { kind: "table", revision: a.revision } : { kind: "note", text: a.text };
       let item = prior?.item;
       if (prior) {
+        if (a.object !== undefined) check(prior.hash === a.hash, "附件路径冲突", 409);
         let rev = current(prior);
         if (prior.active && prior.hash === a.hash) continue;
         if (!prior.active) write("restore", item, { rev: rev++ });
@@ -246,12 +311,20 @@ export async function knowledgeRequest(
       } else {
         check(
           !db
-            .exec("SELECT 1 FROM space_items WHERE space=? AND title=? COLLATE NOCASE AND deleted=0", space, title)
+            .exec(
+              "SELECT 1 FROM space_items WHERE space=? AND title=? COLLATE NOCASE AND deleted=0",
+              space,
+              title,
+            )
             .toArray().length,
           "同名文件已存在",
           409,
         );
-        item = write("create", "", { ...body, title }, snapshot).id;
+        if (a.object !== undefined) {
+          check(external && a.object, "附件状态已变化，请重新上传", 409);
+          const file = files.pending(a.object.id, a.object.size);
+          item = write("create", "", { kind: "file", title }, undefined, file).id;
+        } else item = write("create", "", { ...body, title }, snapshot).id;
       }
       db.exec(
         "INSERT OR REPLACE INTO knowledge_assets SELECT ?,?,id,rev,?,1 FROM space_items WHERE id=?",
@@ -272,6 +345,7 @@ export async function knowledgeRequest(
     }
     db.exec("DELETE FROM knowledge_parts WHERE source=? AND actor=?", id, actor);
     db.exec("INSERT OR REPLACE INTO knowledge_releases VALUES(?,?,?,?)", id, version, +!disable, Date.now());
+    if (scope) audit("knowledge.external.confirm", id, scope);
     audit(disable ? "knowledge.disable" : "knowledge.publish", id, version);
     return { id, version, changed, assets: seen.size };
   });

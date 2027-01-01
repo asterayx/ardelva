@@ -1594,7 +1594,7 @@ export class Org extends DurableObject<Env> {
           throw new SpaceError("需要组织管理员权限",403);
         this.spaces.run(actor,"POST",["spaces",space,"stage"],{},false,false,true);
       };
-      return json(await knowledgeRequest(this.ctx.storage,this.spaces,space,actor,m,seg.slice(1),body<Form>(),
+      return json(await knowledgeRequest(this.ctx.storage,this.spaces,this.spaceFiles,space,actor,m,seg.slice(1),body<Form>(),
         verify, revision => describe(this.env,this.id,space,revision),
         (action,id,version)=>this.audit(actor,action,id,version)));
     }

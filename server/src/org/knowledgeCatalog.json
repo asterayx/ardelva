@@ -204,7 +204,14 @@
       "source_revision": null,
       "retrieved_at": null,
       "content_hash": null,
-      "redistribution_status": "pending-verification"
+      "redistribution_status": "quarantined",
+      "install_mode": "external_install",
+      "terms": [
+        "https://ntrs.nasa.gov/search.jsp?R=20170001761",
+        "https://www.sti.nasa.gov/disclaimers/",
+        "https://www.nasa.gov/nasa-brand-center/images-and-media/"
+      ],
+      "notice": "核实正文、INCOSE 等第三方图表、照片和标识的使用范围，注明来源，禁止暗示 NASA 背书。"
     },
     {
       "id": "M06",
@@ -277,12 +284,17 @@
       "category": "07",
       "format": "markdown",
       "source_url": "https://learn.microsoft.com/azure/architecture/",
-      "license": "CC-BY-4.0 subject to source check",
-      "download": "https://codeload.github.com/MicrosoftDocs/architecture-center/zip/refs/heads/main",
+      "license": "Microsoft Learn terms and applicable separate permissions",
+      "download": null,
       "source_revision": null,
       "retrieved_at": null,
       "content_hash": null,
-      "redistribution_status": "pending-verification"
+      "redistribution_status": "quarantined",
+      "install_mode": "external_install",
+      "terms": [
+        "https://learn.microsoft.com/en-us/legal/termsofuse"
+      ],
+      "notice": "Microsoft Learn 通用条款不足以授权企业内网复制、转换或共享图片。须有明确覆盖所选文章和图示的专项许可或书面授权。"
     }
   ]
 }

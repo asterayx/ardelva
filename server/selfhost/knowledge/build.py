@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zipfile import ZipFile
 
-from acquire import CATALOG, HERE, SOURCES, acquire
+from acquire import CATALOG, HERE, SOURCES, EXTERNAL, acquire
 from install import digest, encode, sha
 
 
@@ -94,7 +94,7 @@ class Package:
             + "\n\nTransaction Amount (revenue) = Quantity × Price, GBP, 4 decimal places. Not profit. Excel timestamps are local, raw serials and price strings are retained. Invoice prefix C indicates cancellation.",
         )
 
-    def finish(self, inputs, revision, license_text, approvals):
+    def finish(self, inputs, revision, license_text, approvals, basis=None):
         hashes = {p.name: digest(p) for p in inputs}
         retrieved = datetime.fromtimestamp(max(p.stat().st_mtime for p in inputs), UTC).isoformat()
         h = sha(encode(hashes))
@@ -121,8 +121,10 @@ class Package:
             + "\n\n"
             + citation
             + (
-                "\n\n[图文版目录 / Illustrated edition](Guide.md) · [PDF](handbook.pdf) · 仅供审核"
+                "\n\n[图文版目录 / Illustrated edition](Guide.md) · [PDF](handbook.pdf)"
                 if self.id == "M05"
+                else "\n\n[图文版目录 / Illustrated edition](Guide.md)"
+                if self.id == "M11"
                 else ""
             )
             + "\n\nSee SOURCES, LICENSE, ATTRIBUTION and Analysis Examples.\n\n"
@@ -136,9 +138,11 @@ class Package:
             content_hash=h,
             files=files,
             tables=self.tables,
-            redistribution_status="reviewed" if self.id not in ("M05", "M11") else "quarantined",
+            redistribution_status="reviewed" if self.id not in EXTERNAL else "quarantined",
             excluded=self.excluded,
         )
+        if basis and self.id in EXTERNAL:
+            meta["internal_basis"] = basis
         # Status is part of the pinned manifest. No new inputs inherit a review.
         if meta["redistribution_status"] == "reviewed" and sha(encode(meta) + "\n") not in approvals.get(
             self.id, []
@@ -165,7 +169,7 @@ class Package:
         )
 
 
-def build(id, raw, out, approvals, through_fy):
+def build(id, raw, out, approvals, through_fy, basis=None):
     start = time.monotonic()
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as folder:
@@ -191,7 +195,7 @@ def build(id, raw, out, approvals, through_fy):
             import documents
 
             inputs, revision, license_text = documents.build(pkg, raw)
-        pkg.finish(inputs, revision, license_text, approvals)
+        pkg.finish(inputs, revision, license_text, approvals, basis)
         target = out / (id + "-" + digest(pkg.folder / "manifest.yaml")[:16])
         if not target.exists():
             pkg.folder.rename(target)
@@ -202,6 +206,7 @@ def build(id, raw, out, approvals, through_fy):
         resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         flush=True,
     )
+    return target
 
 
 if __name__ == "__main__":
@@ -209,13 +214,17 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["fetch", "build"])
     parser.add_argument("raw", type=Path)
     parser.add_argument("--out", type=Path, default=Path("candidates"))
-    parser.add_argument("--only", nargs="+", choices=SOURCES, default=list(SOURCES))
+    parser.add_argument(
+        "--only", nargs="+", choices=SOURCES, default=[s for s in SOURCES if s not in EXTERNAL]
+    )
     parser.add_argument("--through-fy", type=int, default=2026)
     parser.add_argument("--approvals", type=Path, default=HERE / "approved.json")
     args = parser.parse_args()
     failed = []
     for id in args.only:
         try:
+            if id in EXTERNAL and args.action == "fetch":
+                raise ValueError("use external.py prepare after checking terms")
             if args.action == "fetch":
                 acquire(id, args.raw)
             else:
