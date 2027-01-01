@@ -250,6 +250,7 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
               <h2>{paused ? t("团队空间已暂停") : chosen ? t("当前组织已不可用") : t("与团队共享工作")}</h2>
               <p className="hint">{paused ? t("个人空间仍可使用，请联系管理员了解恢复时间。") :
                 chosen && data.orgs.length ? t("请选择其他组织继续。") :
+                data.communityAvailable ? t("在「组织」中加入 Ardelva Community，即可阅读和搜索 Ardelva Knowledge 公共库。") :
                 data.canCreate ? t("在设置中打开「组织」，创建组织或通过邀请加入。") :
                 t("在设置中打开「组织」，通过邀请链接加入，或联系管理员开通。")}</p>
               {!paused && <Link className="btn primary" style={{width:"fit-content"}} href={native?"/enterprise":"/settings#org"}>{t("组织")}</Link>}

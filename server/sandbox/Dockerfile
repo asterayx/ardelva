@@ -58,4 +58,6 @@ RUN mkdir -p /workspace/input /workspace/output
 WORKDIR /workspace
 # 网页端的构建结果（npm run build 时从 dist/client 复制到 sandbox/print-web）：排版页、字体、脚本。放最后，网页改动只重建这一层
 COPY print-web /opt/print-web
+# 构建机可能使用 umask 0077。无特权的本地沙盒也需要读取这些静态资源。
+RUN chmod -R a+rX /opt/print-web
 CMD ["sleep", "infinity"]

@@ -11,9 +11,11 @@
 //   HOST       对外监听地址，默认 127.0.0.1（前面放 Caddy 等反向代理做 HTTPS）
 //   PORT       对外端口，默认 8787
 //   ENV_FILE   运行时配置文件，默认 DATA_DIR/ardelva.env
-//   SELFHOST_RUNTIME  无沙盒默认 miniflare，可切回 wrangler。容器依赖 Wrangler。
+//   SELFHOST_RUNTIME  无沙盒默认 miniflare，可切回 wrangler。提供 SELFHOST_SANDBOX_IMAGE 时可用 Miniflare 同时启用分析表与 Docker。
 //   SANDBOX_PLATFORM  沙盒镜像的架构 linux/amd64 或 linux/arm64，默认和宿主机 Docker 一样
 import http from "node:http";
+import { knowledgeManager } from "./knowledge/manager.mjs";
+import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -47,9 +49,15 @@ mkdirSync(resolve(DATA_DIR, "state"), { recursive: true });
 
 const cfg = JSON.parse(readFileSync(CONFIG, "utf8"));
 const containers = cfg.dev?.enable_containers !== false || !!cfg.containers?.length;
-const runtime = process.env.SELFHOST_RUNTIME || (containers || process.env.X_LOCAL_OBSERVABILITY === "true" ? "wrangler" : "miniflare");
-if (!["wrangler", "miniflare"].includes(runtime) || (containers && runtime !== "wrangler")) {
-  console.error("SELFHOST_RUNTIME 仅支持 wrangler 或 miniflare，启用 Docker 时必须使用 wrangler");
+const localImage = containers && process.env.SELFHOST_SANDBOX_IMAGE;
+const runtime = process.env.SELFHOST_RUNTIME || (localImage ? "miniflare" :
+  containers || process.env.X_LOCAL_OBSERVABILITY === "true" ? "wrangler" : "miniflare");
+if (!["wrangler", "miniflare"].includes(runtime) || (containers && runtime === "miniflare" && !localImage)) {
+  console.error("SELFHOST_RUNTIME 仅支持 wrangler 或 miniflare，Miniflare 启用 Docker 需指定本地 SELFHOST_SANDBOX_IMAGE");
+  process.exit(1);
+}
+if (runtime === "wrangler" && parseEnv(readFileSync(ENV_FILE, "utf8")).ANALYTICAL_TABLES === "on") {
+  console.error("分析表需要 Miniflare。请设置 SELFHOST_SANDBOX_IMAGE 指向本地镜像，或用 SANDBOX=off 重新生成配置。");
   process.exit(1);
 }
 let worker = null;
@@ -66,7 +74,33 @@ function sandboxPlatform() {
   return /^(aarch64|arm64)$/.test(arch) ? "linux/arm64" : "linux/amd64";
 }
 const dockerEnv = {};
-if (containers) {
+let cleanupSandbox;
+if (containers && runtime === "miniflare") {
+  // Resolve the local tag to an immutable ID. Do not let a worker select an
+  // image, trigger a pull, or use a remote Docker daemon.
+  const docker = process.env.WRANGLER_DOCKER_BIN || "docker";
+  const inspect = (...args) => spawnSync(docker, args, { encoding: "utf8", timeout: 8000 }).stdout?.trim();
+  const host = process.env.DOCKER_HOST || inspect("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
+  if (!host?.startsWith("unix:///")) throw new Error("Miniflare requires a local Docker socket");
+  const id = inspect("--host", host, "image", "inspect", "--format", "{{.Id}}", "--", localImage);
+  if (!/^sha256:[a-f0-9]{64}$/.test(id ?? "")) throw new Error("Missing local SELFHOST_SANDBOX_IMAGE");
+  dockerEnv.SELFHOST_SANDBOX_IMAGE = id;
+  dockerEnv.DOCKER_HOST = host;
+  // Miniflare may exit before its async shutdown hook finishes. Reap only
+  // containers owned by this launch, including after an unexpected worker exit.
+  dockerEnv.SELFHOST_SANDBOX_SESSION = randomUUID();
+  cleanupSandbox = () => {
+    const filter = "label=ardelva.session=" + dockerEnv.SELFHOST_SANDBOX_SESSION;
+    const output = inspect("--host", host, "ps", "-aq", "--no-trunc", "--filter", filter);
+    if (output === "") return;
+    const ids = output?.split(/\s+/);
+    if (!ids?.every(value => /^[a-f0-9]{64}$/.test(value)) ||
+        spawnSync(docker, ["--host", host, "rm", "-f", ...ids], { timeout: 8000 }).status !== 0) {
+      log("请检查未清理的沙盒容器 " + filter);
+    }
+  };
+  log("Docker sandbox " + id);
+} else if (containers) {
   dockerEnv.SANDBOX_PLATFORM = sandboxPlatform();
   if (!["linux/amd64", "linux/arm64"].includes(dockerEnv.SANDBOX_PLATFORM)) {
     console.error("SANDBOX_PLATFORM 只能是 linux/amd64 或 linux/arm64");
@@ -102,6 +136,7 @@ function startWorker() {
   log(`Worker 启动中（${runtime}，pid ${worker.pid}，内部端口 ${INTERNAL_PORT}）`);
   worker.on("exit", (code, sig) => {
     worker = null;
+    cleanupSandbox?.();
     if (stopping) return;
     restarts++;
     const wait = Math.min(30, 2 ** Math.min(restarts, 5));
@@ -146,9 +181,15 @@ function blocked(path, req) {
 /// 和 PUBLIC_URL 对不上，写操作和 WebSocket 都被同源检查拒绝。对外地址只看 PUBLIC_URL（checkEnv 要求必填）。
 const INTERNAL_HOST = `127.0.0.1:${INTERNAL_PORT}`;
 
+const manage = knowledgeManager(DATA_DIR, "http://" + INTERNAL_HOST);
 const server = http.createServer((req, res) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
+  const match = /^\/api\/o\/(o-[a-z0-9]{20})\/knowledge\/manager$/.exec(path);
+  if (match) {
+    void manage(req, res, match[1]);
+    return;
+  }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
     headers: buildForwardHeaders(req, INTERNAL_HOST),

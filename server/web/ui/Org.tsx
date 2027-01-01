@@ -1,7 +1,8 @@
-import { acceptInvite, joinInvite, OrgIdentitySettings } from "./OrgIdentity";
+import { acceptInvite, joinCommunity, joinInvite, OrgIdentitySettings } from "./OrgIdentity";
 import type { Vocabulary } from "../../src/org/vocabulary";
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
+import { KnowledgeManager } from "./KnowledgeManager";
 import { Center, EnterpriseSetup } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -66,6 +67,8 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
   if (failure instanceof APIError && failure.status === 404) return null;
   if (!mine) return <div className="section"><h2>{t("组织")}</h2>{status}</div>;
 
+  const showCommunity = mine.communityAvailable && !auth.demoReader &&
+    !mine.orgs.some(o => o.id === KNOWLEDGE_ID) && !mine.invites.some(i => i.orgId === KNOWLEDGE_ID);
   const joinCode = () => {
     // 粘贴整个链接或只粘贴代码都行
     const c = code.trim().replace(/^.*\/join\//, "");
@@ -85,6 +88,17 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         })}><Plus size={14}/>{COMMUNITY_NAME}</button>}
         {mine.canCreate && <button className="btn sm" onClick={() => setCreating("blank")}><Plus size={14} />{t("新建组织")}</button>}
       </div>
+      {showCommunity && <div className="org-example">
+        <div>
+          <strong>{COMMUNITY_NAME}</strong>
+          <p className="hint">{t("加入后可只读访问 Ardelva Knowledge 公共库，搜索资料并提问。个人笔记不会自动共享。")}</p>
+        </div>
+        <button className="btn sm primary" disabled={busy} onClick={() => act(async () => {
+          const {org} = await joinCommunity();
+          toast(t("已加入组织"));
+          go("/spaces?org=" + encodeURIComponent(org.id));
+        })}>{t("加入社区")}</button>
+      </div>}
       <div className="list">
         {mine.invites.map((inv) => (
           <div className="row" key={inv.inviteId} style={{ alignItems: "center" }}>
@@ -104,9 +118,9 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}
-        {!mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。加入后才会显示团队空间。")}</div>}
+        {!showCommunity && !mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。加入后才会显示团队空间。")}</div>}
       </div>
-      {!mine.canCreate && !mine.orgs.length && (
+      {!showCommunity && !mine.canCreate && !mine.orgs.length && (
         <p className="hint" style={{ marginTop: 8 }}>{t("当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。")}</p>
       )}
       {auth.demoReader ? (
@@ -119,6 +133,15 @@ export function OrgSection({ shortcutOrg }: { shortcutOrg?: string }) {
         </div>
       )}
       {error && <p className="error-text">{error}</p>}
+      {mine.canInitializeKnowledge && <div className="org-example">
+        <div><strong>Ardelva Knowledge</strong>
+          <p className="hint">{t("建立十一个公共知识目录，成员默认只读。知识包由部署管理员离线安装。")}</p></div>
+        <button className="btn sm" disabled={busy} onClick={async () => {
+          if (await askConfirm(t("创建 Ardelva Knowledge 并成为所有者？单组织部署将使用唯一的组织名额。"))) {
+            await act(async () => { const { org } = await Orgs.knowledge(); load(); go("/org/" + org.id); });
+          }
+        }}>{t("创建知识组织")}</button>
+      </div>}
       {!mine.single && mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
         <div><strong>{t("体验团队协作")}</strong>
           <p className="hint">{t("用示例成员、会议纪要和表格了解团队空间。")}</p></div>
@@ -190,7 +213,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 
 // MARK: 组织管理页
 
-type Tab = "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit" | "chat";
+type Tab = "knowledge" | "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit" | "chat";
 
 /// extra：团队里打开时多一栏「群聊与助手」
 export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extra?: { label: string; node: ReactNode } }) {
@@ -203,6 +226,7 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
   const canInvite = info && canInviteAs(info.role, "member", info.policies.invite);
   const tabs: [Tab, string][] = [
     ...(admin && info?.single ? [["overview", t("管理中心")]] as [Tab,string][] : []),
+    ...(admin && info?.canManageKnowledge ? [["knowledge", t("知识包管理")]] as [Tab,string][] : []),
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(extra ? [["chat", extra.label]] as [Tab, string][] : []),
@@ -260,6 +284,7 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
               </button>
             ))}
           </div>
+          {tab === "knowledge" && info.canManageKnowledge && admin && <KnowledgeManager key={id} org={id}/>}
           {tab === "overview" && admin && <Center info={info}/>}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
@@ -295,7 +320,10 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
     void act(async () => { await Orgs.remove(info.id, m.userId); load(); onChanged(); });
   };
   const leave = async () => {
-    if (!await ask(t("退出「{name}」？", { name: info.name }), { body: t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。"), confirm: t("退出组织"), danger: true })) return;
+    const body = info.id === KNOWLEDGE_ID
+      ? t("退出后将无法访问 Ardelva Knowledge 公共库。你可以在「设置 → 组织」中重新加入社区。")
+      : t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。");
+    if (!await ask(t("退出「{name}」？", { name: info.name }), { body, confirm: t("退出组织"), danger: true })) return;
     if (await act(() => Orgs.leave(info.id))) go("/settings#org");
   };
 
@@ -678,6 +706,9 @@ export function UsageTab({ info }: { info: OrgInfo }) {
 }
 
 const ACTIONS: Record<string, string> = {
+  "knowledge.external.confirm": "确认外部知识源授权",
+  "knowledge.publish": "发布知识源版本",
+  "knowledge.disable": "停用知识源",
   "space.table.publish": "发布表格快照",
   "space.cell": "修改单元格", "space.batch": "批量修改", "space.append": "批量新增",
   "space.addRow": "添加记录", "space.deleteRow": "删除记录", "space.restoreRow": "恢复记录",
