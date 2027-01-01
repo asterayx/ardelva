@@ -58,12 +58,16 @@ try {
   stats("before", samples.splice(0));
   let importing = true;
   const seed = new Promise((resolve, reject) => {
-    execFile("python3", ["-B", "selfhost/analytics/synthetic.py", ...scope, String(count)], (err, out, log) => {
-      importing = false;
-      console.log(log);
-      if (err) reject(err);
-      else resolve(out.trim());
-    });
+    execFile(
+      "python3",
+      ["-B", "selfhost/analytics/synthetic.py", ...scope, String(count)],
+      (err, out, log) => {
+        importing = false;
+        console.log(log);
+        if (err) reject(err);
+        else resolve(out.trim());
+      },
+    );
   });
   while (importing) {
     await sample();
@@ -84,7 +88,7 @@ try {
   assert.equal((await post(page, { offset: count - 50 })).rows.at(-1).id, String(count));
   await assert.rejects(post("append/" + id, { rows: [{}] }));
   await member(query, {}, 404);
-  await post("access", { subject: "*", role: "editor", version: 1 });
+  await post("access", { subject: "*", role: "reader", version: 1 });
   await member("create", { ...create, title: "Copy" }, 403);
   assert.equal((await member(query, { limit: 1 })).columns.length, 4);
   await member(query, { sorts: [{ column: "internal" }] }, 400);
@@ -111,6 +115,25 @@ try {
   });
   assert.equal(view.data.chart.labels.length, 12);
   assert.ok(view.markdown.includes(revision));
+  const average = await member("renderView/" + id, {
+    spec: {
+      version: 1,
+      source: { kind: "table", tableId: "sales data" },
+      query: {
+        kind: "aggregate",
+        groupBy: [{ columnId: "country" }],
+        groupLimit: 2,
+        metrics: [{ id: "average", columnId: "amount", fn: "avg" }],
+      },
+      presentation: { kind: "chart", chartType: "bar" },
+    },
+  });
+  assert.deepEqual(average.data.chart.labels, ["C49", "C48"]);
+  assert.equal(average.data.chart.more, 48);
+  assert.equal(average.data.chart.rows, count);
+  if (count === 1000 || count % 10000 === 0)
+    assert.equal(average.data.chart.series[0].values[0], count === 1000 ? 424 : 4924);
+  assert.ok(average.markdown.includes(revision));
   const dim = join(dev.data, "dim.csv"),
     schema = join(dev.data, "dim.json");
   writeFileSync(dim, "Country,Market\nC1,East\nC2,West\n");
@@ -127,7 +150,11 @@ try {
       ],
     }),
   );
-  const other = await post("create", { ...create, title: "Regions", revision: stage("stage.py", schema, dim) });
+  const other = await post("create", {
+    ...create,
+    title: "Regions",
+    revision: stage("stage.py", schema, dim),
+  });
   const joined = {
     ...sum,
     join: { tableId: other.id, left: "country", right: "code" },
@@ -135,6 +162,10 @@ try {
   };
   assert.equal((await post(query, joined)).rows.length, 3);
   console.log("verified", count, revision, result.rows);
+  if (count === 1000) {
+    const { checkAgent } = await import("./analytics-agent.mjs");
+    await checkAgent(dev, { org: org.id, space, id, revision, sum, expected: result.rows[0] });
+  }
   if (process.env.ANALYTICS_BROWSER) {
     const { launchBrowser } = await import("./embed/host.mjs");
     const browser = await launchBrowser();
@@ -166,6 +197,26 @@ try {
           throw e;
         });
       console.log("browser navigation to first paint", performance.now() - start);
+      // Keep automation overhead in the original metric. Separately observe
+      // the actual browser event to first frame containing the requested row.
+      await grid.evaluate((el) => {
+        window.pageTimings = [];
+        el.addEventListener(
+          "click",
+          (event) => {
+            if (event.target.closest("button")?.textContent !== "下一页") return;
+            const start = performance.now();
+            const target = Number(el.querySelector("tbody td").textContent) + 50;
+            function frame() {
+              if (Number(el.querySelector("tbody td")?.textContent) === target)
+                window.pageTimings.push(performance.now() - start);
+              else requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+          },
+          true,
+        );
+      });
       const timings = [];
       for (let i = 1; i <= Math.min(20, Math.floor((count - 1) / 50)); i++) {
         const stamp = performance.now();
@@ -174,6 +225,8 @@ try {
         timings.push(performance.now() - stamp);
       }
       stats("browser next", timings);
+      await tab.waitForFunction((n) => window.pageTimings.length === n, timings.length);
+      stats("browser click to frame", await tab.evaluate(() => window.pageTimings));
       const jump = grid.getByLabel("跳至页码");
       await jump.fill(String(Math.ceil(count / 50)));
       await jump.press("Enter");
@@ -185,12 +238,36 @@ try {
         .filter({ hasText: new RegExp("^" + count + "$") })
         .waitFor();
       await grid.getByRole("button", { name: "+ 筛选" }).click();
+      const field = grid.getByLabel("字段", { exact: true });
+      const contains = grid.locator('option[value="contains"]');
+      assert.equal(await contains.count(), 1);
+      await field.selectOption("amount");
+      assert.equal(await contains.count(), 0);
+      await field.selectOption("country");
       await grid.locator("form input[required]").fill("C3");
       await grid.getByRole("button", { name: "应用", exact: true }).click();
       await firstCell.filter({ hasText: /^4$/ }).waitFor();
       const download = tab.waitForEvent("download");
       await grid.getByRole("button", { name: "导出当前页 CSV" }).click();
       assert.equal(await (await download).failure(), null);
+      // Hold back the directory update to exercise the stale cursor path.
+      if (count === 1000) {
+        const next = grid.getByRole("button", { name: "下一页", exact: true });
+        await grid.locator("form").getByRole("button", { name: "删除" }).click();
+        await grid.getByRole("button", { name: "应用", exact: true }).click();
+        await firstCell.filter({ hasText: /^1$/ }).waitFor();
+        await next.click();
+        await firstCell.filter({ hasText: /^51$/ }).waitFor();
+        await tab.route(
+          "**/page/" + id,
+          (route) => route.fulfill({ status: 409, json: { error: "版本已变化" } }),
+          { times: 1 },
+        );
+        await next.click();
+        await firstCell.filter({ hasText: /^1$/ }).waitFor();
+        await grid.locator("button.dt-th").filter({ hasText: "Amount" }).click();
+        await grid.locator('th[aria-sort="ascending"]').waitFor();
+      }
     } finally {
       await browser.close();
     }

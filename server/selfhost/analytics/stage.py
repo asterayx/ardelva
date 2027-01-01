@@ -23,8 +23,13 @@ def sheets(path, width):
     with zipfile.ZipFile(path) as archive:
         if sum(f.file_size for f in archive.infolist()) > 8 << 30:
             raise ValueError('xlsx size')
-        if any(x.get('date1904') in ('1', 'true') for x in ET.fromstring(
-                archive.read('xl/workbook.xml')).iter()):
+        def metadata(name):
+            if archive.getinfo(name).file_size > 4 << 20:
+                raise ValueError('xlsx metadata size')
+            return ET.fromstring(archive.read(name))
+
+        workbook = metadata('xl/workbook.xml')
+        if any(x.get('date1904') in ('1', 'true') for x in workbook.iter()):
             raise ValueError('1904 epoch unsupported')
         strings = []
         if 'xl/sharedStrings.xml' in archive.namelist():
@@ -32,10 +37,19 @@ def sheets(path, width):
                 raise ValueError('large shared dictionary: use CSV')
             strings = [''.join(t.text or '' for t in s.iterfind('.//{*}t'))
                        for s in ET.fromstring(archive.read('xl/sharedStrings.xml'))]
-        for name in sorted(archive.namelist()):
-            if re.fullmatch(r'xl/worksheets/sheet\d+\.xml', name):
-                with archive.open(name) as xml:
-                    yield worksheet(xml, strings, width)
+        # Worksheet ordinals and ZIP entry names need not agree with tab order.
+        rels = {r.attrib['Id']: r for r in metadata('xl/_rels/workbook.xml.rels')}
+        seen = set()
+        for sheet in workbook.findall('{*}sheets/{*}sheet'):
+            rel = rels[next(v for k, v in sheet.attrib.items() if k.endswith('}id'))]
+            target = rel.attrib['Target']
+            name = target[1:] if target.startswith('/') else 'xl/' + target
+            if (not rel.attrib['Type'].endswith('/worksheet') or rel.get('TargetMode', 'Internal') != 'Internal'
+                    or not re.fullmatch(r'xl/worksheets/[^/]+[.]xml', name) or name in seen):
+                raise ValueError('unsupported worksheet relationship')
+            seen.add(name)
+            with archive.open(name) as xml:
+                yield worksheet(xml, strings, width)
 
 
 def worksheet(xml, strings, width):
@@ -45,17 +59,32 @@ def worksheet(xml, strings, width):
         if event != 'end' or not el.tag.endswith('}row'):
             continue
         row = [None] * width
+        col = 0
         for c in el:
-            col = 0
-            for letter in re.match('[A-Z]+', c.attrib['r'])[0]:
-                col = col * 26 + ord(letter) - 64
+            if not c.tag.endswith('}c'):
+                continue
+            ref = c.get('r')
+            if ref is None:
+                col += 1
+            else:
+                match = re.fullmatch(r'([A-Z]{1,3})[1-9][0-9]*', ref)
+                if not match:
+                    raise ValueError('invalid cell address')
+                pos = 0
+                for letter in match[1]:
+                    pos = pos * 26 + ord(letter) - 64
+                if pos <= col:
+                    raise ValueError('out-of-order Excel cell')
+                col = pos
             kind = c.get('t', 'n')
             if kind not in ('n', 's', 'b', 'inlineStr', 'd') or c.find('{*}f') is not None:
-                raise ValueError('unsupported Excel cell ' + c.attrib['r'])
+                raise ValueError('unsupported Excel cell ' + (ref or str(col)))
             value = c.findtext('{*}v')
             if kind == 'inlineStr':
                 value = ''.join(t.text or '' for t in c.iterfind('.//{*}t'))
             if value is not None:
+                if col > width or (kind == 's' and not 0 <= int(value) < len(strings)):
+                    raise ValueError('invalid Excel column or string reference')
                 row[col - 1] = strings[int(value)] if kind == 's' else value
         data.clear()
         yield row
@@ -108,7 +137,9 @@ def stage(root, org, space, schema, path):
     with path.open('rb') as source:
         for chunk in iter(lambda: source.read(1 << 20), b''):
             digest.update(chunk)
-    revision = hashlib.sha256(json.dumps([1, schema, digest.hexdigest(), path.suffix.lower()],
+    # Do not reuse worksheets staged by the old filename-order importer.
+    importer = 2 if path.suffix.lower() == '.xlsx' else 1
+    revision = hashlib.sha256(json.dumps([importer, schema, digest.hexdigest(), path.suffix.lower()],
                                          sort_keys=True).encode()).hexdigest()
     target = directory / (revision + '.sqlite')
     if target.exists():

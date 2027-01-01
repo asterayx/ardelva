@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { Sheet } from "../../src/org/spaceTypes";
 import { toCSV } from "../../src/tables/csv";
 import { TableGrid, useGridDensity } from "./TableGrid";
@@ -31,6 +31,24 @@ export function AnalyticsSheet({
   const [search, setSearch] = useState(params.query);
   const [conditions, setConditions] = useState<Condition[]>(params.filters ?? []);
   const { fields, rows, offset, limit, total } = sheet;
+  const viewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [offset]);
+  const body = useMemo(
+    () =>
+      rows.map((r, i) => (
+        <tr key={i}>
+          <td>{r.id}</td>
+          {fields.map((f) => (
+            <td key={f.id} title={r.cells[f.id]}>
+              {r.cells[f.id]}
+            </td>
+          ))}
+        </tr>
+      )),
+    [fields, rows],
+  );
   const pages = Math.ceil(total / limit);
   const update = (index: number, values: Partial<Condition>) =>
     setConditions((old) => old.map((c, i) => (i === index ? { ...c, ...values } : c)));
@@ -51,13 +69,15 @@ export function AnalyticsSheet({
         }}
       >
         <div className="team-line">
-          <input
-            type="search"
-            className="input"
-            placeholder={t("搜索")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          {fields.some((c) => c.type === "text") && (
+            <input
+              type="search"
+              className="input"
+              placeholder={t("搜索")}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          )}
           <button
             type="button"
             className="btn sm"
@@ -79,7 +99,7 @@ export function AnalyticsSheet({
             <select
               value={f.column}
               aria-label={t("字段")}
-              onChange={(e) => update(i, { column: e.target.value })}
+              onChange={(e) => update(i, { column: e.target.value, op: "eq", value: "" })}
             >
               {fields.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -95,7 +115,9 @@ export function AnalyticsSheet({
                 gte: "≥",
                 lt: "<",
                 lte: "≤",
-                contains: t("包含"),
+                ...(fields.some((c) => c.id === f.column && c.type === "text")
+                  ? { contains: t("包含") }
+                  : {}),
                 empty: t("为空"),
                 not_empty: t("不为空"),
               }).map(([op, label]) => (
@@ -127,7 +149,7 @@ export function AnalyticsSheet({
       </small>
       <div
         className="team-table"
-        key={offset}
+        ref={viewport}
         data-density={density.mode}
         style={{ "--dt-height": density.height + "px" } as React.CSSProperties}
       >
@@ -147,16 +169,8 @@ export function AnalyticsSheet({
           }}
           onResize={(id, w) => resize((old) => ({ ...old, [id]: w }))}
           onColumnMenu={(_, f) => patch({ sort: f.id, desc: params.sort === f.id && !params.desc })}
-          row={(r) => (
-            <>
-              <td>{r.id}</td>
-              {fields.map((f) => (
-                <td key={f.id} title={r.cells[f.id]}>
-                  {r.cells[f.id]}
-                </td>
-              ))}
-            </>
-          )}
+          body={body}
+          row={() => null}
         />
       </div>
       <div className="team-line">

@@ -143,3 +143,24 @@ test("分析表查询沿用企业工具、当前身份和模型策略", async ()
   assert.equal(JSON.parse(result.text).data.rows[0].count,"42");
   assert.deepEqual(calls,[["https://do/internal/member-search",{userId:"dev",text,model:{org:null,restricted:false},analytics}]]);
 });
+
+test("分析表发现跨组织汇总，定向查询不探测其他组织", async () => {
+  const ids = ["empty", "east", "west"];
+  const calls: string[] = [];
+  const env = {
+    ORG_SINGLE:"on", ANALYTICS:{},
+    ORG:{idFromName:(id:string)=>id,get:(id:string)=>({fetch:async (_:string, init:RequestInit)=>{
+      calls.push(id);
+      const {analytics} = JSON.parse(String(init.body));
+      return Response.json(analytics.list ? {tables:id==="empty" ? [] : [{id:"orders",space:"sales",title:id}]} : {matched:1});
+    }})},
+    DIRECTORY:{idFromName:()=>"",get:()=>({fetch:async()=>Response.json({orgs:ids.map(id=>({id}))})})},
+  } as unknown as Env;
+  const [search] = tool(env);
+  const run = async (request:object) => JSON.parse((await search.run!({query:"交易",analytics:JSON.stringify(request)},ctx)).text);
+  const result = await run({list:true});
+  assert.deepEqual(result.tables.map((t:{org:string})=>t.org), ["east","west"]);
+  assert.deepEqual(calls.splice(0), ids);
+  assert.equal((await run({org:"west",space:"sales",tableId:"orders",query:{}})).data.matched, 1);
+  assert.deepEqual(calls, ["west"]);
+});

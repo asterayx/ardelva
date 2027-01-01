@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import type { Field, Sheet } from "./spaceTypes";
 import { SpaceError, check, type Form } from "./spaceError";
-import { validateView, ViewError, type ViewResultV1 } from "../views/protocol";
+import { VIEW_MESSAGES, validateView, ViewError, type ViewResultV1 } from "../views/protocol";
 import { snapshotMarkdown } from "../views/snapshot";
 
 export class Snapshot {
@@ -33,13 +33,44 @@ type Data = {
 
 async function request(env: Env, input: Form, signal?: AbortSignal) {
   if (!env.ANALYTICS) throw new SpaceError("分析表未启用", 503, { code: "ANALYTICS_DISABLED" });
-  const response = await env.ANALYTICS.fetch("https://analytics/query", {
-    method: "POST",
-    body: JSON.stringify(input),
-    signal,
-  });
-  const data = await response.json<Data>();
-  if (data.error) throw new SpaceError("分析查询失败", 400, { code: data.error });
+  let data: Data;
+  try {
+    const response = await env.ANALYTICS.fetch("https://analytics/query", {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
+    });
+    data = await response.json<Data>();
+    if (
+      !data?.error &&
+      (!response.ok || !Array.isArray(data?.columns) || (!input.describe && !Array.isArray(data.rows)))
+    )
+      throw new Error();
+  } catch {
+    throw new SpaceError("分析服务暂不可用", 503, { code: "ANALYTICS_UNAVAILABLE" });
+  }
+  if (data.error) {
+    const code = data.error;
+    switch (code) {
+      case "BUSY":
+        throw new SpaceError("分析服务繁忙，请稍后重试", 429, { code });
+      case "TIMEOUT":
+        throw new SpaceError("分析查询超时，请缩小范围", 504, { code });
+      case "SNAPSHOT_UNAVAILABLE":
+        throw new SpaceError("表格快照不可用", 503, { code });
+      case "RESOURCE_LIMIT":
+        throw new SpaceError("分析资源不足，请稍后重试", 503, { code });
+      case "OUTPUT_LIMIT":
+      case "QUERY_LIMIT":
+        throw new SpaceError("查询超出限制", 400, { code });
+      case "NUMERIC_OVERFLOW":
+        throw new SpaceError("数值越界", 400, { code });
+      case "INVALID_QUERY":
+        throw new SpaceError("分析查询无效", 400, { code });
+      default:
+        throw new SpaceError("分析服务暂不可用", 503, { code: "ANALYTICS_UNAVAILABLE" });
+    }
+  }
   return data;
 }
 
@@ -88,11 +119,21 @@ export async function analyze(
       if (e instanceof ViewError) throw new SpaceError(e.message, e.status, { code: e.code });
       throw e;
     }
-    check(spec.source.tableId === id && !spec.source.viewId, "视图无效", 400);
+    check(
+      (spec.source.tableId === id || spec.source.tableId.toLowerCase() === ref.title.toLowerCase()) &&
+        !spec.source.viewId,
+      "视图无效",
+      400,
+    );
     const offset = (b.page as Form | undefined)?.offset ?? 0;
     const q = spec.query;
     if (q.kind === "rows") {
       const { pageSize, ...rest } = q;
+      if ((pageSize ?? 20) > 100 || (q.sorts?.length ?? 0) > 1)
+        throw new SpaceError(VIEW_MESSAGES.QUERY_LIMIT_EXCEEDED, 400, {
+          code: "QUERY_LIMIT_EXCEEDED",
+          path: (pageSize ?? 20) > 100 ? "query.pageSize" : "query.sorts",
+        });
       query = { ...rest, offset, limit: pageSize ?? 20 };
     } else {
       const { groupLimit, seriesColumnId, ...rest } = q;

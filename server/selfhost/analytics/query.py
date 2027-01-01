@@ -37,6 +37,14 @@ def bucket(col, unit):
     }[unit]
 
 
+def compare_ratio(a, b):
+    # SQLite supplies only the non-NULL sum/count strings. Cross products
+    # use arbitrary precision even if each sum approaches the int64 limit.
+    x, n = map(int, a.split('/'))
+    y, m = map(int, b.split('/'))
+    return (x*m > y*n) - (x*m < y*n)
+
+
 def execute(root, request, diagnostics=False):
     org, space = request['org'], request['space']
     require(all(re.fullmatch('[a-zA-Z0-9_-]{1,128}', x) for x in (org, space)))
@@ -75,6 +83,7 @@ def execute(root, request, diagnostics=False):
     limit = q.get('limit', 50)
     offset = q.get('offset', 0)
     require(type(limit) is int and 1 <= limit <= 100 and type(offset) is int and 0 <= offset <= 100000000)
+    skip = 0 if 'cursor' in q else offset
     src = ' records a'
     if 'join' in q:
         j = q['join']
@@ -204,8 +213,11 @@ def execute(root, request, diagnostics=False):
             outputs[key] = dict(type='integer')
         if sort:
             k = sort['column']
-            require(outputs[k].get('fn') != 'avg')
-            order.append(str(list(outputs).index(k)+1)+direction)
+            collation = ''
+            if outputs[k].get('fn') == 'avg':
+                db.create_collation('exact_ratio', compare_ratio)
+                collation = ' collate exact_ratio'
+            order.append(str(list(outputs).index(k)+1)+collation+direction)
         order.extend(str(i+1) for i in range(len(groups)))
         select.append('count(*) over()')
     else:
@@ -236,11 +248,17 @@ def execute(root, request, diagnostics=False):
             else:
                 where += f' and a.rowid{op}?'
                 args.append(rid)
+        elif offset and not sort and not clauses:
+            # Immutable imports have dense 1-based rowids and joins cannot
+            # multiply rows. Seek directly instead of walking the prefix.
+            where += ' and a.rowid>?'
+            args.append(offset)
+            skip = 0
     sql = 'select '+','.join(select)+' from '+src+where+group_sql
     if order:
         sql += ' order by '+','.join(order)
     sql += ' limit ? offset ?'
-    args.extend([limit, 0 if 'cursor' in q else offset])
+    args.extend([limit, skip])
     if diagnostics:
         result['plan'] = [row[3] for row in db.execute('explain query plan '+sql, args)]
     rows = []

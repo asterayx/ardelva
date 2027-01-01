@@ -49,7 +49,7 @@ import { SpaceError, type Form } from "./spaceTables";
 // 内部请求（/internal/…）来自 Directory 和 UserAgent。
 import { DirectoryQueue, flushNotifications } from "./sync";
 import { recordUsage } from "./usage";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../platform/objects";
 import type { Env, Provider, UserConfig } from "../types";
 import { emptyConfig } from "../types";
 import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from "../configsync";
@@ -795,19 +795,27 @@ export class Org extends DurableObject<Env> {
             for(const row of this.sql.exec<{id:string;space:string;title:string}>(
               "SELECT id,space,title FROM space_items WHERE deleted=0 AND kind='table' AND json_extract(extra,'$.analyticalRevision') IS NOT NULL")){
               if(!denied.has(row.id) && first.rooms.includes(row.space))tables.push(row);
-              if(tables.length===50)break;
+              if(tables.length>50)break;
             }
-            return spaceJSON({tables,limit:50});
+            const truncated=tables.length>50;
+            if(truncated)tables.pop();
+            this.audit(actor,"assistant.knowledge",null,tables.map(t=>t.id).join(","));
+            return spaceJSON({tables,limit:50,truncated});
           }
+          const sources=new Set<string>(), auditedReads=new Set<string>();
           const resolve=(id:string)=>{
             const current=scope();
             if(!current.rooms.includes(String(a.space)) || current.denied.includes(id))throw new SpaceError("没有操作权限",403);
-            return this.spaces.run(actor,"POST",["spaces",String(a.space),"analytics",id],{},true,false,current.admin) as Snapshot;
+            // Personal retrieval has the same read rights as opening the page.
+            // The collaborative space AI still requires commenter or higher.
+            sources.add(id);
+            return this.spaces.run(actor,"POST",["spaces",String(a.space),"analytics",id],{},false,false,current.admin,undefined,false,undefined,auditedReads) as Snapshot;
           };
           const query=a.query as Form;
           if(!query || typeof query!=="object" || Array.isArray(query) || Number(query.limit??20)>20)throw new SpaceError("查询超出限制",400);
           const result=await analyze(this.env,this.id,resolve,String(a.tableId),"analytics",{...query,limit:query.limit??20});
           if(JSON.stringify(result).length>16000)throw new SpaceError("查询超出限制",400);
+          this.audit(actor,"assistant.knowledge",null,[...sources].join(","));
           return spaceJSON(result);
         }
         if(!first.rooms.length)return spaceJSON({sources:[],methods:[],partial:false});
@@ -1720,11 +1728,13 @@ export class Org extends DurableObject<Env> {
           : body<Form>();
         if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试",409);
+        // Repeated authorization checks for one query are one audited read per source.
+        const auditedReads=new Set<string>();
         const resolveSnapshot=(id:string)=>{
           const current=this.member(actor);
           if(!current || viewer || isDemoVisitor(this.env,actor))throw new SpaceError("没有操作权限",403);
           return this.spaces.run(actor,"POST",["spaces",seg[1],"analytics",id],{},
-            req.headers.get("x-space-ai")==="1",false,isAdmin(current.role)) as Snapshot;
+            req.headers.get("x-space-ai")==="1",false,isAdmin(current.role),undefined,false,undefined,auditedReads) as Snapshot;
         };
         if(seg[2]==="pdf" && m==="POST" && seg.length===4) {
           if(viewer)throw new SpaceError("没有操作权限",403);
@@ -1756,7 +1766,7 @@ export class Org extends DurableObject<Env> {
               return Uint8Array.from(atob(file.bytes),c=>c.charCodeAt(0));
             },
             view:async spec=>{
-              const i=items.find(i=>i.kind==="table"&&(i.id===spec.source.tableId||i.title===spec.source.tableId));
+              const i=items.find(i=>i.kind==="table"&&(i.id===spec.source.tableId||i.title.toLowerCase()===spec.source.tableId.toLowerCase()));
               if(!i)throw new SpaceError("找不到文档或无权访问",404);
               detail(i.id);
               const member=this.member(actor);if(!member)throw new SpaceError("没有操作权限",403);
@@ -1785,7 +1795,7 @@ export class Org extends DurableObject<Env> {
           }));
         }
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
-          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin && !viewer, file, viewer);
+          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin && !viewer, file, viewer, undefined, auditedReads);
         const afterIO = (file?: ObjectFile) => {
           if (!isDemoReadHeader && !this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
           return run(file);

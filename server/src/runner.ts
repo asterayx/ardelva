@@ -1496,7 +1496,7 @@ export class Runner {
     // 服务器配了 Exa Key 时，没有搜索服务的账号用它走 Exa 搜索接口（search_web），不再连免 Key 的 Exa MCP
     const env = this.h.env;
     const exaEnabled = cfg.mcpServers.some(s => isDefaultSearchMCP(s) && s.enabled && !s.requiresApproval && s.url.startsWith("https://mcp.exa.ai/"));
-    const exaKey = fallbackSearch && exaEnabled && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
+    const exaKey = fallbackSearch && !env.SERVER_DEFAULTS && exaEnabled && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
     if (exaKey) {
       const i = list.findIndex((t) => t.name === "search_web");
       if (i >= 0) list[i] = defaultExaSearchTool(exaKey);

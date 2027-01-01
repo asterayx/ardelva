@@ -92,7 +92,7 @@ export function TeamDocumentMenu(p:Props){
     {label:t("协作记录"),icon:History,run:p.activity},
     ...(p.canManage?[{label:t("文档访问权限"),icon:Shield,run:p.access}]:[]),
     {label:t("文档属性"),icon:Hash,run:()=>run(async()=>{await fresh();p.details()})},
-    ...(!s.demoReader&&item.kind!=="file"?[{label:t(item.kind==="table"?"导出表格定义（不含记录）":"导出含协作记录的 Markdown"),icon:Download,run:()=>run(async()=>{await fresh();const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+item.id);download(r.content,r.name.split("/").at(-1)!);})}]:[]),
+    ...(!s.demoReader&&!item.analyticalRevision&&item.kind!=="file"?[{label:t(item.kind==="table"?"导出表格定义（不含记录）":"导出含协作记录的 Markdown"),icon:Download,run:()=>run(async()=>{await fresh();const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+item.id);download(r.content,r.name.split("/").at(-1)!);})}]:[]),
     ...(item.kind==="meeting"&&p.editor?[{label:t("从纪要创建任务"),icon:ListTodo,run:()=>run(async()=>{await fresh();p.createTask()})}]:[]),
     ...(item.kind==="memory"&&(s.role==="admin"||s.role==="owner")?[
       {label:t("记忆设置"),icon:SlidersHorizontal,run:()=>open("policy")},

@@ -9,6 +9,9 @@ import {
   DEFAULT_SEARCH_MCP, defaultConfig, defaultModelsFromEnv, defaultSearchMCPEnabled, hasDefaultSearch, isDefaultSearchMCP, normalizeDefaultSearchMCP, usesDefaultSearch,
 } from "../src/defaults";
 import { applyOps } from "../src/configsync";
+import { localAI } from "../src/localModels";
+import { localEditError } from "../src/localPolicy";
+import { serverDefaults } from "../src/serverDefaults";
 import { Store } from "../src/store";
 import { emptyConfig, type MCPServer, type UserConfig } from "../src/types";
 import { exposedName, loadMCPTools, tokenHeader } from "../src/tools/mcp";
@@ -49,6 +52,59 @@ test("默认模型服务由部署决定：不设置时新账号没有模型服�
   const own = defaultConfig(true, defaultModelsFromEnv({ DEFAULT_LLM_BASE_URL: "http://10.0.0.5/v1", DEFAULT_LLM_MODEL: "qwen3-32b" }));
   assert.equal(own.providers[0].model, "qwen3-32b");
   assert.equal(own.providers[0].name, "qwen3-32b");
+});
+
+test("未启用服务器默认项时保留 demo 的模型、搜索和已有个人修改，不重写配置", () => {
+  const env = { DEFAULT_LLM_BASE_URL: "https://tg.ardelva.ai/v1" };
+  assert.equal(serverDefaults(env), undefined);
+  assert.equal(localAI(env), undefined);
+  const opts = {defaultModels: defaultModelsFromEnv(env), plan: serverDefaults(env)};
+  const db = fakeSql();
+  const store = new Store(db, opts);
+  store.init();
+  const c = store.config();
+  assert.equal(c.providers[0].model, "inkling-2-small");
+  assert.ok(!c.providers[0].serverDefault);
+  assert.ok(usesDefaultSearch(c));
+  const edited = {...c, providers: [{...c.providers[0], model: "mine"}]};
+  assert.equal(localEditError(undefined, c, edited), undefined);
+  store.setConfig(edited);
+  const rev = store.configRev();
+  const reopened = new Store(db, opts);
+  assert.deepEqual(reopened.config(), JSON.parse(JSON.stringify(edited)));
+  assert.equal(reopened.configRev(), rev);
+});
+
+test("部署默认项按服务独立配置，密钥不进入用户配置，同地址的个人 API 也可保留", () => {
+  const db = fakeSql();
+  const url = "https://api.example.com/v1";
+  const planFor = (baseURL: string, allowPersonal: boolean) => serverDefaults({
+    SERVER_DEFAULTS: JSON.stringify({chat:{baseURL, model:"shared", allowPersonal}, search:{kind:"free"}}),
+    SERVER_CHAT_API_KEY: "private-test-key",
+  })!;
+  const plan = planFor(url, true);
+  const store = new Store(db, {plan});
+  store.init();
+  const c = store.config();
+  const fixed = c.providers[0];
+  assert.ok(fixed.serverDefault);
+  assert.equal(usesDefaultSearch(c), true);
+  assert.equal(c.services.some(s => s.serverDefault), false);
+  assert.equal(JSON.stringify(c).includes("private-test-key"), false);
+  assert.ok(localEditError(undefined, c, {...c, providers: []}, {}, [], plan));
+  assert.ok(localEditError(undefined, c, c, {["provider."+fixed.id]:"override"}, [], plan));
+  const own = {...fixed, id:"OWN", serverDefault:undefined, model:"mine"};
+  const edited = {...c, providers:[fixed,own], selectedProviderID:own.id};
+  assert.equal(localEditError(undefined, c, edited, {}, [], plan), undefined);
+  store.setConfig(edited);
+  const locked = new Store(db, {plan:planFor(url, false)});
+  assert.deepEqual(locked.config().providers.map(p=>p.id), [fixed.id]);
+  assert.ok(locked.hiddenDefaults().has("provider.OWN"));
+  locked.setConfig(locked.config());
+  const again = new Store(db, {plan:planFor("https://other.example.com/v1",true)}).config();
+  assert.notEqual(again.providers[0].id, fixed.id);
+  assert.equal(again.selectedProviderID, own.id);
+  assert.equal(again.providers[1].model, own.model);
 });
 
 test("normalize：补上缺的、恢复名称和地址、保留开关和请求头、去掉伪造的", () => {
@@ -201,4 +257,16 @@ test("云端读网页顺序，保留私有化开关和主动选择", () => {
   c.activeServiceIDs.extract = c.services.find(s => s.kind === "localExtract")!.id;
   store.setConfig(c);
   assert.equal(new Store(db,{defaultModels:models}).config().activeServiceIDs.extract, c.activeServiceIDs.extract);
+});
+
+test("个人搜索和服务器免费搜索可反复切换，免费搜索失败不会使用个人密钥", async () => {
+  const c=defaultConfig();
+  c.services.push({id:"T",name:"Tavily",kind:"tavily",baseURL:"",model:"",language:"",extraHeaders:""});
+  c.activeServiceIDs.search="T";
+  assert.equal(usesDefaultSearch(c),false);
+  c.activeServiceIDs.search=PARALLEL.id;
+  assert.equal(hasDefaultSearch(c),true);
+  await assert.rejects(searchTool(c).run!({query:"x",engine:"Tavily"},{} as any),/默认搜索暂时不可用/);
+  c.activeServiceIDs.search="T";
+  assert.equal(hasDefaultSearch(c),false);
 });

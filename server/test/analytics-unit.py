@@ -1,4 +1,5 @@
 import json
+import zipfile
 import sqlite3
 import sys
 import subprocess
@@ -48,6 +49,45 @@ class Tables(unittest.TestCase):
         cursor = self.query(limit=1)['cursor']
         with self.assertRaises(ValueError):
             self.query(limit=1, cursor=cursor, offset=1, search='b')
+
+    def test_workbook_order_and_implicit_cells(self):
+        self.path = self.root / 'source.xlsx'
+        order = [10, 2, 1, 4, 3, 5, 6, 7, 8, 9]
+        with zipfile.ZipFile(self.path, 'w') as z:
+            z.writestr('xl/workbook.xml', '<workbook xmlns="sheet" xmlns:r="relationships"><sheets>' +
+                       ''.join(f'<sheet r:id="r{i}"/>' for i in order) + '</sheets></workbook>')
+            z.writestr('xl/_rels/workbook.xml.rels', '<Relationships>' + ''.join(
+                f'<Relationship Id="r{i}" Type="r/worksheet" Target="worksheets/sheet{i}.xml"/>'
+                for i in sorted(order)) + '</Relationships>')
+            for i in sorted(order):
+                z.writestr(f'xl/worksheets/sheet{i}.xml',
+                           '<worksheet xmlns="sheet"><sheetData><row>' + ''.join(
+                               f'<c t="inlineStr"><is><t>{f["name"]}</t></is></c>'
+                               for f in self.manifest['columns']) +
+                           f'</row><row><c r="B2"><v>{i}</v></c><c><v>1</v></c><c><v>0</v></c>'
+                           '<extLst/></row></sheetData></worksheet>')
+        self.manifest['count'] = len(order)
+        self.revision = self.publish()
+        rows = self.query()['rows']
+        self.assertEqual([r['p'] for r in rows], [f'{n}.00' for n in order])
+        self.assertTrue(all(r['s'] is None and r['f'] for r in rows))
+        jump = self.query(offset=6, limit=2)
+        self.assertEqual(jump['offset'], 6)
+        self.assertEqual(self.query(offset=8, limit=2, cursor=jump['cursor'])['rows'], rows[8:])
+
+    def test_average_order(self):
+        # Negative, NULL and adjacent results that are equal as doubles.
+        self.path.write_text('Name,Price,Flag,Secret\na,900719925474099.20,true,1\n'
+                             'b,900719925474099.21,true,1\nc,-7,true,1\nc,3,true,1\nd,,true,1\n')
+        self.manifest['columns'][1]['nullable'] = True
+        self.manifest['count'] = 5
+        self.revision = self.publish()
+        rows = self.query(kind='aggregate', groupBy=[dict(columnId='s')],
+                          metrics=[dict(id='v', fn='avg', columnId='p')],
+                          sorts=[dict(column='v', desc=True)])['rows']
+        self.assertEqual([r['s'] for r in rows], ['b', 'a', 'c', 'd'])
+        self.assertEqual(rows[2]['v_ratio'], ['-4.00', '2'])
+        self.assertIsNone(rows[3]['v'])
 
     def test_exact(self):
         r = self.query(kind='aggregate', metrics=[dict(fn=fn, id=fn, columnId='p')

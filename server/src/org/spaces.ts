@@ -690,6 +690,7 @@ export class Spaces {
     uploaded?: ObjectFile,
     demoReader = false,
     snapshot?: {revision:string;signature:string;fields:import("./spaceTypes").Field[]},
+    auditedReads?: Set<string>,
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
@@ -847,8 +848,11 @@ export class Spaces {
     check(s, "空间不存在或无权访问", 404);
     const direct = this.rank(s, actor);
     const category = this.category(space);
-    if(!demoReader && manager && direct < 0 && (get || op === "page" || op === "summary"))
+    if (!demoReader && manager && direct < 0 && (get || ["page", "summary", "analytics", "renderView"].includes(op))
+        && !auditedReads?.has(id || space)) {
       this.audit(actor, "space.admin.read", id || space);
+      auditedReads?.add(id || space);
+    }
     const scope=this.enterprise && id && op ? policy(db,id) : undefined;
     const limited=scope?.inherit===false && s.owner!==actor && !manager;
     const inherited=limited?-1:direct;

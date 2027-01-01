@@ -43,8 +43,8 @@ function makeSpaces(enterprise = false) {
 }
 
 // 1. #450: English login/auth error localization
-test("#450: trError translates pre-DO auth errors and index.ts wires reqLang + trError", () => {
-  const idxSrc = serverSrc("index.ts");
+test("#450: trError translates pre-DO auth errors and gateway.ts wires reqLang + trError", () => {
+  const idxSrc = serverSrc("gateway.ts");
   assert.match(idxSrc, /export function reqLang\(req: Request\): Lang/);
   assert.match(idxSrc, /req\.headers\.get\("x-ardelva-lang"\)/);
   assert.match(idxSrc, /trError\(lang,\s*"登录请求无效"\)/);

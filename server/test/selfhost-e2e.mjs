@@ -289,7 +289,8 @@ async function main() {
       { uid: 1, date: Date.now(), raw: makeMail({ from: "王经理 <wang@client.example>", subject: "询价", body: "请给 50 套设备报价，谢谢。", messageId: "<q1@client.example>" }) },
       { uid: 2, date: Date.now(), raw: makeMail({ from: "news@shop.example", subject: "本周特惠", body: "全场五折", messageId: "<n1@shop.example>", headers: "List-Unsubscribe: <mailto:u@shop.example>" }) },
     ] };
-    const imap = await startImapServer(box);
+    // Exercise the same standard-port policy as real IMAP accounts.
+    const imap = await startImapServer(box, 993);
     try {
       const bad = await api("POST", "/api/mail/accounts", { host: "127.0.0.1", port: imap.port, username: "me@example.com", password: "wrong" });
       assert.equal(bad.status, 400, JSON.stringify(bad.data));

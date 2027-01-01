@@ -3,6 +3,15 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "分析表未启用": "Analytical tables are disabled.",
+  "分析服务暂不可用": "Analytics is temporarily unavailable.",
+  "分析服务繁忙，请稍后重试": "Analytics is busy. Try again later.",
+  "分析查询超时，请缩小范围": "Analytics query timed out. Narrow your search.",
+  "表格快照不可用": "Table snapshot unavailable.",
+  "分析资源不足，请稍后重试": "Insufficient analytics resources. Try again later.",
+  "查询超出限制": "Query limit exceeded.",
+  "数值越界": "Number out of range.",
+  "分析查询无效": "Invalid analytics query.",
   "请求体不能为空": "Request body cannot be empty.",
   "请求体不是合法的 JSON": "Request body is not valid JSON.",
   "请求体应为 JSON 对象": "Request body must be a JSON object.",

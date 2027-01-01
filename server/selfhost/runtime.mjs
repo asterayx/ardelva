@@ -20,9 +20,10 @@ const chunks = readdirSync(root, { recursive: true, withFileTypes: true })
   .filter(entry => entry.isFile() && /\.(?:m?js|wasm)$/.test(entry.name))
   .map(entry => join(entry.parentPath, entry.name)).filter(path => path !== main);
 const level = (process.env.LOG_LEVEL || "info").toUpperCase();
+const analytics = bindings.ANALYTICAL_TABLES === "on" ? analyticsBinding(state) : undefined;
 const mf = new Miniflare(convertV4MiniflareOptions({
   ...workerOptions, name: cfg.name, bindings,
-  serviceBindings: { ...workerOptions.serviceBindings, ...(bindings.ANALYTICAL_TABLES === "on" ? { ANALYTICS: analyticsBinding(state) } : {}) },
+  serviceBindings: { ...workerOptions.serviceBindings, ...(analytics ? { ANALYTICS: analytics } : {}) },
   modulesRoot: root, modulesRules: undefined,
   modules: [main, ...chunks].map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path })),
   host: "127.0.0.1", port: Number(port), cf: false, logRequests: false,
@@ -33,6 +34,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 
 for (const sig of ["SIGTERM", "SIGINT"]) {
   process.once(sig, async () => {
+    analytics?.stop();
     await mf.dispose();
     process.exit(0);
   });

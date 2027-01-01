@@ -66,11 +66,23 @@ function reconcile(prev: Sheet | undefined, d: Change): Sheet {
     changes: [...d.changes, ...prev!.changes].slice(0, 100),
   };
 }
+const initialPage: PageOptions = { query: "", offset: 0, sort: "", desc: false, view: "" };
+
 export function TeamSheet(props: Props) {
+  const { base, item, s } = props;
+  // A snapshot cursor and filter form are scoped to exactly one access context.
+  // Collaborative sheets keep their existing draft lifetime.
+  const scope = item.analyticalRevision
+    ? JSON.stringify([base, item.id, s.actor, s.role, s.version, item.documentRole, item.rev, item.analyticalRevision])
+    : "collaborative";
+  return <SheetSession key={scope} {...props} />;
+}
+
+function SheetSession(props: Props) {
   const { base, item, s, counter } = props;
   const [draft, setDraft] = useState<Draft>();
   const [page, show] = useState<Sheet>();
-  const [params, change] = useState<PageOptions>({ query: "", offset: 0, sort: "", desc: false, view: "" });
+  const [params, change] = useState<PageOptions>(initialPage);
   const [refresh, reload] = useState(0);
   const [error, fail] = useState("");
   const [loading, load] = useState(false);
@@ -94,8 +106,15 @@ export function TeamSheet(props: Props) {
       })
       .catch((e) => {
         if (!c.signal.aborted) {
+          if (item.analyticalRevision && e instanceof APIError && e.status === 409 && params !== initialPage) {
+            last.current = undefined;
+            show(undefined);
+            change(initialPage);
+            return;
+          }
           fail(errorText(e));
-          if (e instanceof APIError && [403, 404].includes(e.status)) {
+          if (e instanceof APIError && ([403, 404].includes(e.status) ||
+              (item.analyticalRevision && [400, 409].includes(e.status)))) {
             last.current = undefined;
             setDraft(undefined);
             show(undefined);
@@ -120,7 +139,10 @@ export function TeamSheet(props: Props) {
       {error && (
         <p className="error-text" role="alert">
           {error}{" "}
-          <button className="btn sm" onClick={() => reload((r) => r + 1)}>
+          <button className="btn sm" onClick={() => {
+            if (item.analyticalRevision) change(initialPage);
+            reload((r) => r + 1);
+          }}>
             {t("重试")}
           </button>
         </p>
