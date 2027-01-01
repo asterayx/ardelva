@@ -84,7 +84,7 @@ function SheetSession(props: Props) {
   const [page, show] = useState<Sheet>();
   const [params, change] = useState<PageOptions>(initialPage);
   const [refresh, reload] = useState(0);
-  const [error, fail] = useState("");
+  const [error, fail] = useState<{ message: string; invalidFilter: boolean }>();
   const [loading, load] = useState(false);
   const [rev, remember] = useState("");
   const identity = [base, item.id, s.actor, s.role, s.version, item.rev].join(":");
@@ -100,7 +100,7 @@ function SheetSession(props: Props) {
         last.current = { page: next, identity };
         show(next);
         remember(identity);
-        fail("");
+        fail(undefined);
         if (!next.analytics && params.offset === 20000) change({ ...params, offset: next.offset });
         else if (!prev && next.view && !params.query) change({ ...params, query: next.view });
       })
@@ -109,12 +109,14 @@ function SheetSession(props: Props) {
           if (item.analyticalRevision && e instanceof APIError && e.status === 409 && params !== initialPage) {
             last.current = undefined;
             show(undefined);
+            fail(undefined);
             change(initialPage);
             return;
           }
-          fail(errorText(e));
+          // Keep rejected filters editable, but don't export the previous result as a new one.
+          fail({ message: errorText(e), invalidFilter: !!prev?.analytics && e instanceof APIError && e.status === 400 });
           if (e instanceof APIError && ([403, 404].includes(e.status) ||
-              (item.analyticalRevision && [400, 409].includes(e.status)))) {
+              (item.analyticalRevision && e.status === 409))) {
             last.current = undefined;
             setDraft(undefined);
             show(undefined);
@@ -138,17 +140,17 @@ function SheetSession(props: Props) {
     <>
       {error && (
         <p className="error-text" role="alert">
-          {error}{" "}
-          <button className="btn sm" onClick={() => {
+          {error.message}{" "}
+          {!error.invalidFilter && <button className="btn sm" onClick={() => {
             if (item.analyticalRevision) change(initialPage);
             reload((r) => r + 1);
           }}>
             {t("重试")}
-          </button>
+          </button>}
         </p>
       )}
       {page && rev === identity ? (
-        page.analytics ? <AnalyticsSheet key={identity} {...{sheet:page,params,patch,loading}}/> :
+        page.analytics ? <AnalyticsSheet key={identity} sheet={page} invalidFilter={!!error?.invalidFilter} {...{params,patch,loading}}/> :
         <SheetEditor onDirectorySave={(created)=>{
           last.current=undefined;
           if(created)patch({query:"",view:""});

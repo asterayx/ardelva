@@ -58,4 +58,20 @@ test("分析视图报告不支持的排序和分页，拒绝过期游标和数�
   await assert.rejects(analyze(env, "o", resolve, "t", "page", { after: [], cursor: { stamp: "old" } }), {
     status: 409,
   });
+  await assert.rejects(analyze(env, "o", resolve, "t", "page", { filters: [], cursor: { stamp: "old" } }), {
+    status: 409,
+  });
+});
+
+test("校验筛选期间失去权限时优先丢弃旧页面", async () => {
+  let allowed = true;
+  const env = binding(() => {
+    allowed = false;
+    return Response.json({ error: "INVALID_QUERY" });
+  });
+  const current = () => {
+    if (!allowed) throw new SpaceError("没有操作权限", 403);
+    return resolve();
+  };
+  await assert.rejects(analyze(env, "o", current, "t", "page", {}), { status: 403 });
 });

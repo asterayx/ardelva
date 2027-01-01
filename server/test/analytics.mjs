@@ -90,6 +90,9 @@ try {
   await member(query, {}, 404);
   await post("access", { subject: "*", role: "reader", version: 1 });
   await member("create", { ...create, title: "Copy" }, 403);
+  // A page request made with an old admin cursor must clear the form even
+  // when it has no keyset and the selected column is now hidden.
+  await member(page, { cursor: first.cursor, filters: [{ column: "cost", op: "gt", value: "0" }] }, 409);
   assert.equal((await member(query, { limit: 1 })).columns.length, 4);
   await member(query, { sorts: [{ column: "internal" }] }, 400);
   await member(query, { filters: [{ column: "cost", op: "gt", value: 0 }] }, 400);
@@ -250,11 +253,39 @@ try {
       const download = tab.waitForEvent("download");
       await grid.getByRole("button", { name: "导出当前页 CSV" }).click();
       assert.equal(await (await download).failure(), null);
-      // Hold back the directory update to exercise the stale cursor path.
       if (count === 1000) {
+        const apply = grid.getByRole("button", { name: "应用", exact: true });
+        const values = grid.locator("form input[required]");
+        const remove = grid.locator("form").getByRole("button", { name: "删除" });
+        const alert = tab.getByRole("alert").filter({ hasText: "分析查询无效" });
+        const csv = grid.getByRole("button", { name: "导出当前页 CSV" });
+        for (const [column, invalid, valid, previous, expected] of [
+          ["amount", "oops", "0", "4", /^104$/],
+          ["date", "2025-02-31", "2025-10-01", "104", /^154$/],
+        ]) {
+          await grid.getByRole("button", { name: "+ 筛选" }).click();
+          await field.nth(1).selectOption(column);
+          await grid.getByLabel("筛选", { exact: true }).nth(1).selectOption("gte");
+          await values.nth(1).fill(invalid);
+          const rejected = tab.waitForResponse((r) => r.url().endsWith("/page/" + id) && r.status() === 400);
+          await apply.click();
+          await rejected;
+          await alert.waitFor();
+          assert.equal(await values.first().inputValue(), "C3");
+          assert.equal(await values.nth(1).inputValue(), invalid);
+          assert.equal(await firstCell.innerText(), previous);
+          assert.ok(await csv.isDisabled());
+          await values.nth(1).fill(valid);
+          await apply.click();
+          await firstCell.filter({ hasText: expected }).waitFor();
+          await alert.waitFor({ state: "hidden" });
+          assert.ok(await csv.isEnabled());
+          await remove.nth(1).click();
+        }
+        // Hold back the directory update to exercise the stale cursor path.
         const next = grid.getByRole("button", { name: "下一页", exact: true });
-        await grid.locator("form").getByRole("button", { name: "删除" }).click();
-        await grid.getByRole("button", { name: "应用", exact: true }).click();
+        await remove.click();
+        await apply.click();
         await firstCell.filter({ hasText: /^1$/ }).waitFor();
         await next.click();
         await firstCell.filter({ hasText: /^51$/ }).waitFor();
@@ -267,6 +298,10 @@ try {
         await firstCell.filter({ hasText: /^1$/ }).waitFor();
         await grid.locator("button.dt-th").filter({ hasText: "Amount" }).click();
         await grid.locator('th[aria-sort="ascending"]').waitFor();
+        await tab.route("**/page/" + id, (route) => route.fulfill({ status: 403, json: { error: "权限已撤销" } }));
+        await next.click();
+        await tab.getByRole("alert").filter({ hasText: "权限已撤销" }).waitFor();
+        assert.equal(await grid.count(), 0);
       }
     } finally {
       await browser.close();

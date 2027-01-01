@@ -20,11 +20,13 @@ export function AnalyticsSheet({
   params,
   patch,
   loading,
+  invalidFilter,
 }: {
   sheet: Sheet;
   params: AnalysisPage;
   patch: (change: Partial<AnalysisPage>) => void;
   loading: boolean;
+  invalidFilter: boolean;
 }) {
   const density = useGridDensity();
   const [widths, resize] = useState<Record<string, number>>({});
@@ -89,7 +91,7 @@ export function AnalyticsSheet({
           <button className="btn sm" disabled={loading}>
             {t("应用")}
           </button>
-          <button className="btn sm" type="button" disabled={loading || !rows.length} onClick={download}>
+          <button className="btn sm" type="button" disabled={loading || invalidFilter || !rows.length} onClick={download}>
             {t("导出当前页 CSV")}
           </button>
           {density.control}
@@ -148,6 +150,7 @@ export function AnalyticsSheet({
         {t("只读快照")} · {sheet.analytics!.revision.slice(0, 12)} · {sheet.analytics!.source}
       </small>
       <div
+        inert={invalidFilter}
         className="team-table"
         ref={viewport}
         data-density={density.mode}
@@ -173,7 +176,7 @@ export function AnalyticsSheet({
           row={() => null}
         />
       </div>
-      <div className="team-line">
+      <div className="team-line" inert={invalidFilter}>
         <button
           className="btn sm"
           disabled={loading || !offset}

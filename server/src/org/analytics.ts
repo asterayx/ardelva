@@ -110,6 +110,9 @@ export async function analyze(
 ) {
   const ref = resolve(id);
   check(ref instanceof Snapshot, "表格不存在", 404);
+  // Even a fresh filter (no after key) can refer to columns from an older
+  // revision or a previous admin session. Reject it before validating values.
+  const stamp = JSON.stringify([ref.revision, ref.admin]);
   let query: Form;
   let spec;
   if (op === "renderView") {
@@ -145,8 +148,8 @@ export async function analyze(
       };
     }
   } else if (op === "page") {
-    if (b.after !== undefined && (b.cursor as Form | undefined)?.stamp !== undefined)
-      check((b.cursor as Form).stamp === ref.revision, "版本已变化", 409);
+    if (b.cursor !== undefined)
+      check((b.cursor as Form | null)?.stamp === stamp, "权限或版本已变化", 409);
     query = {
       kind: "rows",
       search: b.query,
@@ -161,17 +164,21 @@ export async function analyze(
   const other = typeof join === "string" ? resolve(join) : undefined;
   if (query.join !== undefined)
     check(other instanceof Snapshot && other.space === ref.space, "表格不存在", 404);
-  const data = await request(env, { org, ...ref, query, other }, signal);
-  // Membership, field visibility, document grants and both revisions can change during I/O.
-  for (const source of [ref, other])
-    if (source)
-      check(JSON.stringify(source) === JSON.stringify(resolve(source.tableId)), "权限或版本已变化", 409);
+  let data: Data;
+  try {
+    data = await request(env, { org, ...ref, query, other }, signal);
+  } finally {
+    // Recheck even on invalid input, since the client keeps the last page on 400.
+    for (const source of [ref, other])
+      if (source)
+        check(JSON.stringify(source) === JSON.stringify(resolve(source.tableId)), "权限或版本已变化", 409);
+  }
   if (op === "analytics") return { ...data, tableId: id, query };
   const columns = fields(data);
   if (op === "page") {
     const result: Sheet = {
       analytics: { revision: data.revision, source: data.source, after: data.cursor },
-      cursor: { stamp: data.revision, seq: 0 },
+      cursor: { stamp, seq: 0 },
       fields: columns,
       changes: [],
       views: [],
