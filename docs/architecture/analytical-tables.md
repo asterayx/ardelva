@@ -51,9 +51,9 @@ python3 -B selfhost/analytics/synthetic.py "$state" "$org" "$space" 1200000
 
 ## 数据契约
 
-见 selfhost/analytics/retail.json。必需 source、license、count、columns。可选 indexes 为字段 ID 数组的数组，unique 为单列唯一键 ID 数组。最多 40 列，ID 为英文字母起始的短标识，SQL 列始终由服务端编号。CSV 为 UTF-8，XLSX 读取标准 sheetN.xml，所有页首行须与非派生列名完全一致。只接受值，不执行公式，1904 日期系统、超过 16 MiB 的共享字符串字典和超过 8 GiB 的解压总量会被拒绝。大字典请转 CSV。空单元格按 nullable 处理。
+见 selfhost/analytics/retail.json。必需 source、license、count、columns。可选 indexes 为字段 ID 数组的数组，unique 为单列唯一键 ID 数组。最多 40 列，ID 为英文字母起始的短标识，SQL 列始终由服务端编号。日期索引的键可写为 {"columnId":"date","bucket":"month"}，支持 year、month、day。CSV 为 UTF-8，XLSX 读取标准 sheetN.xml，所有页首行须与非派生列名完全一致。只接受值，不执行公式，1904 日期系统、超过 16 MiB 的共享字符串字典和超过 8 GiB 的解压总量会被拒绝。大字典请转 CSV。空单元格按 nullable 处理。
 
-类型包括 string、boolean、integer、decimal、date 和 datetime。日期时间为无时区 ISO 8601，精度毫秒。数值用有符号 64 位整数，decimal 支持 0 到 12 位小数。精度或 SUM 越界返回错误。查询数值以十进制字符串传输。AVG 同时返回 12 位小数展示值和后缀 _ratio 的精确分子分母。图形坐标会转换成 JS Number，精确核算使用查询响应。multiply 可引用两个之前的数值列，结果 scale 等于二者之和。original 保留源单元格字符串。access 为 read 或 hidden，隐藏列仅空间管理员可见，派生列继承限制。只有整表读取权的用户才能访问可见字段，当前可读取的字段也可导出。
+类型包括 string、boolean、integer、decimal、date 和 datetime。日期时间为无时区 ISO 8601，精度毫秒。数值用有符号 64 位整数，decimal 支持 0 到 12 位小数。精度或 SUM 越界返回错误。查询数值以十进制字符串传输。筛选时超出 JS 安全整数范围的值及高精度小数也要使用字符串。AVG 同时返回 12 位小数展示值和后缀 _ratio 的精确分子分母。图形坐标会转换成 JS Number，精确核算使用查询响应。multiply 可引用两个之前的数值列，结果 scale 等于二者之和。original 保留源单元格字符串。access 为 read 或 hidden，隐藏列仅空间管理员可见，派生列继承限制。只有整表读取权的用户才能访问可见字段，当前可读取的字段也可导出。
 
 ## 查询和视图
 

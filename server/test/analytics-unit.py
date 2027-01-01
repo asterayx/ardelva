@@ -66,6 +66,27 @@ class Tables(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             execute(self.root, dict(org='foreign', space='space', revision=self.revision,admin=True,query={}))
 
+    def test_safe_integers_and_overflow(self):
+        self.path.write_text('Name,Price,Flag,Secret\na,9007199254740993.01,true,1\n'
+                             'b,92233720368547758.07,false,2\n')
+        self.manifest['count'] = 2
+        self.revision = self.publish()
+        self.assertEqual(self.query()['rows'][0]['p'], '9007199254740993.01')
+        with self.assertRaises(ValueError):
+            self.query(filters=[dict(column='p', op='eq', value=9007199254740992)])
+        self.assertEqual(self.query(filters=[dict(column='p', op='eq', value='9007199254740993.01')])['matched'],1)
+        with self.assertRaisesRegex(sqlite3.OperationalError, 'overflow'):
+            self.query(kind='aggregate', metrics=[dict(id='total', fn='sum', columnId='p')])
+
+    def test_original_access(self):
+        self.manifest['columns'].extend([
+            dict(id='hiddenCopy', name='Private raw value', type='string', original='p', access='hidden'),
+            dict(id='hiddenSource', name='Private source', type='string', original='h'),
+        ])
+        self.revision = self.publish()
+        self.assertEqual(self.revision, self.publish())
+        self.assertEqual([f['id'] for f in self.query()['columns']], ['s', 'p', 'f'])
+
     def test_import(self):
         self.assertEqual(self.publish(), self.revision)
         self.manifest['rowAccess'] = 'own'

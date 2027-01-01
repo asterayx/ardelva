@@ -94,6 +94,16 @@ def execute(root, request, diagnostics=False):
         args.append(v)
         return '?'
 
+    def literal(value, spec):
+        require(type(value) in (int, str, float, bool) and value != '')
+        # JSON numbers have already crossed workerd's binary64 boundary.
+        # Larger integers and precision-sensitive decimals must arrive as text.
+        if type(value) in (int, float):
+            require(abs(value) <= 9007199254740991)
+            if spec['type'] == 'decimal':
+                require(abs(Decimal(str(value)).scaleb(spec.get('scale', 0))) <= 9007199254740991)
+        return convert(str(value).lower() if type(value) is bool else str(value), spec, False)
+
     def predicate(f):
         allowed(f, 'column op value')
         col, spec = fields[f['column']]
@@ -103,8 +113,7 @@ def execute(root, request, diagnostics=False):
         value = f['value']
         if op == 'in':
             require(isinstance(value, list) and 1 <= len(value) <= 100)
-            require(all(type(x) in (str,int,float,bool) and x != '' for x in value))
-            return col+' in ('+','.join(bind(convert(str(x).lower() if type(x) is bool else str(x), spec, False)) for x in value)+')'
+            return col+' in ('+','.join(bind(literal(x, spec)) for x in value)+')'
         require(type(value) in (int, str, float, bool) and value != '')
         if op in ('starts_with', 'not_starts_with'):
             require(spec['type'] == 'string' and isinstance(value, str))
@@ -113,7 +122,7 @@ def execute(root, request, diagnostics=False):
             require(spec['type'] == 'string')
             return f'instr(lower({col}),lower({bind(value)}))' + ('>0' if op == 'contains' else '=0')
         sign = {'eq': '=', 'ne': '!=', 'gt': '>', 'gte': '>=', 'lt': '<', 'lte': '<='}[op]
-        return col + sign + bind(convert(str(value).lower() if type(value) is bool else str(value), spec, False))
+        return col + sign + bind(literal(value, spec))
 
     def combine(group, terms):
         return '(' + {'all': ' and ', 'any': ' or '}[group.get('match', 'all')].join(terms) + ')'

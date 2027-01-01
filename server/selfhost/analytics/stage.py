@@ -113,7 +113,9 @@ def stage(root, org, space, schema, path):
     target = directory / (revision + '.sqlite')
     if target.exists():
         return revision
-    fields = schema['columns']
+    # Deriving access cannot mutate the caller's manifest or relax explicit restrictions.
+    fields = [dict(column) for column in schema['columns']]
+    schema = dict(schema, columns=fields)
     if set(schema) - {"count", "source", "license", "columns", "indexes", "unique"}:
         raise ValueError("unsupported policy or schema option")
     if not 1 <= len(fields) <= 40 or not schema.get("source") or not schema.get("license"):
@@ -148,7 +150,8 @@ def stage(root, org, space, schema, path):
             src = fields[ids[f['original']]]
             if f['type'] != 'string' or src not in raw:
                 raise ValueError('invalid original')
-            f['access'] = src.get('access', 'read')
+            if src.get('access') == 'hidden':
+                f['access'] = 'hidden'
         else:
             raw.append(f)
         ids[key] = i
