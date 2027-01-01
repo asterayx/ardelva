@@ -130,6 +130,9 @@ class Package:
             + "\n\nSee SOURCES, LICENSE, ATTRIBUTION and Analysis Examples.\n\n"
             + "\n".join(f"- {t['name']} · {t['schema']['count']} rows" for t in self.tables),
         )
+        if self.id not in EXTERNAL:
+            from offline import render
+            render(self.folder, self.id, self.tables)
         files = {str(p.relative_to(self.folder)): digest(p) for p in self.folder.rglob("*") if p.is_file()}
         meta = dict(
             src,
@@ -141,6 +144,8 @@ class Package:
             redistribution_status="reviewed" if self.id not in EXTERNAL else "quarantined",
             excluded=self.excluded,
         )
+        if self.id not in EXTERNAL:
+            meta["offline_reading"] = 1
         if self.id.startswith("P"):
             meta.update(
                 package_bytes=sum((self.folder / k).stat().st_size for k in files),
