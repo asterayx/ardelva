@@ -16,11 +16,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
-import { API, type ConversationSummary } from "../lib/api";
+import { API, auth, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { useMenuRow } from "./useMenuRow";
 import { useRecent } from "../lib/recent";
-import {populateTemplates} from "./notes/Templates";
+import { ensurePersonalTemplates } from "./notes/templateStartup";
 import { useNotes } from "../lib/notes";
 import { usePins } from "../lib/pins";
 import { openTodayJournal, todayJournalId } from "./MobileTabs";
@@ -65,15 +65,11 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
   const width = useSidebar((s) => s.width);
   const teamUnread = useImStore((s) => s.totalUnread);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
-  // Seed on library startup, even when the first URL is /templates or a shared document.
-  useEffect(()=>{
-    if(!notesLoaded)return;
-    let live=true;
-    populateTemplates().then(r=>{
-      if(live&&r.seeded.length)void useNotes.getState().refresh();
-    }).catch(()=>{ /* Retry the next time the library starts. */ });
-    return ()=>{live=false};
-  },[notesLoaded]);
+  useEffect(() => {
+    if (notesLoaded) void ensurePersonalTemplates().catch(() => { /* The creation dialog retries and reports errors. */ });
+  }, [notesLoaded]);
+  const account = auth.displayName || userEmail || auth.userId;
+  const status = connection === "online" ? t("已连接") : mismatch ? t("访问地址不对，连不上（见页面顶部）") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试");
   // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪（/spaces 与今日手帐不覆写「资料」上次落点，和手机底栏一致）
   useEffect(() => {
     const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
@@ -112,7 +108,6 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
     { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
-    { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
   /// 点顶上的图标：切到那块，去它上次停的页面（没有就是那块的首页）；已经在那块里时回到那块的首页
@@ -218,17 +213,20 @@ export function Sidebar({ open, demoReader = false, userEmail, mine }: { open: b
       </div>
       <nav className="sidebar-nav">
         <InspirationButton />
-        {tools.filter(tool=>!demoReader || tool.href!=="/settings").map(({ href, label, icon: Icon, active }) => (
+        {tools.map(({ href, label, icon: Icon, active }) => (
           <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "active" : ""}`}>
             <Icon size={16} strokeWidth={1.75} /><span>{label}</span>
           </Link>
         ))}
       </nav>
       <div className={`conn ${connection}`}>
-        {demoReader ? <>
-          <Link href="/settings" className="icon-btn" title={t("设置")} aria-label={t("设置")} aria-current={location.startsWith("/settings")?"page":undefined}><Settings size={16}/></Link>
+        <Link href="/settings" className="icon-btn" title={t("设置")} aria-label={t("设置")} aria-current={location.startsWith("/settings") ? "page" : undefined}><Settings size={16} /></Link>
+        {demoReader ? (
           <span className="demo-account"><span>{t("演示成员")}</span>{userEmail && <span className="demo-account-email" title={userEmail}>{userEmail}</span>}</span>
-        </> : <><i />{connection === "online" ? t("已连接") : mismatch ? t("访问地址不对，连不上（见页面顶部）") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}</>}
+        ) : <>
+          <i role="img" aria-label={status} title={status} />
+          <span className="conn-account" title={account ? account + " · " + status : status}>{account || status}</span>
+        </>}
         <BuildVersions className="conn-ver" />
       </div>
       <ResizeHandle />

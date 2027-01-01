@@ -177,8 +177,9 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .origin-notice .btn { flex: none; }
 @media (max-width: 560px) { .origin-notice { flex-direction: column; align-items: stretch; } }
 .demo-account { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.demo-account-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conn > .icon-btn, .conn-ver { flex-shrink: 0; }
+.conn-account, .demo-account-email { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn > .icon-btn[aria-current] { background: var(--fill-active); color: var(--ink); }
+.conn > i, .conn > .icon-btn, .conn-ver { flex-shrink: 0; }
 .conn-ver { margin-left: auto; }
 .build-versions { display: grid; gap: 2px; font-size: var(--fs-2xs); color: var(--ink-3); line-height: var(--lh-tight); }
 .build-versions > span { display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
