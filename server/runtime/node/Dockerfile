@@ -2,6 +2,9 @@
 FROM node:24-bookworm-slim
 WORKDIR /app
 ENV HOST=0.0.0.0 PORT=8787 DATA_DIR=/data ENV_FILE=/config/ardelva.env NODE_ENV=production
+# Only the fixed analytics worker and operator imports use the standard library.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 RUN mkdir /data /config && chown node:node /data && touch /data/.volume
 COPY --chown=node:node dist/vps/ /app/
 USER node

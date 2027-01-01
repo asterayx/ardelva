@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { resolve } from "node:path";
-import { readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 
 // Never include stale code or assets from an earlier release.
 rmSync("dist/vps", { recursive: true, force: true });
@@ -30,3 +30,11 @@ for (const file of Object.keys(metafile.inputs)) {
   if (/node_modules\/(?:workerd|wrangler|miniflare|@cloudflare)\//.test(file))
     throw Error("Unexpected Worker dependency: " + file);
 }
+
+copyFileSync("runtime/node/restore-volume.sh", "dist/vps/restore-volume.sh");
+
+// Ship only the private query worker and offline operator scripts. The web
+// build is served from client/ and must never expose these files or data.
+mkdirSync("dist/vps/analytics", { recursive: true });
+for (const file of ["worker.py","query.py","stage.py","verify.py","synthetic.py","retail.py","retail.json"])
+  copyFileSync("selfhost/analytics/"+file, "dist/vps/analytics/"+file);

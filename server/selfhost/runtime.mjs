@@ -4,7 +4,7 @@ import { analyticsBinding } from "./analytics/binding.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { unstable_getMiniflareWorkerOptions, unstable_getVarsForDev } from "wrangler";
-import { Miniflare, convertV4MiniflareOptions, Log, LogLevel } from "miniflare";
+import { Miniflare, Response, convertV4MiniflareOptions, Log, LogLevel } from "miniflare";
 
 const [config, port, state, envFile] = process.argv.slice(2);
 const cfg = JSON.parse(readFileSync(config, "utf8"));
@@ -20,7 +20,7 @@ const chunks = readdirSync(root, { recursive: true, withFileTypes: true })
   .filter(entry => entry.isFile() && /\.(?:m?js|wasm)$/.test(entry.name))
   .map(entry => join(entry.parentPath, entry.name)).filter(path => path !== main);
 const level = (process.env.LOG_LEVEL || "info").toUpperCase();
-const analytics = bindings.ANALYTICAL_TABLES === "on" ? analyticsBinding(state) : undefined;
+const analytics = bindings.ANALYTICAL_TABLES === "on" ? analyticsBinding(state, { Response }) : undefined;
 const mf = new Miniflare(convertV4MiniflareOptions({
   ...workerOptions, name: cfg.name, bindings,
   serviceBindings: { ...workerOptions.serviceBindings, ...(analytics ? { ANALYTICS: analytics } : {}) },

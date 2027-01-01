@@ -42,6 +42,7 @@ export function checkEnv(v) {
   }
   check(login.every(Boolean) || Object.keys(tokens).length, "至少配置一种登录方式");
   for (const [k, values] of Object.entries({
+    ANALYTICAL_TABLES: ["on", "off"],
     ORG_SINGLE: ["on", "off"],
     PERSONAL_STORAGE: ["sync","local","server"],
     ORG_CREATE: ["anyone", "off", "allowlist"],
