@@ -19,7 +19,8 @@ const message = (id: string, role: "user" | "assistant", text: string, createdAt
 const METHODS: Record<string, string> = { 全文: "全文检索", 向量: "向量检索", 向量不可用: "向量检索不可用" };
 const methodLabel = (m: string) => t(METHODS[m] ?? m);
 
-export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
+export function KnowledgeAsk({base,room,rooms,open,welcome,documents,totals}: {
+  totals?: {notes:number;tables:number;files:number};
   welcome: ReactNode; documents: Item[];
   base: string; room: Space; rooms: Space[]; open: (id: string,item?: string) => void;
 }) {
@@ -144,9 +145,9 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents}: {
   const title = turns[0]?.question ?? t("AI 助理");
   const recent = sessions.slice(0, 6).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
   const counts = [
-    {name:t("笔记"), icon:FileText, value:documents.filter(item=>item.kind!=="table"&&item.kind!=="file").length},
-    {name:t("表格"), icon:Table2, value:documents.filter(item=>item.kind==="table").length},
-    {name:t("附件"), icon:Paperclip, value:documents.filter(item=>item.kind==="file").length},
+    {name:t("笔记"), icon:FileText, value:totals?.notes ?? documents.filter(item=>item.kind!=="table"&&item.kind!=="file").length},
+    {name:t("表格"), icon:Table2, value:totals?.tables ?? documents.filter(item=>item.kind==="table").length},
+    {name:t("附件"), icon:Paperclip, value:totals?.files ?? documents.filter(item=>item.kind==="file").length},
   ];
   return <div className={"knowledge-workspace"+(source?" with-source":"")}><AgentFrame embedded title={<>
     <button className="agent-title" disabled={busy} onClick={()=>showHistory(!history)} title={t("最近对话")}>

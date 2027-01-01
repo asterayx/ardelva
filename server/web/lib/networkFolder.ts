@@ -2,11 +2,13 @@ import type { SpaceData, FolderIndex } from "../../src/org/spaceTypes";
 import { api } from "./api";
 import { t } from "./i18n";
 
-export type Page = SpaceData & { revision:number; itemCursor: string; more: boolean; unchanged: boolean };
-export async function readFolder(base: string, signal: AbortSignal, prev?: Page) {
-  const read = (query: string) => api<Page>("GET", base + "?page=1&" + query, undefined, { signal });
+export type Page = SpaceData & { overview?: {notes:number;tables:number;files:number}; revision:number; itemCursor: string; more: boolean; unchanged: boolean };
+export async function readFolder(base: string, signal: AbortSignal, prev?: Page, overview = false) {
+  // A preview is never a reusable directory, even when its revision matches.
+  if(prev?.overview)prev=undefined;
+  const read = (query: string) => api<Page>("GET", base + "?page=1&batch=1&" + query, undefined, { signal });
 
-  let page = await read(prev ? "since=" + encodeURIComponent(prev.itemCursor) : "");
+  let page = await read(overview ? "overview=1" : prev ? "since=" + encodeURIComponent(prev.itemCursor) : "");
   if (page.unchanged && prev && prev.itemCursor === page.itemCursor) page.items = prev.items;
   // Never combine pages from different permission or content revisions.
   for (let retries = 0; page.more; ) {
