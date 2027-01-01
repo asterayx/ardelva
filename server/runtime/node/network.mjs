@@ -59,7 +59,11 @@ export async function speechFetch(input,{headers}) {
     socket.binaryType="arraybuffer";
     socket.on("error",reject);
     socket.once("open",()=>{
-      socket.accept=()=>{};
+      // A provider may append session.created to its HTTP 101 packet.
+      // ws reads that packet on nextTick, before the async relay has a
+      // chance to subscribe. Resume only after it accepts and subscribes.
+      socket.pause();
+      socket.accept=()=>setImmediate(()=>socket.resume());
       resolve({webSocket:socket});
     });
   });
