@@ -79,7 +79,8 @@ export interface IdClaims { sub: string; email?: string; email_verified?: boolea
 export async function exchangeCode(env: Env, code: string, verifier: string, redirectURI: string): Promise<IdClaims & { nonce?: string }> {
   const d = await discover(env);
   const r = await fetch(d.token_endpoint, {
-    redirect: "error",
+    // Keep credentials on the advertised token endpoint in both workerd and Node.
+    redirect: "manual",
     signal: AbortSignal.timeout(15_000),
     method: "POST",
     headers: {
@@ -88,6 +89,7 @@ export async function exchangeCode(env: Env, code: string, verifier: string, red
     },
     body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectURI, code_verifier: verifier, client_id: env.OIDC_CLIENT_ID!, ...(env.SSO_POST ? {client_secret:env.OIDC_CLIENT_SECRET!} : {}) }),
   });
+  if (r.status >= 300 && r.status < 400) throw new Error("登录失败：令牌端点不允许重定向");
   const body = await r.json<{ id_token?: string; error?: string; error_description?: string }>().catch(() => ({} as { id_token?: string; error?: string; error_description?: string }));
   if (!r.ok || !body.id_token) throw new Error(`登录失败：${body.error_description ?? body.error ?? r.status}`);
   return verifyIdToken(env, d, body.id_token);
