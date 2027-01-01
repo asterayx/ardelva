@@ -128,7 +128,20 @@ async function route(req,signal) {
     throw err;
   }
 }
+// The manager's authorization probe must go through the same authenticated
+// gateway as the web request. Never relax the Node outbound network guard.
+const managerModule = analytics ? await import(new URL("./knowledge/manager.mjs", import.meta.url)) : null;
+let manage;
 const server = http.createServer(async(req,res)=>{
+  const managerPath = managerModule && /^\/api\/o\/(o-[a-z0-9]{20})\/knowledge\/manager$/.exec(req.url);
+  if (managerPath && !Object.keys(req.headers).some(k => k.startsWith("mf-"))) {
+    manage ??= managerModule.knowledgeManager(data, "http://127.0.0.1:" + server.address().port, {
+      state: "node-v1",
+      repository: process.env.KNOWLEDGE_RELEASE_REPO || "asterayx/ardelva-knowledge",
+      authorize: (url, options) => gateway.fetch(new Request(origin.origin + new URL(url).pathname, options), env),
+    });
+    return manage(req, res, managerPath[1]);
+  }
   const abort = new AbortController();
   res.once("close",()=>{if (!res.writableFinished) abort.abort();});
   try {

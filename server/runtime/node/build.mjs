@@ -39,3 +39,10 @@ for (const file of ["restore-volume.sh","verify-volume.mjs"])
 mkdirSync("dist/vps/analytics", { recursive: true });
 for (const file of ["worker.py","query.py","stage.py","synthetic.py","retail.py","retail.json"])
   copyFileSync("selfhost/analytics/"+file, "dist/vps/analytics/"+file);
+
+// Keep the operator and approved inventories out of the public client bundle.
+// manager.mjs resolves its sibling files relative to its own URL.
+mkdirSync("dist/vps/knowledge", { recursive: true });
+for (const file of ["manager.mjs", "managed.py", "install.py", "approved.json"])
+  copyFileSync("selfhost/knowledge/" + file, "dist/vps/knowledge/" + file);
+copyFileSync("runtime/node/knowledge-setup.mjs", "dist/vps/knowledge/setup.mjs");

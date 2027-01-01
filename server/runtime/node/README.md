@@ -28,6 +28,31 @@ notes.example.com {
 
 检查 docker compose ps 及 /api/health。若使用以上独占入口，且已确保代理覆盖客户端地址头，可在 private/ardelva.env 中设置 TRUST_PROXY=1 以便按真实 IP 限流。默认按直连对端限流，Docker 网桥可能将用户合并为一个来源。不要允许公网直连后端。修改配置时先 chmod 600 private/ardelva.env，编辑后 chmod 444 private/ardelva.env，再执行 docker compose up -d --force-recreate --pull never --wait。PUBLIC_URL 必须与访问地址完全匹配。保留原 MASTER_KEY。
 
+## 选择预装知识包
+
+在终端交互式全新安装时，向导展示 11 个知识包。输入逗号分隔的编号，例如 `08,10`，也可输入 `work`（01 至 07）、`life`（08 至 11）或 `all`。直接回车、`--knowledge none` 或无终端且未指定选项时跳过。未选择时不下载、不创建知识组织。
+
+选择后会启用分析表，由原部署的 owner 通过本机 API 创建或复用 Ardelva Community 的 Ardelva Knowledge 公共库。保留组织管理员配置和用户个人库。已经为其他用途占用的单组织实例不能自动转换。启用自定义登录且没有 owner 固定令牌时，请由获授权的管理员在网页管理中心操作。
+
+- 请使用仅限私有知识包仓库的 GitHub 细粒度令牌，仅需 Contents 读取权限。按提示输入时不会回显。无人值守安装可传入**绝对文件路径**，文件只写令牌并限制为本人可读。不要把令牌本身写入命令行。
+- 应用将新凭据保存在数据卷 `/data/knowledge/.github-token`，权限 0600，供管理页面后续下载使用。工具容器无法访问。该目录下的下载缓存和凭据不随 `backup.sh` 备份。恢复后如需重新下载，请重新提供令牌。移除凭据后仍可使用已缓存的版本。
+- 从私有 GitHub Releases 下载 `knowledge-v2.0.0-r3`。专业包需要完整归档，个人包可独立下载，混合选择只下载一次完整归档。按所选范围解包、校验固定摘要与来源清单，逐来源发布并建立索引。建议预留 50 GB 知识数据磁盘，镜像、模型和完整备份另计。NASA 和 Azure 图文仍须单独授权获取。
+
+以下为独立使用示例，先切换到解压后的 ardelva 目录。
+
+```bash
+# 全新安装并预装两个个人包
+bash install.sh https://notes.example.com --knowledge 08,10 --knowledge-token-file /secure/knowledge.token
+
+# 升级已有安装，同时启用分析表并补齐所有包。普通升级不指定选项，保留原配置
+bash install.sh --knowledge all --knowledge-token-file /secure/knowledge.token
+
+# 已运行的同版服务上重试或增装。已启用分析表时无需重启
+bash install.sh --knowledge-only 08,10 --knowledge-token-file /secure/knowledge.token
+```
+
+首次登录令牌会在知识任务开始前显示，请先妥善保存。下载失败时应用保持运行，修复权限或网络后按提示重试。损坏的缓存需要先移出缓存目录。已发布的来源不会重复导入。进度与结果可在「团队 → 管理 → 知识包管理」核对。更新和回滚依赖已审核的对应版本。备份、升级或恢复前请等待安装任务结束。恢复模式不同时安装知识包。
+
 ## 备份、升级与恢复
 
 - 在安装目录运行 bash backup.sh /绝对路径/backup.tar.gz。脚本短暂停服，复制单机卷后恢复服务，再压缩。归档含明文密钥和数据，务必加密异地保管。禁止向他人发送。

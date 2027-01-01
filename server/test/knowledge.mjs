@@ -9,7 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { plan } from "../selfhost/knowledge/manager.mjs";
 import { teamHost } from "./team-host.mjs";
 
-process.env.TEAM_HOST = "selfhost";
+if (process.env.TEAM_HOST !== "vps") process.env.TEAM_HOST = "selfhost";
+const stateDirectory = process.env.TEAM_HOST === "vps" ? "node-v1" : "state";
 const users = { a: "alice", b: "bob", c: "carol" };
 const dev = await teamHost(18770, "owner", users, true);
 const calls = [];
@@ -179,7 +180,7 @@ try {
   };
   const table = execFileSync(
     "python3",
-    ["-B", "selfhost/analytics/synthetic.py", join(dev.data, "state"), org.id, space, "1000"],
+    ["-B", "selfhost/analytics/synthetic.py", join(dev.data, stateDirectory), org.id, space, "1000"],
     { encoding: "utf8" },
   ).trim();
   const entries = [note("Procedure.md", "采购流程 供应商"), { path: "Orders", revision: table, hash: table }];
@@ -325,7 +326,7 @@ try {
   assert.ok(res.ok);
   const revision = execFileSync(
     "python3",
-    ["-B", "selfhost/analytics/synthetic.py", join(managed.data, "state"), org.id, space, "1000"],
+    ["-B", "selfhost/analytics/synthetic.py", join(managed.data, stateDirectory), org.id, space, "1000"],
     { encoding: "utf8" },
   ).trim();
   const base = o + "/spaces/" + space + "/";
