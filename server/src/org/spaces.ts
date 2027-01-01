@@ -1008,14 +1008,26 @@ export class Spaces {
       const paged = b.page === true;
       const start = Math.max(0, Math.trunc(Number(b.start) || 0));
       if(op==="index")return {...folderIndex(db,space,denied,start),itemCursor};
-      const unchanged = paged && start === 0 && b.since === itemCursor;
-      const items = unchanged ? [] : paged
+      // The curated landing page only needs visible totals and eight recent documents.
+      // Do not read bodies for attachment grouping, or expose deleted/restricted items in totals.
+      const visible = `space=? AND deleted=0 AND title NOT GLOB '模板/*' AND title NOT GLOB '技能/*'
+        AND id NOT IN (SELECT value FROM json_each(?))`;
+      const visibility = [space, JSON.stringify(denied)];
+      const overview = paged && b.overview === true ? db.exec<{notes:number;tables:number;files:number}>(
+        `SELECT count(*) FILTER (WHERE kind NOT IN ('file','table')) AS notes,
+          count(*) FILTER (WHERE kind='table') AS tables, count(*) FILTER (WHERE kind='file') AS files
+          FROM space_items WHERE ${visible}`, ...visibility).one() : undefined;
+      const limit = b.batch === true ? 1000 : 100;
+      const unchanged = !overview && paged && start === 0 && b.since === itemCursor;
+      const items = overview ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE ${visible}
+          ORDER BY modified DESC,id LIMIT 8`, ...visibility).toArray().map(meta)
+        : unchanged ? [] : paged
         ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? AND (? OR deleted=0) AND id NOT IN (SELECT value FROM json_each(?))
-            ORDER BY modified DESC,id LIMIT 101 OFFSET ?`, space, editor ? 1 : 0, JSON.stringify(denied),start).toArray().map(meta)
+            ORDER BY modified DESC,id LIMIT ? OFFSET ?`, space, editor ? 1 : 0, visibility[1],limit+1,start).toArray().map(meta)
         : this.list(space, b.sizes === true).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
-      const more = paged && items.length > 100;
+      const more = paged && items.length > limit;
       if (more) items.pop();
-      if (paged) projectAttachments(db, space, items, denied);
+      if (paged && !overview) projectAttachments(db, space, items, denied);
       const privateRoster=this.hideDirectory(actor);
       const members = (admin || manager) && !privateRoster ? this.members() : [];
       const people = this.people(s).filter(p=>!privateRoster || p.id===actor);
@@ -1031,7 +1043,8 @@ export class Spaces {
         actor,
         role: roles[rank],
         people,
-        items, ...(paged ? { itemCursor, revision, unchanged, more } : {}),
+        items, ...(paged ? { itemCursor:overview ? "overview:"+itemCursor : itemCursor,
+          revision, unchanged, more, overview } : {}),
         members: admin || manager ? members : [],
         groups: (admin || manager) && !privateRoster ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
         // A space owner still needs to see and revoke organization-wide sharing.
