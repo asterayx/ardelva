@@ -23,8 +23,16 @@ function fail(message) {
 }
 
 async function setup() {
-  const ids = process.argv[2]?.split(",") || [];
-  if (!ids.length || !ids.every(id => /^(0[1-9]|1[01])$/.test(id)) || new Set(ids).size !== ids.length)
+  const args = process.argv.slice(3);
+  const official = new Map();
+  while (args.length) {
+    const [id, basis] = args.splice(0, 2);
+    if (!["M05", "M11"].includes(id) || official.has(id) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,95}$/.test(basis ?? ""))
+      fail("官网来源或授权记录编号无效");
+    official.set(id, basis);
+  }
+  const ids = process.argv[2] === "none" ? [] : process.argv[2]?.split(",") || [];
+  if ((!ids.length && !official.size) || !ids.every(id => /^(0[1-9]|1[01])$/.test(id)) || new Set(ids).size !== ids.length)
     fail("知识包编号无效");
   const cfg = parseEnv(readFileSync(process.env.ENV_FILE || join(data, "ardelva.env"), "utf8"));
   if (cfg.ANALYTICAL_TABLES !== "on" || cfg.TEAM_SPACES === "off" || cfg.DEMO_SSO === "on")
@@ -99,7 +107,36 @@ async function setup() {
     }
   }
   if (!selected(await api(path)).every(current)) fail("所选来源尚未全部发布，请重试");
-  console.log("已就绪", ids.join(", "), "· " + cfg.PUBLIC_URL + "/org/" + org.id + "?tab=knowledge");
+  const link = cfg.PUBLIC_URL + "/org/" + org.id + "?tab=knowledge";
+  if (ids.length) console.log("已就绪", ids.join(", "), "· " + link);
+  if (official.size) console.log("请在管理中心审阅官网图文并确认安装", link);
+  for (const [source, basis] of official) {
+    const item = (await api(path)).official?.find(s => s.id === source);
+    if (!item) fail("当前服务不支持官网图文，请升级后重试");
+    if (item.review) {
+      if (item.review.basis !== basis) fail(source + " 已有其他授权记录的待审版本，请先在管理中心处理");
+      console.log(source, "已有待审版本", item.review.digest);
+      continue;
+    }
+    console.log(source, "正在从官网下载并转换图文");
+    const { job } = await api(path, { action: "prepare", authorized: true, source, basis, revision: item.revision });
+    for (;;) {
+      await sleep(2000);
+      const result = await api(path);
+      if (result.job?.started !== job.started || result.job.source !== source) fail("任务已中断，请检查管理中心");
+      if (result.job.state === "failed") {
+        console.error(source, "下载或转换失败，请检查官网访问及内容版本");
+        process.exitCode = 1;
+        break;
+      }
+      if (result.job.state === "done") {
+        const review = result.official.find(s => s.id === source)?.review;
+        if (!review) fail("请在管理中心核对待审版本");
+        console.log(source, "待审核，尚未安装", review.digest);
+        break;
+      }
+    }
+  }
 }
 
 setup().catch(() => fail("无法完成知识包安装，请检查运行配置和应用服务后重试"));
