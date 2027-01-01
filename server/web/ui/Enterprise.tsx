@@ -1,3 +1,4 @@
+import { KNOWLEDGE_ID } from "../../src/org/model";
 import { compareNames, isReadme } from "../lib/libraryOrder";
 import { OriginStatus } from "./OriginStatus";
 import { TeamPins } from "./TeamPins";
@@ -316,7 +317,8 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const located = useContext(LocatedDocument);
   const activeId = located ?? (current ? query.get("item") ?? undefined : undefined);
   const folderKey="space/"+org+"/"+s.id;
-  const [expanded]=useLibraryFolder(folderKey,current);
+  const initiallyOpen=current && (org!==KNOWLEDGE_ID || !!activeId || tab!=="files" || query.get("tab")==="directory");
+  const [expanded]=useLibraryFolder(folderKey,initiallyOpen);
   const base="/o/"+org+"/spaces/"+s.id;
   useEffect(()=>{
     if(!expanded){list([]);warn("");return;}
@@ -370,7 +372,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
         {docs.sort(compareFiles).map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
       </TagFolder>):null;
   }
-  return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
+  return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={initiallyOpen}>
     {tab==="files" && link("README.md",items.find(x=>x.home))}
     {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
       .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
