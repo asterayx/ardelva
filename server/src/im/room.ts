@@ -1,5 +1,6 @@
 // 单个 IM 会话（1:1 私聊 / 群聊 / 部门群）的 Durable Object：消息、成员可见水位、附件与单会话检索的唯一权威来源（SSOT）。
 // 严格遵循隐私铁律：任何读取消息、搜索、下载附件的接口均校验调用方在 room_members 中，组织管理员无隐含旁路读权。
+import { mayContact, type Communication } from "./communication";
 import { DurableObject } from "../platform/objects";
 import type { Env, Provider } from "../types";
 import { configureNetGuard } from "../netguard";
@@ -215,6 +216,7 @@ function detectClientPlatform(req: Request, requestedPlatform: unknown): ImClien
 }
 
 export interface OrgAccessResult {
+  communication?: Communication;
   active: boolean;
   role: string | null;
   memberEpoch?: number;
@@ -3037,6 +3039,25 @@ export class ImRoom extends DurableObject<Env> {
     const seg = sub.split("/").filter(Boolean).map(decodeURIComponent);
     const m = req.method;
 
+    // Recheck on writes, including rooms opened before a policy change or a revocation.
+    // Reading history, recalling a message, declining and hanging up remain available.
+    const rules=access.communication;
+    const peers=()=>this.allMembers().filter(row=>row.actor_id!==meActor);
+    if (this.kind==="dm" && m!=="GET" && (seg[0]==="files" ||
+        (seg[0]==="messages" && seg[2]!=="recall")) &&
+        peers().some(row=>!mayContact(rules,caller.userId,row.actor_id,"directMessages")))
+      return fail("组织限制此联系，请在通讯录查看授权",403);
+    const mayCall=(policy:Communication|undefined)=>!!policy && policy.policy.calls!=="off" &&
+      (this.kind!=="dm" || peers().every(row=>isBotActor(row.actor_id) ||
+          mayContact(policy,caller.userId,row.actor_id,"calls")));
+    if (seg[0]==="meetings" && m==="POST" && (seg.length===1 ||
+        (seg.length===3 && ["join","answer-ticket"].includes(seg[2])))) {
+      if (!rules || rules.policy.calls==="off") return fail("组织已禁用音视频通话",403);
+      // A group huddle is opt-in and never rings other members. Direct calls need a bilateral grant.
+      if (!mayCall(rules))
+        return fail("组织限制此联系，请在通讯录查看授权",403);
+    }
+
     // GET /state：获取会话详情、成员与最近消息
     if ((seg.length === 0 || (seg.length === 1 && seg[0] === "state")) && m === "GET") {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 50)));
@@ -3660,6 +3681,8 @@ export class ImRoom extends DurableObject<Env> {
       const rawActorIds: string[] = Array.isArray(b.actorIds)
         ? [...new Set<string>(b.actorIds.map((x: unknown) => String(x)).filter(Boolean))]
         : [];
+      if ([...userIds.map(userActor),...rawActorIds].some(id=>!mayContact(rules,caller.userId,id,"directMessages")))
+        return fail("组织限制此联系，请在通讯录查看授权",403);
       if (this.kind === "dept" && userIds.length > 0) {
         return fail("部门群人类成员随部门自动同步，仅支持邀请助手加入", 400);
       }
@@ -3899,7 +3922,7 @@ export class ImRoom extends DurableObject<Env> {
       const curMember = this.getMember(meActor);
       const recheckEpoch = recheck ? (recheck.memberEpoch ?? recheck.members[caller.userId]?.memberEpoch ?? 1) : 0;
       const staleTenure = this.kind !== "dm" && curMember && (curMember.member_epoch ?? 0) > 0 && recheckEpoch > (curMember.member_epoch ?? 0);
-      if (!recheck?.active || !curMember || staleTenure) {
+      if (!recheck?.active || !curMember || staleTenure || !mayCall(recheck.communication)) {
         return fail("成员资格已变更，无法加入通话", 403);
       }
       const refreshed = this.meetingById(meetingId);

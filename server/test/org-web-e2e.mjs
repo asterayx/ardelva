@@ -173,11 +173,37 @@ try {
     id: crypto.randomUUID().toUpperCase(), name:"目录验证", model:"demo", baseURL:"https://gateway.invalid/v1",
     format:"openai", stream:true, maxTokens:1000, extraHeaders:"", authStyle:"bearer", effort:"",
   };
-  await dev.api("POST",configPath + "/ops", { baseRev:saved.rev, ops:[{op:"put",coll:"providers",item:provider}] });
+  // Simulate the deployment catalog only. Persist both providers and the selection on the test server.
+  const local = {...provider,id:crypto.randomUUID().toUpperCase(),name:"本机测试",model:"local-chat"};
+  await dev.api("POST",configPath + "/ops", {baseRev:saved.rev,ops:[
+    {op:"put",coll:"providers",item:provider}, {op:"put",coll:"providers",item:local},
+    {op:"select",providerID:provider.id},
+  ]});
+  const orgState = await dev.api("GET",configPath);
+  orgState.localCatalog = {chat:[{name:local.name,model:local.model,baseURL:local.baseURL}],services:[]};
+  await page.route("**/api"+configPath,route=>route.fulfill({json:orgState}),{times:1});
   await tab("模型和服务");
   await page.locator("h2", { hasText: "模型服务商" }).first().waitFor();
   await page.getByText(/每项能力仅在首选方未配置时使用另一方/).waitFor();
-  await page.locator(".row").filter({hasText:"目录验证"}).getByTitle("编辑").click();
+  const providers = page.locator(".section").filter({has:page.getByRole("heading",{name:"模型服务商",exact:true})}).last();
+  await providers.getByRole("button",{name:"添加",exact:true}).click();
+  const denied = page.getByRole("dialog").locator(".row-button:disabled").first();
+  await denied.getByText("部署策略未允许此服务商").waitFor();
+  const background = await denied.evaluate(el=>getComputedStyle(el).backgroundColor);
+  await denied.hover();
+  assert.equal(await denied.evaluate(el=>getComputedStyle(el).cursor),"default");
+  assert.equal(await denied.evaluate(el=>getComputedStyle(el).backgroundColor),background);
+  await page.keyboard.press("Escape");
+  const localRow = providers.locator(".row",{hasText:local.name});
+  await localRow.getByText("服务器本机",{exact:true}).waitFor();
+  assert.equal(await localRow.getByText("无 API Key").count(),0);
+  // An unlisted model on the same URL still requires its own API key.
+  const customRow = providers.locator(".row",{hasText:provider.name});
+  await customRow.getByTitle("请先为该模型配置 API Key").waitFor();
+  await localRow.getByTitle("设为当前模型").click();
+  await localRow.locator('.radio[aria-pressed="true"]').waitFor();
+  assert.equal((await dev.api("GET",configPath)).config.selectedProviderID,local.id);
+  await customRow.getByTitle("编辑").click();
   const dialog = page.getByRole("dialog");
   await page.route("**/api"+configPath+"/models", route=>route.fulfill({json:{models:["demo","next"]}}));
   await click("从服务器获取模型列表");
@@ -212,11 +238,24 @@ try {
   assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).configured, false);
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
+  // No contact code or request is needed when the roster is public and neither mode requires consent.
+  const orgPath=configPath.replace("/config","");
+  await dev.api("PUT",orgPath+"/policies",{directory:"all",directMessages:"off",calls:"allow"});
+  const readContacts=page.waitForResponse(r=>r.url().endsWith(orgPath+"/contacts") && r.ok());
+  await page.goto(dev.base+orgPath.replace("/o/","/team/")+"/contacts");
+  await readContacts;
+  await page.getByPlaceholder("搜索同事、部门或助手").waitFor();
+  assert.equal(await page.locator('section[aria-label="联系申请"]').count(),0);
+  await dev.api("PUT",orgPath+"/policies",{directMessages:"allow"});
   // The work account is verified in a separate popup. A personal token remains
   // the identity used for membership and for the read-only knowledge library.
   await page.goto(dev.base + "/settings#org");
   await click("Ardelva Community");
   await page.getByRole("dialog").getByRole("button",{name:"创建",exact:true}).click();
+  await tab("模型和服务");
+  await tab("管理中心");
+  await page.getByRole("progressbar",{name:"索引覆盖率"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"重建知识索引"}).count(),0);
   await tab("模型和服务");
   const sources=page.locator("section").filter({has:page.getByRole("heading",{name:"社区服务来源"})}).last();
   await sources.getByLabel("对话模型",{exact:true}).waitFor();
@@ -251,6 +290,17 @@ try {
   await page.reload();
   await tab("模型和服务");
   await sources.locator(".row",{hasText:"对话模型"}).getByText("已被组织策略停用").waitFor();
+  await tab("设置");
+  const visibility=page.getByLabel("通讯录可见性",{exact:true});
+  assert.equal(await visibility.inputValue(),"private");
+  assert.equal(await page.getByLabel("私聊",{exact:true}).inputValue(),"consent");
+  assert.equal(await page.getByLabel("音视频通话",{exact:true}).inputValue(),"consent");
+  for (const value of ["lookup","private"]) {
+    const saved=page.waitForResponse(r=>r.url().endsWith("/policies") && r.request().method()==="PUT");
+    await visibility.selectOption(value);
+    assert.ok((await saved).ok());
+    await page.locator('select[aria-label="通讯录可见性"]:enabled option[value="'+value+'"]:checked').waitFor({state:"attached"});
+  }
   await tab("邀请");
   const libraryId = new URL(page.url()).pathname.split("/").pop();
   const communityPage = await browser.newPage({locale:"zh-CN", viewport:{width:390,height:844}});
@@ -287,6 +337,35 @@ try {
   await communityPage.getByText(/Ardelva Knowledge 使用指南/).first().click();
   await communityPage.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
   assert.equal(await communityPage.getByRole("button",{name:"新建空间"}).count(),0);
+  await communityPage.goto(dev.base+"/team/"+libraryId+"/contacts");
+  const requests=communityPage.locator('section[aria-label="联系申请"]');
+  await requests.getByRole("button",{name:"生成联系码"}).click();
+  const query=await requests.getByLabel("我的联系码").inputValue();
+  assert.ok(query);
+  assert.ok(await communityPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  const endpoint="/o/"+libraryId+"/contacts";
+  await dev.api("POST",endpoint,{action:"request",kind:"directMessages",query});
+  await requests.getByRole("button",{name:"刷新联系申请"}).click();
+  await requests.getByRole("button",{name:"同意",exact:true}).click();
+  await requests.getByRole("button",{name:"发消息",exact:true}).waitFor();
+  await requests.getByRole("button",{name:"申请通话"}).waitFor();
+  assert.equal(await requests.getByRole("button",{name:"语音通话"}).count(),0);
+  const contact=(await dev.api("GET",endpoint)).contacts[0];
+  const dmPath="/o/"+libraryId+"/im/channels";
+  const dm=(await dev.api("POST",dmPath,{kind:"dm",peerUserId:contact.userId})).channel;
+  await dev.api("POST",dmPath+"/"+dm.id+"/messages",{content:"名片权限测试",clientMsgId:"contact-card-one"});
+  await requests.getByRole("button",{name:"撤销授权"}).click();
+  await requests.getByRole("button",{name:"允许再次申请"}).waitFor();
+  assert.equal((await dev.api("GET",endpoint)).contacts.length,0);
+  await communityPage.goto(dev.base+"/team/"+libraryId+"/c/"+dm.id);
+  await communityPage.locator(".team-msg-avatar").first().click();
+  const card=communityPage.getByRole("dialog",{name:"成员名片"});
+  await card.getByText("请在通讯录中输入对方的联系码发起申请。").waitFor();
+  assert.equal(await card.getByRole("button",{name:/申请通话|申请私聊/}).count(),0);
+  await communityPage.goto(dev.base+"/org/"+libraryId+"?tab=overview");
+  await communityPage.locator(".org-tabs").waitFor();
+  assert.equal(await communityPage.locator(".ent-index").count(),0);
+  assert.equal(await communityPage.locator(".org-tabs").getByText("管理中心").count(),0);
   await communityPage.goto(dev.base+"/settings#org");
   await communityPage.locator('a[href="/org/'+libraryId+'"]').first().waitFor();
   assert.equal(await joinCommunity.count(),0);
