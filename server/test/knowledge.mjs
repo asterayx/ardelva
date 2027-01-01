@@ -357,6 +357,16 @@ if (process.env.SELFHOST_SANDBOX_IMAGE) {
     assert.ok((await call("a", "write", file, "样例")).ok);
     assert.equal(await (await call("a", "read", file)).text(), "样例");
     assert.deepEqual(await (await call("b", "list", "/workspace/input")).json(), []);
+    // The full image runs as an unprivileged user even when the build host has umask 0077.
+    const smoke = await call("a", "run", "", [
+      "import os, pathlib",
+      "if os.environ.get('PLAYWRIGHT_BROWSERS_PATH'):",
+      "    import pandas, openpyxl, matplotlib, pymupdf",
+      "    assert pathlib.Path('/opt/print-web/index.html').read_bytes()",
+      "    assert pandas.Series([225, 100]).mul(89).div(100).tolist() == [200.25, 89.0]",
+    ].join("\n"), 60);
+    const report = await smoke.json();
+    assert.equal(report.exitCode, 0, report.stderr);
     const run = await call("a", "run", "", "import time; time.sleep(5)", 1);
     assert.equal((await run.json()).timedOut, true);
     assert.equal((await call("a", "read", file)).status, 410);
