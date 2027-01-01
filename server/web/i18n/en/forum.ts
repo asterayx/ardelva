@@ -1,4 +1,6 @@
 export const forum: Record<string,string> = {
+  "创建论坛版块": "Create forum board",
+  "更改论坛开关": "Change forum availability",
   "团队导航": "Team navigation",
   "论坛": "Forum",
   "刷新论坛": "Refresh forum",
