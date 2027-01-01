@@ -9,6 +9,7 @@ import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, 
 import { APIError, api, apiResponse, auth, saveBlob } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
 import { canInviteAs, isAdmin, KNOWLEDGE_ID, COMMUNITY_NAME, communityRoles, type CommunityModes, MAX_MEMBERS } from "../../src/org/model";
+import { serviceCategory } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm, askConfirm } from "./common";
@@ -498,13 +499,24 @@ function ConfigTab({ info }: { info: OrgInfo }) {
   const {busy, error, act} = useAct();
   const apply = useCallback(async (ops: Record<string, unknown>[], secrets?: Record<string, string>, modes?: Partial<CommunityModes>) => {
     if (!state) return;
-    try { setData(await Orgs.configOps(info.id, state.rev, ops, secrets, modes)); }
-    catch (e) {
-      if (e instanceof APIError && e.status === 409) { toast(errorText(e)); setData(null); load(); }
+    try {
+      setData(await Orgs.configOps(info.id, state.rev, ops, secrets, modes));
+      if (modes) toast(t("已保存"));
+    } catch (e) {
+      if (e instanceof APIError && e.status === 409) {
+        toast(errorText(e));
+        setData(null);
+        load();
+        if (modes) return;
+      }
       throw e;
     }
   }, [info.id, state, load, setData]);
   const community=state?.community;
+  const blocked = new Set(state?.blocked);
+  const customBlocked = (role: keyof CommunityModes) => role === "chat"
+    ? state?.config.providers.some(p => blocked.has("providers." + p.id))
+    : state?.config.services.some(s => serviceCategory[s.kind] === role && blocked.has("services." + s.id));
   const labels={chat:t("对话模型"),embedding:t("向量化"),rerank:t("重排"),speech:t("语音识别"),search:t("网页搜索"),extract:t("网页提取")};
   return (
     <>
@@ -514,7 +526,7 @@ function ConfigTab({ info }: { info: OrgInfo }) {
         <div className="list">
           {communityRoles.map(role=>{
             const mode=community.modes[role];
-            const source=mode==="off" ? t("禁用") : mode==="custom" ? community.custom[role] ?? t("请在下方添加独立配置")
+            const source=mode==="off" ? t("禁用") : mode==="custom" ? community.custom[role] ?? (customBlocked(role) ? t("已被组织策略停用") : t("请在下方添加独立配置"))
               : community.blocked.includes(role) ? t("已被组织策略停用") : community.names[role] ?? t("服务器未配置");
             return <label className="row" key={role} style={{alignItems:"center",flexWrap:"wrap"}}>
               <span className="row-main">
@@ -524,7 +536,7 @@ function ConfigTab({ info }: { info: OrgInfo }) {
               <select className="select" style={{width:"auto",flex:"none"}} aria-label={labels[role]} value={mode} disabled={busy}
                 onChange={e=>{
                   const choice=e.target.value;
-                  void act(async()=>{await apply([],undefined,{[role]:choice});toast(t("已保存"));});
+                  void act(() => apply([], undefined, { [role]: choice }));
                 }}>
                 <option value="server">{t("跟随服务器")}</option>
                 <option value="custom">{t("独立配置")}</option>

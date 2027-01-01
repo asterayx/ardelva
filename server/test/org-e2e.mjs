@@ -666,10 +666,18 @@ async function separateRound() {
   llmAuth.length=0;
   await bob.ok("POST",queryPath,question);
   assert.deepEqual(llmAuth,["Bearer deployment-test-key"]);
-  await founder.ok("POST",configPath,{baseRev:0,modes:{chat:"off"}});
+  const serviceAudit = async () => (await founder.ok("GET",K+"/audit?limit=100"))
+    .filter(a => ["policy.change","config.change"].includes(a.action));
+  const disabled = await founder.ok("POST",configPath,{baseRev:0,modes:{chat:"off",search:"server"}});
+  const repeated = await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"off"}});
+  assert.deepEqual(repeated, disabled);
+  assert.deepEqual((await serviceAudit()).map(a=>[a.action,a.detail]), [["policy.change","chat: server → off"]]);
   assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"server"}})).status,409);
   assert.equal((await bob.no("POST",queryPath,question)).status,409);
   await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"custom"},...setProvider("curated")});
+  const audit = await serviceAudit();
+  assert.equal(audit.filter(a=>a.action==="config.change").length,1);
+  assert.ok(audit.some(a=>a.action==="policy.change" && a.detail==="chat: off → custom"));
   llmAuth.length=0;
   const answer=await bob.ok("POST",queryPath,question);
   assert.deepEqual(llmAuth,["Bearer curated"],JSON.stringify(answer));

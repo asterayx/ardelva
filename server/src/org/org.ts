@@ -59,7 +59,7 @@ import { knowledgeAdmin, reservedName, seedKnowledge } from "./knowledgeOrg";
 import { SecretBox } from "../secure";
 import { randomToken, sha256 } from "../oidc";
 import {
-  canInviteAs, emptyOrgConfig, isAdmin, KNOWLEDGE_ID, KNOWLEDGE_NAME, COMMUNITY_NAME, type CommunityModes, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
+  canInviteAs, emptyOrgConfig, isAdmin, KNOWLEDGE_ID, KNOWLEDGE_NAME, COMMUNITY_NAME, communityRoles, type CommunityModes, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
   type AuditEntry, type OrgConfig, type OrgGroup, type OrgInfo, type OrgInvite, type OrgInviteLink, type OrgMember,
   type OrgOverlayEntry, type OrgPolicies, type OrgRole, type UsageReport,
 } from "./model";
@@ -219,26 +219,42 @@ export class Org extends DurableObject<Env> {
   // with new bindings also rebuilds its effective routes on initialization.
   refreshDefaults() {
     if (this.id !== KNOWLEDGE_ID) return;
-    const previous=this.kv("community.defaults");
-    const next=communityDefaults(this.env,previous ?? undefined);
-    this.community=next;
-    this.ctx.storage.transactionSync(()=>{
-      if (this.name===KNOWLEDGE_NAME) this.setKV("name",COMMUNITY_NAME);
-      if (!this.kv("community.modes"))
-        this.setKV("community.modes", JSON.stringify(initialModes(this.storedConfig())));
-      if (previous!==next.stamp) {
-        this.setKV("community.defaults",next.stamp);
-        if (previous) this.setKV("configRev",String(Number(this.kv("configRev") ?? 0)+1));
-      }
-      this.index?.configure();
-    });
-    if (this.index) this.ctx.waitUntil(this.scheduleMaintenance());
+    this.initKnowledge();
+    this.ctx.waitUntil(this.scheduleMaintenance());
   }
 
-  private initKnowledge() {
-    if (this.id===KNOWLEDGE_ID) this.refreshDefaults();
-    this.index ??= new KnowledgeIndex(this.ctx.storage,
-      () => retrievalService(this.asUserConfig(this.config()), "embedding"), k => this.readSecret(k));
+  private loadCommunity() {
+    const previous = this.kv("community.defaults");
+    const next = communityDefaults(this.env, previous ?? undefined);
+    if (this.name === KNOWLEDGE_NAME) this.setKV("name", COMMUNITY_NAME);
+    if (!this.kv("community.modes"))
+      this.setKV("community.modes", JSON.stringify(initialModes(this.storedConfig())));
+    if (previous !== next.stamp) {
+      this.setKV("community.defaults", next.stamp);
+      if (previous) this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
+    }
+    this.community = next;
+  }
+
+  private initKnowledge(initialize?: () => void) {
+    // Index configuration reads the new routes synchronously. Restore the
+    // previous routes if either index setup or the outer commit fails.
+    const previous = this.community;
+    try {
+      this.index = this.ctx.storage.transactionSync(() => {
+        initialize?.();
+        if (this.id === KNOWLEDGE_ID) this.loadCommunity();
+        if (this.index) {
+          this.index.configure();
+          return this.index;
+        }
+        return new KnowledgeIndex(this.ctx.storage,
+          () => retrievalService(this.asUserConfig(this.config()), "embedding"), k => this.readSecret(k));
+      });
+    } catch (error) {
+      this.community = previous;
+      throw error;
+    }
   }
 
   private ensureLibrary(owner: string) {
@@ -668,12 +684,15 @@ export class Org extends DurableObject<Env> {
           ? json({ok:true}) : fail("组织已存在", 409);
         if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
         if (b.orgId === KNOWLEDGE_ID && (b.isDefault || b.name !== COMMUNITY_NAME)) return fail("保留组织配置无效",403);
-        this.setKV("id", b.orgId);
-        this.setKV("name", String(b.name ?? "").slice(0, 80));
-        if (b.orgId === KNOWLEDGE_ID) this.initKnowledge();
-        this.setKV("created", String(Date.now()));
-        if (b.isDefault) this.setKV("isDefault", "1");
-        this.setKV("reconciled", String(Date.now()));
+        const initialize = () => {
+          this.setKV("id", b.orgId);
+          this.setKV("name", String(b.name ?? "").slice(0, 80));
+          this.setKV("created", String(Date.now()));
+          if (b.isDefault) this.setKV("isDefault", "1");
+          this.setKV("reconciled", String(Date.now()));
+        };
+        if (b.orgId === KNOWLEDGE_ID) this.initKnowledge(initialize);
+        else this.ctx.storage.transactionSync(initialize);
         this.ctx.waitUntil(this.scheduleMaintenance());
         return json({ ok: true });
       }
@@ -2429,9 +2448,15 @@ export class Org extends DurableObject<Env> {
         if (b.baseRev !== rev) return fail("组织配置已更新，请刷新后重试", 409);
         if (b.ops != null && (!Array.isArray(b.ops) || b.ops.some(o => o?.op === "settings"))) return fail("未知的操作");
         if (b.secrets != null && (typeof b.secrets !== "object" || Array.isArray(b.secrets))) return fail("组织密钥无效");
-        const modes = b.modes!==undefined && this.community ? updateModes(this.modes(),b.modes) : undefined;
+        const current = b.modes !== undefined && this.community ? this.modes() : undefined;
+        const modes = current && updateModes(current, b.modes);
         if (b.modes!==undefined && !modes) return fail("无效请求",400);
         const ops = b.ops ?? [];
+        const modeChanges = current && modes ? communityRoles
+          .filter(role => current[role] !== modes[role])
+          .map(role => `${role}: ${current[role]} → ${modes[role]}`) : [];
+        if (modes && !modeChanges.length && !ops.length && !Object.keys(b.secrets ?? {}).length && !setup)
+          return json(state());
         const before = this.storedConfig();
         for (const op of ops) {
           if (this.community && op?.op==="put" && op.item && (inheritedID(String(op.item.id)) || op.item.serverDefault)) return fail("无效请求",400);
@@ -2455,9 +2480,9 @@ export class Org extends DurableObject<Env> {
         const hasRtcSecret = changes.some(([key, value]) =>
           !!value && key.startsWith("service.") && next.services.some((s) => s.id === key.slice(8) && s.kind === "livekit"),
         );
-        const secretBox = await this.box(hasRtcSecret);
-        const sealed = await Promise.all(changes.map(async ([key, value]) =>
-          [key, value ? await secretBox.seal(value) : null] as const));
+        const secretBox = changes.length ? await this.box(hasRtcSecret) : undefined;
+        const sealed = secretBox ? await Promise.all(changes.map(async ([key, value]) =>
+          [key, value ? await secretBox.seal(value) : null] as const)) : [];
         return this.ctx.storage.transactionSync(() => {
           if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限", 403);
           if (Number(this.kv("configRev") ?? 0) !== rev) return fail("组织配置已更新，请刷新后重试", 409);
@@ -2473,11 +2498,11 @@ export class Org extends DurableObject<Env> {
             for(const doc of setup.docs) this.spaces.run(actor,"POST",["spaces",common,"create"],{kind:doc.kind,title:doc.title,text:doc.text});
             this.audit(actor,"org.initialize",common);
           }
-          if (modes) {
-            this.setKV("community.modes",JSON.stringify(modes));
-            this.audit(actor,"policy.change",null,JSON.stringify(b.modes));
+          if (modes && modeChanges.length) {
+            this.setKV("community.modes", JSON.stringify(modes));
+            this.audit(actor, "policy.change", null, modeChanges.join("；"));
           }
-          this.setKV("config", JSON.stringify(next));
+          if (ops.length) this.setKV("config", JSON.stringify(next));
           for (const k of r.deletedSecrets) this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
           for (const [k, value] of sealed) {
             if (value) this.sql.exec("INSERT OR REPLACE INTO secrets(key, value) VALUES (?, ?)", k, value);
@@ -2486,7 +2511,8 @@ export class Org extends DurableObject<Env> {
           this.decrypting.clear();
           this.setKV("configRev", String(rev + 1));
           this.index?.configure();
-          this.audit(actor, "config.change", null, describeConfigChange(before, next, changes.map(([k]) => k)));
+          if (ops.length || changes.length)
+            this.audit(actor, "config.change", null, describeConfigChange(before, next, changes.map(([k]) => k)));
           this.notifyAll();
           return json(state());
         });

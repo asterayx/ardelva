@@ -229,6 +229,25 @@ try {
   assert.equal(await sources.getByLabel("对话模型",{exact:true}).inputValue(),"custom");
   assert.equal(await sources.getByLabel("重排",{exact:true}).inputValue(),"off");
   assert.equal(await sources.getByLabel("向量化",{exact:true}).inputValue(),"server");
+  const communityConfig = new URL(page.url()).pathname.replace("/org/", "/o/") + "/config";
+  const actual = await dev.api("GET", communityConfig);
+  // Another administrator saves first. A failed selection reloads the real state.
+  await dev.api("POST",communityConfig+"/ops",{baseRev:actual.rev,modes:{speech:"off"}});
+  const conflict = page.waitForResponse(r=>r.url().endsWith("/config/ops") && r.status()===409);
+  await sources.getByLabel("对话模型",{exact:true}).selectOption("off");
+  await conflict;
+  await sources.locator('select[aria-label="语音识别"] option[value="off"]:checked').waitFor({state:"attached"});
+  assert.equal(await sources.getByLabel("对话模型",{exact:true}).inputValue(),"custom");
+  assert.equal(await sources.getByRole("alert").count(),0);
+  await sources.getByText("请在下方添加独立配置").waitFor();
+  // Simulate an existing provider blocked by a stricter deployment policy.
+  const restricted = await dev.api("GET", communityConfig);
+  restricted.config.providers.push(provider);
+  restricted.blocked = ["providers."+provider.id];
+  await page.route("**/api"+communityConfig, route=>route.fulfill({json:restricted}),{times:1});
+  await page.reload();
+  await tab("模型和服务");
+  await sources.locator(".row",{hasText:"对话模型"}).getByText("已被组织策略停用").waitFor();
   await tab("邀请");
   const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
   const google = page.locator("details").filter({has:page.locator("summary",{hasText:"Google Workspace"})});
