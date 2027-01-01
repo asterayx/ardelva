@@ -1,0 +1,20 @@
+{
+  "source": "Chen, D. (2012). Online Retail II. UCI Machine Learning Repository. https://doi.org/10.24432/C5CG6D",
+  "license": "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
+  "count": 1067371,
+  "columns": [
+    {"id":"invoice","name":"Invoice","type":"string"},
+    {"id":"stock","name":"StockCode","type":"string"},
+    {"id":"description","name":"Description","type":"string","nullable":true},
+    {"id":"quantity","name":"Quantity","type":"integer"},
+    {"id":"date","name":"InvoiceDate","type":"datetime"},
+    {"id":"price","name":"Price","type":"decimal","scale":4,"excelNoise":true,"unit":"GBP"},
+    {"id":"customer","name":"Customer ID","type":"string","nullable":true},
+    {"id":"country","name":"Country","type":"string"},
+    {"id":"revenue","name":"Revenue","type":"decimal","scale":4,"multiply":["quantity","price"],"unit":"GBP"},
+    {"id":"rawPrice","name":"Price (XML)","type":"string","original":"price"},
+    {"id":"rawDate","name":"InvoiceDate (XML)","type":"string","original":"date"}
+  ],
+  "indexes":[["customer"],["country","revenue"],["date","revenue"],["revenue"],["stock","revenue"],
+             ["customer","country","revenue"],[{"columnId":"date","bucket":"month"},"revenue"]]
+}

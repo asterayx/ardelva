@@ -6,7 +6,9 @@
 //   SANDBOX_PLATFORM：沙盒镜像的架构（linux/amd64、linux/arm64），默认和本机 Docker 一样
 //   SANDBOX=off：不挂 docker.sock，跳过沙盒部分，并在 wrangler / miniflare 两种运行方式之间切换重启
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
-import { startImapServer, makeMail } from "./imap-fake.mjs";
+import { makeMail } from "./imap-fake.mjs";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -118,11 +120,44 @@ async function waitRunDone(convId, ms) {
 // --network host：workerd 按 127.0.0.1 上映射的端口连沙盒容器，模拟模型、IMAP 也在本机
 const IMAGE = process.env.ARDELVA_IMAGE || "ardelva-server";
 const CONTAINER = "ardelva-selfhost-e2e";
+const imapFixture = fileURLToPath(new URL("./imap-fake.mjs", import.meta.url));
 const docker = (args) => spawnSync("docker", args, { encoding: "utf8" });
+
+// 仅测试容器里的进程监听标准邮件端口。宿主机的 runner 不需要低端口权限。
+// stdin 随测试退出而关闭，容器停止时也会清理模拟服务。
+async function startContainerImap(box) {
+  const port = 993;
+  const p = spawn("docker", ["exec", "-i", CONTAINER, "node", "--input-type=module", "-e", `
+    import { startImapServer } from "/tmp/imap-fake.mjs";
+    const server = await startImapServer(JSON.parse(process.argv[1]), Number(process.argv[2]));
+    process.stdin.on("end", server.close).resume();
+    process.stdout.write("1");
+  `, JSON.stringify(box), String(port)]);
+  let stderr = "";
+  p.stderr.on("data", (chunk) => (stderr += chunk));
+  const closed = once(p, "close");
+  try {
+    const [ready] = await Promise.race([
+      once(p.stdout, "data", { signal: AbortSignal.timeout(15000) }),
+      closed.then(([code]) => { throw new Error(`模拟 IMAP 启动失败 (${code}): ${stderr}`); }),
+    ]);
+    assert.equal(ready.toString(), "1");
+  } catch (error) {
+    p.stdin.end();
+    throw error;
+  }
+  return { port, async close() {
+    p.stdin.end();
+    const [code] = await closed;
+    assert.equal(code, 0, stderr);
+  } };
+}
+
 function startServer(dataDir, runtime = "") {
   docker(["rm", "-f", CONTAINER]);
   let out = "";
   const args = ["run", "--rm", "--name", CONTAINER, "--network", "host", "-v", `${dataDir}:/data`,
+    "-v", `${imapFixture}:/tmp/imap-fake.mjs:ro`,
     "-e", `PORT=${PORT}`, "-e", "X_LOCAL_OBSERVABILITY=false", "-e", `SANDBOX=${withSandbox ? "on" : "off"}`];
   if (runtime) args.push("-e", `SELFHOST_RUNTIME=${runtime}`);
   if (process.env.SANDBOX_PLATFORM) args.push("-e", `SANDBOX_PLATFORM=${process.env.SANDBOX_PLATFORM}`);
@@ -289,7 +324,7 @@ async function main() {
       { uid: 1, date: Date.now(), raw: makeMail({ from: "王经理 <wang@client.example>", subject: "询价", body: "请给 50 套设备报价，谢谢。", messageId: "<q1@client.example>" }) },
       { uid: 2, date: Date.now(), raw: makeMail({ from: "news@shop.example", subject: "本周特惠", body: "全场五折", messageId: "<n1@shop.example>", headers: "List-Unsubscribe: <mailto:u@shop.example>" }) },
     ] };
-    const imap = await startImapServer(box);
+    const imap = await startContainerImap(box);
     try {
       const bad = await api("POST", "/api/mail/accounts", { host: "127.0.0.1", port: imap.port, username: "me@example.com", password: "wrong" });
       assert.equal(bad.status, 400, JSON.stringify(bad.data));
@@ -305,7 +340,7 @@ async function main() {
       assert.equal(setup.accounts.length, 1);
       assert.equal(setup.accounts[0].error, null);
       log("mail ok:", setup.log.map((l) => `${l.subject}→${l.verdict}`).join("，"));
-    } finally { imap.close(); }
+    } finally { await imap.close(); }
 
     // 沙盒：run_python 用 matplotlib 画 SVG，文件存进本地存储，能下载
     let svgKey = null;
@@ -317,8 +352,12 @@ async function main() {
       assert.ok(tool, "应有工具结果：" + JSON.stringify(c2.messages.map((m) => [m.role, m.text?.slice(0, 200)])));
       assert.ok(!tool.isError, "run_python 出错：" + tool.text);
       assert.match(tool.text, /退出码：0/);
-      const f = tool.files?.find((x) => x.filename === "chart.svg");
-      assert.ok(f, "应生成 chart.svg：" + tool.text);
+      // 同名文件只在最终回复中交付最新版，工具消息仅记录执行结果。
+      assert.ok(c2.messages.slice(0, -1).every((m) => !m.files?.length));
+      const reply = c2.messages.at(-1);
+      assert.equal(reply.role, "assistant");
+      assert.deepEqual(reply.files?.map((x) => x.filename), ["chart.svg"], "应交付 chart.svg：" + tool.text);
+      const [f] = reply.files;
       svgKey = f.remoteKey;
       const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
       assert.equal(blob.status, 200);

@@ -38,6 +38,7 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  analyticalRevision?:string;
   icon?: string | null;
   pinned?: boolean;
   builtinSkill?: { id: string; lang: "zh" | "en" };
@@ -127,6 +128,7 @@ export interface SheetCursor {
   seq: number;
 }
 export interface Sheet {
+  analytics?:{revision:string;source:string;after?:unknown};
   presentation?:Presentation;
   cursor: SheetCursor;
   total: number;

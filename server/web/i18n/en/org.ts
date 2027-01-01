@@ -199,6 +199,7 @@ export const org: Record<string, string> = {
   "重试知识索引": "Retry index",
   "助理检索组织知识": "Assistant searched organization knowledge",
   "检索空间知识": "Search space knowledge",
+  "发布表格快照": "Publish table snapshot",
   "管理员查看内容": "Admin viewed content",
   "移动空间": "Move space",
   "移交空间": "Transfer space",

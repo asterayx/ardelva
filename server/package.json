@@ -35,6 +35,8 @@
     "embed:build": "vite build -c vite.embed.config.ts",
     "test:recovery": "node test/ssot-recovery.mjs && node test/recovery-e2e.mjs && RECOVERY_STORAGE=server node test/recovery-e2e.mjs",
     "test:team-soak": "node test/team-soak.mjs",
+    "test:analytics": "python3 -B test/analytics-unit.py && node test/analytics.mjs",
+    "test:analytics-load": "ROWS=1200000 node test/analytics.mjs",
     "test:team-host": "TEAM_HOST=selfhost CRM_LOAD=1 node test/team-crm.mjs",
     "test:models": "node --use-env-proxy test/live-models.mjs",
     "test:memory-voice-live": "node --use-env-proxy --import tsx test/live-memory-voice.mjs",

@@ -622,6 +622,7 @@ export function UsageTab({ info }: { info: OrgInfo }) {
 }
 
 const ACTIONS: Record<string, string> = {
+  "space.table.publish": "发布表格快照",
   "space.cell": "修改单元格", "space.batch": "批量修改", "space.append": "批量新增",
   "space.addRow": "添加记录", "space.deleteRow": "删除记录", "space.restoreRow": "恢复记录",
   "space.review": "评论", "space.resolveReview": "已解决", "space.propose": "建议修改",

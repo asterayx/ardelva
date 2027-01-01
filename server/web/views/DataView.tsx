@@ -42,6 +42,7 @@ export function DataView({ source, delay = 0, copy, network }: { source: string;
     {error ? <div className="todo-err" role="alert">{error}{!parsed.error && <button onClick={() => setRetry(x => x + 1)}>{t('重试')}</button>}</div>
       : !data ? <div className="muted">{t('正在载入…')}</div>
       : data.data.kind === 'rows' ? (data.data.rows.length ? renderers.rows(data.data, !!network) : <div className="muted">{t('没有符合条件的行')}</div>) : renderers.aggregate(data.data)}
+    {data?.source.revision && <small title={data.source.revision}>{data.source.origin} · {data.source.revision.slice(0,12)} {data.warnings.join(" ")}</small>}
     {data?.page && <div className="data-view-pages">
       <button disabled={!offset} onClick={() => setPage({ source, version, offset: Math.max(0, offset - data.page!.size) })}>{t('上一页')}</button>
       <span>{t('共 {n} 行', { n: data.page.total })}</span>

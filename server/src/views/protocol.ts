@@ -35,7 +35,7 @@ export interface ChartData {
 export type RowsData = { kind: 'rows'; columns: Column[]; rows: RowOut[]; total: number };
 export interface ViewResultV1 {
   version: 1;
-  source: { table: { id: string; name: string }; view: { id: string; name: string } | null };
+  source: { revision?:string; origin?:string; table: { id: string; name: string }; view: { id: string; name: string } | null };
   data: RowsData | { kind: 'aggregate'; chart: ChartData };
   page: { offset: number; size: number; total: number; hasMore: boolean } | null;
   dependencies: { tablesSeq: number };

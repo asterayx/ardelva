@@ -148,12 +148,13 @@ export function fakeConnector(box, opened = []) {
 
 /** 端到端测试：在本机端口上跑（明文，只给 localhost 用） */
 export function startImapServer(box, port = 0) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const srv = net.createServer((sock) => {
       const session = imapSession(box, (b) => sock.write(b));
       sock.on("data", (d) => { if (session.receive(d) === "close") sock.end(); });
       sock.on("error", () => undefined);
     });
+    srv.once("error", reject);
     srv.listen(port, "127.0.0.1", () => resolve({ port: srv.address().port, close: () => srv.close() }));
   });
 }

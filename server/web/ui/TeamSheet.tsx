@@ -1,3 +1,4 @@
+import { AnalyticsSheet,type AnalysisPage } from "./AnalyticsSheet";
 import {paintStyle,useTablePaint} from "./TablePaint";
 import { SheetMembers } from "./MemberTree";
 import {TableGrid, useGridDensity} from "./TableGrid";
@@ -49,7 +50,7 @@ type Props = {
   counter: number;
   native: boolean;
 };
-type PageOptions = { query: string; offset: number; sort: string; desc: boolean; view: string };
+type PageOptions = AnalysisPage;
 type Change =
   | Sheet
   | { unchanged: true; cursor: Sheet["cursor"] }
@@ -65,13 +66,25 @@ function reconcile(prev: Sheet | undefined, d: Change): Sheet {
     changes: [...d.changes, ...prev!.changes].slice(0, 100),
   };
 }
+const initialPage: PageOptions = { query: "", offset: 0, sort: "", desc: false, view: "" };
+
 export function TeamSheet(props: Props) {
+  const { base, item, s } = props;
+  // A snapshot cursor and filter form are scoped to exactly one access context.
+  // Collaborative sheets keep their existing draft lifetime.
+  const scope = item.analyticalRevision
+    ? JSON.stringify([base, item.id, s.actor, s.role, s.version, item.documentRole, item.rev, item.analyticalRevision])
+    : "collaborative";
+  return <SheetSession key={scope} {...props} />;
+}
+
+function SheetSession(props: Props) {
   const { base, item, s, counter } = props;
   const [draft, setDraft] = useState<Draft>();
   const [page, show] = useState<Sheet>();
-  const [params, change] = useState<PageOptions>({ query: "", offset: 0, sort: "", desc: false, view: "" });
+  const [params, change] = useState<PageOptions>(initialPage);
   const [refresh, reload] = useState(0);
-  const [error, fail] = useState("");
+  const [error, fail] = useState<{ message: string; invalidFilter: boolean }>();
   const [loading, load] = useState(false);
   const [rev, remember] = useState("");
   const identity = [base, item.id, s.actor, s.role, s.version, item.rev].join(":");
@@ -87,14 +100,23 @@ export function TeamSheet(props: Props) {
         last.current = { page: next, identity };
         show(next);
         remember(identity);
-        fail("");
-        if (params.offset === 20000) change({ ...params, offset: next.offset });
+        fail(undefined);
+        if (!next.analytics && params.offset === 20000) change({ ...params, offset: next.offset });
         else if (!prev && next.view && !params.query) change({ ...params, query: next.view });
       })
       .catch((e) => {
         if (!c.signal.aborted) {
-          fail(errorText(e));
-          if (e instanceof APIError && [403, 404].includes(e.status)) {
+          if (item.analyticalRevision && e instanceof APIError && e.status === 409 && params !== initialPage) {
+            last.current = undefined;
+            show(undefined);
+            fail(undefined);
+            change(initialPage);
+            return;
+          }
+          // Keep rejected filters editable, but don't export the previous result as a new one.
+          fail({ message: errorText(e), invalidFilter: !!prev?.analytics && e instanceof APIError && e.status === 400 });
+          if (e instanceof APIError && ([403, 404].includes(e.status) ||
+              (item.analyticalRevision && e.status === 409))) {
             last.current = undefined;
             setDraft(undefined);
             show(undefined);
@@ -106,7 +128,7 @@ export function TeamSheet(props: Props) {
       });
     return () => c.abort();
   }, [params, refresh, counter, identity]);
-  const patch = (options: Partial<PageOptions>) => change((p) => ({ ...p, offset: 0, ...options }));
+  const patch = (options: Partial<PageOptions>) => change((p) => ({ ...p, offset: 0, after: undefined, ...options }));
   const submit: Send = async (op, data) => {
     if (["columns", "addField", "view"].includes(op)) await props.submit(op, data);
     else await api("POST", base + "/" + op + "/" + item.id, data);
@@ -118,13 +140,17 @@ export function TeamSheet(props: Props) {
     <>
       {error && (
         <p className="error-text" role="alert">
-          {error}{" "}
-          <button className="btn sm" onClick={() => reload((r) => r + 1)}>
+          {error.message}{" "}
+          {!error.invalidFilter && <button className="btn sm" onClick={() => {
+            if (item.analyticalRevision) change(initialPage);
+            reload((r) => r + 1);
+          }}>
             {t("重试")}
-          </button>
+          </button>}
         </p>
       )}
       {page && rev === identity ? (
+        page.analytics ? <AnalyticsSheet key={identity} sheet={page} invalidFilter={!!error?.invalidFilter} {...{params,patch,loading}}/> :
         <SheetEditor onDirectorySave={(created)=>{
           last.current=undefined;
           if(created)patch({query:"",view:""});

@@ -121,6 +121,14 @@ try {
     // 检查文章底部的阅读人数、访问次数和社媒图标转发（X / LinkedIn / Telegram / 微信）
     await anon.locator(".link-stats").waitFor();
     assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*1 次访问/s);
+    // The asynchronous Mermaid image moves the footer during a WebKit tap.
+    // Wait for layout, then exercise the real button and share rejection.
+    const waitForArticle = async reader => {
+      const diagram = reader.locator(".link-mermaid img");
+      await diagram.waitFor();
+      await diagram.evaluate(img => img.decode());
+    };
+    await waitForArticle(anon);
     const reshare = anon.locator(".link-reshare");
     await reshare.waitFor();
     assert.match(await reshare.getByRole("link", { name: "X" }).getAttribute("href"), /^https:\/\/x\.com\/intent\/tweet\?/);
@@ -191,6 +199,7 @@ try {
       navigator.share = async (data) => { window.__shared = data; };
     });
     await mobileReader.goto(url);
+    await waitForArticle(mobileReader);
     await mobileReader.locator(".link-reshare").waitFor();
     for (const width of [360, 320]) {
       await mobileReader.setViewportSize({ width, height: 844 });
@@ -220,6 +229,7 @@ try {
       navigator.share = async (data) => { window.__ipadShared = data; };
     });
     await ipadReader.goto(url);
+    await waitForArticle(ipadReader);
     await ipadReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
     assert.equal((await ipadReader.evaluate(() => window.__ipadShared))?.url, url);
     assert.equal(await ipadReader.getByRole("dialog").count(), 0);
@@ -232,7 +242,7 @@ try {
     });
     const failReader = await failCtx.newPage();
     await failReader.addInitScript(() => {
-      navigator.share = async () => { throw new Error("NotAllowedError"); };
+      navigator.share = async () => { window.__shareRejected = true; throw new DOMException("Denied", "NotAllowedError"); };
       Object.defineProperty(navigator, "clipboard", {
         value: { writeText: async () => { throw new Error("Permission denied"); } },
         configurable: true,
@@ -240,7 +250,9 @@ try {
       document.execCommand = () => false;
     });
     await failReader.goto(url);
+    await waitForArticle(failReader);
     await failReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
+    assert.equal(await failReader.evaluate(() => window.__shareRejected), true);
     const failDialog = failReader.getByRole("dialog");
     await failDialog.waitFor();
     assert.equal(await failDialog.getByLabel("分享地址").inputValue(), url);
