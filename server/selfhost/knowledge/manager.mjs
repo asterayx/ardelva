@@ -102,7 +102,10 @@ export function knowledgeManager(data, url, {
       try { body = JSON.parse(raw); } catch { return send(400, {}); }
       const { action, selection } = body ?? {};
       if (extension && body?.source !== undefined) {
-        if ([...jobs.values()].some(j => j.state === "running")) return send(409, { error: "Package operation busy" });
+        // Preview revalidates a single immutable file. It can run while indexing;
+        // all mutations still share the instance-wide writer lock.
+        if (body.action !== "preview" && [...jobs.values()].some(j => j.state === "running"))
+          return send(409, { error: "Package operation busy" });
         return extension.officialRequest({ root, data, org, sources, body, send, headers,
           start(script, input) {
             const job = { action, source: input.source, packs: [], state: "running", started: Date.now() };
