@@ -6,24 +6,9 @@ import sys
 from pathlib import Path
 
 
-def node_orgs(state):
-    # Native Node has one database per object. Walk the authoritative
-    # catalog so a missing Org database cannot look like an empty backup.
-    db = sqlite3.connect((state / 'catalog.db').resolve().as_uri()+'?mode=ro', uri=True)
-    try:
-        db.execute('pragma trusted_schema=off')
-        for (key,) in db.execute("select id from objects where kind='ORG'"):
-            if not re.fullmatch('[a-f0-9]{64}', key):
-                raise ValueError('Invalid Org identifier')
-            yield state / (key + '.db')
-    finally:
-        db.close()
-
-
-def check(state, *, node=False):
+def check(state):
     checked = set()
-    paths = node_orgs(state) if node else state.glob('v3/do/*-Org/*.sqlite')
-    for path in paths:
+    for path in state.glob('v3/do/*-Org/*.sqlite'):
         if path.stem == 'metadata':
             continue
         db = sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)
@@ -56,4 +41,4 @@ def check(state, *, node=False):
 
 
 if __name__ == '__main__':
-    print('Verified analytics snapshots:', check(Path(sys.argv[1]), node=sys.argv[2:] == ['--node']))
+    print('Verified analytics snapshots:', check(Path(sys.argv[1])))

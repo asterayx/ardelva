@@ -6,5 +6,5 @@ stage=$(mktemp -d /data/.restore.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 tar -C "$stage" -xf -
 test -s "$stage/node-v1/catalog.db"
-python3 -I /app/analytics/verify.py "$stage/node-v1" --node
+node /app/verify-volume.mjs "$stage/node-v1" --node
 mv -T "$stage/node-v1" /data/node-v1

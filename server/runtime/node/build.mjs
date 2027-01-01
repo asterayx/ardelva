@@ -31,10 +31,11 @@ for (const file of Object.keys(metafile.inputs)) {
     throw Error("Unexpected Worker dependency: " + file);
 }
 
-copyFileSync("runtime/node/restore-volume.sh", "dist/vps/restore-volume.sh");
+for (const file of ["restore-volume.sh","verify-volume.mjs"])
+  copyFileSync("runtime/node/"+file, "dist/vps/"+file);
 
 // Ship only the private query worker and offline operator scripts. The web
 // build is served from client/ and must never expose these files or data.
 mkdirSync("dist/vps/analytics", { recursive: true });
-for (const file of ["worker.py","query.py","stage.py","verify.py","synthetic.py","retail.py","retail.json"])
+for (const file of ["worker.py","query.py","stage.py","synthetic.py","retail.py","retail.json"])
   copyFileSync("selfhost/analytics/"+file, "dist/vps/analytics/"+file);
