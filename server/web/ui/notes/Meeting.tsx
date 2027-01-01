@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
 import { Captions, CaptionsOff, FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Square, WandSparkles, X } from "lucide-react";
+import { auth } from "../../lib/api";
 import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
 import { lang, t, tx } from "../../lib/i18n";
-import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type EnhancedNote, type Meeting, type MeetingInput } from "../../lib/meetings";
+import { MeetingsAPI, elapsed, meetingOfNote, syncLocalTranscript, useMeetings, useRecorder, type EnhancedNote, type Meeting, type MeetingInput } from "../../lib/meetings";
 import { sha256Hex } from "../../../src/notes/paths";
 import { useStore } from "../../lib/store";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
+import { canShellSystemAudio } from "../../lib/shell";
 import { setPendingCursor, useNoteSettings } from "./Templates";
 import { Modal, errorText } from "../common";
 import type { EditorHandle } from "./NoteEditor";
@@ -107,7 +109,7 @@ export function AgendaPanel({ activeId, skipToday }: { activeId?: string; skipTo
                     <small>{e.allDay ? t("全天") : `${fmtTime(e.start)}–${fmtTime(e.end)}`}{e.location ? ` · ${e.location}` : ""}{live ? ` · ${t("进行中")}` : ""}</small>
                   </div>
                   {m ? (
-                    <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)} title={m.notePath ?? ""}><FileText size={13} />{t("笔记")}</button>
+                    <button className="btn ghost sm" disabled={busy === e.id} onClick={() => void go(e.id, () => openEventNote(e, c))} title={m.notePath ?? ""}><FileText size={13} />{t("笔记")}</button>
                   ) : (
                     <button className={`btn sm ${live ? "primary" : "ghost"}`} disabled={busy === e.id} onClick={() => void go(e.id, () => openEventNote(e, c))}>
                       {busy === e.id ? <Loader2 size={13} className="spin" /> : <NotebookPen size={13} />}{t("记笔记")}
@@ -139,13 +141,14 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
   const [poll, setPoll] = useState(0);
+  const lastLocalDone = useRef(0);
   // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后开始整理
   useEffect(() => {
     if (!m || m.noteId !== note.id || !new URLSearchParams(location.search).has("enhance")) return;
     history.replaceState(history.state, "", location.pathname);
     setEnhancing(true);
   }, [m?.id, note.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setM(listed); }, [listed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setM(listed); lastLocalDone.current = listed?.chunks.done ?? 0; }, [listed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // 录音时的提示（共享里没声音、只录麦克风；麦克风断开了）：显示在笔记上方
   useEffect(() => {
     if (!rec.error || !m || rec.meetingId && rec.meetingId !== m.id) return;
@@ -156,7 +159,14 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   useEffect(() => {
     if (!listed) return;
     let live = true;
-    MeetingsAPI.get(listed.id).then((x) => { if (live) setM(x); }).catch(() => undefined);
+    MeetingsAPI.get(listed.id).then((x) => {
+      if (!live) return;
+      setM(x);
+      if ((x.local || auth.localLibrary) && x.chunks.done > lastLocalDone.current) {
+        lastLocalDone.current = x.chunks.done;
+        void syncLocalTranscript(x).catch(e => { if (live) onError(errorText(e)); });
+      }
+    }).catch(() => undefined);
     return () => { live = false; };
   }, [listed?.id, version, rec.queued, poll]); // eslint-disable-line react-hooks/exhaustive-deps
   // 还有段在转写：隔 10 秒再取一次进度（服务器的变更通知是尽力而为的，连接断过一次就收不到了）
@@ -190,7 +200,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const audioStat = audioUp && <><Loader2 size={12} className="spin" />{audioUp.pct < 1 ? t("正在上传音频 {pct}%", { pct: Math.round(audioUp.pct * 100) }) : t("正在上传音频…")} · </>;
   const mine = !!m && rec.meetingId === m.id;
   const other = rec.meetingId && !mine;
-  const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+  const nativeSysAudio = canShellSystemAudio();
+  const canShare = nativeSysAudio || (typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
   /// 还不是会议：先登记（建转写稿、写进属性），再录音或导入
   const ensure = async (): Promise<Meeting> => {
     if (m) return m;
@@ -215,7 +226,11 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {menu && (
         <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={() => void start(false)}><Mic size={15} /><span><b>{t("只录麦克风")}</b><small>{t("现场开会，或者会议声音从扬声器外放")}</small></span></button>
-          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{nativeSysAudio
+            ? t("直接采集电脑播放的会议声音（腾讯会议、飞书、Zoom 等），无需共享屏幕")
+            : typeof window !== "undefined" && window.ardelvaShell?.platform === "windows"
+              ? t("共享会议所在的整个屏幕，并在弹窗底部勾选「分享系统音频」即可同时录下对方声音")
+              : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
         </div>
       )}
     </div>
@@ -233,6 +248,16 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
     );
   }
   const isTranscript = m.transcriptId === note.id;
+  const openTranscript = async (mt: Meeting) => {
+    if (mt.local || auth.localLibrary) {
+      try {
+        const localTr = await syncLocalTranscript(mt, true);
+        if (localTr) navigate(`/notes/${localTr.id}`);
+      } catch (e) { onError(errorText(e)); }
+      return;
+    }
+    navigate(`/notes/${mt.transcriptId}`);
+  };
   const c = m.chunks;
   // 实时字幕：这个会议单独设过就按它，没设过跟着设置（默认开）；录音中切换马上生效
   const captionsOn = mine ? rec.captionsOn : (m.captions ?? settings.liveCaptions);
@@ -273,7 +298,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       <span className="grow" />
       {isTranscript
         ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>
-        : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />{t("转写稿")}</button>}
+        : m.transcriptPath && <button className="btn ghost sm" onClick={() => void openTranscript(m)}><FileText size={13} />{t("转写稿")}</button>}
       <button className={`icon-btn sm${captionsOn ? " on" : ""}`} aria-pressed={captionsOn} onClick={toggleCaptions}
         aria-label={captionsOn ? t("关闭实时字幕") : t("打开实时字幕")} title={captionsOn ? t("关闭实时字幕") : t("打开实时字幕")}>
         {captionsOn ? <Captions size={14} /> : <CaptionsOff size={14} />}
@@ -326,6 +351,12 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
     setErr(null);
     try {
       await f();
+      if (meeting.local || auth.localLibrary) {
+        const localTr = await syncLocalTranscript(meeting);
+        onClose();
+        if (localTr) navigate(`/notes/${localTr.id}`);
+        return;
+      }
       onClose();
       navigate(`/notes/${meeting.transcriptId}`);
     } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
@@ -349,7 +380,8 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
 // MARK: 整理笔记
 
 function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; editor: () => EditorHandle | null; onClose: () => void }) {
-  const [phase, setPhase] = useState<EnhancePhase | { error: string }>(() => freshPhase());
+  const [phase, setPhase] = useState<EnhancePhase | { error: string; pending?: string }>(() => freshPhase());
+  const [copied, setCopied] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const [, tick] = useState(0);
   const running = !("error" in phase);
@@ -366,6 +398,7 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
+    setCopied(false);
     let p = freshPhase();
     setPhase(p);
     const update = (patch: Partial<EnhancePhase>) => { if (!ac.signal.aborted) setPhase(p = { ...p, ...patch }); };
@@ -403,10 +436,14 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
       const h = editor();
       if (!h || h.view !== view || !view.dom.isConnected || view.state.doc.toString() !== source ||
           result.noteId !== meeting.noteId || result.sourceHash !== hash || !result.content?.trim()) {
-        setPhase({ error: t("整理期间笔记又改过了，请重新生成") });
+        setPhase({
+          error: t("整理期间笔记又改过了，请重新生成"),
+          pending: result.noteId === meeting.noteId && result.content?.trim() ? result.content : undefined,
+        });
         return;
       }
       if (result.content !== source) h.replaceAll(result.content, 0);
+      if (meeting.local || auth.localLibrary) void syncLocalTranscript(meeting).catch(() => undefined);
       void MeetingsAPI.clearEnhance(meeting.id);
       onClose();
     } catch (e) {
@@ -415,10 +452,25 @@ function EnhanceProgress({ meeting, editor, onClose }: { meeting: Meeting; edito
   };
   useEffect(() => { void run(); return () => abort.current?.abort(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const close = () => { abort.current?.abort(); void MeetingsAPI.clearEnhance(meeting.id); onClose(); };
+  const applyPending = (content: string) => {
+    const h = editor();
+    if (!h) return;
+    h.replaceAll(content, 0);
+    if (meeting.local || auth.localLibrary) void syncLocalTranscript(meeting).catch(() => undefined);
+    void MeetingsAPI.clearEnhance(meeting.id);
+    onClose();
+  };
+  const copyPending = (content: string) => {
+    void navigator.clipboard?.writeText(content).then(() => setCopied(true)).catch(() => undefined);
+  };
 
   return <>
     {"error" in phase ? <>
       <span className="warn" role="alert">{phase.error}</span>
+      {phase.pending && <>
+        <button className="btn ghost sm" onClick={() => applyPending(phase.pending!)}>{t("仍采用整理结果")}</button>
+        <button className="btn ghost sm" onClick={() => copyPending(phase.pending!)}>{copied ? t("已复制整理结果") : t("复制整理结果")}</button>
+      </>}
       <button className="btn ghost sm" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>
     </> : <span className="muted" role="status"><Loader2 size={14} className="spin" /> {enhanceStatus(phase)} · {elapsed(Date.now() - phase.started).replace(/^0:/, "")}</span>}
     <button className="btn ghost sm" onClick={close}>{t("取消")}</button>
@@ -480,8 +532,18 @@ export function EventMeetingLinks({ event, calendar }: { event: CalEvent; calend
       {m && <NotebookPen size={14} />}
       {m ? (
         <>
-          {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.noteId}`); }}>{t("会议笔记")}</a>}
-          {m.transcriptPath && <a href={`/notes/${m.transcriptId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.transcriptId}`); }}>{t("转写稿")}</a>}
+          {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault();
+            if (busy) return;
+            setBusy(true);
+            void openEventNote(event, calendar).catch(ex => setErr(errorText(ex))).finally(() => setBusy(false)); }}>{t("会议笔记")}</a>}
+          {m.transcriptPath && <a href={`/notes/${m.transcriptId}`} onClick={(e) => {
+            e.preventDefault();
+            if (m.local || auth.localLibrary) {
+              void syncLocalTranscript(m, true).then((n) => { if (n) navigate(`/notes/${n.id}`); }).catch((ex) => setErr(errorText(ex)));
+              return;
+            }
+            navigate(`/notes/${m.transcriptId}`);
+          }}>{t("转写稿")}</a>}
         </>
       ) : (
         <button className="btn ghost sm" disabled={busy} onClick={() => { setBusy(true); openEventNote(event, calendar).catch((e) => { setErr(errorText(e)); setBusy(false); }); }}>

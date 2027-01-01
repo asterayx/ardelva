@@ -1,0 +1,163 @@
+/* 全局 Huddle 通话层（来电提示 / 悬浮小窗 / 展开会议室 / 屏幕共享缩放观看） */
+.huddle-ring {
+  position: fixed; right: 20px; bottom: 20px; z-index: var(--z-modal);
+  width: 320px; max-width: calc(100vw - 32px);
+  background: var(--card); border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-2xl); box-shadow: var(--shadow-4);
+  padding: 16px; display: flex; flex-direction: column; gap: 12px;
+}
+/* 通话中的来电：在通话界面上面，放右上角不挡挂断按钮 */
+.huddle-ring.waiting { top: calc(64px + var(--sat)); bottom: auto; }
+.huddle-ring-head { display: flex; align-items: center; gap: 12px; }
+.huddle-ring-avatar {
+  width: 42px; height: 42px; border-radius: var(--r-xl); flex: none;
+  background: var(--action-bg); color: var(--action);
+  display: flex; align-items: center; justify-content: center;
+  font-size: var(--fs-xl); font-weight: 600;
+}
+.huddle-ring-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.huddle-ring-meta strong { font-size: var(--fs-md); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.huddle-ring-meta span { font-size: var(--fs-xs); color: var(--ink-3); }
+.huddle-ring-actions { display: flex; gap: 8px; }
+.huddle-ring-actions button { flex: 1; }
+
+/* 小窗：桌面放在左侧栏下部，手机放在顶栏下面，都不挡输入框和发送按钮 */
+.huddle-mini {
+  position: fixed; left: 12px; bottom: 64px; z-index: var(--z-dialog);
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-radius: var(--r-2xl);
+  background: var(--card); border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-3); max-width: calc(100vw - 32px);
+}
+.huddle-live-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none;
+}
+.huddle-mini-info { display: flex; flex-direction: column; min-width: 0; cursor: pointer; }
+.huddle-mini-info strong { font-size: var(--fs-sm); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100px; }
+.huddle-mini-info span { font-size: var(--fs-2xs); color: var(--ink-3); }
+.huddle-mini-btns { display: flex; align-items: center; gap: 4px; }
+
+.huddle-overlay {
+  /* 略低于 --z-dialog（75），确保「接管共享」「结束全员」等确认框和 Modal 始终稳定盖在通话界面之上 */
+  position: fixed; inset: 0; z-index: calc(var(--z-dialog) - 2);
+  background: var(--bg); display: flex; flex-direction: column;
+  /* 让开手机的状态栏和底部横条，不然「收起小窗」被盖住点不到 */
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+}
+.huddle-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px; border-bottom: 1px solid var(--hairline); background: var(--card);
+}
+.huddle-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.huddle-head-left strong { font-size: var(--fs-md); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.huddle-head-left span { font-size: var(--fs-xs); color: var(--ink-3); flex: none; }
+.huddle-head-right { display: flex; align-items: center; gap: 6px; }
+
+.huddle-stage {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; overflow: hidden;
+}
+.huddle-screen-wrap {
+  flex: 1; min-height: 0; position: relative; overflow: hidden;
+  border-radius: var(--r-xl); border: 1px solid var(--hairline);
+  background: var(--panel); touch-action: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.huddle-screen-video {
+  max-width: 100%; max-height: 100%; width: 100%; height: 100%;
+  object-fit: contain; transform-origin: center center; user-select: none;
+}
+.huddle-screen-bar {
+  position: absolute; top: 10px; left: 10px; right: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  pointer-events: none;
+}
+/* 手机全屏时放到下面：上面是状态栏和系统的退出按钮，点不到 */
+@media (hover: none) and (pointer: coarse) {
+  .huddle-screen-wrap:fullscreen .huddle-screen-bar {
+    top: auto; bottom: calc(10px + var(--sab));
+    left: calc(10px + var(--sal)); right: calc(10px + var(--sar));
+  }
+}
+.huddle-screen-tag, .huddle-screen-tools {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: var(--r-full);
+  background: var(--card); border: 1px solid var(--hairline);
+  font-size: var(--fs-xs); color: var(--ink); box-shadow: var(--shadow-1);
+}
+
+.huddle-grid {
+  flex: 1; min-height: 0; display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  align-content: safe center; overflow-y: auto;
+}
+/* 只有自己（等对方接听、别人都离开了）：一块画面占满，不超出 */
+.huddle-grid.one { grid-template-columns: minmax(0, 1fr); align-content: stretch; }
+.huddle-grid.one .huddle-tile { aspect-ratio: auto; height: 100%; min-height: 0; }
+.huddle-grid.one .huddle-tile video { object-fit: contain; }
+.huddle-grid.strip {
+  flex: none; display: flex; overflow-x: auto; gap: 8px; padding-bottom: 4px;
+}
+.huddle-tile {
+  position: relative; aspect-ratio: 16 / 10; min-height: 140px;
+  border-radius: var(--r-xl); border: 1px solid var(--hairline);
+  background: var(--card); overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+}
+.huddle-grid.strip .huddle-tile {
+  width: 160px; min-width: 160px; min-height: 96px; flex: none;
+}
+.huddle-tile.speaking { border-color: var(--ok); box-shadow: 0 0 0 2px var(--action-bg); }
+.huddle-tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.huddle-tile-avatar {
+  width: 56px; height: 56px; border-radius: var(--r-2xl);
+  display: flex; align-items: center; justify-content: center;
+  font-size: var(--fs-2xl); font-weight: 600;
+}
+.huddle-tile-avatar:not([class*="av-"]) { background: var(--fill-subtle); color: var(--ink); }
+.huddle-grid.strip .huddle-tile-avatar { width: 36px; height: 36px; font-size: var(--fs-md); }
+.huddle-tile-label {
+  position: absolute; left: 8px; bottom: 8px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: var(--r-full);
+  background: var(--card); border: 1px solid var(--hairline);
+  font-size: var(--fs-xs); color: var(--ink);
+}
+
+.huddle-controls {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px;
+  padding: 12px 16px; border-top: 1px solid var(--hairline); background: var(--card);
+}
+.huddle-ctrl-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: var(--control-h); padding: 0 14px; border-radius: var(--r-full);
+  border: 1px solid var(--hairline-strong); background: var(--bg); color: var(--ink);
+  font-size: var(--fs-sm); cursor: pointer;
+}
+.huddle-ctrl-btn:hover { background: var(--fill-hover); }
+.huddle-ctrl-btn.on { background: var(--action-bg); border-color: var(--action); color: var(--action); }
+.huddle-ctrl-btn.danger { background: var(--danger); border-color: var(--danger); color: var(--card); }
+.huddle-ctrl-btn.rec { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+
+.huddle-notes {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 16px;
+  background: var(--card); border-bottom: 1px solid var(--hairline); color: var(--ink-2); font-size: var(--fs-xs);
+}
+.huddle-notes-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+.huddle-error {
+  margin: 0 16px; padding: 8px 12px; border-radius: var(--r-md);
+  background: var(--danger-soft); color: var(--danger); font-size: var(--fs-xs);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+
+@media (max-width: 820px) {
+  .huddle-mini {
+    right: 12px; left: 12px; bottom: auto; top: calc(58px + var(--sat)); justify-content: space-between;
+  }
+  .huddle-mini-info { flex: 1; }
+  .huddle-mini-info strong { max-width: 45vw; }
+  .huddle-ring { right: 12px; left: 12px; bottom: auto; top: calc(12px + var(--sat)); width: auto; }
+  .huddle-stage { padding: 10px; }
+  .huddle-controls { padding: 10px 12px; gap: 8px; }
+  .huddle-ctrl-btn { padding: 0 12px; font-size: var(--fs-xs); }
+}

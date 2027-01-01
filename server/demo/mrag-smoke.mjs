@@ -33,7 +33,7 @@ function providerId({ config, org }) {
 
 export async function smoke(token, revision, request = fetch, started = performance.now()) {
   const report = result();
-  let id, attempted = false;
+  let id, updated, attempted = false;
   const code = "MR" + randomBytes(10).toString("hex").toUpperCase();
   const subject = "合成样本青杉实验盒";
   const content = subject + "的封签编号是 " + code + "。";
@@ -82,6 +82,7 @@ export async function smoke(token, revision, request = fetch, started = performa
     const item = await api("/api/memory", "POST", { content, core: false });
     check(owned(item));
     id = item.id;
+    updated = item.updated;
     report.stage = "search";
     const query = subject + "的封签编号是什么？";
     const { hits, degraded } = await api("/api/memory/search", "POST", { query, scope: "memories", limit: 1 });
@@ -107,8 +108,10 @@ export async function smoke(token, revision, request = fetch, started = performa
           const matches = (await api("/api/memory")).memories.filter(owned);
           check(matches.length === 1);
           id = matches[0].id;
+          updated = matches[0].updated;
         }
-        check((await api("/api/memory/" + id, "DELETE")).ok === true);
+        check(Number.isSafeInteger(updated) && updated >= 0);
+        check((await api("/api/memory/" + id + "?updated=" + updated, "DELETE")).ok === true);
         await api("/api/memory/" + id);
         report.cleanup = "verified";
       } catch { report.cleanup = "failed"; }

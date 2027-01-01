@@ -19,6 +19,30 @@ final class TodoFixtureTests: XCTestCase {
         XCTAssertEqual(NoteTodo.parseLine(odd)?.raw, odd)
     }
 
+    func testToggleCacheMatchesFullList() throws {
+        func listed(_ text: String) -> [NoteTodo.Task] {
+            NoteTodo.listed(text).map { task in
+                var item = task
+                item.path = "项目.md"
+                return item
+            }
+        }
+        var text = (0..<120).map { "- [ ] 项目\($0) 📅 \(today)" }.joined(separator: "\n")
+        var cached = listed(text)
+        for done in [true, false] {
+            let task = try XCTUnwrap(cached.first { $0.line == 50 })
+            let change = try XCTUnwrap(NoteTodo.toggle(text, line: task.line, today: today))
+            XCTAssertNil(NoteTodo.afterToggle(cached, task: task, line: 51, change: change))
+            XCTAssertNil(NoteTodo.afterToggle(cached, task: task, line: 50, change: (change.text, 1)))
+            let next = try XCTUnwrap(NoteTodo.afterToggle(cached, task: task, line: 50, change: change))
+            XCTAssertEqual(next, listed(change.text))
+            XCTAssertEqual(next.map(\.id), cached.map(\.id))
+            XCTAssertEqual(next.first { $0.line == 50 }?.done, done)
+            text = change.text
+            cached = next
+        }
+    }
+
     func testParse() {
         for c in list(fx["parse"]) {
             let line = c["line"] as! String

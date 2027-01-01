@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { destinations, inbox, isDocument } from "../../../src/notes/documentBrief";
+import { destinations, isDocument, isInboxDir } from "../../../src/notes/documentBrief";
 import { accountKey } from "../../lib/account";
 import { APIError, auth } from "../../lib/api";
-import { loadBrief } from "../../lib/documentImports";
+import { currentInbox, loadBrief } from "../../lib/documentImports";
 import { t } from "../../lib/i18n";
 import { baseName, NotesAPI, parentDir, useNotes, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
@@ -19,7 +19,7 @@ function candidates(notes:NoteMeta[],all:boolean):Plan[] {
     if(paths.length<4) paths.push(n.path);
     groups.set(n.hash,paths);
   }
-  return files.filter(n=>all || /^(导入资料|待整理|附件|Attachments)\//i.test(n.path)).map(note=>({
+  return files.filter(n=>all || /^(导入资料|待整理|Unsorted|附件|Attachments)\//i.test(n.path)).map(note=>({
     note,target:"",selected:false,reason:"",duplicates:(groups.get(note.hash)??[]).filter(p=>p!==note.path).slice(0,3)
   }));
 }
@@ -50,7 +50,7 @@ async function move(m:Move,key:string) {
 
 export function DocumentOrganizer({onClose}:{onClose:()=>void}) {
   const notes=useNotes(s=>s.notes);
-  const dirs=useMemo(()=>[inbox,...destinations(Object.values(notes)).sort()], [notes]);
+  const dirs=useMemo(()=>[currentInbox(),...destinations(Object.values(notes)).sort()], [notes]);
   const [all,setAll]=useState(false);
   const [rows,setRows]=useState(()=>candidates(Object.values(notes),false));
   const [confirm,setConfirm]=useState(false);
@@ -118,7 +118,7 @@ export function DocumentOrganizer({onClose}:{onClose:()=>void}) {
           }
           if(!reverse) {
             const dest=parentDir(m.to);
-            if(dest!==inbox && !destinations(Object.values(useNotes.getState().notes)).includes(dest)){
+            if(!isInboxDir(dest) && !destinations(Object.values(useNotes.getState().notes)).includes(dest)){
               errors.push(m.to+" · "+t("文件夹不存在")); continue;
             }
             current.push({...m,path:m.to,to:m.path,rev:m.rev+1});

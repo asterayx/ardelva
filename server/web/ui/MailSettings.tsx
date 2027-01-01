@@ -110,11 +110,22 @@ export function MailSection() {
               }} />
             ))}
             <div className="cal-add">
-              {s.presets.map((p) => <button key={p.id} className="btn sm" onClick={() => setAdding(p.id)}>+ {p.name}</button>)}
+              {s.presets.map((p) => <button key={p.id} className="btn sm" onClick={() => setAdding(p.id)}>+ {t(p.name)}</button>)}
               <button className="btn sm" onClick={() => setAdding("other")}>+ {t("其他 IMAP")}</button>
             </div>
 
             {senders && <>
+              {senders.mode && senders.mode !== "live" && (
+                <div className="campaign-gates">
+                  <div className="campaign-gate-row campaign-gate-warn">
+                    <strong>
+                      {senders.mode === "off"
+                        ? t("这台服务器关闭了对外发信，邮件不会发出")
+                        : t("这台服务器处于发信测试模式：只发给你自己和允许名单里的地址")}
+                    </strong>
+                  </div>
+                </div>
+              )}
               <button className="btn sm" onClick={()=>showActivities(true)}>
                 {t("全部邮件活动")} · {t("进行中或已暂停 {n} 场",{n:senders.campaigns.filter(c=>c.state==="active"||c.state==="paused").length})}
               </button>
@@ -124,9 +135,16 @@ export function MailSection() {
               <h4>{t("专业发送服务")}</h4>
               <div className="cal-add">
                 <SenderButton service="ses" setup={senders} reload={load}/>
+                {senders.senders.filter((x) => x.channel === "smartlead").map((x) => (
+                  <SenderButton key={x.id} service="smartlead" sender={x} setup={senders} reload={load}/>
+                ))}
                 <SenderButton service="smartlead" setup={senders} reload={load}/>
+                {senders.senders.filter((x) => x.channel === "smtp" && x.standalone).map((x) => (
+                  <SenderButton key={x.id} service="smtp" sender={x} setup={senders} reload={load}/>
+                ))}
+                <SenderButton service="smtp" setup={senders} reload={load}/>
               </div>
-              <p className="cal-hint">{t("在客户表格勾选收件人后打开「邮件活动」。SES 用于已订阅的新闻邮件，Smartlead 用于客户开发。")}</p>
+              <p className="cal-hint">{t("在客户表格勾选收件人后打开「邮件活动」。SES 仅用于已订阅的新闻邮件，Smartlead 与独立商业 SMTP 可用于客户开发。")}</p>
             </>}
             {s.accounts.length > 0 && <>
               <h4>{t("检查")}</h4>
@@ -135,8 +153,8 @@ export function MailSection() {
                 <Toggle checked={s.prefs.enabled} onChange={(v) => void act(() => MailAPI.setPrefs({ enabled: v }))} />
               </div>
               <div className="cal-pref-row">
-                <span>{t("紧急邮件推送到手机")}<small>{t("安全事件和高优先级的邮件，推送到登录了云端模式的 iPhone，点开看详情")}</small></span>
-                <Toggle checked={s.prefs.push} onChange={(v) => void act(() => MailAPI.setPrefs({ push: v }))} />
+                <span>{t("紧急邮件推送到手机")}<small>{!auth.pushConfigured ? t("服务器未配置推送密钥，配置后才会推送到手机") : t("安全事件和高优先级的邮件，推送到已登录的 Apple 设备，点开看详情")}</small></span>
+                <Toggle disabled={!auth.pushConfigured} checked={auth.pushConfigured && s.prefs.push} onChange={(v) => void act(() => MailAPI.setPrefs({ push: v }))} />
               </div>
               <div className="cal-pref-row">
                 <span>{t("每天最多分析")}<small>{t("交给模型的邮件数，群发和通知不算")}</small></span>
@@ -193,7 +211,7 @@ function MailAccountRow({ a, onRemove, outgoing }: { a: MailAccount; outgoing?:R
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
         {outgoing}
-        <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
+        <button className="icon-btn" title={t("断开")} aria-label={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
       </div>
     </div>
   );
@@ -219,7 +237,7 @@ function AddMailAccount({ preset, presets, email, onCancel, onAdded }: {
   };
   return (
     <div>
-      <h4>{t("连接{name}", { name: p?.name ?? t("其他 IMAP 邮箱") })}</h4>
+      <h4>{t("连接{name}", { name: p ? t(p.name) : t("其他 IMAP 邮箱") })}</h4>
       <p className="cal-hint">{h.hint}</p>
       {!p && (
         <div className="cal-times">

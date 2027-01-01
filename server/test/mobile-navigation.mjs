@@ -61,7 +61,7 @@ try {
     assert.equal(await drawer.getByText("组织管理中心").count(),0);
     await capture("drawer-"+width);
     await drawer.locator(".mmenu-new").click();
-    assert.deepEqual(await drawer.locator(".mmenu-newmenu button").allTextContents(), ["新建待办或日程","新建页面","新对话"]);
+    assert.deepEqual(await drawer.locator(".mmenu-newmenu button").allTextContents(), ["新建待办或日程","新建页面","新建表格","新对话"]);
     await drawer.getByRole("button",{name:"关闭主菜单"}).click();
     await drawer.waitFor({state:"hidden"});
   }
@@ -77,10 +77,41 @@ try {
     assert.equal(page.url(),dev.base+"/settings#"+id);
     assert.equal(await page.locator(".settings-page").evaluate(el=>el.parentElement.scrollTop),0);
   }
+  await page.goto(dev.base + "/notes");
+  const bar = page.locator(".notes .topbar");
+  await bar.getByRole("button", {name:"新建", exact:true}).click();
+  assert.deepEqual(await bar.locator(".pop-menu button").allTextContents(), ["新建页面","新建表格"]);
+  await bar.getByRole("button", {name:"新建表格"}).click();
+  const create = page.getByRole("dialog");
+  await create.getByPlaceholder("客户", {exact:true}).fill("个人建表测试");
+  await create.getByRole("button",{name:"新建",exact:true}).click();
+  await page.waitForURL(/\/tables\/[^/]+$/);
+  const firstSheet = page.url();
+  await page.locator(".sheet-bar > button").click();
+  await create.locator("input").fill("明细");
+  await create.getByRole("button",{name:"新建",exact:true}).click();
+  await page.locator(".sheet-strip [aria-current]").filter({hasText:"明细"}).click();
+  await page.getByText("重命名工作表",{exact:true}).click();
+  await create.locator("input").fill("账单");
+  await create.getByRole("button",{name:"保存",exact:true}).click();
+  await page.locator(".sheet-strip").getByText("账单").waitFor();
+  await page.locator(".sheet-strip").getByText("Sheet1").click();
+  await page.waitForURL(firstSheet);
+  await page.setViewportSize({width:1280,height:800});
+  const side = page.locator(".sidebar");
+  await side.locator(".side-tables").getByText("个人建表测试",{exact:true}).waitFor();
+  assert.equal(await side.locator(".kb-group-row button").count(),0);
+  const next = side.locator(".sidebar-main .nav-row + button").filter({hasText:"新建表格"});
+  await next.click();
+  await create.getByRole("button",{name:"取消"}).click();
+  await page.setViewportSize({width:390,height:844});
+  const teamGroup = await dev.api("POST", `/o/${org.id}/im/channels`, { kind: "group", name: "移动端导航测试群", memberIds: [] });
   const pages = [
-    ["/notes","知识库"], ["/tables","知识库"], ["/templates","知识库"], ["/skills","知识库"], ["/spaces","知识库"],
-    ["/chats","助理"], ["/chat","助理"], ["/translate","知识库"], ["/memory"], ["/tasks"], ["/stats"],
-    ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id],
+    ["/notes","资料"], ["/tables","资料"], ["/templates","资料"], ["/skills","资料"], ["/spaces","资料"],
+    ["/chats","助理"], ["/chat","助理"], ["/translate","资料"], ["/memory"], ["/tasks"], ["/stats"],
+    ["/team","团队"], ["/team/"+org.id,"团队"], ["/team/"+org.id+"/contacts","团队"], ["/team/"+org.id+"/admin","团队"],
+    ["/team/"+org.id+"/c/"+teamGroup.channel.id,"团队"],
+    ["/plan","计划"], ["/plan/calendar","计划"], ["/plan/todo","计划"], ["/settings"], ["/org/"+org.id,"团队"],
   ];
   let inspirationUrl;
   for (const [path,active] of pages) {
@@ -92,29 +123,45 @@ try {
     }
     await page.locator(".main .topbar:visible, .main .convs-head:visible").first().waitFor();
     await page.evaluate(() => document.fonts.ready);
-    assert.deepEqual(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),["知识库","助理","计划","今日手帐"],path);
+    assert.deepEqual(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),["资料","助理","团队","计划"],path);
     assert.equal(await tabs.locator("button .mtabs-icon svg:visible").count(),4,path);
     assert.equal(await tabs.evaluate(nav => {
       const copy = nav.cloneNode(true);
-      copy.querySelectorAll("svg").forEach(icon => icon.remove()); // 日期属于手帐图标
+      copy.querySelectorAll("svg").forEach(icon => icon.remove());
       return copy.textContent.trim();
     }), "", path);
     assert.deepEqual(await tabs.locator("button.on").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))),active?[active]:[],path);
+    // 计划的图标是写着今天几号的日历
+    assert.equal(await tabs.getByLabel("计划").locator("svg text").textContent(),String(await page.evaluate(() => new Date().getDate())),path);
     for (const width of [320,390,430]) {
       await page.setViewportSize({width,height:800});
+      // 位置同 Claude 手机版：四个图标的中心在屏宽的 1/5、2/5、3/5、4/5（App 的 PhoneTabBar 也是）
+      const centers = await tabs.locator(".mtabs-icon svg").evaluateAll(nodes => nodes.map(n => { const r = n.getBoundingClientRect(); return r.x + r.width / 2; }));
+      centers.forEach((x,i) => assert.ok(Math.abs(x - width*(i+1)/5) <= 1, `${path} ${width} 第 ${i+1} 个图标在 ${x}`));
       if (width === 390) await capture(path.split("/").slice(1).join("-"));
       assert.ok(await page.locator(".main").evaluate(n=>n.scrollWidth<=n.clientWidth),path+" "+width);
     }
     console.log("Checked",path);
   }
-  await tabs.getByLabel("知识库").click();
+  // 计划总是到首页（今天），不回到上次停的待办；在计划里再点一次也一样
+  await page.goto(dev.base + "/plan/todo");
+  await tabs.getByLabel("计划").click();
+  await page.waitForURL(dev.base + "/plan");
+  await page.goto(dev.base + "/plan/calendar");
+  await tabs.getByLabel("助理").click();
+  await tabs.locator("button.on[aria-label=助理]").waitFor();
+  await tabs.getByLabel("计划").click();
+  await page.waitForURL(dev.base + "/plan");
+  await tabs.getByLabel("资料").click();
   // 旧翻译链接打开的灵感是最后一次访问的知识库页面。
   assert.ok(inspirationUrl);
   await page.waitForURL(inspirationUrl);
-  await tabs.getByLabel("今日手帐").click();
+  await tabs.getByLabel("资料").click();
+  await page.waitForURL(dev.base + "/notes");
+  await page.locator(".main .topbar").getByLabel("今日手帐").click();
   await page.waitForURL(url => url.href !== inspirationUrl && /^\/notes\/[^/]+$/.test(url.pathname));
   await page.locator(".path-title").waitFor();
-  assert.equal(await tabs.locator(".on").getAttribute("aria-label"),"今日手帐");
+  assert.equal(await tabs.locator(".on").getAttribute("aria-label"),"资料");
   await page.locator(".path-title").click();
   await page.locator(".file-path").getByRole("button").last().click();
   await page.locator(".sidebar.open").waitFor();
@@ -127,6 +174,28 @@ try {
   assert.deepEqual(errors,[]);
   const embed = await startEmbedServer();
   try {
+    const tables = await openEmbed(browser, embed.origin, "tables", {
+      api:forwardApi(dev.base,dev.token), viewport:{width:390,height:844}
+    });
+    await tables.call("go","/tables?new=1");
+    await tables.page.getByRole("dialog").getByPlaceholder("客户",{exact:true}).waitFor();
+    const dialog=tables.page.getByRole("dialog");
+    await dialog.getByText("导入 CSV / Excel").waitFor();
+    await dialog.getByText("取消").click();
+    const grid=await dev.api("POST","/tables",{name:"滚动",columns:[{name:"标题",type:"text"}]});
+    await dev.api("POST","/tables/"+grid.id+"/rows",{rows:Array.from({length:80},(_,i)=>({标题:"记录"+i}))});
+    await tables.call("go","/tables/"+grid.id);
+    const wrap=tables.page.locator(".dt-wrap");
+    await wrap.getByText("记录0",{exact:true}).waitFor();
+    assert.ok(await wrap.evaluate(el=>{
+      el.scrollTop=el.scrollHeight;
+      return el.clientHeight>0 && el.scrollTop>0;
+    }));
+    await wrap.getByText("记录79",{exact:true}).waitFor();
+    await tables.page.locator(".dt-crumb-back").click();
+    await tables.wait("nav",m=>m.href==="/notes?tab=tables");
+    assert.deepEqual(tables.errors,[]);
+    await tables.close();
     const base = "/o/"+org.id+"/spaces";
     const {spaces} = await dev.api("GET",base);
     const room = spaces[0];

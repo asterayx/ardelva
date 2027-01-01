@@ -1,3 +1,4 @@
+import { analyticsBinding } from "./analytics/binding.mjs";
 // 无容器的私有化部署不需要 wrangler dev 的开发代理、文件监听和调试器。
 // 仍由 Wrangler 解析同一份配置、环境文件、静态资源路由和 Durable Object 迁移。
 import { readFileSync, readdirSync } from "node:fs";
@@ -11,6 +12,7 @@ if (cfg.dev?.enable_containers !== false || cfg.containers?.length) throw new Er
 const { workerOptions, main } = unstable_getMiniflareWorkerOptions(config);
 const vars = unstable_getVarsForDev(config, [envFile], {}, undefined, true);
 const bindings = Object.fromEntries(Object.entries(vars).map(([key, binding]) => [key, binding.value]));
+if (process.env.SELFHOST_DNS_GUARD) bindings.SELFHOST_DNS_GUARD = process.env.SELFHOST_DNS_GUARD;
 
 // Vite 已经分包，显式登记动态 import 的模块，入口必须排第一。
 const root = dirname(main);
@@ -18,8 +20,10 @@ const chunks = readdirSync(root, { recursive: true, withFileTypes: true })
   .filter(entry => entry.isFile() && /\.(?:m?js|wasm)$/.test(entry.name))
   .map(entry => join(entry.parentPath, entry.name)).filter(path => path !== main);
 const level = (process.env.LOG_LEVEL || "info").toUpperCase();
+const analytics = bindings.ANALYTICAL_TABLES === "on" ? analyticsBinding(state) : undefined;
 const mf = new Miniflare(convertV4MiniflareOptions({
   ...workerOptions, name: cfg.name, bindings,
+  serviceBindings: { ...workerOptions.serviceBindings, ...(analytics ? { ANALYTICS: analytics } : {}) },
   modulesRoot: root, modulesRules: undefined,
   modules: [main, ...chunks].map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path })),
   host: "127.0.0.1", port: Number(port), cf: false, logRequests: false,
@@ -30,6 +34,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 
 for (const sig of ["SIGTERM", "SIGINT"]) {
   process.once(sig, async () => {
+    analytics?.stop();
     await mf.dispose();
     process.exit(0);
   });

@@ -4,6 +4,7 @@
 export type APIFormat = "openai" | "anthropic";
 
 export interface Provider {
+  serverDefault?: boolean;
   credentialOwner?: string | null;
   id: string;
   name: string;
@@ -30,16 +31,18 @@ export interface Provider {
   managedBy?: { id: string; name: string } | null;
 }
 
-export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts";
+export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts" | "rtc";
 export type ServiceKind =
   | "appleSpeech" | "openaiTranscription" | "deepgram"
   | "parallelSearch" | "tavily" | "brave" | "serper" | "exa" | "searxng"
   | "parallelExtract" | "localExtract" | "jinaReader" | "firecrawl" | "tavilyExtract"
   | "appleMaps" | "amap" | "googleMaps"
   | "openaiEmbedding" | "rerankAPI"
-  | "appleTTS" | "openaiTTS";
+  | "appleTTS" | "openaiTTS"
+  | "livekit";
 
 export interface ServiceConfig {
+  serverDefault?: boolean;
   credentialOwner?: string | null;
   id: string;
   name: string;
@@ -48,6 +51,8 @@ export interface ServiceConfig {
   model: string;
   language: string;
   extraHeaders: string;
+  /// 非密钥标识（如 LiveKit API Key；对应 API Secret 加密存于 secrets 表的 service.<id>）
+  apiKey?: string | null;
   dimensions?: number | null;
   qwenTemplate?: boolean | null;
   /// 朗读（OpenAI 兼容）：声音名称
@@ -67,6 +72,7 @@ export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank",
   appleTTS: "tts", openaiTTS: "tts",
+  livekit: "rtc",
 };
 
 // Resolve only known service categories in embedded settings.
@@ -202,19 +208,25 @@ export interface OutputFile {
   remoteKey?: string | null;
 }
 
+export const EXECUTION_MODES = ["default", "plan", "confirm"] as const;
+export type ExecutionMode = (typeof EXECUTION_MODES)[number];
+
 export interface ChatMessage {
+  appRun?: { id:string; version:number; run:string; filename?:string };
   id: string;
   role: Role;
   text: string;
   reasoning?: string | null;
   toolCalls: ToolCall[];
   toolCallId?: string | null;
+  toolRequestId?: string;
   toolName?: string | null;
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
-  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束，可以重试（POST /conversations/:id/retry）
-  noteKind?: "max_steps" | "error";
+  /// max_steps：到了步数上限，可以回复「继续」；error：任务出错结束；cancelled：已停止生成，均可重试（POST /conversations/:id/retry）
+  noteKind?: "max_steps" | "error" | "cancelled";
+  providerSetup?: boolean;
   /// 只有可写回编辑器的完整回答才携带原始用户消息 id。
   noteEditFor?: string;
   createdTable?: { id: string; name: string };
@@ -229,6 +241,8 @@ export interface ChatMessage {
   deviceId?: string | null;
   /// 用户消息：用户手动指定的思考强度（输入框旁的选择）。不填 = 按问题自动（见 llm/effort.ts）
   effort?: "low" | "medium" | "high" | "max" | null;
+  /// 用户消息：本轮执行模式（default = 默认；plan = 只读规划；confirm = 写前逐项确认）
+  executionMode?: ExecutionMode | null;
   /// 仅服务端使用：发送时附在这条用户消息前面的动态上下文（当时的时间、召回的记忆）。
   /// 固定保存在消息里，之后每次请求原样发送，保证请求前缀不变、模型服务的前缀缓存能命中
   contextBlock?: string | null;
@@ -256,10 +270,10 @@ export interface MessageContext {
   note?: { id: string; path: string } | null;
   /// 用户选中的文字
   selection?: string | null;
-  /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
-  output?: "answer" | "note" | "new_note" | null;
-  /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note 时，回答本身就是要放在那里的内容，
-  /// 由客户端显示改动、用户确认后写进笔记（不用 note_edit）。before / after 是光标前后的原文（各几百字）
+  /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记；cell = 按锚点写回表格草稿单元
+  output?: "answer" | "note" | "new_note" | "cell" | null;
+  /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note/cell 时，回答本身就是要放在那里的内容，
+  /// 由客户端显示改动、用户确认后写进笔记或表格草稿（不用 note_edit/table_update）。before / after 是光标前后的原文（各几百字）
   anchor?: { selected: boolean; before: string; after: string } | null;
   /// 一起交给助理的笔记附件（笔记库里附件的 id）：服务器解析后作为这条消息的附件发给模型
   files?: string[] | null;
@@ -268,8 +282,16 @@ export interface MessageContext {
   /// 手帐里随心聊的一条交给助理（写成博客、转成页面、并入）时，用户挑的素材：首页那几句话（用户消息的 id）。
   /// 服务端附上每一问和助理对它的回答；给了（哪怕是空的）就只用这些，不再按选中的文字去找整次对话
   chats?: string[] | null;
-  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
-  table?: { id: string; name: string; seq?: number; view?: string | null; rows?: string[] | null } | null;
+  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行、当前精修的草稿单元格，以及可选的外部回信不可信参考资料
+  table?: {
+    id: string;
+    name: string;
+    seq?: number;
+    view?: string | null;
+    rows?: string[] | null;
+    cell?: { rowId: string; column: string } | null;
+    untrustedReply?: string | null;
+  } | null;
 }
 
 export interface Conversation {
@@ -295,18 +317,22 @@ export const newMessage = (role: Role, init: Partial<ChatMessage> = {}): ChatMes
 
 export type Schedule =
   | { type: "once"; at: number }
-  /// weekdays：1 = 周一 … 7 = 周日；不填为每天
-  | { type: "daily"; time: string; weekdays?: number[] | null }
-  | { type: "monthly"; day: number; time: string }
+  /// weekdays：1 = 周一 … 7 = 周日；不填为每天；until：可选结束日期（YYYY-MM-DD，含当天）
+  | { type: "daily"; time: string; weekdays?: number[] | null; until?: string | null }
+  | { type: "monthly"; day: number; time: string; until?: string | null }
   /// 每隔多少分钟（最少 30）
-  | { type: "interval"; minutes: number };
+  | { type: "interval"; minutes: number; until?: string | null };
 
 export interface ScheduledTask {
+  /** Monotonic task snapshot, absent on legacy rows. */
+  revision?: number;
   id: string;
   title: string;
   /// 每次触发时发给助理的内容
   prompt: string;
   schedule: Schedule;
+  /// 任务创建/修改时绑定的执行时区（IANA 名称）；缺省沿用账号时区
+  timeZone?: string | null;
   enabled: boolean;
   /// 任务专用的对话，每次运行的结果都追加在这里
   convId: string;
@@ -315,7 +341,7 @@ export interface ScheduledTask {
   createdAt: number;
   nextRunAt: number | null;
   lastRunAt?: number | null;
-  /// ok / error / skipped（上一次还没跑完）
+  /// ok / error / cancelled / skipped（未能启动）
   lastStatus?: string | null;
 }
 
@@ -347,7 +373,7 @@ export interface RunClientTiming { platform: string; ackMs: number | null; first
 export interface RunLog {
   id: string;
   convId: string;
-  trigger: "user" | "scheduled";
+  trigger: "user" | "scheduled" | "manual";
   model: string;
   startedAt: number;
   endedAt: number | null;
@@ -373,6 +399,8 @@ export type RunState = "running" | "waiting_client" | "waiting_approval";
 
 /// 等待客户端处理的事项：执行手机端工具，或者用户确认
 export interface PendingCall {
+  /** 服务器生成的请求标识，模型 callId 只在当前步骤中唯一。 */
+  requestId?: string;
   callId: string;
   name: string;
   arguments: string;
@@ -389,7 +417,7 @@ export interface PendingCall {
 // MARK: WebSocket 消息与回传（iOS 的对应结构在 Ardelva/Cloud/CloudModels.swift，test/protocol.test.ts 检查两边一致）
 
 /// 设备报告：能执行的工具（名字遵循 devicetools.ts 的标准）和时区
-export interface DeviceInfo { tools?: ClientToolSpec[]; timeZone?: string }
+export interface DeviceInfo { tools?: ClientToolSpec[]; timeZone?: string; capabilities?: string[] }
 /// 客户端 → 服务器：连接后的第一条
 export interface HelloMessage { type: "hello"; lastSeq: number; device?: DeviceInfo | null }
 /// 服务器 → 客户端
@@ -405,22 +433,28 @@ export interface HelloAck {
 export interface ClientCallEvent { type: "client_call"; convId: string; call: PendingCall }
 export interface RunEvent { type: "run"; convId: string; run: RunRecord | null }
 /// POST /conversations/:id/tool-results
-export interface ToolResultBody { callId: string; text: string; isError?: boolean; files?: OutputFile[] | null }
+export interface ToolResultBody { requestId?: string; callId: string; text: string; isError?: boolean; files?: OutputFile[] | null }
 /// POST /conversations/:id/approvals
-export interface ApprovalBody { callId: string; approved: boolean }
+export interface ApprovalBody { requestId?: string; callId: string; approved: boolean }
 
-export interface ToolResultRecord { createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null }
+export interface ToolResultRecord { requestId?: string; createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null;
+  /// 工具读到的图片（fetch_webpage 打开的网上图片），随结果一起发给模型看
+  attachments?: Attachment[] | null }
 
 export interface RunRecord {
   // Resume only with the same provider identity. Do not persist headers or keys.
   modelRoute?: string;
   // Retain the initiating source even after unrelated follow-ups are drained.
   sourceMessageId?: string;
+  /// 本轮在来源表上已提交的行变更，不修改原始用户消息和选区。
+  sourceTableSeq?: number;
   /// 仅由服务端记录的本轮起点、自动召回在 contextBlock 中的 UTF-16 区间。
   budgetTurn?: { id: string; recall?: [number, number] };
   convId: string;
   state: RunState;
   step: number;
+  /// 本轮执行模式（默认 default；plan = 只读规划；confirm = 写前逐项确认）
+  executionMode?: ExecutionMode;
   /// 本轮已经读过不可信内容（网页、MCP、分享内容），之后有副作用的工具需要确认
   tainted: boolean;
   /// 给用户看的状态，例如「思考中…」
@@ -434,12 +468,16 @@ export interface RunRecord {
   /// 本机笔记写入只交给发起任务的浏览器。
   localLibraryId?: string;
   /// 触发方式
-  trigger?: "user" | "scheduled";
+  trigger?: "user" | "scheduled" | "manual";
+  /// 本轮用户已明确允许访问的外部域名，避免同一域名反复弹窗确认
+  approvedHosts?: string[];
   /// 当前这一步模型发出的全部工具调用，以及已经拿到的结果（全部到齐后按顺序写入对话）
   calls: ToolCall[];
   results: Record<string, ToolResultRecord>;
   /// 分几次调用写的长内容（create_file 的 more），还没生成文件的部分
   drafts?: Record<string, string>;
+  /** Server-generated versions awaiting a successful final reply. */
+  stagedOutputs?: { tool: string; file: OutputFile }[];
   updatedAt: number;
 }
 

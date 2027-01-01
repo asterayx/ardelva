@@ -15,6 +15,13 @@ packages:
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath
     exactVersion: 1.8.0
+  # 团队 Huddle 音视频原生 WebRTC（解决 Mac Catalyst WKWebView 无 WebRTC，同时提升 iOS 通话稳定性）
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift
+    # 固定在 2.19.0：2.20 起信令改用 NWConnection，并且写死了 multipathServiceType = .handover，
+    # Mac App 的沙盒会拒绝（Operation not permitted），连不上通话；2.19 用 URLSession，会自动退回普通连接。
+    # 升级前先在 Mac App 里实测通话能连上。
+    exactVersion: 2.19.0
 
 # 本机签名：开发团队写在 Local.xcconfig（不提交，见 Local.xcconfig.example），重新生成工程后不用再选 Team
 configFiles:
@@ -27,7 +34,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.1"
     CURRENT_PROJECT_VERSION: "2"
-    # 编译对应的提交（CI 传 ARDELVA_COMMIT=$GITHUB_SHA；本机编译为空），写进 Info.plist 的 ArdelvaCommit，设置页底部显示
+    # 编译对应的提交（CI 传 ARDELVA_COMMIT=$GITHUB_SHA），本机编译时由构建脚本补充
     ARDELVA_COMMIT: ""
     TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -89,6 +96,15 @@ targets:
   Ardelva:
     type: application
     platform: iOS
+    postBuildScripts:
+      - name: Record local build commit
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ArdelvaCommit.txt"
+        script: |
+          # CI 通过 Info.plist 提供提交号。本机每次构建都取当前 HEAD，源码包没有 Git 时留空。
+          commit="$(git -C "$SRCROOT" rev-parse --verify HEAD 2>/dev/null || true)"
+          printf '%s\n' "$commit" > "$SCRIPT_OUTPUT_FILE_0"
     # 共享 scheme（CI 用 xcodebuild -scheme 编译、测试）
     scheme:
       testTargets:
@@ -125,6 +141,8 @@ targets:
       - package: SwiftMarkdown
         product: Markdown
       - package: SwiftMath
+      - package: LiveKit
+        product: LiveKit
     entitlements:
       path: Ardelva/Ardelva.entitlements
       properties:
@@ -132,10 +150,13 @@ targets:
           - group.com.ardelva.app
         # 云端模式的推送通知（发布到 App Store / TestFlight 时 Xcode 会自动改为 production）
         aps-environment: development
-        # 以下只对 Mac 版（Catalyst）生效，iOS 忽略：Mac App 必须开 App Sandbox，再按需打开网络、麦克风、日历、位置、用户选的文件
+        # 以下只对 Mac 版（Catalyst）生效，iOS 忽略：Mac App 必须开 App Sandbox，再按需打开网络、麦克风、摄像头、日历、位置、用户选的文件
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
+        # 通话的音视频走 UDP：WebRTC 要先在本机绑定端口，没有这一项会被沙盒拒绝
+        com.apple.security.network.server: true
         com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
         com.apple.security.personal-information.calendars: true
         com.apple.security.personal-information.location: true
         com.apple.security.files.user-selected.read-write: true
@@ -144,6 +165,8 @@ targets:
       properties:
         CFBundleDisplayName: Ardelva
         ArdelvaCommit: $(ARDELVA_COMMIT)
+        # 录音助手据此判断能否打开 ardelva://note。旧版只处理登录等链接。
+        ArdelvaSupportsNoteLinks: true
         # Noto Sans / Serif（西文）+ Noto Sans SC / Serif SC（中文，只保留常用字），见 Ardelva/Design/Typography.swift
         UIAppFonts:
           - NotoSans-Regular.ttf
@@ -216,10 +239,12 @@ targets:
           - ardelva-recorder
         NSCalendarsFullAccessUsageDescription: 助理需要读取和创建日历事件来帮你安排日程。
         NSRemindersFullAccessUsageDescription: 助理需要读取和创建提醒事项来帮你管理待办。
-        NSMicrophoneUsageDescription: 用于语音输入和会议录音，把说的话转成文字。
-        # 会议录音：锁屏、切到会议 App 时继续录
+        NSMicrophoneUsageDescription: 用于语音输入、会议录音和团队音视频通话。
+        NSCameraUsageDescription: 用于团队视频通话和拍照附件。
+        # 会议录音与团队 Huddle 通话（audio），以及 PushKit 来电响铃（voip）
         UIBackgroundModes:
           - audio
+          - voip
         NSSpeechRecognitionUsageDescription: 用于把语音识别成文字发送给助理。
         NSLocationWhenInUseUsageDescription: 用于查找你附近的地点、估算路程时间。只在你提问需要位置时使用。
         NSLocalNetworkUsageDescription: 用于连接你在局域网内部署的模型服务（例如 Ollama）。
@@ -298,6 +323,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.translate
         APPLICATION_EXTENSION_API_ONLY: YES
+        # 分享面板下面一排动作的图标：系统把扩展自己的图标当成模板图（只看形状），没有就是一个黑块
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   # 桌面小组件：今天的待办、常用入口。只读主 App 写在 App Group 里的一小份数据（Ardelva/Shared/WidgetSnapshot.swift），不联网
   WidgetsExtension:

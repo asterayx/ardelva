@@ -300,13 +300,17 @@ export function TeamInput({
   field,
   value,
   change,
+  label: customLabel,
+  autoFocus = true,
 }: {
   base: string;
   field: Field;
   value: string;
   change: (v: string) => void;
+  label?: string;
+  autoFocus?: boolean;
 }) {
-  const label = t("单元格内容");
+  const label = customLabel ?? t("单元格内容");
   if (field.type === "relation") return <RelationPicker {...{ base, field, value, change }} />;
   if (field.type === "select")
     return (
@@ -351,7 +355,7 @@ export function TeamInput({
         aria-label={label}
         className="input"
         type={field.type === "date" && field.time ? "datetime-local" : field.type}
-        autoFocus
+        autoFocus={autoFocus}
         step="any"
         value={field.time ? value.replace(" ", "T") : value}
         onChange={(e) => change(field.time ? e.target.value.replace("T", " ") : e.target.value)}
@@ -359,10 +363,10 @@ export function TeamInput({
     );
   return (
     <textarea
-      rows={4}
+      rows={customLabel ? 2 : 4}
       className="textarea"
       aria-label={label}
-      autoFocus
+      autoFocus={autoFocus}
       value={value}
       onChange={(e) => change(e.target.value)}
     />

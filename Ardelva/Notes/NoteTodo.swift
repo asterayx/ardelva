@@ -149,6 +149,21 @@ enum NoteTodo {
         JSCore.call("todo.listed", md) ?? []
     }
 
+    /// A normal checkbox edit leaves every other line intact. A recurrence
+    /// inserts a new line, so rebuild the list with the shared parser instead.
+    static func afterToggle(_ cached: [Task], task: Task, line: Int, change: (text: String, inserted: Int)) -> [Task]? {
+        guard change.inserted == 0, line == task.line,
+              let index = cached.firstIndex(where: { $0.line == line && $0.raw == task.raw }) else { return nil }
+        let lines = change.text.components(separatedBy: "\n")
+        guard lines.indices.contains(line) else { return nil }
+        let raw = lines[line].trimmingCharacters(in: .newlines)
+        guard var replacement = parseLine(raw, line: line), !replacement.text.isEmpty else { return nil }
+        replacement.path = task.path
+        var result = cached
+        result[index] = replacement
+        return result
+    }
+
     /// 设置或去掉一个日期（value 为 nil 去掉）。新加的放在行尾（块 ID 之前）
     static func setDate(_ raw: String, _ field: DateField, _ value: String?) -> String {
         JSCore.call("todo.setDate", raw, field, value) ?? raw

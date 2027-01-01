@@ -11,12 +11,14 @@ import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { usePins } from "./pins";
 import type { Delta } from "./joinDelta";
-import { useStore } from "./store";
+import { callKey, useStore } from "./store";
 import { textShown } from "./timing";
+import { isLocalReadTool, localReadMode } from "./localRead";
 import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
 type DeviceChange = { kind: "tables" | "notes"; id: string | null };
+
 
 function refreshDevice(change: DeviceChange) {
   if (change?.kind === "tables") useTablesVersion.getState().bump(change.id);
@@ -72,6 +74,7 @@ class Sync {
     this.connect();
     document.addEventListener("visibilitychange", this.onVisible);
     window.addEventListener("online", this.onVisible);
+    window.addEventListener("offline", this.onOffline);
   }
 
   stop() {
@@ -88,7 +91,20 @@ class Sync {
     this.ws = undefined;
     document.removeEventListener("visibilitychange", this.onVisible);
     window.removeEventListener("online", this.onVisible);
+    window.removeEventListener("offline", this.onOffline);
   }
+
+  private onOffline = () => {
+    if (this.stopped) return;
+    clearTimeout(this.timer);
+    clearInterval(this.ping);
+    if (this.ws) {
+      this.ws.onopen = this.ws.onmessage = this.ws.onclose = null;
+      try { this.ws.close(); } catch { /* 已经关了 */ }
+      this.ws = undefined;
+    }
+    useStore.setState({ connection: "offline" });
+  };
 
   /// 认定连接已死：不等浏览器的 close 事件，直接按断线处理并重连
   private drop(ws: WebSocket) {
@@ -99,12 +115,14 @@ class Sync {
     clearInterval(this.ping);
     useStore.setState({ connection: "offline" });
     if (this.stopped) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => this.connect(), 500);
   }
 
   private onVisible = () => {
     if (document.visibilityState !== "visible" || this.stopped) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) { this.onOffline(); return; }
     if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal(0));
     if (auth.localLibrary && !auth.changed() && useNotes.getState().loaded) void useNotes.getState().refresh();
     // 回到前台：连接看着还开着但很久没消息了，多半已经断了
@@ -117,6 +135,10 @@ class Sync {
   };
 
   private connect() {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      useStore.setState({ connection: "offline" });
+      return;
+    }
     useStore.setState({ connection: "connecting" });
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const token = auth.socketQuery();
@@ -246,7 +268,7 @@ class Sync {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
         // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知。服务器指定了别的设备时不通知（那台设备会弹）
-        if ((NotesAPI.isLocalNoteWrite(ev.call.name) || NotesAPI.isLocalFolderTool(ev.call.name)) && !ev.call.confirm) break;
+        if ((NotesAPI.isLocalNoteWrite(ev.call.name) || NotesAPI.isLocalFolderTool(ev.call.name) || (auth.localLibrary && isLocalReadTool(ev.call.name))) && !ev.call.confirm) break;
         const elsewhere = !!ev.call.deviceId && ev.call.deviceId !== this.sessionId;
         if (!autoRunnable(ev.call, this.sessionId) && !elsewhere) {
           const conv = s.conversations.find((c) => c.id === ev.convId);
@@ -288,10 +310,12 @@ class Sync {
       case "calendar_changed":
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
         break;
-      case "tables_changed":
+      case "tables_changed": {
+        const seq = typeof ev.tablesSeq === "number" ? ev.tablesSeq : undefined;
         if (auth.syncedLibrary) void import("./personalSync").then(m=>m.schedulePersonal());
-        else if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null);
+        else if (!auth.localLibrary) useTablesVersion.getState().bump(ev.tableId ?? null, seq);
         break;
+      }
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));
         break;
@@ -302,28 +326,55 @@ class Sync {
     if (shell && (ev.type === "hello_ack" || ev.type === "run" || ev.type === "client_call")) this.runDeviceTools();
   }
 
-  // 即使用户已切到知识库页，也要完成本轮写入。按调用顺序新建、追加，
-  // 仅在浏览器事务提交后回传状态，绝不把个人库正文发回服务器。
+  // 即使用户已切到知识库页，也要完成本轮本机知识库工具调用（新建/追加笔记、文件夹工具，以及只读笔记/表格查询）。
+  // 写入仅在浏览器事务提交后回传状态，绝不把个人库正文发回服务器（只读工具按模型请求返回查询结果）。
   private async saveLocalNotes(run: RunRecord) {
-    if (!run.localLibraryId || run.localLibraryId !== auth.localLibraryId || run.state === "running") return;
+    if (!auth.localLibrary || auth.changed() || run.state === "running") return;
+    if (!run.localLibraryId || run.localLibraryId !== auth.localLibraryId) return;
     const key = `notes:${run.logId}:${run.step}`;
     if (this.running.has(key)) return;
     this.running.add(key);
     try {
       for (const p of run.pending) {
-        if (p.kind !== "client_tool" || p.confirm || !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name))) continue;
+        if (p.kind !== "client_tool" || p.confirm) continue;
+        const isWrite = NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name);
+        const isRead = localReadMode(p.name, run.localLibraryId, auth.localLibraryId, p.confirm) === "auto";
+        if (!isWrite && !isRead) continue;
         if (this.stopped || auth.changed()) return;
         let failed = false;
         let result = "已保存到用户当前浏览器的个人知识库。";
+        if (isRead) {
+          try {
+            const { runLocalReadTool } = await import("./device");
+            if (run.localLibraryId !== auth.localLibraryId) return;
+            result = await runLocalReadTool(p.name, p.arguments);
+          } catch (e) {
+            if (e instanceof DOMException && e.name === "AbortError") return;
+            failed = true;
+            result = e instanceof Error ? e.message : String(e);
+          }
+          if (this.stopped || auth.changed() || run.localLibraryId !== auth.localLibraryId) return;
+          try {
+            await API.toolResult(run.convId, p.callId, result, failed, p.requestId);
+            useStore.getState().markHandled(callKey(run, p));
+          } catch (e) {
+            if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);
+            return;
+          }
+          continue;
+        }
         try {
-          if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.callId,p.name,p.arguments);
-          else await NotesAPI.saveAssistantNote(run.convId, p.callId, p.name, p.arguments);
-        } catch { failed = true; }
+          if (NotesAPI.isLocalFolderTool(p.name)) result=await NotesAPI.runFolderTool(run.convId,p.requestId ?? p.callId,p.name,p.arguments);
+          else await NotesAPI.saveAssistantNote(run.convId, p.requestId ?? p.callId, p.name, p.arguments);
+        } catch (e) {
+          if (e instanceof TypeError || (e instanceof DOMException && e.name === "AbortError")) return;
+          failed = true;
+        }
         if (this.stopped || auth.changed()) return;
         try {
           await API.toolResult(run.convId, p.callId, failed
             ? "本机笔记保存失败。请勿重试或声称已保存，请直接在回答中给出完整正文。"
-            : result, failed);
+            : result, failed, p.requestId);
         } catch (e) {
           // 网络回执丢失时通过下一次任务快照重试，本机回执保证写入幂等。
           if (!(e instanceof APIError && e.status === 409) && this.ws) this.drop(this.ws);
@@ -348,15 +399,16 @@ class Sync {
     const s = useStore.getState();
     for (const [convId, run] of Object.entries(s.runs)) {
       for (const p of run?.pending ?? []) {
-        if (this.running.has(p.callId) || s.handled[p.callId] || !autoRunnable(p, this.sessionId)) continue;
-        this.running.add(p.callId);
+        const key = callKey(run!, p);
+        if (this.running.has(key) || s.handled[key] || !autoRunnable(p, this.sessionId)) continue;
+        this.running.add(key);
         void (async () => {
           let text: string, isError = false;
           try { text = await runShellTool(p.name, p.arguments); } catch (e) { text = e instanceof Error ? e.message : String(e); isError = true; }
           try {
-            await API.toolResult(convId, p.callId, text, isError);
-            useStore.getState().markHandled(p.callId);
-          } catch { this.running.delete(p.callId); /* 重连后 hello_ack 里还会有，再试 */ }
+            await API.toolResult(convId, p.callId, text, isError, p.requestId);
+            useStore.getState().markHandled(key);
+          } catch { this.running.delete(key); /* 重连后 hello_ack 里还会有，再试 */ }
         })();
       }
     }

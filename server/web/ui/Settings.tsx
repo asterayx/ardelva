@@ -2,6 +2,7 @@ import { settingsServiceCategory } from "../../src/protocol";
 import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
+import { BlogPublishPanel } from "./BlogSite";
 import { Activity, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { navigate, useLocationProperty } from "wouter/use-browser-location";
@@ -15,10 +16,21 @@ import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
 import { OrgSection } from "./Org";
 import { OriginStatus } from "./OriginStatus";
+import { BuildVersions } from "./BuildVersions";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
-import { TopBar, errorText, formatTime, useConfirm } from "./common";
+import {
+  getKeepAlivePref,
+  getShellBusyReason,
+  setKeepAlivePref,
+  shell,
+  shellChangeServer,
+  shellNotificationStatus,
+  shellOpenNotificationSettings,
+  shellPushInfo,
+} from "../lib/shell";
+import { Toggle, TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
@@ -31,11 +43,14 @@ const tabs = [
   ["tools", t("自定义工具"), Wrench], ["mcp", "MCP", Network],
 ] as const;
 
+const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
+
 type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
 
 export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
-  const hash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
+  const rawHash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
     (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
+  const hash = rawHash === "shares" ? "sharing" : rawHash;
   const active = tabs.find(([id]) => id === hash)?.[0] ?? "appearance";
 
   function select(index: number) {
@@ -55,10 +70,16 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
         </div>}
         <OrgSection shortcutOrg={adminOrg} />
       </>;
-      case "sharing": return <div className="section">
-        <div className="section-head"><h2>{t("我的分享")}</h2></div>
-        <SharePanel />
-      </div>;
+      case "sharing": return <>
+        <div className="section">
+          <div className="section-head"><h2>{t("我的分享")}</h2></div>
+          <SharePanel />
+        </div>
+        <div className="section">
+          <div className="section-head"><h2>{t("个人博客发布")}</h2></div>
+          <BlogPublishPanel />
+        </div>
+      </>;
       case "calendar": return <CalendarSection />;
       case "mail": return <MailSection />;
       case "brand": return <BrandSection />;
@@ -76,10 +97,11 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
             {tabs.map(([id, label, Icon], index) =>
               <button key={id} role="tab" id={"tab-" + id} aria-controls={"settings-" + id}
                 aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+                data-group-start={GROUP_STARTS.has(id) ? "1" : undefined}
                 onClick={() => select(index)}
                 onKeyDown={(e) => {
                   const grid = e.currentTarget.parentElement!;
-                  const cols = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+                  const cols = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
                   const keys: Record<string, number> = {
                     ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - cols,
                     ArrowDown: index + cols, Home: 0, End: tabs.length - 1,
@@ -90,7 +112,7 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
                   (grid.children[next] as HTMLElement).focus();
                   select(next);
                 }}>
-                <Icon size={19} aria-hidden="true" />{label}
+                <Icon size={17} strokeWidth={1.75} aria-hidden="true" /><span>{label}</span>
               </button>)}
           </div>
           {/* Keep drafts when switching tabs. Only the active panel runs effects such as loading account data. */}
@@ -151,7 +173,7 @@ function AppearanceSection() {
           </div>
         </div>
       </div>
-      <p className="page-sub">{t("外观只保存在这台浏览器上；模型、服务、工具和助理设置属于你的账号，在任何设备上修改都会同步到其他设备。")}</p>
+      <p className="page-sub">{t("主题、字体、启动页、实时灰字和编辑器标记只保存在这台浏览器上；语言以及模型、服务、工具和助理设置属于你的账号，在任何设备上修改都会同步到其他设备。")}</p>
     </div>
   );
 }
@@ -202,7 +224,7 @@ function LanguageRow() {
       <div className="row-main">{t("语言")}<div className="row-meta">{t("界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效")}</div></div>
       <div className="segmented">
         {([["zh", "中文"], ["en", "English"]] as [Lang, string][]).map(([k, l]) =>
-          <button key={k} className={lang === k ? "on" : ""} disabled={busy} onClick={() => void pick(k)}>{l}</button>)}
+          <button key={k} aria-pressed={lang === k} className={lang === k ? "on" : ""} disabled={busy} onClick={() => void pick(k)}>{l}</button>)}
       </div>
     </div>
   );
@@ -234,7 +256,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{me?.name || me?.email || (legacy ? t("访问令牌") : "…")}</div>
-            <div className="row-meta">{me?.email && me.name && <span>{me.email}</span>}{me && <span className="mono">{me.userId}</span>}</div>
+            <div className="row-meta">{me?.email && me.name && <span>{me.email}</span>}{me && <span className="mono">{me.userId}</span>}<BuildVersions className="account-ver" /></div>
           </div>
           <button className="btn sm" onClick={async () => { try { await onLogout(); } catch (e) { setError(errorText(e)); } }}><LogOut size={14} />{t("退出登录")}</button>
         </div>
@@ -242,14 +264,15 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
       {error && <p className="error-text">{error}</p>}
       {me?.demoOrg && !legacy && sessions && <DemoTokens key={me.userId}
         items={sessions.filter(s => s.expires != null)}
-        canCreate={sessions.some(s => s.current && s.platform === "web")} reload={load} />}
+        canCreate={sessions.some(s => s.current && (s.platform === "web" || s.platform === "web_mobile"))} reload={load} />}
       <OriginStatus />
+      {shell && <ShellClientSection ask={ask} onError={setError} />}
       {devices && devices.length > 0 && <>
         <div className="section-head" style={{ marginTop: 22 }}><h2>{t("已登录的设备")}</h2></div>
         <div className="list">
           {devices.map((s) => (
             <div className="row" key={s.id} style={{ alignItems: "center" }}>
-              <span className="muted" style={{ display: "flex" }}>{s.platform === "ios" ? <Smartphone size={17} /> : s.platform === "mac" ? <Laptop size={17} /> : <Monitor size={17} />}</span>
+              <span className="muted" style={{ display: "flex" }}>{s.platform === "ios" || s.platform === "android" ? <Smartphone size={17} /> : s.platform === "mac" ? <Laptop size={17} /> : <Monitor size={17} />}</span>
               <div className="row-main">
                 <div className="row-title">{s.name}{s.current && <span className="chip accent" style={{ marginLeft: 8 }}>{t("当前设备")}</span>}</div>
                 <div className="row-meta">
@@ -258,12 +281,99 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
                   {s.tools.length > 0 && <span>{t("{n} 个设备工具", { n: s.tools.length })}</span>}
                 </div>
               </div>
-              {!s.current && <button className="icon-btn" title={t("让这台设备退出登录")} onClick={() => revoke(s)}><X size={15} /></button>}
+              {!s.current && <button className="icon-btn" title={t("让这台设备退出登录")} aria-label={t("让这台设备退出登录")} onClick={() => revoke(s)}><X size={15} /></button>}
             </div>
           ))}
         </div>
       </>}
       {node}
     </div>
+  );
+}
+
+function ShellClientSection({
+  ask,
+  onError,
+}: {
+  ask: ReturnType<typeof useConfirm>["ask"];
+  onError: (msg: string | null) => void;
+}) {
+  const isAndroid = shell?.platform === "android";
+  const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
+  const [selfhostPush, setSelfhostPush] = useState(false);
+  const [keepAlive, setKeepAlive] = useState(() => getKeepAlivePref());
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    let alive = true;
+    const refresh = () => {
+      void shellNotificationStatus().then((r) => { if (alive && r) setNotifGranted(r.granted); });
+      void shellPushInfo().then((info) => { if (alive) setSelfhostPush(info?.channel === "selfhost"); });
+    };
+    refresh();
+    window.addEventListener("ardelva-app-active", refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener("ardelva-app-active", refresh);
+    };
+  }, [isAndroid]);
+
+  const changeServer = async () => {
+    const reason = getShellBusyReason();
+    if (reason) {
+      const ok = await ask(t("确定更换服务器？"), {
+        body: t("{reason}，现在操作会中断当前任务。", { reason }),
+        confirm: t("更换服务器"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await shellChangeServer();
+    } catch (e) {
+      onError(errorText(e));
+    }
+  };
+
+  return (
+    <>
+      <div className="section-head" style={{ marginTop: 22 }}><h2>{t("客户端")}</h2></div>
+      <div className="list">
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">
+            <div className="row-title">{t("当前服务器")}</div>
+            <div className="row-meta"><span className="mono">{location.origin}</span></div>
+          </div>
+          <button className="btn sm" onClick={() => void changeServer()}>{t("更换服务器")}</button>
+        </div>
+        {isAndroid && notifGranted !== null && (
+          <div className="row" style={{ alignItems: "center" }}>
+            <div className="row-main">
+              <div className="row-title">{t("系统通知权限")}</div>
+              <div className="row-meta">{notifGranted ? t("已开启，可接收任务完成、团队消息与来电提醒") : t("未开启，将无法收到后台消息与来电提醒")}</div>
+            </div>
+            <button className="btn sm" onClick={() => void shellOpenNotificationSettings().catch((e) => onError(errorText(e)))}>
+              {notifGranted ? t("系统设置") : t("前往开启")}
+            </button>
+          </div>
+        )}
+        {isAndroid && selfhostPush && (
+          <div className="row" style={{ alignItems: "center" }}>
+            <div className="row-main">
+              <div className="row-title">{t("后台保持团队在线")}</div>
+              <div className="row-meta">{t("在无 Google 推送服务的设备上通过常驻通知保持团队消息与来电连接")}</div>
+            </div>
+            <Toggle
+              label={t("后台保持团队在线")}
+              checked={keepAlive}
+              onChange={(on) => {
+                setKeepAlive(on);
+                setKeepAlivePref(on);
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </>
   );
 }

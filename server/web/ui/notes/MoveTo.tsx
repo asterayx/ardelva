@@ -5,12 +5,18 @@ import { Folder, Home } from "lucide-react";
 import { Modal } from "../common";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
 
+const INTERNAL_ATTACHMENT_DIR = /^(?:附件|attachments)(?:\/|$)/i;
+
 /// 笔记库里所有的文件夹（空文件夹也算），按路径排序
 export function allFolders(notes: NoteMeta[]): string[] {
   const s = new Set<string>();
   for (const n of notes) {
+    if (n.deleted) continue;
     let d = n.kind === "dir" ? n.path : parentDir(n.path);
-    while (d) { s.add(d); d = parentDir(d); }
+    while (d) {
+      if (!INTERNAL_ATTACHMENT_DIR.test(d)) s.add(d);
+      d = parentDir(d);
+    }
   }
   return [...s].sort((a, b) => a.localeCompare(b, "zh"));
 }

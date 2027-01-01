@@ -11,6 +11,8 @@ import { isMarkdown, normalizePath, parseLinks, pathKey, MAX_ATTACHMENT_BYTES } 
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText, type BuiltinLang } from "./builtin";
 import { brandHasContent, brandTheme, LOGO_TYPES, withDefaultFonts, type BrandConfig, type LogoRef } from "../notes/brand";
+import { limitedBody } from "../requestLimit";
+import { SkillSandboxSync } from "./sync";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
@@ -145,6 +147,7 @@ export function findSkillRoots(names: string[], sub = ""): string[] {
 }
 
 export class SkillsService {
+  private readonly sandboxSync = new SkillSandboxSync();
   constructor(private d: Deps) {}
 
   init() {
@@ -161,6 +164,12 @@ export class SkillsService {
   /// 技能文件夹（按账号语言；规则见 notes/lang.ts 的 localName）
   dir(): string { return this.d.notes.folder?.("skills") ?? SKILLS_DIR; }
 
+  private inferBuiltinSource(folder: string): string | null {
+    const key = pathKey(folder);
+    const match = BUILTIN_SKILLS.find((b) => Object.values(b.folder).some((f) => pathKey(f) === key));
+    return match ? BUILTIN_PREFIX + match.id : null;
+  }
+
   list(): SkillInfo[] {
     const dir = this.dir();
     const entries = this.d.notes.entriesUnder(dir);
@@ -175,7 +184,7 @@ export class SkillsService {
       out.push({
         folder, name: h.name || folder, description: h.description.slice(0, MAX_DESCRIPTION), path: e.path, id: e.id,
         files: inside.length, size: inside.reduce((a, x) => a + (x.size || 0), 0), mtime: Math.max(...inside.map((x) => x.mtime)),
-        source: src.get(pathKey(folder)) ?? null,
+        source: src.get(pathKey(folder)) ?? this.inferBuiltinSource(folder),
       });
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -276,16 +285,13 @@ export class SkillsService {
     if (getter && ctx.env?.SANDBOX) {
       try {
         const box = getter(ctx.env, sandboxName(ctx.userId, ctx.convId));
-        await box.prepare();
         const dir = `${WORKDIR}/skills/${s.folder}`;
-        const have = new Map((await box.listFiles(dir)).map((e) => [e.path, e.size]));
-        for (const { rel, read } of copies) {
-          ctx.signal.throwIfAborted();
-          const b = await read();
-          if (!b || have.get(rel) === b.byteLength) continue;
-          await box.writeFile(`${dir}/${rel}`, b);
+        const syncRes = await this.sandboxSync.sync(box, ctx.convId, dir, copies, ctx.signal);
+        if (syncRes.cleanupFailed || syncRes.listingTruncated) {
+          lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。注意：沙盒中可能仍有旧文件未能完整枚举或清理，执行脚本时请核对目标路径；要交给用户的文件照常存到 output/。`);
+        } else {
+          lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。说明里写的脚本路径按这个目录理解；要交给用户的文件照常存到 output/。`);
         }
-        lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。说明里写的脚本路径按这个目录理解；要交给用户的文件照常存到 output/。`);
       } catch (e) {
         if (ctx.signal.aborted) throw e;
         lines.push("", `注意：技能文件没能复制进沙盒（${(e as Error).message}），需要脚本时可以用 skill_load 的 file 参数读出来再在 run_python 里写出。`);
@@ -446,14 +452,16 @@ export class SkillsService {
     if (!res.ok) throw new SkillError(`GitHub 返回 ${res.status}`, 502);
     const len = Number(res.headers.get("content-length") ?? 0);
     if (len > MAX_IMPORT_BYTES) throw new SkillError(`仓库压缩包太大（${Math.round(len / 1024 / 1024)} MB），请指到具体的技能文件夹`);
-    const data = new Uint8Array(await res.arrayBuffer());
+    const buf = await limitedBody(res, MAX_IMPORT_BYTES);
+    if (!buf) throw new SkillError(`仓库压缩包超过 ${Math.round(MAX_IMPORT_BYTES / 1024 / 1024)} MB 上限，请指到具体的技能文件夹`, 413);
+    const data = new Uint8Array(buf);
     const ref = g.ref ?? "HEAD";
     return this.importZip(data, g.display, device, g.sub, (root) => `https://github.com/${g.owner}/${g.repo}/tree/${ref}${root ? `/${root}` : ""}`);
   }
 
   /// 按原来的来源重新导入
   async update(folder: string, device: string | null): Promise<ImportResult> {
-    const src = this.sources().get(pathKey(folder));
+    const src = this.sources().get(pathKey(folder)) ?? this.inferBuiltinSource(folder);
     if (src?.startsWith(BUILTIN_PREFIX)) return this.addBuiltin(src.slice(BUILTIN_PREFIX.length), device);
     if (!src || !src.startsWith("https://github.com/")) throw new SkillError("这个技能不是从 GitHub 导入的，请重新上传");
     return this.importGitHub(src, device);

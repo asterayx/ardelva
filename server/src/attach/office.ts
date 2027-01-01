@@ -264,7 +264,7 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
   const sheets: { name: string; rid: string; hidden: boolean }[] = [];
   walkXML(workbook, {
     start(name, attrs) {
-      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" });
+      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" || attrs.state === "veryHidden" });
     },
   });
   const targets = new Map<string, string>();
@@ -292,25 +292,81 @@ async function xlsx(zip: ZipReader, capture?: CaptureDocument): Promise<OfficeOu
 }
 
 /// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
-export async function xlsxSheets(data: Uint8Array): Promise<{ name: string; hidden: boolean; rows: string[][] }[]> {
+type ExcelCellStyle = {paint:import("../tables/paint").Paint;format?:import("../tables/types").NumberFormat};
+export interface WorkbookSheet {
+  // Physical Excel row numbers and zero-based worksheet column indices.
+  merges?:import("../tables/merges").Rectangle[];
+  appearance?: {widths:number[];cells:Map<string[],Map<number,ExcelCellStyle>>};
+  lists?: {sqref:string;formula:string}[];
+  left?: number; // original zero-based column of the first imported field
+  relations?: {col:number; target:string; single:boolean; inverse:number}[];
+  name: string;
+  hidden: boolean;
+  rows: string[][];
+  numbers: number[];
+  formulas: { row: number; col: number; text: string; rowOffset?: number }[];
+}
+
+export async function xlsxSheets(data: Uint8Array,parseStyles?:(xml:string)=>ExcelCellStyle[]): Promise<WorkbookSheet[]> {
   const zip = readZip(data);
   const workbook = await zip.text("xl/workbook.xml");
   if (!workbook) throw new Error("不是有效的 Excel 文档");
+  const styles=parseStyles?.(await zip.text("xl/styles.xml")??"");
   const shared = await sharedStrings(zip);
   const dateStyles = await dateStyleIndexes(zip);
   const sheets: { name: string; rid: string; hidden: boolean }[] = [];
   walkXML(workbook, {
     start(name, attrs) {
-      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" });
+      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" || attrs.state === "veryHidden" });
     },
   });
   const targets = new Map<string, string>();
   for (const r of await relationships(zip, "xl/_rels/workbook.xml.rels")) targets.set(r.id, resolve("xl", r.target));
-  const out: { name: string; hidden: boolean; rows: string[][] }[] = [];
+  const out: WorkbookSheet[] = [];
   for (const sheet of sheets) {
     const path = targets.get(sheet.rid);
     const xml = path ? await zip.text(path) : null;
-    if (xml != null) out.push({ name: sheet.name, hidden: sheet.hidden, rows: sheetRows(xml, shared, dateStyles) });
+    if (xml != null) {
+      const numbers: number[] = [], formulas: WorkbookSheet["formulas"] = [];
+      const relations: NonNullable<WorkbookSheet["relations"]> = [];
+      const lists:NonNullable<WorkbookSheet["lists"]>=[];
+      const appearance:WorkbookSheet["appearance"]=styles?{widths:[],cells:new Map()}:undefined;
+      const merges:NonNullable<WorkbookSheet["merges"]>=[];
+      const rows = sheetRows(xml, shared, dateStyles, numbers, formulas, relations,lists,appearance,styles,merges);
+      // Trim only unused leading margins. Keep physical coordinates for formulas.
+      const top=rows.findIndex(r=>r.some(v=>v.trim()));
+      if (top>0) {
+        rows.splice(0,top);
+        numbers.splice(0,top);
+        for (const f of formulas) f.row-=top;
+      }
+      const left=relations.length ? 0 : rows.reduce((min,r)=>{
+        const i=r.findIndex(v=>v.trim());
+        return i<0 ? min : Math.min(min,i);
+      },rows[0]?.length??0);
+      if (left) {
+        for (const r of rows) r.splice(0,left);
+        for (const f of formulas) f.col-=left;
+      }
+      // Excel can omit every covered cell, even an entire row. Materialize
+      // only rows in bounded data regions, preserving physical formula indices.
+      if(merges.length && rows.length){
+        const byNumber=new Map(numbers.map((n,i)=>[n,rows[i]]));
+        const header=numbers[0];
+        for(const m of merges){
+          if(m.top<=header||m.left<left||m.right-left>=120||m.bottom-header>20000)continue;
+          for(let n=m.top;n<=m.bottom;n++)if(!byNumber.has(n))byNumber.set(n,[]);
+          while(rows[0].length<=m.right-left)rows[0].push("");
+        }
+        if(byNumber.size>rows.length){
+          const order=[...byNumber.keys()].sort((a,b)=>a-b);
+          const positions=new Map(order.map((n,i)=>[n,i]));
+          for(const f of formulas)f.row=positions.get(numbers[f.row])??f.row;
+          order.forEach((n,i)=>{rows[i]=byNumber.get(n)!;numbers[i]=n});
+        }
+      }
+      out.push({ name: sheet.name, hidden: sheet.hidden, rows, numbers, formulas,...(merges.length?{merges}:{}),...(appearance?{appearance}:{}), ...(lists.length?{lists}:{}), ...(left?{left}:{}), ...(relations.length ? {relations} : {}) });
+    }
   }
   return out;
 }
@@ -364,41 +420,88 @@ function isDateFormat(code: string): boolean {
   return /[yd年月日]/.test(f);
 }
 
-function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[]): string[][] {
+function sheetRows(xml: string, shared: string[], dateStyles: Set<number>, numbers?: number[], formulas?: WorkbookSheet["formulas"], relations?: WorkbookSheet["relations"],lists?:WorkbookSheet["lists"],appearance?:WorkbookSheet["appearance"],styles?:ExcelCellStyle[],merges?:WorkbookSheet["merges"]): string[][] {
+  let budget=20000;
+  let paint=new Map<number,NonNullable<typeof styles>[number]>();
+  let rule:{sqref:string;formula:string}|undefined, part:"sqref"|"formula"|undefined;
   const rows: string[][] = [];
   let cells = new Map<number, string>();
-  let ref = "", type = "", style = 0, value = "";
-  let inValue = false, nextCol = 1;
+  let ref = "", type = "", style = 0, value = "", formula = "";
+  // Shared Excel formulas store the expression only in the first cell.
+  const masters = new Map<string, { col: number; number: number; text: string }>();
+  let sharedId: string | undefined;
+  let inValue = false, inFormula = false, nextCol = 1;
   walkXML(xml, {
     start(name, attrs) {
       switch (name) {
+        case "dataValidation": case "x14:dataValidation":
+          if (lists && lists.length<256 && attrs.type==="list") rule={sqref:attrs.sqref??"",formula:""};
+          break;
+        case "formula1": case "x14:formula1": part="formula"; break;
+        case "xm:sqref": part="sqref"; break;
+        case "ard:relation":
+          if (relations && relations.length < 256 && attrs.target)
+            relations.push({col:Number(attrs.col), target:attrs.target, single:attrs.single==="1", inverse:Number(attrs.inverse)});
+          break;
+        case "mergeCell": {
+          const a=/^([A-Z]{1,3})([1-9]\d{0,6}):([A-Z]{1,3})([1-9]\d{0,6})$/i.exec(attrs.ref??"");
+          if(!a||!merges)break;
+          const left=columnIndex(a[1])!-1,right=columnIndex(a[3])!-1,top=+a[2],bottom=+a[4];
+          const cells=(right-left+1)*(bottom-top+1);
+          if(left<=right&&top<=bottom&&cells>=2&&cells<=budget){
+            merges.push({left,right,top,bottom});budget-=cells;
+          }
+          break;
+        }
+        case "col":
+          if(appearance&&+attrs.width>0)for(let n=Math.max(1,+attrs.min);n<=Math.min(120,+attrs.max);n++)
+            appearance.widths[n-1]=Math.min(800,Math.max(60,Math.round(+attrs.width*7)));
+          break;
         case "row":
           cells = new Map();
+          paint=new Map();
           nextCol = 1;
           numbers?.push(Number(attrs.r) || (numbers.at(-1) ?? 0) + 1);
           break;
-        case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; break;
+        case "c": ref = attrs.r ?? ""; type = attrs.t ?? ""; style = Number(attrs.s) || 0; value = ""; formula = ""; sharedId = undefined; break;
         case "v": case "t": inValue = true; break;
+        case "f": inFormula = true; sharedId = attrs.t === "shared" ? attrs.si : undefined; break;
       }
     },
     end(name) {
       switch (name) {
+        case "dataValidation": case "x14:dataValidation":
+          if (rule) lists?.push(rule);
+          rule=undefined;part=undefined;break;
+        case "formula1": case "x14:formula1": case "xm:sqref": part=undefined;break;
         case "v": case "t": inValue = false; break;
+        case "f": inFormula = false; break;
         case "c": {
           const col = columnIndex(ref) ?? nextCol;
           nextCol = col + 1;
-          const text = cellText(value, type, dateStyles.has(style), shared);
-          if (text) cells.set(col, text);
+          if(style&&styles?.[style])paint.set(col-1,styles[style]);
+          if (formulas && numbers && (formula.trim() || sharedId != null)) {
+            const number = numbers[rows.length];
+            const master = sharedId == null ? undefined : masters.get(sharedId);
+            if (sharedId != null && formula.trim()) masters.set(sharedId, { col, number, text: formula.trim() });
+            const inherited = !formula.trim() && master?.col === col ? master : undefined;
+            formulas.push({ row: rows.length, col: col - 1, text: inherited?.text ?? formula.trim(),
+              rowOffset: inherited ? number - inherited.number : 0 });
+          }
+          // 只有公式、没存算好的值（我们自己生成的、openpyxl 等写的表）：给出公式本身，别让合计格变成空的
+          const text = cellText(value, type, dateStyles.has(style), shared) || (formula.trim() ? "=" + formula.trim() : "");
+          if (text || (formulas && sharedId != null)) cells.set(col, text);
           break;
         }
         case "row": {
           const maxCol = Math.max(0, ...cells.keys());
           rows.push(maxCol ? Array.from({ length: maxCol }, (_, i) => cells.get(i + 1) ?? "") : []);
+          if(paint.size)appearance?.cells.set(rows.at(-1)!,paint);
           break;
         }
       }
     },
-    text(s) { if (inValue) value += s; },
+    text(s) { if (rule && part) rule[part]+=s; else if (inValue) value += s; else if (inFormula) formula += s; },
   });
   while (rows.length && !rows[rows.length - 1].length) rows.pop();
   if (numbers) numbers.length = rows.length;

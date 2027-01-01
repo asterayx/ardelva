@@ -13,15 +13,21 @@ final class DictationMic {
 
     private var engine: AVAudioEngine?
     private var observers: [NSObjectProtocol] = []
-    /// 被打断（来电等）或者出错停了：通知网页
+    private var onRawPcm: ((Data) -> Void)?
+    /// 被打断（来电等）或者出错停了：通知调用方
     private var onEnd: ((String?) -> Void)?
     /// 每次 start / stop 加一：start 等权限、等录音会话时用户已经停了（或又开了一次），就不再接着开
     private var generation = 0
 
     var running: Bool { engine != nil }
 
-    /// onPcm 在主线程调用，参数是 base64 的 PCM16；onEnd：不是自己 stop 而停了（打断），参数是给用户看的原因
+    /// onPcm 在主线程调用，参数是 base64 的 PCM16（供内置编辑器网页桥接）；onEnd：被打断停了的原因
     func start(onPcm: @escaping (String) -> Void, onEnd: @escaping (String?) -> Void) async throws {
+        try await startRaw(onPcm: { data in onPcm(data.base64EncodedString()) }, onEnd: onEnd)
+    }
+
+    /// 原生直连版本：直接交付 16 kHz 单声道 PCM16 字节，免去 base64 往返编解码
+    func startRaw(onPcm: @escaping (Data) -> Void, onEnd: @escaping (String?) -> Void) async throws {
         stop()
         let gen = generation
         if MeetingRecorder.shared.state == .recording || MeetingRecorder.shared.state == .interrupted {
@@ -34,52 +40,92 @@ final class DictationMic {
         try await AudioSessionQueue.activate()
         guard gen == generation else { AudioSessionQueue.deactivate(); throw CancellationError() }
 
-        // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
-        let box: EngineBox
+        self.onRawPcm = onPcm
+        self.onEnd = onEnd
+        let engine: AVAudioEngine
         do {
-            box = try await AudioSessionQueue.perform { () throws -> EngineBox in
-                let engine = AVAudioEngine()
-                let input = engine.inputNode
-                let format = input.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, format.channelCount > 0,
-                      let converter = PcmConverter(from: format) else { throw Failure(message: "") }
-                converter.tap(input, format: format) { data in
-                    let b64 = data.base64EncodedString()
-                    DispatchQueue.main.async { onPcm(b64) }
-                }
-                do {
-                    engine.prepare()
-                    try engine.start()
-                } catch {
-                    input.removeTap(onBus: 0)
-                    throw error
-                }
-                return EngineBox(engine: engine)
-            }
+            engine = try await buildEngine(gen: gen, onPcm: onPcm)
         } catch {
-            AudioSessionQueue.deactivate()
+            if gen == generation {
+                self.onRawPcm = nil
+                self.onEnd = nil
+                AudioSessionQueue.deactivate()
+            }
+            if error is CancellationError { throw error }
             throw Failure(message: String(localized: "无法打开麦克风"))
+        }
+        installObservers(for: engine, gen: gen)
+    }
+
+    private func buildEngine(gen: Int, onPcm: @escaping (Data) -> Void) async throws -> AVAudioEngine {
+        // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
+        let box = try await AudioSessionQueue.perform { () throws -> EngineBox in
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0,
+                  let converter = SpeechPcmConverter(from: format) else { throw Failure(message: "") }
+            converter.tap(input, format: format) { data in
+                DispatchQueue.main.async { onPcm(data) }
+            }
+            do {
+                engine.prepare()
+                try engine.start()
+            } catch {
+                input.removeTap(onBus: 0)
+                throw error
+            }
+            return EngineBox(engine: engine)
         }
         let engine = box.engine
         guard gen == generation else {
             AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
-            AudioSessionQueue.deactivate()
             throw CancellationError()
         }
         self.engine = engine
-        self.onEnd = onEnd
+        return engine
+    }
+
+    private func installObservers(for engine: AVAudioEngine, gen: Int) {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
         observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             guard type == .began else { return }
             Task { @MainActor in self?.end(String(localized: "听写被打断了")) }
         })
+        // 听写中途插拔耳机或切换蓝牙路由时，硬件输入格式会变：重建引擎和重采样器，避免静音或停摆
+        observers.append(NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.restartAfterRouteChange(gen: gen) }
+        })
+    }
+
+    private func restartAfterRouteChange(gen: Int) async {
+        guard gen == generation, let onRawPcm, let old = engine else { return }
+        self.engine = nil
+        AudioSessionQueue.later { old.inputNode.removeTap(onBus: 0); old.stop() }
+        do {
+            let rebuilt = try await buildEngine(gen: gen, onPcm: onRawPcm)
+            installObservers(for: rebuilt, gen: gen)
+        } catch is CancellationError {
+            return
+        } catch {
+            if gen == generation { end(String(localized: "听写被打断了")) }
+        }
     }
 
     func stop() {
         generation += 1
-        guard let engine else { return }
+        guard let engine else {
+            onRawPcm = nil
+            onEnd = nil
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+            return
+        }
         AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
         self.engine = nil
+        onRawPcm = nil
         onEnd = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
@@ -100,8 +146,31 @@ final class DictationMic {
 /// 只开、发、收、关；协议和切句、灰字都在网页里（server/web/embed/nativeSpeech.ts 的 nativeStream、lib/dictationSession.ts）
 @MainActor
 final class SpeechSocketRelay {
+    private final class Delegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+        weak var owner: SpeechSocketRelay?
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+            Task { @MainActor [weak owner = self.owner] in owner?.handleOpen(webSocketTask) }
+        }
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+            Task { @MainActor [weak owner = self.owner] in owner?.handleClose(webSocketTask) }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard let ws = task as? URLSessionWebSocketTask, error != nil else { return }
+            Task { @MainActor [weak owner = self.owner] in owner?.handleClose(ws) }
+        }
+    }
+
     /// id → 连接（一般同时只有一个）
     private var tasks: [Int: URLSessionWebSocketTask] = [:]
+    private var session: URLSession?
+    private func activeSession() -> URLSession {
+        if let session { return session }
+        let delegate = Delegate()
+        delegate.owner = self
+        let created = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        session = created
+        return created
+    }
     #if DEBUG
     /// 开始连接的时间（日志里看实时识别多久答应、多久出第一批字）
     private var openedAt: [Int: Date] = [:]
@@ -121,15 +190,28 @@ final class SpeechSocketRelay {
             onEvent?(id, "close", nil)
             return
         }
-        let task = URLSession.shared.webSocketTask(with: req)
+        let task = activeSession().webSocketTask(with: req)
         tasks[id] = task
         #if DEBUG
         openedAt[id] = Date()
         #endif
         task.resume()
-        // 连上之前发的会排队，所以直接当作已连上；连不上时 receive 失败，网页收到 close 后改用整段识别
-        onEvent?(id, "open", nil)
         receive(id, task)
+    }
+
+    private func handleOpen(_ task: URLSessionWebSocketTask) {
+        guard let id = tasks.first(where: { $0.value === task })?.key else { return }
+        onEvent?(id, "open", nil)
+    }
+
+    private func handleClose(_ task: URLSessionWebSocketTask) {
+        guard let id = tasks.first(where: { $0.value === task })?.key else { return }
+        tasks[id] = nil
+        #if DEBUG
+        audioBytes[id] = nil
+        openedAt[id] = nil
+        #endif
+        onEvent?(id, "close", nil)
     }
 
     private func receive(_ id: Int, _ task: URLSessionWebSocketTask) {
@@ -155,8 +237,7 @@ final class SpeechSocketRelay {
                         print("[Ardelva 实时识别] \(self.since(id))连接断了：\(error.localizedDescription)")
                     }
                     #endif
-                    self.tasks[id] = nil
-                    self.onEvent?(id, "close", nil)
+                    self.handleClose(task)
                 }
             }
         }
@@ -178,12 +259,23 @@ final class SpeechSocketRelay {
             print("[Ardelva 实时识别] \(since(id))发出 \(text.prefix(120))（之前送了 \(String(format: "%.1f", sec)) 秒声音）")
         }
         #endif
-        task.send(message) { _ in }
+        task.send(message) { [weak self] error in
+            guard let error else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.tasks[id] === task else { return }
+                #if DEBUG
+                print("[Ardelva 实时识别] \(self.since(id))发送失败：\(error.localizedDescription)")
+                #endif
+                task.cancel(with: .abnormalClosure, reason: nil)
+                self.handleClose(task)
+            }
+        }
     }
 
     func close(_ id: Int) {
         #if DEBUG
         audioBytes[id] = nil
+        openedAt[id] = nil
         #endif
         tasks.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
     }
@@ -191,6 +283,8 @@ final class SpeechSocketRelay {
     func closeAll() {
         for t in tasks.values { t.cancel(with: .normalClosure, reason: nil) }
         tasks = [:]
+        session?.invalidateAndCancel()
+        session = nil
     }
 }
 
@@ -239,7 +333,7 @@ enum AudioSessionQueue {
 private struct EngineBox: @unchecked Sendable { let engine: AVAudioEngine }
 
 /// 麦克风的格式 → 16 kHz 单声道 PCM16（在录音线程上调用）
-private final class PcmConverter: @unchecked Sendable {
+final class SpeechPcmConverter: @unchecked Sendable {
     private let converter: AVAudioConverter
     private let out: AVAudioFormat
 
@@ -296,8 +390,31 @@ final class EmbedDictation {
               path == "/speech/transcribe" || path == "/speech/tidy" else { return false }
         let query = path == "/speech/transcribe" ? (serviceID.map { "?serviceId=" + $0.uuidString } ?? "") : ""
         let text = body["body"] as? String, b64 = body["base64"] as? String, type = body["contentType"] as? String
+        let speechContext = body["speechContext"] as? String
+        let headers = speechContext.map { ["x-speech-context": $0] } ?? [:]
         Task { [weak page] in
-            let r = await CloudBridge.send(method: "POST", path: path + query, body: text, base64: b64, contentType: type,
+            var sendB64 = b64
+            var sendType = type
+            // iOS 17–18 WKWebView 缺少 WebCodecs AudioEncoder，内置编辑器会送出未压缩 WAV；
+            // 在原生层后台转成 32 kbps M4A（体积缩小约 8 倍），编码失败自动回退原 WAV
+            if path == "/speech/transcribe",
+               type?.lowercased().hasPrefix("audio/wav") == true,
+               let rawB64 = b64 {
+                if let transcoded = await Task.detached(priority: .userInitiated, operation: { () -> String? in
+                    guard let wav = Data(base64Encoded: rawB64),
+                          let parsed = SpeechWavEncoder.extractPCM16(fromWav: wav),
+                          parsed.channels == 1,
+                          let m4a = SpeechAudioCompressor.encodeM4A(pcm16: parsed.pcm, sampleRate: Double(parsed.sampleRate)),
+                          !m4a.isEmpty,
+                          m4a.count < wav.count else { return nil }
+                    return m4a.base64EncodedString()
+                }).value {
+                    sendB64 = transcoded
+                    sendType = "audio/mp4"
+                }
+            }
+            let r = await CloudBridge.send(method: "POST", path: path + query, body: text, base64: sendB64, contentType: sendType,
+                                           headers: headers,
                                            offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
             page?.call("apiReply", id, r.status, r.body)
         }

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 
-const dev = await startDevServer(18791);
+const dev = await startDevServer(18791, undefined, {}, "", { defaultSearch: true });
 let browser;
 try {
   browser = await launchBrowser();
@@ -41,6 +41,7 @@ try {
   await page.reload();
   await page.locator(".row-title",{hasText:"Mistral 5 Flash"}).waitFor();
   assert.equal(await page.getByLabel("整理记忆用的模型").inputValue(),"");
+  await page.locator(".row",{hasText:"Mistral 5 Flash"}).getByText("已填 Key").waitFor();
   for(const [id,name] of Object.entries({speech:"语音识别",search:"网页搜索",extract:"网页提取",maps:"地图与位置",embedding:"向量化",rerank:"重排",tts:"朗读"})) {
     await open("services/"+id);
     await page.locator(".tabs button.on",{hasText:name}).waitFor();
@@ -67,8 +68,35 @@ try {
       assert.equal(result.config.activeServiceIDs.embedding,embed.id);
       assert.ok(!JSON.stringify(result).includes("test-voyage-credential"));
     }
+    if (id==="rerank") {
+      const linked = page.locator(".row",{hasText:"rerank-3-lite"});
+      await linked.getByText("使用共享密钥").waitFor();
+      await linked.getByTitle("编辑").click();
+      await dialog.getByPlaceholder("使用共享密钥").waitFor();
+      assert.equal(await dialog.getByText("清除",{exact:true}).count(),0);
+      await button("取消").click();
+    }
     if (id==="tts" || id==="speech") await button("+ ElevenLabs").waitFor();
   }
+  await open("mcp");
+  const parallel = page.locator(".row",{hasText:"search.parallel.ai/mcp"});
+  await parallel.getByTitle("填写 Key").click();
+  await dialog.locator('input[type="password"]').fill("test-mcp-key");
+  await button("保存").click();
+  await parallel.getByText("已填 Key").waitFor();
+  assert.doesNotMatch(await parallel.innerText(), /提高额度/);
+  await page.reload();
+  await parallel.getByTitle("编辑").click();
+  assert.equal(await dialog.getByPlaceholder("已保存，留空则不修改").inputValue(),"");
+  assert.doesNotMatch(await dialog.innerText(), /提高额度|test-mcp-key/);
+  await button("清除").click();
+  await button("撤销").click();
+  await button("保存").click();
+  await dialog.waitFor({state:"hidden"});
+  await parallel.getByTitle("编辑").click();
+  await button("清除").click();
+  await button("保存").click();
+  await parallel.getByText("可选填 Key 提高额度").waitFor();
   assert.deepEqual(errors,[]);
   console.log("App settings deep links, consent, shared credentials and refresh OK");
 } finally {

@@ -31,17 +31,18 @@ try {
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
     await p.locator(".team-scope").getByText("云杉工作室", {exact:true}).waitFor();
-    await p.getByPlaceholder("空间名称").waitFor();
-    await p.locator(".mtabs [aria-label=知识库][aria-current=page]").waitFor();
-    assert.equal(await p.locator(".mtabs [aria-label=团队]").count(),0);
+    await btn("新建空间").waitFor();
+    await p.locator(".mtabs [aria-label=资料][aria-current=page]").waitFor();
+    assert.equal(await p.locator(".mtabs [aria-label=团队]").count(),1);
     assert.equal(await p.locator(".mtabs [aria-current=page]").count(),1);
     await fit();
     await shot("mobile-spaces");
     await click("组织通讯录");
     await dialog.getByPlaceholder("搜索成员或部门").waitFor();
     await click("关闭", dialog);
-    await p.getByPlaceholder("空间名称").fill(project);
-    await click("创建空间");
+    await click("新建空间");
+    await dialog.getByPlaceholder("空间名称").fill(project);
+    await click("创建空间", dialog);
     await btn("新建内容").waitFor();
     await fit();
     await click("新建内容");
@@ -166,6 +167,11 @@ try {
     await click("关闭", dialog);
     await click("卡片");
     await p.locator(".team-record").waitFor();
+    // 卡片标题和看板一样用第一列，不是行归属
+    const card = p.locator(".team-record").first();
+    const first = (await card.locator("button > span").first().innerText()).trim();
+    const title = (await card.locator(".team-card-title b").innerText()).trim();
+    if (first === "—") assert.match(title, /^#\d+$/); else assert.equal(title, first);
     await p.setViewportSize({ width: 390, height: 844 });
     await fit();
     await shot("mobile-cards");
@@ -227,6 +233,9 @@ try {
     await click(project);
     await click("成员");
     await p.getByLabel("空间编号").waitFor();
+    await click("归档空间");
+    await dialog.getByText(/普通成员将无法打开空间.*内容会保留.*恢复/).waitFor();
+    await click("取消", dialog);
     await click("全部空间");
     await p.getByPlaceholder("搜索所有可访问的空间").fill("更新稿");
     await click("搜索");
@@ -257,7 +266,8 @@ try {
       await click("新建内容");
       await dialog.getByLabel("文档用途").selectOption("meeting");
       await click("从个人笔记复制", dialog);
-      await dialog.getByLabel("选择个人笔记").selectOption({ label: "internal.md" });
+      await dialog.getByLabel("搜索个人笔记").fill("internal");
+      await dialog.locator(".pick-list button").filter({ hasText: "internal.md" }).first().click();
       await dialog.getByPlaceholder("文件夹路径（可选）").fill("项目");
       await click("保存", dialog);
       await p.getByText("会议讨论稿", { exact: true }).waitFor();

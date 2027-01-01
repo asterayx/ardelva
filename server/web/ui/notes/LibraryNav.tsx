@@ -1,18 +1,21 @@
+import {BookDirectory} from "../Directory";
+import { canMakeApp, openApps } from "../../lib/lightApps";
+import { AppWindow } from "lucide-react";
 import { isReadme } from "../../lib/libraryOrder";
 import { locateTreeRow } from "./locateTreeRow";
 import { LibraryMatches } from "./LibrarySearch";
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowUpRight, ChevronDown, Cloud, HardDrive, Plus, Table2, Search, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Cloud, FolderPlus, HardDrive, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { useNotes, type NoteMeta } from "../../lib/notes";
-import { Tables, useTablesVersion, type TableMeta } from "../../lib/tables";
+import { Tables, workbookList, useTablesVersion, type DirectoryTable } from "../../lib/tables";
 import { useSidebar } from "../../lib/sidebar";
 import { LibraryTabs } from "./LibraryTabs";
 import { chooseLibrary, useLibrarySelection, useLibraryTab } from "../../lib/libraryNavigation";
 import { CompanyRooms, TagFolder } from "../Enterprise";
-import { HomeTree, KnowledgeTree, UnfiledTree } from "./Tree";
+import { HomeTree, KnowledgeTree, UnfiledTree, onDropTo, treeActions } from "./Tree";
 import { TagsPanel } from "./Templates";
 import { documentsOnly, useSpecialFolders } from "./special";
 import { KnowledgeShortcuts } from "./KnowledgeShortcuts";
@@ -59,13 +62,14 @@ export function LibraryNav({
   const tab = useLibraryTab();
   const [location] = useLocation();
   const [query, search] = useState("");
+  const [rootDrop, setRootDrop] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const locate = useSidebar(s => sidebar ? s.locate : undefined);
   const filter = query.trim();
   const personal = tab === "files" ? (
     sidebar ? <KnowledgeTree activeId={activeId} /> : <MobileFiles />
   ) : tab === "tables" ? (
-    <SideTables location={location} />
+    <SideTables location={location} directory={!sidebar} />
   ) : (
     <PersonalTags {...{ activeId, tag, onTag }} />
   );
@@ -85,8 +89,28 @@ export function LibraryNav({
   return (
     <div ref={root} className={sidebar ? "side-kb library-nav" : "library-nav"}>
       <div className="library-switcher library-root">
-        {sidebar && <div data-tree-key="library" className="library-heading">
+        {sidebar && <div
+          data-tree-key="library"
+          className={`library-heading${rootDrop ? " drop" : ""}`}
+          onDragOver={!org ? (e) => {
+            if (!e.dataTransfer.types.includes("application/x-note")) return;
+            e.preventDefault();
+            setRootDrop(true);
+          } : undefined}
+          onDragLeave={!org ? (e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRootDrop(false);
+          } : undefined}
+          onDrop={!org ? (e) => {
+            setRootDrop(false);
+            onDropTo(e, "", Object.values(useNotes.getState().notes), treeActions.move);
+          } : undefined}
+        >
           <LibraryChoice />
+          {!org && (
+            <button type="button" className="icon-btn sm" title={t("新建文件夹")} aria-label={t("新建文件夹")} onClick={() => treeActions.newFolder("")}>
+              <FolderPlus size={16} />
+            </button>
+          )}
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
           <KnowledgeShortcuts org={org?.id} />
         </div>}
@@ -114,8 +138,8 @@ export function LibraryNav({
       </div>
       {filter ? (
         <>
-          {!org && <KnowledgeTree activeId={activeId} query={filter} />}
-          <LibraryMatches key={org?.id ?? ""} org={org?.id} query={filter} />
+          {org ? <LibraryMatches key={org.id} org={org.id} query={filter} />
+            : <KnowledgeTree activeId={activeId} query={filter} />}
         </>
       ) : org ? (
         <nav className="ent-nav" aria-label={t("企业知识库")}>
@@ -149,12 +173,12 @@ function Unfiled({ loose, activeId }: { loose: NoteMeta[]; activeId?: string }) 
   );
 }
 
-function MobileFiles() {
+export function MobileFiles() {
   const { notes, loose } = usePersonalDocuments();
   const loaded = useNotes(s => s.loaded);
   return (
     <>
-      <HomeTree notes={notes} />
+      <HomeTree notes={notes} compact/>
       {loaded && !notes.some(n => !n.deleted) && <p className="hint">{t("笔记库还是空的。")}</p>}
       <Unfiled loose={loose.filter(n=>!isReadme(n.path))} />
     </>
@@ -194,13 +218,14 @@ export function PersonalTags({
   );
 }
 
-export function SideTables({ location }: { location: string }) {
+export function SideTables({ location,directory=false }: { location: string;directory?:boolean }) {
+  const [folder,setFolder]=useState("");
   const version = useTablesVersion((s) => s.list);
-  const [list, setList] = useState<TableMeta[] | null>(null);
+  const [list, setList] = useState<DirectoryTable[] | null>(null);
   const [, navigate] = useLocation();
   useEffect(() => {
     let live = true;
-    Tables.list()
+    Tables.directory()
       .then((r) => live && setList(r.tables))
       .catch(() => live && setList([]));
     return () => {
@@ -213,33 +238,26 @@ export function SideTables({ location }: { location: string }) {
   };
   return (
     <div className="side-tables">
+      {canMakeApp() && <button className="kb-link" onClick={()=>openApps()}><AppWindow size={16}/>{t("我的应用")}</button>}
       <div className="side-group kb-group kb-group-row">
         <Link href="/tables" className={location === "/tables" ? "active" : ""}>
           {t("表格")}
         </Link>
-        <button
-          className="icon-btn xs"
-          title={t("新建表格")}
-          aria-label={t("新建表格")}
-          onClick={() => go("/tables?new=1")}
-        >
-          <Plus size={13} />
-        </button>
       </div>
       {list && list.length === 0 && (
         <button className="side-empty kb-empty" onClick={() => go("/tables")}>
           {t("还没有表格")}
         </button>
       )}
-      {list?.map((tb) => (
+      {directory && list?.length ? <BookDirectory tables={list} path={folder} go={setFolder}/> : workbookList(list ?? []).map((tb) => (
         <Link
           key={tb.id}
           href={`/tables/${tb.id}`}
-          className={`kb-link ${location.startsWith(`/tables/${tb.id}`) ? "active" : ""}`}
+          className={`kb-link ${tb.sheets.some(s=>location === `/tables/${s.id}`) ? "active" : ""}`}
           title={tb.description || tb.name}
         >
           <Table2 size={14} />
-          <span>{tb.name}</span>
+          <span>{tb.workbook?.folder && tb.workbook.folder+" / "}{tb.name}</span>
         </Link>
       ))}
     </div>

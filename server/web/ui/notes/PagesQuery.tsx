@@ -28,8 +28,17 @@ export function PagesQueryView(props:PageProps){
   return <PageResults {...props} {...{pages,today,exclude,loaded}}/>;
 }
 export function PageResults({query,self,onOpen,pages,today,exclude,loaded}:PageProps & {pages:PageEntry[];today:string;exclude:string[];loaded:boolean}) {
+  const isTemplate = /\{\{[^{}]+\}\}/.test(query);
   const q = useMemo(() => parsePageQuery(query), [query]);
   const r = useMemo(() => runPageQuery(pages, q, { self, today, exclude }), [pages, q, self, today, exclude]);
+  if (isTemplate) {
+    return (
+      <div className="todo-query pages-query">
+        <div className="todo-query-head"><Files size={13} />{tr("页面")}</div>
+        <div className="muted">{tr("模板占位查询，按此模板新建页面后将自动填入实际条件并显示结果")}</div>
+      </div>
+    );
+  }
   const open = (p: PageEntry) => onOpen(p.path.replace(/\.md$/i, ""));
   const desc = [q.types.join(" / "), q.folders.map((f) => f + "/").join(" "), q.tags.map((t) => "#" + t).join(" "), q.links.length ? tr("链接到{list}", { list: q.links.map((l) => (/^this$/i.test(l) ? tr("这篇") : l)).join(tr("、")) }) : ""].filter(Boolean).join(" · ");
   const typeTag = (p: PageEntry) => p.type && !(q.types.length === 1) ? <span className="tag">{p.type}</span> : null;

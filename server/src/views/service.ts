@@ -21,16 +21,28 @@ export class ViewService {
     const view = spec.source.viewId ? t.views.find(v => v.id === spec.source.viewId) ?? null : null;
     if (spec.source.viewId && !view) throw new ViewError('INVALID_REFERENCE', 'source.viewId');
     const q = spec.query;
-    for (const f of [...(view?.filters ?? []), ...(q.filters ?? [])]) {
+    const viewGroupFilters = (view?.filterGroups ?? []).flatMap(g => g.filters ?? []);
+    const localGroupFilters = (q.filterGroups ?? []).flatMap(g => g.filters ?? []);
+    for (const f of [...(view?.filters ?? []), ...viewGroupFilters, ...(q.filters ?? []), ...localGroupFilters]) {
       column(f.column); if (!FILTER_OPS.includes(f.op)) throw new ViewError('INVALID_SPEC', 'filters.op');
     }
     const sorts = q.kind === 'rows' ? q.sorts ?? view?.sorts ?? [] : [];
     sorts.forEach(s => column(s.column));
     const eng = this.tables.engine();
-    // Independent groups preserve (saved A OR B) AND (local C OR D).
+    // Independent groups preserve (saved view filters/filterGroups) AND (local filters/filterGroups).
     const local = q.filters ?? [];
-    const rows = eng.select(t, { filters: view?.filters, match: view?.match, sorts, stable: true })
-      .filter(r => !local.length || (q.match === 'any' ? local.some(f => eng.matches(t, r, f)) : local.every(f => eng.matches(t, r, f))));
+    const localGroups = (q.filterGroups ?? []).filter(g => (g.filters ?? []).length > 0);
+    const rows = eng.select(t, { filters: view?.filters, filterGroups: view?.filterGroups, match: view?.match, sorts, stable: true })
+      .filter(r => {
+        if (!local.length && !localGroups.length) return true;
+        const clauses: boolean[] = [
+          ...local.map(f => eng.matches(t, r, f)),
+          ...localGroups.map(g => g.match === 'any'
+            ? g.filters.some(f => eng.matches(t, r, f))
+            : g.filters.every(f => eng.matches(t, r, f))),
+        ];
+        return q.match === 'any' ? clauses.some(Boolean) : clauses.every(Boolean);
+      });
     const base = { version: 1 as const, source: { table: { id: t.id, name: t.name }, view: view ? { id: view.id, name: view.name } : null }, dependencies: { tablesSeq: this.tables.seq() }, generatedAt: new Date().toISOString(), warnings: [], markdown: '' };
     let result: ViewResultV1;
     if (q.kind === 'rows') {

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recurrenceLabel } from "../web/lib/todo";
-import { lang } from "../web/lib/i18n";
+import { initI18n, lang } from "../web/lib/i18n";
 
 const cases: [string, string, string][] = [
   ["every week on Friday", "每周五", "Every Friday"],
@@ -16,6 +16,7 @@ const cases: [string, string, string][] = [
   ["乱写的规则", "乱写的规则", "乱写的规则"],
 ];
 
-test("重复规则按界面语言显示，认不出的原样显示", () => {
+test("重复规则按界面语言显示，认不出的原样显示", async () => {
+  await initI18n();
   for (const [src, zh, en] of cases) assert.equal(recurrenceLabel(src), lang === "zh" ? zh : en, src);
 });

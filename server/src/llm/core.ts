@@ -20,10 +20,12 @@ export interface LLMResult {
   usage?: LLMUsage;
 }
 
-/// 运行器预先从 R2 读好的附件内容，客户端同步使用
+/// 运行器预先从 R2 读好的附件内容，客户端同步使用；大批量图片可按批按需加载并及时释放
 export interface AttachmentCache {
   base64(key: string): string | undefined;
   text(key: string): string | undefined;
+  ensureBase64?(keys: string[]): Promise<void>;
+  releaseBase64?(keys: string[]): void;
 }
 
 /// 派生图片（扫描页、文档内嵌图）的类型：按 key 的扩展名，默认 JPEG
@@ -33,6 +35,10 @@ export function imageMimeOf(key: string): string {
 }
 
 export const emptyAttachmentCache: AttachmentCache = { base64: () => undefined, text: () => undefined };
+
+export type ResponseFormat =
+  | { type: "json_object" }
+  | { type: "json_schema"; name: string; schema: Record<string, unknown>; strict?: boolean };
 
 export interface CompleteOptions {
   system: string;
@@ -56,6 +62,10 @@ export interface CompleteOptions {
   effort?: string | null;
   /** vLLM direct fact lookups only. Does not limit the visible answer. */
   thinkingTokenBudget?: number;
+  /// 结构化输出约束（支持的模型/网关优先走原生约束解码，400/422 不支持时客户端自动缓存降级）
+  responseFormat?: ResponseFormat;
+  /// 禁止本次调用工具但保留 tools 定义（用于熔断/子代理收尾：Anthropic 要求历史含 tool_use 时必须定义 tools）
+  toolChoice?: "auto" | "none";
 }
 
 /// 实际发给模型的 effort
@@ -133,7 +143,7 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
     try {
       // 等响应头最多 HEADER_TIMEOUT；拿到响应头后就取消这个计时（流式输出可以很长）
       const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(new LLMError(`模型服务 ${Math.round(HEADER_TIMEOUT / 1000)} 秒没有响应`, 0, true)), HEADER_TIMEOUT);
+      const timer = setTimeout(() => ctl.abort(new LLMError(`模型服务 ${Math.round(HEADER_TIMEOUT / 1000)} 秒没有响应`)), HEADER_TIMEOUT);
       let resp: Response;
       try {
         resp = await safeFetch(url, { ...request, ...(beforeSend ? { redirect: "manual" } : {}), signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
@@ -188,24 +198,28 @@ export const STREAM_END_GRACE = 10_000;
 
 /// 读取 SSE 流，把每个 data: 行交给 handler。长时间收不到数据就放弃（连接卡住时不至于永远等下去）
 /// handle 返回 "done"：结束；"ending"：模型已经说完（后面可能还有用量），再等 graceMs 没有数据就当正常结束
-export async function readSSE(resp: Response, handle: (payload: string) => "done" | "ending" | void, idleMs = STREAM_IDLE_TIMEOUT, stallMs = STREAM_STALL_TIMEOUT, graceMs = STREAM_END_GRACE): Promise<void> {
+export async function readSSE(resp: Response, handle: (payload: string) => "done" | "ending" | "ignore" | void, idleMs = STREAM_IDLE_TIMEOUT, stallMs = STREAM_STALL_TIMEOUT, graceMs = STREAM_END_GRACE): Promise<void> {
   if (!resp.body) return;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  // 按完整事件计时。注释、心跳、半包不能延长等待，结束后的用量也不能重置宽限期。
   let started = false, ending = false;
+  let lastProgress = Date.now();
   const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
     const wait = ending ? Math.min(graceMs, idleMs) : started ? Math.min(stallMs, idleMs) : idleMs;
-    const t = setTimeout(() => {
+    const remaining = wait - (Date.now() - lastProgress);
+    const expire = () => {
       reader.cancel().catch(() => undefined);
       if (ending) { finishApiStream(resp); resolve({ done: true, value: undefined }); return; }
       reject(new LLMError(`模型服务 ${Math.round(wait / 1000)} 秒没有输出，已中断`, 0, true));
-    }, wait);
+    };
+    if (remaining <= 0) return expire();
+    const t = setTimeout(expire, remaining);
     reader.read().then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
   });
   let buf = "";
   for (;;) {
     const { value, done } = await read();
     if (done) break;
-    started = true;
     buf += value;
     let nl: number;
     while ((nl = buf.indexOf("\n")) >= 0) {
@@ -214,7 +228,11 @@ export async function readSSE(resp: Response, handle: (payload: string) => "done
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
       // 服务商发完结束标记后可能仍保持连接，此时不能让下一条消息一直排队。
-      const r = payload ? handle(payload) : undefined;
+      if (!payload) continue;
+      const r = handle(payload);
+      if (r === "ignore") continue;
+      started = true;
+      if (!ending) lastProgress = Date.now();
       if (r === "ending") ending = true;
       if (r === "done") {
         finishApiStream(resp);

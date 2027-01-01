@@ -704,3 +704,465 @@ test("直接导入保留表头之后才出现的列，实时分享超限时拒�
   const large = svc.importNew("大表", [["内容"], ...Array(70).fill(["甲".repeat(9000)])]);
   assert.throws(() => svc.shareContent(large.id + ":" + large.views[0].id), /分享内容过大/);
 });
+
+test("整批删除核对选择时的版本，确认期间有一行变化也不删除", () => {
+  const { svc }=service();
+  const table=svc.createTable({name:"选择测试",columns:[{name:"姓名",type:"text"}]});
+  const rows=svc.insertRows(table.id,[{姓名:"甲"},{姓名:"乙"}]);
+  const ids=rows.map(r=>r.id), revs=rows.map(r=>r.rev), seq=svc.seq();
+  svc.updateRow(table.id,ids[0],{姓名:"丙"});
+  assert.throws(()=>svc.deleteRows(table.id,ids,"user",revs),/所选行已变化/);
+  const current=svc.query(table.id,{}).rows.map(r=>r.rev);
+  assert.throws(()=>svc.deleteRows(table.id,ids,"user",current,seq),/所选行已变化/);
+  assert.equal(svc.query(table.id,{}).total,2);
+  assert.equal(svc.deleteRows(table.id,ids,"user",current,svc.seq()),2);
+});
+
+test("个人表格每页 300 行，边界及一万行不重不漏", () => {
+  const {svc}=service();
+  const table=svc.createTable({name:"分页",columns:[{name:"姓名",type:"text"}]});
+  const ids:string[]=[];
+  for (const total of [999,1000,1001,1100,10000]) {
+    while (ids.length < total) {
+      const start = ids.length;
+      ids.push(...svc.insertRows(table.id, Array.from({length: Math.min(1000, total-start)}, (_,i) => ({姓名:"客户"+(i+start)}))).map(r=>r.id));
+    }
+    const loaded:string[]=[];
+    while (loaded.length<total) {
+      const page=svc.query(table.id,{offset:loaded.length,limit:300});
+      assert.equal(page.total,total);
+      assert.equal(page.rows.length,Math.min(300,total-loaded.length));
+      loaded.push(...page.rows.map(r=>r.id));
+    }
+    assert.deepEqual(loaded,ids);
+  }
+});
+
+test("超过 JS 安全整数范围的数值在数字列报错且导入时自动识别为文本 (#416)", () => {
+  const { svc } = service();
+  const t = svc.createTable({ name: "单号", columns: [{ name: "名称", type: "text" }, { name: "金额", type: "number" }] });
+  assert.throws(() => svc.insertRows(t.id, [{ 名称: "A", 金额: "9007199254740993" }]), /超出整数安全范围/);
+  assert.throws(() => svc.insertRows(t.id, [{ 名称: "A", 金额: "12345678901234567890" }]), /超出整数安全范围/);
+  const imported = svc.importNew("订单号", [["订单号", "数量"], ["9007199254740993", "10"], ["9007199254740994", "20"]]);
+  assert.equal(imported.columns[0].type, "text");
+  assert.equal(imported.columns[1].type, "number");
+  const rows = svc.query(imported.id, {}).rows;
+  assert.equal(rows[0].values[imported.columns[0].id], "9007199254740993");
+});
+
+
+test("Excel 工作簿按原行关联，跨表引用、混合运算和汇总随源记录变化", async () => {
+  const { makeXlsx } = await import("../src/export/xlsx");
+  const { svc } = service();
+  const data = makeXlsx([
+    { name:"订单", rows:[
+      ["产品","数量","单价","金额","总价","不能转换"],
+      ["甲",3,"='价格 表'!$B2","=B2*C2","=SUM('价格 表'!$B$2:$B$3)","=VLOOKUP(A2,A:B,2,0)"],
+      ["乙",4,"='价格 表'!$B3","=B3*C3","=SUM('价格 表'!$B$2:$B$3)",88],
+    ] },
+    { name:"价格 表",rows:[["产品","价格"],["同名",25],["同名",30]] },
+  ],"测试");
+  const send = async (path:string) => {
+    const url = new URL("https://example.test/tables/"+path);
+    const res = await svc.handleHTTP(new Request(url,{method:"POST",body:data}),url.pathname.slice(1).split("/"),url);
+    const value = await res.json() as any;
+    assert.equal(res.status,200,JSON.stringify(value));
+    return value;
+  };
+  const preview = await send("import/preview?filename=test.xlsx");
+  assert.deepEqual(preview.workbook,{sheets:["订单","价格 表"],linked:6,staticCells:1});
+  const imported = await send("import?filename=test.xlsx&workbook=1");
+  const [orders,prices] = imported.tableIds;
+  const cols = svc.get(orders)!.columns;
+  const values = () => svc.query(orders,{}).rows.map(r=>cols.slice(3,5).map(c=>r.values[c.id]));
+  assert.deepEqual(values(),[[75,55],[120,55]]);
+  svc.updateRow(prices,svc.rowsOf(prices)[0].id,{"价格":42});
+  assert.deepEqual(values(),[[126,72],[120,72]]);
+  assert.notEqual(cols[5].type,"formula");
+  assert.equal(cols.filter(c=>c.type==="relation").length,2);
+});
+
+test("工作簿不链接外部、循环或缺失的引用，不覆盖手填值", async () => {
+  const { makeXlsx } = await import("../src/export/xlsx");
+  const { xlsxSheets } = await import("../src/attach/office");
+  const { svc } = service();
+  const sheets = await xlsxSheets(makeXlsx([
+    {name:"A",rows:[["名","环","外部","缺失","手填"],["a","=B!B2","=[Other.xlsx]B!A2","=B!A8","=B!A2"],["b","=B!B2","=[Other.xlsx]B!A2","=B!A8","保留"]]},
+    {name:"B",rows:[["名","环"],["b","=A!B2"]]},
+  ],"test"));
+  const result = svc.importWorkbook("test",sheets);
+  assert.equal(result.summary.linked,0);
+  assert.equal(result.summary.staticCells,8);
+  const first = result.tables[0];
+  assert.equal(svc.query(first.id,{}).rows[1].values[first.columns[4].id],"保留");
+});
+
+test("共享公式以实际行号平移，绝对行固定，跳过缺失行和隐藏表", async () => {
+  const { ZipWriter } = await import("../src/export/zip");
+  const zip = new ZipWriter();
+  zip.add("xl/workbook.xml", '<workbook><sheets><sheet name="订单" r:id="a"/><sheet name="价目" r:id="b"/><sheet name="私密" state="veryHidden" r:id="c"/></sheets></workbook>');
+  zip.add("xl/_rels/workbook.xml.rels", '<Relationships>'+["a","b","c"].map(id=>`<Relationship Id="${id}" Type="worksheet" Target="worksheets/${id}.xml"/>`).join("")+'</Relationships>');
+  zip.add("xl/worksheets/a.xml", `<worksheet><sheetData>
+    <row r="1"><c r="A1" t="str"><v>商品</v></c><c r="B1" t="str"><v>金额</v></c><c r="C1" t="str"><v>隐藏</v></c></row>
+    <row r="2"><c r="A2" t="str"><v>甲</v></c><c r="B2"><f t="shared" si="1">价目!B2+价目!B$2</f><v>1</v></c><c r="C2"><f>私密!B2</f><v>7</v></c></row>
+    <row r="5"><c r="A5" t="str"><v>乙</v></c><c r="B5"><f t="shared" si="1"/><v>2</v></c><c r="C5"><f>私密!B5</f><v>9</v></c></row>
+  </sheetData></worksheet>`);
+  for (const id of ["b","c"]) zip.add("xl/worksheets/"+id+".xml", `<worksheet><sheetData>
+    <row r="1"><c r="B1" t="str"><v>价</v></c></row>
+    <row r="2"><c r="B2"><v>12</v></c></row><row r="5"><c r="B5"><v>30</v></c></row>
+  </sheetData></worksheet>`);
+  const { svc } = service();
+  const {workbook} = await svc.readMatrix(zip.finish(),"sample.xlsx");
+  const {tables:[orders],summary} = svc.importWorkbook("sample",workbook!);
+  assert.deepEqual(summary,{sheets:["订单","价目"],linked:2,staticCells:2});
+  assert.deepEqual(svc.query(orders.id,{}).rows.map(r=>orders.columns.slice(1,3).map(c=>r.values[c.id])),[[24,7],[42,9]]);
+});
+
+test("Excel 精确查找按键动态匹配，支持改键和更新价格", async () => {
+  const { makeXlsx } = await import("../src/export/xlsx");
+  const { xlsxSheets } = await import("../src/attach/office");
+  const { svc } = service();
+  const sheets = await xlsxSheets(makeXlsx([
+    {name:"订单",rows:[["产品","V","X"],["乙","=VLOOKUP(A2,价格!$A$2:$B$3,2,FALSE)","=_xlfn.XLOOKUP(A2,价格!A2:A3,价格!B2:B3)"]]},
+    {name:"价格",rows:[["产品","价格"],["甲",12],["乙",20]]},
+  ],"test"));
+  const {tables:[order,prices],summary} = svc.importWorkbook("查找",sheets);
+  assert.equal(summary.linked,2);
+  const values = () => order.columns.slice(1,3).map(c=>svc.query(order.id,{}).rows[0].values[c.id]);
+  assert.deepEqual(values(),[20,20]);
+  svc.updateRow(order.id,svc.rowsOf(order.id)[0].id,{"产品":"甲"});
+  assert.deepEqual(values(),[12,12]);
+  svc.updateRow(prices.id,svc.rowsOf(prices.id)[0].id,{"价格":32});
+  assert.deepEqual(values(),[32,32]);
+});
+
+test("工作簿往返保留跨页公式、关联、工作表顺序；视图导出只含一页",async()=>{
+  const {makeXlsx} = await import("../src/export/xlsx");
+  const {xlsxSheets} = await import("../src/attach/office");
+  const {svc} = service();
+  const {tables:[orders,prices]} = svc.importWorkbook("报价",await xlsxSheets(makeXlsx([
+    {name:"订单",rows:[["品名","价格","合计","报价","查询"],["甲","=价格!B2","=SUM(价格!B2:B3)","=价格!B2*2","=VLOOKUP(A2,价格!A2:B3,2,FALSE)"]]},
+    {name:"价格",rows:[["名称","价格"],["甲",12],["乙",20]]}
+  ],"报价")));
+  svc.createTable({name:"其他"});
+  svc.renameSheet(prices.id,"O'Brien 价格");
+  svc.updateRow(prices.id,svc.rowsOf(prices.id)[1].id,{"名称":"=1+1"});
+  const file = svc.exportFile(orders.id,"xlsx");
+  const sheets = await xlsxSheets(file.data);
+  assert.deepEqual(sheets.map(s=>s.name),["订单","O'Brien 价格"]);
+  assert.equal(sheets[1].formulas.length,0);
+  assert.equal(sheets[1].rows[2][0],"=1+1");
+  assert.equal(sheets[0].formulas[0].text,"'O''Brien 价格'!B2");
+  assert.equal((await xlsxSheets(svc.exportFile(prices.id,"xlsx",{filters:[]}).data)).length,1);
+  const {tables:[o,p],summary} = svc.importWorkbook("副本",sheets);
+  assert.equal(summary.linked,4);
+  assert.equal(o.columns.length,orders.columns.length);
+  assert.notEqual(o.workbook?.id,orders.workbook?.id);
+  svc.updateRow(p.id,svc.rowsOf(p.id)[0].id,{"价格":45});
+  assert.deepEqual(svc.matrix(o.id).rows[0].slice(1,5),[45,65,90,45]);
+  assert.equal(svc.matrix(orders.id).rows[0][1],12);
+});
+
+test("工作簿往返保留双向手动关联",async()=>{
+  const {xlsxSheets} = await import("../src/attach/office");
+  const {svc} = service();
+  const a = svc.importNew("计划",[["名称"],["甲"]]);
+  const b = svc.addSheet(a.id,"项目");
+  const col = svc.addColumn(a.id,{type:"relation",name:"项目",target:{table:b.id},twoWay:true}).columns[1];
+  const ids = svc.insertRows(b.id,[{[b.columns[0].id]:"X"},{[b.columns[0].id]:"Y"}]).map(r=>r.id);
+  svc.updateRow(a.id,svc.rowsOf(a.id)[0].id,{[col.id]:ids});
+  const {tables:[x,y]} = svc.importWorkbook("副本",await xlsxSheets(svc.exportFile(b.id,"xlsx").data));
+  assert.equal(x.columns[1].inverse,y.columns.at(-1)!.id);
+  assert.deepEqual(svc.rowsOf(x.id)[0].values[x.columns[1].id],svc.rowsOf(y.id).map(r=>r.id));
+  svc.updateRow(x.id,svc.rowsOf(x.id)[0].id,{[x.columns[1].id]:[]});
+  assert.ok(svc.rowsOf(y.id).every(r=>!r.values[y.columns.at(-1)!.id]));
+});
+
+test("调整行序后合计仍引用原记录，恢复同名工作表时避免重名",async()=>{
+  const {makeXlsx} = await import("../src/export/xlsx");
+  const {xlsxSheets} = await import("../src/attach/office");
+  const {svc}=service();
+  const {tables:[a,b]} = svc.importWorkbook("盘点",await xlsxSheets(makeXlsx([
+    {name:"合计",rows:[["品名","数量"],["合计","=SUM(库存!B2:B3)"]]},
+    {name:"库存",rows:[["品名","数量"],["甲",3],["乙",5],["丙",90]]}
+  ],"盘点")));
+  const rows=svc.rowsOf(b.id);
+  svc.moveRows(b.id,[rows[2].id],rows[1].id);
+  const {tables:[copy]}=svc.importWorkbook("副本",await xlsxSheets(svc.exportFile(a.id,"xlsx").data));
+  assert.equal(svc.matrix(copy.id).rows[0][1],8);
+  assert.equal(copy.columns[1].type,"formula");
+  const c=svc.addSheet(a.id,"备注");
+  svc.deleteTable(c.id);
+  svc.renameWorkbook(a.id,"新盘点");
+  svc.addSheet(a.id,"备注");
+  const restored=svc.restoreTable(c.id);
+  assert.equal(restored.workbook?.name,"新盘点");
+  assert.equal(restored.workbook?.sheet,"备注 (2)");
+});
+
+test("目录按整本删除批次计数，旧的单页删除独立，过期的删除确认不影响新工作表",async()=>{
+  const {svc}=service();
+  const a=svc.createTable({name:"报价"});
+  const b=svc.addSheet(a.id,"价格");
+  const old=svc.addSheet(a.id,"旧版");
+  svc.deleteTable(old.id);
+  const single=svc.createTable({name:"保留"});
+  const call=async(path:string,ids?:string[])=>{
+    const url=new URL("https://local/tables"+path);
+    return svc.handleHTTP(new Request(url,ids?{method:"DELETE",body:JSON.stringify({sheets:ids})}:{}),url.pathname.slice(1).split("/"),url);
+  };
+  const path="/"+b.id+"/workbook";
+  assert.equal((await call(path,[b.id])).status,409);
+  assert.equal(svc.list().length,3);
+  assert.equal((await call(path,[b.id,a.id])).status,200);
+  const page=await (await call("?directory=1")).json() as {tables:{id:string;columnCount:number}[];trash:{name:string;id:string}[]};
+  assert.deepEqual(page.tables.map(t=>t.id),[single.id]);
+  assert.equal(page.tables[0].columnCount,single.columns.length);
+  assert.ok(!("columns" in page.tables[0]));
+  assert.equal(page.trash.length,2);
+  svc.restoreTable(page.trash.find(t=>t.name==="报价")!.id);
+  assert.deepEqual(svc.sheets(svc.get(a.id)!).map(t=>t.id),[a.id,b.id]);
+  assert.deepEqual(svc.trash().map(t=>t.id),[old.id]);
+  assert.equal(svc.get(b.id)?.workbook?.trashBatch,undefined);
+});
+
+test("千分位可独立于货币和小数位设置，不修改数值",()=>{
+  assert.equal(formatNumber(12345.678,{grouping:true}),"12,345.678");
+  assert.equal(formatNumber(-12345.6,{grouping:true,decimals:2}),"-12,345.60");
+  assert.equal(formatNumber(12345,{style:"currency",grouping:false}),"¥12345");
+  assert.equal(formatNumber(12345,{style:"currency"}),"¥12,345");
+  assert.equal(formatNumber(12345),"12345");
+});
+
+test("恢复工作表不会重建已被改写的公式，也不会猜测不明确的来源",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {svc}=service();
+  const {tables:[src,items]}=svc.importWorkbook("范围",await xlsxSheets(makeXlsx([
+    {name:"来源",rows:[["类别","成本"],["甲",8],["乙",90]]},
+    {name:"产品",rows:[["分类","成本"],["甲","=INDEX(来源!B:B,MATCH(A2,来源!A:A,0))"]],
+      lists:[{sqref:"A2",formula:"#REF!"}]}
+  ],"范围")));
+  const link=items.columns.find(c=>c.sheetRange)!;
+  const formula=items.columns[1];
+  svc.updateColumn(items.id,formula.id,{formula:"123"});
+  svc.deleteColumn(items.id,link.id);
+  svc.deleteTable(src.id);
+  svc.restoreTable(src.id);
+  assert.equal(svc.matrix(items.id).rows[0][1],123);
+  assert.ok(!svc.get(items.id)!.columns.some(c=>c.id===link.id));
+  const {missingSheetLinks}=await import("../src/tables/relink");
+  const broken={...items,columns:items.columns.filter(c=>c.id!==link.id)};
+  assert.equal(missingSheetLinks(broken,[src,{...src,id:"other"}])[0].target.id,src.id);
+  const noHint={...broken,columns:broken.columns.map(c=>({...c,choiceRange:undefined}))};
+  assert.deepEqual(missingSheetLinks(noHint,[src,{...src,id:"other"}]),[]);
+  assert.equal(missingSheetLinks(noHint,[src])[0].range,false);
+});
+
+test("完整工作簿按稳定 ID 往返，合并保留本地修改，副本重定向关联，视图不携带快照",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {readZip}=await import("../src/attach/zip");
+  const {currentBinding}=await import("../src/apps");
+  const {svc}=service();
+  const send=(to:TablesService,data:Uint8Array,filename:string,query="")=>{
+    const url=new URL("https://example.org/tables/import?filename="+filename+query);
+    return to.handleHTTP(new Request(url,{method:"POST",body:data}),["tables","import"],url);
+  };
+  const raw=makeXlsx([{name:"Orders",rows:[["Item","Cost"],["A","=Prices!B2"]]},
+    {name:"Prices",rows:[["Item","Price"],["A",1234]]}],"Products");
+  for(let i=0;i<2;i++)assert.equal((await send(svc,raw,"products.xlsx","&workbook=1")).status,200);
+  assert.equal(svc.list().length,2);
+  const [a,b]=svc.sheets(svc.list()[0]);
+  const row=svc.rowsOf(b.id)[0].id,col=b.columns[1].id;
+  svc.updateColumn(b.id,col,{format:{style:"plain",grouping:true,decimals:2}});
+  svc.updateTable(b.id,{views:b.views.map(v=>({...v,widths:{[col]:145},paint:{["s/"+row+"/"+col]:{fill:"#ffeedd",ink:"#112233",align:"right"}}}))});
+  assert.equal(readZip(svc.exportFile(a.id,"xlsx",{filters:[]}).data).has("ardelva/workbook.json"),false);
+  for(const format of ["xlsx","ardelva"] as const){
+    const {data,filename}=svc.exportFile(b.id,format);
+    if(format==="xlsx"){
+      const styles=await readZip(data).text("xl/styles.xml");
+      assert.match(styles!,/#,##0.00/);
+      assert.match(styles!,/FFFFEEDD/);
+      assert.match(styles!,/horizontal="right"/);
+    }
+    const target=service().svc;
+    const run=(q="")=>send(target,data,filename,q);
+    assert.equal((await run()).status,200);
+    const seq=target.seq();
+    assert.equal((await run()).status,200);
+    assert.equal(target.seq(),seq);
+    assert.deepEqual(target.need(b.id).views,svc.need(b.id).views);
+    const ref={id:b.id,name:b.name,seq,view:b.views[0].id,rows:[row],fields:{value:col}};
+    target.updateRow(b.id,row,{Price:88});
+    await run();
+    assert.equal(target.matrix(a.id).rows[0][1],88);
+    assert.equal((await run("&mode=restore")).status,400);
+    assert.equal((await run("&mode=restore&confirm=1")).status,200);
+    assert.deepEqual(currentBinding(target,ref).rows,[row]);
+    assert.equal(target.matrix(a.id).rows[0][1],1234);
+    const copied=await (await run("&mode=copy")).json() as {id:string};
+    const [x,y]=target.sheets(target.need(copied.id));
+    target.updateRow(y.id,target.rowsOf(y.id)[0].id,{Price:55});
+    assert.equal(target.matrix(x.id).rows[0][1],55);
+    assert.equal(target.matrix(a.id).rows[0][1],1234);
+  }
+});
+
+test("原生工作簿一批内后续记录不合法时，整批回滚",async()=>{
+  const {readZip}=await import("../src/attach/zip");
+  const {ZipWriter}=await import("../src/export/zip");
+  const {svc}=service();
+  const t=svc.importNew("报价",[["SKU","金额"],["A","110"],["B","220"]]);
+  const original=svc.exportFile(t.id,"ardelva").data;
+  const doc=JSON.parse((await readZip(original).text("workbook.json"))!);
+  doc.items.at(-1).values.c999999="bad";
+  const zip=new ZipWriter();
+  zip.add("workbook.json",JSON.stringify(doc));
+  const target=service().svc;
+  const url=new URL("https://example.org/tables/import?filename=sample.ardelva");
+  const res=await target.handleHTTP(new Request(url,{method:"POST",body:zip.finish()}),["tables","import"],url);
+  assert.equal(res.status,409);
+  assert.equal(target.seq(),0);
+  assert.equal(target.list().length,0);
+});
+
+test("普通 Excel 视图导出只传可见值和样式，可重新导入",async()=>{
+  const {svc}=service();
+  const t=svc.importNew("报价",[["SKU","金额"],["A","110"],["B","220"]]);
+  const col=t.columns[1].id;
+  svc.updateColumn(t.id,col,{format:{style:"percent",decimals:1}});
+  svc.updateTable(t.id,{views:t.views.map(v=>({...v,widths:{[col]:140},paint:{["c/"+col]:{ink:"#cc2200",align:"center"}}}))});
+  const file=svc.exportFile(t.id,"xlsx",{viewId:t.views[0].id,columns:t.columns.map(c=>c.id)});
+  const target=service().svc;
+  const url=new URL("https://example.org/tables/import?filename=sample.xlsx");
+  const res=await target.handleHTTP(new Request(url,{method:"POST",body:file.data}),["tables","import"],url);
+  assert.equal(res.status,200);
+  const [copy]=target.list();
+  const field=copy.columns[1];
+  assert.equal(field.format?.style,"percent");
+  assert.equal(field.format?.decimals,1);
+  assert.equal(copy.views[0].widths?.[field.id],140);
+  assert.deepEqual(copy.views[0].paint?.["c/"+field.id],{ink:"#CC2200",align:"center"});
+});
+
+test("Excel 标准合并区域和原生快照往返，副本重映射，视图导出和空白从属行",async()=>{
+  const {readZip}=await import("../src/attach/zip");
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {projectMerges}=await import("../src/tables/merges");
+  const {svc}=service();
+  const t=svc.importNew("样例",[["名称","数量","金额"],["甲","11","12"],["乙","21","22"],["丙","31","32"]]);
+  const ids=svc.rowsOf(t.id).map(r=>r.id),cols=t.columns.map(c=>c.id);
+  const merges=[{rows:ids.slice(0,2),columns:cols.slice(0,2)},{rows:[ids[2]],columns:cols.slice(1)}];
+  svc.updateTable(t.id,{views:[{...t.views[0],merges}]});
+  const importFile=async(data:Uint8Array,params:string)=>{
+    const url=new URL("https://example.org/tables/import?filename=test."+params);
+    const res=await svc.handleHTTP(new Request(url,{method:"POST",body:data}),["tables","import"],url);
+    assert.equal(res.status,200);
+    return svc.need(((await res.json()) as {id:string}).id);
+  };
+  for(const format of ["ardelva","xlsx"] as const){
+    const {data}=svc.exportFile(t.id,format);
+    if(format==="xlsx"){
+      const xml=await readZip(data).text("xl/worksheets/sheet1.xml");
+      assert.match(xml!,/<mergeCell ref="A2:B3"/);
+      assert.match(xml!,/<mergeCell ref="B4:C4"/);
+    }
+    const copy=await importFile(data,format+"&mode=copy");
+    assert.notEqual(copy.id,t.id);
+    assert.deepEqual(copy.views[0].merges?.[0].rows,svc.rowsOf(copy.id).slice(0,2).map(r=>r.id));
+    assert.deepEqual(svc.matrix(copy.id).rows,svc.matrix(t.id).rows);
+    assert.deepEqual((await importFile(data,format)).views[0].merges,merges);
+  }
+  const plain=svc.exportFile(t.id,"xlsx",{viewId:t.views[0].id,columns:cols});
+  const copy=await importFile(plain.data,"xlsx");
+  assert.equal(copy.views[0].merges?.length,2);
+  const raw=makeXlsx([{name:"报价",rows:[["商品","数量"],["甲",1]],merges:[{left:0,right:0,top:0,bottom:1}]}],"报价");
+  const mx=await svc.readMatrix(raw,"raw.xlsx");
+  const plan=svc.importPreview("报价",mx.rows).plan;
+  const sheet=await importFile(raw,"xlsx&plan="+encodeURIComponent(JSON.stringify(plan)));
+  assert.deepEqual(projectMerges(sheet.views[0].merges,svc.rowsOf(sheet.id),sheet.columns),[{left:0,right:0,top:0,bottom:1}]);
+});
+
+test("插入、移动和删除同步调整固定选项、同页公式、跨页查找与轻应用绑定",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {currentBinding}=await import("../src/apps");
+  const {svc}=service();
+  const {tables:[src,dst]}=svc.importWorkbook("调整",await xlsxSheets(makeXlsx([
+    {name:"分类",rows:[["类别","数值","合计"],["外",100,"=SUM(B3:B5)"],["甲",1],["乙",2],["丙",3],["其他",60]]},
+    {name:"售价",rows:[["分类","单价","总计","直接"],["乙","=VLOOKUP(A2,分类!A3:B5,2,FALSE)","=SUM(分类!B3:B5)","=分类!B4"]],
+      lists:[{sqref:"A2:A20",formula:"分类!$A$3:$A$5"}]}
+  ],"调整")));
+  const [outside,a,b,c]=svc.rowsOf(src.id);
+  const [name,value]=src.columns;
+  const ref={id:src.id,name:src.name,seq:svc.seq(),rows:[b.id],fields:{value:value.id}};
+  const choices=(s=svc)=>s.rangeChoices(s.need(dst.id).columns[0].choiceRange!).map(x=>x.name);
+  const vals=(s=svc)=>s.matrix(dst.id).rows[0].slice(1,4);
+  assert.deepEqual(vals(),[2,6,2]);
+  svc.insertRows(src.id,[{类别:"前",数值:200}],{before:a.id});
+  assert.deepEqual(choices(),["甲","乙","丙"]);
+  const [extra]=svc.insertRows(src.id,[{类别:"新",数值:4}],{after:a.id});
+  assert.deepEqual(choices(),["甲","新","乙","丙"]);
+  assert.deepEqual(vals(),[2,10,2]);
+  assert.equal(svc.matrix(src.id).rows[0][2],10);
+  svc.moveRows(src.id,[b.id],outside.id);
+  assert.deepEqual(choices(),["乙","甲","新","丙"]);
+  assert.deepEqual(vals(),[2,10,2]);
+  svc.deleteRows(src.id,[extra.id]);
+  assert.deepEqual(vals(),[2,6,2]);
+  const cols=svc.addColumn(src.id,{name:"新列",type:"text"},undefined,name.id).columns;
+  svc.reorderColumns(src.id,[value.id,name.id,...cols.filter(x=>x.id!==value.id && x.id!==name.id).map(x=>x.id)]);
+  assert.deepEqual(currentBinding(svc,ref).fields,ref.fields);
+  assert.deepEqual(choices(),["乙","甲","丙"]);
+  assert.deepEqual(vals(),[2,6,2]);
+  for(const format of ["xlsx","ardelva"] as const){
+    const {data,filename}=svc.exportFile(dst.id,format);
+    if(format==="xlsx"){
+      const sheets=await xlsxSheets(data);
+      assert.ok(sheets.at(-1)?.hidden);
+      assert.match(sheets[1].lists![0].formula,/_Ardelva_Ranges/);
+      assert.match(sheets[1].formulas.find(f=>f.col===3)!.text,/!A2$/);
+    }
+    const copy=service().svc;
+    const url=new URL("https://example.org/tables/import?filename="+filename);
+    const response=await copy.handleHTTP(new Request(url,{method:"POST",body:data}),["tables","import"],url);
+    assert.equal(response.status,200,await response.text());
+    assert.deepEqual(choices(copy),["乙","甲","丙"]);
+    assert.deepEqual(vals(copy),[2,6,2]);
+    assert.deepEqual(currentBinding(copy,ref).rows,[b.id]);
+  }
+  svc.deleteRows(src.id,[b.id]);
+  assert.throws(()=>currentBinding(svc,ref));
+  assert.deepEqual(vals(),["#N/A",4,"#REF!"]);
+  svc.deleteRows(src.id,[a.id,c.id]);
+  assert.throws(()=>choices(),/#REF!/);
+  assert.deepEqual(vals(),["#REF!","#REF!","#REF!"]);
+});
+
+test("删除引用列后不能因同名新列而重定向",()=>{
+  const {svc}=service();
+  const t=svc.createTable({name:"本页",columns:[{name:"名称",type:"text"},{name:"金额",type:"number"},{name:"双倍",type:"formula",formula:"{金额}*2"}]});
+  svc.insertRows(t.id,[{名称:"行",金额:2}]);
+  svc.deleteColumn(t.id,t.columns[1].id);
+  svc.addColumn(t.id,{name:"金额",type:"number"});
+  assert.equal(svc.matrix(t.id).rows[0][1],"#REF!");
+});
+
+test("本列底部合计与横向求和跟随行列变化",async()=>{
+  const {makeXlsx}=await import("../src/export/xlsx");
+  const {xlsxSheets}=await import("../src/attach/office");
+  const {svc}=service();
+  const {tables:[t]}=svc.importWorkbook("合计",await xlsxSheets(makeXlsx([
+    {name:"数据",rows:[["名称","一","二","和"],["甲",1,2,"=SUM(B2:C2)"],["乙",4,5],["合计","=SUM(B2:B3)"]]}
+  ],"合计")));
+  const [a]=svc.rowsOf(t.id);
+  const [x]=svc.insertRows(t.id,[{名称:"新",一:3}],{after:a.id});
+  assert.equal(svc.matrix(t.id).rows[3][1],8);
+  const columns=svc.addColumn(t.id,{type:"number",name:"中"},t.columns[1].id).columns;
+  svc.updateRow(t.id,a.id,{中:10});
+  assert.equal(svc.matrix(t.id).rows[0][4],13);
+  svc.deleteColumn(t.id,columns[2].id);
+  svc.deleteRows(t.id,[x.id]);
+  assert.equal(svc.matrix(t.id).rows[2][1],5);
+  assert.equal(svc.matrix(t.id).rows[0][3],3);
+});

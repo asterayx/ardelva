@@ -2,6 +2,33 @@
 
 三端使用同一套服务端规则。Web 使用 React 页面，iOS 和 Mac Catalyst 从设置打开随 App 打包的页面，通过 CloudBridge 发送账号请求。分享地址和下载到临时目录的文件可以交给系统分享面板。用户先在 Web 创建或加入组织。
 
+## 个人登录与组织邀请
+
+个人登录沿用部署配置的 Logto 或访问令牌。组织管理的「邀请」页可以额外设置 Google Workspace 和 Logto。新建普通组织时勾选「创建后设置工作账号验证」会直接打开该页。自动加入的默认组织和 Demo 不提供此设置。
+
+- 管理员分别保存两种客户端配置。启用任意一种后，接受邮箱邀请和加入链接都需要在同一浏览器完成其中一种验证。全部移除后恢复仅凭邀请加入。保存需要 `MASTER_KEY`，密钥按组织加密，只写不回显。更新会使未完成的验证失效。
+- Google 注册 Web 应用，回调为 `https://<站点>/auth/org/google/callback`。填写 Workspace 主域名，服务端校验签名后的 `hd` 和已验证邮箱。仅有相同邮箱后缀不能证明属于 Workspace。
+- Logto 使用传统网页应用，回调为 `https://<站点>/auth/org/logto/callback`。签发地址从部署的 `OIDC_ISSUER` 和可选的 `ORG_LOGTO_ISSUERS` 选择，后者为逗号分隔的 HTTPS 地址，均以 `/oidc` 结尾。使用 Logto 标准端点，需允许 `openid email profile` 并返回已验证邮箱。个人登录仍使用 `/auth/callback`。应在 Logto 限制对应应用可登录的人员范围。
+- 接受邀请前先登录个人账号。邮箱邀请要求个人邮箱和工作邮箱都已验证且匹配邀请地址。两者不同可使用组织邀请链接。验证绑定个人账号、组织和邀请，五分钟有效，使用 PKCE 和 nonce。组织只保存本组织内唯一的签发者、用户标识和个人账号对应关系。授权码不会换成个人会话。验证通过后再次检查邀请并在同一事务内绑定身份、更新成员和消费邀请。
+- 此版本验证新成员的加入资格。既有成员不需要重新验证，IdP 停用员工不会自动移除组织成员。管理员应在组织成员页同步移除。使用网页完成验证，需要允许弹窗。
+- 移除或退出组织后保留工作身份绑定，避免被移除的成员换一个个人账号重新通过链接加入。原账号需由管理员恢复成员资格。当前不支持转移绑定，丢失个人账号时应先通过原登录服务恢复该账号。
+
+## Ardelva Community 与 Ardelva Knowledge
+
+多组织部署启用团队空间后，在 `SERVER_DEFAULT_ADMINS` 列出的账号可以从「设置 → 组织」创建唯一的 Ardelva Community，自动建立 Ardelva Knowledge 公共库。单组织及 Demo 不开放创建。名称和固定 ID 保留，普通组织不能通过改名取得特权。旧的同名组织不会被接管。成员通过邀请加入，默认只有组织管理员可邀请。
+
+公共库对本组织成员开放。创建者保有部署管理员身份时可编辑，其他成员即使被授予组织管理角色也只能阅读、搜索和提问。权限不能通过空间授权改写。社区不使用成员的个人 API。知识问答沿用成员身份、来源修订、策略和密钥检查。无论部署是否托管个人服务，公共库都不会把密钥、模型或限制个人服务的策略加入个人配置。
+
+管理员在「组织 → Ardelva Community → 模型和服务」逐项设置对话模型、向量化、重排、语音识别、网页搜索和网页提取。每次选择立即保存。网页搜索与库内检索分开，配置网页搜索不会自动把知识问答发给外部搜索引擎。
+
+- **跟随服务器**是新建社区的默认值。使用服务器当前服务及其密钥，仍受组织内部地址限制。免费搜索使用服务器预置的 Parallel 和 Exa。服务器未配置或服务受限时，该项不可用。
+- **独立配置**使用本页下方保存的组织服务和组织密钥。切换到其他模式仍保留这些设置。未设置时不回退到服务器。
+- **禁用**会停止使用该项服务。没有对话模型就不能提问，仍可直接阅读和进行库内关键词检索。
+
+升级时原保留组织沿用固定 ID `o-ardelvaknowledge0001`、邀请、成员、空间和内容。已有组织服务的类别沿用独立配置，其他类别跟随服务器。普通组织不继承这些设置。
+
+发布精选文章时，在 `server/src/org/knowledgeOrg.ts` 的 `collection` 追加经过审核的标题、正文及永久唯一的 key。首次创建组织和新版本首次加载该组织时，通过正常的空间写入流程补齐新条目。已导入条目不会覆盖本地编辑或恢复已下架内容。要更新旧文可以由创建者在库内直接编辑。首版只预置使用指南。
+
 ## 数据归属和授权
 
 个人笔记、个人对话和个人记忆属于用户。复制个人笔记时会把原文（含元数据）放入编辑框，用户保存后产生独立的空间内容。原附件不会随之复制。空间中的文件、讨论、任务和历史版本归组织保存。文件夹按标题路径组织，没有独立权限。
@@ -99,3 +126,28 @@
 - 分享生成企业文档的登录访问链接，复制链接不改变权限；有管理权的用户可从分享弹窗进入已有的文档权限设置。
 - PDF 经 `POST /spaces/:space/pdf/:item` 校验修订和权限，再用个人库的 Markdown 整理、A4 分页和沙盒 Chromium 生成。正文、嵌入文档、图片和表格均从已授权的企业库接口读取，生成完成后再次检查成员身份、访问权及修订；不保存到个人笔记库。无沙盒时退回同一套浏览器打印页面，支持另存为 PDF。
 - 复制、下载、历史、图标及分享前先保存当前编辑内容；保存冲突会阻止后续操作。
+
+## 团队聊天和通话
+
+消息、成员和通话状态以服务器为准：每个组织一个 `OrgHub`（会话目录、未读、推送），每个会话一个 `ImRoom`（消息、成员、通话），见 `server/src/im/`。音视频走 LiveKit，由组织管理员在「管理 → 模型和服务 → 音视频通话」粘贴 LiveKit 的连接信息（`web/ui/CallService.tsx`，测试通过才保存）或部署方用 `DEFAULT_RTC_*` 配置。
+
+- **发起聊天**只有一个选人框（`server/web/ui/TeamPeople.tsx`）：选一个人是私聊，选多个人是群聊，群名不填时用成员名字。私聊里「添加成员」会另建群聊，私聊记录不带过去。还没有消息的私聊不在列表里显示。
+- **发送**经过发件箱（`server/web/lib/imOutbox.ts`）：先上屏，再按会话逐条提交。发件箱只在内存里，服务器返回后以服务器的那条为准；`clientMsgId` 让重试不会重复。被移出会话、换账号时丢弃。
+- **App** 里的团队页是服务器上的同一个网页（`Ardelva/Views/TeamWebView.swift`）。`TeamWebHost` 保管这份网页，切到别的页面时它移到窗口最底层继续运行，所以通话不会断。App 在载入前注入 `window.ardelvaTeamEmbed`，网页据此不画自己的底部图标；网页用 `ardelvaTeam` 消息告诉 App 未读数、通话和来电，App 用 `window.ardelvaTeamHidden` 告诉网页用户是否看得到（看不到时不标已读）。约定见 `server/web/lib/teamEmbed.ts`。
+- 团队消息里的链接（`web/ui/TeamMarkdown.tsx`）不能让页面重新载入，否则正在进行的通话会断：站内页面在应用里切换，其他地址开新标签页；App 里个人笔记发 `note` 消息交给 App 的笔记页，其他地址用系统浏览器。
+- **App 里的通话由原生 LiveKit 做**（`Ardelva/Cloud/NativeHuddleManager.swift`、`Views/NativeHuddleView.swift`），因为 Catalyst 的 WKWebView 没有 WebRTC（`RTCPeerConnection`、`navigator.mediaDevices` 都不存在，加权限也没用）。分工：网页负责服务器上的状态（加入、心跳、离开、共享锁、开始和停止纪要），原生只负责连媒体、采集和画界面，不直接改服务器状态；唯一的例外是网页已经不在时（网页进程崩溃、退出登录），由原生直接调 `/leave`。
+  - 约定：App 注入 `window.__ardelvaNativeHuddle`；网页发 `ardelvaNativeHuddle` 消息（`connect`、`updateMeta`、`disconnect`、`notesStart` 等），原生发 `ardelva-native-huddle` 事件（`connected`、`error`、`retry`、`notesStart`、`claimScreenShare` 等）。来电由原生提示时，网页发 `incoming` / `incomingEnded`，用户点了以后原生发 `acceptIncoming` / `declineIncoming`；接听时网页先加入新通话，成功了才离开现在这个，没成功发 `incomingFailed`。Mac App 只管通话中的来电（注入 `callWaiting`，通话界面盖住了网页）；iPhone、iPad 管所有来电（注入 `incomingUI`）。网页一侧在 `Huddle.tsx` 的 `NativeHuddleBridgeSession`，测试是 `server/test/native-huddle-e2e.mjs`。
+  - iPhone、iPad 的 1:1 通话都交给系统电话界面（CallKit，`CallManager`）：来电推送和 App 开着时收到的来电都报给系统（同一个通话只报一次），拨出、在 App 里接听的也报，锁屏和灵动岛上能静音、挂断。系统显示不了时（模拟器、勿扰等），App 自己画仿电话的全屏来电。群通话不报给系统。
+  - 打出去、对方还没接时自己听到回铃音（450 Hz，响 1 秒停 4 秒）：App 在 `CallAudio.setRingback`，网页在 `web/lib/ringback.ts`，会议状态不再是 `ringing`、对方进来、出错或挂断就停。
+  - 断线重试一定重新加入服务器：断开时服务器已经把这边标成离开，旧凭证也可能过期。网页 `rejoinCall` 拿到新凭证再发一次 `connect`，同一个通话不先发 `disconnect`。
+  - 1:1 的一方断线后超过心跳时限（75 秒）没回来，服务器结束通话。
+  - 屏幕共享先选窗口，选好才申请共享锁。
+  - iOS 的录音会话只由 `CallAudio` 设置；系统来电界面接听的通话，等 CallKit 激活声音后才启动声音引擎。
+  - LiveKit Swift SDK 固定在 2.19.0，原因写在 `project.yml`；升级前先在 Mac App 里实测通话。
+  - 没带原生模块的构建仍然会响铃，点接听或呼叫时用系统浏览器打开这个会话（`huddle.ts` 的 `requireCalls`）。
+- **通话纪要**：一通电话同时只有一个人记录，谁先点谁记录，其他参会人看到「某某正在记录纪要」，不用再点，整理好以后自动收到。
+  - 谁在记录由 `ImRoom` 定（表 `room_call_notes`，`POST …/meetings/:id/notes` 和 `/notes/stop`）。录制人停止、挂断、断线、换了设备，或者通话结束，都算停止，不靠客户端通知。
+  - 录音在录制人的设备上，录通话里的两路声音：自己（`me`）和其他人（`others`），不另开麦克风，静音时不录自己。网页在 `web/lib/callAudio.ts`，App 在 `CallNotesRecorder`，都走会议录音的切段和上传。
+  - 停止后由录制人的 `UserAgent` 接着做（`meetings/index.ts` 的 `finishCall`、`runCalls`）：等最后几段传完、转写完，整理并直接存进笔记，建参会人链接，再让 `ImRoom` 在会话里发一张卡片。每一步失败都会重试。没录到说话内容、整理不成也发卡片说明。断网后补传的录音会重新整理，链接和卡片不变。
+  - 笔记在录制人自己的笔记库里，属性里写明「参会人可以查看」。只分享纪要正文，录音、转写稿、「我的原始记录」不分享。卡片全会话可见，所以只有标题和链接，没有内容。谁能打开见 [organizations.md 7.3](organizations.md#73-分享链接)。
+  - 测试：`server/test/call-notes-e2e.mjs`、`meetings.test.ts`。

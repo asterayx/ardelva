@@ -1,9 +1,20 @@
+import { timingSafeEqual } from "node:crypto";
 import { b64url, randomToken, sha256 } from "./oidc";
+import { detectImageMime, MAX_OG_COVER_BYTES } from "./ogCard";
 import type { ShareFile } from "./shareContent";
 import type { Env } from "./types";
 
-export type Proof = { password?: string; ticket?: string; file?: string; version?: number };
+export type Proof = { password?: string; ticket?: string; file?: string; version?: number; visitor?: string };
 export type Candidate = { key: string; name: string; id: string };
+export type OgCoverRecord = {
+  kind: "auto" | "file" | "url";
+  mime: string;
+  sourceId: string | null;
+  externalUrl: string | null;
+  cardTitle: string | null;
+  cardExcerpt: string | null;
+  updated: number;
+};
 
 async function derive(password: string, salt: string) {
   const enc = new TextEncoder();
@@ -33,10 +44,22 @@ export class LinkAccess {
       link TEXT, id TEXT, part INTEGER, bytes BLOB NOT NULL, PRIMARY KEY(link,id,part));
       CREATE TABLE IF NOT EXISTS link_tickets (
       link TEXT, digest TEXT, until INTEGER, PRIMARY KEY(link,digest));
+      CREATE TABLE IF NOT EXISTS link_visitors (
+      link TEXT NOT NULL, visitor TEXT NOT NULL, firstVisit INTEGER NOT NULL, PRIMARY KEY(link,visitor));
+      CREATE TABLE IF NOT EXISTS link_og (
+      link TEXT PRIMARY KEY, kind TEXT NOT NULL, mime TEXT NOT NULL, sourceId TEXT, externalUrl TEXT,
+      cardTitle TEXT, cardExcerpt TEXT, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS link_og_parts (
+      link TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(link,part));
       CREATE TRIGGER IF NOT EXISTS link_cleanup AFTER DELETE ON share_links BEGIN
         DELETE FROM link_tickets WHERE link=OLD.id;
         DELETE FROM link_files WHERE link=OLD.id;
         DELETE FROM link_parts WHERE link=OLD.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS link_social_cleanup AFTER DELETE ON share_links BEGIN
+        DELETE FROM link_visitors WHERE link=OLD.id;
+        DELETE FROM link_og WHERE link=OLD.id;
+        DELETE FROM link_og_parts WHERE link=OLD.id;
       END;`);
   }
 
@@ -69,7 +92,7 @@ export class LinkAccess {
       return 429;
     const actual = await derive(proof.password, hash.split(".")[0]);
     const enc = new TextEncoder();
-    if (!crypto.subtle.timingSafeEqual(enc.encode(actual), enc.encode(hash))) return 403;
+    if (!timingSafeEqual(enc.encode(actual), enc.encode(hash))) return 403;
     const ticket = randomToken();
     const digest = await sha256(ticket);
     if (!this.sql.exec("UPDATE share_links SET failures=0 WHERE id=? AND secret=?", id, hash).rowsWritten)
@@ -95,6 +118,14 @@ export class LinkAccess {
     return files;
   }
 
+  async loadCoverBlob(key: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    const obj = await this.bucket.get(key);
+    if (!obj || obj.size <= 0 || obj.size > MAX_OG_COVER_BYTES) return null;
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    const mime = detectImageMime(bytes);
+    return mime ? { bytes, mime } : null;
+  }
+
   replace(link: string, files: (Candidate & { bytes: ArrayBuffer })[]) {
     this.sql.exec("DELETE FROM link_files WHERE link=?", link);
     this.sql.exec("DELETE FROM link_parts WHERE link=?", link);
@@ -105,6 +136,63 @@ export class LinkAccess {
         this.sql.exec("INSERT INTO link_parts VALUES (?,?,?,?)", link, f.id, i, f.bytes.slice(i, i + chunk));
       }
     }
+  }
+
+  replaceOg(link: string, record: OgCoverRecord | null, bytes?: Uint8Array | null) {
+    this.sql.exec("DELETE FROM link_og WHERE link=?", link);
+    this.sql.exec("DELETE FROM link_og_parts WHERE link=?", link);
+    if (!record) return;
+    this.sql.exec(
+      "INSERT INTO link_og (link, kind, mime, sourceId, externalUrl, cardTitle, cardExcerpt, updated) VALUES (?,?,?,?,?,?,?,?)",
+      link,
+      record.kind,
+      record.mime,
+      record.sourceId,
+      record.externalUrl,
+      record.cardTitle,
+      record.cardExcerpt,
+      record.updated,
+    );
+    if (bytes && bytes.byteLength > 0) {
+      const chunk = 512 * 1024;
+      for (let i = 0; i < bytes.byteLength; i += chunk) {
+        this.sql.exec("INSERT INTO link_og_parts (link, part, bytes) VALUES (?,?,?)", link, i, bytes.slice(i, i + chunk));
+      }
+    }
+  }
+
+  getOg(link: string): OgCoverRecord | null {
+    return this.sql
+      .exec<OgCoverRecord>(
+        "SELECT kind, mime, sourceId, externalUrl, cardTitle, cardExcerpt, updated FROM link_og WHERE link=?",
+        link,
+      )
+      .toArray()[0] ?? null;
+  }
+
+  readOgBytes(link: string): Uint8Array | null {
+    const parts = this.sql
+      .exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM link_og_parts WHERE link=? ORDER BY part", link)
+      .toArray();
+    if (!parts.length) return null;
+    const total = parts.reduce((sum, p) => sum + p.bytes.byteLength, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const p of parts) {
+      const chunk = new Uint8Array(p.bytes);
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  recordVisitor(link: string, visitorHash: string, now: number): boolean {
+    return this.sql.exec(
+      "INSERT OR IGNORE INTO link_visitors (link, visitor, firstVisit) VALUES (?,?,?)",
+      link,
+      visitorHash,
+      now,
+    ).rowsWritten > 0;
   }
 
   list(link: string): ShareFile[] {

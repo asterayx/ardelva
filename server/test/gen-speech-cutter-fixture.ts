@@ -13,7 +13,8 @@ const cases: Case[] = [];
 for (const f of [20, 100]) {
   cases.push({ name: `${f}ms：一直安静，每 15 秒切一次`, frameMs: f, runs: [hush(f, 47)] });
   cases.push({ name: `${f}ms：说 10 秒停 1 秒说 10 秒停 1 秒：满 15 秒后的第一个停顿处切`, frameMs: f, runs: [talk(f, 10), hush(f, 1), talk(f, 10), hush(f, 1), talk(f, 3)] });
-  cases.push({ name: `${f}ms：不停地说（音量有起伏）：过了 27 秒在音量低的地方切`, frameMs: f, runs: fluent(f, 65) });
+  cases.push({ name: `${f}ms：不停地说（音量有起伏）：连续 65 秒不被噪声底误截断，满 30 秒切`, frameMs: f, runs: fluent(f, 65) });
+  cases.push({ name: `${f}ms：连续稳定讲话 25 秒后停顿 1 秒：说话期间不误触发结束`, frameMs: f, runs: [hush(f, 1), talk(f, 25), hush(f, 1)] });
   cases.push({ name: `${f}ms：词和词之间有小停顿：过了 27 秒在小停顿处切`, frameMs: f, runs: words(f, 62) });
   cases.push({ name: `${f}ms：环境噪声变大（噪声底跟上），说话照样认得出`, frameMs: f, runs: [hush(f, 3, 30), hush(f, 20, 400), [6000, sec(8, f)], hush(f, 2, 400), [6000, sec(8, f)], hush(f, 2, 400)] });
   if (f === 20) cases.push({ name: `${f}ms：咔哒一声（20 ms）不算开始说话`, frameMs: f, runs: [hush(f, 2), [3000, 1], hush(f, 2)] });

@@ -6,6 +6,23 @@ import { sendAcked, sendFailed, sendStarted } from "./timing";
 
 type Entry = { localEvidence?: string; convId: string; message: ChatMessage; fresh: boolean; error?: string; sending?: boolean; waiting?: boolean };
 export const useOutbox = create<{ items: Entry[] }>(() => ({ items: [] }));
+/// 消息已乐观插入本地列表、但 prepare() 或发送尚未结束的会话计数（未持久化，仅用于避免在途发送误显示「重试」）
+export const usePreparing = create<{ ids: Record<string, number> }>(() => ({ ids: {} }));
+export function beginPreparing(convId: string): () => void {
+  usePreparing.setState(s => ({ ids: { ...s.ids, [convId]: (s.ids[convId] ?? 0) + 1 } }));
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    usePreparing.setState(s => {
+      const n = (s.ids[convId] ?? 1) - 1;
+      const next = { ...s.ids };
+      if (n <= 0) delete next[convId];
+      else next[convId] = n;
+      return { ids: next };
+    });
+  };
+}
 const slot = () => draftSlot<Entry[]>("chat", "outbox");
 
 export function restoreOutbox() {
@@ -115,9 +132,11 @@ async function sendEntry(entry: Entry, onAccepted?: (convId: string, messageId: 
       if (!touchedSince(convId, since)) state.setRun(convId, run);
     }, entry.sending === false, waitForTurn);
     if (!account.currentAccount()) return false;
+    // 在移出 outbox 前先落入服务端随回执返回的 run，消除 HTTP 成功到 WS 推送之间的空窗期
+    if (r.run && !touchedSince(convId, since)) useStore.getState().setRun(convId, r.run);
     sendAcked(convId, !!r.queued);
     update(message.id);
-    if (!useStore.getState().messages[convId] || entry.error !== undefined || waits > 0) {
+    if (!useStore.getState().messages[convId] || entry.error !== undefined || waits > 0 || (r.duplicate && !r.run)) {
       void loadConfirmed(convId).catch(() => undefined);
     }
   } catch (error) {
@@ -144,6 +163,22 @@ export function acknowledge(convId: string, messages: ChatMessage[]) {
       accept(convId, e.message);
     }
   }
+}
+
+/// 对话显示运行中时隔多久向服务器核对一次（毫秒）；测试里会改短
+export const RUN_CHECK = { every: 5000 };
+
+// 连接没断但漏收了结束事件时，停止按钮会一直留着，下一条消息也一直排队。
+// 先只取一条消息看服务器的任务状态；服务器确认已经没有任务才重读这个对话。
+// 网络出错、超时都不算结束；这期间任务状态又更新过（新事件、重连快照）就以那边为准。
+export async function checkRun(convId: string) {
+  if (!useStore.getState().runs[convId]) return;
+  // 发送回执还在路上：服务器可能还没开始这一轮，这时的「没有任务」不能当成已经结束
+  if (useOutbox.getState().items.some(e => e.convId === convId && e.sending && !e.waiting)) return;
+  const account = slot(), since = runClock();
+  const r = await API.conversationPage(convId, 1);
+  if (r.run || !account.currentAccount() || touchedSince(convId, since)) return;
+  await loadConfirmed(convId);
 }
 
 // 仅核对本次请求实际返回的记录，不能把本机乐观显示的消息当成回执。

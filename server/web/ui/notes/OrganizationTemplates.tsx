@@ -13,12 +13,10 @@ export function useOrganizationTemplates(root?: string) {
   useEffect(() => {
     const c = new AbortController();
     async function load() {
-      let path = root;
-      if (!path) {
-        const mine = await Orgs.mine(c.signal);
-        if (!mine.single || !mine.orgs.length || mine.spacesEnabled === false) return;
-        path = "/o/" + mine.orgs[0].id + "/spaces";
-      }
+      // 组织模板只有单组织（企业）部署提供，其他部署不请求
+      const mine = await Orgs.mine(c.signal);
+      if (!mine.single || !mine.orgs.length || mine.spacesEnabled === false) return;
+      const path = root ?? "/o/" + mine.orgs[0].id + "/spaces";
       const result = await api<OrganizationTemplate[]>("GET", path + "/templates", undefined, {
         signal: c.signal,
       });

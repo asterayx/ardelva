@@ -1,3 +1,4 @@
+import { canMakeApp, openApps } from "../lib/lightApps";
 import { loadConfirmed } from "../lib/outbox";
 import {AgentFrame} from "./AgentFrame";
 // Agent 侧栏：每个页面都可以带的同一个助理输入框。自动带上「当前在看的内容」（现在是笔记和选中的文字），
@@ -53,7 +54,8 @@ export interface AgentFile { id: string; path: string; size: number }
 
 const fileName = (p: string) => p.split("/").pop() ?? p;
 
-export function AgentPanel({ visible = true, subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
+export function AgentPanel({ journalDay, visible = true, subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, saveCurrent, ask }: {
+  journalDay?: string | null;
   visible?: boolean;
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
@@ -133,11 +135,17 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }, inline = false) => {
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }, inline = false, executionMode?: ChatMessage["executionMode"]) => {
     if (sending || pending) return false;
-    const out = inline ? "note" : over?.output ?? output;
-    const here = !over && (withNote || inline) && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
-    const useSel = here ? here.text.trim() : over?.selection ?? sel;
+    const rawOut = inline ? "note" : over?.output ?? output;
+    const rawHere = !over && (withNote || inline) && !isFile && rawOut === "note" && anchor && onAnswer ? anchor : null;
+    // P0-02: Plan mode is strictly read-only; Confirm mode disallows unconfirmed direct-anchor or local auto-writeback.
+    const blockDirectWrite =
+      executionMode === "plan"
+      || (executionMode === "confirm" && (!!rawHere || (auth.localLibrary && (rawOut === "note" || rawOut === "new_note"))));
+    const out: AgentOutput = blockDirectWrite ? "answer" : rawOut;
+    const here = blockDirectWrite ? null : rawHere;
+    const useSel = rawHere ? rawHere.text.trim() : over?.selection ?? sel;
     if (here && (here.text.length > 8000 || (here.text && !useSel))) {
       setProblem(t("请选择 1 至 8000 个非空白字符，较长的内容请分段修改"));
       return false;
@@ -175,7 +183,7 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
     if (request.current !== seq) return false;
     const create=context.local && context.output==="new_note";
       await sendChat({
-        id: convId, text, attachments, effort, context, localEvidence:evidence,
+        id: convId, text, attachments, effort, executionMode, context, localEvidence:evidence,
         subject: { kind: isFolder ? "folder" : "note", id: subject.id, path: subject.path },
         onCreated: setConvId,
         onMessage: () => { submitted = true; },
@@ -306,7 +314,7 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
   };
 
   /// 挑好素材，发出去；extra 是在输入框里补充的话
-  const startStaged = (extra?: string, attachments: Attachment[] = [], effort: ChatMessage["effort"] = null) => {
+  const startStaged = (extra?: string, attachments: Attachment[] = [], effort: ChatMessage["effort"] = null, executionMode?: ChatMessage["executionMode"]) => {
     const st = staged;
     if (!st) return;
     setStaged(null);
@@ -315,7 +323,7 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
     let prompt = chosen.length > 1 ? jotPromptMany(st.kind, chosen) : st.req.prompt;
     if (st.target) prompt += "\n" + t("用户已经选好并入「[[{page}]]」，不用再找，直接说明放在哪一节、写成什么样。", { page: st.target });
     if (extra?.trim()) prompt += "\n\n" + extra.trim();
-    void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked });
+    void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked }, false, executionMode);
   };
 
   const newChat = () => selectChat();
@@ -381,7 +389,13 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
           : t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。", { title: subject.title })}</p>
       {examples.length > 0 && (
         <div className="agent-examples">
-          {(isFolder ? [t("按内容分类并整理这个文件夹"), t("检查命名和目录结构，提出整理建议"), t("查找重复内容，先列出合并建议")] : isFile ? FILE_EXAMPLES : examples).map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
+          {(isFolder ? [t("按内容分类并整理这个文件夹"), t("检查命名和目录结构，提出整理建议"), t("查找重复内容，先列出合并建议")] : isFile ? FILE_EXAMPLES : examples).map((e) => (
+            <button key={e} onClick={() => {
+              const readOnlyQuick = !isFolder && !isFile && !pageType?.actions?.length;
+              if (readOnlyQuick) setOutput("answer");
+              void send(e, [], null, readOnlyQuick ? { output: "answer" } : undefined);
+            }}>{e}</button>
+          ))}
         </div>
       )}
     </div>
@@ -425,6 +439,10 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
       {isFolder && <div className="folder-agent-scope" role="status">{t("工作范围：{path}（含子文件夹）", { path: subject.path })}<div className="muted">{auth.localLibrary ? t("在本机知识库整理；AI 会读取此文件夹内所需内容") : t("云端整理，完成后同步到本机")}</div></div>}
       {confirm.node}
       <MessageList onSend={send} id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
+      {journalDay && staged?.items && canMakeApp() && <button className="btn sm" onClick={()=>openApps({
+        kind:"journal",day:journalDay,noteId:subject.id,
+        questions:(staged.items??[]).filter(q=>staged.picked.includes(q.id)).map(q=>({conv:q.convId,id:q.id,text:q.text,selected:true})),
+      })}>{t("做成小应用")}</button>}
       {staged && (
         <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target}
           onPicked={(picked) => setStaged((st) => st && { ...st, picked })} onTarget={(target) => setStaged((st) => st && { ...st, target })}
@@ -432,7 +450,7 @@ export function AgentPanel({ visible = true, subject, selection, onClose, onInse
       )}
       {problem && <div className="msg-error" role="alert">{problem}</div>}
       {!run && (sending || pending) && <div className="working" role="status"><i />{sending ? t("正在发送…") : t("正在等待修改结果…")}</div>}
-      <Composer disabled={sending || !!pending || (!!run && !!anchor && output === "note")} key={composerKey} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
+      <Composer disabled={sending || !!pending || (!!run && !!anchor && output === "note")} key={composerKey} running={!!run} onSend={staged?.items ? async (text, att, effort, mode) => startStaged(text, att, effort, mode) : (text, att, effort, mode) => send(text, att, effort, undefined, false, mode)} onStop={() => convId && void API.cancel(convId)}
         placeholder={isFolder ? t("让助理整理这个文件夹…") : staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{staged?.items ? null : chips}</>} bottom={isFolder || staged?.items ? null : outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </AgentFrame>

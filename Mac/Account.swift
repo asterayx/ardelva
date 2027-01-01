@@ -53,11 +53,15 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
             let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
             let device = Host.current().localizedName ?? "Mac"
             var comps = URLComponents(string: api.base + "/auth/login")
-            comps?.queryItems = [
+            var items = [
                 URLQueryItem(name: "client", value: "mac"),
                 URLQueryItem(name: "challenge", value: challenge),
                 URLQueryItem(name: "device", value: device),
             ]
+            if UserDefaults.standard.bool(forKey: Self.signedOutKey) {
+                items.append(URLQueryItem(name: "prompt", value: "login"))
+            }
+            comps?.queryItems = items
             guard let url = comps?.url, url.scheme?.hasPrefix("http") == true else { throw API.Failure.badURL(newBase) }
             showAnchor()
             defer { closeAnchor() }
@@ -115,11 +119,15 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
         MeetingStore.shared.resetForAccountChange()
         token = ""
         userName = nil
+        UserDefaults.standard.set(true, forKey: Self.signedOutKey)
         Secrets.delete(Self.tokenKey)
         if let old { _ = try? await old.raw("POST", "/auth/logout", authenticated: true, prefix: "") }
     }
 
+    private static let signedOutKey = "ardelva.mac.signedOut"
+
     private func save(base: String, token: String) {
+        UserDefaults.standard.removeObject(forKey: Self.signedOutKey)
         recordingOwner = nil
         Recorder.shared.stop()
         MeetingStore.shared.resetForAccountChange()

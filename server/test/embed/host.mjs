@@ -6,10 +6,11 @@ import { testWorkspace } from "../workspace.mjs";
 // 这样内置网页不需要 Mac、模拟器就能在 Linux 上用浏览器测。
 import http from "node:http";
 import { existsSync, readFileSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
+const SERVER_DIR = fileURLToPath(new URL("../../", import.meta.url));
 export const EMBED_DIR = fileURLToPath(new URL("../../../Ardelva/Resources/WebEmbed/", import.meta.url));
 
 const MIME = {
@@ -34,6 +35,24 @@ export async function startEmbedServer(files = {}) {
 
 /// 浏览器：playwright 装的 Chromium（CI 里 npx playwright install chromium）
 export const launchBrowser = () => chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+
+/// 等页面里的异步条件成立。page.waitForFunction 不等 async 函数：返回的 Promise 本身是真值，
+/// 条件还没成立就通过了，所以要 await 的条件（import、fetch、navigator.locks.query）都用这个。
+export async function waitUntil(page, predicate, arg, timeout = 30000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    let value, failure;
+    try { value = await page.evaluate(predicate, arg); }
+    catch (e) {
+      // 页面正在跳转时上下文会被销毁，等新页面再试；别的错误留到超时一起报
+      if (page.isClosed()) throw e;
+      failure = e;
+    }
+    if (value) return value;
+    if (Date.now() > end) throw new Error("waitUntil 超时：" + String(predicate).replace(/\s+/g, " ").slice(0, 200) + (failure ? "\n" + failure.message : ""));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
 
 /// 打开一页内置网页。返回 { page, messages, wait(type), call(name, ...args), errors }
 /// opts.api(method, path, body, base64) → { status, body }（body 是对象，这里转成 JSON）或 undefined（404）
@@ -114,11 +133,28 @@ export function forwardApi(base, token) {
 }
 
 /// 起一台本机的开发服务器（vite + workerd，和 test/e2e.mjs 一样），返回 { base, token, api, stop }
-export async function startDevServer(port, token = "embed-test-token", extraUsers = {}, settings = "") {
+/// 测试脚本（或它引用的本目录的辅助文件）有没有在页面里直接取应用的源码模块，例如 import("/web/lib/api.ts")。
+/// 这只有 Vite 开发服务器能提供，构建产物里没有。
+function usesSourceModules(entry, seen = new Set()) {
+  if (!entry || seen.has(entry) || !existsSync(entry)) return false;
+  seen.add(entry);
+  const text = readFileSync(entry, "utf8");
+  if (/["'`]\/(web|src|core|node_modules|@vite|@fs)\//.test(text)) return true;
+  return [...text.matchAll(/(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+\.mjs)["']/g)]
+    .some(([, file]) => !file.endsWith("embed/host.mjs") && usesSourceModules(resolve(dirname(entry), file), seen));
+}
+
+/// 启动测试用的本机服务器（workerd + 网页），数据在临时目录里。
+/// 默认是 Vite 开发服务器（改了代码不用构建）。TEST_SERVER=built 时用已经构建好的产物（npm run build 之后的
+/// server/dist，CI 这样跑）：不用现场转换几百个源码模块，每个脚本快两三倍，机器忙时也不容易超时；
+/// 页面里要取源码模块的脚本自动退回开发服务器，其他离不开开发服务器的传 { source: true }。
+export async function startDevServer(port, token = "embed-test-token", extraUsers = {}, settings = "", { defaultSearch = false, source = false } = {}) {
   const { spawn } = await import("node:child_process");
-  const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
+  const built = process.env.TEST_SERVER === "built" && !source && !usesSourceModules(process.argv[1]);
+  if (built && !existsSync(join(SERVER_DIR, "dist/client/index.html"))) throw new Error("TEST_SERVER=built 需要先 npm run build");
+  const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=${defaultSearch ? "on" : "off"}\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`, { built });
   let out = "";
-  const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const p = spawn("npx", ["vite", ...(built ? ["preview"] : []), "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
   const base = `http://127.0.0.1:${port}`;
@@ -126,8 +162,8 @@ export async function startDevServer(port, token = "embed-test-token", extraUser
   const stop = () => { try { process.kill(-p.pid, "SIGTERM"); } catch { /* 已退出 */ } };
   for (let i = 0; ; i++) {
     try { if ((await fetch(base + "/api/health")).ok) break; } catch { /* 还没启动 */ }
-    if (i >= 90) { stop(); throw new Error("开发服务器没有启动：\n" + out.slice(-2000)); }
-    await new Promise((r) => setTimeout(r, 1000));
+    if (i >= 360) { stop(); throw new Error("开发服务器没有启动：\n" + out.slice(-2000)); }
+    await new Promise((r) => setTimeout(r, 250));
   }
   const api = async (method, path, body) => {
     const res = await fetch(`${base}/api${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -165,7 +201,7 @@ export async function localApp(files, { now, settings = { language: "zh" }, onli
     ArdelvaHost: { call: (name, argsJSON) => { try { return JSON.stringify({ ok: fns[name](...JSON.parse(argsJSON)) ?? null }); } catch (e) { return JSON.stringify({ error: String(e) }); } } },
   });
   vm.runInContext(readFileSync(fileURLToPath(new URL("../../../Ardelva/Resources/ArdelvaCore.js", import.meta.url)), "utf8"), ctx);
-  const LOCAL = /^(GET \/notes|GET \/notes\/_evidence|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date|organize)|(GET|POST|PATCH|DELETE) \/notes\/_events)$/;
+  const LOCAL = /^(GET \/notes|GET \/notes\/_evidence|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date|undo|organize)|(GET|POST|PATCH|DELETE) \/notes\/_events)$/;
   const api = async (method, path, body) => {
     if (!LOCAL.test(`${method} ${path.split("?")[0]}`)) return online ? online(method, path, body) : { status: 502, body: { error: "offline" } };
     const d = new Date();

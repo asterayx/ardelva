@@ -4,6 +4,59 @@ import XCTest
 final class CloudAccountTests: XCTestCase {
     private let a = CloudAccount(server: "agent.example/Team/api/", userID: "alice", token: "new-auth-secret")
 
+    func testInterruptedDeletionOnlyRetriesUnconfirmedSuffix() {
+        let ids = [UUID(), UUID(), UUID()]
+        var batch = ConversationDeletionBatch(ids: ids)
+        XCTAssertEqual(batch.untouched, 2)
+        XCTAssertEqual(batch.remaining, ids)
+        batch.confirmed(ids[0])
+        XCTAssertEqual(batch.untouched, 1)
+        XCTAssertEqual(batch.remaining, [ids[1], ids[2]])
+        // 回查证实第二个 DELETE 已提交，重复确认不会跳过第三项。
+        batch.confirmed(ids[1])
+        batch.confirmed(ids[1])
+        XCTAssertEqual(batch.remaining, [ids[2]])
+        XCTAssertEqual(batch.removed, Array(ids.prefix(2)))
+    }
+
+    func testConversationDeletionIncludesTaskSnapshot() throws {
+        let task = UUID(), chat = UUID()
+        let data = try JSONSerialization.data(withJSONObject: ["id": task.uuidString, "convId": chat.uuidString,
+            "title": "Morning", "enabled": true, "revision": 4] as [String: Any])
+        let link = try JSONDecoder().decode(ConversationTaskLink.self, from: data)
+        XCTAssertEqual(link.convId, chat)
+        XCTAssertEqual(link.deletionQuery(pause: true), "?taskId=\(task.uuidString)&taskRevision=4&taskAction=pause")
+        XCTAssertTrue(link.deletionQuery(pause: false).hasSuffix("taskAction=keep"))
+    }
+
+    @MainActor
+    func testDeleteConversationCommitsOnlyAfterConfirmationForSameAccount() async throws {
+        enum Failure: Error, Equatable { case offline, conflict, switched }
+        let id = UUID()
+        let deletion = ConversationDeletion(id: id, linked: nil, pause: false)
+        var removed = false
+        for failure in [Failure.offline, .conflict, .switched] {
+            var current = true
+            do {
+                try await deletion.perform {
+                    if !current { throw Failure.switched }
+                } request: { _ in
+                    if failure == .switched { current = false } else { throw failure }
+                } removeLocal: { removed = true }
+                XCTFail("Deletion unexpectedly succeeded")
+            } catch let error as Failure {
+                XCTAssertEqual(error, failure)
+            }
+            XCTAssertFalse(removed)
+        }
+        try await deletion.perform {
+        } request: { path in
+            XCTAssertEqual(path, "/conversations/" + id.uuidString)
+            XCTAssertFalse(removed)
+        } removeLocal: { removed = true }
+        XCTAssertTrue(removed)
+    }
+
     func testCloudDomainChangePreservesSavedServerAndIsolatesCredentials() {
         let old = "https://agent.ardelva.ai"
         let app = "https://app.ardelva.com"

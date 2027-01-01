@@ -17,7 +17,7 @@ struct ChatHost {
     var accessory: AnyView?
     /// 自己的空白页（笔记助理：页面类型和快捷指令）；没有就用标题 + 说明
     var welcome: AnyView? = nil
-    var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
+    var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?, _ executionMode: String?) -> Void
     /// 嵌在别的页面里（Mac / iPad 笔记右侧的助理栏）：不设导航标题和工具栏，免得占了那个页面的
     var embedded = false
     /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
@@ -57,7 +57,7 @@ private struct ChatRows {
             if step, let index { rows[index].steps.append(m) }
         }
         if let index { currentProcess = rows[index].id }
-        if let last = messages.last, last.role == .assistant, !last.isNote, !last.text.isEmpty, last.toolCalls.isEmpty { answering = true }
+        if let last = messages.last, last.role == .assistant, !last.isNote, (!last.text.isEmpty || last.files?.isEmpty == false), last.toolCalls.isEmpty { answering = true }
     }
 }
 
@@ -87,6 +87,8 @@ struct ChatView: View {
     @State private var input = ""
     /// 思考强度选择，记在本机，下次沿用
     @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
+    /// 执行模式选择（默认 / 只读规划 / 写前确认），记在本机，下次沿用
+    @AppStorage("executionModeChoice") private var executionModeRaw = ExecutionModeChoice.default.rawValue
     @State private var pending: [Attachment] = []
     @State private var showLinks = false
     @State private var savingNote: NoteDraft?
@@ -100,10 +102,16 @@ struct ChatView: View {
     @State private var processing = 0
     @State private var translating: TranslateText?
     @State private var previewURL: URL?
+    /// 正在看的 .md 文件（按排版显示，不用系统预览的纯文本）
+    @State private var markdownFile: MarkdownFile?
     @State private var speech = SpeechInput()
     /// 实时语音对话（全屏）
     @State private var showVoice = false
-    @FocusState private var inputFocused: Bool
+    @FocusState private var fieldFocused: Bool
+    #if targetEnvironment(macCatalyst)
+    /// Mac 的输入框是自己的 UITextView（ChatInputField），焦点单独记
+    @State private var macFieldFocused = false
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.phoneBarOverlap) private var barOverlap
@@ -161,8 +169,12 @@ struct ChatView: View {
             SaveToNoteSheet(text: c.previewText, clip: c, conversationTitle: conversation?.title ?? String(localized: "对话"), conversationID: conversationID)
         }
         .quickLookPreview($previewURL)
+        .sheet(item: $markdownFile) { MarkdownFileScreen(file: $0, files: allFiles()).environment(cloud) }
         .sheet(item: approvalBinding) { req in
             ApprovalView(request: req, otherConversation: otherConversationTitle(req)) { ok in runner.answerApproval(ok, id: req.id) }
+        }
+        .sheet(item: questionBinding) { req in
+            QuestionSheetView(request: req, otherConversation: otherConversationTitle(req)) { ans in runner.answerQuestion(ans, id: req.id) }
         }
         // 语音对话全屏显示；它打开时确认框由语音对话页自己弹出（见 VoiceModeView），这里不再弹
         .fullScreenCover(isPresented: $showVoice) {
@@ -190,8 +202,9 @@ struct ChatView: View {
             // 切到别的页面再回来，这一页会重建：把没发出去的文字和附件放回来
             if input.isEmpty, let text = ChatDrafts.shared.text[conversationID] { input = text }
             if pending.isEmpty, let files = ChatDrafts.shared.attachments[conversationID] { pending = files }
+            focusNewConversation()
         }
-        .onChange(of: conversationID) { speech.cancel() }
+        .onChange(of: conversationID) { speech.cancel(); focusNewConversation() }
         .onChange(of: input) { ChatDrafts.shared.text[conversationID] = input.isEmpty ? nil : input }
         .onDisappear {
             ChatDrafts.shared.attachments[conversationID] = pending.isEmpty ? nil : pending
@@ -206,6 +219,7 @@ struct ChatView: View {
         let messages = conversation?.messages ?? []
         let first = history.start(in: messages)
         let chat = ChatRows(Array(messages[first...]))
+        let files = allFiles()
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
@@ -227,9 +241,14 @@ struct ChatView: View {
                     }
                     ForEach(chat.rows) { row in
                         if !row.steps.isEmpty {
-                            ReasoningView(steps: row.steps, active: isRunningHere && !chat.answering && chat.currentProcess == row.id, since: waitingSince)
+                            ReasoningView(
+                                steps: row.steps,
+                                active: isRunningHere && !chat.answering && chat.currentProcess == row.id,
+                                status: runner.statusText(in: conversationID),
+                                since: waitingSince
+                            )
                         }
-                        if row.showMessage { messageRow(row.message).id(row.message.id) }
+                        if row.showMessage { messageRow(row.message, files: files).id(row.message.id) }
                     }
                     if !isRunningHere, let last = messages.last, last.isNote, last.noteKind == "max_steps" {
                         Button("继续") { submit(String(localized: "继续"), []) }.buttonStyle(.borderedProminent)
@@ -265,7 +284,7 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { inputFocused = false }
+            .onTapGesture { focusInput(false) }
             .onChange(of: restoreTop) { _, id in
                 guard let id else { return }
                 proxy.scrollTo(id, anchor: .top)
@@ -293,12 +312,13 @@ struct ChatView: View {
         }
     }
 
-    private func messageRow(_ m: ChatMessage) -> some View {
+    private func messageRow(_ m: ChatMessage, files: [OutputFile]) -> some View {
         MessageRow(message: m,
                    hint: m.role == .user ? cloud.hint(for: m.id) : nil,
                    onTranslate: { translating = TranslateText(text: $0) },
                    onExport: export,
-                   onPreview: { previewURL = $0 },
+                   onPreview: preview,
+                   files: files, onFile: openFile,
                    onSpeak: { tts.speak($0) },
                    onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown(), files: $0 == nil ? allFiles() : turnFiles(of: m.id)) })
     }
@@ -309,9 +329,23 @@ struct ChatView: View {
                        set: { if $0 == nil, let id = shown?.id { runner.answerApproval(false, id: id) } })
     }
 
-    /// 确认请求来自别的对话时，弹框上写明是哪个对话（免得以为是这里的操作）
+    private var questionBinding: Binding<QuestionRequest?> {
+        let shown = showVoice ? nil : runner.pendingQuestion
+        return Binding(get: { shown },
+                       set: { if $0 == nil, let id = shown?.id { runner.answerQuestion(.skipped, id: id) } })
+    }
+
+    /// 确认或提问请求来自别的对话时，弹框上写明是哪个对话（免得以为是这里的操作）
     private func otherConversationTitle(_ req: ApprovalRequest) -> String? {
-        guard let c = req.convID, c != conversationID else { return nil }
+        otherConversationTitle(for: req.convID)
+    }
+
+    private func otherConversationTitle(_ req: QuestionRequest) -> String? {
+        otherConversationTitle(for: req.convID)
+    }
+
+    private func otherConversationTitle(for convID: UUID?) -> String? {
+        guard let c = convID, c != conversationID else { return nil }
         return store.conversations.first { $0.id == c }?.title ?? String(localized: "另一个对话")
     }
 
@@ -339,19 +373,9 @@ struct ChatView: View {
                 HStack(spacing: 0) {
                     attachMenu
                     if store.currentProvider?.supportsEffort == true { effortMenu }
+                    executionModeMenu
                 }
-                TextField(placeholder, text: $input, axis: .vertical)
-                    .appFont(.body)
-                    .lineLimit(1...(inputFocused ? 6 : 1))
-                    .focused($inputFocused)
-                    #if targetEnvironment(macCatalyst)
-                    // Mac：回车发送，Shift / Option + 回车换行
-                    .onKeyPress(keys: [.return]) { press in
-                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-                        if canSend { send() }
-                        return .handled
-                    }
-                    #endif
+                inputField
                     .padding(.horizontal, inputFocused ? 10 : 4)
                     .padding(.top, inputFocused ? 10 : 0)
                     .frame(minHeight: inputFocused ? 0 : 44)
@@ -378,6 +402,47 @@ struct ChatView: View {
         .padding(.bottom, barOverlap)
         .frame(maxWidth: .infinity)
         .background(Theme.canvas)
+    }
+
+    /// Mac：回车发送，Shift / Option + 回车换行（ChatInputField，#9）；手机、iPad 回车换行，用发送按钮
+    @ViewBuilder private var inputField: some View {
+        #if targetEnvironment(macCatalyst)
+        ChatInputField(text: $input, placeholder: placeholder, focused: $macFieldFocused,
+                       font: Typography.uiFont(.sans, .regular, size: Typography.scaledSize(.body, typeSize)),
+                       maxLines: macFieldFocused ? 6 : 1,
+                       onReturn: { if canSend { send() } })
+        #else
+        TextField(placeholder, text: $input, axis: .vertical)
+            .appFont(.body)
+            .lineLimit(1...(fieldFocused ? 6 : 1))
+            .focused($fieldFocused)
+        #endif
+    }
+
+    /// 输入框有没有焦点。改焦点用 focusInput
+    private var inputFocused: Bool {
+        #if targetEnvironment(macCatalyst)
+        macFieldFocused
+        #else
+        fieldFocused
+        #endif
+    }
+
+    /// Mac：新对话（⇧⌘N、侧栏「新对话」）打开后光标直接在输入框里，接着打字就行。
+    /// 手机上不自动弹键盘（会挡住开场的快捷按钮）
+    private func focusNewConversation() {
+        #if targetEnvironment(macCatalyst)
+        guard conversation?.messages.isEmpty ?? true else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focusInput(true) }
+        #endif
+    }
+
+    private func focusInput(_ on: Bool) {
+        #if targetEnvironment(macCatalyst)
+        macFieldFocused = on
+        #else
+        fieldFocused = on
+        #endif
     }
 
     private var attachMenu: some View {
@@ -444,6 +509,41 @@ struct ChatView: View {
         .accessibilityLabel("思考强度：\(effort.label)")
     }
 
+    private var executionMode: ExecutionModeChoice {
+        ExecutionModeChoice(rawValue: executionModeRaw) ?? .default
+    }
+
+    /// 输入框里：执行模式（默认 / 只读规划 / 写前确认）。非默认时图标变成强调色
+    private var executionModeMenu: some View {
+        Menu {
+            Picker("执行模式", selection: Binding(get: { executionMode.rawValue }, set: { executionModeRaw = $0 })) {
+                ForEach(ExecutionModeChoice.allCases) { m in
+                    Label {
+                        Text(m.label)
+                        Text(m.hint)
+                    } icon: {
+                        Image(systemName: m.symbol)
+                    }
+                    .tag(m.rawValue)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: executionMode.symbol)
+                .iconFont(.md, weight: .regular)
+                .foregroundStyle(executionMode == .default ? Theme.secondaryInk : Color.accentColor)
+                .frame(width: 32, height: 32)
+                .background(executionMode == .default ? Color.clear : Color.accentColor.opacity(0.12), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("执行模式：\(executionMode.label)")
+    }
+
     /// 输入框里右侧：语音输入（听写）
     @ViewBuilder
     private var fieldTrailingButton: some View {
@@ -458,12 +558,25 @@ struct ChatView: View {
                     draft.wrappedValue = before + (space ? " " : "") + text
                 }
             } label: {
-                Image(systemName: speech.isRecording ? "waveform" : "mic")
-                    .iconFont(.lg, weight: .regular)
-                    .foregroundStyle(speech.isRecording ? Color.accentColor : Theme.secondaryInk)
-                    .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
+                if speech.isRecording {
+                    HStack(spacing: 2.5) {
+                        ForEach([0.65, 1.0, 0.72], id: \.self) { weight in
+                            let h = 5 + CGFloat(speech.level) * 12 * weight
+                            Capsule()
+                                .fill(Color.accentColor)
+                                .frame(width: 2.5, height: max(5, min(17, h)))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.08), value: speech.level)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+                } else {
+                    Image(systemName: "mic")
+                        .iconFont(.lg, weight: .regular)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(speech.isRecording ? LocalizedStringKey("停止语音输入") : LocalizedStringKey("语音输入"))
@@ -558,16 +671,17 @@ struct ChatView: View {
         let atts = pending
         pending = []
         // 手机上发出去就收起键盘，把屏幕让给回复（iPad、Mac 屏幕够大，留着方便接着打字）
-        if UIDevice.current.userInterfaceIdiom == .phone { inputFocused = false }
+        if UIDevice.current.userInterfaceIdiom == .phone { focusInput(false) }
         submit(t, atts)
     }
 
     private func submit(_ t: String, _ atts: [Attachment]) {
         let e = store.currentProvider?.supportsEffort == true ? effort.messageValue : nil
+        let mode = executionMode.messageValue
         if let host {
-            host.onSend(t, atts, e)
+            host.onSend(t, atts, e, mode)
         } else {
-            runner.send(t, attachments: atts, effort: e, in: conversationID)
+            runner.send(t, attachments: atts, effort: e, executionMode: mode, in: conversationID)
         }
     }
 
@@ -605,7 +719,7 @@ struct ChatView: View {
         Button {
             if !input.isEmpty && !input.hasSuffix("\n") { input += "\n" }
             input += prompt + "\n"
-            inputFocused = true
+            focusInput(true)
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
@@ -639,6 +753,19 @@ struct ChatView: View {
         return Self.unique(msgs[start...end].flatMap { $0.files ?? [] })
     }
 
+    /// 打开一个本机文件：.md 按排版显示，其余用系统预览
+    private func preview(_ url: URL) {
+        if let file = MarkdownFile(url: url) { markdownFile = file } else { previewURL = url }
+    }
+
+    /// 回复里点了指向某个文件的链接：还没下载的先下载
+    private func openFile(_ file: OutputFile) {
+        if FileManager.default.fileExists(atPath: file.url.path) { preview(file.url); return }
+        Task {
+            do { preview(try await cloud.download(file)) } catch { errorText = String(localized: "下载失败：\(error.localizedDescription)") }
+        }
+    }
+
     private func startClip(_ source: NoteClip.Source) { clipping = NoteClip(source: source) }
 
     private func allFiles() -> [OutputFile] {
@@ -661,7 +788,7 @@ struct ChatView: View {
         let title = conversation?.title ?? String(localized: "导出")
         do {
             let data = try Exporter.make(format, title: title, content: text)
-            previewURL = try ExportStore.save(data, filename: "\(title).\(format.rawValue)").url
+            preview(try ExportStore.save(data, filename: "\(title).\(format.rawValue)").url)
         } catch {
             errorText = String(localized: "导出失败：\(error.localizedDescription)")
         }
@@ -964,6 +1091,9 @@ struct MessageRow: View {
     var onTranslate: (String) -> Void = { _ in }
     var onExport: (String, ExportFormat) -> Void = { _, _ in }
     var onPreview: (URL) -> Void = { _ in }
+    /// 对话里的文件，回复里写到文件名时点了能打开
+    var files: [OutputFile] = []
+    var onFile: (OutputFile) -> Void = { _ in }
     var onSpeak: (String) -> Void = { _ in }
     /// 存为笔记：这条 / 整段对话
     var onSaveNote: (String?) -> Void = { _ in }
@@ -985,8 +1115,9 @@ struct MessageRow: View {
                     .appFont(.caption, weight: .medium)
                     .foregroundStyle(Theme.tertiaryInk)
             }
-            if let e = EffortChoice.label(for: message.effort) {
-                Text(e)
+            let meta = [ExecutionModeChoice.label(for: message.executionMode), EffortChoice.label(for: message.effort)].compactMap { $0 }.joined(separator: " · ")
+            if !meta.isEmpty {
+                Text(meta)
                     .appFont(.caption, weight: .medium)
                     .foregroundStyle(Theme.tertiaryInk)
             }
@@ -1028,7 +1159,7 @@ struct MessageRow: View {
     private var assistantMessage: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !message.text.isEmpty {
-                ReplyTextView(text: message.text)
+                ReplyTextView(text: message.text, files: files, onFile: onFile)
                     .contextMenu {
                         Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
                         Button("翻译", systemImage: "character.bubble") { onTranslate(message.text) }
@@ -1044,6 +1175,13 @@ struct MessageRow: View {
                             }
                         }
                     }
+            }
+            if let messageFiles = message.files, !messageFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(messageFiles) { f in
+                        FileCard(file: f) { onPreview(f.url) }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1081,6 +1219,7 @@ struct MessageRow: View {
 private struct ReasoningView: View {
     let steps: [ChatMessage]
     let active: Bool
+    var status: String = ""
     var since: Date? = nil
     @State private var expanded = false
 
@@ -1091,7 +1230,7 @@ private struct ReasoningView: View {
             } label: {
                 HStack(spacing: 4) {
                     if active {
-                        WorkingIndicator(text: String(localized: "思考中…"), since: since)
+                        WorkingIndicator(text: status.isEmpty ? String(localized: "思考中…") : status, since: since)
                     } else {
                         Text("思考过程").appFont(.footnote, weight: .medium)
                     }
@@ -1512,10 +1651,138 @@ struct ApprovalView: View {
     }
 }
 
+/// 助理发起的结构化追问卡片（ask_user_question），与网页版 QuestionCard.tsx 交互一致
+struct QuestionSheetView: View {
+    let request: QuestionRequest
+    var otherConversation: String? = nil
+    let answer: (AskUserQuestionAnswer) -> Void
+
+    @State private var selected: [String] = []
+    @State private var customText = ""
+
+    private var payload: AskUserQuestionPayload { request.payload }
+    private var trimmedCustom: String { customText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSubmit: Bool { !selected.isEmpty || !trimmedCustom.isEmpty }
+
+    private func toggle(_ option: String) {
+        if payload.multiSelect {
+            if let idx = selected.firstIndex(of: option) {
+                selected.remove(at: idx)
+            } else {
+                selected.append(option)
+            }
+        } else {
+            selected = selected.first == option ? [] : [option]
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("向你确认")
+                        .appFont(.caption, weight: .medium)
+                        .foregroundStyle(Theme.tertiaryInk)
+                    if let other = otherConversation {
+                        Label("来自对话「\(other)」", systemImage: "bubble.left.and.bubble.right")
+                            .appFont(.footnote, weight: .medium)
+                            .foregroundStyle(Theme.warn)
+                    }
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: ToolPresentation.icon(AskUserQuestionPayload.toolName))
+                            .iconFont(.lg, weight: .regular)
+                            .foregroundStyle(Theme.ink)
+                            .frame(width: 36, height: 36)
+                            .cardBackground(radius: 9)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(payload.question)
+                                .appFont(.title3, .serif, weight: .semibold)
+                                .foregroundStyle(Theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(payload.multiSelect ? String(localized: "可多选，也可以补充说明") : String(localized: "请选择一项，或补充说明"))
+                                .appFont(.footnote)
+                                .foregroundStyle(Theme.secondaryInk)
+                        }
+                    }
+                    VStack(spacing: 8) {
+                        ForEach(payload.options, id: \.self) { option in
+                            let active = selected.contains(option)
+                            Button { toggle(option) } label: {
+                                HStack(alignment: .center, spacing: 10) {
+                                    Image(systemName: payload.multiSelect
+                                          ? (active ? "checkmark.square.fill" : "square")
+                                          : (active ? "largecircle.fill.circle" : "circle"))
+                                        .iconFont(.md, weight: .medium)
+                                        .foregroundStyle(active ? Color.accentColor : Theme.tertiaryInk)
+                                    Text(option)
+                                        .appFont(.body)
+                                        .foregroundStyle(Theme.ink)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    active ? Color.accentColor.opacity(0.08) : Theme.surface,
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                                        .strokeBorder(active ? Color.accentColor : Theme.hairline, lineWidth: active ? 1 : 0.5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if payload.allowCustom {
+                        TextField(String(localized: "其他想法或补充（选填）…"), text: $customText, axis: .vertical)
+                            .appFont(.body)
+                            .lineLimit(1...3)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                            .onChange(of: customText) { _, next in
+                                if next.count > 300 { customText = String(next.prefix(300)) }
+                            }
+                    }
+                }
+                .padding(20)
+            }
+            HStack(spacing: 10) {
+                Button { answer(.skipped) } label: {
+                    Text("跳过").appFont(.body, weight: .medium).frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(Theme.ink)
+                Button {
+                    answer(.submitted(selected: selected, custom: trimmedCustom))
+                } label: {
+                    Text("提交").appFont(.body, weight: .semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSubmit)
+            }
+            .controlSize(.large)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .interactiveDismissDisabled()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
 
 /// 助理回复：和笔记的阅读模式同一套排版（两端对齐、标点挤压、衬线西文字体、卡片），高度随内容
 struct ReplyTextView: View {
     let text: String
+    /// 对话里的文件：正文里的链接、图片写的是它们的文件名
+    var files: [OutputFile] = []
+    var onFile: (OutputFile) -> Void = { _ in }
+    @Environment(CloudSession.self) private var cloud: CloudSession?
+    /// 正文里引用的图下载好了几张：变了就让网页重新显示
+    @State private var loadedImages = 0
     @State private var height: CGFloat = 24
     @State private var web: WebPage?
     /// 显示的文字：回复正在生成时每来一小段就更新一次，最多每 0.25 秒交给网页渲染一次，停下来后再渲染最后一次
@@ -1537,21 +1804,40 @@ struct ReplyTextView: View {
         var id: String { path }
     }
 
+    /// 仅含普通文本/列表/强调/普通链接的回复走原生 MarkdownView，避免每条消息都起一个 WKWebView
+    private var needsWebRenderer: Bool {
+        let s = shown ?? text
+        return !files.isEmpty
+            || s.contains("```") || s.contains("~~~")
+            || s.contains("[[") || s.contains("![")
+            || s.contains("$") || s.contains("\\(") || s.contains("\\[")
+            || s.contains("\n|") || s.hasPrefix("|")
+            || (s.contains("<") && s.contains(">"))
+            || s.contains("/tables") || s.contains("/notes/")
+    }
+
     var body: some View {
-        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```view 块画成图，数据来自服务器上的表格
-        WebMarkdownView(text: shown ?? text, height: $height,
-                        onFullscreen: { html, title in web = WebPage(html: html, title: title) },
-                        onNav: { href in
-                            if href.hasPrefix("/tables") { table = TableLink(path: href) }
-                            // 回复里的 [[笔记]]：到「知识库」打开那篇
-                            else if href.hasPrefix("/notes/link?"),
-                                    let target = URLComponents(string: href)?.queryItems?.first(where: { $0.name == "target" })?.value {
-                                CloudPush.shared.openNoteLink(target)
-                            }
-                        })
-            .frame(height: height)
+        // 含代码块/表格/公式/附件/[[笔记]]/view 图表的回复走 WebEmbed 与网页端保持一致；普通回复直接用原生 MarkdownView
+        Group {
+            if needsWebRenderer {
+                WebMarkdownView(text: shown ?? text, height: $height, files: files, loadedImages: loadedImages, onFile: onFile,
+                                onFullscreen: { html, title in web = WebPage(html: html, title: title) },
+                                onNav: { href in
+                                    if href.hasPrefix("/tables") { table = TableLink(path: href) }
+                                    // 回复里的 [[笔记]]：到「知识库」打开那篇
+                                    else if href.hasPrefix("/notes/link?"),
+                                            let target = URLComponents(string: href)?.queryItems?.first(where: { $0.name == "target" })?.value {
+                                        CloudPush.shared.openNoteLink(target)
+                                    }
+                                })
+                    .frame(height: height)
+            } else {
+                MarkdownView(shown ?? text)
+            }
+        }
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
             .sheet(item: $table) { TablesSheet(start: $0.path) }
+            .task(id: images.map(\.id)) { await loadImages() }
             .onChange(of: text) { _, new in
                 pending?.cancel()
                 let wait = 0.25 - Date().timeIntervalSince(lastShown)
@@ -1573,6 +1859,81 @@ struct ReplyTextView: View {
                 shown = nil
                 lastShown = .distantPast
             }
+    }
+
+    /// 正文里用 ![说明](图1.svg) 引用的图
+    private var images: [OutputFile] {
+        guard !files.isEmpty, text.contains("![") else { return [] }
+        let plain = text.removingPercentEncoding ?? text
+        return files.filter { $0.remoteKey != nil && FileImagePreview.supports($0.fileExtension) && plain.contains($0.filename) }
+    }
+
+    /// 还没在这台设备上的图先下载
+    private func loadImages() async {
+        guard let cloud else { return }
+        for f in images where !FileManager.default.fileExists(atPath: f.url.path) {
+            guard !Task.isCancelled else { return }
+            if (try? await cloud.download(f)) != nil { loadedImages += 1 }
+        }
+    }
+}
+
+/// 一个 .md 文件（以前生成的「译文.md.txt」也算）。读不出 UTF-8 文字时为 nil，交给系统预览
+struct MarkdownFile: Identifiable {
+    let url: URL
+    let text: String
+    var id: URL { url }
+
+    init?(url: URL) {
+        let name = url.lastPathComponent.lowercased()
+        guard [".md", ".markdown", ".md.txt"].contains(where: { name.hasSuffix($0) }),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        self.url = url
+        self.text = text
+    }
+}
+
+/// .md 文件的阅读页：和回复同一套排版，里面引用的图显示在原位
+struct MarkdownFileScreen: View {
+    let files: [OutputFile]
+    @State private var file: MarkdownFile
+    @State private var previewURL: URL?
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.dismiss) private var dismiss
+
+    init(file: MarkdownFile, files: [OutputFile]) {
+        self.files = files
+        _file = State(initialValue: file)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                ReplyTextView(text: file.text, files: files, onFile: open)
+                    .id(file.id)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: 820)
+                    .frame(maxWidth: .infinity)
+            }
+            .background(Theme.canvas)
+            .navigationTitle(file.url.lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { ShareLink(item: file.url) }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .quickLookPreview($previewURL)
+        }
+    }
+
+    private func open(_ f: OutputFile) {
+        Task {
+            if !FileManager.default.fileExists(atPath: f.url.path) {
+                guard (try? await cloud.download(f)) != nil else { return }
+            }
+            if let md = MarkdownFile(url: f.url) { file = md } else { previewURL = f.url }
+        }
     }
 }
 

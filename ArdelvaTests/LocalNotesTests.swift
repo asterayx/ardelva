@@ -69,6 +69,10 @@ final class LocalNotesTests: XCTestCase {
         let before = read(path)
         XCTAssertEqual(try call("POST", "/notes/tasks/toggle", ["id": path, "line": 3, "raw": "- [ ] 已经不是这样了"]).status, 409)
         XCTAssertEqual(read(path), before)
+        let undo = try XCTUnwrap(done.json["undo"] as? [String: Any])
+        XCTAssertEqual(try call("POST", "/notes/tasks/undo", undo).status, 200)
+        XCTAssertTrue(read(path).contains("- [ ] 定稿首页 📅 2026-12-08 ⏫"))
+        XCTAssertEqual(try call("POST", "/notes/tasks/undo", undo).status, 409)
     }
 
     func testAddTaskCreatesTodayFromTemplate() throws {

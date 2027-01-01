@@ -75,4 +75,16 @@ final class ChatHistoryTests: XCTestCase {
         XCTAssertTrue(ChatViewport(height: 1000, visibleHeight: 300, bottom: 800).resized(from: bottom))
         XCTAssertTrue(ChatViewport(height: 1200, visibleHeight: 500, bottom: 1000).resized(from: bottom))
     }
+
+    /// #9：只有不带修饰键、输入法没在选词时的回车才发送
+    func testReturnKeyAction() {
+        XCTAssertEqual(ChatReturnKey.action(shift: false, option: false, command: false, control: false, composing: false), .send)
+        XCTAssertEqual(ChatReturnKey.action(shift: true, option: false, command: false, control: false, composing: false), .newline)
+        XCTAssertEqual(ChatReturnKey.action(shift: false, option: true, command: false, control: false, composing: false), .newline)
+        // 拼音选词时回车上屏字母，不发送、也不另插换行
+        XCTAssertEqual(ChatReturnKey.action(shift: false, option: false, command: false, control: false, composing: true), .system)
+        XCTAssertEqual(ChatReturnKey.action(shift: true, option: false, command: false, control: false, composing: true), .system)
+        XCTAssertEqual(ChatReturnKey.action(shift: false, option: false, command: true, control: false, composing: false), .system)
+        XCTAssertEqual(ChatReturnKey.action(shift: false, option: false, command: false, control: true, composing: false), .system)
+    }
 }

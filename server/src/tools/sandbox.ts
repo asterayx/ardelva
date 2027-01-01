@@ -1,9 +1,11 @@
+import { pageScript, revisePages, type PageDraft } from "./pages-render";
 // run_python：在 Cloudflare Containers 沙箱里运行 Python（数据分析、画图、处理表格）。
 // 容器由 sandbox-do.ts 里的 Sandbox Durable Object 管理，每个对话一个；这里只放工具逻辑，
 // 不引用 cloudflare:workers，方便在 Node 里做单元测试（测试时注入假的沙箱）。
 import { ToolError, argNumber, argString, Schema, truncate, type AgentToolDef, type ToolContext, type ToolOutput } from "../tool";
 import type { Attachment, Env, OutputFile } from "../types";
 import { currentSink } from "../apilog";
+import { cleanFilename } from "./files";
 
 export const WORKDIR = "/workspace";
 export const INPUT_DIR = `${WORKDIR}/input`;
@@ -49,7 +51,10 @@ export interface SandboxHandle {
 export type SandboxGetter = (env: Env, name: string) => SandboxHandle;
 
 /// 每个对话一个沙箱：同一对话里多次调用共享 /workspace 里的文件
-export const sandboxName = (userId: string, convId: string) => `py:${userId}:${convId}`;
+// Escape separators before constructing the shared key. The user ID is supplied
+// by authentication, while a client may choose a conversation identifier.
+const keyPart = (s: string) => s.replace(/[%:#]/g, encodeURIComponent);
+export const sandboxName = (userId: string, convId: string) => `py:${keyPart(userId)}:${keyPart(convId)}`;
 
 /// Sandbox Durable Object 和容器的通道卡住时，错误信息里带这一句（sandbox-do.ts 的 guard）
 export const SANDBOX_STUCK = "沙盒容器没有响应";
@@ -83,17 +88,18 @@ export const defaultSandboxGetter: SandboxGetter = (env, name) => {
 
 const DESCRIPTION = `在隔离的 Python 3 沙箱（Linux 容器）里运行代码，用于数据分析、统计计算、画图表、读写 Excel/CSV 等文件。
 - 工作目录是 /workspace。对话里用户发的附件会复制到 input/（例如 pd.read_excel('input/销售.xlsx')）；默认复制最近的附件（最多 10 个），也可以用 files 指定文件名。只有提取文字、没有原文件的附件保存为「文件名.txt」。
-- 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。运行结束后 output/ 里新增或修改的文件会自动发给用户（最多 10 个，每个不超过 20 MB）。
+- 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。检查用的临时文件放在 output/ 之外。最终回复时才发送 output/ 里的成品，同名文件只发送最新版（最多 10 个，每个不超过 20 MB）。
 - 已安装 numpy、pandas、matplotlib、seaborn、scipy、openpyxl、xlrd、tabulate、pymupdf（读写 PDF）、Pillow、python-pptx（读写 PPT）、python-docx（读写 Word）、PyYAML。matplotlib 已配置中文字体（Noto Sans CJK），可以直接用中文标题和坐标轴标签，不需要再设置字体。
 - 用 print 输出需要看的结果；输出过长会被截断，大表格请先汇总，或只打印 head() / describe()。
 - 每次调用都是新的 Python 进程，变量和 import 都不会保留（re、os、sys、json、math、csv、glob 已经预先导入，其他模块每次都要自己 import）；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
 - 用 skill_load 加载的技能，文件在 skills/<技能文件夹>/ 下，可以直接运行里面的脚本（subprocess 调 python3）、读模板和 Logo。
-- 沙箱不能联网，不能 pip install。`;
+- 沙箱不能联网，不能 pip install。网上的图片先用 fetch_webpage 读，再用 input/ 里的文件。`;
 
 export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandboxGetter): AgentToolDef | null {
   if (!env?.SANDBOX) return null;
   return {
     name: "run_python",
+    offline: true,
     description: DESCRIPTION,
     schema: Schema.object({
       code: Schema.string("要运行的 Python 源代码"),
@@ -105,6 +111,96 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
     sideEffect: false,
     untrusted: false,
     run: (args, ctx) => runPython(args, ctx, getSandbox(ctx.env, sandboxName(ctx.userId, ctx.convId))),
+  };
+}
+
+const PAGE_DRAFT = "render_pages:v1";
+const PAGE_ARCHIVES: ReadonlySet<string> = new Set(["pages-svg.zip", "pages-png.zip"]);
+const PAGE_DRAFT_MAX = 256;
+const PAGE_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+const conversationPageDrafts = new Map<string, { raw: string; updatedAt: number }>();
+const renderingConvs = new Set<string>();
+const forceCollect = new WeakMap<ToolContext, ReadonlySet<string>>();
+
+function pageDraftScope(ctx: { userId: string; convId: string }): string {
+  return `${ctx.userId}\0${ctx.convId}`;
+}
+
+function loadConversationPageDraft(scope: string): string {
+  const entry = conversationPageDrafts.get(scope);
+  if (!entry) return "";
+  if (Date.now() - entry.updatedAt > PAGE_DRAFT_TTL_MS) {
+    conversationPageDrafts.delete(scope);
+    return "";
+  }
+  conversationPageDrafts.delete(scope);
+  conversationPageDrafts.set(scope, entry);
+  return entry.raw;
+}
+
+function saveConversationPageDraft(scope: string, raw: string): void {
+  conversationPageDrafts.delete(scope);
+  conversationPageDrafts.set(scope, { raw, updatedAt: Date.now() });
+  while (conversationPageDrafts.size > PAGE_DRAFT_MAX) {
+    const oldest = conversationPageDrafts.keys().next().value;
+    if (oldest === undefined) break;
+    conversationPageDrafts.delete(oldest);
+  }
+}
+
+export function renderPagesTool(sandbox: AgentToolDef): AgentToolDef {
+  return {
+    name: "render_pages",
+    description: "多页纯文字重排，生成可编辑 SVG 和 PNG 两个 ZIP，不复刻原图。翻译图集优先用本工具，首轮用 pages 一次提交完整译文。核对或后续追问修改只传 edits，所有修改合并为一次调用，禁止并行调用。自动校验并打包全部页面，无需另写脚本。",
+    schema: Schema.object({
+      pages: Schema.array({ type: "string" }, "首次生成。1–20 页，每项一页纯文本，首行标题，正文分段换行，最多 4000 字。"),
+      edits: Schema.array(Schema.object({
+        page: { type: "integer", description: "从 1 开始的页码" },
+        find: Schema.string("该页唯一匹配的原文字串，空串代表替换整页"),
+        replace: Schema.string("替换后的文字"),
+      }, ["page","find","replace"]), "校对或后续修改时仅传变更，按顺序应用，无需重发其他页。"),
+    }),
+    where: "server",
+    offline: true,
+    async run(args, ctx) {
+      const scope = pageDraftScope(ctx);
+      if (renderingConvs.has(scope)) throw new ToolError("正在生成图集，请等本次完成后再合并提交修改");
+      const saved = ctx.draft?.get(PAGE_DRAFT) || loadConversationPageDraft(scope);
+      const previous: PageDraft | undefined = saved ? JSON.parse(saved) : undefined;
+      const pages = revisePages(args, previous);
+      const count = pages.filter((p,i) => previous?.pages.length !== pages.length || previous.pages[i] !== p).length;
+      if (!count) return { text: "译文无变化，沿用已校验的 pages-svg.zip、pages-png.zip，无需再次导出。" };
+      if (previous) ctx.reportStatus?.(`正在更新 ${count}/${pages.length} 页…`);
+      const hashes: Record<string,string> = {};
+      const staged: Array<{ bytes: Uint8Array; name: string; mime: string }> = [];
+      renderingConvs.add(scope);
+      try {
+        const innerCtx: ToolContext = {
+          ...ctx, attachments: () => [],
+          async saveFile(bytes, name, mime) {
+            const hash = await crypto.subtle.digest("SHA-256", bytes);
+            hashes[name] = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,"0")).join("");
+            staged.push({ bytes, name, mime });
+            return { id: `staged:${name}`, filename: name, size: bytes.byteLength, remoteKey: "" };
+          },
+        };
+        forceCollect.set(innerCtx, PAGE_ARCHIVES);
+        const result = await sandbox.run!({ code: pageScript(pages, previous), timeout_seconds: 120 }, innerCtx);
+        if (result.isError) return { ...result, files: undefined };
+        if (!hashes["pages-svg.zip"] || !hashes["pages-png.zip"])
+          return { ...result, files: undefined, isError: true, text: "未收到完整的 SVG 和 PNG 压缩包，本次修改未生效。" };
+        const files: OutputFile[] = [];
+        for (const f of staged) files.push(await ctx.saveFile(f.bytes, f.name, f.mime));
+        result.files = files;
+        const serialized = JSON.stringify({ pages, hashes });
+        ctx.draft?.set(PAGE_DRAFT, serialized);
+        saveConversationPageDraft(scope, serialized);
+        result.text += "\n如有校对改动，仅用 edits 提交差异，不要重写全部页面。无修改请直接回复，文件卡片会自动展示。";
+        return result;
+      } finally {
+        renderingConvs.delete(scope);
+      }
+    },
   };
 }
 
@@ -131,18 +227,20 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
   ctx.signal.throwIfAborted();
 
   // 统计：每次 run_python 记一条（外部 API 调用统计里的「Cloudflare 沙盒」）
-  const stat = { start: Date.now(), prepMs: 0, cold: undefined as boolean | undefined, bytesIn: 0, bytesOut: 0, status: 0, error: null as string | null };
+  const stat = { start: Date.now(), prepMs: 0, cold: undefined as boolean | undefined, bytesIn: 0, bytesOut: 0, status: 0, error: null as string | null, scriptExitCode: null as number | null };
   try {
     return await runPythonInner();
   } catch (e) {
     if (!stat.error) { stat.status = ctx.signal.aborted ? 499 : 0; stat.error = errMsg(e).slice(0, 300); }
     throw e;
   } finally {
+    const baseNote = stat.cold === undefined ? "run_python" : stat.cold ? "冷启动" : "热启动";
+    const note = stat.scriptExitCode != null && stat.scriptExitCode !== 0 ? `${baseNote} · 脚本退出码 ${stat.scriptExitCode}` : baseNote;
     currentSink()?.record({
       ts: stat.start, kind: "sandbox", service: "Cloudflare 沙盒", model: null, method: "RUN", host: "sandbox", path: "/run_python",
       status: stat.status, ok: stat.status === 200, ttfbMs: stat.prepMs, durationMs: Date.now() - stat.start,
       bytesIn: stat.bytesIn, bytesOut: stat.bytesOut, error: stat.error, inputTokens: null, outputTokens: null, cacheReadTokens: null,
-      note: stat.cold === undefined ? "run_python" : stat.cold ? "冷启动" : "热启动",
+      note,
     });
   }
 
@@ -191,23 +289,33 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
 
     // 3. 收集 output/ 里的新文件，存进 R2
     const after = await box.listFiles(OUTPUT_DIR);
+    const forced = forceCollect.get(ctx);
     const changed = after
-      .filter((e) => { const b = before.get(e.path); return !b || b.size !== e.size || b.mtime !== e.mtime; })
+      .filter((e) => {
+        if (forced?.has(e.path)) return true;
+        const b = before.get(e.path);
+        return !b || b.size !== e.size || b.mtime !== e.mtime;
+      })
       .sort((a, b) => a.path.localeCompare(b.path));
     const files: OutputFile[] = [];
     const produced: string[] = [];
-    for (const e of changed) {
+    for (const e of result.exitCode === 0 && !result.timedOut ? changed : []) {
       if (files.length >= MAX_OUTPUT_FILES) { notes.push(`output/ 里新文件超过 ${MAX_OUTPUT_FILES} 个，其余未发送：${changed.slice(changed.indexOf(e)).map((x) => x.path).join("、")}`); break; }
       if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
       const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
       stat.bytesIn += bytes.byteLength;
-      const filename = e.path.split("/").pop() || e.path;
+      const filename = cleanFilename(e.path.split("/").pop() || e.path);
       files.push(await ctx.saveFile(bytes, filename, mimeType(filename)));
       produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
     }
 
-    stat.status = result.timedOut ? 504 : result.exitCode === 0 ? 200 : 500;
-    if (stat.status !== 200) stat.error = result.timedOut ? `超时（${timeout} 秒）` : `退出码 ${result.exitCode}：${result.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""}`;
+    if (result.timedOut) {
+      stat.status = 504;
+      stat.error = `超时（${timeout} 秒）`;
+    } else {
+      stat.status = 200;
+      stat.scriptExitCode = result.exitCode;
+    }
 
     // 4. 组织返回给模型的文字
     const lines: string[] = [];
@@ -216,7 +324,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
     if (copied.length) lines.push(`输入文件：${copied.join("、")}`);
     lines.push("", "[stdout]", formatStdout(result) || "（无输出）");
     if (result.stderr.trim() || result.stderrBytes > 0) lines.push("", "[stderr]", formatStderr(result));
-    lines.push("", produced.length ? `生成的文件（已发给用户）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
+    lines.push("", produced.length ? `生成的文件（最终回复时发送同名文件的最新版）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
     if (notes.length) lines.push("", ...notes.map((n) => `注意：${n}`));
     return { text: lines.join("\n"), files: files.length ? files : undefined, isError: result.exitCode !== 0 || result.timedOut };
   }

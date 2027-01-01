@@ -37,11 +37,11 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
     const c=cfg.config;
     list([
       ...(["providers","services","mcpServers"] as const).flatMap(coll=>c[coll].filter(x=>!x.managedBy && cfg.orgImportable?.includes(coll+":"+x.id)).map(x=>({
-        kind:"service" as const,id:coll+":"+x.id,label:({providers:"模型",services:"辅助服务",mcpServers:"MCP"})[coll]+" · "+x.name}))),
+        kind:"service" as const,id:coll+":"+x.id,label:({providers:t("模型"),services:t("辅助服务"),mcpServers:"MCP"})[coll]+" · "+x.name}))),
       ...notes.changes.filter(n=>!n.deleted&&/\.md$/i.test(n.path)).map(n=>({kind:meetings.meetings.some(m=>m.noteId===n.id)?"meeting" as const:"note" as const,id:n.id,label:n.path})),
       ...tables.tables.map(x=>({kind:"table" as const,id:x.id,label:x.name})),
       ...memory.memories.map(x=>({kind:"memory" as const,id:x.id,label:x.content.slice(0,48),text:x.content})),
-      ...chats.map(x=>({kind:"chat" as const,id:x.id,label:x.title||"个人对话"})),
+      ...chats.map(x=>({kind:"chat" as const,id:x.id,label:x.title||t("个人对话")})),
     ]);
   }
   async function preview(){
@@ -50,7 +50,7 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
       if(x.kind==="service"||x.kind==="table") continue;
       const text=x.kind==="chat"?(await API.conversation(x.id)).messages.filter(m=>m.role==="assistant").map(m=>m.text).join("\n\n"):
         x.text??(await get<{content:string}>("/notes/file?id="+encodeURIComponent(x.id))).content;
-      if(!text?.trim())throw Error("无法读取 "+x.label);
+      if(!text?.trim())throw Error(t("无法读取 {name}", { name: x.label }));
       drafts.push({title:x.label,text,kind:x.kind==="chat"?"note":x.kind});
     }
     review(drafts);move(2);
@@ -65,33 +65,33 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
     const ids=chosen.filter(x=>x.kind==="table").map(x=>x.id);
     if(ids.length){
       const space=(await get<SpaceHome>(path+"/spaces")).spaces.find(x=>x.category==="common");
-      if(!space)throw Error("找不到全员空间");
+      if(!space)throw Error(t("找不到全员空间"));
       await post(path+"/spaces/"+space.id+"/copyTables",{ids,seq});
     }
     done(id);
   }
-  const labels={service:"服务",note:"文档",meeting:"会议",memory:"待审记忆",chat:"对话摘录",table:"表格"};
-  return <Modal title={["建立企业组织","选择个人资料","确认发布范围"][step]} protect onClose={()=>{if(!busy)close()}} actions={<>
-    {step>0&&!created&&<button className="btn" disabled={busy} onClick={()=>move(step-1)}>上一步</button>}
-    {created&&<button className="btn" onClick={()=>done(created)}>稍后导入表格</button>}
+  const labels={service:t("服务"),note:t("文档"),meeting:t("会议"),memory:t("待审记忆"),chat:t("对话摘录"),table:t("表格")};
+  return <Modal title={[t("建立企业组织"),t("选择个人资料"),t("确认发布范围")][step]} protect onClose={()=>{if(!busy)close()}} actions={<>
+    {step>0&&!created&&<button className="btn" disabled={busy} onClick={()=>move(step-1)}>{t("上一步")}</button>}
+    {created&&<button className="btn" onClick={()=>done(created)}>{t("稍后导入表格")}</button>}
     <button className="btn primary" disabled={busy||!name.trim()||names.length>50||names.some(n=>n.length>80)}
-      onClick={()=>step===0?move(1):act(step===1?preview:submit)}>{busy?"处理中…":created?"重试表格导入":step===2?"确认创建并发布":"下一步"}</button></>}>
-    <div className="ent-form"><small>步骤 {step+1} / 3　·　你将成为组织所有者</small>
+      onClick={()=>step===0?move(1):act(step===1?preview:submit)}>{busy?t("处理中…"):created?t("重试表格导入"):step===2?t("确认创建并发布"):t("下一步")}</button></>}>
+    <div className="ent-form"><small>{t("步骤 {n} / 3 · 你将成为组织所有者", { n: step + 1 })}</small>
     {step===0&&<>
-      <label>企业名称<input autoFocus className="input" disabled={!!info} maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
-      <label>企业简介<textarea className="input" maxLength={500} value={about} onChange={e=>setAbout(e.target.value)}/></label>
-      <label>部门与团队<textarea className="input" placeholder="每行一个，自动建立对应的部门空间" value={groups} onChange={e=>teams(e.target.value)}/></label>
-      <p className="hint">每个组织最多 200 人。创建后可在管理中心配置准入、分享及管理员权限。</p></>}
+      <label>{t("企业名称")}<input autoFocus className="input" disabled={!!info} maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label>{t("企业简介")}<textarea className="input" maxLength={500} value={about} onChange={e=>setAbout(e.target.value)}/></label>
+      <label>{t("部门与团队")}<textarea className="input" placeholder={t("每行一个，自动建立对应的部门空间")} value={groups} onChange={e=>teams(e.target.value)}/></label>
+      <p className="hint">{t("每个组织最多 200 人。创建后可在管理中心配置准入、分享及管理员权限。")}</p></>}
     {step===1&&<>
-      <p>可跳过此步骤。只复制你勾选的资料，原件继续保留。对话只读取助理回答，下一步可删改。</p>
-      <button className="btn" disabled={busy} onClick={()=>act(load)}>查看我的可导入资料</button>
+      <p>{t("可跳过此步骤。只复制你勾选的资料，原件继续保留。对话只读取助理回答，下一步可删改。")}</p>
+      <button className="btn" disabled={busy} onClick={()=>act(load)}>{t("查看我的可导入资料")}</button>
       {options.map(x=><label key={x.kind+x.id}><input type="checkbox" checked={selected.includes(choiceKey(x))} onChange={e=>pick(e.target.checked?[...selected,choiceKey(x)]:selected.filter(v=>v!==choiceKey(x)))}/> {labels[x.kind]} · {x.label}</label>)}
-      {chosen.some(x=>x.kind==="service")&&<label><input type="checkbox" checked={keys} onChange={e=>copy(e.target.checked)}/> 同时复制已选服务的个人密钥，供组织使用并独立加密。自定义请求头不会复制。</label>}</>}
-    {step===2&&<><strong>{name} · 全员空间 + {names.length} 个部门空间</strong>
-      <p>{names.join("、")}</p><p className="notice">以下内容将对全部组织成员开放。表格将复制全部行列和公式，请核对敏感数据。记忆需批准后才用于问答。</p>
-      {chosen.filter(x=>x.kind==="service"||x.kind==="table").map(x=><span key={choiceKey(x)}>{labels[x.kind]} · {x.label}{x.kind==="service"&&keys?"（含密钥）":""}</span>)}
+      {chosen.some(x=>x.kind==="service")&&<label><input type="checkbox" checked={keys} onChange={e=>copy(e.target.checked)}/> {t("同时复制已选服务的个人密钥，供组织使用并独立加密。自定义请求头不会复制。")}</label>}</>}
+    {step===2&&<><strong>{t("{name} · 全员空间 + {n} 个部门空间", { name, n: names.length })}</strong>
+      <p>{names.join(t("、"))}</p><p className="notice">{t("以下内容将对全部组织成员开放。表格将复制全部行列和公式，请核对敏感数据。记忆需批准后才用于问答。")}</p>
+      {chosen.filter(x=>x.kind==="service"||x.kind==="table").map(x=><span key={choiceKey(x)}>{labels[x.kind]} · {x.label}{x.kind==="service"&&keys?t("（含密钥）"):""}</span>)}
       {docs.map((d,i)=><label key={i}>{d.title}<textarea className="input" rows={5} value={d.text} onChange={e=>review(docs.map((doc,j)=>i===j?{...doc,text:e.target.value}:doc))}/></label>)}</>}
-    {error&&<p role="alert" className="error-text">{created?"组织已创建，表格导入失败。":""}{error}</p>}</div>
+    {error&&<p role="alert" className="error-text">{created?t("组织已创建，表格导入失败。"):""}{error}</p>}</div>
   </Modal>
 }
 

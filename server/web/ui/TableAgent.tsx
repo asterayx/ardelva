@@ -63,7 +63,7 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
   const [problem, setProblem] = useState("");
   const rows = withRows ? selected : [];
   const isDefaultView = view.id === table.views[0]?.id && !view.filters.length;
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], adding?: number) => {
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], adding?: number, executionMode?: ChatMessage["executionMode"]) => {
     if (adding === undefined && rows.length > 50) return false;
     setProblem("");
     let seq: number;
@@ -74,7 +74,7 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
       output: "answer",
     };
     await sendChat({
-      id: convId, text, attachments, effort, context,
+      id: convId, text, attachments, effort, executionMode, context,
       subject: { kind: "table", id: table.id, path: table.name },
       onCreated: (newId) => setConvId(newId),
     });
@@ -99,8 +99,8 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
     ...(hasDate && hasNumber ? [t("按月汇总，和上个月比一比")] : []),
     ...(selected.length ? [t("对比勾选的这几行")] : []),
     ...(table.columns.some(c => /邮箱|e-?mail/i.test(c.name)) ? rows.length
-      ? [t("核实勾选客户的工作邮箱，付费查询前先问我"), t("为勾选客户分别起草邮件，写入邮件主题和邮件正文列，不发送")]
-      : [t("根据客户画像寻找潜在客户，先核对条件和已有记录")] : []),
+      ? [t("批量核实勾选客户的工作邮箱，付费查询前先合并确认"), t("为勾选客户分别起草邮件，写入邮件主题和邮件正文列，不发送")]
+      : [t("根据客户画像寻找潜在客户，先核对条件和已有记录"), t("查看最近邮件活动里已打开但未回复的客户，建议二次跟进方案")] : []),
   ];
   const conv = related.find((c) => c.id === convId);
 
@@ -152,7 +152,9 @@ export function TableAgentPanel({ sourceSeq, table, view, selected, onClearSelec
       <MessageList onSend={send} id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} />
       {problem && <div className="todo-err">{problem}</div>}
       {rows.length > 50 && <div className="todo-err">{t("最多选择 50 行")}</div>}
-      <Composer disabled={rows.length > 50} key={`${table.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
+      <Composer disabled={rows.length > 50} key={`${table.id}:${convId ?? "new"}`} running={!!run}
+        onSend={(text, atts, effort, mode) => send(text, atts, effort, undefined, mode)}
+        onStop={() => convId && void API.cancel(convId)}
         placeholder={rows.length ? t("针对勾选的行提问或下指令") : t("问问关于这张表的…")} top={chips} autoFocus={false} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
@@ -189,7 +191,7 @@ export function AddRowsDialog({ table, prepare, onClose, onSubmit }: {
     }
   };
   return (
-    <Modal title={t("让助理添加行")} onClose={() => { if (!busy) onClose(); }} actions={<>
+    <Modal closeButton title={t("让助理添加行")} onClose={() => { if (!busy) onClose(); }} actions={<>
       <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
       <button className="btn primary" disabled={busy || (!text.trim() && !file)} onClick={() => void submit()}><ListPlus size={15} />{busy ? t("正在上传…") : t("交给助理")}</button>
     </>}>

@@ -19,7 +19,7 @@ test("12 pictures: retry only malformed batch, keep order and source, record pro
     return {text:JSON.stringify(rows),toolCalls:[],reasoning:"",usage:{input:4,output:2}};
   }};
   const r=await readPages(client,request,n=>progress.push(n));
-  assert.deepEqual(progress,[0,4,6,8,12]);
+  assert.deepEqual(progress,[0,4,8,10,12]);
   assert.deepEqual(r.pageUsage,{input:20,output:10});
   assert.deepEqual(JSON.parse(r.messages[0].text.split("\n").at(-1)!).map((p:{page:number})=>p.page),Array.from({length:12},(_,i)=>i+1));
   assert.equal(request.messages[0].attachments?.length,12);
@@ -53,8 +53,40 @@ test("missing files and unreadable pages fail closed, permissions do not retry",
   await assert.rejects(readPages(client,{...pages(),attachments:undefined}),/第 1 页/);
   await assert.rejects(readPages(client,pages(61)),/60/);
   await assert.rejects(readPages(client,pages()),/forbidden/);
-  assert.equal(calls,1);
+  assert.equal(calls,3); // three concurrent batches, no retry
   await assert.rejects(readPages({async complete(){return {text:"[]",reasoning:"",toolCalls:[]}}},pages()),/第 1 页/);
+});
+test("lazy ensureBase64/releaseBase64 bounds peak in-memory image payloads and fails closed on missing blobs", async () => {
+  const live = new Map<string, number>();
+  let peak = 0;
+  const req = pages(24);
+  req.attachments = {
+    base64: (k) => (live.has(k) ? `b64-${k}` : undefined),
+    text: () => undefined,
+    ensureBase64: async (keys) => {
+      for (const k of keys) live.set(k, (live.get(k) ?? 0) + 1);
+      peak = Math.max(peak, live.size);
+    },
+    releaseBase64: (keys) => {
+      for (const k of keys) {
+        const next = (live.get(k) ?? 0) - 1;
+        if (next <= 0) live.delete(k);
+        else live.set(k, next);
+      }
+    },
+  };
+  const client: LLMClient = {
+    async complete(o) {
+      await new Promise((r) => setTimeout(r, 5));
+      const files = o.messages[0].attachments!;
+      for (const f of files) assert.equal(o.attachments?.base64(f.fileKey!), `b64-${f.fileKey}`);
+      return { text: JSON.stringify(files.map((f) => ({ page: Number(f.id) + 1, text: f.filename }))), toolCalls: [], reasoning: "" };
+    },
+  };
+  const out = await readPages(client, req);
+  assert.ok(peak <= 12, `expected peak <= 12 images in memory, got ${peak}`);
+  assert.equal(live.size, 0, "all ephemeral image Base64 payloads must be released after batch completion");
+  assert.equal(JSON.parse(out.messages[0].text.split("\n").at(-1)!).length, 24);
 });
 test("reader removes duplicate navigation and preserves a long paragraph including Unicode",()=>{
   const s="[Menu](https://example.org)\n".repeat(3)+"# Mars\n\n[Wind](https://test/#wind)\n\n## Wind\n\nA gust\n\nA storm\n\nKeep Exploring\nfooter";
@@ -151,4 +183,39 @@ test("a long paragraph is never cut inside an image (PR #173 R9)",async()=>{
   assert.equal(images[0].url,"https://example.org/figure.png");
   const all=texts.join("");
   assert.ok(all.indexOf("<img>")<all.indexOf("图注"));
+});
+
+test("bounded OCR workers preserve page order despite late batches", async () => {
+  let active = 0, peak = 0;
+  const request = pages(20);
+  const first = Promise.withResolvers<void>();
+  const result = await readPages({async complete(o) {
+    const files = o.messages[0].attachments!;
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    if (files[0].id === "0") await first.promise;
+    if (files[0].id === "16") first.resolve();
+    active--;
+    return {text: JSON.stringify(files.map(f => ({page:Number(f.id)+1,text:f.filename}))),toolCalls:[],reasoning:""};
+  }}, request);
+  assert.equal(peak,3);
+  const rows = JSON.parse(result.messages[0].text.split("\n").at(-1)!);
+  assert.deepEqual(rows.map((r:{text:string})=>r.text), request.messages[0].attachments!.map(f=>f.filename));
+});
+
+test("OCR fatal errors cancel siblings without starting queued work or writing late results", async () => {
+  const cache = new Map<string,string>();
+  const signals: AbortSignal[] = [];
+  const gate = Promise.withResolvers<void>();
+  await assert.rejects(readPages({async complete(o) {
+    signals.push(o.signal!);
+    if (signals.length === 1) throw Object.assign(Error("denied"), {status:403});
+    await gate.promise;
+    return {text: JSON.stringify(o.messages[0].attachments!.map(f => ({page:Number(f.id)+1,text:f.filename}))),toolCalls:[],reasoning:""};
+  }}, {...pages(20),pageCache:cache}), /denied/);
+  assert.equal(signals.length,3);
+  assert.ok(signals.every(s => s.aborted));
+  gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cache.size,0);
 });

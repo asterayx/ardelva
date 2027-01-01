@@ -31,6 +31,7 @@ enum HangWatch {
                         text += "\n  卡住 \(i == 0 ? "0.25" : "2") 秒时主线程在执行：\n" + s.map { "    " + $0 }.joined(separator: "\n")
                     }
                     print(text)
+                    PerfMarks.note(text)
                 }
                 Thread.sleep(forTimeInterval: 0.1)
             }

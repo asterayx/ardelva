@@ -25,6 +25,15 @@ enum ItemLoader {
         /// 存进笔记库的副本：超过附件上限的不存，记下名字在界面上说明
         /// Markdown、txt 文件存成笔记，存的是原文件的全文（交给助理的附件会按模型能读的长度截断，不能拿它当原文）。
         /// Markdown 超过单篇上限的不存；txt 读不出文字或太长的原样存进「附件」（和网页导入一样）
+        /// 文本文件的内容并进分享的文字（翻译用）。太大的不读，记进 tooBig
+        mutating func readText(_ url: URL) {
+            let title = url.deletingPathExtension().lastPathComponent
+            guard let data = try? Data(contentsOf: url), data.count <= InboxNote.maxBytes,
+                  let t = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { tooBig.append(title); return }
+            let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.isEmpty && !text.contains(s) { text += (text.isEmpty ? "" : "\n\n") + s }
+        }
+
         mutating func keepText(_ url: URL) {
             let data = try? Data(contentsOf: url)
             let title = url.deletingPathExtension().lastPathComponent
@@ -58,6 +67,9 @@ enum ItemLoader {
                         let url = try await copyFile(p, type)
                         out.attachments.append(try await AttachmentStore.importFile(url))
                         out.keepText(url)
+                    } else if !importFiles, let type = markdownType(p) {
+                        // 翻译：txt、Markdown 文件按文字读（只给文件、不给文字的 App，比如「文件」）
+                        out.readText(try await copyFile(p, type))
                     } else if importFiles, p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadData(p, .image)
                         let name = p.suggestedName.map { ($0 as NSString).pathExtension.isEmpty ? $0 + ".jpg" : $0 } ?? "image.jpg"
@@ -71,7 +83,9 @@ enum ItemLoader {
                     } else if p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                         guard let u = try await p.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL else { continue }
                         if u.isFileURL {
-                            if importFiles {
+                            if !importFiles, textExtensions.contains(u.pathExtension.lowercased()) {
+                                out.readText(try copy(u))
+                            } else if importFiles {
                                 let copied = try copy(u)
                                 if textExtensions.contains(copied.pathExtension.lowercased()) { out.keepText(copied) } else { out.keep(copied) }
                                 out.attachments.append(try await AttachmentStore.importFile(u))

@@ -1,20 +1,35 @@
 // 导出模块测试：生成 docx / xlsx / pptx / html / csv，用 python-docx / openpyxl / python-pptx 打开校验。
 // 运行：npx tsx --test test/export.test.ts
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { makeFile, PdfNotSupported, exportFormats, type Sheet, type Slide } from "../src/export";
+import { makeFile, PdfNotSupported, exportFormats, svgSource, type Sheet, type Slide } from "../src/export";
 import { crc32 } from "../src/export/zip";
 import { parse, runs } from "../src/export/markdown";
 import { slidesFromMarkdown } from "../src/export/pptx";
 import { columnName } from "../src/export/xlsx";
-import { createFileTool, formatSize } from "../src/tools/files";
+import { cleanFilename, createFileTool, formatSize } from "../src/tools/files";
 import { DelegateToClient, ToolError, type ToolContext } from "../src/tool";
 
-const OUT = process.env.EXPORT_TEST_OUT ?? "/tmp/claude-0/s/782791321908/scratchpad/officets";
+const CUSTOM_OUT = process.env.EXPORT_TEST_OUT;
+const OUT = CUSTOM_OUT ?? mkdtempSync(join(tmpdir(), "ardelva-export-"));
 mkdirSync(OUT, { recursive: true });
+after(() => {
+  if (!CUSTOM_OUT) rmSync(OUT, { recursive: true, force: true });
+});
+
+function hasPyModule(mod: string): boolean {
+  if (process.env.CI) return true;
+  try {
+    execFileSync("python3", ["-I", "-c", `import ${mod}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const MD = `# 2026 年度计划
 
@@ -118,7 +133,7 @@ test("生成并写出文件", () => {
   files.csvmd = save("test-md.csv", makeFile("csv", { title: "c", content: MD }).bytes);
   assert.throws(() => makeFile("pdf", { title: "x", content: "x" }), PdfNotSupported);
   assert.throws(() => makeFile("xlsx", { title: "x", content: "没有表格" }), ToolError);
-  assert.equal(exportFormats.length, 9);
+  assert.equal(exportFormats.length, 10);
 });
 
 test("ZIP 完整性（unzip -t 与 python zipfile.testzip）", () => {
@@ -130,7 +145,7 @@ test("ZIP 完整性（unzip -t 与 python zipfile.testzip）", () => {
   }
 });
 
-test("docx：python-docx 校验", () => {
+test("docx：python-docx 校验", { skip: !hasPyModule("docx") && "未安装 python-docx" }, () => {
   const out = py(`
 import sys, json, docx
 d = docx.Document(sys.argv[1])
@@ -160,7 +175,7 @@ print(json.dumps({"ps": ps, "cells": cells, "bold": bold, "links": links, "title
   assert.equal(texts[texts.length - 1], "结束段落。");
 });
 
-test("xlsx：openpyxl 校验（公式、表头、冻结、列宽、重名工作表）", () => {
+test("xlsx：openpyxl 校验（公式、表头、冻结、列宽、重名工作表）", { skip: !hasPyModule("openpyxl") && "未安装 openpyxl" }, () => {
   const out = py(`
 import sys, json, openpyxl
 wb = openpyxl.load_workbook(sys.argv[1])
@@ -192,7 +207,7 @@ print(json.dumps({"names": wb.sheetnames, "rows": [[c.value for c in r] for r in
   assert.deepEqual(md.rows[2], ["Q2", 150, "增长"]);
 });
 
-test("pptx：python-pptx 校验（16:9、封面、层级要点）", () => {
+test("pptx：python-pptx 校验（16:9、封面、层级要点）", { skip: !hasPyModule("pptx") && "未安装 python-pptx" }, () => {
   const script = `
 import sys, json, pptx
 p = pptx.Presentation(sys.argv[1])
@@ -259,7 +274,7 @@ test("create_file 工具", async () => {
   const out = await run({ filename: "年度计划.docx", format: "DOCX", content: MD }, ctx);
   assert.equal(saved[0].name, "年度计划.docx");
   assert.match(saved[0].mime, /wordprocessingml/);
-  assert.match(out.text, /^已生成「年度计划\.docx」（\d+ KB）。文件卡片已显示在对话中/);
+  assert.match(out.text, /^已生成「年度计划\.docx」（\d+ KB）。文件卡片将在最终回复时显示/);
   assert.equal(out.files?.length, 1);
 
   await run({ filename: "表", format: ".xlsx", sheets: SHEETS }, ctx);
@@ -270,6 +285,19 @@ test("create_file 工具", async () => {
   assert.equal(saved[3].name, "说明.md");
 
   await assert.rejects(run({ filename: "x", format: "pdf", content: "# hi" }, ctx), DelegateToClient);
+
+  // 文件名里自己带了扩展名：不再变成「译文.md.txt」「译文.md.pdf」
+  const at = saved.length;
+  for (const [filename, format] of [["译文.md", "txt"], ["译文.md.txt", "txt"], ["译文.md", "md"], ["译文.md", "docx"], ["图1.svg", "svg"]] as const) {
+    await run({ filename, format, content: "<svg viewBox='0 0 1 1'></svg>" }, ctx);
+  }
+  assert.deepEqual(saved.slice(at).map((f) => f.name), ["译文.md", "译文.md", "译文.md", "译文.docx", "图1.svg"]);
+  assert.equal(saved.at(-1)!.mime, "image/svg+xml");
+  assert.equal(cleanFilename("译文.md.txt"), "译文.md");
+  assert.equal(cleanFilename("说明.txt"), "说明.txt");
+  await assert.rejects(run({ filename: "译文.md", format: "pdf", content: "# hi" }, ctx),
+    (e: unknown) => e instanceof DelegateToClient && e.args?.filename === "译文");
+  saved.length = at;
 
   // 长内容分几次写：带 more 的只存下，最后一段才生成文件，内容按顺序接起来
   const drafts: Record<string, string> = {};
@@ -297,6 +325,13 @@ test("create_file 工具", async () => {
   assert.equal(formatSize(512), "512 字节");
   assert.equal(formatSize(12_345), "12 KB");
   assert.equal(formatSize(1_234_567), "1.2 MB");
+});
+
+test("SVG 文件：去掉代码围栏、补上 xmlns，写了一半的不生成", () => {
+  assert.equal(svgSource("```svg\n<svg viewBox=\"0 0 1 1\"><g/></svg>\n```"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><g/></svg>');
+  const ok = '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+  assert.equal(svgSource(ok), ok);
+  for (const bad of ["<svg viewBox='0 0 1 1'><text>写到一", "一张图", "<svg viewBox='0 0 1 1'><g/>"]) assert.throws(() => svgSource(bad), ToolError);
 });
 
 test("LibreOffice 渲染（可选）", { skip: !process.env.PATH?.split(delimiter).some(dir => dir && existsSync(join(dir, "soffice"))) }, () => {

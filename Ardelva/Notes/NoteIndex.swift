@@ -33,11 +33,14 @@ actor NoteIndex {
 
     private struct Entry {
         var modified: Date
-        /// 小写的正文；超过缓存上限时不留，查的时候现读
+        /// 小写的正文；超过缓存上限时按 LRU 淘汰最久未用的条目
         var lower: String?
+        var lastUsed: UInt64
         var tags: [String]
         /// 正文里 [[链接]] 的目标（没有链接时为空，反向链接可以直接跳过这一篇）
         var links: [String]
+        /// 预计算的 linkKey 集合，反向链接查询 O(1) 跳过不相关笔记
+        var linkKeys: Set<String>
     }
 
     private let root: URL
@@ -45,6 +48,7 @@ actor NoteIndex {
     private let textBudget: Int
     private var entries: [String: Entry] = [:]
     private var cachedBytes = 0
+    private var useClock: UInt64 = 0
 
     init(root: URL, textBudget: Int = 24 << 20) {
         self.root = root
@@ -55,6 +59,7 @@ actor NoteIndex {
     func reset() {
         entries.removeAll()
         cachedBytes = 0
+        useClock = 0
     }
 
     // MARK: 查询
@@ -103,7 +108,9 @@ actor NoteIndex {
         var out: [Backlink] = []
         for f in notes where f.path != path {
             if Task.isCancelled { return [] }
-            let hits = entry(f).links.filter { NotePaths.linkKey($0) == key && NotePaths.resolve($0, in: targets, from: f.path) == path }
+            let e = entry(f)
+            guard e.linkKeys.contains(key) else { continue }
+            let hits = e.links.filter { NotePaths.linkKey($0) == key && NotePaths.resolve($0, in: targets, from: f.path) == path }
             guard !hits.isEmpty else { continue }
             let lines = read(f.path).split(separator: "\n").map(String.init).filter { l in hits.contains { l.contains($0) } }
             out.append(Backlink(path: f.path, lines: Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.prefix(3))))
@@ -138,6 +145,11 @@ actor NoteIndex {
         (try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)) ?? ""
     }
 
+    private func nextTick() -> UInt64 {
+        useClock &+= 1
+        return useClock
+    }
+
     /// 这篇笔记的缓存；没有或者改过了就重读
     private func entry(_ f: File) -> Entry {
         if let e = entries[f.path], e.modified == f.modified { return e }
@@ -145,10 +157,37 @@ actor NoteIndex {
     }
 
     private func lowerText(_ f: File) -> String {
-        if let e = entries[f.path], e.modified == f.modified {
-            return e.lower ?? read(f.path).lowercased()
+        if var e = entries[f.path], e.modified == f.modified {
+            e.lastUsed = nextTick()
+            if let lower = e.lower {
+                entries[f.path] = e
+                return lower
+            }
+            let lower = read(f.path).lowercased()
+            let size = lower.utf8.count
+            if size <= textBudget {
+                evictToFit(size, excluding: f.path)
+                e.lower = lower
+                cachedBytes += size
+                entries[f.path] = e
+            }
+            return lower
         }
         return load(f).lower
+    }
+
+    private func evictToFit(_ needed: Int, excluding keepPath: String) {
+        guard cachedBytes + needed > textBudget else { return }
+        let victims = entries
+            .filter { $0.key != keepPath && $0.value.lower != nil }
+            .sorted { $0.value.lastUsed < $1.value.lastUsed }
+        for (path, _) in victims {
+            guard cachedBytes + needed > textBudget else { break }
+            if let text = entries[path]?.lower {
+                cachedBytes -= text.utf8.count
+                entries[path]?.lower = nil
+            }
+        }
     }
 
     private func load(_ f: File) -> (entry: Entry, lower: String) {
@@ -156,10 +195,21 @@ actor NoteIndex {
         let text = read(f.path)
         let lower = text.lowercased()
         let size = lower.utf8.count
-        let keep = cachedBytes + size <= textBudget
-        if keep { cachedBytes += size }
-        let e = Entry(modified: f.modified, lower: keep ? lower : nil, tags: NotePaths.tags(text),
-                      links: text.contains("[[") ? NotePaths.parseLinks(text).map(\.target) : [])
+        var keep = false
+        if size <= textBudget {
+            evictToFit(size, excluding: f.path)
+            keep = cachedBytes + size <= textBudget
+            if keep { cachedBytes += size }
+        }
+        let links = text.contains("[[") ? NotePaths.parseLinks(text).map(\.target) : []
+        let e = Entry(
+            modified: f.modified,
+            lower: keep ? lower : nil,
+            lastUsed: nextTick(),
+            tags: NotePaths.tags(text),
+            links: links,
+            linkKeys: Set(links.map(NotePaths.linkKey))
+        )
         entries[f.path] = e
         return (e, lower)
     }

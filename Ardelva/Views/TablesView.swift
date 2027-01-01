@@ -7,6 +7,7 @@ import WebKit
 // 跳到关联的笔记、导出文件、点 ✨ 打开助理（TableAgentSheet）由这里处理。只在云端模式下出现。
 
 struct TablesView: View {
+    static let createPath = "/tables?new=1"
     /// 打开时显示哪一页：/tables（全部表格）或 /tables/<id>?view=…
     var start = "/tables"
     /// 打开了别的页面（笔记）之后：从笔记里弹出的表格页要关掉
@@ -103,7 +104,7 @@ struct TablesWebView: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         var parent: TablesWebView
-        let page = EmbedPage(page: "tables.html")
+        let page = EmbedPage(page: "tables.html", scrolls: true)
         var lookKey = ""
         var started: String?
         private var observer: NSObjectProtocol?
@@ -111,6 +112,8 @@ struct TablesWebView: UIViewRepresentable {
         init(_ parent: TablesWebView) {
             self.parent = parent
             super.init()
+            (page.webView as? EmbedWebView)?.copyWithoutSelection = { [page] in page.call("copyCells") }
+            (page.webView as? EmbedWebView)?.pasteWithoutEditing = { [page] in page.call("pasteCells", UIPasteboard.general.string ?? "") }
             observer = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] n in
                 let id = n.object as? String
                 Task { @MainActor in self?.page.call("changed", id.map { $0 as Any } ?? NSNull()) }
@@ -143,13 +146,17 @@ struct TablesWebView: UIViewRepresentable {
                 if let source = body["source"] as? String { parent.onShare(source) }
             case "agent":
                 if let t = TableAgentTarget(body) { parent.onAgent(t) }
+            case "copy":
+                UIPasteboard.general.string = body["text"] as? String
+            case "paste":
+                page.call("clipboardText", UIPasteboard.general.string ?? "")
             default: break
             }
         }
     }
 }
 
-/// 从笔记里嵌入的表格点「打开表格」：弹出的表格页
+/// 从新建菜单或笔记里的表格打开的表格页
 struct TablesSheet: View {
     let start: String
     @Environment(\.dismiss) private var dismiss

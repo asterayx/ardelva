@@ -19,7 +19,7 @@ import type { EditorHandle, NoteSource, SaveState } from "./notes/NoteEditor";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { api, APIError } from "../lib/api";
 import { draftSlot, type NoteDraft } from "../lib/drafts";
-import { baseName, resolveLink, type NoteMeta } from "../lib/notes";
+import { TAB_CLIENT, nextPresenceEpoch, baseName, resolveLink, type NoteMeta } from "../lib/notes";
 import { lang, t } from "../lib/i18n";
 import { TopBar, Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
@@ -115,6 +115,7 @@ export function NetworkNote({
 
   const standalone = !preview && !change;
   const { showOutline, toggleOutline, outlinePop, setOutlinePop } = useNoteLayout(editor, standalone);
+  const readOnlySpace = s.demoReader || s.readOnlyKnowledge;
   const [headings, structure] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
   const [state, status] = useState<SaveState>("saved");
   const [error, fail] = useState<string | null>(null);
@@ -142,6 +143,46 @@ export function NetworkNote({
   const files = useRef<HTMLInputElement>(null);
   const appendFiles = useRef(false);
   const images = useRef(new Map<string, Promise<string | null>>());
+  const [presence, setPresence] = useState<{ actor: string; name: string; editing: boolean; at: number }[]>([]);
+  const presenceEpoch = useRef(0);
+  useEffect(() => {
+    if (!standalone || readOnlySpace) { setPresence([]); return; }
+    let alive = true;
+    const ping = (leave = false) => {
+      const epoch = nextPresenceEpoch();
+      presenceEpoch.current = epoch;
+      void api<{ others?: { actor: string; name: string; editing: boolean; at: number }[] }>(
+        "POST",
+        base + "/presence/" + item.id,
+        { client: TAB_CLIENT, editing: !!editing && !restoring, leave, epoch },
+      ).then((r) => {
+        if (alive && !leave && epoch === presenceEpoch.current && Array.isArray(r?.others)) {
+          const next = r.others;
+          setPresence((prev) =>
+            prev.length === next.length &&
+            prev.every((p, i) => p.actor === next[i].actor && p.name === next[i].name && p.editing === next[i].editing)
+              ? prev
+              : next,
+          );
+        }
+      }).catch(() => undefined);
+    };
+    ping(false);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") ping(false);
+    }, 12_000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") ping(false);
+      else ping(true);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+      ping(true);
+    };
+  }, [standalone, readOnlySpace, base, item.id, editing, restoring]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -159,6 +200,10 @@ export function NetworkNote({
     index.current = undefined;
     for (const fn of subscribers.current) fn();
   }, [s.items, s.role, base]);
+  const sourceVersion = useMemo(
+    () => `${s.version}:${s.role}:${s.items.map((x) => `${x.id}:${x.rev}:${x.title}:${x.deleted ? 1 : 0}`).join("\n")}`,
+    [s.version, s.role, s.items],
+  );
   const endpoint = (op: string, ref: string) => {
     const target = s.items.find(
       (x) =>
@@ -169,6 +214,7 @@ export function NetworkNote({
   };
   const io: NoteSource = {
     key: roomKey(s, base),
+    version: sourceVersion,
     copyBase: change || restoring ? undefined : base,
     list,
     mentions: () => s.people.filter(p => p.canEdit).map(p => ({ label: "@" + p.name, apply: memberMention(p, s.people), detail: p.id })),
@@ -200,7 +246,7 @@ export function NetworkNote({
         const result = await api<{ rev: number; content?: string }>(
           "POST",
           path,
-          { text: body.content, rev },
+          { text: body.content, rev, client: TAB_CLIENT },
           opts?.keepalive && new Blob([body.content]).size < 60000 ? { keepalive: true } : undefined,
         );
         accepted.current = undefined;
@@ -255,7 +301,7 @@ export function NetworkNote({
     else fail(t("找不到文档或无权访问"));
   };
   const openAI = (question = "") => {
-    if(s.demoReader)return;
+    if(readOnlySpace)return;
     const view = editor.current?.view;
     if (!view) return;
     const { from, to } = view.state.selection.main;
@@ -415,6 +461,22 @@ export function NetworkNote({
           e.target.value = "";
         }}
       />
+      {presence.length > 0 && (() => {
+        const coEditors = presence.filter((p) => p.editing);
+        const shown = coEditors.length ? coEditors : presence;
+        const names = shown.map((p) => p.name).slice(0, 3).join("、");
+        const more = shown.length > 3 ? ` ${t("另有 {n} 人", { n: shown.length - 3 })}` : "";
+        return (
+          <div className={`presence-bar${coEditors.length ? " editing" : ""}`} role="status" aria-live="polite">
+            <span className="presence-dot" aria-hidden="true" />
+            <span>
+              {coEditors.length
+                ? t("{names} 正在编辑此文档，保存时会自动合并，建议避免修改同一段落", { names: names + more })
+                : t("{names} 正在查看此文档", { names: names + more })}
+            </span>
+          </div>
+        );
+      })()}
       <NoteSurface
         note={note}
         source={io}
@@ -432,7 +494,7 @@ export function NetworkNote({
         onTag={onTag}
         onOpen={open}
         onUpload={upload ?? (async () => null)}
-        onAI={change || s.demoReader ? undefined : (_, q) => openAI(q)}
+        onAI={change || readOnlySpace ? undefined : (_, q) => openAI(q)}
         onState={(st, msg) => {
           status(st);
           fail(msg ?? null);
@@ -512,7 +574,7 @@ export function NetworkNote({
             toggleMode={setEditing && !restoring ? toggleMode : undefined}
             toggleOutline={() => toggleOutline(!assistant && !sidePanel)}
           />
-          {!editing && !s.demoReader && (
+          {!editing && !readOnlySpace && (
             <button
               className={`icon-btn ai-btn ${assistant ? "on" : ""}`}
               title={t("问助理（⌘L）")}

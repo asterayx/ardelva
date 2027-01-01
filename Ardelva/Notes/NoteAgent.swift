@@ -337,7 +337,7 @@ struct NoteAgentSheet: View {
     }
 
     /// 挑好了，发出去；extra 是在输入框里补充的话
-    private func startStaged(_ extra: String = "", _ attachments: [Attachment] = [], _ effort: String? = nil) {
+    private func startStaged(_ extra: String = "", _ attachments: [Attachment] = [], _ effort: String? = nil, _ executionMode: String? = nil) {
         guard var prompt = initialPrompt else { return }
         // 挑了好几问：发出去的话里把这几条都列出来，不再只说点进来的那一条（和网页一致）
         let chosen = (material ?? []).filter { chatPicked.contains($0.id) }
@@ -353,7 +353,7 @@ struct NoteAgentSheet: View {
         let ids = chatPicked
         staging = false
         material = nil
-        sendNow(prompt, attachments, effort, chats: ids)
+        sendNow(prompt, attachments, effort, executionMode, chats: ids)
     }
 
     private struct ChatGroup: Identifiable {
@@ -468,9 +468,9 @@ struct NoteAgentSheet: View {
     // MARK: 发送
 
     /// 输入框发出：正在挑素材时，这段话当作补充要求，和挑好的素材一起发出
-    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
-        if staging && material != nil { startStaged(text, attachments, effort) }
-        else { sendNow(text, attachments, effort, chats: nil) }
+    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?, _ executionMode: String? = nil) {
+        if staging && material != nil { startStaged(text, attachments, effort, executionMode) }
+        else { sendNow(text, attachments, effort, executionMode, chats: nil) }
     }
 
     private func validateEdit() -> Bool {
@@ -487,11 +487,17 @@ struct NoteAgentSheet: View {
         return true
     }
 
-    private func sendNow(_ text: String, _ attachments: [Attachment], _ effort: String?, chats: [String]?) {
+    private func sendNow(_ text: String, _ attachments: [Attachment], _ effort: String?, _ executionMode: String? = nil, chats: [String]?) {
         let here = self.here
+        let blockDirectWrite = executionMode == "plan" || (executionMode == "confirm" && here != nil)
+        let effectiveHere = blockDirectWrite ? nil : here
         let sel = here.map { $0.text.isEmpty ? nil : $0.text } ?? (withSelection && !selection.isEmpty ? selection : nil)
         let target = convID
-        guard validateEdit() else { return }
+        if effectiveHere != nil {
+            guard validateEdit() else { return }
+        } else {
+            guard !preparing else { return }
+        }
         preparing = true
         let chosen = files.filter { picked.contains($0.path) }
         Task {
@@ -503,10 +509,11 @@ struct NoteAgentSheet: View {
             } catch { errorText = error.localizedDescription; return }
             guard target == convID else { return }
             let ref = MessageContext.NoteRef(id: source.id, path: path)
-            // 写到这里时，回答结束后由这里写回笔记
-            var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : output)
+            // P0-02: Plan 模式只读、Confirm 模式禁止未经确认的直接正文写回；仍保留选区文字供助理参考
+            let effectiveOutput = isFile ? "answer" : (blockDirectWrite ? "answer" : (effectiveHere != nil ? "note" : output))
+            var ctx = MessageContext(note: ref, selection: sel, output: effectiveOutput)
             ctx.revisions = source.revisions
-            ctx.anchor = here?.context
+            ctx.anchor = effectiveHere?.context
             // 服务器按 id 读笔记附件
             ctx.files = source.files.isEmpty ? nil : source.files
             ctx.chats = chats
@@ -517,17 +524,17 @@ struct NoteAgentSheet: View {
                 store.conversations.append(c)
             }
             let messageID = UUID()
-            guard here == nil || !runner.isBusy(in: target) else {
+            guard effectiveHere == nil || !runner.isBusy(in: target) else {
                 errorText = String(localized: "请等待上一次修改完成")
                 return
             }
-            if here != nil, beginEdit?(target, messageID) != true {
+            if effectiveHere != nil, beginEdit?(target, messageID) != true {
                 errorText = String(localized: "请等待上一次修改完成")
                 return
             }
             errorText = nil
             started = true
-            runner.send(text, attachments: attachments, effort: effort, context: ctx, in: target, messageID: messageID)
+            runner.send(text, attachments: attachments, effort: effort, executionMode: executionMode, context: ctx, in: target, messageID: messageID)
         }
     }
 }

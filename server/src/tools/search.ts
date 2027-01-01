@@ -1,6 +1,7 @@
 import { parallelResults } from "./parallel";
 // search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
+import { hasDefaultSearch, usesDefaultSearch } from "../defaults";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, ServiceKind, UserConfig } from "../types";
 import { applyHeaderLines, baseOf, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
@@ -119,8 +120,8 @@ export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: 
 }
 
 export function searchTool(config: UserConfig): AgentToolDef {
-  const services = servicesOf(config, "search");
-  const automatic = !services.some(s => s.id === config.activeServiceIDs?.search)
+  const services = usesDefaultSearch(config) ? [] : servicesOf(config, "search");
+  const automatic = !services[0]?.serverDefault && !services.some(s => s.id === config.activeServiceIDs?.search)
     && ["exa","parallelSearch"].includes(services[0]?.kind);
   const primary = automatic && services.find(s => s.kind === "parallelSearch");
   const engines = services.map((s) => s.name);
@@ -131,6 +132,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
   if (engines.length > 1) props.engine = Schema.enumString(engines, "使用哪个搜索服务，默认用当前选中的");
   return {
     name: "search_web",
+    timeoutMs: 120_000,
     description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
     schema: Schema.object(props, ["query"]),
     where: "server",
@@ -139,8 +141,9 @@ export function searchTool(config: UserConfig): AgentToolDef {
       const q = argString(args, "query");
       if (!q) throw new ToolError("query 为空");
       const engine = argString(args, "engine");
-      const cfg = primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
-      if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
+      const cfg = !services.length ? undefined : primary && (!engine || !engines.includes(engine)) ? primary : pickService(config, "search", engine);
+      if (!cfg && hasDefaultSearch(config)) throw new ToolError("默认搜索暂时不可用，请稍后重试。");
+      if (!cfg) throw new ToolError("还没有配置搜索服务。请直接告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave），不要用 fetch_webpage 去抓取搜索引擎页面来替代搜索。");
       const run = async (service: ServiceConfig) => {
         ctx.signal?.throwIfAborted();
         const key = await getSecret(ctx, "service."+service.id);
@@ -158,6 +161,7 @@ export function defaultExaSearchTool(key: string): AgentToolDef {
   const cfg = { id: "default-exa", kind: "exa", name: "Exa 搜索" } as ServiceConfig;
   return {
     name: "search_web",
+    timeoutMs: 120_000,
     description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
     schema: Schema.object({ query: Schema.string("搜索关键词"), count: Schema.number("返回结果数，1–10，默认 6") }, ["query"]),
     where: "server",

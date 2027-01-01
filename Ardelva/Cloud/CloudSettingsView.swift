@@ -100,10 +100,12 @@ struct CloudSettingsView: View {
             } header: {
                 Text("账号").appFont(.footnote)
             } footer: {
-                Text(loginMode == "token"
-                     ? String(localized: "这台服务器没有配置账号登录，请使用访问令牌。")
-                     : String(localized: "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。"))
-                    .appFont(.footnote)
+                if !signedIn {
+                    Text(loginMode == "token"
+                         ? String(localized: "这台服务器没有配置账号登录，请使用访问令牌。")
+                         : String(localized: "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。"))
+                        .appFont(.footnote)
+                }
             }
 
             if signedIn && !gate { connectionSection }

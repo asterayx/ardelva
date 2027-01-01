@@ -9,7 +9,7 @@ import "./member-tree.css";
 
 type Group = Pick<OrgGroup, "id" | "name" | "parent">;
 type Directory = { members: OrgMember[]; groups: Group[] };
-type Branch = {
+export type Branch = {
   id: string;
   name: string;
   children: Branch[];
@@ -25,7 +25,7 @@ function displayName(m: OrgMember) {
   return m.name || m.email || m.userId;
 }
 
-function directoryTree({ members, groups }: Directory) {
+export function directoryTree({ members, groups }: Directory) {
   const branch = (id: string, name: string): Branch => ({ id, name, children: [], direct: [], people: new Set() });
   const roots: Branch[] = [];
   const nodes = new Map(groups.map(g => [g.id, branch(g.id, g.name)]));
@@ -127,7 +127,7 @@ export function MemberTree({ members, groups, me, controls, edit, access }: Prop
   </div>;
 }
 
-function MemberDetails({ member: m, paths, close, groups, access, children }: {
+export function MemberDetails({ member: m, paths, close, groups, access, children }: {
   member: OrgMember; paths: string[]; close: () => void; groups: Group[]; access?: Props["access"]; children?: ReactNode;
 }) {
   const [editing, setEditing] = useState(false);

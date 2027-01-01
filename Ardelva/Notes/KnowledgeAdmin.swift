@@ -28,19 +28,35 @@ extension NotesStore {
     }
 }
 
-// MARK: - 表格清单（侧栏和知识库首页用）
+// MARK: - 表格清单（侧栏和知识库根目录用）
 
 /// 云端的表格清单：GET /api/tables，表格变了（.tablesChanged）重新取
 @MainActor @Observable
 final class TableListStore {
     static let shared = TableListStore()
-    struct Entry: Decodable, Identifiable, Hashable { var id: String; var name: String }
+    struct Entry: Decodable, Identifiable, Hashable {
+        struct Membership: Decodable, Hashable { var id: String; var name: String; var position: Int; var folder: String? }
+        var id: String
+        var name: String
+        var workbook: Membership?
+    }
+    var books: [Entry] {
+        var seen = Set<String>()
+        return tables.sorted { ($0.workbook?.position ?? 0) < ($1.workbook?.position ?? 0) }.compactMap { item in
+            guard let book = item.workbook else { return item }
+            guard seen.insert(book.id).inserted else { return nil }
+            var first = item
+            first.name = book.name
+            return first
+        }
+    }
     private struct List: Decodable { var tables: [Entry] }
 
     private(set) var tables: [Entry] = []
     private(set) var loaded = false
     private var observer: NSObjectProtocol?
     private var loading = false
+    private var refreshPending = false
 
     private init() {
         observer = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] _ in
@@ -49,17 +65,22 @@ final class TableListStore {
     }
 
     func refresh() async {
-        guard !loading else { return }
+        if loading { refreshPending = true; return }
         loading = true
         defer { loading = false }
-        let (status, json) = await TablesBridge.forward(method: "GET", path: "/tables", body: nil, base64: nil)
-        guard status == 200, let data = json.data(using: .utf8), let list = try? JSONDecoder().decode(List.self, from: data) else { return }
-        tables = list.tables
-        loaded = true
+        repeat {
+            refreshPending = false
+            let (status, json) = await TablesBridge.forward(method: "GET", path: "/tables", body: nil, base64: nil)
+            if !refreshPending, status == 200, let data = json.data(using: .utf8),
+               let list = try? JSONDecoder().decode(List.self, from: data) {
+                tables = list.tables
+                loaded = true
+            }
+        } while refreshPending
     }
 }
 
-// MARK: - 知识库首页上方的入口（手机上没有侧栏，从这里进）
+// MARK: - 知识库根目录上方的入口（手机上没有侧栏，从这里进）
 
 struct LibraryTabPicker: View {
     @Environment(LibraryWorkspace.self) private var workspace: LibraryWorkspace?
@@ -70,7 +91,7 @@ struct LibraryTabPicker: View {
             if let workspace {
                 switch workspace.current {
                 case .room(let id, _): workspace.request = .room(id: id, folder: "")
-                default: workspace.request = .home
+                default: workspace.request = .root
                 }
             }
         })) {
@@ -119,7 +140,10 @@ struct LibraryPicker: View {
                 Menu {
                     Picker("选择知识库", selection: Binding<String>(
                         get: { selection?.id ?? "" },
-                        set: { notes.library.organization = $0.isEmpty ? nil : $0 }
+                        set: { value in
+                            notes.library.organization = value.isEmpty ? nil : value
+                            workspace?.openFiles(in: notes.library)
+                        }
                     )) {
                         Text(personal).tag("")
                         ForEach(catalog.organizations) { org in Text(title(org)).tag(org.id) }
@@ -233,10 +257,26 @@ struct PersonalLibraryTags<LooseRow: View>: View {
 struct LibraryTables: View {
     let open: (String) -> Void
     private var tables: TableListStore { .shared }
+    @State private var folder = ""
+
     var body: some View {
+        let books = tables.books
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        let directories = Set(books.compactMap { book -> String? in
+            guard let path = book.workbook?.folder, path.hasPrefix(prefix) else { return nil }
+            return path.dropFirst(prefix.count).split(separator: "/").first.map { String($0) }
+        })
         Button { open("/tables") } label: { Label("表格", systemImage: "tablecells") }
             .task { await tables.refresh() }
-        ForEach(tables.tables) { table in
+        if !folder.isEmpty {
+            Button {
+                folder = folder.split(separator: "/").dropLast().joined(separator: "/")
+            } label: { Label(folder, systemImage: "chevron.left") }
+        }
+        ForEach(directories.sorted(), id: \.self) { name in
+            Button { folder = prefix + name } label: { Label(name, systemImage: "folder") }
+        }
+        ForEach(books.filter { ($0.workbook?.folder ?? "") == folder }) { table in
             Button { open("/tables/" + table.id) } label: { Label(table.name, systemImage: "tablecells") }
         }
     }
@@ -563,7 +603,7 @@ struct OrganizationFolders: View {
         VStack(alignment: .leading, spacing: 4) {
             if catalog.org == org {
                 if catalog.rooms.isEmpty { Text("暂无可访问的空间").foregroundStyle(.secondary) }
-                ForEach(catalog.rooms.filter { room in !catalog.rooms.contains { $0.id == room.parent } }) { room in
+                ForEach(LibraryRoom.children(of: nil, in: catalog.rooms)) { room in
                     branch(room, org: org)
                 }
             } else if !catalog.failed.contains("") {
@@ -580,7 +620,7 @@ struct OrganizationFolders: View {
         return AnyView(VStack(alignment: .leading, spacing: 2) {
             HStack {
                 LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded,
-                                   place: .network(path: path, title: room.name)) { notes.library.toggle(key) }
+                                   place: .room(id: room.id, folder: "")) { notes.library.toggle(key) }
                 if workspace == nil {
                     NetworkLibraryLink(path: path, title: room.name) {
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
@@ -592,9 +632,9 @@ struct OrganizationFolders: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 2) {
                     if notes.library.tab == "tags" || catalog.contents[room.id] == nil {
-                        ForEach(catalog.rooms.filter { $0.parent == room.id }) { branch($0, org: org) }
+                        ForEach(LibraryRoom.children(of: room.id, in: catalog.rooms)) { branch($0, org: org) }
                     }
-                    if let items = catalog.contents[room.id] {
+                    if let items = catalog.contents[room.id]?.items {
                         if notes.library.tab == "tags" {
                             ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
                                 let id = key + "/tag/" + tag
@@ -622,7 +662,7 @@ struct OrganizationFolders: View {
             ("folder/" + $0.name, $0.name, nil)
         }
         if folder.isEmpty {
-            branches += catalog.rooms.filter { $0.parent == room.id }.map { ("space/" + $0.id, $0.name, $0) }
+            branches += LibraryRoom.children(of: room.id, in: catalog.rooms).map { ("space/" + $0.id, $0.name, $0) }
             branches.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         return AnyView(VStack(alignment: .leading, spacing: 2) {

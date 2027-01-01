@@ -9,7 +9,11 @@ import { launchBrowser, openEmbed, startEmbedServer } from "./embed/host.mjs";
 const log = (...a) => console.log("[embed]", ...a);
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
 
-const server = await startEmbedServer({ "/api/notes/raw": { type: "image/png", body: PNG } });
+const CHART = "/chat-file/F2/" + encodeURIComponent("图1.svg");
+const server = await startEmbedServer({
+  "/api/notes/raw": { type: "image/png", body: PNG },
+  [CHART]: { type: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" width="40" height="20"><rect width="40" height="20"/></svg>' },
+});
 const browser = await launchBrowser();
 let failed = 0;
 
@@ -53,6 +57,27 @@ await test("阅读器：Markdown、公式、代码高亮、表格，高度告诉
   await e.call("render", "短");
   const h2 = await e.wait("height", (m) => m.height < h.height, { from });
   assert.equal(h2.height, await e.page.evaluate(() => Math.ceil(document.getElementById("root").getBoundingClientRect().height)));
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("阅读器：.md 里引用的图在原位，指向文件的链接交给 App，没有的文件不是链接", async () => {
+  const e = await openEmbed(browser, server.origin, "reader");
+  const files = [{ id: "F1", filename: "译文.md" }, { id: "F2", filename: "图1.svg", ready: false }];
+  await e.call("files", files);
+  await e.call("render", "前文\n\n![流程图](图1.svg)\n\n后文 [译文](sandbox:/mnt/data/译文.md)，[PDF](output/译文.pdf)，[网站](https://example.com/a.pdf)");
+  await e.page.getByText("流程图").waitFor();
+  assert.equal(await e.page.locator("img").count(), 0);
+  // 图下载好了：在原位显示
+  await e.call("files", files.map((f) => ({ ...f, ready: true })));
+  const img = e.page.locator("img[alt=流程图]");
+  await waitFor(() => img.evaluate((i) => i.naturalWidth > 0), "图片没有显示");
+  assert.deepEqual(await e.page.locator("a").allInnerTexts(), ["译文", "网站"]);
+  await e.page.getByText("译文", { exact: true }).click();
+  assert.equal((await e.wait("file")).id, "F1");
+  await e.page.getByText("网站").click();
+  assert.equal((await e.wait("link")).href, "https://example.com/a.pdf");
+  assert.ok(!e.messages.some((m) => m.type === "link" && m.href.startsWith("#file=")));
   assert.deepEqual(e.errors, []);
   await e.close();
 });
@@ -1358,6 +1383,10 @@ await test("编辑器：查询块的结果由 App 算，粘贴的图片交给 Ap
   assert.match(await e.page.textContent(".embed-query"), /买菜/);
   await e.page.locator(".embed-query a", { hasText: "清单" }).click();
   assert.equal((await e.wait("open")).target, "清单");
+  // 查询块整块不进原文（点结果、方向键都不会）：「原文」按钮把光标放进去，露出查询条件可以改
+  await e.page.locator(".cm-query-raw").click();
+  await e.page.waitForFunction(() => [...document.querySelectorAll(".cm-line")].some((l) => l.textContent === "```tasks"));
+  assert.equal(await e.page.locator(".embed-query").count(), 0);
   // 粘贴图片
   await e.call("cmd", "cursor", 3);
   await e.page.evaluate((b64) => {
@@ -1394,8 +1423,12 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
   const e = await openEmbed(browser, server.origin, "tables", {
     viewport: { width: 1024, height: 768 },
     api: (method, path, body) => {
-      asked.push(`${method} ${path.split("?")[0]}`);
-      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1, suggestions: sug.length ? { t1: sug.length } : {} } };
+      asked.push(`${method} ${path}`);
+      if (method === "GET" && (path === "/tables?directory=1" || path === "/tables?active=1")) {
+        const { id, name, description, mtime, rows, columns } = table;
+        const summary = { id, name, description, mtime, rows, columnCount: columns.length };
+        return { body: { tables: [path === "/tables?directory=1" ? summary : table], trash: [], seq: 1, suggestions: sug.length ? { t1: sug.length } : {} } };
+      }
       if (method === "GET" && path === "/tables/t1/suggestions") return { body: { suggestions: sug } };
       if (method === "POST" && path === "/tables/t1/suggestions/s1/accept") { sug = sug.filter((x) => x.id !== "s1"); return { body: { row: {} } }; }
       if (method === "POST" && path === "/tables/t1/suggestions/s2/reject") { sug = sug.filter((x) => x.id !== "s2"); return { body: { ok: true } }; }
@@ -1410,9 +1443,11 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
     },
   });
   await e.page.waitForFunction(() => document.body.innerText.includes("客户"));
-  assert.ok(asked.includes("GET /tables"));
+  assert.ok(asked.includes("GET /tables?directory=1"));
+  assert.match(await e.page.locator(".dt-home-row").innerText(), /2 列/);
   await e.call("go", "/tables/t1");
   await e.wait("api", (m) => m.path.startsWith("/tables/t1"));
+  assert.ok(asked.includes("GET /tables?active=1"));
   await e.page.waitForFunction(() => document.body.innerText.includes("甲公司") && document.body.innerText.includes("250"), null, { timeout: 10_000 });
   // 助理的记录建议：显示在表格上方，接受 / 忽略后消失
   await e.page.getByText("助理建议 2 条记录").waitFor();

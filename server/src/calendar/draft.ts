@@ -3,6 +3,7 @@ import {addDaysStr} from "./ics";
 // 新建日程时「让助理填写」：用户用一句话描述（「下周二下午三点和张三评审方案，一小时，3 楼」），
 // 模型参考现在的时间、忙闲和工作时间填出表单的各个字段；客户端预填到新建界面，用户检查后自己保存（这里不写日历）。
 import { localParts, parseLocalDateTime } from "../tasks";
+import { parseJsonValue } from "../llm/structured";
 import { type CalPrefs, type Interval, freeBusy } from "./slots";
 
 export interface EventDraft {
@@ -78,9 +79,8 @@ type QuickItem = { kind: "task"; due: string | null; text?: string } | { kind: "
 export type QuickResult = QuickItem | { kind: "batch"; tasks: {text: string; due: string | null}[]; events: EventDraft[] };
 
 export function parseQuick(out: string, tz: string, inspiration = false): QuickResult {
-  const m = /\{[\s\S]*\}/.exec(out);
-  let j: Record<string, unknown> = {};
-  try { j = JSON.parse(m ? m[0] : out); } catch { /* parseDraft reports malformed output */ }
+  const parsed = parseJsonValue<Record<string, unknown>>(out, "object");
+  const j: Record<string, unknown> = parsed.ok ? parsed.value : {};
   if (!inspiration && j?.kind !== "task") return {kind:"event", draft:parseDraft(out, tz)};
   if (!inspiration) return parseItem(j, tz, false);
   const items = Array.isArray(j?.items) ? j.items : [j];
@@ -141,9 +141,9 @@ const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /// 模型的输出 → 表单字段
 export function parseDraft(out: string, tz: string): EventDraft {
-  const m = /\{[\s\S]*\}/.exec(out);
-  let j: Record<string, unknown>;
-  try { j = JSON.parse(m ? m[0] : out); } catch { throw new DraftError("助理没有给出能用的结果，请换个说法再试", 502); }
+  const parsed = parseJsonValue<Record<string, unknown>>(out, "object");
+  if (!parsed.ok) throw new DraftError("助理没有给出能用的结果，请换个说法再试", 502);
+  const j = parsed.value;
   const title = str(j.title);
   const date = str(j.date);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new DraftError("没能从描述里确定日期，请说清楚是哪天", 422);

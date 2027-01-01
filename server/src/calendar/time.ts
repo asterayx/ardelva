@@ -37,3 +37,12 @@ export function zonedTime(y: number, m: number, d: number, h: number, min: numbe
   if (ok(after)) return after;
   return before;
 }
+
+/** 账号时区的最近 n 个自然日，包含今天。跨月先在 UTC 日历上归一化。 */
+export function statsPeriod(n: number, tz: string, now = Date.now()) {
+  const today = localParts(now, tz);
+  const dates = Array.from({ length: n }, (_, i) =>
+    new Date(Date.UTC(today.y, today.m - 1, today.d - n + 1 + i)).toISOString().slice(0, 10));
+  const [y, m, d] = dates[0].split("-").map(Number);
+  return { dates, since: zonedTime(y, m, d, 0, 0, tz) };
+}

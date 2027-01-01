@@ -4,9 +4,9 @@ import { htmlPage } from "./html";
 import { makePptx, slidesFromMarkdown } from "./pptx";
 import { makeXlsx, numberText, sheetsFromMarkdown } from "./xlsx";
 
-export type ExportFormat = "docx" | "xlsx" | "pptx" | "pdf" | "md" | "html" | "csv" | "txt" | "json";
+export type ExportFormat = "docx" | "xlsx" | "pptx" | "pdf" | "md" | "html" | "csv" | "txt" | "json" | "svg";
 
-export const exportFormats: ExportFormat[] = ["docx", "xlsx", "pptx", "pdf", "md", "html", "csv", "txt", "json"];
+export const exportFormats: ExportFormat[] = ["docx", "xlsx", "pptx", "pdf", "md", "html", "csv", "txt", "json", "svg"];
 
 /// 文档字体（设置 → 品牌里的字体，空着的格子已补默认字体规范）；不传时 Word / PPT 用 Calibri + 微软雅黑
 export interface DocFonts { latin?: string; cjk?: string; headLatin?: string; headCjk?: string }
@@ -29,6 +29,7 @@ export const mimeTypes: Record<ExportFormat, string> = {
   csv: "text/csv; charset=utf-8",
   txt: "text/plain; charset=utf-8",
   json: "application/json; charset=utf-8",
+  svg: "image/svg+xml",
 };
 
 const encoder = new TextEncoder();
@@ -70,11 +71,23 @@ export function makeFile(
       // 带 BOM，Excel 打开中文不乱码
       return out(encoder.encode("﻿" + rows.map((r) => r.map(csvField).join(",")).join("\r\n")));
     }
+    case "svg":
+      return out(encoder.encode(svgSource(content)));
     case "md":
     case "txt":
     case "json":
       return out(encoder.encode(content));
   }
+}
+
+/// 模型写的 SVG：去掉外面的代码围栏；当图片显示必须有 xmlns，没有就补上。不完整的不生成（显示出来是一张破图）
+export function svgSource(content: string): string {
+  const s = content.trim().replace(/^```[a-z]*[ \t]*\r?\n/i, "").replace(/\r?\n?```$/, "").trim();
+  const open = /<svg\b[^>]*>/i.exec(s);
+  if (!open || !(/<\/svg>$/i.test(s) || (/\/>$/.test(open[0]) && s.endsWith(open[0])))) {
+    throw new ToolError("SVG 内容不完整：content 要写从 <svg 开始、以 </svg> 结束的完整源码。");
+  }
+  return /\sxmlns\s*=/i.test(open[0]) ? s : s.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
 }
 
 const csvField = (s: string): string =>

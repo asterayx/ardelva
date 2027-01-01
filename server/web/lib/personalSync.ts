@@ -1,11 +1,25 @@
+import { isTablePurge } from "./tableCommands";
 import { create } from "zustand";
 import { APIError, auth, unauthorized } from "./api";
 import { engine, withLibrary, readReplica, sqlAdapter, commitLocal, localRequest, prepare } from "./device";
-import { coordinateSync } from "./syncLease";
+import { coordinateSync, UnloadingAbort, isNavigationAbort } from "./syncLease";
 import { syncTables } from "./deviceService";
-import { syncDocuments } from "./replicaNotes";
+import { syncDocuments, isRemoteKey } from "./replicaNotes";
+import { warmOfflineShell } from "./offlineShell";
 import type { SyncState } from "../../core/sync";
 import { MAX_ATTACHMENT_BYTES } from "../../src/notes/paths";
+
+const LATER_BATCH=4*1024*1024;
+/// 网页不下载超过这个大小的附件：只在本机登记，内容留在服务器，打开时再取（浏览器存储有限，首次同步也不用等它）
+const REMOTE_OVER=8*1024*1024;
+/// 只在服务器上的附件（blob_key 为 remote/<id>/<hash>）：按记下的那一版向服务器要
+async function serverBlob(key:string){
+  const [,id,hash]=key.split("/");
+  const headers=new Headers(); auth.headers(headers);
+  const res=await fetch("/api/notes/raw?"+new URLSearchParams({id,hash,v:hash,download:"1"}),{headers});
+  if (!res.ok) throw Error(res.status===409?"附件已更新，稍后同步完再试":"读取服务器上的附件失败");
+  return res.blob();
+}
 
 
 type Phase = "pending"|"syncing"|"synced"|"failed"|"migration"|"deletion";
@@ -29,7 +43,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
   stage("engine");
   const SQL=await engine;
   stage("local");
-  const values=await readReplica(user,["generation","sqlite","remote.notes","replica.id","replica.local","replica.audit","replica.pending"]);
+  const values=await readReplica(user,["generation","sqlite","remote.notes","replica.id","replica.local","replica.audit","replica.pending","tables.pending_op"]);
   const snapshot={
     generation:values.get("generation"),
     bytes:values.get("sqlite") as Uint8Array|undefined,
@@ -38,6 +52,7 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     synced:values.get("replica.local"),
     lastAudit:Number(values.get("replica.audit")??0),
     pending:Number(values.get("replica.pending")??0),
+    pendingOp:(values.get("tables.pending_op") ?? null) as import("./deviceService").PendingOpMeta|null,
   };
   const {client,bytes,state}=snapshot;
   check();
@@ -73,7 +88,13 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     // 普通请求 45 秒不回算超时。附件按大小放宽（最慢按 16 KiB/s 算，50 MiB 约 53 分钟）：
     // 否则上行慢的网络上几 MB 的附件每一轮都在 45 秒被掐断，一直传不上去也不报错
     const transfer=init.body instanceof Blob ? init.body.size : path.startsWith("/notes/raw?") ? MAX_ATTACHMENT_BYTES : 0;
-    const res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
+    let res: Response;
+    try {
+      res=await fetch("/api"+path,{...init,headers,cache:"no-store",signal:AbortSignal.timeout(45000+Math.ceil(transfer/16384)*1000)});
+    } catch (e) {
+      if (isNavigationAbort(e)) throw new UnloadingAbort();
+      throw e;
+    }
     check();
     if (res.status===401) unauthorized.dispatchEvent(new Event("401"));
     return res;
@@ -84,14 +105,18 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     const sql=sqlAdapter(db);
     const writes=new Map<string,unknown>();
     const readBlob=async(key:string)=>{
+      if (isRemoteKey(key)) return serverBlob(key);
       const data=await withLibrary(user,store=>store.read(key));
       if (!(data instanceof Blob)) throw Error("本机附件缺失");
       return data;
     };
     const initial=state??{seq:0,entries:{}};
+    // 第一次同步先不下载附件：笔记、表格提交到本机后页面就能打开，附件在紧接着的下一轮下载
+    const filesLater=snapshot.synced==null;
+    // 之后每轮最多下这么多附件就提交一次，再拉一次：附件下载期间别处新写的笔记也能很快出现
     const notes=await syncDocuments(db,audit?{...initial,seq:0}:initial,remote,readBlob,writes,client,mass,restore,()=>{
       if (valid()) useReplica.setState(s=>({received:s.received+1}));
-    });
+    },filesLater,LATER_BATCH,REMOTE_OVER);
     const localSeq=Number(sql.exec("SELECT coalesce(max(seq),0) s FROM notes").one().s);
     const saved=audit || snapshot.pending>0 || notes.changed || !state || notes.state.seq!==state.seq || localSeq!==snapshot.synced;
     if (saved) {
@@ -104,24 +129,52 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
       const res=await remote("/personal/tables",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(input)});
       if (!res.ok) throw Error((await res.json()).error || "表格同步失败");
       return res.json();
-    },audit).catch(e=>{tableError=e;return null;});
+    },audit,{
+      pendingOp: snapshot.pendingOp,
+      persistPendingOp: async (op) => {
+        stage("writer");
+        return await withLibrary(user, async (store) => {
+          if (await store.read("generation") !== snapshot.generation) return false;
+          await store.write(new Map<string, unknown>([["tables.pending_op", op]]));
+          snapshot.generation = await store.read("generation");
+          snapshot.pendingOp = op;
+          return true;
+        }, check);
+      },
+    }).catch(e=>{tableError=e;return null;});
+    if (tables?.aborted) return true;
     const changed=!!tables?.changed;
+    const clearPendingOp = !!snapshot.pendingOp && !tableError;
     const conflicts=Number(sql.exec("SELECT count(*) n FROM tbl_meta WHERE k LIKE 'conflict.%'").one().n);
     const recovery=Number(sql.exec("SELECT count(*) n FROM notes_meta WHERE k LIKE 'recovery/%'").one().n);
-    if (saved || changed) {
+    if (saved || changed || clearPendingOp) {
       if (!tableError) {
         writes.set("replica.pending",null);
+        if (clearPendingOp) writes.set("tables.pending_op", null);
         if (audit) writes.set("replica.audit",Date.now());
       }
       if (notes.changed || changed) writes.set("sqlite",changed?db.export():beforeTables);
       stage("writer");
       const committed=await withLibrary(user,async store=>{
-        if (await store.read("generation")!==snapshot.generation) return false;
+        if (await store.read("generation")!==snapshot.generation) {
+          // 同步期间本机又有新编辑：不回写旧 sqlite，也不清除 replica.pending 或 tables.pending_op；
+          // 但本轮若仅上传确认了远端版本（未改动本地 sqlite），仍应持久化已确认的 remote.notes 游标，
+          // 避免下一轮带着过期 baseRev 反复重传。
+          if (!writes.has("sqlite") && !notes.changed && !changed && writes.has("remote.notes")) {
+            await store.write(new Map([["remote.notes", writes.get("remote.notes")]]));
+          }
+          return false;
+        }
         if (writes.has("sqlite")) await store.read("sqlite");
         await commitLocal(store,db,writes,changed);
         return true;
       },check);
       if (!committed) return true;
+      if (writes.has("replica.local")) localCommitted(user);
+      // 删掉或换了版本的服务器附件：浏览器缓存里那一份也清掉（打开时缓存的，见 deviceCore cachedRemoteBlob）
+      const dropped=[...writes].filter(([k,v])=>v===null && isRemoteKey(k)).map(([k])=>k);
+      if (dropped.length && typeof caches!=="undefined") void caches.open("ardelva.library."+user+".remote")
+        .then(c=>Promise.all(dropped.map(k=>c.delete("/remote-cache/"+k)))).catch(()=>{});
       if (notes.changed) signalChange("notes");
       for(const id of tables?.touched??[]) signalChange("tables",id);
     }
@@ -129,15 +182,32 @@ async function round(user:string, consent:boolean, mass:boolean, restore:boolean
     check();
     useReplica.setState({conflicts,recovery,pendingItems:tableError?snapshot.pending:0});
     if (tableError) throw tableError;
-    return false;
+    // 还有先没下载的附件：接着再同步一轮
+    return !!notes.state.later;
   } finally {db.close();}
 }
 
-let active:Promise<void>|undefined;
+// 本机副本第一次提交（replica.local 写好）时通知等着的页面请求：不必等后面的附件下载
+let firstCommit:{user:string;promise:Promise<void>;resolve:()=>void}|undefined;
+function committedOnce(user:string):Promise<void> {
+  if (firstCommit?.user!==user) {
+    let resolve=()=>{};
+    const promise=new Promise<void>(r=>{resolve=r;});
+    firstCommit={user,promise,resolve};
+  }
+  return firstCommit.promise;
+}
+function localCommitted(user:string) {
+  if (firstCommit?.user===user) firstCommit.resolve();
+}
+
+type SyncOutcome = { ok: true } | { ok: false; error: unknown };
+let active:Promise<SyncOutcome>|undefined;
 let timer:number|undefined;
 let again=false, ready=false, failures=0;
 export function stopPersonal() {
   window.clearTimeout(timer);
+  firstCommit=undefined;
   ready=false;
   again=false;
   failures=0;
@@ -149,63 +219,79 @@ export function schedulePersonal(delay=250) {
   if (active) again=true;
   else useReplica.setState({phase:"pending"});
   window.clearTimeout(timer);
-  timer=window.setTimeout(()=>void startSync().catch(()=>{}),delay);
+  timer=window.setTimeout(()=>{ void startSync(); },delay);
 }
 
-export function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
-  return startSync(consent,mass,restore,audit,false);
+export async function synchronize(consent=false,mass=false,restore=false,audit=false):Promise<void> {
+  const outcome=await startSync(consent,mass,restore,audit,false);
+  if (!outcome.ok) throw outcome.error;
 }
 
-function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<void> {
-  if (!auth.syncedLibrary || auth.changed()) return Promise.reject(Error("登录身份已更新"));
+// 前台命令要用命令发起之后的同步结果。正在进行的同步可能在命令发起前就读过服务器
+// （网络请求在锁外进行），所以等它结束后再同步一轮，不直接沿用。
+function synchronizeAfterNow():Promise<void> {
+  const pending=active;
+  return pending ? pending.then(()=>synchronize()) : synchronize();
+}
+
+function startSync(consent=false,mass=false,restore=false,audit=false,background=true):Promise<SyncOutcome> {
+  if (!auth.syncedLibrary || auth.changed()) return Promise.resolve({ok:false,error:Error("登录身份已更新")});
   const user=auth.userId;
   if (active) {
     if (!consent && !mass && !restore && !audit) return active;
     // A foreground click must survive an already-running background check.
     // Never carry approval across a sign-out or an account change.
     const pending=active, token=auth.token;
-    return pending.catch(()=>{}).then(()=>{
-      if (auth.userId!==user || token!==auth.token || auth.changed()) throw Error("登录身份已更新");
-      return synchronize(consent,mass,restore,audit);
+    return pending.then(()=>{
+      if (auth.userId!==user || token!==auth.token || auth.changed()) return {ok:false,error:Error("登录身份已更新")};
+      return startSync(consent,mass,restore,audit,false);
     });
   }
   window.clearTimeout(timer);
   const current=()=>auth.syncedLibrary && !auth.changed() && auth.userId===user;
-  active=(async()=>{
-    if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
-    useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
-    // 后台同步可以复用另一页刚完成的结果，不能替用户确认迁移或删除。
-    await coordinateSync(user,current,async check=>{
-      do {
-        again=false;
-        if (await round(user,consent,mass,restore,audit,check)) again=true;
-        mass=restore=audit=false;
-      } while (again && current());
-      return useReplica.getState().phase!=="migration";
-    },async()=>{
-      if (consent || mass || restore || audit || again || !background) return false;
-      const state=await readReplica(user,["replica.pending","replica.local"]);
-      if (again || !current() || state.get("replica.pending") || state.get("replica.local")==null) return false;
-      useReplica.setState({pendingItems:0});
-      return true;
-    });
-    if (!current()) return;
-    const recovered = !ready && failures > 0;
-    ready=true;
-    failures=0;
-    // A failed initial manifest may have had no changes to signal on retry.
-    if (recovered) signalChange("notes");
-    if (useReplica.getState().phase!=="migration")
-      useReplica.setState({phase:"synced",last:Date.now()});
-  })().catch(e=>{
-    if (current()) {
-      const error=String(e?.message || e);
-      const deletion=error.startsWith("待确认批量删除");
-      useReplica.setState({phase:deletion?"deletion":"failed",error});
-      if (!deletion) timer=window.setTimeout(()=>void startSync().catch(()=>{}),Math.min(60000,2000*2**failures++));
+  active=(async():Promise<SyncOutcome>=>{
+    try {
+      if (!navigator.locks) throw Error("当前浏览器无法安全同步个人知识库");
+      useReplica.setState({stage:"lock",phase:"syncing",received:0,error:""});
+      // 后台同步可以复用另一页刚完成的结果，不能替用户确认迁移或删除。
+      await coordinateSync(user,current,async check=>{
+        do {
+          again=false;
+          if (await round(user,consent,mass,restore,audit,check)) again=true;
+          mass=restore=audit=false;
+        } while (again && current());
+        return useReplica.getState().phase!=="migration";
+      },async()=>{
+        if (consent || mass || restore || audit || again || !background) return false;
+        const state=await readReplica(user,["replica.pending","replica.local"]);
+        if (again || !current() || state.get("replica.pending") || state.get("replica.local")==null) return false;
+        useReplica.setState({pendingItems:0});
+        return true;
+      });
+      if (!current()) return {ok:true};
+      const recovered = !ready && failures > 0;
+      ready=true;
+      failures=0;
+      // A failed initial manifest may have had no changes to signal on retry.
+      if (recovered) signalChange("notes");
+      if (useReplica.getState().phase!=="migration") {
+        useReplica.setState({phase:"synced",last:Date.now()});
+        warmOfflineShell();
+      }
+      return {ok:true};
+    } catch (e) {
+      if (isNavigationAbort(e)) return {ok:true};
+      if (current()) {
+        const error=String((e as Error)?.message || e);
+        const deletion=error.startsWith("待确认批量删除");
+        useReplica.setState({phase:deletion?"deletion":"failed",error});
+        if (!deletion) timer=window.setTimeout(()=>{ void startSync(); },Math.min(60000,2000*2**failures++));
+      }
+      return {ok:false,error:e};
+    } finally {
+      active=undefined;
     }
-    throw e;
-  }).finally(()=>{active=undefined;});
+  })();
   return active;
 }
 
@@ -230,7 +316,7 @@ export async function backupDevice(recoveryOnly=false) {
       zip.add("library.sqlite",bytes);
       for(const r of sql.exec("SELECT path,content,blob_key FROM notes WHERE deleted=0 AND kind!='dir'").toArray()){
         if (r.blob_key) {
-          const blob=await store.read(String(r.blob_key));
+          const blob=isRemoteKey(r.blob_key) ? await serverBlob(String(r.blob_key)) : await store.read(String(r.blob_key));
           if (!(blob instanceof Blob)) throw Error("附件缺失，备份未完成");
           zip.add("files/"+String(r.path),new Uint8Array(await blob.arrayBuffer()));
         } else zip.add("files/"+String(r.path),String(r.content??""));
@@ -295,7 +381,7 @@ export async function prepareCommand(path:string, init:RequestInit) {
     return entry?.hash===input.hash && entry.path===input.path;
   });
   check();
-  if (!canSend) await synchronize();
+  if (!canSend) await synchronizeAfterNow();
   check();
   if (useReplica.getState().phase==="migration") throw new APIError("请先确认个人库同步",409);
   if (inputs.length) {
@@ -329,10 +415,13 @@ export async function personalRequest(path:string,init:RequestInit) {
     return fetch("/api"+path,init);
   }
   const job=/^\/notes\/(brief|trash|revisions|from-chat|chat-files|pdf|pdf-export|suggestions|[^/]+\/suggestions|tasks\/feed|journal\/chats|seed-templates|ai-edit)(?:[/?]|$)/.test(path)
+    || path==="/notes/clip" && typeof init.body==="string" && !!JSON.parse(init.body).markdownKey
     || path.startsWith("/notes/attach") && new Headers(init.headers).get("content-type")==="application/json"
-    || /^\/tables\/.*\/(?:suggest|suggestions|history)(?:[/?]|$)/.test(path) || path.startsWith("/tables/import/suggest");
+    || (/^\/tables\/.*\/(?:suggest|suggestions|history|forms|automations|ai-fill)(?:[/?]|$)/.test(path) && !/^\/tables\/[^/]+\/history\/restore-batch$/.test(path))
+    || isTablePurge(method, path)
+    || path.startsWith("/tables/import/suggest");
   if (!personal || job) {
-    if (write || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
+    if (write || path==="/light-apps/sources" || job && /\/(history|trash|revisions|pdf)(?:[/?]|$)/.test(path)) {
       init=await prepareCommand(path,init);
       check();
     }
@@ -347,8 +436,8 @@ export async function personalRequest(path:string,init:RequestInit) {
       check();
       // A run started before this response might already have read the old cursor.
       // Never turn a failed pull into a retry of an accepted server command.
-      if (active) await active.catch(()=>{});
-      if (auth.syncedLibrary && auth.userId===user && !auth.changed()) await synchronize().catch(()=>{});
+      if (active) await active;
+      if (auth.syncedLibrary && auth.userId===user && !auth.changed()) await startSync(false,false,false,false,false);
     }
     return response;
   }
@@ -357,19 +446,21 @@ export async function personalRequest(path:string,init:RequestInit) {
     // Only a committed account replica can open before the network pass.
     // replica.id alone exists before the first download. Local edits still go
     // through localRequest and invalidate an older in-flight snapshot.
-    const syncing = startSync().catch((error:unknown) => ({error}));
+    const syncing = startSync();
+    // 先登记再读：读的时候刚好提交了也不会漏掉通知
+    const committed = committedOnce(user);
     const cached = (await readReplica(user,["replica.local"])).get("replica.local");
     check();
     if (cached != null) ready = true;
     else {
-      const failure = await syncing;
-      if (failure && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw failure.error;
+      const outcome = await Promise.race([syncing, committed.then((): SyncOutcome => ({ok:true}))]);
+      if (!outcome.ok && method === "GET" && /^\/notes(?:\?|$)/.test(path)) throw outcome.error;
     }
   }
   check();
   const result=await localRequest(user,path,init);
   check();
-  if (write && result.ok && !/\/(query|view|preview)(?:[?]|$)/.test(path)) schedulePersonal();
+  if (write && result.ok && !/\/(query|view|preview|summaries)(?:[?]|$)/.test(path)) schedulePersonal();
   if (result.status===404 && !write && path.startsWith("/notes/file")) {
     await synchronize();
     check();

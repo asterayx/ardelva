@@ -12,10 +12,14 @@ export class RateLimiter {
   take(key: string, now = Date.now()): boolean {
     let b = this.buckets.get(key);
     if (!b) {
-      // 来源太多时先清掉已经攒满的（很久没来的），仍然太多就整表清空：宁可少限也不让表无限长
+      // 来源太多时先清掉已经攒满的（很久没来的），仍然满则按 FIFO 淘汰最老条目，避免被随机 IP 洪泛清零全局限流状态
       if (this.buckets.size >= this.maxKeys) {
         for (const [k, v] of this.buckets) if (this.refilled(v, now) >= this.capacity) this.buckets.delete(k);
-        if (this.buckets.size >= this.maxKeys) this.buckets.clear();
+        while (this.buckets.size >= this.maxKeys) {
+          const oldest = this.buckets.keys().next().value;
+          if (oldest === undefined) break;
+          this.buckets.delete(oldest);
+        }
       }
       b = { tokens: this.capacity, at: now };
       this.buckets.set(key, b);

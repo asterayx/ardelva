@@ -12,9 +12,9 @@ test("Demo smoke credentials expire, cannot select a member or open a session", 
     new Request("https://"+host+path,{method,headers:{authorization:"Bearer "+token,...headers}});
   const user="mrag-smoke-"+digest.toString("hex").slice(0,20);
   assert.equal(isDemoProbeUser(env,user,now),true);
-  for(const req of [get(),get("/api/config"),get("/api/memory","POST"),get("/api/memory/search","POST"),get("/api/ask","POST"),get("/api/memory/0123abcd","DELETE")])
+  for(const req of [get(),get("/api/config"),get("/api/memory","POST"),get("/api/memory/search","POST"),get("/api/ask","POST"),get("/api/memory/0123abcd?updated=123","DELETE")])
     assert.equal(await demoProbe(req,env,token,now+359999),user);
-  for(const req of [get("/api/orgs"),get("/api/me?token=x"),get("/api/config","PUT"),get("/api/memory","DELETE"),
+  for(const req of [get("/api/orgs"),get("/api/memory/0123abcd?updated=123&extra=1","DELETE"),get("/api/me?token=x"),get("/api/config","PUT"),get("/api/memory","DELETE"),
     get("/api/me","GET",{},"app.ardelva.com"),get("/api/me","GET",{"x-ardelva-browser":"1"}),
     get("/api/ws","GET",{upgrade:"websocket"}),get("/api/me","GET",{cookie:"x=y"})])
     assert.equal(await demoProbe(req,env,token,now),null);

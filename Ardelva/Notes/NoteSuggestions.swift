@@ -38,7 +38,7 @@ final class NoteSuggestionStore {
 
     /// 服务器笔记 id → 待确认的建议条数（笔记列表的小圆点）
     private(set) var counts: [String: Int] = [:]
-    /// 要新建页面的建议（知识库首页的「建议新建页面」）
+    /// 要新建页面的建议（知识库根目录的「建议新建页面」）
     private(set) var newPages: [PendingOp] = []
     /// 收到 note_suggestions_changed 时加一（打开着的页面据此重新拉）
     private(set) var version = 0
@@ -228,7 +228,7 @@ struct NoteSuggestionsBar: View {
     }
 }
 
-// MARK: - 知识库首页的「建议新建页面」
+// MARK: - 知识库根目录的「建议新建页面」
 
 /// 记忆建议新建的页面（知识库里还没有对应的页面）：在笔记列表最上面，点「新建」由服务器按类型模板建好并写进去
 struct NewPageSuggestionsSection: View {

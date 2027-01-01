@@ -18,3 +18,4 @@ body.embed-editor .note-editor .cm-editor:not(.cm-focused) .cm-cursor { display:
 .embed-format-bar .format-bar .fb-menu-item kbd { display: inline; }
 /* 宽屏（Mac、iPad 横屏）正文不铺满：和网页的笔记页同宽（.notes-page 760 减去左右 28 的留白），两边自然留白，一行不至于太长 */
 body.embed-editor .note-editor { max-width: 704px; margin: 0 auto; }
+body.embed-editor .note-status-bar { position: sticky; bottom: 0; z-index: 10; max-width: 704px; margin: 0 auto; padding: 6px 0 calc(6px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--hairline); }

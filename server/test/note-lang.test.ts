@@ -108,3 +108,15 @@ test("邮件详情页和会议笔记：英文账号写英文", () => {
   const note = `---\ntype: Meeting\n---\n# Sync\n\nbody\n\n${originalCallout("a\nb", "en")}\n`;
   assert.equal(splitMeetingNote(note).original, "> [!note]- My original notes\n> a\n> b");
 });
+
+test("新账号的语言：按 Accept-Language 里排在最前的语言", async () => {
+  const { langFromAcceptLanguage } = await import("../src/notes/lang");
+  assert.equal(langFromAcceptLanguage("zh-CN,zh;q=0.9,en;q=0.8"), "zh");
+  assert.equal(langFromAcceptLanguage("zh-Hant-TW"), "zh");
+  assert.equal(langFromAcceptLanguage("en-US,en;q=0.9,zh-CN;q=0.8"), "en");
+  assert.equal(langFromAcceptLanguage("ja-JP"), "en", "既不是中文也不是英文：用英文");
+  assert.equal(langFromAcceptLanguage("en;q=0.5, zh-CN;q=0.9"), "zh", "按 q 排序，不按先后");
+  assert.equal(langFromAcceptLanguage("en-US;q=1, zh-Hans-US;q=0.9"), "en", "iOS 的写法");
+  assert.equal(langFromAcceptLanguage("zh;q=0, en"), "en", "q=0 表示不接受");
+  for (const h of [null, undefined, "", "*", " , "]) assert.equal(langFromAcceptLanguage(h), null);
+});

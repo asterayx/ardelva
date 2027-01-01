@@ -218,7 +218,9 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 响应：`200` + 修改后的 `MemoryItem`（没有实际变化时返回原样，不记修改记录）。不存在返回 `404`；知识缓存返回 `409`（只能改来源页面）。
 
-### DELETE /api/memory/:id
+### DELETE /api/memory/:id?updated=…
+
+传入确认时看到的 `updated`。缺失或过期返回 `409 memory_changed`，须重新读取并确认。
 
 响应：`{"ok": true}`；不存在返回 `404`；知识缓存返回 `409`。
 

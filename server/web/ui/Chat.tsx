@@ -1,3 +1,6 @@
+import { downloadRun } from "../lib/appFile";
+import { canMakeApp, openApps } from "../lib/lightApps";
+import { AppWindow } from "lucide-react";
 import { retryPlan } from "../../src/retry";
 import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { ShareDialog } from "./LinkSharing";
@@ -11,28 +14,37 @@ import {
   Table2, ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, CircleAlert, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
-import { MicButton, voiceStatus } from "./Voice";
+import { MicButton, VoiceMeter, voiceStatus } from "./Voice";
+import { clearDictationDraft, loadDictationDraft } from "../lib/dictationSession";
 import { EffortPicker, effortLabel, effortToSend, useEffortChoice, useEffortChoices } from "./Effort";
-import { API, auth, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import { ExecutionModePicker, executionModeLabel, executionModeToSend, useExecutionMode } from "./ExecutionMode";
+import { QuestionCard } from "./QuestionCard";
+import { API, auth, markFreshConversation, newID, saveBlob, openBlob, previewType, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { chatRows } from "../lib/chatRows";
-import { useStore } from "../lib/store";
+import { callKey, runClock, touchedSince, useStore } from "../lib/store";
 import { pinMenuItem, usePins } from "../lib/pins";
+import { isLocalReadTool, localReadMode } from "../lib/localRead";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
 import { runShellTool, shellExecutable } from "../lib/shellTools";
 import { kindOf, process, type Draft } from "../lib/attachments";
-import { Markdown } from "../markdown/Markdown";
+import { Markdown, MarkdownFiles } from "../markdown/Markdown";
+import { isMarkdownFile } from "../lib/chatFiles";
+import { ChatFilesHost, type ChatFile } from "./ChatFiles";
 import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
-import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm, askConfirm } from "./common";
+import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, toast, useConfirm, askConfirm, useEscape } from "./common";
+import { plainMarkdownTitle } from "../../src/notes/paths";
 import { t } from "../lib/i18n";
-import { deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
+import { RUN_CHECK, beginPreparing, checkRun, deliver, discardMessage, failedMessage, useOutbox, usePreparing } from "../lib/outbox";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
+/// 只有用户消息、没有任何错误/取消提示时，延迟判定为遗留未回复消息，避免发送回执与 WS run 推送之间的瞬间误闪「重试」
+const ORPHAN_RETRY_DELAY_MS = 2000;
 
 /// 选中文字的简短显示：去掉列表、待办、标题标记，过长截断
 export function selectionLabel(t: string, n: number): string {
@@ -45,14 +57,18 @@ export function selectionLabel(t: string, n: number): string {
 export async function sendChat(o: {
   localEvidence?: string; onMessage?:(id:string)=>void;
   id?: string; text: string; attachments: Attachment[]; effort: ChatMessage["effort"];
+  executionMode?: ChatMessage["executionMode"];
   context?: MessageContext | null; subject?: ConversationSubject | null; onCreated?: (id: string) => void;
   onAccepted?: (convId: string, messageId: string) => void;
   prepare?: () => Promise<{ context?: MessageContext | null; subject?: ConversationSubject | null; newConversation?: boolean } | void>;
 }): Promise<string> {
   let convId = o.id ?? newID();
+  let endPreparing = beginPreparing(convId);
   let msg: ChatMessage = {
     id: newID(), role: "user", text: o.text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
-    attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null, context: o.context ?? null,
+    attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null,
+    ...(o.executionMode && o.executionMode !== "default" ? { executionMode: o.executionMode } : {}),
+    context: o.context ?? null,
   };
   o.onMessage?.(msg.id);
   const st = useStore.getState();
@@ -62,19 +78,19 @@ export async function sendChat(o: {
     useStore.getState().upsertConversation({ id: convId, title: t("新对话"), createdAt: msg.createdAt, updatedAt: msg.createdAt, subject });
     o.onCreated?.(convId);
   };
-  if (!o.id) {
-    shown = "new";
-    showNew(o.subject ?? null);
-  } else if (!st.runs[convId]) {
-    // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
-    shown = "direct";
-    st.upsertMessage(convId, msg);
-  } else {
-    shown = "queued";
-    const r = st.runs[convId]!;
-    st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
-  }
   try {
+    if (!o.id) {
+      shown = "new";
+      showNew(o.subject ?? null);
+    } else if (!st.runs[convId]) {
+      // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
+      shown = "direct";
+      st.upsertMessage(convId, msg);
+    } else {
+      shown = "queued";
+      const r = st.runs[convId]!;
+      st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
+    }
     const p = o.prepare ? await o.prepare() : undefined;
     if (p) {
       const prev = msg;
@@ -85,6 +101,8 @@ export async function sendChat(o: {
         if (shown === "direct") s.removeMessage(convId, prev.id);
         else { const r = s.runs[convId]; if (r) s.setRun(convId, { ...r, queued: (r.queued ?? []).filter((m) => m.id !== prev.id) }); }
         convId = newID();
+        endPreparing();
+        endPreparing = beginPreparing(convId);
         shown = "new";
         showNew(p.subject ?? o.subject ?? null);
       } else if (shown === "queued") {
@@ -98,9 +116,12 @@ export async function sendChat(o: {
         }
       }
     }
+    if (shown === "new") markFreshConversation(convId);
     await deliver({ convId, message: msg, localEvidence: o.localEvidence, fresh: shown === "new" }, o.onAccepted);
   } catch (e) {
-    failedMessage({ convId, message: msg, fresh: shown === "new" }, e);
+    failedMessage({ convId, message: msg, fresh: shown! === "new" }, e);
+  } finally {
+    endPreparing();
   }
   return convId;
 }
@@ -113,45 +134,75 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
   const [, navigate] = useLocation();
   const confirm = useConfirm();
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
+    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
   }, [open]);
+  useEscape(() => { setOpen(false); triggerRef.current?.focus(); }, open);
 
   const pinned = usePins((s) => s.items.some((x) => x.kind === "conv" && x.id.toUpperCase() === id.toUpperCase()));
   const pin = pinMenuItem({ kind: "conv", id }, pinned);
+  const [busy, setBusy] = useState(false);
+  const [removeError, setRemoveError] = useState("");
   const remove = async () => {
     setOpen(false);
-    if (!(await confirm.ask(t("删除这个对话？"), { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
-    await API.remove(id);
-    useStore.getState().removeConversation(id);
-    navigate("/", { replace: true });
+    setRemoveError("");
+    setBusy(true);
+    try {
+      const linked = (await API.tasks()).find(task => task.convId === id);
+      let pause = !!linked?.enabled;
+      const body = <>
+        {t("对话里的附件和生成的文件也会一起删除，无法恢复。")}
+        {linked && <p>{t("定时任务「{title}」会获得一个新的空对话。", { title: linked.title })}</p>}
+        {linked?.enabled && <label><input type="checkbox" defaultChecked onChange={e => { pause = e.target.checked; }} />
+          {t("同时停用任务。取消勾选后，任务仍会按计划执行。")}</label>}
+      </>;
+      if (!(await confirm.ask(t("永久删除这个对话？"), { body, confirm: t("永久删除"), danger: true }))) return;
+      await API.remove(id, linked ? { taskId: linked.id, taskRevision: String(linked.revision ?? 0), taskAction: pause ? "pause" : "keep" } : undefined);
+      useStore.getState().removeConversation(id);
+      navigate("/", { replace: true });
+    } catch (e) { setRemoveError(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  const closeRename = () => { setRenaming(null); requestAnimationFrame(() => triggerRef.current?.focus()); };
+  const saveRename = async () => {
+    if (!renaming?.trim() || busy) return;
+    setBusy(true);
+    try {
+      await API.rename(id, renaming.trim());
+      closeRename();
+    } catch (e) { toast(errorText(e)); }
+    finally { setBusy(false); }
   };
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <button className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")}><MoreHorizontal size={18} /></button>
+      <button ref={triggerRef} className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")} aria-expanded={open} aria-haspopup="menu"><MoreHorizontal size={18} /></button>
       {open && (
         <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); pin.run(); }}><pin.icon size={14} />{pin.label}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />{t("删除")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { triggerRef.current?.focus(); setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}><Trash2 size={14} />{t("永久删除")}</button>
         </div>
       )}
       {renaming !== null && (
-        <Modal title={t("重命名")} onClose={() => setRenaming(null)} actions={<>
-          <button className="btn ghost" onClick={() => setRenaming(null)}>{t("取消")}</button>
-          <button className="btn primary" disabled={!renaming.trim()} onClick={async () => { await API.rename(id, renaming.trim()); setRenaming(null); }}>{t("保存")}</button>
+        <Modal title={t("重命名")} onClose={() => { if (!busy) closeRename(); }} actions={<>
+          <button className="btn ghost" disabled={busy} onClick={closeRename}>{t("取消")}</button>
+          <button className="btn primary" disabled={busy || !renaming.trim()} onClick={() => void saveRename()}>{t("保存")}</button>
         </>}>
-          <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
+          <input className="input" autoFocus disabled={busy} value={renaming} onChange={(e) => setRenaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void saveRename(); } }} />
         </Modal>
       )}
       {sharing && <ShareDialog key={id} target={{ kind: "chat", source: id }} close={() => setSharing(false)} />}
       {exporting && <SaveToNote convId={id} defaultTitle={title} onClose={() => setExporting(false)} />}
+      {removeError && <Modal title={t("删除失败")} onClose={() => setRemoveError("")}
+        actions={<button className="btn" onClick={() => setRemoveError("")}>{t("关闭")}</button>}>
+        <p role="alert">{removeError}</p></Modal>}
       {confirm.node}
     </div>
   );
@@ -163,10 +214,11 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 const INITIAL_MESSAGES = 64;
 const MESSAGE_PAGE = 160;
 
-export function MessageList({ id, messages, run, loading, onImage, empty, onInsert, onSend, renderAfter, wrapMessage }: {
+export function MessageList({ id, messages, run, loading, onImage, empty, onInsert, onSend, onOpenFile, renderAfter, wrapMessage }: {
   renderAfter?: (message: ChatMessage) => ReactNode;
   wrapMessage?: (message: ChatMessage, content: ReactNode) => ReactNode;
   onSend?: (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => Promise<void | boolean>;
+  onOpenFile?: (file: ChatFile) => void;
   id?: string; messages: ChatMessage[]; run: RunRecord | null; loading: boolean; onImage: (url: string) => void;
   /// 新对话时显示的内容（默认是欢迎语）
   empty?: ReactNode;
@@ -178,15 +230,38 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const retry = failed[0];
   const resend = async () => {
     for (const entry of failed) {
+      if (entry.fresh) markFreshConversation(entry.convId);
       if (!await deliver(entry)) break;
     }
   };
   const sending = outbox.some(e => e.sending);
+  const preparing = usePreparing(s => !!(id && s.ids[id]));
+  const inOutbox = outbox.length > 0;
   const [effort] = useEffortChoice();
   const effortChoices = useEffortChoices();
   const last = messages.at(-1);
-  // 出错后显示「重试」还是提示重新发送：和服务器同一份判断（绑定了文档版本、表格选区、本机内容的提问不能原样重跑）
-  const afterError = last?.isNote && last.noteKind === "error" ? retryPlan(messages).kind : "none";
+  // 记录刚刚还在发送队列中的最后一条用户消息，防止慢网（>2s）回执刚清空队列、WS run 晚到几十毫秒时仍误闪「重试」
+  const seenInFlightId = useRef<string | null>(null);
+  if ((preparing || inOutbox) && last?.role === "user" && !last.isNote) seenInFlightId.current = last.id;
+  // 出错或取消后立即显示「重试」；仅剩用户消息且无运行任务时，排除在途发送和短时回执/推送空窗，避免发送后先误闪「重试」
+  const afterTerminalNote = !run && !preparing && !inOutbox && !!last?.isNote && (last.noteKind === "error" || last.noteKind === "cancelled");
+  const orphanUserId = !run && !preparing && !inOutbox && last?.role === "user" && !last.isNote ? last.id : null;
+  const justLeftInFlight = !!orphanUserId && seenInFlightId.current === orphanUserId;
+  const orphanStale = !!orphanUserId && !justLeftInFlight && !!last && (Date.now() - last.createdAt) >= ORPHAN_RETRY_DELAY_MS;
+  const [orphanReadyId, setOrphanReadyId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!orphanUserId) { setOrphanReadyId(null); return; }
+    if (orphanStale) { setOrphanReadyId(orphanUserId); return; }
+    setOrphanReadyId(null);
+    const wait = justLeftInFlight ? ORPHAN_RETRY_DELAY_MS : ORPHAN_RETRY_DELAY_MS - Math.max(0, Date.now() - (last?.createdAt ?? Date.now()));
+    const timer = window.setTimeout(() => {
+      if (seenInFlightId.current === orphanUserId) seenInFlightId.current = null;
+      setOrphanReadyId(orphanUserId);
+    }, Math.max(0, wait));
+    return () => clearTimeout(timer);
+  }, [orphanUserId, orphanStale, justLeftInFlight, last?.createdAt]);
+  const canRetry = afterTerminalNote || (!!orphanUserId && (orphanStale || orphanReadyId === orphanUserId));
+  const afterError = canRetry ? retryPlan(messages).kind : "none";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const inner = useRef<HTMLDivElement>(null);
@@ -201,6 +276,20 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     }
     if (jump.current) jump.current.hidden = true;
   };
+  // 漏收结束事件时不让「运行中」一直留着：只在这个对话开着、页面可见、显示运行中时定时核对
+  const running = !!run;
+  useEffect(() => {
+    if (!id || !running) return;
+    let checking = false;
+    const check = () => {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      void checkRun(id).catch(() => undefined).finally(() => { checking = false; });
+    };
+    const timer = window.setInterval(check, RUN_CHECK.every);
+    document.addEventListener("visibilitychange", check);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", check); };
+  }, [id, running]);
   // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
   const [history, setHistory] = useState<{ id?: string; first: string }>();
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
@@ -227,15 +316,16 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const { rows, currentProcess } = useMemo(() => chatRows(messages.slice(first)), [messages, first]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id) && !outbox.some(e => e.message.id === q.id && e.waiting));
 
-  // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
-  const onScroll = () => {
-    const el = scroller.current!;
+  // 在底部附近时跟随新内容滚动；用户往上翻时不打扰（12px 容差兼容 125%/150% 分数 DPI 与 Android 高 DPR 亚像素取整）
+  const onScroll = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     lastTop.current = el.scrollTop;
-    stick.current = distance <= 1;
+    stick.current = distance <= 12;
     // 滚动时只更新按钮，避免重新渲染长消息列表。
     if (jump.current && jump.current.hidden !== stick.current) jump.current.hidden = stick.current;
-  };
+  }, []);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && anchor.current && anchor.current.id === id) {
@@ -250,7 +340,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     const el = scroller.current, content = inner.current;
     if (!el || !content) return;
     const observer = new ResizeObserver(() => {
-      if (!stick.current || el.scrollTop < lastTop.current - 1) return;
+      if (!stick.current || el.scrollTop < lastTop.current - 2) return;
       if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) el.scrollTop = el.scrollHeight;
       lastTop.current = el.scrollTop;
     });
@@ -280,14 +370,20 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   }
 
   return (
-    <div className="chat" ref={scroller} onScroll={onScroll}>
+    <ChatFilesHost messages={messages} onOpen={onOpenFile}>
+    <div className="chat" ref={scroller} onScroll={onScroll}
+      onClickCapture={event => {
+        if (!(event.target instanceof Element) || !event.target.closest(".chat-process summary")) return;
+        // 展开详情本身会触发 ResizeObserver，先暂停跟随，再根据展开后的高度恢复。
+        stick.current = false;
+      }}>
       <div className="chat-inner" ref={inner}>
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
         {(first > 0 || more) && <button className="more-rows" disabled={fetching} onClick={() => void earlier()}>{fetching ? t("正在加载…") : t("查看更早的消息")}</button>}
         {rows.map((row) => {
           if (row.kind === "process") return (
             <ClipContext.Provider key={`process-${row.id}`} value={id ?? null}>
-              <Reasoning steps={row.steps} active={!!run && row.id === currentProcess} />
+              <Reasoning afterToggle={onScroll} steps={row.steps} run={row.id === currentProcess ? run : null} />
               {row.steps.flatMap(m => m.toolCalls.filter(c => NotesAPI.isLocalNoteWrite(c.name)).map(c => {
                 const result = row.steps.find(step => step.role === "tool" && step.toolCallId === c.id);
                 if (result?.isError) return <div key={c.id} className="error-text">{t("笔记未保存到本机")}</div>;
@@ -331,6 +427,10 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           }}>{failed.length > 1 ? t("放弃第一条") : t("放弃发送")}</button>
         </div>}
         {/* 回答已经在出字时不再挂着「思考中…」；别的状态（搜索、撰写、重试……）照常显示 */}
+        {id && !run && !retry && (preparing || sending || justLeftInFlight) && (
+          <div className="working" role="status"><i />{t("准备中…")}</div>
+        )}
+        {id && run && run.state === "running" && !run.pending.length && <QuietTime run={run} last={last} />}
         {id && run && <RunFooter convId={id} run={run} showStatus={!currentProcess
           && !(last?.role === "assistant" && !!last.text && !last.isNote && (!run.status || run.status === "思考中…" || run.status === t("思考中…")))} />}
       </div>
@@ -338,6 +438,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
         <button hidden ref={jump} type="button" onClick={latest} title={t("回到最新消息")} aria-label={t("回到最新消息")}><ArrowDown size={18} /></button>
       </div>
     </div>
+    </ChatFilesHost>
   );
 }
 
@@ -359,7 +460,11 @@ function RetryRun({ convId }: { convId: string }) {
     <div className="run-retry">
       <button className="btn primary sm" disabled={busy} onClick={() => {
         setBusy(true); setError("");
-        API.retry(convId).catch((e) => setError((e as Error).message)).finally(() => setBusy(false));
+        const since = runClock();
+        API.retry(convId)
+          .then((r) => { if (r.run && !touchedSince(convId, since)) useStore.getState().setRun(convId, r.run); })
+          .catch((e) => setError((e as Error).message))
+          .finally(() => setBusy(false));
       }}>{t("重试")}</button>
       {error && <span className="error-text" role="alert">{error}</span>}
     </div>
@@ -368,8 +473,11 @@ function RetryRun({ convId }: { convId: string }) {
 
 const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { m: ChatMessage; convId?: string; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
   if (m.isNote) {
+    if (m.providerSetup) return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} />
+      <Link href="/settings#providers">{m.text}</Link></div>;
     if (m.noteKind === "error") return <div className="msg-note msg-note-error" role="alert"><CircleAlert size={15} /><Markdown text={m.text} className="note-md" /></div>;
-    return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
+    const noteText = m.noteKind === "cancelled" && m.text === "已停止生成" ? t("已停止生成") : m.text;
+    return <div className="msg-note"><Info size={14} /><Markdown text={noteText} className="note-md" /></div>;
   }
   if (m.role === "user") {
     const atts = m.attachments ?? [];
@@ -378,7 +486,11 @@ const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { 
     return (
       <div className="msg-user">
         {m.origin === "scheduled" && <div className="msg-label"><AlarmClock size={12} />{t("定时任务")}</div>}
-        {effortLabel(m.effort) && <div className="msg-label">{effortLabel(m.effort)}</div>}
+        {(effortLabel(m.effort) || executionModeLabel(m.executionMode)) && (
+          <div className="msg-label">
+            {[executionModeLabel(m.executionMode), effortLabel(m.effort)].filter(Boolean).join(" · ")}
+          </div>
+        )}
         {images.length > 0 && <div className="thumbs">{images.map((a) => <AuthImage key={a.id} k={a.fileKey!} className="thumb" alt={a.filename} onClick={onImage} />)}</div>}
         {others.length > 0 && <div className="files" style={{ justifyContent: "flex-end" }}>{others.map((a) => <AttachmentCard key={a.id} a={a} />)}</div>}
         {m.text && <div className="bubble">{m.text}</div>}
@@ -413,10 +525,17 @@ const MessageRow = memo(function MessageRow({ m, convId, onImage, onInsert }: { 
 });
 
 /// 回答下面的小工具：复制、存为笔记
-function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
+const MessageTools = memo(function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
+  function makeApp() {
+    const messages = useStore.getState().messages[convId] ?? [];
+    const end = messages.findIndex(x=>x.id===m.id);
+    const turns = messages.slice(0,end+1).filter(x=>x.role==="user" && !x.isNote && !x.isError);
+    openApps({kind:"chat", questions:turns.map((q,i)=>({conv:convId,id:q.id,text:q.text,selected:i===turns.length-1}))});
+  }
   const [saving, setSaving] = useState(false);
   const { result, copy } = useCopyFeedback();
-  const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
+  // 仅在点击「存为笔记」打开弹窗时计算标题，避免流式输出期间每帧对全文跑 9 个正则
+  const title = useMemo(() => (saving ? plainMarkdownTitle(m.text, 40) : ""), [saving, m.text]);
   // 插入到笔记：这一轮生成的文件（图表、网页…）先复制进笔记附件，一起插入
   const insert = async () => {
     const names = await NotesAPI.chatFiles(convId, m.id).catch(() => [] as string[]);
@@ -429,24 +548,66 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
       </button>
       {onInsert && <button className="icon-btn" title={t("写到笔记（选中处或光标处，先显示改动）")} aria-label={t("写到笔记")} onClick={() => void insert()}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
+      {m.appRun?.filename && m.role==="assistant" && <button className="icon-btn" title={m.appRun.filename} aria-label={t("下载应用成果")}
+        onClick={()=>void downloadRun(m.appRun!.run).catch(e=>toast(errorText(e)))}><Download size={14}/></button>}
+      {m.appRun && m.role === "assistant" && canMakeApp() && (
+        <button className="btn ghost sm" title={t("打开应用")} aria-label={t("打开应用")}
+          onClick={() => openApps({ kind: "library", id: m.appRun!.id })}>
+          <AppWindow size={14} />{t("打开应用")}
+        </button>
+      )}
+      {canMakeApp() && <button className="icon-btn" title={t("做成小应用")} aria-label={t("做成小应用")} onClick={makeApp}><AppWindow size={14}/></button>}
       <span className={`copy-status ${result}`} role="status">{result === "copied" ? t("已复制") : result === "failed" ? t("复制失败，请手动复制") : ""}</span>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>
   );
+});
+
+/// 等用户点「允许」或回答提问卡片的调用（已经提交、还没收到服务器更新的不算）
+const needsAnswer = (run: RunRecord, p: PendingCall, handled: Record<string, true>) =>
+  (p.kind === "approval" || p.confirm || p.name === "ask_user_question") && !handled[callKey(run, p)];
+
+function QuietTime({ run, last }: { run: RunRecord; last?: ChatMessage }) {
+  const [seconds, setSeconds] = useState(0);
+  const done = Object.keys(run.results ?? {}).length;
+  const progressKey = `${run.convId}:${run.updatedAt}:${run.status ?? ""}:${done}:${last?.id ?? ""}:${last?.text.length ?? 0}:${last?.reasoning?.length ?? 0}`;
+  const lastKeyRef = useRef(progressKey);
+  const lastActiveRef = useRef(Date.now());
+  if (lastKeyRef.current !== progressKey) {
+    lastKeyRef.current = progressKey;
+    lastActiveRef.current = Date.now();
+    if (seconds !== 0) setSeconds(0);
+  }
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - lastActiveRef.current) / 1000);
+      setSeconds((prev) => (elapsed >= 15 ? elapsed : prev !== 0 ? 0 : prev));
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (seconds < 15) return null;
+  return <div className="working"><span>{t("{n} 秒未收到新进度", { n: seconds })}{seconds >= 90 && <> · {t("可继续等待，或停止后重试")}</>}</span></div>;
 }
 
-function Reasoning({ steps, active }: { steps: ChatMessage[]; active: boolean }) {
+const Reasoning = memo(function Reasoning({ steps, run, afterToggle }: { steps: ChatMessage[]; run: RunRecord | null; afterToggle: () => void }) {
   const [open, setOpen] = useState(false);
+  const handled = useStore((s) => s.handled);
+  const toggled = useRef(false);
+  useLayoutEffect(() => {
+    if (toggled.current) { toggled.current = false; afterToggle(); }
+  }, [open, afterToggle]);
+  const asking = run?.pending?.some((p) => needsAnswer(run, p, handled));
   return (
-    <details className="reasoning chat-process" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details className="reasoning chat-process" onToggle={(e) => { toggled.current = true; setOpen(e.currentTarget.open); }}>
       <summary>
         <ChevronRight size={14} className="chev" />
-        {active ? <span className="working"><i />{t("思考中…")}</span> : t("思考过程")}
+        {run ? <span className="working"><i />{asking ? t("需要你确认") : liveStatus(run)}</span> : t("思考过程")}
       </summary>
-      {open && <ProcessSteps steps={steps} />}
+      {open && <ProcessSteps steps={steps} run={run} />}
+      {open && run && !asking && <div className="working" role="status"><i />{liveStatus(run)}</div>}
     </details>
   );
-}
+}, (a, b) => a.run === b.run && a.afterToggle === b.afterToggle && a.steps.length === b.steps.length && a.steps.every((s, i) => s === b.steps[i]));
 
 // 只显示本机真实存在的笔记。旧版对话中已成功新建的文章在首次查看时迁入，
 // 不从分享导入的对话执行写入，也不恢复用户已删除的笔记。
@@ -455,7 +616,7 @@ function LocalNoteLink({ args, result }: { args: string; result: ChatMessage }) 
   const own = useStore(s => s.conversations.some(c => c.id === convId && !c.imported));
   const [note, setNote] = useState<NoteMeta | null>(null);
   const [failed, setFailed] = useState(false);
-  const callId = result.toolCallId;
+  const callId = result.toolRequestId ?? result.toolCallId;
   const legacy = result.toolName === "note_create" && result.text.startsWith("已新建「");
   useEffect(() => {
     if (!convId || !callId) return;
@@ -476,8 +637,10 @@ function LocalNoteLink({ args, result }: { args: string; result: ChatMessage }) 
   </Link>;
 }
 
-function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
-  const results = new Map(steps.filter((m) => m.role === "tool" && m.toolCallId).map((m) => [m.toolCallId, m]));
+function ProcessSteps({ steps, run }: { steps: ChatMessage[]; run: RunRecord | null }) {
+  const handled = useStore((s) => s.handled);
+  // 这一步还没全部做完时，先完成的结果在任务记录里（run.results），全部做完才写成消息
+  const results = new Map<string | null | undefined, ToolLineResult>(steps.filter((m) => m.role === "tool" && m.toolCallId).map((m) => [m.toolCallId, m]));
   const calls = new Set(steps.flatMap((m) => m.toolCalls.map((c) => c.id)));
   return (
     <div className="reasoning-body">
@@ -489,7 +652,8 @@ function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
         return (
           <div key={m.id} className="process-step">
             {m.reasoning && <div className="process-text">{m.reasoning}</div>}
-            {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
+            {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id) ?? run?.results?.[c.id]}
+              asking={!!run?.pending?.some((p) => p.callId === c.id && needsAnswer(run, p, handled))} />)}
           </div>
         );
       })}
@@ -497,7 +661,9 @@ function ProcessSteps({ steps }: { steps: ChatMessage[] }) {
   );
 }
 
-function ToolLine({ name, args, result }: { name: string; args: string; result?: ChatMessage }) {
+type ToolLineResult = Pick<ChatMessage, "text" | "isError">;
+
+function ToolLine({ name, args, result, asking }: { name: string; args: string; result?: ToolLineResult; asking?: boolean }) {
   const [open, setOpen] = useState(false);
   if (NotesAPI.isLocalNoteWrite(name)) return null;
   const Icon = toolIcon(name);
@@ -505,9 +671,10 @@ function ToolLine({ name, args, result }: { name: string; args: string; result?:
   return (
     <div className="tool-line">
       <button className="tool-head" aria-expanded={open} onClick={() => result && setOpen(!open)} disabled={!result} style={{ cursor: result ? "pointer" : "default" }}>
-        {result ? <Icon size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
+        {result ? <Icon size={14} strokeWidth={1.75} /> : asking ? <ShieldCheck size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
         <span className="tool-name">{toolTitle(name)}</span>
         {subject && <span className="subject">{subject}</span>}
+        {!result && asking && <span className="err">{t("需要你确认")}</span>}
         {result?.isError && <span className="err">{t("出错")}</span>}
         {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>
@@ -535,15 +702,23 @@ function Linkified({ text }: { text: string }) {
 
 const IMAGE_EXT = /\.(svg|png|jpe?g|gif|webp|bmp)$/i;
 
-/// 文件内容按文字读（同一个 key 只下载一次）
+/// 文件内容按文字读（同一个 key 只下载一次，LRU 上限避免长时间会话无限驻留大 HTML）
+const MAX_TEXT_CACHE = 16;
 const textCache = new Map<string, () => Promise<string>>();
 const loadText = (key: string) => {
   let f = textCache.get(key);
-  if (!f) {
-    let p: Promise<string> | null = null;
-    f = () => (p ??= API.blob(key).then((b) => b.text()).catch((e) => { p = null; throw e; }));
+  if (f) {
+    textCache.delete(key);
     textCache.set(key, f);
+    return f;
   }
+  if (textCache.size >= MAX_TEXT_CACHE) {
+    const oldest = textCache.keys().next().value;
+    if (oldest !== undefined) textCache.delete(oldest);
+  }
+  let p: Promise<string> | null = null;
+  f = () => (p ??= API.blob(key).then((b) => b.text()).catch((e) => { p = null; throw e; }));
+  textCache.set(key, f);
   return f;
 };
 
@@ -557,22 +732,33 @@ function FileCard({ f }: { f: OutputFile }) {
   ) : null;
   const clipModal = clipping && convId ? (
     <SaveToNote convId={convId} defaultTitle={f.filename.replace(/\.[^.]+$/, "")} onClose={() => setClipping(false)}
-      clip={{ note: clipLabel(clipKind), build: () => clipFile(f) }} />
+      clip={/\.(md|markdown)$/i.test(f.filename) && f.remoteKey
+        ? { markdownKey: f.remoteKey }
+        : { note: clipLabel(clipKind), build: () => clipFile(f) }} />
   ) : null;
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
-  const download = async () => {
+  const fetchFile = async (use: (b: Blob, name: string) => void) => {
     if (!f.remoteKey) return;
     setBusy(true);
-    try { saveBlob(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
+    try { use(await API.blob(f.remoteKey), f.filename); } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   };
+  const download = () => fetchFile(saveBlob);
+  const host = useContext(MarkdownFiles);
+  // .md 按排版显示；助理页带右侧文件面板时在右侧预览；其余图片、PDF、文本等点卡片在新标签页预览，旁边的图标下载
+  const open = () => { if (host && (host.inlinePreview || isMarkdownFile(f.filename))) host.open(f); else void fetchFile(viewable ? openBlob : saveBlob); };
+  const viewable = !!previewType("", f.filename);
   const card = (
-    <button className="file-card" onClick={download} disabled={!f.remoteKey} title={f.remoteKey ? t("下载") : t("这个文件只在手机上")}>
-      <FileText size={18} strokeWidth={1.6} />
-      <span className="name">{f.filename}</span>
-      <span className="size">{f.remoteKey ? formatSize(f.size) : t("仅手机")}</span>
-      {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
-    </button>
+    <span className="file-card-wrap">
+      <button className="file-card" onClick={open} disabled={!f.remoteKey}
+        title={f.remoteKey ? (host?.inlinePreview || viewable ? t("预览") : t("下载")) : t("这个文件只在手机上")}>
+        <FileText size={18} strokeWidth={1.6} />
+        <span className="name">{f.filename}</span>
+        <span className="size">{f.remoteKey ? formatSize(f.size) : t("仅手机")}</span>
+        {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : !viewable && !host?.inlinePreview && <Download size={14} />)}
+      </button>
+      {f.remoteKey && (viewable || host?.inlinePreview) && <button className="icon-btn sm file-card-download" onClick={() => void download()} title={t("下载")} aria-label={t("下载")}><Download size={14} /></button>}
+    </span>
   );
   // 文件卡片 + 「存到笔记」
   const row = clipButton ? <div className="file-row">{card}{clipButton}{clipModal}</div> : card;
@@ -595,41 +781,126 @@ function FileCard({ f }: { f: OutputFile }) {
   );
 }
 
+/// 用户发的附件：.md 按排版显示，能直接看的（图片、PDF、文本等）点了在新标签页预览，其他的下载
 function AttachmentCard({ a }: { a: Attachment }) {
-  const download = async () => { if (a.fileKey) saveBlob(await API.blob(a.fileKey), a.filename); };
+  const viewable = !!previewType("", a.filename);
+  const host = useContext(MarkdownFiles);
+  const open = () => { if (host && a.fileKey && (host.inlinePreview || isMarkdownFile(a.filename))) host.open({ id: a.id, filename: a.filename, remoteKey: a.fileKey }); else void fetchFile(viewable ? openBlob : saveBlob); };
+  const fetchFile = async (use: (b: Blob, name: string) => void) => {
+    if (!a.fileKey) return;
+    try { use(await API.blob(a.fileKey), a.filename); } catch (e) { toast(errorText(e)); }
+  };
   return (
-    <button className="file-card" onClick={download} disabled={!a.fileKey}>
-      <FileText size={18} strokeWidth={1.6} />
-      <span className="name">{a.filename}</span>
-      {a.summary && <span className="size">{a.summary}</span>}
-    </button>
+    <span className="file-card-wrap">
+      <button className="file-card" onClick={open} disabled={!a.fileKey} title={host?.inlinePreview || viewable ? t("预览") : t("下载")}>
+        <FileText size={18} strokeWidth={1.6} />
+        <span className="name">{a.filename}</span>
+        {a.summary && <span className="size">{a.summary}</span>}
+      </button>
+      {a.fileKey && (viewable || host?.inlinePreview) && <button className="icon-btn sm file-card-download" onClick={() => void fetchFile(saveBlob)} title={t("下载")} aria-label={t("下载")}><Download size={14} /></button>}
+    </span>
   );
 }
 
 // MARK: 任务状态、确认、手机端工具
 
+function liveStatus(run: RunRecord) {
+  const status = localizeRunStatus(run.status);
+  const total = run.calls?.length ?? 0;
+  return total > 1 && !run.pending.length ? status + " " + Object.keys(run.results ?? {}).length + "/" + total : status;
+}
+
+function localizeRunStatus(status: string): string {
+  if (!status) return t("思考中…");
+  const exact: Record<string, string> = {
+    "准备中…": t("准备中…"),
+    "思考中…": t("思考中…"),
+    "回忆中…": t("回忆中…"),
+    "读取附件…": t("读取附件…"),
+    "连接 MCP 服务器…": t("连接 MCP 服务器…"),
+    "整理上下文…": t("整理上下文…"),
+    "等待确认…": t("等待确认…"),
+    "等待设备处理…": t("等待设备处理…"),
+  };
+  if (status in exact) return exact[status];
+  const tool = /^调用工具 (.+)…$/.exec(status);
+  if (tool) return t("调用工具 {name}…", { name: toolTitle(tool[1]) });
+  const retry = /^连接中断，正在重试（(\d+)\/(\d+)）…$/.exec(status);
+  if (retry) return t("连接中断，正在重试（{n}/{total}）…", { n: retry[1], total: retry[2] });
+  const writing = /^正在撰写内容（已写 (.+)）…$/.exec(status);
+  if (writing) return t("正在撰写内容（已写 {size}）…", { size: writing[1] });
+  return status;
+}
+
 function RunFooter({ convId, run, showStatus }: { showStatus: boolean; convId: string; run: RunRecord }) {
   const handled = useStore((s) => s.handled);
-  const pending = run.pending.filter(p => !handled[p.callId] &&
-    (!(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) || (p.confirm && run.localLibraryId === auth.localLibraryId)));
+  const [batchBusy, setBatchBusy] = useState(false);
+  const pending = run.pending.filter(p => {
+    if (handled[callKey(run, p)]) return false;
+    if (auth.localLibrary && isLocalReadTool(p.name)) {
+      return localReadMode(p.name, run.localLibraryId, auth.localLibraryId, p.confirm) === "confirm";
+    }
+    return !(NotesAPI.isLocalNoteWrite(p.name) || NotesAPI.isLocalFolderTool(p.name)) ||
+      (p.confirm && !!run.localLibraryId && run.localLibraryId === auth.localLibraryId);
+  });
+  const pendingApprovals = pending.filter((p) => p.kind === "approval");
+  const answerAll = async (approved: boolean) => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    try {
+      for (const p of pendingApprovals) {
+        const key = callKey(run, p);
+        if (useStore.getState().handled[key]) continue;
+        await API.approve(convId, p.callId, approved, p.requestId);
+        useStore.getState().markHandled(key);
+      }
+    } catch (e) {
+      toast(errorText(e));
+      void useStore.getState().loadConversation(convId).catch(() => undefined);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
   return (
     <>
+      {pendingApprovals.length >= 2 && (
+        <div className="call-card approval-batch">
+          <span className="hint">{t("共 {n} 项待确认操作", { n: pendingApprovals.length })}</span>
+          <div className="actions">
+            <button className="btn sm" disabled={batchBusy} onClick={() => void answerAll(false)}>{t("全部拒绝")}</button>
+            <button className="btn primary sm" disabled={batchBusy} onClick={() => void answerAll(true)}>{t("全部允许（{n}）", { n: pendingApprovals.length })}</button>
+          </div>
+        </div>
+      )}
       {pending.map((p) => p.kind === "approval"
-        ? <ApprovalCard key={p.callId} convId={convId} p={p} />
-        : <ClientCallCard key={p.callId} convId={convId} p={p} />)}
-      {showStatus && pending.length === 0 && <div className="working"><i />{run.status || t("思考中…")}</div>}
+        ? <ApprovalCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
+        : p.name === "ask_user_question"
+          ? <QuestionCard key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />
+          : <ClientCallCard library={run.localLibraryId} key={callKey(run, p)} identity={callKey(run, p)} convId={convId} p={p} />)}
+      {showStatus && pending.length === 0 && <div className="working"><i />{liveStatus(run)}</div>}
     </>
   );
 }
 
-function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
+function ApprovalCard({ convId, p, identity }: { convId: string; p: PendingCall; identity: string }) {
   const [busy, setBusy] = useState(false);
-  const answer = async (approved: boolean) => {
+  const [problem, setProblem] = useState<"unknown" | "pending" | null>(null);
+  async function check() {
     setBusy(true);
     try {
-      await API.approve(convId, p.callId, approved);
-      useStore.getState().markHandled(p.callId);
-    } finally { setBusy(false); }
+      await useStore.getState().loadConversation(convId);
+      setProblem("pending");
+    } catch { setProblem("unknown"); }
+    finally { setBusy(false); }
+  }
+  const answer = async (approved: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await API.approve(convId, p.callId, approved, p.requestId);
+      useStore.getState().markHandled(identity);
+    } catch { await check(); }
+    finally { setBusy(false); }
   };
   return (
     <div className="call-card">
@@ -638,9 +909,12 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
         ? (p.deviceName ? t("已请你在「{device}」上确认，也可以在这里处理。", { device: p.deviceName }) : t("已请你在另一台设备上确认，也可以在这里处理。"))
         : t("助理想执行下面的操作，需要你确认。")}</div>
       {p.detail && <div className="detail">{p.detail}</div>}
+      {problem && <div role="alert" className="error">{problem === "unknown"
+        ? t("暂时无法核实审批结果，请先刷新状态。") : t("提交失败，仍在等待确认，请重试。")}</div>}
       <div className="actions">
+        {problem === "unknown" ? <button className="btn" disabled={busy} onClick={check}>{t("刷新")}</button> : <>
         <button className="btn" disabled={busy} onClick={() => answer(false)}>{t("拒绝")}</button>
-        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>{t("允许")}</button>
+        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>{t("允许")}</button></>}
       </div>
     </div>
   );
@@ -654,26 +928,33 @@ function callHint(p: PendingCall, canRun: boolean): string {
   return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
 
-function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
+function ClientCallCard({ convId, p, identity, library }: { library?: string; convId: string; p: PendingCall; identity: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
   const inShell = shellExecutable(p.name);
   const localNote = NotesAPI.isLocalNoteWrite(p.name);
   const localFolder = NotesAPI.isLocalFolderTool(p.name);
-  const canRun = localFolder || localNote || inShell || webExecutable.has(p.name);
+  const localRead = localReadMode(p.name, library, auth.localLibraryId, p.confirm) === "confirm";
+  const canRun = localRead || localFolder || localNote || inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
-    await API.toolResult(convId, p.callId, text, isError);
-    useStore.getState().markHandled(p.callId);
+    await API.toolResult(convId, p.callId, text, isError, p.requestId);
+    useStore.getState().markHandled(identity);
   };
   const runHere = async () => {
     setBusy(true);
     setError(null);
     try {
-      if (localFolder) {
-        await finish(await NotesAPI.runFolderTool(convId,p.callId,p.name,p.arguments),false);
+      if (localRead) {
+        const { runLocalReadTool } = await import("../lib/device");
+        if (!library || library !== auth.localLibraryId) return;
+        const text = await runLocalReadTool(p.name, p.arguments);
+        if (library !== auth.localLibraryId) return;
+        await finish(text, false);
+      } else if (localFolder) {
+        await finish(await NotesAPI.runFolderTool(convId,p.requestId ?? p.callId,p.name,p.arguments),false);
       } else if (localNote) {
-        await NotesAPI.saveAssistantNote(convId, p.callId, p.name, p.arguments);
+        await NotesAPI.saveAssistantNote(convId, p.requestId ?? p.callId, p.name, p.arguments);
         // 只回传执行状态，不上传笔记内容或其他本机数据。
         await finish("已保存到用户当前浏览器的个人知识库。", false);
       } else await finish(await (inShell ? runShellTool : runWebTool)(p.name, p.arguments), false);
@@ -681,7 +962,9 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   };
   const skip = async () => {
     setBusy(true);
-    try { await finish(localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); } finally { setBusy(false); }
+    setError(null);
+    try { await finish(localRead ? "用户拒绝了本机查询，请勿重试。" : localNote ? "用户跳过了保存，不要重试或声称已保存。请直接在回答中给出正文。" : t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); }
+    catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   return (
     <div className="call-card">
@@ -699,9 +982,9 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 // MARK: 输入框
 
-export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
+export const Composer = memo(function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
   textOnly?: boolean; disabled?: boolean; maxLength?: number;
-  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void | boolean>; onStop: () => void;
+  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"], executionMode?: ChatMessage["executionMode"]) => Promise<void | boolean>; onStop: () => void;
   draftId?: string;
   starter?: Ref<(prompt: string) => void>;
   placeholder?: string;
@@ -715,10 +998,18 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
 }) {
   const [effort, setEffort] = useEffortChoice();
   const effortChoices = useEffortChoices();
+  const [executionMode, setExecutionMode] = useExecutionMode();
   const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
   const [text, setText] = useState(() => slot?.read() ?? "");
   const [editing, setEditing] = useState(false);
-  useEffect(() => slot?.write(text || undefined), [text, slot]);
+  const latestTextRef = useRef(text);
+  latestTextRef.current = text;
+  useEffect(() => {
+    if (!slot) return;
+    const timer = window.setTimeout(() => slot.write(text || undefined), 250);
+    return () => window.clearTimeout(timer);
+  }, [text, slot]);
+  useEffect(() => () => { slot?.write(latestTextRef.current || undefined); }, [slot]);
   /// 上一次点快捷提示填进去的那一段：再点别的提示时换掉它（不是一段段叠上去），自己打的字原样留着
   const started = useRef("");
   useImperativeHandle(starter, () => (prompt: string) => {
@@ -730,9 +1021,12 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   }, []);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
+  const dragDepth = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState("");
   const [voice, setVoice] = useState<number | null>(null);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [recoveredDraft, setRecoveredDraft] = useState<string | null>(() => loadDictationDraft("chat")?.text ?? null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
 
@@ -804,12 +1098,13 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     const t = text.trim();
     const atts = ready.map((d) => d.attachment!);
     setText("");
+    latestTextRef.current = "";
     slot?.write(undefined);
     drafts.forEach(d => release(d.id));
     setDrafts([]);
     setNotice(null);
     try {
-      if (await onSend(t, atts, effortToSend(effort, effortChoices)) === false) throw new DOMException("", "AbortError");
+      if (await onSend(t, atts, effortToSend(effort, effortChoices), executionModeToSend(executionMode)) === false) throw new DOMException("", "AbortError");
     } catch (e) {
       // A preflight can reject before a message reaches the outbox.
       setText(next => next ? t + "\n" + next : t);
@@ -818,15 +1113,14 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     }
   };
 
-  const showStop = running && !canSend;
-
   return (
     <div className="composer-wrap">
       <div
         className={`composer ${drag ? "drag" : ""}`}
-        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(e) => { e.preventDefault(); setDrag(false); add([...e.dataTransfer.files]); }}
+        onDragEnter={(e) => { if (e.dataTransfer?.types?.includes("Files")) { dragDepth.current += 1; setDrag(true); } }}
+        onDragOver={(e) => { e.preventDefault(); }}
+        onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (dragDepth.current === 0) setDrag(false); }}
+        onDrop={(e) => { e.preventDefault(); dragDepth.current = 0; setDrag(false); add([...e.dataTransfer.files]); }}
       >
         {top}
         {drafts.length > 0 && (
@@ -868,20 +1162,34 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             {!textOnly && <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>}
             <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
             {!textOnly && effortChoices && <EffortPicker value={effort} choices={effortChoices} onChange={setEffort} />}
+            {!textOnly && <ExecutionModePicker value={executionMode} onChange={setExecutionMode} />}
             {bottom}
             <div className="spacer" />
-            {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={insertText} onError={setNotice} onState={setVoice} />}
-            {showStop
-              ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
-              : sendLabel
-                ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
-                : <ComposerSend onSend={submit} disabled={!canSend} />}
+            {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={(s) => { setRecoveredDraft(null); insertText(s); }} onError={setNotice} onState={setVoice} onLevel={setVoiceLevel} />}
+            {running && <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>}
+            {(!running || canSend) && (sendLabel
+              ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
+              : <ComposerSend onSend={submit} disabled={!canSend} />)}
           </div>
         </div>
       </div>
       <div role="status" className={`composer-foot ${(failed || notice) && voice === null ? "warn" : ""}`}>
-        {voiceStatus(voice) ?? failed?.error ?? notice ?? (drag ? t("松开即可添加") : null)}
+        {voice !== null && voice >= 0 && <VoiceMeter level={voiceLevel} />}
+        {voiceStatus(voice) ?? failed?.error ?? notice ?? (drag ? t("松开即可添加") : recoveredDraft ? (
+          <span className="voice-recover">
+            {t("发现上次未完成的听写")}
+            <button type="button" className="link-btn" onClick={() => {
+              insertText(recoveredDraft);
+              clearDictationDraft("chat");
+              setRecoveredDraft(null);
+            }}>{t("恢复")}</button>
+            <button type="button" className="link-btn muted" onClick={() => {
+              clearDictationDraft("chat");
+              setRecoveredDraft(null);
+            }}>{t("忽略")}</button>
+          </span>
+        ) : null)}
       </div>
     </div>
   );
-}
+});

@@ -3,14 +3,17 @@ import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { execSync } from "node:child_process";
 
-/// 构建时生成 /version.json（侧栏左下角读它显示版本）。单独一个文件、不写进脚本：
-/// 只改服务器代码的部署不会让网页脚本变化，沙盒镜像里的排版页（sandbox/copy-web.mjs 不复制它）也不用重建
+/// 当前页面的版本固定在 HTML 里，服务器版本可单独重新请求。两者都不影响脚本的缓存。
 function versionFile() {
+  const hash = buildHash();
   return {
     name: "ardelva-version",
     applyToEnvironment: (env: { name: string }) => env.name === "client",
+    transformIndexHtml() {
+      return [{ tag: "meta", attrs: { name: "ardelva-commit", content: hash } }];
+    },
     generateBundle(this: { emitFile(f: { type: "asset"; fileName: string; source: string }): void }) {
-      this.emitFile({ type: "asset", fileName: "version.json", source: JSON.stringify({ hash: buildHash(), builtAt: new Date().toISOString() }) });
+      this.emitFile({ type: "asset", fileName: "version.json", source: JSON.stringify({ hash, builtAt: new Date().toISOString() }) });
     },
   };
 }
@@ -32,7 +35,7 @@ const nm = (pkgs: string) => new RegExp(`[\\\\/]node_modules[\\\\/](?:${pkgs})[\
 
 export default defineConfig({
   plugins: [react(), cloudflare(process.env.ARDELVA_TEST_NO_INSPECTOR==="1"?{inspectorPort:false}:{}), versionFile()],
-  build: { chunkSizeWarningLimit: 1500 },
+  build: { chunkSizeWarningLimit: 1500, cssTarget: ["chrome100", "safari15"] },
   environments: {
     client: {
       build: {
@@ -43,9 +46,11 @@ export default defineConfig({
                 vendor("vendor-react", nm("react|react-dom|scheduler"), 40),
                 // 公式库（katex、rehype-katex）按需加载（Markdown.tsx 里动态 import），不给它固定的组：
                 // 固定成 vendor-katex 时打包器会把公用的运行时代码放进去，首屏的 vendor-markdown 又得把它整个带上
+                // @lezer/(common|highlight|markdown) 被首屏的 paths.ts 使用，放在 vendor-markdown 且优先级高于 vendor-codemirror，
+                // 避免 Rolldown 递归收集依赖时把它们拉进 vendor-codemirror 导致首屏预加载编辑器
+                vendor("vendor-markdown", nm("@lezer/(?:common|highlight|markdown)|react-markdown|remark-[^/\\\\]+|rehype-(?!katex)[^/\\\\]+|micromark[^/\\\\]*|mdast-[^/\\\\]+|hast-[^/\\\\]+|unist-[^/\\\\]+|unified|vfile[^/\\\\]*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^/\\\\]*|devlop|bail|trough|is-plain-obj|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|trim-lines|html-url-attributes|estree-util-[^/\\\\]+|style-to-[^/\\\\]+|inline-style-parser|web-namespaces|hastscript|parse-entities|stringify-entities"), 35),
                 // 只放编辑器本体；各语言的高亮（@codemirror/language-data 里按需加载的）保持各自单独的文件
-                vendor("vendor-codemirror", nm("@codemirror/(?:view|state|language|commands|autocomplete|search|lint|lang-markdown|lang-html|lang-css|lang-javascript)|@lezer/(?:common|lr|highlight|markdown|html|css|javascript)|style-mod|w3c-keyname|crelt|@marijn"), 30),
-                vendor("vendor-markdown", nm("react-markdown|remark-[^/\\\\]+|rehype-(?!katex)[^/\\\\]+|micromark[^/\\\\]*|mdast-[^/\\\\]+|hast-[^/\\\\]+|unist-[^/\\\\]+|unified|vfile[^/\\\\]*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^/\\\\]*|devlop|bail|trough|is-plain-obj|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|trim-lines|html-url-attributes|estree-util-[^/\\\\]+|style-to-[^/\\\\]+|inline-style-parser|web-namespaces|hastscript|parse-entities|stringify-entities"), 20),
+                vendor("vendor-codemirror", nm("@codemirror/(?:view|state|language|commands|autocomplete|search|lint|lang-markdown|lang-html|lang-css|lang-javascript)|@lezer/(?:lr|html|css|javascript)|style-mod|w3c-keyname|crelt|@marijn"), 30),
               ],
             },
           },

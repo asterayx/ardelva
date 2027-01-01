@@ -16,25 +16,36 @@ const dayLabel = (d: string) => {
 export function CalendarQueryView({ query }: { query: string }) {
   const version = useStore((s) => s.calendarVersion);
   const today = ymd(Date.now());
-  const q = useMemo(() => parseCalQuery(query, today), [query, today]);
+  const isTemplate = /\{\{[^{}]+\}\}/.test(query);
+  const q = useMemo(() => (isTemplate ? null : parseCalQuery(query, today)), [query, today, isTemplate]);
   const [data, setData] = useState<{ events: CalEvent[]; calendars: CalCalendar[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    if (!q) return;
     let live = true;
     CalAPI.events(fromYmd(q.from), fromYmd(q.to))
       .then((r) => { if (live) { setData(r); setError(null); } })
       .catch((e) => { if (live) setError(errorText(e)); });
     return () => { live = false; };
-  }, [q.from, q.to, version]);
+  }, [q?.from, q?.to, version]);
 
   const cal = useMemo(() => new Map((data?.calendars ?? []).map((c) => [c.id, c])), [data]);
   const list = useMemo(() => {
-    if (!data) return [];
+    if (!data || !q) return [];
     const evs = data.events
       .filter((e) => e.status !== "CANCELLED" && cal.get(e.calendar)?.enabled !== false)
       .map((e) => ({ ...e, calendarName: cal.get(e.calendar)?.name ?? "" }));
     return filterCalEvents(evs.map((e) => ({ ...e, calendar: e.calendarName, calendarId: e.calendar })), q);
   }, [data, cal, q]);
+
+  if (isTemplate || !q) {
+    return (
+      <div className="todo-query cal-query">
+        <div className="todo-query-head"><CalendarDays size={13} />{tr("日程")}</div>
+        <div className="muted">{tr("模板占位查询，按此模板新建页面后将自动填入实际日期并显示日程")}</div>
+      </div>
+    );
+  }
 
   // 按天分组（跨天的事件在每一天都出现）
   const days: { date: string; items: typeof list }[] = [];

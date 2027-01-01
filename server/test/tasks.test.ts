@@ -116,3 +116,56 @@ test("拒绝过去的时间不创建、不重命名对话，也不广播", async
   assert.throws(() => service.update("task", input), /已经过去/);
   assert.deepEqual(events, []);
 });
+
+test("normalizeSchedule：7 天全选归一为 null (#367)", () => {
+  const s = normalizeSchedule({ type: "daily", time: "08:00", weekdays: [7, 1, 2, 3, 4, 5, 6] }, SH);
+  assert.deepEqual(s, { type: "daily", time: "08:00", weekdays: null });
+});
+
+test("TaskService：畸形 JSON 返回 400、runNow 标记 manual、recomputeAll 锁定旧时区 (#242 #248 #250)", async () => {
+  const { TaskService } = await import("../src/tasks");
+  const { Store } = await import("../src/store");
+  const { fakeSql } = await import("./memory-helpers");
+  const store = new Store(fakeSql());
+  store.init();
+  const triggers: string[] = [];
+  let tz = SH;
+  const svc = new TaskService({
+    store,
+    timeZone: () => tz,
+    emit: () => {},
+    reschedule: () => {},
+    fire: (_task, trigger) => { triggers.push(trigger); return true; },
+  });
+  const bad = await svc.handleHTTP(new Request("https://local/tasks", { method: "POST", body: "{not json" }), ["tasks"]);
+  assert.equal(bad.status, 400);
+
+  const created = svc.create({ title: "早报", prompt: "汇总新闻", schedule: { type: "daily", time: "08:00", weekdays: [1, 2, 3, 4, 5, 6, 7] } });
+  assert.equal(created.timeZone, SH);
+  assert.equal((created.schedule as any).weekdays, null);
+
+  // 手动运行传递 manual 触发来源
+  const runRes = svc.runNow(created.id);
+  assert.ok("ok" in runRes && runRes.ok);
+  assert.deepEqual(triggers, ["manual"]);
+
+  // 模拟旧版无 timeZone 的任务：时区变更时锁定到旧时区，不静默重算到新时区
+  const legacy = { ...created, timeZone: null };
+  store.saveTask(legacy);
+  const beforeNext = legacy.nextRunAt;
+  tz = NY;
+  svc.recomputeAll(SH);
+  const after = store.task(created.id)!;
+  assert.equal(after.timeZone, SH);
+  assert.equal(after.nextRunAt, beforeNext);
+});
+
+test("exfilRisk：允许自然连字符长路径和已出现原链，拦截编码数据 (#409)", () => {
+  const known = new Set(["example.com"]);
+  const slug = "https://blog.example.org/2026/12/a-very-long-natural-language-article-slug-with-hyphens-that-exceeds-eighty-characters-cleanly";
+  assert.equal(exfilRisk(slug, known), null);
+  const knownUrls = new Set(["https://external.example.net/read?article=12345&ref=digest"]);
+  assert.equal(exfilRisk("https://external.example.net/read?article=12345&ref=digest", known, knownUrls), null);
+  assert.ok(exfilRisk("https://evil.test/exfil/" + "A".repeat(70), known, knownUrls));
+});
+

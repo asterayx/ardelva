@@ -84,14 +84,86 @@ function route(path: string, kind?: string): string {
   return match ? "/" + match[1].toLowerCase() : "/";
 }
 
+const KIND_DEFAULT_SERVICE: Partial<Record<ApiKind, string>> = {
+  llm: "内置模型",
+  embedding: "内置向量服务",
+  rerank: "内置重排服务",
+  speech: "内置语音服务",
+  extract: "内置提取服务",
+  search: "内置搜索服务",
+  mcp: "内置 MCP",
+  sandbox: "Cloudflare 沙盒",
+};
+
+const SAFE_ERROR_CODE = /^(?!\d{5,}$)[a-z0-9_.-]{1,48}$/i;
+
+/// 检测回环、私网、.local / .internal 等内部主机名，避免在 API 调用日志中暴露内网拓扑
+export function isInternalHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!h) return false;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0:0:0:0:0:0:0:1" || h === "0.0.0.0" || h === "::") return true;
+  if (h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^(?:fc|fd)[0-9a-f]{2}:/.test(h) || /^fe80:/.test(h)) return true;
+  return false;
+}
+
+function safeHost(host: string): string {
+  return isInternalHost(host) ? "internal" : host;
+}
+
+function defaultServiceForKind(kind: ApiKind): string {
+  return KIND_DEFAULT_SERVICE[kind] ?? "内置服务";
+}
+
+function safeService(service: string, kind: ApiKind): string {
+  const s = service.trim();
+  if (!s || isInternalHost(s)) return defaultServiceForKind(kind);
+  return s.slice(0, 100);
+}
+
+function extractSafeErrorCode(raw: string): string | null {
+  try {
+    const obj = JSON.parse(raw) as { error?: { code?: unknown; type?: unknown } | string; code?: unknown; type?: unknown };
+    const candidates = [
+      typeof obj?.error === "object" && obj.error ? obj.error.code : undefined,
+      typeof obj?.error === "object" && obj.error ? obj.error.type : undefined,
+      obj?.code,
+      obj?.type,
+    ];
+    for (const c of candidates) {
+      if (typeof c === "string") {
+        const token = c.trim();
+        if (SAFE_ERROR_CODE.test(token)) return token.toLowerCase();
+      }
+    }
+  } catch { /* 非 JSON 或被截断：尝试提取安全字段 */ }
+  const m = /"(?:code|type)"\s*:\s*"([a-z0-9_.-]{1,48})"/i.exec(raw);
+  return m && SAFE_ERROR_CODE.test(m[1]) ? m[1].toLowerCase() : null;
+}
+
 function failure(cause: unknown): string {
   if (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")) return cause.name;
+  if (cause === undefined || cause === "已取消" || cause === "AbortError") return "AbortError";
+  if (typeof cause === "object" && cause !== null) {
+    const name = (cause as { name?: unknown }).name;
+    if (name === "AbortError" || name === "TimeoutError") return name;
+  }
   return "RequestFailed";
 }
 
-function safeError(error: string | null, status: number): string | null {
+export function safeError(error: string | null, status: number): string | null {
   if (error === null) return null;
-  if (status >= 400 && status < 600) return "HTTP " + status;
+  if (status >= 400 && status < 500) {
+    const m = /^HTTP\s+\d{3}\s*\(([a-z0-9_.-]{1,48})\)$/i.exec(error.trim());
+    if (m && SAFE_ERROR_CODE.test(m[1])) return `HTTP ${status} (${m[1].toLowerCase()})`;
+    return "HTTP " + status;
+  }
+  if (status >= 500 && status < 600) return "HTTP " + status;
   return error === "AbortError" || error === "TimeoutError" ? error : "RequestFailed";
 }
 
@@ -119,16 +191,19 @@ export function installApiTracking() {
     const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
     const frame = currentFrame(); // 这一轮的分段耗时：请求挂在发出时所在的段下面
     const start = Date.now();
+    const kind = label?.kind ?? inferKind(url.hostname, url.pathname);
     const call: ApiCall = {
-      ts: start, kind: label?.kind ?? inferKind(url.hostname, url.pathname), service: label?.service ?? url.hostname,
-      model: label?.model ?? null, method, host: url.hostname, path: route(url.pathname),
+      ts: start, kind, service: safeService(label?.service ?? url.hostname, kind),
+      model: label?.model ?? null, method, host: safeHost(url.hostname), path: route(url.pathname, kind),
       status: 0, ok: false, ttfbMs: 0, durationMs: 0, bytesIn: 0, bytesOut: bodySize(init?.body),
       error: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, note: label?.note ?? null,
     };
     let done = false;
+    let watchTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: unknown) => {
       if (done) return;
       done = true;
+      if (watchTimer !== undefined) { clearTimeout(watchTimer); watchTimer = undefined; }
       call.durationMs = Date.now() - start;
       if (error !== undefined && call.error == null) { call.error = failure(error); call.ok = false; }
       recordApiPhase(frame, call);
@@ -145,16 +220,40 @@ export function installApiTracking() {
     }
     call.ttfbMs = Date.now() - start;
     call.status = resp.status;
-    call.ok = resp.ok;
-    if (!resp.ok) call.error = `HTTP ${resp.status}`;
+    call.ok = resp.status >= 200 && resp.status < 400;
+    if (!call.ok) call.error = `HTTP ${resp.status}`;
     if (!resp.body || resp.status === 101) { finish(); return resp; }
-    // 数响应体的字节数，读完时写入
+    // 数响应体的字节数，读完时写入；对 4xx 响应顺带抽取简短无 PII 的错误类型/代码
+    const capture4xx = resp.status >= 400 && resp.status < 500;
+    const errChunks: Uint8Array[] = [];
+    let errBytes = 0;
+    const attach4xxCode = () => {
+      if (!capture4xx || !errBytes) return;
+      const buf = new Uint8Array(errBytes);
+      let off = 0;
+      for (const ch of errChunks) { buf.set(ch, off); off += ch.byteLength; }
+      const code = extractSafeErrorCode(new TextDecoder().decode(buf));
+      if (code) call.error = `HTTP ${call.status} (${code})`;
+    };
     let last = Date.now();
     const counter = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, ctrl) { call.bytesIn += chunk.byteLength; last = Date.now(); ctrl.enqueue(chunk); },
-      flush() { finish(); },
-      // 读的一方取消（用户停止任务等）
-      cancel(reason: unknown) { finish(reason ?? "已取消"); },
+      transform(chunk, ctrl) {
+        call.bytesIn += chunk.byteLength;
+        last = Date.now();
+        if (capture4xx && errBytes < 2048) {
+          const take = chunk.subarray(0, Math.min(chunk.byteLength, 2048 - errBytes));
+          errChunks.push(take.slice());
+          errBytes += take.byteLength;
+        }
+        ctrl.enqueue(chunk);
+      },
+      flush() { attach4xxCode(); finish(); },
+      // 读的一方取消（用户停止任务等）：已有 HTTP 4xx/5xx 错误时保留原状态，不覆盖成 RequestFailed
+      cancel(reason: unknown) {
+        attach4xxCode();
+        if (call.status >= 400 && call.error != null) { finish(); return; }
+        finish(reason === undefined || reason === "已取消" ? "AbortError" : reason);
+      },
     } as Transformer<Uint8Array, Uint8Array>);
     const wrapped = new Response(resp.body.pipeThrough(counter), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
     if (label?.defer) streamFinishes.set(wrapped, finish);
@@ -164,10 +263,10 @@ export function installApiTracking() {
     // 调用方没读完响应体（取消、只看状态码）：1 分钟没有新数据就按当时的情况记下
     const watch = () => {
       if (done) return;
-      if (Date.now() - last >= 60_000) finish(call.bytesIn ? "响应体没有读完" : undefined);
-      else setTimeout(watch, 60_000);
+      if (Date.now() - last >= 60_000) { attach4xxCode(); finish(call.bytesIn ? "响应体没有读完" : undefined); }
+      else watchTimer = setTimeout(watch, 60_000);
     };
-    setTimeout(watch, 60_000);
+    watchTimer = setTimeout(watch, 60_000);
     return wrapped;
   };
 }
@@ -194,7 +293,7 @@ export class ApiLog implements ApiSink {
     try {
       this.sql.exec(`INSERT INTO api_calls (ts, kind, service, model, method, host, path, status, ok, ttfb_ms, duration_ms, bytes_in, bytes_out,
         error, input_tokens, output_tokens, cache_read_tokens, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        c.ts, c.kind, c.service.slice(0, 100), c.model, c.method, c.host, route(c.path, c.kind), c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
+        c.ts, c.kind, safeService(c.service, c.kind), c.model, c.method, safeHost(c.host), route(c.path, c.kind), c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
         c.bytesIn, c.bytesOut, safeError(c.error, c.status), c.inputTokens, c.outputTokens, c.cacheReadTokens, c.note);
       // 只保留 30 天
       if (++this.inserts % 200 === 1) this.sql.exec("DELETE FROM api_calls WHERE ts < ?", Date.now() - 30 * 86400_000);
@@ -203,33 +302,42 @@ export class ApiLog implements ApiSink {
     }
   }
 
-  list(opts: { since?: number; kind?: string; service?: string; errorsOnly?: boolean; limit?: number }): (ApiCall & { id: number })[] {
+  list(opts: { since?: number; kind?: string; service?: string; model?: string | null; note?: string | null; errorsOnly?: boolean; limit?: number }): (ApiCall & { id: number })[] {
     const where: string[] = ["ts >= ?"];
     const args: unknown[] = [opts.since ?? 0];
     if (opts.kind) { where.push("kind = ?"); args.push(opts.kind); }
     if (opts.service) { where.push("service = ?"); args.push(opts.service); }
+    for (const field of ["model", "note"] as const) {
+      if (opts[field] !== undefined) { where.push(field + " IS ?"); args.push(opts[field]); }
+    }
     if (opts.errorsOnly) where.push("ok = 0");
     const limit = Math.min(Math.max(opts.limit ?? 100, 1), 10000);
-    return this.sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM api_calls WHERE ${where.join(" AND ")} ORDER BY ts DESC LIMIT ${limit}`, ...args)
+    return this.sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM api_calls WHERE ${where.join(" AND ")} ORDER BY ts DESC, id DESC LIMIT ${limit}`, ...args)
       .toArray().map(rowToCall);
   }
 
   /// 按服务汇总（同一类别、服务名、模型、用途一行）
   summary(since: number) {
-    type Row = { kind: string; service: string; model: string | null; note: string | null; calls: number; errors: number; avg_ms: number; avg_ttfb: number;
+    type Row = { kind: string; service: string; model: string | null; note: string | null; calls: number; errors: number; p95: number; avg_ms: number; avg_ttfb: number;
       bytes_in: number; bytes_out: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; last_ts: number };
-    const rows = this.sql.exec<Row>(`SELECT kind, service, model, note, COUNT(*) AS calls, SUM(1 - ok) AS errors, AVG(duration_ms) AS avg_ms, AVG(ttfb_ms) AS avg_ttfb,
+    // 同一窗口排序一次。保留原来的零基下标 floor(n * 0.95)，只把汇总行送回 JS。
+    const rows = this.sql.exec<Row>(`WITH ranked AS (
+        SELECT kind, service, model, note, ok, duration_ms, ttfb_ms, bytes_in, bytes_out,
+          input_tokens, output_tokens, cache_read_tokens, ts,
+          ROW_NUMBER() OVER by_duration AS pos,
+          COUNT(*) OVER (by_duration ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS n
+        FROM api_calls WHERE ts >= ?
+        WINDOW by_duration AS (PARTITION BY kind, service, model, note ORDER BY duration_ms)
+      )
+      SELECT kind, service, model, note, MAX(CASE WHEN pos = 1 + n * 95 / 100 THEN duration_ms END) AS p95, COUNT(*) AS calls, SUM(1 - ok) AS errors, AVG(duration_ms) AS avg_ms, AVG(ttfb_ms) AS avg_ttfb,
         SUM(bytes_in) AS bytes_in, SUM(bytes_out) AS bytes_out, COALESCE(SUM(input_tokens), 0) AS input_tokens,
         COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, MAX(ts) AS last_ts
-      FROM api_calls WHERE ts >= ? GROUP BY kind, service, model, note ORDER BY calls DESC`, since).toArray();
-    // p95 耗时：每组单独取
+      FROM ranked GROUP BY kind, service, model, note ORDER BY calls DESC`, since).toArray();
     return rows.map((r) => {
-      const durs = this.sql.exec<{ d: number }>(`SELECT duration_ms AS d FROM api_calls WHERE ts >= ? AND kind = ? AND service = ? AND model IS ? AND note IS ? ORDER BY d`,
-        since, r.kind, r.service, r.model, r.note).toArray().map((x) => x.d);
-      const p95 = durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] : 0;
+      const kind = r.kind as ApiKind;
       return {
-        kind: r.kind as ApiKind, service: r.service, model: r.model, note: r.note, calls: r.calls, errors: r.errors,
-        avgMs: Math.round(r.avg_ms), p95Ms: p95, avgTtfbMs: Math.round(r.avg_ttfb),
+        kind, service: safeService(r.service, kind), model: r.model, note: r.note, calls: r.calls, errors: r.errors,
+        avgMs: Math.round(r.avg_ms), p95Ms: r.p95, avgTtfbMs: Math.round(r.avg_ttfb),
         bytesIn: r.bytes_in, bytesOut: r.bytes_out, inputTokens: r.input_tokens, outputTokens: r.output_tokens,
         cacheReadTokens: r.cache_read_tokens, lastAt: r.last_ts,
       };
@@ -238,9 +346,10 @@ export class ApiLog implements ApiSink {
 }
 
 function rowToCall(r: Record<string, SqlStorageValue>): ApiCall & { id: number } {
+  const kind = String(r.kind) as ApiKind;
   return {
-    id: Number(r.id), ts: Number(r.ts), kind: String(r.kind) as ApiKind, service: String(r.service), model: (r.model as string) ?? null,
-    method: String(r.method), host: String(r.host), path: route(String(r.path), String(r.kind)), status: Number(r.status), ok: Number(r.ok) === 1,
+    id: Number(r.id), ts: Number(r.ts), kind, service: safeService(String(r.service), kind), model: (r.model as string) ?? null,
+    method: String(r.method), host: safeHost(String(r.host)), path: route(String(r.path), String(r.kind)), status: Number(r.status), ok: Number(r.ok) === 1,
     ttfbMs: Number(r.ttfb_ms), durationMs: Number(r.duration_ms), bytesIn: Number(r.bytes_in), bytesOut: Number(r.bytes_out),
     error: safeError((r.error as string) ?? null, Number(r.status)), inputTokens: r.input_tokens == null ? null : Number(r.input_tokens),
     outputTokens: r.output_tokens == null ? null : Number(r.output_tokens),

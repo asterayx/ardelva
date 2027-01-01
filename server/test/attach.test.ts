@@ -67,7 +67,14 @@ class FakeBox implements SandboxHandle {
     const jobPath = /os\.environ\["JOB"\] = "([^"]+)"/.exec(code)![1];
     const job = JSON.parse(new TextDecoder().decode(this.files.get(jobPath)!));
     const enc = new TextEncoder();
-    if (job.pages) {
+    if (job.extractAll) {
+      this.files.set(`${job.dir}/p2.jpg`, enc.encode("jpeg2"));
+      this.files.set(`${job.dir}/result.json`, enc.encode(JSON.stringify({
+        texts: ["Large PDF page one has extracted text from fitz", ""],
+        pages: [{ page: 2, image: `${job.dir}/p2.jpg`, text: "大PDF扫描第2页" }],
+        ocr: true,
+      })));
+    } else if (job.pages) {
       const pages = job.pages.map((n: number) => {
         this.files.set(`${job.dir}/p${n}.jpg`, enc.encode(`jpeg${n}`));
         return { page: n, image: `${job.dir}/p${n}.jpg`, text: `扫描第${n}页的文字` };
@@ -113,6 +120,15 @@ test("文本文件：UTF-8 和 GB18030", async () => {
   await assert.rejects(processAttachment(new Uint8Array([0, 1, 2, 0xff, 0xfe, 0, 0]), "c.bin", "application/octet-stream", d), AttachmentError);
 });
 
+test("解析上限和上传上限一致（50 MiB）：30 至 50 MiB 的文件能解析，超过的说明原因", async () => {
+  const { MAX_ATTACHMENT_BYTES } = await import("../src/notes/paths");
+  const big = new Uint8Array(37 * 1024 * 1024).fill(0x61);
+  const att = await processAttachment(big, "big.txt", "text/plain", deps().d);
+  assert.equal(att.kind, "text");
+  await assert.rejects(processAttachment(new Uint8Array(MAX_ATTACHMENT_BYTES + 1).fill(0x61), "huge.txt", "text/plain", deps().d),
+    (e: unknown) => e instanceof AttachmentError && e.status === 413 && /文件超过 50 MiB：huge\.txt/.test(e.message));
+});
+
 test("Word：标题、段落、表格", async () => {
   const { bytes } = makeFile("docx", { title: "报告", content: "# 第一章\n\n正文一段。\n\n| 名称 | 数量 |\n|---|---|\n| 苹果 | 3 |\n\n- 列表项" });
   const { d, text } = deps();
@@ -135,6 +151,13 @@ test("Excel：工作表、数字", async () => {
   assert.match(md, /\| 一月 \| 1200 \|/);
   assert.match(md, /\| 二月 \| 3\.5 \|/);
   assert.equal(a.summary, "Excel · 1 个工作表");
+});
+
+test("Excel：只有公式、没存结果的格子给出公式（助理生成的表合计格不是空的）", async () => {
+  const { bytes } = makeFile("xlsx", { title: "表", content: "", sheets: [{ name: "预算", rows: [["城市", "预算"], ["北京", 8000], ["上海", 6000], ["合计", "=SUM(B2:B3)"]] }] });
+  const { d, text } = deps();
+  const a = await processAttachment(bytes, "表.xlsx", "", d);
+  assert.match(text(a.textKey)!, /\| 合计 \| =SUM\(B2:B3\) \|/);
 });
 
 test("PowerPoint：按顺序的幻灯片", async () => {
@@ -209,4 +232,94 @@ test("图片：小的原样保存；大的或 HEIC 交给沙盒转换", async ()
   const { d: noBox } = deps(null);
   await assert.rejects(processAttachment(new Uint8Array(1000), "b.heic", "", noBox), /无法转换/);
   await assert.rejects(processAttachment(new Uint8Array(5_000_000), "c.jpg", "image/jpeg", noBox), /图片太大/);
+});
+
+test("超大 PDF（> 16 MiB）优先整份交给沙盒提取文字与 OCR；无沙盒且 > 24 MiB 时优雅报 413 防止 Worker 内存溢出", async () => {
+  const bigPdf = new Uint8Array(17 * 1024 * 1024);
+  bigPdf.set(new TextEncoder().encode("%PDF-1.4\n"));
+  const { d, text, sandboxRuns } = deps(new FakeBox());
+  const att = await processAttachment(bigPdf, "large.pdf", "application/pdf", d);
+  assert.equal(att.summary, "PDF · 2 页 · 1 页扫描件已 OCR");
+  assert.match(text(att.textKey)!, /Large PDF page one/);
+  assert.match(text(att.textKey)!, /大PDF扫描第2页/);
+  assert.equal(sandboxRuns.length, 1);
+
+  const hugePdf = new Uint8Array(25 * 1024 * 1024);
+  hugePdf.set(new TextEncoder().encode("%PDF-1.4\n"));
+  await assert.rejects(
+    processAttachment(hugePdf, "huge.pdf", "application/pdf", deps(null).d),
+    (e: unknown) => e instanceof AttachmentError && e.status === 413 && /24 MiB/.test(e.message),
+  );
+});
+
+test("ZIP 解压：不信任伪造的中央目录 size，流式逐块强制拦截单条目与整包内存上限（25 MB / 50 MB）", async () => {
+  const { deflateRawSync } = await import("node:zlib");
+  const { MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, readZip } = await import("../src/attach/zip");
+  const { crc32 } = await import("../src/export/zip");
+  assert.equal(MAX_ENTRY_BYTES, 25_000_000);
+  assert.equal(MAX_TOTAL_BYTES, 50_000_000);
+
+  const makeDeflateZip = (entries: { name: string; raw: Uint8Array; claimedSize: number }[]) => {
+    const enc = new TextEncoder();
+    const parts: Uint8Array[] = [];
+    const cd: Uint8Array[] = [];
+    let offset = 0;
+    const push = (arr: Uint8Array, buf: Uint8Array[]) => { buf.push(arr); return arr.byteLength; };
+    for (const e of entries) {
+      const nameBytes = enc.encode(e.name);
+      const comp = new Uint8Array(deflateRawSync(e.raw));
+      const crc = crc32(e.raw);
+      const lfh = new Uint8Array(30 + nameBytes.byteLength);
+      const lv = new DataView(lfh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(8, 8, true); // method = 8 (DEFLATE)
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, comp.byteLength, true);
+      lv.setUint32(22, e.claimedSize, true);
+      lv.setUint16(26, nameBytes.byteLength, true);
+      lfh.set(nameBytes, 30);
+      const localOffset = offset;
+      offset += push(lfh, parts) + push(comp, parts);
+
+      const cdfh = new Uint8Array(46 + nameBytes.byteLength);
+      const cv = new DataView(cdfh.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(10, 8, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, comp.byteLength, true);
+      cv.setUint32(24, e.claimedSize, true);
+      cv.setUint16(28, nameBytes.byteLength, true);
+      cv.setUint32(42, localOffset, true);
+      cdfh.set(nameBytes, 46);
+      push(cdfh, cd);
+    }
+    const cdSize = cd.reduce((s, b) => s + b.byteLength, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    const total = offset + cdSize + 22;
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const b of [...parts, ...cd, eocd]) { out.set(b, pos); pos += b.byteLength; }
+    return out;
+  };
+
+  const archive = makeDeflateZip([
+    { name: "a.xml", raw: new Uint8Array(64 * 1024).fill(0x41), claimedSize: 16 },
+    { name: "b.xml", raw: new Uint8Array(64 * 1024).fill(0x42), claimedSize: 16 },
+  ]);
+  const smallEntryCap = readZip(archive, { maxEntryBytes: 32 * 1024, maxTotalBytes: 200 * 1024 });
+  assert.equal(smallEntryCap.size("a.xml"), 16);
+  await assert.rejects(smallEntryCap.bytes("a.xml"), /解压后太大/);
+
+  const smallTotalCap = readZip(archive, { maxEntryBytes: 80 * 1024, maxTotalBytes: 100 * 1024 });
+  assert.equal((await smallTotalCap.bytes("a.xml"))?.byteLength, 64 * 1024);
+  await assert.rejects(smallTotalCap.bytes("b.xml"), /解压后太大/);
 });

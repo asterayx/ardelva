@@ -60,10 +60,51 @@ const signAlt = ALL_SIGNS.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).j
 export const TASK_LINE = /^(\s*)(?:[-*+]|\d+[.)]) \[(.)\](?: (.*))?$/;
 const VS = "\\uFE0F?";
 const DATE_RE: [DateField, RegExp][] = (Object.keys(DATE_SIGNS) as DateField[]).map((f) =>
-  [f, new RegExp(`(?:^|\\s)(?:${DATE_SIGNS[f].join("|")})${VS}\\s*(\\d{4}-\\d{2}-\\d{2})`, "u")]);
+  [f, new RegExp(`\\s*(?:${DATE_SIGNS[f].join("|")})${VS}\\s*(\\d{4}-\\d{2}-\\d{2})`, "gu")]);
 const PRIORITY_RE = new RegExp(`(?:^|\\s)(${PRIORITY_SIGNS.map(([s]) => s).join("|")})${VS}(?=\\s|$)`, "u");
-const RECUR_RE = new RegExp(`(?:^|\\s)🔁${VS}\\s*(.*?)(?=\\s+(?:${signAlt})|\\s+@[\\p{L}\\p{N}_.-]+(?=\\s|$)|\\s+\\^[A-Za-z0-9-]+\\s*$|\\s*$)`, "u");
+const RECUR_RE = new RegExp(`\\s*🔁${VS}\\s*(.*?)(?=\\s*(?:${signAlt})|\\s+@[\\p{L}\\p{N}_.-]+(?=\\s|$)|\\s+\\^[A-Za-z0-9-]+\\s*$|\\s*$)`, "u");
 const BLOCK_RE = /\s\^([A-Za-z0-9-]+)\s*$/;
+const INTERNAL_TASK_TOKEN_RE = /(?:^|\s)(?:#gtd\/(?:inbox|next|waiting|someday|reference)|@(?:captured|deadline|remind|follow|estimate|context|owner|energy|project)\([^()]*\))(?=\s|$)/g;
+
+/// 校验 YYYY-MM-DD 是否为真实公历日期（拒绝 2027-02-29、2027-04-31、2026-13-01 等，接受闰日 2028-02-29）
+export function isValidYmd(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const y = +s.slice(0, 4), m = +s.slice(5, 7), d = +s.slice(8, 10);
+  if (m < 1 || m > 12 || d < 1) return false;
+  const max = m === 2
+    ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
+    : [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
+  return d <= max;
+}
+
+/// 展示前清理待办行里的内部元数据标记（#gtd/*、@captured(...) 等内部属性、行尾 ^block-id），保留正文和日期/优先级/重复
+export function stripInternalTaskTokens(markdown: string): string {
+  const lines = markdown.split("\n");
+  let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const cr = raw.endsWith("\r") ? "\r" : "";
+    const line = cr ? raw.slice(0, -1) : raw;
+    const f = /^\s*(```+|~~~+)/.exec(line)?.[1];
+    if (fence) {
+      if (f && f[0] === fence[0] && f.length >= fence.length) fence = null;
+      continue;
+    }
+    if (f) {
+      fence = f;
+      continue;
+    }
+    const m = /^(\s*(?:[-*+]|\d+[.)]) \[.\])(?: (.*))?$/.exec(line);
+    if (!m || m[2] === undefined) continue;
+    let body = m[2].replace(BLOCK_RE, "");
+    body = body.replace(INTERNAL_TASK_TOKEN_RE, " ");
+    // 连续的内部标记可能因为共享空格边界需要再扫一遍
+    body = body.replace(INTERNAL_TASK_TOKEN_RE, " ");
+    const cleaned = body.replace(/[ \t]{2,}/g, " ").trim();
+    lines[i] = (cleaned ? `${m[1]} ${cleaned}` : m[1]) + cr;
+  }
+  return lines.join("\n");
+}
 
 /// 解析一行；不是待办返回 null
 export function parseTaskLine(raw: string, line = 0): NoteTask | null {
@@ -85,16 +126,21 @@ export function parseTaskLine(raw: string, line = 0): NoteTask | null {
   const r = cut(RECUR_RE);
   if (r) t.recurrence = r[1].trim() || null;
   for (const [f, re] of DATE_RE) {
-    const x = cut(re);
-    if (!x) continue;
-    const v = x[1];
-    if (f === "due") t.due = v; else if (f === "scheduled") t.scheduled = v; else if (f === "start") t.start = v;
-    else if (f === "done") t.doneDate = v; else if (f === "created") t.created = v; else t.cancelledDate = v;
+    re.lastIndex = 0;
+    let x: RegExpExecArray | null;
+    while ((x = re.exec(body)) !== null) {
+      if (!isValidYmd(x[1])) continue;
+      body = body.slice(0, x.index) + " " + body.slice(x.index + x[0].length);
+      const v = x[1];
+      if (f === "due") t.due = v; else if (f === "scheduled") t.scheduled = v; else if (f === "start") t.start = v;
+      else if (f === "done") t.doneDate = v; else if (f === "created") t.created = v; else t.cancelledDate = v;
+      break;
+    }
   }
   const p = cut(PRIORITY_RE);
   if (p) t.priority = PRIORITY_SIGNS.find(([s]) => s === p[1])![1];
   if (/(?:^|\s)#gtd\/(?:inbox|next|waiting|someday|reference)(?=\s|$)/.test(body)) {
-    body=body.replace(/(?:^|\s)(?:#gtd\/(?:inbox|next|waiting|someday|reference)|@(?:captured|deadline|remind|follow|estimate|context|owner|energy|project)\([^()]*\))(?=\s|$)/g," ");
+    body = body.replace(INTERNAL_TASK_TOKEN_RE, " ").replace(INTERNAL_TASK_TOKEN_RE, " ");
   }
   t.text = body.replace(/\s+/g, " ").trim();
   t.tags = parseTags(t.text);
@@ -188,6 +234,30 @@ export function setTaskDateInNote(md: string, line: number, field: DateField, va
   const raw = (lines[line] ?? "").replace(/\r$/, "");
   if (!parseTaskLine(raw)) return null;
   lines[line] = setTaskDate(raw, field, value) + cr;
+  return lines.join("\n");
+}
+
+/** 只接受本次保存命中的一行（重复任务为两行），绝不按行号再次切换。 */
+export interface TaskUndo {
+  id: string;
+  rev: number;
+  line: number;
+  before: string;
+  after: string[];
+}
+
+export function taskUndo(id: string, rev: number, line: number, before: string, after: string, inserted = 0): TaskUndo {
+  return { id, rev, line, before: before.split("\n")[line], after: after.split("\n").slice(line, line + 1 + inserted) };
+}
+
+export function undoTaskChange(md: string, rev: number, undo: TaskUndo): string | null {
+  const { line, before, after } = undo;
+  if (undo.rev !== rev || !Number.isInteger(line) || line < 0 || typeof before !== "string" ||
+      /[\r\n]/.test(before.replace(/\r$/, "")) || !parseTaskLine(before.replace(/\r$/, "")) ||
+      !Array.isArray(after) || (after.length !== 1 && after.length !== 2)) return null;
+  const lines = md.split("\n");
+  if (!after.every((text, i) => typeof text === "string" && lines[line + i] === text && parseTaskLine(text.replace(/\r$/, "")))) return null;
+  lines.splice(line, after.length, before);
   return lines.join("\n");
 }
 

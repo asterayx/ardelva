@@ -2,7 +2,7 @@ import { ConfigSections } from "../ui/ConfigEditors";
 import { categories } from "../lib/presets";
 import {useEffect,useState} from "react";
 import {api} from "../lib/api";
-import { t } from "../lib/i18n";
+import { initI18n, lang, t } from "../lib/i18n";
 import {type CalEvent, type CalSetup} from "../lib/calendar";
 import {defaultPrefs} from "../../src/calendar/slots";
 import {CalendarPage,EventDialog,newEventFromDraft} from "../ui/Calendar";
@@ -32,7 +32,7 @@ import { BrandSection } from "../ui/BrandSettings";
 import { TodoPanel } from "../ui/notes/Todos";
 import { openTask } from "../ui/Plan";
 import type { TaskItem } from "../lib/todo";
-import { ToastHost } from "../ui/common";
+import { ConfirmHost, ToastHost } from "../ui/common";
 import { useStore } from "../lib/store";
 import { useNotes, type NoteMeta } from "../lib/notes";
 import { DocumentPreview } from "../ui/notes/DocumentPreview";
@@ -48,7 +48,7 @@ function TodoScreen({mail = false}: {mail?:boolean}) {
   const open = (task: TaskItem) => openTask((to) => post("nav", { href: to, line: to === `/notes/${task.noteId}` ? task.line : undefined }), task);
   return (
     <div className="page plan-page">
-      <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} onOpen={open} /></div>
+      <div className="plan-single"><TodoPanel key={String(mail)} mail={mail} native onOpen={open} /></div>
     </div>
   );
 }
@@ -166,11 +166,14 @@ function App() {
     <Router hook={useLocation} searchHook={mem.searchHook}>
       {bare(path).startsWith("/org/") ? <OrgPage id={bare(path).slice(5)} menu={null}/> : screen?.()}
       <ToastHost />
+      <ConfirmHost />
     </Router>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const mount = () => createRoot(document.getElementById("root")!).render(<App />);
+if (lang === "en") void initI18n().then(mount);
+else mount();
 
 /// 服务器推来的变化（和 web/lib/sync.ts 里同名的事件一样处理）
 const bump = (key: "memoryVersion" | "tasksVersion" | "calendarVersion" | "mailVersion" | "meetingsVersion" | "configVersion") =>

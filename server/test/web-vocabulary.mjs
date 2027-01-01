@@ -31,7 +31,7 @@ try {
   await page.goto(dev.base + "/memory");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await button("进入").click();
-  await button("语音词库").click();
+  await page.getByRole("tab", { name: "语音词库", exact: true }).click();
   await button("重新生成", panel).click();
   await button("排除「青岚」").waitFor();
   const search = panel.locator('[type="search"]');
@@ -47,7 +47,7 @@ try {
   await submit(button("保存热词"), "config/ops");
   assert.deepEqual(await hints(), ["Ardelva", "苏州", "新词"]);
   await page.reload({ waitUntil: "networkidle" });
-  await button("语音词库").click();
+  await page.getByRole("tab", { name: "语音词库", exact: true }).click();
   await button("恢复「青岚」").click();
   await button("排除「青岚」").waitFor();
   assert.equal(await custom.inputValue(), "Ardelva，苏州\n新词");

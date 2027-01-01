@@ -11,8 +11,14 @@ const dir = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 export default defineConfig({
   root: dir("./web/embed"),
   base: "/",
-  // 代码高亮只带常用语言（见 web/embed/shiki.ts）
-  resolve: { alias: [{ find: /^\.\/sqliteBrowser\.js$/, replacement: "sql.js/dist/sql-asm.js" }, { find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
+  // 代码高亮只带常用语言（见 web/embed/shiki.ts）；WebEmbed 原生侧已在 Swift Actor 落盘，不重复打包 Web Worker 副本
+  resolve: {
+    alias: [
+      { find: /^\.\/sqliteBrowser\.js$/, replacement: "sql.js/dist/sql-asm.js" },
+      { find: /^\.\/deviceWorkerClient$/, replacement: dir("./web/embed/noWorker.ts") },
+      { find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") },
+    ],
+  },
   plugins: [react(), {
     // 编辑器里的查询块（待办、日历、页面）换成 App 算好结果的版本（web/embed/queries.tsx），不带网页那套接口和状态
     name: "ardelva-embed-queries",
@@ -35,6 +41,7 @@ export default defineConfig({
     outDir: dir("../Ardelva/Resources/WebEmbed"),
     emptyOutDir: true,
     chunkSizeWarningLimit: 3000,
+    cssTarget: ["chrome100", "safari15"],
     reportCompressedSize: false,
     rolldownOptions: {
       input: { speech: dir("./web/embed/speech.html"), replica: dir("./web/embed/replica.html"), reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html"), tables: dir("./web/embed/tables.html"), screen: dir("./web/embed/screen.html") },

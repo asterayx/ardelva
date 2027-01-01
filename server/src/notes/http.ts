@@ -149,6 +149,31 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       return json(await notes.move({ id: b.id, from: b.from, baseRev: b.baseRev }, b.to ?? "", device));
     }
     if (sub === "backlinks" && m === "GET") return json(notes.backlinks(q.get("path") ?? ""));
+    if (sub === "mentions" && m === "GET") return json(notes.unlinkedMentions(q.get("path") ?? ""));
+    if (sub === "export" && m === "GET") {
+      const fmt = (seg[2] ?? "").toLowerCase();
+      if (fmt === "docx") {
+        const out = notes.exportDocx(ref());
+        return new Response(out.data, {
+          headers: {
+            "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "cache-control": "no-store",
+            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}`,
+          },
+        });
+      }
+      if (fmt === "zip") {
+        const out = await notes.exportZip(ref());
+        return new Response(out.data, {
+          headers: {
+            "content-type": "application/zip",
+            "cache-control": "no-store",
+            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}`,
+            ...(out.missing?.length ? { "x-export-missing": encodeURIComponent(out.missing.join(",")) } : {}),
+          },
+        });
+      }
+    }
     if (sub === "search" && m === "GET") return json(notes.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
     if (sub === "tags" && m === "GET") return json(notes.tags());
     if (sub === "trash") {
@@ -201,6 +226,11 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
         });
         notes.notify();return json(result);
       }
+      if (act === "undo" && m === "POST") {
+        const res = await notes.undoTask(await req.json(), device);
+        notes.notify();
+        return json(res);
+      }
       if (act === "toggle" && m === "POST") {
         const res = await notes.toggleTaskIn(await req.json(), device);
         notes.notify();
@@ -238,8 +268,9 @@ export async function handleNotesHTTP(notes: NotesService, req: Request, seg: st
       return json({ name: await notes.storeAttachment(new Uint8Array(await req.arrayBuffer()), q.get("filename") ?? "文件", type, device) });
     }
     if (sub === "clip" && m === "POST") {
-      const b = await req.json<{ convId?: string; markdown?: string; title?: string; folder?: string; appendTo?: string }>();
-      return json(await notes.clip({ ...b, markdown: String(b.markdown ?? "") }, device));
+      const res = await notes.clip(await req.json(), device);
+      notes.notify();
+      return json(res);
     }
     if (sub === "chat-files" && m === "POST") {
       const b = await req.json<{ convId?: string; messageId?: string }>();

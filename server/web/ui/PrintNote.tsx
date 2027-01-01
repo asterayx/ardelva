@@ -6,17 +6,25 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
-import { NotesAPI, type NoteMeta } from "../lib/notes";
-import { printableMarkdown, withTitle } from "../../src/notes/print";
+import { shellPrint } from "../lib/shell";
+import { NotesAPI, baseName, type NoteMeta } from "../lib/notes";
+import { printableMarkdown, withTitle, type QueryBlockLang } from "../../src/notes/print";
+import { PRIORITY_SIGN, runTaskQuery, type NoteTask } from "../../src/notes/todo";
+import { pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "../../src/notes/pages";
+import { parseFrontmatterEntries, splitFrontmatterBlock, type PropValue } from "../../src/notes/properties";
 import { brandFontIsSerif, brandFontStack, type HeaderSlot, type PrintBrand } from "../../src/notes/brand";
 import { printSelection } from "../lib/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
-import { remarkStyledSpans } from "../markdown/styledSpans";
-import { locale, t as tr } from "../lib/i18n";
+import { remarkCjkAutolink } from "../markdown/cjkAutolink";
+import { remarkSafeHtml } from "../markdown/safeHtml";
+import { renderMermaidImageUrl } from "../markdown/mermaid";
+import { extractSvgDimensions, safeMediaHref, svgToDataUrl, type SafeAlign } from "../../src/notes/safeHtml";
+import { lang as uiLang, locale, t as tr } from "../lib/i18n";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
 // 浏览器自己的页眉页脚（网址、日期）要在打印窗口里关掉（Chrome：「更多设置 → 页眉和页脚」；Safari 默认没有）。
@@ -36,17 +44,10 @@ const today = () => {
 };
 const cssString = (s: string) => JSON.stringify(s.replace(/[\r\n]+/g, " "));
 
-let mermaidLoad: Promise<typeof import("mermaid").default> | null = null;
-let mermaidSeq = 0;
-async function mermaidSvg(code: string): Promise<string> {
-  mermaidLoad ??= import("mermaid").then((m) => m.default);
-  const mermaid = await mermaidLoad;
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral", fontFamily: "inherit" });
-  return (await mermaid.render(`pmmd-${++mermaidSeq}`, code)).svg;
-}
-
 const SANS = "'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif";
 const SERIF = "'Noto Serif Variable', 'Noto Serif SC Variable', 'Songti SC', serif";
+
+const mermaidImageUrl = (code: string) => renderMermaidImageUrl(code, "neutral");
 
 /// 打印页的样式（交给 paged.js：@page 规则生成页眉页脚，其余是正文排版）
 /// 页眉一格的 content（品牌设置里选的）：Logo 是 running 元素，没有 Logo 时空着
@@ -134,8 +135,20 @@ function pageCSS(title: string, path: string, date: string, brand?: PrintBrand |
 .print-doc th, .print-doc td { border: 0.5pt solid #d6d1c7; padding: 1.6mm 2.4mm; vertical-align: top; }
 .print-doc tr { break-inside: avoid; }
 .print-doc img { display: block; max-width: 100%; max-height: 200mm; margin: 2mm auto 4mm; border-radius: 1mm; break-inside: avoid; }
+.print-doc figure { margin: 3mm 0 4.5mm; break-inside: avoid; text-align: center; }
+.print-doc figure img { margin: 0 auto; }
+.print-doc figcaption { font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-size: 8.5pt; color: #6e6a62; margin-top: 1.5mm; text-align: center; }
+.print-doc .md-svg-inline img { display: inline-block; max-height: 1.4em; width: auto; margin: 0 1mm; vertical-align: middle; }
+.print-doc details { margin: 0 0 3.5mm; padding: 2mm 3.5mm; border: 0.5pt solid #d8d4cc; border-radius: 1.6mm; background: #faf9f6; }
+.print-doc summary { font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-weight: 600; color: #1d1c1a; margin-bottom: 1.5mm; }
+.print-doc kbd { font-family: 'JetBrains Mono', Menlo, Consolas, monospace; font-size: 0.84em; background: #f1efea; border: 0.5pt solid #cfc9be; border-radius: 1mm; padding: 0.2mm 1.2mm; }
+.print-doc mark { background: #fff3b0; color: inherit; padding: 0 0.6mm; border-radius: 0.8mm; }
+.print-doc sup, .print-doc sub { font-size: 0.76em; line-height: 0; }
+.print-doc u, .print-doc ins { text-decoration: underline; text-underline-offset: 1.5pt; }
+.print-doc small { font-size: 0.86em; color: #5b5852; }
 .print-doc .mermaid { margin: 2mm 0 4mm; text-align: center; break-inside: avoid; }
-.print-doc .mermaid svg { max-width: 100%; height: auto; }
+.print-doc .mermaid img { display: block; width: auto; height: auto; max-width: 100%; max-height: 200mm; margin: 0 auto; border-radius: 0; }
+.print-doc .mermaid svg { max-width: 100%; max-height: 200mm; height: auto; }
 .print-doc .katex-display { margin: 3mm 0; }
 .print-doc section.footnotes { font-size: 8.5pt; color: #5b5852; border-top: 0.5pt solid #d8d4cc; margin-top: 8mm; padding-top: 2mm; }
 ` + (brand ? brandCSS(brand) : "");
@@ -180,8 +193,55 @@ async function loadNote(id: string): Promise<{ md: string; title: string; path: 
   const byPath = new Map(all.map((n) => [n.path, n]));
   const paths = all.map((n) => n.path);
   const read = async (p: string) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; };
-  const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; };
-  const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image, view: spec => Tables.view(spec) });
+  const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id, n.path).catch(() => null) : null; };
+  const todayStr = today();
+  const en = uiLang === "en";
+  let tasksPromise: Promise<{ today: string; tasks: (NoteTask & { path: string })[] } | null> | null = null;
+  let pagesPromise: Promise<{ today: string; exclude: string[]; pages: PageEntry[] } | null> | null = null;
+  const fm = splitFrontmatterBlock(content);
+  const selfProps: Record<string, PropValue> = fm
+    ? Object.fromEntries(
+      parseFrontmatterEntries(fm.fm)
+        .filter((e): e is { kind: "prop"; prop: { key: string; type: never; value: PropValue } } => e.kind === "prop")
+        .map((e) => [e.prop.key, e.prop.value]),
+    )
+    : {};
+  const query = async (kind: QueryBlockLang, body: string): Promise<string | null> => {
+    const src = body.trim();
+    if (kind === "tasks") {
+      tasksPromise ??= api<{ today: string; tasks: (NoteTask & { path: string })[] }>("GET", "/notes/tasks?all=1").catch(() => null);
+      const data = await tasksPromise;
+      if (!data) return null;
+      const r = runTaskQuery(data.tasks, src, data.today || todayStr);
+      if (!r.tasks.length) return en ? "*(No matching tasks)*" : "*（没有符合条件的待办）*";
+      const shown = r.tasks.slice(0, 200);
+      const lines = shown.map((tk) => {
+        const mark = tk.done ? "x" : tk.cancelled ? "-" : " ";
+        const due = tk.due ? ` 📅 ${tk.due}` : "";
+        const prio = tk.priority ? ` ${PRIORITY_SIGN[tk.priority]}` : "";
+        const from = tk.path !== note.path ? ` — ${baseName(tk.path)}` : "";
+        return `- [${mark}] ${tk.text}${due}${prio}${from}`;
+      });
+      if (r.total > shown.length) {
+        lines.push(en ? `…${r.total} tasks in total, showing first ${shown.length}` : `…共 ${r.total} 条，仅展示前 ${shown.length} 条`);
+      }
+      return lines.join("\n");
+    }
+    if (kind === "pages") {
+      pagesPromise ??= api<{ today: string; exclude: string[]; pages: PageEntry[] }>("GET", "/notes/pages").catch(() => null);
+      const data = await pagesPromise;
+      if (!data) return null;
+      const r = runPageQuery(data.pages, parsePageQuery(src), {
+        today: data.today || todayStr,
+        exclude: data.exclude,
+        self: { path: note.path, props: selfProps },
+      });
+      if (!r.pages.length) return en ? "*(No matching pages)*" : "*（没有符合条件的页面）*";
+      return pageResultText(r, en ? "en" : "zh");
+    }
+    return null;
+  };
+  const md = await printableMarkdown(content, note.path, { paths, today: todayStr, read, image, view: spec => Tables.view(spec), query });
   const t = withTitle(md, note.path);
   // 设置里的品牌（读不到时照常导出，只是不加品牌）；Logo 下载成 blob 地址
   return { md: t.md, title: t.title, path: note.path, updated: note.mtime, brand:null };
@@ -218,7 +278,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
         const lang = m[2].toLowerCase(), code = m[3].replace(/\n$/, "");
         const key = `${lang}\u0000${code}`;
         if (pre.has(key)) continue;
-        if (lang === "mermaid") pre.set(key, await mermaidSvg(code).catch(() => ""));
+        if (lang === "mermaid") pre.set(key, await mermaidImageUrl(code).catch(() => ""));
         else pre.set(key, await highlight(code, lang || undefined).catch(() => ""));
       }
       if (!live) return;
@@ -235,16 +295,51 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       const lang = /language-([\w+#.-]+)/.exec(el?.props?.className ?? "")?.[1]?.toLowerCase() ?? "";
       const code = String(el?.props?.children ?? "").replace(/\n$/, "");
       const html = blocks.get(`${lang}\u0000${code}`);
-      if (lang === "mermaid" && html) return <div className="mermaid" dangerouslySetInnerHTML={{ __html: html }} />;
+      if (lang === "mermaid" && html) {
+        return <div className="mermaid"><img src={html} alt={tr("Mermaid 图")} /></div>;
+      }
       if (html) return <div className="code-wrap">{lang && <span className="code-lang">{lang}</span>}<div dangerouslySetInnerHTML={{ __html: html }} /></div>;
       return <pre>{lang && <span className="code-lang">{lang}</span>}<code>{code}</code></pre>;
     },
-    img: ({ src, alt }) => {
+    figure: ({ node: _node, children, ...rest }) => {
+      const props = rest as Record<string, unknown>;
+      const svg = typeof props["data-safe-svg"] === "string" ? props["data-safe-svg"] : null;
+      if (svg) {
+        const dims = extractSvgDimensions(svg);
+        const title = typeof props["data-title"] === "string" ? props["data-title"] : "";
+        const caption = typeof props["data-caption"] === "string" ? props["data-caption"] : "";
+        const align = typeof props["data-align"] === "string" ? (props["data-align"] as SafeAlign) : null;
+        const imgStyle = dims.fluid ? { width: "100%", height: "auto" } : undefined;
+        return (
+          <figure className="md-svg-figure" style={align ? { textAlign: align } : undefined}>
+            <img src={svgToDataUrl(svg)} alt={title || caption || tr("SVG 图")} width={dims.width ?? undefined} height={dims.height ?? undefined} style={imgStyle} />
+            {caption && <figcaption>{caption}</figcaption>}
+          </figure>
+        );
+      }
+      return <figure {...rest}>{children}</figure>;
+    },
+    span: ({ node: _node, children, ...rest }) => {
+      const props = rest as Record<string, unknown>;
+      const svg = typeof props["data-safe-svg"] === "string" ? props["data-safe-svg"] : null;
+      if (svg) {
+        const title = typeof props["data-title"] === "string" ? props["data-title"] : "";
+        return <span className="md-svg-inline"><img src={svgToDataUrl(svg)} alt={title || tr("SVG 图")} /></span>;
+      }
+      return <span {...rest}>{children}</span>;
+    },
+    details: ({ node: _node, children, ...rest }) => <details {...rest} open>{children}</details>,
+    img: ({ src, alt, width, height }) => {
       if (typeof src !== "string" || !src) return null;
       const w = /^w=(\d+)$/.exec(alt ?? "")?.[1];
-      return <img src={src} alt={w ? "" : alt ?? ""} style={w ? { width: `${Math.min(Number(w) * 0.75, 600)}pt` } : undefined} />;
+      const numW = w ? Number(w) : typeof width === "number" ? width : typeof width === "string" && /^\d+$/.test(width) ? Number(width) : null;
+      const numH = typeof height === "number" ? height : typeof height === "string" && /^\d+$/.test(height) ? Number(height) : null;
+      const style = numW || numH
+        ? { ...(numW ? { width: `${Math.min(numW * 0.75, 600)}pt` } : {}), ...(numH ? { height: `${Math.min(numH * 0.75, 700)}pt` } : {}) }
+        : undefined;
+      return <img src={src} alt={w ? "" : alt ?? ""} style={style} />;
     },
-    a: ({ href, children }) => <a href={href}>{children}</a>,
+    a: ({ href, children }) => <a href={href} rel="noopener noreferrer">{children}</a>,
   }), [blocks]);
 
   // 内容排好后（字体、图片都加载完）用 paged.js 分页
@@ -254,7 +349,11 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
     (async () => {
       const root = source.current!;
       await document.fonts.ready;
-      await Promise.all([...root.querySelectorAll("img")].map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
+      await Promise.all([...root.querySelectorAll("img")].map((img) => (
+        img.complete
+          ? img.decode?.().catch(() => {})
+          : new Promise((r) => { img.onload = img.onerror = r; })
+      )));
       const { Previewer, Chunker } = await import("pagedjs");
       // paged.js 分页前会把页面声明的每个字体都加载一遍（Noto 四套 + 中文分片，两百多个文件、十几 MB），
       // 在导出用的小容器里要几十秒。只等实际用到的字体：上面已经等过 fonts.ready，分页后再等一次页眉页脚用到的
@@ -309,10 +408,23 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
     return () => { live = false; };
   }, [state, paged]);
 
+  const goBack = () => {
+    const q = new URLSearchParams(window.location.search);
+    const org = q.get("org");
+    const space = q.get("space");
+    if (org && space) {
+      const params = new URLSearchParams({ org, space });
+      if (id) params.set("item", id);
+      location.assign(`/spaces?${params.toString()}`);
+      return;
+    }
+    location.assign(id ? `/notes/${encodeURIComponent(id)}` : "/notes");
+  };
+
   return (
     <div className="print-shell">
       <div className="print-bar">
-        <button className="btn ghost sm" onClick={() => (history.length > 1 ? history.back() : location.assign(`/notes/${id}`))}><ArrowLeft size={15} />{tr("返回")}</button>
+        <button className="btn ghost sm" onClick={goBack}><ArrowLeft size={15} />{tr("返回")}</button>
         <div className="print-bar-title">{state?.title ?? tr("导出 PDF")}</div>
         {choices.length>0 && <select className="select" style={{width:"auto",maxWidth:"32vw"}} aria-label={tr("品牌模板")}
           value={new URLSearchParams(location.search).get("brand") ?? "auto"}
@@ -324,21 +436,23 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
           }}>
           {choices.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}
         </select>}
-        <button className="btn primary sm" disabled={!paged} onClick={() => window.print()}><FileDown size={15} />{tr("存为 PDF")}</button>
+        <button className="btn primary sm" disabled={!paged} onClick={() => void shellPrint(state?.title).then((ok) => { if (!ok) window.print(); }).catch(() => window.print())}><FileDown size={15} />{tr("存为 PDF")}</button>
       </div>
       <div className="print-hint">
         {error ? <span className="error-text">{error}</span>
-          : paged ? tr("点「存为 PDF」，在打印窗口里选「存储为 PDF」（手机上在打印预览里点分享 → 存储到「文件」）。电脑上的 Chrome 请在「更多设置」里关掉「页眉和页脚」，以免多出网址。")
+          : paged ? (typeof window !== "undefined" && window.ardelvaShell?.platform === "android"
+            ? tr("点「存为 PDF」，在系统打印窗口顶部的打印机列表里选择「保存为 PDF」即可导出。")
+            : tr("点「存为 PDF」，在打印窗口里选「存储为 PDF」（手机上在打印预览里点分享 → 存储到「文件」）。电脑上的 Chrome 请在「更多设置」里关掉「页眉和页脚」，以免多出网址。"))
           : tr("正在排版…")}
       </div>
       {/* 先按普通网页排好（看不见），再交给 paged.js 分页 */}
       {state && !paged && (
         <div ref={source} className="print-doc print-source" aria-hidden>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkStyledSpans]}
+            remarkPlugins={[remarkGfm, remarkCjkAutolink, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: true }], remarkSafeHtml]}
             rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
             components={components}
-            urlTransform={(url) => (url.startsWith("blob:") ? url : defaultUrlTransform(url))}
+            urlTransform={(url) => (url.startsWith("blob:") ? url : /^data:image\//i.test(url.trim()) ? safeMediaHref(url) ?? "" : defaultUrlTransform(url))}
           >
             {state.md}
           </ReactMarkdown>

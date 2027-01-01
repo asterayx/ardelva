@@ -195,3 +195,21 @@ test("纯文本（txt）和 Markdown 一样存成笔记，原文不动；超过 
   assert.deepEqual(z.notes.sort(), ["资料/清单.md", "资料/说明.md"]);
   assert.equal(v.notes.get("资料/说明.md"), "看 [[资料/清单]]");
 });
+
+test("知识库导入多工作表后保留原件、清单和可更新的关联", async () => {
+  const { TablesService } = await import("../src/tables");
+  const { fakeSql } = await import("./memory-helpers");
+  const svc = new TablesService({sql:fakeSql(),changed:()=>{},timeZone:()=>"Asia/Shanghai",note:()=>null,findNote:()=>null,searchNotes:()=>[]});
+  svc.init();
+  const v = vault();
+  v.deps.tables!.workbook = (base,sheets)=>svc.importWorkbook(base,sheets);
+  v.deps.tables!.remove = id=>svc.deleteTable(id);
+  const data = makeXlsx([{name:"汇总",rows:[["名","金额"],["甲","=明细!B2"]]},{name:"明细",rows:[["名","金额"],["甲",25]]}],"业务");
+  const result = await importDocuments("业务.xlsx",data,"",v.deps);
+  assert.equal(result.tables.length,2);
+  assert.deepEqual(v.files.get(result.files[0])!.data,data);
+  assert.match(result.warnings[0].reason,/已转换 1 个公式/);
+  const [summary,detail] = result.tables;
+  svc.updateRow(detail.id,svc.rowsOf(detail.id)[0].id,{"金额":42});
+  assert.equal(svc.query(summary.id,{}).rows[0].values[svc.get(summary.id)!.columns[1].id],42);
+});

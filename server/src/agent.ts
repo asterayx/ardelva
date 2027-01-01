@@ -1,3 +1,7 @@
+import { exportCopy } from "./apps/sharing";
+import { searchLeads } from "./apps/search";
+import { appRequest } from "./apps/request";
+import { LightApps, AppError, appPrompt } from "./apps";
 import { serviceCategory } from "./protocol";
 import { geocode, isServerMaps, placeLine } from "./tools/maps";
 import { linkedCredential } from "./personalConnections";
@@ -9,7 +13,7 @@ import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
 import { CompanySearch } from "./org/assistantSearch";
 import { compareEvidence, comparisonRequest } from "./rag/compare";
-import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange } from "./tables/replica";
+import { applyReplicaUpload, type UploadBatch, tablePage, type Change as TableChange, type ReplicaRowEvent } from "./tables/replica";
 import { TableError as ReplicaError } from "./tables/engine";
 import { localNoteTools, localFolderTools } from "./notes/tools";
 import { historyDependencies } from "./org/historyAccess";
@@ -20,36 +24,56 @@ import { demoRead, demoAIRequest, isDemoVisitor, demoPersonalSync } from "./org/
 import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
+import { localAI, serverEndpoint } from "./localModels";
+import { probeDefault } from "./probeDefaults";
+import { serverDefaults, roleOf, type Role, type Plan } from "./serverDefaults";
+import { localEditError } from "./localPolicy";
 import { modelCatalog } from "./llm/catalog";
 import { EFFORT_CHOICES } from "./llm/effort";
 import { managedServices } from "./org/deployment";
 import type { ShareView } from "./shareContent";
 import { sha256 } from "./oidc";
 import { Shares, openShare, validShareKey } from "./shares";
+import { Sites } from "./sites";
+import { isSiteKind } from "./siteContent";
 import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
-import { DurableObject } from "cloudflare:workers";
-import { connect } from "cloudflare:sockets";
-import { assertPublicHost, configureNetGuard } from "./netguard";
+import { DurableObject, socketPair, upgrade } from "./platform/objects";
+import { connect, speechFetch } from "./platform/network";
+import { assertMailConnectAllowed, assertPublicResolvedHost, configureNetGuard } from "./netguard";
+import { checkOrigin } from "./originCheck";
 
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
 const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
-import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
+import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, ScheduledTask, UserConfig } from "./types";
 import { activeService } from "./tools/util";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
-import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
+import { defaultProvider, defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
-import { SecretBox, sendPush, pushConfigured } from "./secure";
-import { completeText } from "./llm";
+import { SecretBox } from "./secure";
+import {
+  anyPushConfigured,
+  dispatchPushBatch,
+  normalizePushChannel,
+  normalizePushPlatform,
+  validateDeviceToken,
+  type MultiPushConfig,
+  type PushDevice,
+  type PushKind,
+} from "./push";
+import { completeText, LLMError } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
+import { runStats, summarySince } from "./runStats";
+import { statsPeriod } from "./calendar/time";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, isTestSession, type Profile } from "./sessions";
 import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
-import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
+import type { ApprovalBody, DeviceInfo, HelloAck, MCPServer, SandboxStats, ToolResultBody } from "./protocol";
+import { MCPClient } from "./tools/mcp";
 import { chatDocumentKey, processChatAttachment } from "./attach/chat";
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
@@ -60,33 +84,38 @@ import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjson
 import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
-import { assertPublicURL, safeFetch } from "./netguard";
+import { assertPublicURL } from "./netguard";
 import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
-import { pinFolderSettings } from "./notes/lang";
+import { langFromAcceptLanguage, pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
 import { autoUsable, selectBrand, type BrandSource, type PublishedBrand } from "./notes/brandChoice";
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand, type LogoRef } from "./notes/brand";
-import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
-import { TablesService } from "./tables";
+import { DEFAULT_AUDIO_IMPORT_MB, MeetingService, type CallNotesJob, type CallNotesResult } from "./meetings";
+import { hydrateQuote, refreshQuote } from "./tables/rates";
+import { usesQuote } from "./tables/special";
+import { TablesService, localTableTools } from "./tables";
 import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
+import { parseAllowlist, parseOutboundMode } from "./mail/campaigns";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
-import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
+import { hasLocalizableMessageKey, langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
 import { publicMessage } from "./limits";
 import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
 import { Membership } from "./org/membership";
-import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
+import { KNOWLEDGE_ID, ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
+import { imRoomStub, orgHubStub } from "./im/stubs";
+import type { AssistantInboxItem, FreeBusySlot } from "./im/types";
 
 const createOpusDecoder = opusFactory(opusModule);
 
@@ -102,13 +131,45 @@ const IDENTITY_VERIFIED = new Set(["/internal/session", "/internal/auth-code", "
 
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
+  private lightApps(signal=new AbortController().signal) {
+    return new LightApps({
+      sql: this.ctx.storage.sql,
+      tables: () => this.tables,
+      messages: id => this.store.conversation(id) ? this.store.messages(id) : [],
+      complete: (system, user, sig) => {
+        const combined = sig ? AbortSignal.any([signal, sig]) : signal;
+        return complete(this.assistDeps(), { system, user, label: "轻应用", effort: "low" }, () => undefined, combined);
+      },
+    });
+  }
   private shareService?: Shares;
   private get shares() {
     return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes, this.ctx.storage,
       () => this.demoPersonalAccount, () => this.caller(),
-      source => this.localLibrary ? null : this.tables.shareContent(source));
+      source => this.localLibrary ? null : this.tables.shareContent(source),
+      source => {
+        if(this.localLibrary)return null;
+        const saved=this.lightApps().latest(source);
+        if(!saved)return null;
+        const app=exportCopy(saved);
+        return {title:app.definition.name,blocks:[],app};
+      });
+  }
+  private siteService?: Sites;
+  private get sites() {
+    return this.siteService ??= new Sites(
+      this.ctx.storage.sql,
+      this.env,
+      this.userId,
+      this.ctx.id.toString(),
+      () => this.notes,
+      this.ctx.storage,
+      () => this.demoPersonalAccount,
+      () => this.caller(),
+    );
   }
   private store: Store;
+  private readonly plan?: Plan;
   private apiLog: ApiLog;
   private sessions: Sessions;
   private box: SecretBox;
@@ -143,11 +204,19 @@ export class UserAgent extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     configureNetGuard(env);
-    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
+    this.plan = serverDefaults(env);
+    this.store = new Store(ctx.storage.sql, { plan:this.plan, defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: this.plan ? undefined : defaultModelsFromEnv(env), localAI: localAI(env) });
     this.store.init();
     // A previously managed account may still have an on-disk overlay.
     if (!managedServices(env) && !isDemoVisitor(env,this.store.getKV("userId") ?? "") && this.store.overlay()) {
       this.store.setOverlay(null);
+      this.store.bumpConfigRev();
+    }
+    // Drop any pre-upgrade personal overlay for the curated library before it can be used.
+    const cached = this.store.overlay();
+    if (cached?.orgs.some(o => o.id === KNOWLEDGE_ID)) {
+      const orgs = cached.orgs.filter(o => o.id !== KNOWLEDGE_ID);
+      this.store.setOverlay(orgs.length ? {orgs} : null);
       this.store.bumpConfigRev();
     }
     this.membership = new Membership(env, this.store, () => this.userId, () => this.caller(), () => this.configChanged());
@@ -161,6 +230,52 @@ export class UserAgent extends DurableObject<Env> {
     this.freshAccount = !this.userId;
     this.sessions = new Sessions(ctx.storage.sql, () => this.userId, sessionIdleDays(env));
     this.sessions.init();
+    ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_inbox (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        from_user_id TEXT NOT NULL,
+        from_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        due TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        note_id TEXT,
+        dedup_key TEXT,
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS assistant_inbox_status_created ON assistant_inbox(status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS assistant_inbox_todos (
+        inbox_id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_revoke_outbox (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        org_id TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_revoke_outbox_next ON session_revoke_outbox(next_at);
+    `);
+    for (const col of [
+      "ALTER TABLE assistant_inbox ADD COLUMN dedup_key TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN processing_at INTEGER",
+      "ALTER TABLE assistant_inbox ADD COLUMN claim_token TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN source_msg_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN source_run_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN bot_actor_id TEXT",
+      "ALTER TABLE assistant_inbox ADD COLUMN audience_json TEXT",
+    ]) {
+      try { this.ctx.storage.sql.exec(col); } catch {}
+    }
+    this.ctx.storage.sql.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS assistant_inbox_dedup ON assistant_inbox(dedup_key) WHERE dedup_key IS NOT NULL",
+    );
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
       experimentalQwenIndex: env.MRAG_QWEN_INDEX === "on",
@@ -199,6 +314,10 @@ export class UserAgent extends DurableObject<Env> {
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
       saveFile: (b, f, m) => this.saveFile(b, f, m),
+      discardOutputs: files => {
+        const owned = files.filter(f => f.remoteKey === `u/${this.userId}/files/${f.id}/${f.filename}`);
+        if (owned.length) this.ctx.waitUntil(this.deleteBlobs([newMessage("tool", { files: owned })]));
+      },
       readBlob: (k) => this.readBlob(k),
       docDeps: () => this.attachmentDeps(),
       emit: (ev, persist) => this.emit(ev, persist),
@@ -206,6 +325,8 @@ export class UserAgent extends DurableObject<Env> {
       isOnline: (id) => this.ctx.getWebSockets(`s:${id}`).length > 0,
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
+      devicePlatform: (id) => this.sessions.get(id)?.platform ?? null,
+      deviceCapabilities: (id) => this.sessions.get(id)?.capabilities ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       companyTools: () => [...this.companySkills.tools(), ...this.companySearch.tools()],
@@ -215,10 +336,10 @@ export class UserAgent extends DurableObject<Env> {
         ...(this.localLibrary
           ? (run.localLibraryId ? localNoteTools(this.getNotes.tools()) : [])
           : this.getNotes.tools()),
-        ...(this.localLibrary ? [] : this.getTables.tools()),
+        ...(this.localLibrary ? (run.localLibraryId ? localTableTools() : []) : this.getTables.tools()),
         ...(this.getNotes.existing() ? this.skills.tools() : []),
         ...this.calendar.tools(), ...(this.getMail.existing()?.tools() ?? []),
-        ...(this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
+        ...(this.localLibrary || this.demoVisitor || restricted(this.store.overlay()) ? [] : this.getMail.existing()?.campaigns.tools() ?? []),
       ],
       skillsSection: async convId => (this.getNotes.existing() ? this.skills.section(this.lang) : "") + await this.companySkills.section(convId),
       beforeServerTool: (convId,name) => this.companySkills.beforeTool(convId,name),
@@ -236,7 +357,7 @@ export class UserAgent extends DurableObject<Env> {
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         this.reportUsage(run.logId);
-        if (run.trigger !== "scheduled") return;
+        if (run.trigger !== "scheduled" && run.trigger !== "manual") return;
         const t = this.tasks.finished(run.convId, status);
         if (t?.notify) {
           const body = status === "ok" ? (lastText.slice(0, 150) || tr(this.lang, "已完成")) : tr(this.lang, "这次没有完成，点开查看");
@@ -262,10 +383,12 @@ export class UserAgent extends DurableObject<Env> {
       // Conservative dependency token also covers titles of related notes and formulas.
       viewVersion: () => `${this.tables.seq()}:${this.notes.seq()}`,
       importTables: {
+        workbook: (base, sheets) => this.tables.importWorkbook(base, sheets),
         create: (name, rows) => this.tables.importNew(name, rows, "", true),
         remove: (id) => this.tables.deleteTable(id),
       },
       sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
       changed: (seq) => {
@@ -307,7 +430,10 @@ export class UserAgent extends DurableObject<Env> {
     }), () => ctx.storage.sql.exec("PRAGMA table_info(notes)").toArray().length > 0);
     // 表格（结构化数据）：关联列可以指向笔记
     this.getTables = lazyToolService(() => new TablesService({
+      atomic: work => ctx.storage.transactionSync(work),
+      journal: true,
       sql: ctx.storage.sql,
+      doAddress: ctx.id.toString(),
       removedTable: id => this.getMail.existing()?.campaigns.pauseTable(id),
       removedView: source => {
         for (const revoke of this.shares.removeLive(source)) {
@@ -331,6 +457,14 @@ export class UserAgent extends DurableObject<Env> {
         return hits.filter((n) => n.kind === "md").map((n) => ({ id: n.id, title: n.title || n.path.replace(/\.md$/i, "").split("/").pop()!, path: n.path }));
       },
       readBlob: (k) => this.readBlob(k),
+      onAutomationNotify: (ev) => this.emit({ type: "table_automation_notify", ...ev }, false),
+      onRowAddedAi: (ev) => {
+        this.ctx.waitUntil(
+          this.tables.runAutoOnAddAi(ev.tableId, ev.colId, ev.rowIds).catch((e) => {
+            console.error("tables autoOnAdd ai", ev.tableId, ev.colId, e);
+          }),
+        );
+      },
       lang: () => this.lang,
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(tbl_tables)").toArray().length > 0);
@@ -353,11 +487,12 @@ export class UserAgent extends DurableObject<Env> {
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/meetings/`,
       notes: this.notes,
+      localLibrary: () => this.localLibrary,
       settings: () => noteSettings(this.store.config().settings),
       timeZone: () => this.timeZone(),
-      transcribe: (audio, type, hints, signal) => {
+      transcribe: (audio, type, hints, signal, context) => {
         const deps = this.assistDeps();
-        return transcribe({ ...deps, speechFixes: () => [], speechHints: () => [...hints.filter(Boolean), ...deps.speechHints()] }, audio, type, null, signal);
+        return transcribe({ ...deps, speechFixes: () => [], speechHints: () => [...hints.filter(Boolean), ...deps.speechHints()] }, audio, type, null, signal, context);
       },
       speechFixes: () => this.memory.allSpeechFixes(),
       complete: (system, user, emit, signal, onReasoning) => complete(this.assistDeps(), { system, user, label: "会议纪要", effort: "medium", onReasoning }, emit, signal),
@@ -369,6 +504,8 @@ export class UserAgent extends DurableObject<Env> {
       } : null,
       maxAudioMB: () => Math.max(1, Number(env.MAX_AUDIO_IMPORT_MB) || DEFAULT_AUDIO_IMPORT_MB),
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
+      defer: (p) => { this.ctx.waitUntil(p); },
+      callReady: (job, result) => this.shareCallNotes(job, result),
       changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
       notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },
     }), () => ctx.storage.sql.exec("PRAGMA table_info(meetings)").toArray().length > 0);
@@ -394,18 +531,40 @@ export class UserAgent extends DurableObject<Env> {
       },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
       lang: () => this.lang,
-      pushReachable: () => pushConfigured({
-        key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC,
-      }) && this.store.devices().length > 0,
+      pushReachable: () => anyPushConfigured(this.pushConfig()) && this.store.devices().some((d) => d.channel !== "selfhost"),
     }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
     this.getMail = lazyService(() => new MailService({
       sourceAvailable: id => !this.localLibrary && !!this.tables.get(id),
+      outboundMode: () => parseOutboundMode(env.MAIL_OUTBOUND_MODE),
+      allowlist: () => parseAllowlist(env.MAIL_ALLOWLIST_DOMAINS),
+      requireChannelGate: true,
+      readTableRows: (tableId, rowIds, tableSeq) => {
+        if (this.localLibrary) return null;
+        if (tableSeq !== undefined && !this.tables.matchesTableRows(tableId, rowIds, tableSeq)) return null;
+        const meta = this.tables.get(tableId);
+        if (!meta) return null;
+        const queried = this.tables.query(tableId, { ids: rowIds, limit: Math.min(1000, Math.max(1, rowIds.length)) });
+        const byId = new Map(queried.rows.map((r) => [r.id, r]));
+        const ordered = rowIds.map((rid) => byId.get(rid)).filter((r): r is NonNullable<typeof r> => !!r);
+        return { rows: ordered.map((r) => ({ id: r.id, values: r.values })), seq: this.tables.seq() };
+      },
+      readNote: (noteId, noteRev) => {
+        if (this.localLibrary) return null;
+        const n = this.notes.find({ id: noteId });
+        if (!n || n.deleted || n.kind !== "md") return null;
+        if (noteRev !== undefined && n.rev !== noteRev) return null;
+        return { id: n.id, rev: n.rev, path: n.path, content: n.content ?? "" };
+      },
       outboundBox: this.box,
       atomic: f => ctx.storage.transactionSync(f),
       sql: ctx.storage.sql,
       notes: this.notes,
-      // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
-      connect: (host, port, tls) => { assertPublicHost(host); return connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }); },
+      // IMAP / SMTP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持，连接前校验端口与 DNS 解析结果）
+      connect: async (host, port, tls) => {
+        assertMailConnectAllowed(host, port, env);
+        await assertPublicResolvedHost(host);
+        return connect({ hostname: host, port }, { secureTransport: tls === "starttls" ? "starttls" : tls ? "on" : "off", allowHalfOpen: false });
+      },
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
@@ -418,7 +577,7 @@ export class UserAgent extends DurableObject<Env> {
       store: this.store,
       timeZone: () => this.timeZone(),
       emit: (ev) => this.emit(ev),
-      fire: (t) => this.fireTask(t),
+      fire: (t, trigger) => this.fireTask(t, trigger),
       reschedule: () => { this.ctx.waitUntil(this.rescheduleAlarm()); },
     });
     // 重启后如果还有没跑完的任务，安排 alarm 接着跑
@@ -481,6 +640,8 @@ export class UserAgent extends DurableObject<Env> {
   private async secret(key: string): Promise<string> {
     const managed = await this.membership.secret(key);
     if (managed != null) return managed;
+    const deployed = this.serverKey(key);
+    if (deployed !== undefined) return deployed;
     const raw = this.store.secretRaw(key);
     if (raw) return this.box.open(raw);
     if (restricted(this.store.overlay())) return "";
@@ -521,20 +682,28 @@ export class UserAgent extends DurableObject<Env> {
     if (bytes === null) return fail("内容过长", 413);
     const b = bytes ? await new Response(bytes).json<any>().catch(() => ({})) : {};
     const done = async (r: { org?: OrgSummary }) => {
-      if (r.org && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
+      if (r.org && r.org.id !== KNOWLEDGE_ID && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
     };
     if (seg.length === 1 && m === "GET") {
       const r = await call(directoryStub(this.env), "/internal/me", { user });
       const cached = this.store.overlay()?.orgs ?? [];
-      if (r.orgs.length !== cached.length || r.orgs.some((o: OrgSummary) =>
+      const personal = r.orgs.filter((o: OrgSummary) => o.id !== KNOWLEDGE_ID);
+      if (personal.length !== cached.length || personal.some((o: OrgSummary) =>
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
-    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example }));
+    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example, knowledge: b.knowledge === true }));
+    if (seg.length === 2 && seg[1] === "identity" && m === "POST") {
+      const [orgId, token, extra] = b.code ? String(b.code).split(".") : [String(b.orgId ?? "")];
+      if (!ORG_ID.test(orgId) || extra !== undefined || (b.code && !token)) return fail("邀请无效",400);
+      return json(await call(orgStub(this.env, orgId), "/internal/identity", {
+        user, token, inviteId: b.inviteId, origin:url.origin, kind:b.kind,
+      }));
+    }
     if (seg.length === 2 && (seg[1] === "accept" || seg[1] === "decline") && m === "POST") {
       if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
-      return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, decline: seg[1] === "decline" }));
+      return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, proof:b.proof, decline: seg[1] === "decline" }));
     }
     // 邀请链接：<组织ID>.<令牌>
     if (seg.length === 2 && (seg[1] === "link" || seg[1] === "join")) {
@@ -543,7 +712,7 @@ export class UserAgent extends DurableObject<Env> {
       const orgId = code.slice(0, i), token = code.slice(i + 1);
       if (i < 0 || !ORG_ID.test(orgId) || !token) return fail("邀请链接无效或已过期", 404);
       if (seg[1] === "link" && m === "GET") return json(await call(orgStub(this.env, orgId), "/internal/link-info", { token, userId: this.userId }));
-      if (seg[1] === "join" && m === "POST") return done(await call(orgStub(this.env, orgId), "/internal/join-link", { user, token }));
+      if (seg[1] === "join" && m === "POST") return done(await call(orgStub(this.env, orgId), "/internal/join-link", { user, token, proof:b.proof }));
     }
     return fail("接口不存在", 404);
   }
@@ -562,6 +731,8 @@ export class UserAgent extends DurableObject<Env> {
         {userId:this.userId,key,rev:entry.configRev,demoReader:this.demoVisitor})).value;
       current();
       if (!personal) throw new InternalError("组织密钥无效",403);
+      const deployed=this.serverKey(key);
+      if (deployed!==undefined) return deployed;
       const raw=this.store.secretRaw(key);
       const linked=!raw && linkedCredential(personal,key);
       return this.box.open(linked ? this.store.secretRaw(linked) : raw);
@@ -739,7 +910,7 @@ export class UserAgent extends DurableObject<Env> {
     }
     const historyRoute = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/knowledge-history$/.exec(url.pathname);
     if (historyRoute && req.method === "GET") {
-      if (this.env.ORG_SINGLE !== "on") return fail("未启用企业检索",404);
+      if (this.env.ORG_SINGLE !== "on" && orgId !== KNOWLEDGE_ID) return fail("未启用企业检索",404);
       const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before) || before < 0) return fail("无效请求");
       const page = new KnowledgeHistory(this.ctx.storage.sql).list(orgId,historyRoute[1],before);
@@ -756,7 +927,7 @@ export class UserAgent extends DurableObject<Env> {
     // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆或工具。
     const ask = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(?:ask|analyze|synthesize|knowledge)\/([0-9a-f-]+)$/.exec(url.pathname);
     const knowledge=url.pathname.includes("/knowledge/");
-    if(ask && knowledge && this.env.ORG_SINGLE!=="on")return fail("未启用企业检索",404);
+    if(ask && knowledge && this.env.ORG_SINGLE!=="on" && orgId!==KNOWLEDGE_ID)return fail("未启用企业检索",404);
     const synthesis = url.pathname.includes("/synthesize/");
     const analysis = synthesis || url.pathname.includes("/analyze/");
     const source = synthesis ? "evidence" : analysis ? "summary" : "context";
@@ -782,6 +953,7 @@ export class UserAgent extends DurableObject<Env> {
           try{target=assertPublicURL(writing.url)}catch{return fail("请提供公开的 HTTP 或 HTTPS 网址")}
           if(target.username||target.password)return fail("请移除网址中的登录信息");
           const extract=routes.extract;
+          if (orgId===KNOWLEDGE_ID && !extract) return fail("组织服务不可用",403);
           const signal=req.signal;
           const verify=async()=>{
             const fresh=await stub.fetch(endpoint(source),{method:"POST",headers,body,signal});
@@ -820,7 +992,7 @@ export class UserAgent extends DurableObject<Env> {
       const prior = saved?.context;
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
         return fail("对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。",409);
-      const ticket = !personal && this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
+      const ticket = !personal && (this.env.ORG_SINGLE==="on" || orgId===KNOWLEDGE_ID) ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
       }) : null;
@@ -1001,6 +1173,23 @@ export class UserAgent extends DurableObject<Env> {
     return completeText(p, await this.secret(`provider.${p.id}`), system, user, signal);
   }
 
+  private serverKey(key: string): string | undefined {
+    const ai = localAI(this.env);
+    if (!ai && !this.plan) return;
+    const [kind,id] = key.split(".");
+    if (!id || key !== kind+"."+id) return;
+    const c = this.store.personalConfig();
+    const list = kind === "provider" ? c.providers : kind === "service" ? c.services : [];
+    const item = list.find(x=>x.id===id);
+    if (item?.serverDefault && this.plan) return this.plan.keys[roleOf(item) as Role] ?? "";
+    if (item && serverEndpoint(ai,item.baseURL)) return "";
+  }
+
+  private canProbeDefaults() {
+    return !!this.plan && !!this.userId && !restricted(this.store.overlay()) &&
+      (this.env.SERVER_DEFAULT_ADMINS ?? "").split(",").some(id=>id.trim()===this.userId);
+  }
+
   /// 密钥只能写：给出的键覆盖，空字符串删除
   private async saveSecrets(secrets?: Record<string, string>) {
     for (const [k, v] of Object.entries(secrets ?? {})) {
@@ -1027,44 +1216,162 @@ export class UserAgent extends DurableObject<Env> {
     return pickDevice(cands, tool, origin, (id) => this.ctx.getWebSockets(`s:${id}`).length > 0);
   }
 
+  private pushConfig(): MultiPushConfig {
+    return {
+      apns: {
+        key: this.env.APNS_KEY,
+        keyId: this.env.APNS_KEY_ID,
+        teamId: this.env.APNS_TEAM_ID,
+        topic: this.env.APNS_TOPIC,
+        voipTopic: this.env.APNS_VOIP_TOPIC,
+      },
+      fcm: {
+        projectId: this.env.FCM_PROJECT_ID,
+        clientEmail: this.env.FCM_CLIENT_EMAIL,
+        privateKey: this.env.FCM_PRIVATE_KEY,
+      },
+    };
+  }
+
+  private async dispatchToDevices(
+    targets: (PushDevice & { updated?: number; regVersion?: number })[],
+    kind: PushKind,
+    title: string,
+    body: string,
+    extra: Record<string, unknown>,
+    ttlSec?: number,
+  ) {
+    const cfg = this.pushConfig();
+    if (!targets.length || !anyPushConfigured(cfg)) return;
+    const invalid = await dispatchPushBatch(cfg, targets, { kind, title, body, extra, ttlSec });
+    for (const token of invalid) {
+      const match = targets.find((d) => d.token === token);
+      this.store.removeDevice(token, {
+        sessionId: match?.sessionId,
+        channel: match?.channel,
+        regVersion: match?.regVersion,
+        maxUpdated: match?.updated,
+      });
+    }
+  }
+
   private async push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key) return;
     const all = this.store.devices();
     // 指定了设备：只推给它；它没有登记推送时推给所有设备
     const targets = deviceId && all.some((d) => d.sessionId === deviceId) ? all.filter((d) => d.sessionId === deviceId) : all;
-    for (const d of targets) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { convId, kind });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    await this.dispatchToDevices(targets, kind, title, body, { convId, kind });
   }
 
   /// 推送一条和笔记有关的通知（紧急邮件）：所有登记了推送的设备，点开打开那篇笔记
   private async pushNote(title: string, body: string, notePath: string) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key) return;
-    for (const d of this.store.devices()) {
-      try {
-        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
-    }
+    await this.dispatchToDevices(this.store.devices(), "note", title, body, { kind: "note", notePath });
   }
 
   /// 导出 PDF 完成或失败：发起导出的设备不在线（App 在后台、网页关了）时推送给它，点开打开那篇笔记
   private async pushPdf(job: PdfExport, sid: string | null) {
-    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
-    if (!cfg.key || !sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
+    if (!sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
     const title = this.trError(job.status === "done" ? "PDF 已生成" : "PDF 没有生成");
     const body = job.status === "done" ? job.title : `${job.title}：${this.trError(job.error ?? "")}`;
-    for (const d of this.store.devices().filter((x) => x.sessionId === sid)) {
+    const targets = this.store.devices().filter((x) => x.sessionId === sid);
+    await this.dispatchToDevices(targets, "note", title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
+  }
+
+  /// 团队 IM / Huddle 离线推送：投递前复核组织与频道成员资格（P0-03 查询失败一律 fail-closed 不发正文），按设备通道路由
+  private async pushIm(
+    orgId: string,
+    channelId: string,
+    title: string,
+    body: string,
+    opts?: {
+      kind?: "im" | "call_invite" | "call_handled";
+      meetingId?: string;
+      callKind?: string;
+      callerName?: string;
+      reason?: string;
+      expiresAt?: number;
+      excludeSessionId?: string;
+    },
+  ) {
+    const kind = opts?.kind ?? "im";
+    // P0-03：异步投递含消息正文或来电邀请前，必须向权威 Org / ImRoom 复核收件人仍具访问权；查询失败绝不发送正文
+    if (kind !== "call_handled") {
+      if (!this.userId || !this.env.ORG) return;
+      if (kind === "call_invite" && typeof opts?.expiresAt === "number" && opts.expiresAt <= Date.now()) return;
       try {
-        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
-        if (!ok) this.store.removeDevice(d.token);
-      } catch (e) { console.error("push failed", e); }
+        const access = await call<{ active?: boolean; members?: Record<string, { status?: string }> }>(
+          orgStub(this.env, orgId),
+          "/internal/im-access",
+          { userId: this.userId },
+        );
+        if (!access?.active || access.members?.[this.userId]?.status !== "active") return;
+      } catch (e) {
+        console.error("[agent] pushIm org auth recheck failed, suppressing push", e);
+        return;
+      }
+      if (this.env.IM_ROOM) {
+        try {
+          const check = await call<{ member?: boolean }>(
+            imRoomStub(this.env, orgId, channelId),
+            "/internal/check-member",
+            { userId: this.userId },
+          );
+          if (!check?.member) return;
+        } catch (e) {
+          console.error("[agent] pushIm room membership recheck failed, suppressing push", e);
+          return;
+        }
+      }
     }
+    const path = `/team/${encodeURIComponent(orgId)}/c/${encodeURIComponent(channelId)}`;
+    const extra: Record<string, unknown> = {
+      kind,
+      orgId,
+      channelId,
+      convId: `im:${channelId}`,
+      path,
+      ...(opts?.meetingId ? { meetingId: opts.meetingId } : {}),
+      ...(opts?.callKind ? { callKind: opts.callKind } : {}),
+      ...(opts?.callerName ? { callerName: opts.callerName } : {}),
+      ...(opts?.reason ? { reason: opts.reason } : {}),
+    };
+    const ttlSec = kind === "call_invite"
+      ? (opts?.expiresAt ? Math.max(10, Math.min(60, Math.ceil((opts.expiresAt - Date.now()) / 1000))) : 45)
+      : kind === "call_handled" ? 15 : undefined;
+    const excludeFamily = opts?.excludeSessionId ? this.sessions.sessionFamilyId(opts.excludeSessionId) : "";
+    const devices = opts?.excludeSessionId
+      ? this.store.devices().filter((d) => {
+          if (!d.sessionId) return true;
+          return d.sessionId !== opts.excludeSessionId
+            && (!excludeFamily || this.sessions.sessionFamilyId(d.sessionId) !== excludeFamily);
+        })
+      : this.store.devices();
+    await this.dispatchToDevices(devices, kind, title, body, extra, ttlSec);
+  }
+
+  /** R3-P1-03：助理待确认审批箱专用离线推送——按审批条目所有权与组织在职资格校验，不要求主人本人是原私聊房间成员，落地直达审批箱 */
+  private async pushAssistantInbox(orgId: string, inboxId: string, title: string, body: string) {
+    if (!this.accountConfirmed() || !orgId || !inboxId || !this.userId) return;
+    if (!this.store.devices().length) return;
+    const exists = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM assistant_inbox WHERE id = ? AND org_id = ?", inboxId, orgId)
+      .toArray()[0];
+    if (!exists) return;
+    if (this.env.ORG) {
+      const orgAccess = await call<{ active?: boolean }>(
+        orgStub(this.env, orgId),
+        "/internal/im-access",
+        { userId: this.userId },
+      ).catch(() => null);
+      if (!orgAccess?.active) return;
+    }
+    const path = `/team/${encodeURIComponent(orgId)}/contacts?inbox=${encodeURIComponent(inboxId)}`;
+    const extra: Record<string, string> = {
+      kind: "assistant_inbox",
+      orgId,
+      inboxId,
+      path,
+    };
+    await this.dispatchToDevices(this.store.devices(), "im", title, body, extra);
   }
 
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
@@ -1152,14 +1459,14 @@ export class UserAgent extends DurableObject<Env> {
     if (cur == null || next < cur) await this.ctx.storage.setAlarm(Math.max(next, Date.now()));
   }
 
-  /// 定时任务到点：以用户身份把 prompt 发到任务对话
-  private fireTask(t: ScheduledTask): boolean {
+  /// 定时任务到点或手动触发：以用户身份把 prompt 发到任务对话
+  private fireTask(t: ScheduledTask, trigger: "scheduled" | "manual" = "scheduled"): boolean {
     if (this.store.run(t.convId)) return false;
     if (!this.store.conversation(t.convId)) {
       const c = this.store.createConversation(t.convId, `⏰ ${t.title}`);
       this.emit({ type: "conversation", conversation: c });
     }
-    const r = this.runner.start(t.convId, newMessage("user", { text: t.prompt }), "scheduled");
+    const r = this.runner.start(t.convId, newMessage("user", { text: t.prompt }), trigger);
     return !("error" in r);
   }
 
@@ -1180,6 +1487,20 @@ export class UserAgent extends DurableObject<Env> {
     }
     return this.confirmed;
   }
+  /// 新账号：在写任何内容（手帐、默认文件夹、模板）之前，按这台设备的语言定下账号语言。
+  /// 只做一次；用户自己选过的不改，老账号没有这个标记也不受影响
+  private chooseLanguage(req: Request) {
+    if (this.demoVisitor) return;
+    const c = this.store.config();
+    if (!this.store.getKV("language.pending")) return;
+    const lang = langFromAcceptLanguage(req.headers.get("accept-language"));
+    if (!lang) return;
+    this.store.deleteKV("language.pending");
+    if (c.settings.language) return;
+    this.store.setConfig({ ...c, settings: { ...c.settings, language: lang } });
+    this.store.bumpConfigRev();
+  }
+
   private confirmAccount() {
     if (this.confirmed || !this.userId) return;
     this.confirmed = true;
@@ -1206,7 +1527,8 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
-    if (this.demoVisitor) for (const sid of this.sessions.expired()) this.revokeSession(sid);
+    this.revokeExpiredSessions();
+    await this.flushSessionRevokeOutbox().catch((e) => console.error("session revoke outbox", e));
     if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
     // 身份没有验证过的账号（旧版本里由未验证的请求留下的）不加入目录和默认组织
     try { if (this.accountConfirmed()) await this.membership.ensure(); } catch {
@@ -1239,6 +1561,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.getMail.existing()?.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.getNotes.existing()?.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.getTables.existing()?.purgeExpired(); } catch (e) { console.error("tables trash", e); }
+      try { this.getTables.existing()?.runDateAutomations(); } catch (e) { console.error("tables date automations", e); }
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
@@ -1275,8 +1598,9 @@ export class UserAgent extends DurableObject<Env> {
       const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
       const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
+      const nextSessionRevoke = this.nextSessionRevokeAt();
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.demoVisitor ? this.sessions.nextExpiry() ?? Infinity : Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.runner.nextWaitExpiry() ?? Infinity, this.sessions.nextAnyExpiry() ?? Infinity, nextSessionRevoke ?? Infinity, this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, reminderAt, nextMeeting ?? Infinity, nextMail ?? Infinity, nextSend ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -1287,7 +1611,7 @@ export class UserAgent extends DurableObject<Env> {
 
   /// 删除对话：中断任务，删消息、附件和生成的文件，忘掉从它提取的记忆，通知各端
   private removeConversation(id: string) {
-    this.runner.cancel(id);
+    this.runner.cancel(id, true);
     const msgs = [...this.store.messages(id), ...this.store.queued(id)];
     this.store.deleteConversation(id);
     this.ctx.waitUntil(this.deleteBlobs(msgs));
@@ -1365,12 +1689,10 @@ export class UserAgent extends DurableObject<Env> {
   private sandboxStats(days: number): SandboxStats {
     const tz = this.timeZone();
     const n = Math.min(Math.max(Math.round(days) || 7, 1), 30);
-    const today = localParts(Date.now(), tz);
-    const dates: string[] = [];
-    for (let k = n - 1; k >= 0; k--) dates.push(new Date(Date.UTC(today.y, today.m - 1, today.d - k)).toISOString().slice(0, 10));
+    const { dates, since } = statsPeriod(n, tz);
     const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
     const byDay = new Map(dates.map((d) => [d, { date: d, runs: 0, totalMs: 0 }]));
-    const calls = this.apiLog.list({ since: Date.now() - (n + 1) * 86400_000, kind: "sandbox", limit: 10000 })
+    const calls = this.apiLog.list({ since, kind: "sandbox", limit: 10000 })
       .filter((c) => byDay.has(keyOf(c.ts)));
     let totalMs = 0, maxMs = 0, errors = 0, cold = 0, coldMs = 0;
     for (const c of calls) {
@@ -1389,59 +1711,6 @@ export class UserAgent extends DurableObject<Env> {
         ts: c.ts, durationMs: c.durationMs, prepMs: c.ttfbMs, cold: c.note === "冷启动" ? true : c.note === "热启动" ? false : null,
         ok: c.ok, status: c.status, error: c.error, purpose: c.path === "/attachment" ? "attachment" as const : "run_python" as const,
       })),
-    };
-  }
-
-  private stats(days: number) {
-    const tz = this.timeZone();
-    const n = Math.min(Math.max(Math.round(days) || 7, 1), 90);
-    const today = localParts(Date.now(), tz);
-    const dates: string[] = [];
-    for (let k = n - 1; k >= 0; k--) {
-      const d = new Date(Date.UTC(today.y, today.m - 1, today.d - k));
-      dates.push(d.toISOString().slice(0, 10));
-    }
-    const since = Date.now() - (n + 1) * 86400_000;
-    const logs = this.store.runLogs({ since, limit: 5000 }).filter((l) => l.status !== "running");
-    const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
-    type Agg = { runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; ft: number[]; dur: number[] };
-    const blank = (): Agg => ({ runs: 0, ok: 0, errors: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, ft: [], dur: [] });
-    const byDay = new Map(dates.map((d) => [d, blank()]));
-    const total = blank();
-    const tools = new Map<string, { count: number; errors: number; ms: number }>();
-    let toolCalls = 0, toolErrors = 0, cacheReported = false;
-    const add = (a: Agg, l: RunLog) => {
-      a.runs++;
-      if (l.status === "ok" || l.status === "max_steps") a.ok++;
-      if (l.status === "error") a.errors++;
-      a.inputTokens += l.inputTokens; a.outputTokens += l.outputTokens; a.cacheReadTokens += l.cacheReadTokens;
-      if (l.firstTokenMs != null) a.ft.push(l.firstTokenMs);
-      if (l.endedAt) a.dur.push(l.endedAt - l.startedAt);
-    };
-    for (const l of logs) {
-      const day = byDay.get(keyOf(l.startedAt));
-      if (!day) continue;
-      add(day, l);
-      add(total, l);
-      if (l.cacheReported) cacheReported = true;
-      for (const st of l.stepDetails ?? []) for (const t of st.tools) {
-        const x = tools.get(t.name) ?? { count: 0, errors: 0, ms: 0 };
-        x.count++; x.ms += t.durationMs; if (t.isError) { x.errors++; toolErrors++; }
-        toolCalls++;
-        tools.set(t.name, x);
-      }
-    }
-    const avg = (xs: number[]) => xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0;
-    const view = ({ ft, dur, ...rest }: Agg) => ({ ...rest, avgFirstTokenMs: avg(ft), avgDurationMs: avg(dur) });
-    return {
-      days: dates.map((d) => ({ date: d, ...view(byDay.get(d)!) })),
-      totals: {
-        ...view(total),
-        cacheHitRate: total.inputTokens ? Math.round((total.cacheReadTokens / total.inputTokens) * 1000) / 1000 : 0,
-        toolCalls, toolErrors, cacheReported,
-      },
-      topTools: [...tools.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 15)
-        .map(([name, x]) => ({ name, count: x.count, errors: x.errors, avgMs: Math.round(x.ms / x.count) })),
     };
   }
 
@@ -1496,15 +1765,17 @@ export class UserAgent extends DurableObject<Env> {
       // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
       if (isTestSession(sid) && !this.demoVisitor) return fail("登录已失效，请重新登录",401);
       if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
+        if (this.sessions.isExpired(sid)) this.revokeSession(sid);
         return fail("登录已失效，请重新登录", 401);
       }
       verified = true;
       this.confirmAccount();
       maintain();
+      this.chooseLanguage(req);
       if (url.pathname === "/api/test-tokens" && req.method === "POST") {
-        // Require a primary SSO browser session. A token cannot mint a successor.
+        // Require a primary SSO browser session (desktop or mobile web). A token cannot mint a successor.
         const issuer = this.sessions.get(sid);
-        if (!this.demoVisitor || issuer?.platform !== "web" || issuer.expires != null)
+        if (!this.demoVisitor || (issuer?.platform !== "web" && issuer?.platform !== "web_mobile") || issuer.expires != null)
           return fail("请使用 Demo 网页单点登录",403);
         const bytes = await limitedBody(req,1024);
         const body = bytes && await new Response(bytes).json<{name?:string;hours?:number}>().catch(() => null);
@@ -1517,12 +1788,12 @@ export class UserAgent extends DurableObject<Env> {
       if (this.demoVisitor) {
         const org = /^\/api\/o\/(o-[a-z0-9]+)(\/.*)?$/.exec(url.pathname);
         if (org && demoAIRequest(req.method,org[2] ?? "")) {
-          const company = await call<{id:string}>(directoryStub(this.env),"/internal/demo-company",{});
-          if (org[1] !== company.id) return fail("演示组织仅供查看",403);
+          const company = await call<{id:string;joined:boolean}>(directoryStub(this.env),"/internal/ensure-demo-member",{user:this.caller()});
+          if (!company.joined || org[1] !== company.id) return fail("演示组织仅供查看",403);
           return await this.localized(await this.orgProxy(req,org[1],url), req);
         }
         if (/^\/api\/(me|orgs|o)(?:\/|$)/.test(url.pathname))
-          return await demoRead(this.env,req,url,sid,this.userId,this.caller());
+          return await demoRead(this.env,req,url,sid,this.userId,this.caller(),anyPushConfigured(this.pushConfig()));
         // These endpoints require a server-authoritative personal library.
         if (/^\/api\/shares(?:\/|$)/.test(url.pathname) ||
             (this.localLibrary && /^\/api\/(personal|notes|tables)(?:\/|$)/.test(url.pathname)))
@@ -1531,6 +1802,10 @@ export class UserAgent extends DurableObject<Env> {
       const path = url.pathname.replace(/^\/api/, "");
       if (this.localLibrary && /^\/(notes|tables)(?:\/|$)/.test(path))
         return fail("请使用本机个人知识库，服务器已关闭个人文档和表格接口",403);
+      if (path==="/fx/usdcny" && req.method==="GET") {
+        const data=await refreshQuote(this.store);
+        return Response.json(data??null,{status:data?200:503,headers:{"cache-control":"no-store"}});
+      }
       const directory = await this.membership.ensure();
       // Existing demo visitors have never configured a personal model. Seed the
       // organization's default once, then preserve their own later selection.
@@ -1552,7 +1827,10 @@ export class UserAgent extends DurableObject<Env> {
       return await this.localized(await this.route(req, path, url, sid), req);
     } catch (e) {
       // 组织、目录返回的错误（权限、邀请失效等）：原样转给客户端
+      if (e instanceof AssistError && e.code === "model_required")
+        return this.localized(json({ code: e.code, error: e.message }, e.status), req);
       if (e instanceof InternalError || e instanceof ReplicaError) return this.localized(fail(e.message, e.status), req);
+      if (e instanceof SyntaxError) return this.localized(fail("请求体不是合法的 JSON", 400), req);
       console.error(e);
       return this.localized(fail(publicMessage(e), 500), req);
     } finally {
@@ -1575,7 +1853,7 @@ export class UserAgent extends DurableObject<Env> {
     const lang: Lang = shown === "en" || shown === "zh" ? shown : this.lang;
     if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
     const text = await res.text();
-    if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);
+    if (!hasLocalizableMessageKey(text)) return new Response(text, res);
     let data: unknown;
     try { data = JSON.parse(text); } catch { return new Response(text, res); }
     const headers = new Headers(res.headers);
@@ -1584,6 +1862,19 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   // MARK: 登录（Worker 调用）
+
+  /// 通话纪要整理完了：只读分享给参会人，再让会话发一张卡片（标题和链接；内容不进卡片，没参会的群成员也看得到卡片）
+  private async shareCallNotes(job: CallNotesJob, result: CallNotesResult) {
+    const link = result === "empty" ? null : await this.shares.shareCall(job.note_id, job.org, { channel: job.channel, id: job.call });
+    const tr = (s: string) => this.trError(s);
+    const lines = [`**${tr("通话纪要")}**`, ""];
+    if (result === "empty") lines.push(tr("这次没有录到说话内容，没有生成纪要。"));
+    else if (!link) lines.push(tr("纪要已保存在录制人的笔记里，没有分享。"));
+    else lines.push(tr(result === "ready" ? "已整理好，只有参会人能查看。" : "自动整理没有成功，录制人整理后，参会人从这里查看。"), "", `[${tr("查看纪要")}](${link})`);
+    await call(imRoomStub(this.env, job.org, job.channel), "/internal/call-notes-ready", {
+      callId: job.call, userId: this.userId, noteMeetingId: job.meeting, link, card: lines.join("\n"),
+    });
+  }
 
   private async internal(req: Request, path: string): Promise<Response> {
     const b = await req.json<any>().catch(() => ({}));
@@ -1597,10 +1888,80 @@ export class UserAgent extends DurableObject<Env> {
       this.ctx.waitUntil(this.membership.refresh().catch(() => undefined));
     };
     switch (path) {
+      case "/internal/call-notes-open": {
+        // 团队通话开始记录纪要：在自己的笔记库里建会议笔记（同一通电话接着用同一篇）
+        if (!this.userId) return fail("账号不存在", 404);
+        const names = (Array.isArray(b.attendees) ? b.attendees : []).map(String);
+        const en = this.lang === "en";
+        const title = `${b.channel ? String(b.channel) : names.join(en ? ", " : "、")} · ${this.trError("通话纪要")}`;
+        const { meeting } = await this.meetings.open({
+          eventKey: `call:${String(b.callId)}`, title, start: Number(b.start) || Date.now(), attendees: names,
+          speakers: { me: String(b.me), others: b.other ? String(b.other) : this.trError("其他参会人") },
+        }, null);
+        return json({ meeting });
+      }
+      case "/internal/call-notes-finish": {
+        if (!this.userId) return fail("账号不存在", 404);
+        this.meetings.finishCall(String(b.noteMeetingId), {
+          org: String(b.orgId), channel: String(b.channelId), call: String(b.callId), stopped: Number(b.stopped) || Date.now(),
+          attendees: Array.isArray(b.attendees) ? b.attendees.map(String) : [],
+        });
+        return json({ ok: true });
+      }
       case "/internal/open-link":
-        if (this.env.DEMO_SSO === "on" && !this.demoPersonalAccount) return fail("分享链接不存在或已失效", 404);
         if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
         return this.shares.open(b.digest, b.viewer, b.proof);
+      case "/internal/open-og":
+        if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
+        return this.shares.openOg(b.digest, typeof b.origin === "string" ? b.origin : "", typeof b.key === "string" ? b.key : "");
+      case "/internal/open-og-image":
+        if (!this.userId || typeof b.digest !== "string") return new Response(null, { status: 404 });
+        return this.shares.openOgImage(b.digest, typeof b.host === "string" ? b.host : "");
+      case "/internal/site-read":
+        if (!this.userId || !isSiteKind(b.kind) || typeof b.handle !== "string") return fail("页面不存在或未公开", 404);
+        return this.sites.openRead(
+          b.kind,
+          b.handle,
+          typeof b.slug === "string" ? b.slug : undefined,
+          typeof b.origin === "string" ? b.origin : "",
+          typeof b.visitor === "string" ? b.visitor : undefined,
+        );
+      case "/internal/site-og":
+        if (!this.userId || !isSiteKind(b.kind) || typeof b.handle !== "string") return fail("页面不存在或未公开", 404);
+        return this.sites.openOg(
+          b.kind,
+          b.handle,
+          typeof b.slug === "string" ? b.slug : undefined,
+          typeof b.origin === "string" ? b.origin : "",
+        );
+      case "/internal/site-og-image":
+        if (!this.userId || !isSiteKind(b.kind) || typeof b.handle !== "string") return new Response(null, { status: 404 });
+        return this.sites.openOgImage(
+          b.kind,
+          b.handle,
+          typeof b.slug === "string" ? b.slug : undefined,
+          typeof b.host === "string" ? b.host : "",
+        );
+      case "/internal/form-read": {
+        if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
+        try {
+          return json(this.tables.readPublicForm(b.digest));
+        } catch (e) {
+          if (e instanceof ReplicaError) return fail(e.message, e.status);
+          return fail("表单读取失败，请稍后重试", 500);
+        }
+      }
+      case "/internal/form-submit": {
+        if (!this.userId || typeof b.digest !== "string" || this.localLibrary) return fail("表单不存在或已关闭", 404);
+        try {
+          const vals = b.values && typeof b.values === "object" && !Array.isArray(b.values) ? (b.values as Record<string, unknown>) : {};
+          const reqId = typeof b.requestId === "string" ? b.requestId : undefined;
+          return json(this.tables.submitPublicForm(b.digest, vals, reqId), 201);
+        } catch (e) {
+          if (e instanceof ReplicaError) return fail(e.message, e.status);
+          return fail("提交失败，请稍后重试", 500);
+        }
+      }
       case "/internal/org-changed": {
         await this.membership.refresh(String(b.orgId ?? ""));
         // In separate mode no personal config changed, but active views must recheck access.
@@ -1609,15 +1970,21 @@ export class UserAgent extends DurableObject<Env> {
       }
       case "/internal/session": {
         saveProfile(b.profile);
+        this.revokeExpiredSessions();
         const { token } = await this.sessions.create(String(b.platform ?? "web"), String(b.name ?? ""));
         return json({ token });
       }
       case "/internal/auth-code": {
         saveProfile(b.profile);
-        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone")) });
+        const boundPlatform = ["ios", "mac", "windows", "android"].includes(String(b.platform ?? ""))
+          ? String(b.platform)
+          : "ios";
+        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone"), boundPlatform) });
       }
       case "/internal/redeem": {
-        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, ["mac", "windows", "android"].includes(b.platform) ? String(b.platform) : "ios");
+        this.revokeExpiredSessions();
+        const reqPlatform = b.platform !== undefined ? String(b.platform) : undefined;
+        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, reqPlatform);
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
@@ -1646,11 +2013,257 @@ export class UserAgent extends DurableObject<Env> {
         return "error" in r ? fail(this.trError(r.error), 400) : json(r);
       }
       case "/internal/logout": {
-        if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
+        const sid = String(b.sessionId ?? "");
+        const secret = String(b.secret ?? "");
+        if (await this.sessions.verify(sid, secret) || this.sessions.isExpired(sid)) this.revokeSession(sid);
         return json({ ok: true });
+      }
+      case "/internal/verify-session": {
+        const sid = String(b.sessionId ?? "");
+        const secret = String(b.secret ?? "");
+        const uid = String(b.userId ?? "");
+        if (sid === "legacy") {
+          if (uid && !this.userId) {
+            this.userId = uid;
+            this.store.setKV("userId", uid);
+            this.confirmAccount();
+          }
+          if (!this.userId) return fail("登录已失效，请重新登录", 401);
+          return json({
+            ok: true,
+            caller: this.caller(),
+            demoVisitor: this.demoVisitor,
+            sessionPlatform: "web" as const,
+            sessionFamilyId: "legacy",
+          });
+        }
+        if (!this.userId || (isTestSession(sid) && !this.demoVisitor)) return fail("登录已失效，请重新登录", 401);
+        if (!(await this.sessions.verify(sid, secret))) {
+          if (this.sessions.isExpired(sid)) this.revokeSession(sid);
+          return fail("登录已失效，请重新登录", 401);
+        }
+        return json({
+          ok: true,
+          caller: this.caller(),
+          demoVisitor: this.demoVisitor,
+          sessionPlatform: this.sessions.effectiveClientPlatform(sid),
+          sessionFamilyId: this.sessions.sessionFamilyId(sid),
+        });
+      }
+      case "/internal/im-push": {
+        if (!this.accountConfirmed()) return json({ ok: true });
+        const orgId = String(b.orgId ?? "");
+        const channelId = String(b.channelId ?? "");
+        const rawKind = String(b.kind ?? "im");
+        const kind: "im" | "call_invite" | "call_handled" =
+          rawKind === "call_invite" || rawKind === "call_handled" ? rawKind : "im";
+        const title = String(b.title ?? (kind === "call_handled" ? "" : "Ardelva")).slice(0, 80);
+        const body = String(b.body ?? "").slice(0, 140);
+        if (orgId && channelId) {
+          this.ctx.waitUntil(this.pushIm(orgId, channelId, title, body, {
+            kind,
+            meetingId: b.meetingId ? String(b.meetingId) : undefined,
+            callKind: b.callKind ? String(b.callKind) : undefined,
+            callerName: b.callerName ? String(b.callerName) : undefined,
+            reason: b.reason ? String(b.reason) : undefined,
+            expiresAt: typeof b.expiresAt === "number" ? b.expiresAt : undefined,
+            excludeSessionId: typeof b.excludeSessionId === "string" && b.excludeSessionId ? b.excludeSessionId : undefined,
+          }));
+        }
+        return json({ ok: true });
+      }
+      case "/internal/assistant-freebusy": {
+        // D10：严格只返回最小字段 { slots: [{ start, end, busy: true }] }，绝不返回事件标题、地点、参与者或时区等额外个人信息
+        if (!this.accountConfirmed()) return json({ slots: [] as FreeBusySlot[] });
+        const now = Date.now();
+        const rawFrom = Number(b.from);
+        const rawTo = Number(b.to);
+        const from = Number.isFinite(rawFrom) ? Math.floor(rawFrom) : now;
+        const maxWindow = 14 * 86400_000;
+        const to = Number.isFinite(rawTo) && rawTo > from ? Math.min(Math.floor(rawTo), from + maxWindow) : from + 7 * 86400_000;
+        const events = this.calendar.events(from, to);
+        const intervals: [number, number][] = [];
+        for (const ev of events) {
+          if (ev.status === "CANCELLED" || ev.transparent) continue;
+          const s = Math.max(from, Number(ev.start));
+          const e = Math.min(to, Number(ev.end));
+          if (Number.isFinite(s) && Number.isFinite(e) && e > s) intervals.push([s, e]);
+        }
+        intervals.sort((a, b) => a[0] - b[0]);
+        const merged: FreeBusySlot[] = [];
+        for (const [s, e] of intervals) {
+          const last = merged[merged.length - 1];
+          if (last && s <= last.end) last.end = Math.max(last.end, e);
+          else merged.push({ start: s, end: e, busy: true });
+        }
+        return json({ slots: merged });
+      }
+      case "/internal/assistant-inbox": {
+        // D10：同事通过助理请求记录待办/转达留言时，仅写入本人的待确认收件箱，绝不自动写入个人笔记或待办
+        if (!this.accountConfirmed()) return fail("用户未激活", 404);
+        const orgId = String(b.orgId ?? "").trim();
+        const channelId = String(b.channelId ?? "").trim();
+        const fromUserId = String(b.fromUserId ?? "").trim();
+        const fromName = String(b.fromName ?? "").trim().slice(0, 80) || fromUserId;
+        const kind = b.kind === "message" ? "message" : "todo";
+        const title = String(b.title ?? "").trim().slice(0, 160);
+        const detail = String(b.detail ?? "").trim().slice(0, 1000);
+        const rawDue = typeof b.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.due.trim()) ? b.due.trim() : null;
+        const dedupKey = typeof b.dedupKey === "string" && b.dedupKey.trim() ? b.dedupKey.trim().slice(0, 128) : null;
+        const sourceMsgId = typeof b.sourceMsgId === "string" && b.sourceMsgId.trim() ? b.sourceMsgId.trim().slice(0, 128) : null;
+        const sourceRunId = typeof b.sourceRunId === "string" && b.sourceRunId.trim() ? b.sourceRunId.trim().slice(0, 128) : null;
+        const sourceRunLeaseUntil = typeof b.sourceRunLeaseUntil === "number" && Number.isFinite(b.sourceRunLeaseUntil)
+          ? b.sourceRunLeaseUntil
+          : null;
+        const botActorId = typeof b.botActorId === "string" && b.botActorId.trim() ? b.botActorId.trim().slice(0, 128) : null;
+        const audienceList = Array.isArray(b.audience)
+          ? [...new Set(b.audience.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 500))].sort()
+          : null;
+        const audienceJson = audienceList ? JSON.stringify(audienceList) : null;
+        if (!orgId || !channelId || !fromUserId || !title) return fail("缺少必要字段", 400);
+        // R5-P1-05：接收端核实发起方 bot run 的租约有效期与实时运行状态，阻断已中止或超时任务迟到写入审批箱
+        if (sourceRunLeaseUntil !== null && sourceRunLeaseUntil <= Date.now()) {
+          return fail("发起该请求的助手任务租约已过期，拒绝写入审批箱", 409);
+        }
+        if (sourceRunId && botActorId && this.env.IM_ROOM) {
+          const verified = await call<{ valid?: boolean; reason?: string }>(
+            imRoomStub(this.env, orgId, channelId),
+            "/internal/bot-run-verify",
+            { runId: sourceRunId, botActorId },
+          ).catch(() => ({ valid: false, reason: "room_unreachable" }));
+          if (!verified.valid) {
+            return fail("发起该请求的助手任务已中止或失效，拒绝写入审批箱", 409);
+          }
+        }
+        if (dedupKey) {
+          const dup = this.ctx.storage.sql
+            .exec<any>("SELECT * FROM assistant_inbox WHERE dedup_key = ?", dedupKey)
+            .toArray()[0];
+          if (dup) {
+            return json({
+              item: {
+                id: dup.id, orgId: dup.org_id, channelId: dup.channel_id,
+                fromUserId: dup.from_user_id, fromName: dup.from_name, kind: dup.kind,
+                title: dup.title, detail: dup.detail, due: dup.due, status: dup.status === "processing" ? "pending" : dup.status,
+                noteId: dup.note_id, createdAt: dup.created_at, resolvedAt: dup.resolved_at,
+              },
+              deduplicated: true,
+            });
+          }
+        }
+        const pendingCount = this.ctx.storage.sql
+          .exec<{ n: number }>("SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'")
+          .one().n;
+        if (pendingCount >= 100) return fail("对方待确认收件箱已满，请直接联系对方", 429);
+        const id = "ib_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const now = Date.now();
+        this.ctx.storage.sql.exec(
+          `INSERT INTO assistant_inbox (id, org_id, channel_id, from_user_id, from_name, kind, title, detail, due, status, note_id, dedup_key, source_msg_id, source_run_id, bot_actor_id, audience_json, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, ?, NULL)`,
+          id, orgId, channelId, fromUserId, fromName, kind, title, detail, rawDue, dedupKey, sourceMsgId, sourceRunId, botActorId, audienceJson, now,
+        );
+        const item: AssistantInboxItem = {
+          id,
+          orgId,
+          channelId,
+          fromUserId,
+          fromName,
+          kind,
+          title,
+          detail,
+          due: rawDue,
+          status: "pending",
+          noteId: null,
+          createdAt: now,
+          resolvedAt: null,
+        };
+        this.emit({ type: "assistant_inbox_changed", item }, false);
+        // R3-P1-03：走审批箱专用推送入口（校验条目所有权与组织在职，不要求主人是原私聊成员，落地直达审批箱）
+        this.ctx.waitUntil(this.pushAssistantInbox(orgId, id, `${fromName} 发来一条助理转达`, title));
+        return json({ item }, 201);
       }
     }
     return fail("not found", 404);
+  }
+
+  /** CI-01 / P1-13：统一固定期限与空闲期限过期会话，全部经由 revokeSession 清理父子会话、设备、WS 4001 与 Hub/RTC */
+  private revokeExpiredSessions() {
+    const expiredIds = new Set([...this.sessions.expired(), ...this.sessions.idleExpired()]);
+    for (const sid of expiredIds) this.revokeSession(sid);
+  }
+
+  private nextSessionRevokeAt(): number | null {
+    return this.ctx.storage.sql
+      .exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM session_revoke_outbox")
+      .one().at;
+  }
+
+  private async flushSessionRevokeOutbox() {
+    if (!this.env.ORG_HUB || !this.userId) {
+      this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox");
+      return;
+    }
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; session_id: string; org_id: string; attempts: number; next_at: number }>(
+        "SELECT * FROM session_revoke_outbox WHERE next_at <= ? ORDER BY next_at ASC LIMIT 20",
+        now,
+      )
+      .toArray();
+    let hasPending = false;
+    for (const row of rows) {
+      try {
+        if (row.org_id === "*") {
+          const ids = new Set<string>((this.store.overlay()?.orgs ?? []).map((o) => o.id));
+          if (this.env.DIRECTORY) {
+            const r = await call<{ orgs?: OrgSummary[] }>(
+              directoryStub(this.env),
+              "/internal/me",
+              { user: this.caller() },
+            );
+            for (const o of r?.orgs ?? []) ids.add(o.id);
+          }
+          for (const orgId of ids) {
+            this.ctx.storage.sql.exec(
+              "INSERT OR IGNORE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, ?, 0, ?)",
+              `${row.session_id}:${orgId}`, row.session_id, orgId, Date.now(),
+            );
+          }
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+          // 立即投递刚刚展开的具体组织项
+          for (const orgId of ids) {
+            try {
+              await call(orgHubStub(this.env, orgId), "/internal/session-revoked", { sessionId: row.session_id, userId: this.userId });
+              this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", `${row.session_id}:${orgId}`);
+            } catch {
+              const retryAt = Date.now() + 2000;
+              this.ctx.storage.sql.exec(
+                "UPDATE session_revoke_outbox SET attempts = attempts + 1, next_at = ? WHERE id = ?",
+                retryAt, `${row.session_id}:${orgId}`,
+              );
+              hasPending = true;
+            }
+          }
+        } else {
+          await call(orgHubStub(this.env, row.org_id), "/internal/session-revoked", { sessionId: row.session_id, userId: this.userId });
+          this.ctx.storage.sql.exec("DELETE FROM session_revoke_outbox WHERE id = ?", row.id);
+        }
+      } catch (e) {
+        console.error("session revoke outbox retry", row.org_id, e);
+        const attempts = row.attempts + 1;
+        // P1-13：绝不在重试次数达上限后删除撤权出箱记录；封顶退避至 1 小时，持续由 alarm 对账直至 OrgHub 确认
+        const delay = Math.min(3_600_000, 2000 * Math.pow(2, Math.min(attempts, 11)));
+        this.ctx.storage.sql.exec(
+          "UPDATE session_revoke_outbox SET attempts = ?, next_at = ? WHERE id = ?",
+          attempts, Date.now() + delay, row.id,
+        );
+        hasPending = true;
+      }
+    }
+    const nextAt = this.nextSessionRevokeAt();
+    if (hasPending || nextAt != null) {
+      await this.wakeAt(nextAt ?? Date.now() + 2000);
+    }
   }
 
   private revokeSession(id: string) {
@@ -1663,6 +2276,24 @@ export class UserAgent extends DurableObject<Env> {
     }
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
       try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
+    }
+    // P1-06：持久化 Session 撤权出箱任务，避免 Directory/OrgHub 瞬时失败导致 WS/RTC 撤权永久丢失
+    if (this.env.ORG_HUB && this.userId) {
+      const now = Date.now();
+      const cachedIds = (this.store.overlay()?.orgs ?? []).map((o) => o.id);
+      for (const orgId of cachedIds) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, ?, 0, ?)",
+          `${id}:${orgId}`, id, orgId, now,
+        );
+      }
+      if (this.env.DIRECTORY) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO session_revoke_outbox(id, session_id, org_id, attempts, next_at) VALUES(?, ?, '*', 0, ?)",
+          `${id}:*`, id, now,
+        );
+      }
+      this.ctx.waitUntil(this.flushSessionRevokeOutbox().catch((e) => console.error("flush session revoke", e)));
     }
     this.refreshDeviceTools();
   }
@@ -1684,18 +2315,22 @@ export class UserAgent extends DurableObject<Env> {
     try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { return; }
     const c = this.store.config();
     if (c.settings.timeZone === tz) return;
+    const prevTz = c.settings.timeZone || "Asia/Shanghai";
     this.store.setConfig({ ...c, settings: { ...c.settings, timeZone: tz } });
-    this.tasks.recomputeAll();
+    this.tasks.recomputeAll(prevTz);
   }
 
   /// GET /api/config 的返回：配置（含组织管理的只读条目）、版本号、已保存的密钥名、组织信息
   private configState() {
     const o = this.store.overlay();
     return {
+      localAI: restricted(o) ? undefined : localAI(this.env),
+      deployment: !this.plan || restricted(o) ? undefined :
+        {locked:this.plan.locked,freeSearch:this.plan.free,canTest:this.canProbeDefaults()},
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
-        this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
-      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
+        this.store.personalConfig()[coll].filter(item => !("serverDefault" in item && item.serverDefault) && orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
+      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys().filter(k => this.serverKey(k)===undefined && !this.store.hiddenDefaults().has(k))), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };
   }
@@ -1709,7 +2344,8 @@ export class UserAgent extends DurableObject<Env> {
 
   private async route(req: Request, path: string, url: URL, sid: string): Promise<Response> {
     const m = req.method;
-    const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
+    let seg: string[];
+    try { seg = path.split("/").filter(Boolean).map(decodeURIComponent); } catch { return fail("请求路径无效", 400); }
 
     const precondition=req.headers.get("x-ardelva-revisions");
     if (precondition!==null) {
@@ -1718,9 +2354,14 @@ export class UserAgent extends DurableObject<Env> {
       if (!this.notes.matchesVersions(versions)) return fail("文件已变化，请核对同步后的内容再重试",409);
     }
 
+    if (path === "/origin-check" && (m === "GET" || m === "POST")) {
+      return Response.json(await checkOrigin(this.env, { force: m === "POST" }), { headers: { "cache-control": "private, no-store" } });
+    }
+
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
-      return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
+      const pushReady = anyPushConfigured(this.pushConfig());
+      return json({ userId: this.userId, ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 
     // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
@@ -1742,6 +2383,293 @@ export class UserAgent extends DurableObject<Env> {
         if (!this.sessions.get(id)) return fail("设备不存在", 404);
         this.revokeSession(id);
         return json({ ok: true });
+      }
+    }
+
+    if (seg[0] === "assistant-inbox") {
+      type InboxRow = {
+        id: string;
+        org_id: string;
+        channel_id: string;
+        from_user_id: string;
+        from_name: string;
+        kind: "todo" | "message";
+        title: string;
+        detail: string;
+        due: string | null;
+        status: "pending" | "processing" | "approved" | "rejected";
+        note_id: string | null;
+        claim_token?: string | null;
+        source_msg_id?: string | null;
+        source_run_id?: string | null;
+        bot_actor_id?: string | null;
+        audience_json?: string | null;
+        created_at: number;
+        resolved_at: number | null;
+      };
+      const toItem = (r: InboxRow): AssistantInboxItem => ({
+        id: r.id,
+        orgId: r.org_id,
+        channelId: r.channel_id,
+        fromUserId: r.from_user_id,
+        fromName: r.from_name,
+        kind: r.kind === "message" ? "message" : "todo",
+        title: r.title,
+        detail: r.detail,
+        due: r.due,
+        status: r.status === "processing" ? "pending" : r.status,
+        noteId: r.note_id,
+        createdAt: r.created_at,
+        resolvedAt: r.resolved_at,
+      });
+      const lookupInboxTodo = (inboxId: string): string | null => {
+        const rec = this.ctx.storage.sql
+          .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", inboxId)
+          .toArray()[0];
+        if (rec?.note_id) return rec.note_id;
+        // R5-P1-04：Markdown marker 仅作历史升级前旧数据的只读迁移兜底，新审批统一由同一原子事务写入 assistant_inbox_todos
+        const legacy = this.notes.findNoteIdByMarker(`<!-- im-inbox:${inboxId} -->`);
+        if (legacy) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+            inboxId, legacy, Date.now(),
+          );
+        }
+        return legacy;
+      };
+      const recoverStaleInbox = () => {
+        const cutoff = Date.now() - 30_000;
+        const stuck = this.ctx.storage.sql
+          .exec<InboxRow & { processing_at?: number | null }>(
+            "SELECT * FROM assistant_inbox WHERE status = 'processing' AND COALESCE(processing_at, created_at) <= ?",
+            cutoff,
+          )
+          .toArray();
+        for (const s of stuck) {
+          const existingNoteId = s.kind === "todo" ? lookupInboxTodo(s.id) : null;
+          if (existingNoteId) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              existingNoteId, Date.now(), s.id,
+            );
+          } else {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing'",
+              s.id,
+            );
+          }
+        }
+      };
+      recoverStaleInbox();
+      if (seg.length === 1 && m === "GET") {
+        const orgId = url.searchParams.get("orgId")?.trim() || "";
+        const status = url.searchParams.get("status")?.trim() || "all";
+        const targetId = url.searchParams.get("id")?.trim() || "";
+        const where: string[] = [];
+        const args: unknown[] = [];
+        if (orgId) {
+          where.push("org_id = ?");
+          args.push(orgId);
+        }
+        if (status === "pending" || status === "approved" || status === "rejected") {
+          where.push("status = ?");
+          args.push(status);
+        }
+        const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+        const rows = this.ctx.storage.sql
+          .exec<InboxRow>(`SELECT * FROM assistant_inbox ${clause} ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100`, ...args)
+          .toArray();
+        // R5-P1-06：支持按 inboxId 精准拉取目标审批条目（即使超过首屏 20/100 条），并严格校对当前账号与组织所有权
+        let focusItem: AssistantInboxItem | null = null;
+        if (targetId) {
+          const targetRow = this.ctx.storage.sql
+            .exec<InboxRow>(
+              orgId
+                ? "SELECT * FROM assistant_inbox WHERE id = ? AND org_id = ?"
+                : "SELECT * FROM assistant_inbox WHERE id = ?",
+              ...(orgId ? [targetId, orgId] : [targetId]),
+            )
+            .toArray()[0];
+          if (targetRow) {
+            focusItem = toItem(targetRow);
+            if (!rows.some((r) => r.id === targetRow.id)) {
+              rows.unshift(targetRow);
+            }
+          }
+        }
+        const pendingCount = this.ctx.storage.sql
+          .exec<{ n: number }>(
+            orgId
+              ? "SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending' AND org_id = ?"
+              : "SELECT COUNT(*) AS n FROM assistant_inbox WHERE status = 'pending'",
+            ...(orgId ? [orgId] : []),
+          )
+          .one().n;
+        return json({ items: rows.map(toItem), pendingCount, ...(targetId ? { focusItem } : {}) });
+      }
+      if (seg.length === 3 && seg[2] === "decide" && m === "POST") {
+        const b = await req.json<{ action?: string; notifyChannel?: boolean }>().catch(() => ({} as { action?: string; notifyChannel?: boolean }));
+        const action = b.action === "approve" ? "approve" : b.action === "reject" ? "reject" : null;
+        if (!action) return fail("操作无效", 400);
+
+        const row = this.ctx.storage.sql
+          .exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", seg[1])
+          .toArray()[0];
+        if (!row) return fail("收件箱条目不存在", 404);
+        if (row.status === "processing") {
+          // P1-08：优先按独立唯一表 assistant_inbox_todos（不依赖可编辑 Markdown 注释）收敛已落库的批准
+          const alreadyNoteId = row.kind === "todo" ? lookupInboxTodo(row.id) : null;
+          if (alreadyNoteId) {
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = COALESCE(resolved_at, ?) WHERE id = ? AND status = 'processing'",
+              alreadyNoteId, Date.now(), row.id,
+            );
+            const recovered = toItem(
+              this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
+            );
+            return json({ item: recovered, recovered: true });
+          }
+          return fail("该条目正在处理中，请稍后重试", 409);
+        }
+        if (row.status !== "pending") return fail("该条目已处理", 409);
+        // P1-08：本机个人库服务端无法代写待办，拒绝假成功
+        if (action === "approve" && row.kind === "todo" && this.localLibrary) {
+          return fail("当前账号使用本机个人库，服务端无法代写待办，请在设备端手动添加", 409);
+        }
+
+        // P1-08：原子占用 pending 状态并绑定独占 claim_token 代次，防止超时接管后旧审批回写覆盖
+        const claimToken = crypto.randomUUID();
+        const claimed = this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec(
+            "UPDATE assistant_inbox SET status = 'processing', processing_at = ?, claim_token = ? WHERE id = ? AND status = 'pending'",
+            Date.now(), claimToken, row.id,
+          );
+          return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+        });
+        if (claimed !== 1) return fail("该条目已处理或正在处理中", 409);
+
+        let noteId: string | null = null;
+        let alreadyFinalized = false;
+        if (action === "approve" && row.kind === "todo") {
+          class StaleInboxClaimError extends Error {
+            readonly status = 409;
+            constructor() { super("该条目已被其他操作处理，请刷新重试"); }
+          }
+          class ExistingTodoCommitError extends Error {
+            constructor(readonly noteId: string) { super("todo already committed"); }
+          }
+          try {
+            const existingTodoNoteId = lookupInboxTodo(row.id);
+            if (existingTodoNoteId) {
+              noteId = existingTodoNoteId;
+            } else {
+              const taskText = row.detail ? `${row.title}（来自 ${row.from_name}：${row.detail}）` : `${row.title}（来自 ${row.from_name}）`;
+              const validDue = row.due && /^\d{4}-\d{2}-\d{2}$/.test(row.due) ? row.due : null;
+              const saved = await this.notes.addTaskIdempotent(row.id, taskText, validDue, null, {
+                beforeCommit: () => {
+                  // R4-P1-04 / R5-P1-04：在 writeMd 同一可回滚事务内核对 claim_token 代次与唯一幂等表，
+                  // 阻断 30 秒超时接管或并发 reject 后旧批准写入 Markdown
+                  const currentClaim = this.ctx.storage.sql
+                    .exec<{ status: string; claim_token: string | null }>(
+                      "SELECT status, claim_token FROM assistant_inbox WHERE id = ?",
+                      row.id,
+                    )
+                    .toArray()[0];
+                  if (!currentClaim || currentClaim.status !== "processing" || currentClaim.claim_token !== claimToken) {
+                    throw new StaleInboxClaimError();
+                  }
+                  const dupRec = this.ctx.storage.sql
+                    .exec<{ note_id: string }>("SELECT note_id FROM assistant_inbox_todos WHERE inbox_id = ?", row.id)
+                    .toArray()[0];
+                  if (dupRec?.note_id) {
+                    throw new ExistingTodoCommitError(dupRec.note_id);
+                  }
+                },
+                afterWrite: (committedNoteId: string) => {
+                  // R5-P1-04：本回调与 notes.writeMd 处于同一个 ctx.storage.transactionSync 可回滚事务内；
+                  // 任一写入失败或条件更新行数不为 1 立即抛错，使笔记写入、唯一表登记与审批状态同步回滚
+                  const commitNow = Date.now();
+                  this.ctx.storage.sql.exec(
+                    "INSERT INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                    row.id, committedNoteId, commitNow,
+                  );
+                  this.ctx.storage.sql.exec(
+                    "UPDATE assistant_inbox SET status = 'approved', note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                    committedNoteId, commitNow, row.id, claimToken,
+                  );
+                  const changed = this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+                  if (changed !== 1) {
+                    throw new StaleInboxClaimError();
+                  }
+                  alreadyFinalized = true;
+                },
+              });
+              noteId = saved.noteId;
+            }
+          } catch (e) {
+            if (e instanceof StaleInboxClaimError) {
+              return fail(e.message, 409);
+            }
+            if (e instanceof ExistingTodoCommitError) {
+              noteId = e.noteId;
+            } else {
+              this.ctx.storage.sql.exec(
+                "UPDATE assistant_inbox SET status = 'pending', processing_at = NULL, claim_token = NULL WHERE id = ? AND status = 'processing' AND claim_token = ?",
+                row.id, claimToken,
+              );
+              throw e;
+            }
+          }
+        }
+        if (!alreadyFinalized) {
+          const now = Date.now();
+          const nextStatus = action === "approve" ? "approved" : "rejected";
+          const finalized = this.ctx.storage.transactionSync(() => {
+            if (action === "approve" && row.kind === "todo" && noteId) {
+              this.ctx.storage.sql.exec(
+                "INSERT OR IGNORE INTO assistant_inbox_todos (inbox_id, note_id, created_at) VALUES (?, ?, ?)",
+                row.id, noteId, now,
+              );
+            }
+            this.ctx.storage.sql.exec(
+              "UPDATE assistant_inbox SET status = ?, note_id = ?, processing_at = NULL, claim_token = NULL, resolved_at = ? WHERE id = ? AND status = 'processing' AND claim_token = ?",
+              nextStatus, noteId, now, row.id, claimToken,
+            );
+            return this.ctx.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+          });
+          if (finalized !== 1) return fail("该条目已被其他操作处理，请刷新重试", 409);
+        }
+        const updated = toItem(
+          this.ctx.storage.sql.exec<InboxRow>("SELECT * FROM assistant_inbox WHERE id = ?", row.id).one(),
+        );
+        this.emit({ type: "assistant_inbox_changed", item: updated }, false);
+        if (b.notifyChannel !== false && this.env.IM_ROOM && row.org_id && row.channel_id) {
+          const ownerName = this.caller().name || this.caller().email || this.userId;
+          let audience: string[] | null = null;
+          if (row.audience_json) {
+            try {
+              const parsed = JSON.parse(row.audience_json);
+              if (Array.isArray(parsed)) audience = parsed.filter((x): x is string => typeof x === "string");
+            } catch {}
+          }
+          this.ctx.waitUntil(
+            call(imRoomStub(this.env, row.org_id, row.channel_id), "/internal/inbox-receipt", {
+              orgId: row.org_id,
+              channelId: row.channel_id,
+              ownerUserId: this.userId,
+              ownerName,
+              fromUserId: row.from_user_id,
+              action,
+              title: row.title,
+              kind: row.kind,
+              sourceMsgId: row.source_msg_id ?? null,
+              sourceRunId: row.source_run_id ?? null,
+              botActorId: row.bot_actor_id ?? null,
+              audience,
+            }).catch((e) => console.error("im inbox-receipt", e)),
+          );
+        }
+        return json({ item: updated });
       }
     }
 
@@ -1770,7 +2698,18 @@ export class UserAgent extends DurableObject<Env> {
         this.emit({ type: "conversation", conversation });
         return json({ id, version });
       }
-      return this.shares.route(req, seg, url.origin);
+      try { return await this.shares.route(req, seg, url.origin); }
+      catch(error) {
+        if(error instanceof AppError)return fail(error.message,error.status);
+        throw error;
+      }
+    }
+    if (seg[0] === "sites") {
+      try { return await this.sites.route(req, seg, url.origin); }
+      catch(error) {
+        if(error instanceof AppError)return fail(error.message,error.status);
+        throw error;
+      }
     }
     if (seg[0] === "orgs") return this.orgsRoute(req, seg, url);
 
@@ -1779,6 +2718,18 @@ export class UserAgent extends DurableObject<Env> {
       if (m === "PUT") {
         // 旧版 iOS：整份覆盖。新客户端用 POST /config/ops
         const body = await req.json<{ config?: UserConfig; secrets?: Record<string, string> }>();
+        const current = this.store.config();
+        // Older clients omit the server-owned marker when echoing a full config.
+        // Restore it by ID before comparing all fields against the trusted records.
+        if (this.plan && body.config) {
+          for (const coll of ["providers","services"] as const) {
+            const pinned = new Set(current[coll].filter(x=>x.serverDefault).map(x=>x.id));
+            if (Array.isArray(body.config[coll]))
+              for (const item of body.config[coll]) if (item && pinned.has(item.id)) item.serverDefault=true;
+          }
+        }
+        const violation = localEditError(localAI(this.env), current, body.config ?? current, body.secrets, [], this.plan, this.store.hiddenDefaults());
+        if (violation) return fail(violation, 403);
         if (body.config) {
           const { clientTools, ...rest } = body.config;
           if (clientTools) this.store.setKV("legacyClientTools", JSON.stringify(clientTools));
@@ -1799,11 +2750,28 @@ export class UserAgent extends DurableObject<Env> {
         return json({ ok: true });
       }
     }
+    // 添加、修改 MCP 服务器前先试连：列一次工具（和对话里用的同一个客户端、同一套出站检查），连不上把原因告诉用户
+    if (path === "/config/mcp-test" && m === "POST") {
+      const b = await req.json<{ id?: string; url?: string; headers?: string; key?: string | null }>();
+      if (restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (typeof b.url !== "string" || !/^https?:\/\/.+/.test(b.url.trim()) || b.url.length > 2048) return fail("MCP 地址无效");
+      const saved = b.id ? this.store.config().mcpServers.find((x) => x.id === b.id && !x.managedBy) : undefined;
+      // 没改令牌时用已保存的（只在编辑已有条目时）；新填的令牌只用这一次，不保存
+      const token = typeof b.key === "string" ? b.key : saved ? (await this.secret(`mcp.${saved.id}`)) ?? "" : "";
+      const server: MCPServer = { id: "test", name: "test", url: b.url.trim(), headers: typeof b.headers === "string" ? b.headers : "", enabled: true, requiresApproval: false };
+      try {
+        const tools = await new MCPClient(server, token).listTools(AbortSignal.any([req.signal, AbortSignal.timeout(15000)]));
+        return json({ ok: true, tools: tools.length });
+      } catch (e) {
+        // 不用 502：经 Cloudflare 隧道时源站的 502 会被换成 Cloudflare 自己的错误页，原因传不到界面
+        return fail(e instanceof Error ? e.message : String(e), 422);
+      }
+    }
     if (path === "/config/service-test" && m === "POST") {
       const { id, input, baseRev } = await req.json<{ id:string; input:string; baseRev:number }>();
       const c = this.store.config();
       const service = c.services.find(s => s.id === id && !s.managedBy);
-      if (!service || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (!service || service.serverDefault || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
       const maps = isServerMaps(service);
       if ((!maps && serviceCategory[service.kind] !== "extract") ||
           c.settings.disabledBuiltins?.includes(maps ? "location" : "web")) return fail("无法使用该服务商", 403);
@@ -1822,10 +2790,20 @@ export class UserAgent extends DurableObject<Env> {
         return json({text:page.content.slice(0,500)});
       } catch { return fail("服务测试失败",502); }
     }
+    if (path.startsWith("/config/test-default/") && m === "POST") {
+      if (!this.plan || !this.canProbeDefaults()) return fail("无权限",403);
+      return probeDefault(this.plan, path.slice("/config/test-default/".length), req);
+    }
+    if (path === "/config/local-models" && m === "GET") {
+      const ai = localAI(this.env);
+      if (!ai || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      // Deployment endpoint only. Never forward a personal key or user-defined headers.
+      return modelCatalog(defaultProvider(ai.baseURL, ai.chat[0].id), "");
+    }
     if (path === "/config/models" && m === "POST") {
       const { id, baseURL } = await req.json<{ id: string; baseURL: string }>();
       const p = this.store.config().providers.find(item => item.id === id && !item.managedBy);
-      if (!p || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (!p || p.serverDefault || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
       if (p.baseURL !== baseURL) return fail("请先保存服务商设置", 409);
       const rev = this.store.configRev();
       const key = await this.secret("provider."+p.id);
@@ -1840,6 +2818,9 @@ export class UserAgent extends DurableObject<Env> {
       if (blocked) return fail(blocked, 403);
       const r = applyOps(this.store.config(), Array.isArray(body.ops) ? body.ops : []);
       if (r.errors.length) return fail(r.errors.join("；"));
+      const violation = localEditError(localAI(this.env), this.store.config(), r.config, body.secrets,
+        Array.isArray(body.ops) ? body.ops : [], this.plan, this.store.hiddenDefaults());
+      if (violation) return fail(violation, 403);
       // 切换语言：还没设置过的笔记文件夹，旧语言的默认文件夹已经存在就固定下来（见 notes/lang.ts）
       Object.assign(r.config.settings, pinFolderSettings(this.store.config().settings, r.config.settings, (p) => this.notes.exists(p)));
       this.store.setConfig(r.config);
@@ -1848,6 +2829,15 @@ export class UserAgent extends DurableObject<Env> {
       const rev = this.configChanged();
       // 以保存后的为准：预置的搜索 MCP 被删除或改了地址时，setConfig 已经纠正回来
       return json({ ...this.configState(), rev });
+    }
+
+    if (path === "/conversation-search" && m === "POST") {
+      const { query, trashed, before, paged } = await req.json<{ query?: string; trashed?: boolean; before?: number; paged?: boolean }>();
+      if (typeof query !== "string" || !query.trim() || query.length > 512) return fail("无效的搜索词");
+      if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) return fail("无效的搜索游标");
+      if (paged) return json(this.store.searchConversations(query.trim(), trashed === true, before));
+      const hits = this.store.legacySearch(query.trim(), trashed === true, before);
+      return hits ? json(hits) : fail("历史消息较多，请刷新页面或升级客户端后分页搜索。", 409);
     }
 
     if (seg[0] === "conversations") {
@@ -1860,15 +2850,23 @@ export class UserAgent extends DurableObject<Env> {
           const limit = Number(url.searchParams.get("limit") ?? "");
           if (!trashed && Number.isInteger(limit) && limit > 0) {
             const page = this.store.conversationsPage(Math.min(limit, 200), url.searchParams.get("cursor"));
-            const texts = this.store.previews(page.conversations.map((c) => c.id));
-            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", run: runs.get(c.id) ?? null })), next: page.next });
+            const setup = new Set<string>();
+            const texts = this.store.previews(page.conversations.map((c) => c.id), setup);
+            return json({ conversations: page.conversations.map((c) => ({ ...c, preview: texts.get(c.id) ?? "", providerSetup: setup.has(c.id), run: runs.get(c.id) ?? null })), next: page.next });
           }
           const previews = this.store.previews();
           const list = this.store.conversations({ trashed }).map((c) => ({ ...c, preview: previews.get(c.id) ?? "", run: runs.get(c.id) ?? null }));
           return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
         }
         if (m === "POST") {
-          const body = await req.json<{ id?: string; title?: string }>().catch(() => ({} as { id?: string; title?: string }));
+          const raw = await req.text();
+          let body: { id?: string; title?: string } = {};
+          if (raw.trim()) {
+            let parsed: unknown;
+            try { parsed = JSON.parse(raw); } catch { return fail("请求体不是合法的 JSON", 400); }
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fail("请求体应为 JSON 对象", 400);
+            body = parsed as { id?: string; title?: string };
+          }
           const c = this.store.createConversation((body.id || crypto.randomUUID()).toUpperCase(), body.title || tr(this.lang, "新对话"));
           this.emit({ type: "conversation", conversation: c });
           return json(c);
@@ -1903,7 +2901,15 @@ export class UserAgent extends DurableObject<Env> {
           return json({ ok: true });
         }
         if (m === "DELETE") {
+          const linked = this.tasks.list().find(task => task.convId === id);
+          const action = url.searchParams.get("taskAction");
+          if (linked && (linked.id !== url.searchParams.get("taskId") || (action !== "pause" && action !== "keep"))) {
+            return fail("请先选择是否停用关联的定时任务", 409);
+          }
+          if ((linked && url.searchParams.get("taskRevision") !== String(linked.revision ?? 0))
+            || (!linked && url.searchParams.has("taskId"))) return fail("任务已变化，请重新确认删除。", 409);
           this.removeConversation(id);
+          if (linked) this.tasks.replaceConversation(linked.id, id, action === "pause");
           return json({ ok: true });
         }
       }
@@ -1913,8 +2919,13 @@ export class UserAgent extends DurableObject<Env> {
             const body = await req.json<{ message?: ChatMessage; localEvidence?:string; localLibraryId?:string }>();
             if (!body.message) return fail("缺少 message");
             const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
+            if (!String(msg.text ?? "").trim() && !(msg.attachments?.length) && !(msg.context?.files?.length)) {
+              return fail("消息内容不能为空", 400);
+            }
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
             if (msg.effort && !(EFFORT_CHOICES as readonly string[]).includes(msg.effort)) msg.effort = null;
+            if (msg.executionMode && !["default", "plan", "confirm"].includes(msg.executionMode)) msg.executionMode = null;
+            if (msg.executionMode === "default") msg.executionMode = null;
             const revisions=msg.context?.revisions;
             if ((revisions && !this.notes.matchesVersions(revisions)) ||
                 (precondition && !this.notes.matchesVersions(JSON.parse(precondition))))
@@ -1949,13 +2960,14 @@ export class UserAgent extends DurableObject<Env> {
             return json({ ok: true });
           case "tool-results": {
             const b = await req.json<ToolResultBody>();
-            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null });
-            return "error" in r ? fail(r.error, 409) : json(r);
+            const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null }, b.requestId);
+            return "error" in r ? json({ error: r.error, ...(r.code ? { code: r.code } : {}) }, 409) : json(r);
           }
           case "approvals": {
             const b = await req.json<ApprovalBody>();
+            if (this.runner.staleApproval(id, b.callId, b.requestId)) return fail("工具请求已变化，请刷新页面或升级客户端", 409);
             // 确认后执行工具可能较慢，在后台完成
-            this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved).catch((e) => console.error(e)));
+            this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved, b.requestId).catch((e) => console.error(e)));
             return json({ ok: true });
           }
         }
@@ -1974,7 +2986,7 @@ export class UserAgent extends DurableObject<Env> {
       if (target.username || target.password) return fail("请移除网址中的登录信息");
       try {
         const page = await readWebPage(target, config, {
-          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(),
+          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(), env:this.env,
         });
         if (page.content.length > 250000) return fail("网页过长，请按章节提供网址",413);
         return json(page);
@@ -2007,7 +3019,10 @@ export class UserAgent extends DurableObject<Env> {
       try {
         if (path === "/tts") return await speak(this.assistDeps(), await req.json<Record<string, any>>().catch(() => ({})), req.signal);
         const type = (req.headers.get("content-type") ?? "").split(";")[0].trim();
-        const text = await transcribe(this.assistDeps(), new Uint8Array(await req.arrayBuffer()), type, url.searchParams.get("serviceId"), req.signal);
+        const rawCtx = req.headers.get("x-speech-context");
+        let speechCtx = url.searchParams.get("context");
+        if (!speechCtx && rawCtx) { try { speechCtx = decodeURIComponent(rawCtx); } catch { speechCtx = rawCtx; } }
+        const text = await transcribe(this.assistDeps(), new Uint8Array(await req.arrayBuffer()), type, url.searchParams.get("serviceId"), req.signal, speechCtx);
         return json({ text });
       } catch (e) {
         if (e instanceof AssistError) return fail(e.message, e.status);
@@ -2044,7 +3059,8 @@ export class UserAgent extends DurableObject<Env> {
       }
       if (m === "GET") {
         const key = path.replace(/^\/blobs\//, "");
-        const decoded = decodeURIComponent(key);
+        let decoded: string;
+        try { decoded = decodeURIComponent(key); } catch { return fail("请求路径无效", 400); }
         if (!decoded.startsWith(`u/${this.userId}/`)) return fail("无权访问", 403);
         const obj = await this.env.FILES.get(decoded);
         if (!obj) return fail("文件不存在", 404);
@@ -2086,25 +3102,51 @@ export class UserAgent extends DurableObject<Env> {
       return l ? json(l) : fail("运行记录不存在", 404);
     }
 
-    if (path === "/stats" && m === "GET") return json(this.stats(Number(url.searchParams.get("days")) || 7));
+    if (path === "/stats" && m === "GET") return json(runStats(this.store, Number(url.searchParams.get("days")) || 7, this.timeZone()));
     if (path === "/sandbox-stats" && m === "GET") return json(this.sandboxStats(Number(url.searchParams.get("days")) || 7));
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
-      const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
-      return json(this.apiLog.summary(Date.now() - days * 86400_000));
+      const since = summarySince(url.searchParams, this.timeZone());
+      const items = this.apiLog.summary(since);
+      return json(url.searchParams.has("period") ? { since, items } : items);
     }
     if (path === "/api-calls" && m === "GET") {
       const q = url.searchParams;
       return json(this.apiLog.list({
         since: Number(q.get("since")) || 0, kind: q.get("kind") || undefined, service: q.get("service") || undefined,
+        model: q.has("model") ? q.get("model") : q.has("modelNull") ? null : undefined,
+        note: q.has("note") ? q.get("note") : q.has("noteNull") ? null : undefined,
         errorsOnly: q.get("errors") === "1", limit: Math.min(Number(q.get("limit")) || 100, 1000),
       }));
     }
 
     if (path === "/devices" && m === "POST") {
-      const b = await req.json<{ token?: string; environment?: string }>();
-      if (!b.token || !/^[0-9a-fA-F]{32,200}$/.test(b.token)) return fail("token 无效");
-      this.store.saveDevice(b.token.toLowerCase(), b.environment === "production" ? "production" : "sandbox", sid === "legacy" ? null : sid);
+      // P1-13：限制空 Session 绑定，真实会话必须存在且有效，确保会话退出/过期时设备令牌必定随会话清理
+      if (!sid) return fail("缺少有效会话，无法登记推送设备", 401);
+      if (sid !== "legacy" && !this.sessions.get(sid)) return fail("会话已失效，请重新登录", 401);
+      const b = await req.json<{ token?: string; environment?: string; channel?: string; platform?: string }>();
+      const channel = normalizePushChannel(b.channel);
+      if (!channel) return fail("channel 无效");
+      const token = validateDeviceToken(b.token, channel);
+      if (!token) return fail("token 无效");
+      const platform = normalizePushPlatform(b.platform, channel);
+      const envName = b.environment === "production" ? "production" : "sandbox";
+      this.store.saveDevice(token, envName, sid === "legacy" ? null : sid, channel, platform);
+      return json({ ok: true, channel, platform });
+    }
+    if (path === "/devices" && m === "DELETE") {
+      if (!sid) return fail("缺少有效会话", 401);
+      const b = await req.json<{ token?: string; channel?: string }>().catch(() => ({} as { token?: string; channel?: string }));
+      const raw = typeof b.token === "string" ? b.token.trim() : "";
+      if (!raw) return fail("token 无效");
+      const channel = b.channel ? normalizePushChannel(b.channel) ?? undefined : undefined;
+      const scope = { sessionId: sid === "legacy" ? null : sid, channel };
+      // P1-13：保留 FCM/selfhost 令牌大小写；仅对十六进制 APNs 令牌兼容小写归一化
+      const normalized = /^[0-9a-fA-F]{64,256}$/.test(raw) && (!channel || channel === "apns" || channel === "apns_voip")
+        ? raw.toLowerCase()
+        : raw;
+      this.store.removeDevice(normalized, scope);
+      if (normalized !== raw) this.store.removeDevice(raw, scope);
       return json({ ok: true });
     }
 
@@ -2153,12 +3195,89 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (this.env.DEMO_SSO === "on" && seg[0] === "notes" && seg[1] === "tasks" && seg[2] === "feed" && !this.demoPersonalAccount)
       return fail("不支持日历订阅", 403);
-    if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
+    if (seg[0] === "notes") {
+      const device = this.sessions.get(sid)?.name || (/Ardelva/i.test(req.headers.get("user-agent") ?? "") ? "App" : "Web");
+      return this.notes.handleHTTP(req, seg, url, device, sid);
+    }
+
+    if (path === "/light-apps" || path.startsWith("/light-apps/")) {
+      const shown=req.headers.get("x-ardelva-lang");
+      const language=shown==="en" || shown==="zh"?shown:this.lang;
+      const search=(query:string)=>searchLeads(this.store.config(),query,this.env,restricted(this.store.overlay()),
+        key=>this.secret(key),req.signal);
+      try {
+        if(this.localLibrary){
+          // No server-side table or app lookup for device-only libraries.
+          if(!this.demoVisitor || m!=="POST" || path!=="/light-apps/device")return fail("此账号不可用",403);
+          const bytes=await limitedBody(req,256*1024);
+          const body=bytes && await new Response(bytes).json<{action:string;data:string}>().catch(()=>null);
+          if(!body || typeof body.data!=="string" || body.data.length>60000)return fail("无效请求");
+          if(body.action==="search" && body.data.length<=201)return json(await search(body.data));
+          if(body.action==="generate")return json(await complete(this.assistDeps(),{
+            system:appPrompt+(language==="en"?" Write all labels and instructions in English.":""),
+            user:body.data,label:"轻应用",effort:"low"},()=>undefined,req.signal));
+          if(body.action==="execute")return json(await this.runner.runApp(this.assistDeps(),body.data,()=>{},req.signal));
+          return fail("无效请求");
+        }
+        return await appRequest(req,this.lightApps(req.signal),{
+            language,
+            sql:this.ctx.storage.sql,tables:this.tables,
+            atomic:work=>this.ctx.storage.transactionSync(work),
+            search,
+            execute:(data,validate)=>this.runner.runApp(this.assistDeps(),data,validate,req.signal),
+            record:({id,version,run,conv,text,file},name,inputs)=>{
+              const conversation=this.store.recordAppRun(conv!,{id,version,run,filename:file?.name},name,inputs,text!);
+              this.emit({type:"conversation",conversation});
+            },
+        },async body=>{
+          if(!body || !validShareKey(body.key) || body.reviewed!==true ||
+              body.key.startsWith(this.ctx.id.toString()+".")) return fail("请使用同事的有效链接并确认副本内容");
+          // Fetch the immutable package again as the authenticated recipient. No caller-supplied
+          // owner, definition, grant or tool configuration is trusted.
+          const receipt=await sha256(body.key);
+          const response=await openShare(this.env,body.key,this.userId,{ticket:body.ticket});
+          if(!response.ok)return response;
+          const view=await response.json<ShareView>();
+          const copy=view.content.app;
+          if(!copy || view.mode!=="fixed")return fail("请选择轻应用分享链接");
+          if(view.version!==body.version || copy.version!==body.appVersion)return fail("请重新预览共享应用",409);
+          return {receipt,copy};
+        });
+      } catch (error) {
+        if (error instanceof AppError || error instanceof ReplicaError) return fail(error.message, error.status);
+        if (error instanceof AssistError) return error.code ? json({ code: error.code, error: error.message }, error.status) : fail(error.message, error.status);
+        if (error instanceof LLMError) {
+          const status = error.status === 429 ? 429 : error.status >= 400 && error.status < 500 ? 422 : 502;
+          return fail(error.message ? `模型请求失败（${error.message}），请检查模型配置或稍后重试` : "模型请求失败，请检查模型配置或稍后重试", status);
+        }
+        throw error;
+      }
+    }
+
+    if (path === "/journal/table-activity") {
+      if (this.localLibrary) return fail("请使用本机个人知识库", 403);
+      const day = url.searchParams.get("day") ?? "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return fail("日期无效", 400);
+      const journal = this.tables.journal!;
+      if (m === "DELETE") journal.clear(day);
+      else if (m === "POST") {
+        const { enabled } = await req.json<{enabled: boolean}>();
+        if (typeof enabled !== "boolean") return fail("参数无效", 400);
+        journal.enable(enabled);
+      } else if (m !== "GET") return fail("Method not allowed", 405);
+      const page=journal.page(day);
+      if(page.results) page.results=page.results.filter(r=>{
+        const c=this.store.conversation(r.conv);
+        return c && !c.trashedAt;
+      });
+      return json(page);
+    }
 
     if (path === "/personal/tables" && m === "POST") {
       if (this.localLibrary) return fail("请使用本机个人知识库", 403);
-      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[]}>();
+      const b = await req.json<{since:number;items?:TableChange[];batch?:UploadBatch;directories?:string[];opId?:string}>();
       if (!Number.isSafeInteger(b.since) || b.since < 0) return fail("同步版本无效", 400);
+      const opId = typeof b.opId === "string" ? b.opId : undefined;
       const tables = this.tables, sql = this.ctx.storage.sql;
       const migrating = Array.isArray(b.directories) && b.directories.length === 2 &&
         b.directories.every(id => typeof id === "string" && /^t[a-z0-9]{9}$/.test(id));
@@ -2169,27 +3288,39 @@ export class UserAgent extends DurableObject<Env> {
             pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
           }, this.lang === "en"));
         }
-        const page = tablePage(sql,b.since);
+        const page = tablePage(sql, b.since, opId);
         if (!page.more) page.suggestions = tables.suggestionCounts();
         return json(page);
       }
       try {
+        const rewritten: TableChange[] = [];
+        const rowEvents = new Map<string, ReplicaRowEvent>();
+        const alreadyCommitted = { value: false };
         const seq = this.ctx.storage.transactionSync(() => {
-          const next = applyReplicaUpload(sql,b.since,b.items!,b.batch);
-          if (next===b.since) return next;
+          const skip = migrating && needsDirectories(sql) ? b.directories : undefined;
+          const next = applyReplicaUpload(sql, b.since, b.items!, b.batch, tables.journal, skip, { rewritten, rowEvents, opId, alreadyCommitted });
+          if (next === b.since || alreadyCommitted.value) return next;
           if (migrating && needsDirectories(sql) && b.directories!.every(id => sql.exec("SELECT 1 FROM tbl_tables WHERE id=?",id).toArray().length))
             sql.exec("INSERT INTO tbl_meta(k,v) VALUES('personal.directories',?)", JSON.stringify(b.directories));
           return next;
         });
-        if (seq !== b.since) {
+        if (seq !== b.since && !alreadyCommitted.value) {
           tables.replicaCommitted(b.batch ? [] : b.items.map(item => "definition" in item ? item.id : item.table));
+          if (rowEvents.size) tables.onReplicaRowEvents([...rowEvents.values()]);
           if (b.batch || b.items.some(item => "definition" in item)) {
             this.getMail.existing()?.campaigns.reconcileSources();
             const revoked = this.shares.reconcileTables((id, view) => !!tables.get(id)?.views.some(v => v.id === view));
             for (const revoke of revoked) this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
           }
         }
-        return json({seq,more:false,items:[]});
+        if (alreadyCommitted.value) {
+          return json({ seq, more: true, items: [] });
+        }
+        const deduped = new Map<string, TableChange>();
+        for (const rw of rewritten) deduped.set(rw.id, rw);
+        const receipt = [...deduped.values()];
+        const tooBig = receipt.length > 0 && new TextEncoder().encode(JSON.stringify(receipt)).length > 1_500_000;
+        return json({ seq, more: tooBig, items: tooBig ? [] : receipt });
       } catch(e) {
         if (e instanceof ReplicaError) return fail(e.message,e.status);
         throw e;
@@ -2204,6 +3335,12 @@ export class UserAgent extends DurableObject<Env> {
           pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
         }, this.lang === "en"));
       }
+      hydrateQuote(this.store);
+      const targetTable = seg[1] && ["query", "export", "rows"].includes(seg[2]) ? tables.get(seg[1]) : null;
+      const needsQuote = targetTable
+        ? tables.sheets(targetTable).some((s) => s.columns.some((c) => c.sheetOps) && usesQuote(s))
+        : (seg[1] === "view" && tables.list().some((s) => s.columns.some((c) => c.sheetOps) && usesQuote(s)));
+      if (needsQuote) await refreshQuote(this.store);
       return tables.handleHTTP(req, seg, url);
     }
     if (seg[0] === "memory") {
@@ -2229,7 +3366,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private acceptSocket(req: Request, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
     const tags = [client, `s:${sid}`];
     if (isTestSession(sid)) {
@@ -2238,14 +3375,14 @@ export class UserAgent extends DurableObject<Env> {
       tags.push("expires:" + expiry);
     }
     this.ctx.acceptWebSocket(pair[1], tags);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   /// 实时语音识别（听写）：浏览器 ⇄ 识别服务的转发，见 speech-stream.ts。连接不休眠（转发期间对象一直在运行），结束就关
   private testSpeech = new Map<WebSocket,string>();
   private acceptSpeechStream(req: Request, url: URL, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const server = pair[1];
     server.accept();
     if (isTestSession(sid)) {
@@ -2266,7 +3403,7 @@ export class UserAgent extends DurableObject<Env> {
         const u = t.url.replace(/^ws/, "http");
         const headers = new Headers(t.headers);
         headers.set("upgrade", "websocket");
-        const resp = await safeFetch(u, { headers, redirect: "manual" });
+        const resp = await speechFetch(u, { headers, redirect: "manual" });
         const ws = resp.webSocket;
         if (!ws) { try { await resp.body?.cancel(); } catch { /* 忽略 */ } return { error: `HTTP ${resp.status}` }; }
         ws.accept();
@@ -2278,7 +3415,7 @@ export class UserAgent extends DurableObject<Env> {
       utteranceBytes: speechMaxUtteranceBytes(this.env.SPEECH_REALTIME_MAX_SEC),
       mode: speechRealtimeMode(this.env.SPEECH_REALTIME_MODE),
     });
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
@@ -2311,7 +3448,10 @@ export class UserAgent extends DurableObject<Env> {
   private applyDevice(ws: WebSocket, device: DeviceInfo) {
     const sid = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2);
     const tools = Array.isArray(device.tools) ? device.tools.filter((t) => t && typeof t.name === "string") : null;
-    if (sid && sid !== "legacy") this.sessions.setDevice(sid, tools, device.timeZone ?? null);
+    const capabilities = Array.isArray(device.capabilities)
+      ? [...new Set(device.capabilities.filter((c): c is string => typeof c === "string" && c.length > 0 && c.length <= 64))].slice(0, 32)
+      : null;
+    if (sid && sid !== "legacy") this.sessions.setDevice(sid, tools, device.timeZone ?? null, capabilities);
     // 旧版访问令牌没有设备会话：工具单独存一份
     else if (tools) this.store.setKV("legacyClientTools", JSON.stringify(tools));
     this.refreshDeviceTools();

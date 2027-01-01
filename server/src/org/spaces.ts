@@ -1,3 +1,4 @@
+import {Snapshot} from "./analytics";
 import { projectAttachments, stillReferenced } from "./attachments";
 import { COMPANY_BRAND, COMPANY_BRAND_SKILL } from "./companySkills";
 import { taskDocument, taskMetadata, updateTaskDocument } from "./taskMarkdown";
@@ -8,7 +9,7 @@ import { ZipWriter } from "../export/zip";
 import { bytesToBase64 } from "../secure";
 import { organizationTemplates } from "./templates";
 import {presentation} from "../tables/presentation";
-import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
+import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess, readableSpaceIds } from "./documentAccess";
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
 import { parseIconProp, parseTags } from "../notes/paths";
 import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
@@ -22,6 +23,7 @@ import { AuthorizedTable,TeamEngine } from "./teamEngine";
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
 import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item } from "./spaceTypes";
+import { backfillTextSearchStatus, buildTextQuery, initTextSearch, sqlSubstringSuperset, syncSpaceItemTextSearch, textSearchTable } from "../rag/textSearch";
 
 type SpaceRow = { id: string; name: string; owner: string; archived: number; version: number };
 type ItemRow = {
@@ -35,9 +37,18 @@ type ItemRow = {
   extra: string;
 };
 const itemCols = "id,title,kind,rev,author,modified,deleted,extra";
+function parseExtra(extra: string | null | undefined): Record<string, unknown> {
+  if (!extra) return {};
+  try {
+    const parsed = JSON.parse(extra);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
 function meta({ extra, ...row }: ItemRow): Item {
   // Listing a new item must not reveal the ID of a now-restricted predecessor.
-  const {supersedes: _, attachmentSource: _owner, ...metadata} = JSON.parse(extra);
+  const {supersedes: _, attachmentSource: _owner, ...metadata} = parseExtra(extra);
   return { ...row, ...metadata, format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
@@ -65,10 +76,13 @@ export class Spaces {
       headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
     });
   }
+  private presenceMap = new Map<string, Map<string, { actor: string; name: string; client: string; editing: boolean; at: number; epoch: number }>>();
+  private presenceDeparted = new Map<string, Map<string, { epoch: number; at: number }>>();
   constructor(
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
     private enterprise = false,
+    private thinEnabled = false,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER,version INTEGER);
       CREATE TABLE IF NOT EXISTS space_categories(space TEXT PRIMARY KEY,category TEXT);
@@ -88,6 +102,7 @@ export class Spaces {
         INSERT INTO space_list_rev VALUES(OLD.space,1) ON CONFLICT(space) DO UPDATE SET rev=rev+1;
       END;
       CREATE TABLE IF NOT EXISTS space_versions(item TEXT,rev INTEGER,text TEXT,author TEXT,modified INTEGER,PRIMARY KEY(item,rev));
+      CREATE TABLE IF NOT EXISTS space_version_meta(item TEXT NOT NULL,rev INTEGER NOT NULL,client TEXT,merged INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(item,rev));
       CREATE TABLE IF NOT EXISTS space_files(item TEXT,part INTEGER,data TEXT,PRIMARY KEY(item,part));
       CREATE TABLE IF NOT EXISTS space_comments(item TEXT,id TEXT PRIMARY KEY,author TEXT,text TEXT,created INTEGER,reply TEXT,mention TEXT,resolved INTEGER,ai INTEGER);
       CREATE TABLE IF NOT EXISTS space_comment_ops(item TEXT,actor TEXT,operation TEXT,comment TEXT,target INTEGER,base INTEGER,PRIMARY KEY(item,actor,operation));
@@ -103,11 +118,14 @@ export class Spaces {
         SELECT user_id,group_id FROM group_members UNION
         SELECT m.user_id,t.parent FROM memberships m JOIN team_tree t ON t.child=m.group_id JOIN groups g ON g.id=t.parent
       ) SELECT * FROM memberships;`);
-    db.exec("CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item))");
+    db.exec(`CREATE TABLE IF NOT EXISTS space_pins(user TEXT,item TEXT,created INTEGER,PRIMARY KEY(user,item));
+      CREATE INDEX IF NOT EXISTS space_items_tables ON space_items(space,modified) WHERE deleted=0 AND kind='table';
+      CREATE INDEX IF NOT EXISTS space_items_tagged ON space_items(space,modified) WHERE deleted=0 AND json_valid(extra) AND json_array_length(extra,'$.tags')>0;`);
     initAccess(db);
     SpaceTables.init(db);
     initActivity(db);
     initDiscussion(db);
+    initTextSearch(db, "space_items");
     if (this.enterprise) {
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS space_home ON space_items(space) WHERE json_extract(extra,'$.home')=1");
     }
@@ -116,6 +134,7 @@ export class Spaces {
     const id=crypto.randomUUID(),now=Date.now();
     this.db.exec("INSERT INTO space_items VALUES(?,?,'README.md','note',1,?,?,0,?)",space,id,owner,now,JSON.stringify({home:true}));
     this.db.exec("INSERT INTO space_versions VALUES(?,1,'',?,?)",id,owner,now);
+    syncSpaceItemTextSearch(this.db, id);
   }
   private checkName(title:string,kind:ItemKind,space:string) {
     if(this.enterprise && /^(成员|部门)名录/.test(title)){
@@ -180,7 +199,7 @@ export class Spaces {
     if(!id && create)id=(this.run(actor,"POST",["spaces",common,"create"],{kind:"note",title:"品牌规范",text:COMPANY_BRAND},false,false,admin,undefined,demo) as {id:string}).id;
     if(id) {
       this.run(actor,"GET",["spaces",common,"detail",id],{},false,false,admin,undefined,demo);
-      this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.page',?)",id);
+      if(!demo)this.db.exec("INSERT OR REPLACE INTO kv VALUES('company.brand.page',?)",id);
     }
     return {space:common,id,canCreate};
   }
@@ -221,18 +240,85 @@ export class Spaces {
   // Daily org alarm, plus immediate evaluation when a due date is entered.
   // Send one table-level notice per owner per batch, never copy the row into the inbox.
   /// 清理很旧的历史版本：每次保存都存一份全文，从不删除的话活跃组织的库会一直涨。
-  /// 只删同时满足三条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
-  /// 早于 keepDays 天。当前版本、最近 100 版、近期的版本都留着。返回删掉的条数
+  /// 只删同时满足四条的：不是第一版、比当前版本落后 100 版以上（历史列表本来就只列最近 100 版）、
+  /// 早于 keepDays 天、且没有被审阅/审批/变更记录（space_activity）引用。返回删掉的条数
   pruneVersions(now: number, keepDays: number): number {
     if (!(keepDays > 0)) return 0;
     const before = now - keepDays * 86400_000;
-    const n = this.db.exec<{ n: number }>(
-      `SELECT COUNT(*) n FROM space_versions WHERE rev > 1 AND modified < ?
-       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before).one().n;
-    if (n) this.db.exec(
-      `DELETE FROM space_versions WHERE rev > 1 AND modified < ?
-       AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100`, before);
-    return n;
+    const targets = this.db
+      .exec<{ item: string; rev: number }>(
+        `SELECT item, rev FROM space_versions
+         WHERE rev > 1 AND modified < ?
+           AND rev < (SELECT i.rev FROM space_items i WHERE i.id = space_versions.item) - 100
+           AND NOT EXISTS (SELECT 1 FROM space_activity a WHERE a.item = space_versions.item AND a.rev = space_versions.rev)`,
+        before,
+      )
+      .toArray();
+    if (!targets.length) return 0;
+    const byItem = new Map<string, number[]>();
+    for (const t of targets) {
+      const list = byItem.get(t.item);
+      if (list) list.push(t.rev);
+      else byItem.set(t.item, [t.rev]);
+    }
+    for (const [item, revs] of byItem) {
+      for (let i = 0; i < revs.length; i += 50) {
+        const part = revs.slice(i, i + 50);
+        const ph = part.map(() => "?").join(",");
+        this.db.exec(`DELETE FROM space_version_meta WHERE item=? AND rev IN (${ph})`, item, ...part);
+        this.db.exec(`DELETE FROM space_versions WHERE item=? AND rev IN (${ph})`, item, ...part);
+      }
+    }
+    return targets.length;
+  }
+
+  /// 单篇安全抽稀（需显式开启 ORG_VERSION_THIN）：
+  /// 仅清理带明确客户端来源标识（client）的同会话连续自动保存中间草稿；
+  /// 永久保留第 1 版、当前版、近期合并基准（mergeKeepRevs / mergeGrace）、跨作者/跨客户端边界、
+  /// 系统/空作者、合并版本、时间异常版本及所有被 space_activity 引用的版本。
+  thinItemVersions(item: string, now = Date.now(), opts?: ThinVersionOptions): number {
+    const rows = this.db
+      .exec<{ rev: number; author: string | null; modified: number | null; client: string | null; merged: number }>(
+        `SELECT v.rev,v.author,v.modified,m.client,coalesce(m.merged,0) AS merged
+         FROM space_versions v
+         LEFT JOIN space_version_meta m ON m.item=v.item AND m.rev=v.rev
+         WHERE v.item=? ORDER BY v.rev ASC`,
+        item,
+      )
+      .toArray();
+    if (rows.length < 3) return 0;
+    const protectedRevs = new Set(
+      this.db
+        .exec<{ rev: number }>("SELECT DISTINCT rev FROM space_activity WHERE item=? AND rev > 0", item)
+        .toArray()
+        .map((r) => r.rev),
+    );
+    const cur = this.db.exec<{ rev: number }>("SELECT rev FROM space_items WHERE id=?", item).toArray()[0];
+    if (cur) protectedRevs.add(cur.rev);
+    const drop = thinSpaceVersions(rows, protectedRevs, now, opts);
+    for (let i = 0; i < drop.length; i += 50) {
+      const part = drop.slice(i, i + 50);
+      const ph = part.map(() => "?").join(",");
+      this.db.exec(`DELETE FROM space_versions WHERE item=? AND rev IN (${ph})`, item, ...part);
+      this.db.exec(`DELETE FROM space_version_meta WHERE item=? AND rev IN (${ph})`, item, ...part);
+    }
+    return drop.length;
+  }
+
+  /// 全组织每日安全抽稀（需显式开启 ORG_VERSION_THIN）：从紧凑的 space_version_meta 出发选候选文档
+  thinVersions(now = Date.now(), opts?: ThinVersionOptions): number {
+    const minAge = Math.max(opts?.grace ?? VERSION_GRACE, opts?.mergeGrace ?? MERGE_BASE_GRACE);
+    const items = this.db
+      .exec<{ item: string }>(
+        `SELECT DISTINCT m.item FROM space_version_meta m
+         WHERE m.rev > 1 AND m.client IS NOT NULL AND m.client != ''
+           AND EXISTS (SELECT 1 FROM space_versions v WHERE v.item=m.item AND v.rev=m.rev AND v.modified <= ?)`,
+        now - minAge,
+      )
+      .toArray();
+    let total = 0;
+    for (const { item } of items) total += this.thinItemVersions(item, now, opts);
+    return total;
   }
 
   deadlines(item?: string) {
@@ -306,8 +392,10 @@ export class Spaces {
   }
   /// 这个人当前能读的全部未归档空间（每次检索都重新算，不缓存授权）
   readableRooms(actor:string, manager:boolean) {
-    return this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray()
-      .filter(s=>manager || this.rank(s,actor)>=0);
+    const all = this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray();
+    if (manager) return all;
+    const allowed = readableSpaceIds(this.db, actor);
+    return all.filter(s => allowed.has(s.id));
   }
   knowledgeRooms(actor:string, manager:boolean, current:string, scope:string, chosen:unknown) {
     check(["current","common","custom","all"].includes(scope),"无效的知识范围",400);
@@ -352,33 +440,212 @@ export class Spaces {
       .toArray()
       .map((m) => ({ ...m, canEdit: !!m.canEdit }));
   }
-  private search(space: string, actor: string, admin: boolean, q: string, limit = 50,manager=false) {
+  private search(
+    space: string,
+    actor: string,
+    admin: boolean,
+    q: string,
+    limit = 50,
+    manager = false,
+    ftsReadyOverride?: boolean,
+  ) {
+    if (limit <= 0) return [];
+    const blocked = new Set(this.hidden(actor, manager, space));
+    const tag = q.replace(/^(#|tag:)/, "");
+    const itemSelect = "i.id,i.title,i.kind,i.rev,i.author,i.modified,i.deleted,i.extra";
+    const matchesTag = (i: ItemRow) => {
+      if (!tag) return false;
+      const tags = meta(i).tags ?? [];
+      return tags.some((t) => t.toLowerCase() === tag || t.toLowerCase().startsWith(tag + "/"));
+    };
+    const ftsQuery = buildTextQuery([q]);
+    const ftsReady = ftsReadyOverride !== undefined
+      ? Boolean(ftsQuery && ftsReadyOverride)
+      : ftsQuery
+        ? backfillTextSearchStatus(this.db, "space_items", 256) === "ready"
+        : false;
+    if (ftsQuery && ftsReady) {
+      // 四路独立流（FTS5 标题/正文、带标签项部分索引、表格部分索引、可见评论）共享同一确定全序
+      // (modified DESC, rowid DESC)。一旦已凑满 limit 条，用当前第 limit 名的 (modified, rowid) 作下界
+      // 提前截断其余三路，避免大表/大评论空间在正文已凑够时仍扫描全量旧条目，且结果严格等价。
+      const found = new Map<string, ItemRow & { rid: number }>();
+      const add = (i: ItemRow & { rid: number }) => { if (!found.has(i.id)) found.set(i.id, i); };
+      const computeCutoff = (): { modified: number; rid: number } | null => {
+        if (found.size < limit) return null;
+        const ranked = [...found.values()].sort((a, b) => b.modified - a.modified || b.rid - a.rid);
+        const kth = ranked[limit - 1];
+        return { modified: kth.modified, rid: kth.rid };
+      };
+      const fts = textSearchTable("space_items");
+      let textHits = 0;
+      for (const { body, ...i } of this.db.exec<ItemRow & { rid: number; body: string }>(
+        `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+         FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+         WHERE i.space=? AND i.deleted=0
+           AND i.rowid IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)
+         ORDER BY i.modified DESC, i.rowid DESC`,
+        space,
+        ftsQuery.all,
+      )) {
+        if (blocked.has(i.id)) continue;
+        if (i.title.toLowerCase().includes(q) || body.toLowerCase().includes(q)) {
+          add(i);
+          if (++textHits >= limit) break;
+        }
+      }
+      let cut = computeCutoff();
+      if (tag) {
+        let tagHits = 0;
+        const cutSql = cut ? " AND (modified > ? OR (modified = ? AND rowid >= ?))" : "";
+        const cutArgs = cut ? [cut.modified, cut.modified, cut.rid] : [];
+        for (const i of this.db.exec<ItemRow & { rid: number }>(
+          `SELECT rowid AS rid,${itemCols} FROM space_items
+           WHERE space=? AND deleted=0 AND json_valid(extra) AND json_array_length(extra,'$.tags')>0${cutSql}
+           ORDER BY modified DESC, rowid DESC`,
+          space,
+          ...cutArgs,
+        )) {
+          if (blocked.has(i.id)) continue;
+          if (matchesTag(i)) {
+            add(i);
+            if (++tagHits >= limit) break;
+          }
+        }
+        cut = computeCutoff();
+      }
+      let tableHits = 0;
+      const tblCutSql = cut ? " AND (modified > ? OR (modified = ? AND rowid >= ?))" : "";
+      const tblCutArgs = cut ? [cut.modified, cut.modified, cut.rid] : [];
+      for (const i of this.db.exec<ItemRow & { rid: number }>(
+        `SELECT rowid AS rid,${itemCols} FROM space_items
+         WHERE space=? AND deleted=0 AND kind='table'${tblCutSql}
+         ORDER BY modified DESC, rowid DESC`,
+        space,
+        ...tblCutArgs,
+      )) {
+        if (blocked.has(i.id)) continue;
+        if (new SpaceTables(this.db, i.id, actor, admin).matches(q)) {
+          add(i);
+          if (++tableHits >= limit) break;
+        }
+      }
+      cut = computeCutoff();
+      let commentHits = 0;
+      const commentSeen = new Set<string>();
+      const cCutSql = cut ? " AND (i.modified > ? OR (i.modified = ? AND i.rowid >= ?))" : "";
+      const cCutArgs = cut ? [cut.modified, cut.modified, cut.rid] : [];
+      const cPre = sqlSubstringSuperset(["c.text"], q);
+      const cPreSql = cPre ? ` AND ${cPre.clause}` : "";
+      const cPreArgs = cPre ? cPre.args : [];
+      for (const { ctext, ...i } of this.db.exec<ItemRow & { rid: number; ctext: string }>(
+        `SELECT i.rowid AS rid,${itemSelect},c.text AS ctext
+         FROM space_visible_comments_v2 c JOIN space_items i ON i.id=c.item
+         WHERE i.space=? AND i.deleted=0${cCutSql}${cPreSql}
+         ORDER BY i.modified DESC, i.rowid DESC`,
+        space,
+        ...cCutArgs,
+        ...cPreArgs,
+      )) {
+        if (blocked.has(i.id) || commentSeen.has(i.id)) continue;
+        if (ctext.toLowerCase().includes(q)) {
+          commentSeen.add(i.id);
+          add(i);
+          if (++commentHits >= limit) break;
+        }
+      }
+      return [...found.values()]
+        .sort((a, b) => b.modified - a.modified || b.rid - a.rid)
+        .slice(0, limit)
+        .map(({ rid: _rid, ...row }) => meta(row));
+    }
+    // 回退路径（无 FTS5、正在回填、持续索引异常或单 ASCII 字符查询）：
+    // 按同一全序 (modified DESC, rowid DESC) 键集分页（每批 64 条）；
+    // 对 SQL 安全查询词叠加数学超集预筛（保留表格/带标签项/命中可见评论项），避免将全部未命中正文搬入 JS。
     const result: Item[] = [];
-    const blocked=new Set(this.hidden(actor,manager,space));
-    const items = this.db.exec<ItemRow & { matched: number }>(
-      `SELECT i.*,
-      (instr(lower(i.title),?)>0 OR instr(lower(v.text),?)>0 OR EXISTS(
-        SELECT 1 FROM space_visible_comments_v2 WHERE item=i.id AND instr(lower(text),?)>0)) matched
-      FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
-      WHERE i.space=? AND i.deleted=0 ORDER BY i.modified DESC`,
-      q,
-      q,
-      q,
-      space,
-    );
-    for (const { matched, ...i } of items) {
-      if(blocked.has(i.id))continue;
-      const tags=meta(i).tags??[];
-      const tag=q.replace(/^(#|tag:)/,"");
-      if (tags.some(t=>t.toLowerCase()===tag||t.toLowerCase().startsWith(tag+"/")) || matched || (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q)))
-        result.push(meta(i));
-      if (result.length >= limit) break;
+    const PAGE = 64;
+    const textPre = sqlSubstringSuperset(["i.title", "v.text"], q);
+    const commentPre = sqlSubstringSuperset(["c.text"], q);
+    const preClause = textPre && commentPre
+      ? ` AND (${textPre.clause} OR i.kind='table'${tag ? " OR (json_valid(i.extra) AND json_array_length(i.extra,'$.tags')>0)" : ""} OR EXISTS (SELECT 1 FROM space_visible_comments_v2 c WHERE c.item=i.id AND ${commentPre.clause}))`
+      : "";
+    const preArgs = textPre && commentPre ? [...textPre.args, ...commentPre.args] : [];
+    const cFilter = sqlSubstringSuperset(["text"], q);
+    let cursorModified: number | null = null;
+    let cursorRowid: number | null = null;
+    while (result.length < limit) {
+      const cursorSql = cursorModified === null ? "" : " AND (i.modified < ? OR (i.modified = ? AND i.rowid < ?))";
+      const cursorArgs = cursorModified === null ? [] : [cursorModified, cursorModified, cursorRowid];
+      const batch: (ItemRow & { rid: number; body: string })[] = this.db
+        .exec<ItemRow & { rid: number; body: string }>(
+          `SELECT i.rowid AS rid,${itemSelect},v.text AS body
+           FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
+           WHERE i.space=? AND i.deleted=0${cursorSql}${preClause}
+           ORDER BY i.modified DESC, i.rowid DESC LIMIT ?`,
+          space,
+          ...cursorArgs,
+          ...preArgs,
+          PAGE,
+        )
+        .toArray();
+      if (!batch.length) break;
+      const last = batch[batch.length - 1];
+      cursorModified = last.modified;
+      cursorRowid = last.rid;
+
+      // 先对当前批做直接匹配（标题/正文/标签/表格），仅对未直接命中的可见项批量查一次可见评论
+      const needCommentIds: string[] = [];
+      const directHit = new Set<string>();
+      for (const { body, rid: _rid, ...i } of batch) {
+        if (blocked.has(i.id)) continue;
+        if (
+          i.title.toLowerCase().includes(q) ||
+          body.toLowerCase().includes(q) ||
+          matchesTag(i) ||
+          (i.kind === "table" && new SpaceTables(this.db, i.id, actor, admin).matches(q))
+        ) {
+          directHit.add(i.id);
+        } else {
+          needCommentIds.push(i.id);
+        }
+      }
+      const commentHit = new Set<string>();
+      if (needCommentIds.length) {
+        const ph = needCommentIds.map(() => "?").join(",");
+        const cSql = cFilter ? ` AND ${cFilter.clause}` : "";
+        const cArgs = cFilter ? cFilter.args : [];
+        for (const c of this.db.exec<{ item: string; text: string }>(
+          `SELECT item,text FROM space_visible_comments_v2 WHERE item IN (${ph})${cSql}`,
+          ...needCommentIds,
+          ...cArgs,
+        )) {
+          if (!commentHit.has(c.item) && c.text.toLowerCase().includes(q)) commentHit.add(c.item);
+        }
+      }
+      for (const { body: _body, rid: _rid, ...i } of batch) {
+        if (blocked.has(i.id)) continue;
+        if (directHit.has(i.id) || commentHit.has(i.id)) {
+          result.push(meta(i));
+          if (result.length >= limit) break;
+        }
+      }
+      if (batch.length < PAGE) break;
     }
     return result;
   }
-  private list(space: string) {
+  private list(space: string, sizes = false) {
+    // Only the file browser requests sizes. Use the current revision and the
+    // stored object length, never load document bodies or download objects.
+    // Legacy file parts are base64 chunks indexed by character offset.
+    const sizeColumn = sizes ? `, CASE
+      WHEN kind='table' OR deleted<>0 THEN NULL
+      WHEN kind='file' THEN (SELECT CASE WHEN part=-1 THEN CAST(data AS INTEGER)
+        ELSE (part+length(rtrim(data,'=')))*3/4 END
+        FROM space_files WHERE item=space_items.id ORDER BY part DESC LIMIT 1)
+      ELSE (SELECT octet_length(v.text) FROM space_versions v
+        WHERE v.item=space_items.id AND v.rev=space_items.rev)
+      END AS size` : "";
     return this.db
-      .exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? ORDER BY modified DESC`, space)
+      .exec<ItemRow>(`SELECT ${itemCols}${sizeColumn} FROM space_items WHERE space=? ORDER BY modified DESC`, space)
       .toArray()
       .map(meta);
   }
@@ -388,6 +655,17 @@ export class Spaces {
       .toArray()[0];
     check(row, "版本不存在", 404);
     return row.text;
+  }
+  private previousVersion(id: string, rev: number): { rev: number; text: string } | null {
+    return (
+      this.db
+        .exec<{ rev: number; text: string }>(
+          "SELECT rev, text FROM space_versions WHERE item=? AND rev < ? ORDER BY rev DESC LIMIT 1",
+          id,
+          rev,
+        )
+        .toArray()[0] ?? null
+    );
   }
   private notify(space: string, who: string, actor: string, item: string, action: string) {
     if (who && who !== actor)
@@ -411,41 +689,77 @@ export class Spaces {
     orgAdmin = false,
     uploaded?: ObjectFile,
     demoReader = false,
+    snapshot?: {revision:string;signature:string;fields:import("./spaceTypes").Field[]},
+    auditedReads?: Set<string>,
+    readOnlyKnowledge = false,
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
       db = this.db;
     check(get || method === "POST", "无效请求", 405);
     const now = Date.now();
-    const manager = this.enterprise && orgAdmin;
+    const manager = this.enterprise && orgAdmin && !readOnlyKnowledge;
+    // Unlike demo access, a read-only cap must never reveal an inaccessible room.
+    const roleRank = (direct: number, additional = -1) => {
+      const granted = Math.max(manager ? 0 : -1, direct, additional);
+      return demoReader ? 0 : readOnlyKnowledge ? Math.min(granted, 0) : granted;
+    };
     if (space === "pins" && get) {
       const items = [];
       for (const pin of db.exec<{item:string;space:string}>("SELECT p.item,i.space FROM space_pins p JOIN space_items i ON i.id=p.item WHERE p.user=? AND i.deleted=0 ORDER BY p.created", actor)) {
         try {
-          const entry = this.run(actor, "GET", ["spaces",pin.space,"detail",pin.item], {}, false, false, orgAdmin, undefined, demoReader) as Item;
-          items.push({...entry, text:undefined, history:undefined, comments:undefined, space:pin.space});
+          const entry = this.run(actor, "GET", ["spaces",pin.space,"pinMeta",pin.item], {}, false, false, orgAdmin, undefined, demoReader) as Item;
+          items.push({...entry, space:pin.space});
         } catch(e) { if (!(e instanceof SpaceError)) throw e; }
       }
       return {items};
     }
 
-    if (this.enterprise && get && !op && (space==="templates" || space==="names")) {
+    if (get && !op && (space==="templates" || space==="names")) {
       // Name filtering happens on the device. Never send personal search terms
       // to the organization. Document content is authorized again when opened.
       const templates=space==="templates";
-      const result=[];
-      for(const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0")){
-        if(!manager && this.rank(room,actor)<0)continue;
-        const hidden=new Set(this.hidden(actor,manager,room.id));
-        const rows=db.exec<ItemRow>("SELECT * FROM space_items WHERE space=? AND deleted=0"+
-          (templates?" AND kind='note' AND title LIKE '模板/%'":"")+" ORDER BY title",room.id);
-        for(const row of rows){
-          if(hidden.has(row.id))continue;
-          const {title,id,filename,kind,tags,builtinSkill}=meta(row);
-          result.push({space:room.id,room:room.name,title,id,filename,kind,tags,builtinSkill});
+      const rooms = this.readableRooms(actor, manager || demoReader);
+      if (!rooms.length) return [];
+      const roomById = new Map(rooms.map(r => [r.id, r]));
+      const hidden = new Set(this.hidden(actor, manager || demoReader));
+      const rows = db.exec<ItemRow & { space: string }>(
+        "SELECT * FROM space_items WHERE deleted=0 AND space IN (SELECT value FROM json_each(?))" +
+        (templates ? " AND kind='note' AND title LIKE '模板/%'" : "") + " ORDER BY title",
+        JSON.stringify(rooms.map(r => r.id)),
+      ).toArray();
+      const byRoom = new Map<string, typeof rows>();
+      for (const row of rows) {
+        if (hidden.has(row.id)) continue;
+        const list = byRoom.get(row.space);
+        if (list) list.push(row);
+        else byRoom.set(row.space, [row]);
+      }
+      const result = [];
+      for (const room of rooms) {
+        for (const row of byRoom.get(room.id) ?? []) {
+          const { title, id, filename, kind, tags, builtinSkill } = meta(row);
+          result.push({ space: room.id, room: roomById.get(room.id)!.name, title, id, filename, kind, tags, builtinSkill });
         }
       }
       return result;
+    }
+    if (get && !op && space === "discover") {
+      const readable = new Set(this.readableRooms(actor, manager || demoReader).map((r) => r.id));
+      const spaces = db
+        .exec<Pick<SpaceRow, "id" | "name">>("SELECT id,name FROM spaces WHERE archived=0 ORDER BY rowid DESC")
+        .toArray()
+        .flatMap((room) => {
+          if (readable.has(room.id)) return [];
+          const cat = this.category(room.id);
+          if (cat === "common") return [];
+          return [{ id: room.id, name: room.name, category: cat }];
+        });
+      const requests = db
+        .exec<{ space: string }>("SELECT space FROM space_requests WHERE actor=?", actor)
+        .toArray()
+        .map((r) => r.space);
+      return { spaces, requests };
     }
     if (space==="shared" && get && this.enterprise) {
       const docs=db.exec<ItemRow & {space:string}>(`SELECT DISTINCT i.* FROM space_items i JOIN spaces s ON i.space=s.id
@@ -468,7 +782,7 @@ export class Spaces {
             .toArray(),
           assignments: db.exec("SELECT user_id user,group_id department FROM group_members").toArray(),
         };
-      check(orgAdmin);
+      check(orgAdmin && !demoReader);
       if(b.action!==undefined){
         // Org admins already manage group memberships in both deployment modes.
         check(manager || b.action === "assign");
@@ -488,6 +802,7 @@ export class Spaces {
     }
     if (!space) {
       if (!get) {
+        check(!demoReader, "演示知识库仅供查看", 403);
         const key = crypto.randomUUID();
         db.exec("INSERT INTO spaces VALUES(?,?,?,0,1)", key, short(b.name), actor);
         if(this.enterprise)this.createHome(key,actor);
@@ -505,7 +820,7 @@ export class Spaces {
         .exec<SpaceRow>("SELECT * FROM spaces ORDER BY rowid DESC")
         .toArray()
         .flatMap((s) => {
-          const r = demoReader ? 0 : Math.max(manager ? 0 : -1, this.rank(s, actor));
+          const r = roleRank(this.rank(s, actor));
           return r < 0 || (s.archived && r < 4 && (!manager || demoReader)) ? [] : [{ ...s, category:this.category(s.id), role: roles[r] }];
         });
       return {
@@ -522,11 +837,14 @@ export class Spaces {
     }
     if (space === "search" && !get && !op) {
       const q = short(b.query).toLowerCase();
+      const ftsQuery = buildTextQuery([q]);
+      // 每次全局搜索最多推进 1 批受限回填（<= 4 MiB），避免多空间叠加在一个同步事务里阻塞全组织
+      const ftsReady = ftsQuery ? backfillTextSearchStatus(db, "space_items", 256) === "ready" : false;
       const hits: { space: string; name: string; item: Item }[] = [];
       for (const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0 ORDER BY rowid DESC")) {
-        const level = Math.max(manager ? 0 : -1, this.rank(room, actor));
+        const level = roleRank(this.rank(room, actor));
         if (level < 0) continue;
-        for (const item of this.search(room.id, actor, level >= 3, q, 50 - hits.length,manager))
+        for (const item of this.search(room.id, actor, level >= 3, q, 50 - hits.length, manager || demoReader, ftsReady))
           hits.push({ space: room.id, name: room.name, item });
         if (hits.length >= 50) break;
       }
@@ -536,14 +854,17 @@ export class Spaces {
     check(s, "空间不存在或无权访问", 404);
     const direct = this.rank(s, actor);
     const category = this.category(space);
-    if(!demoReader && manager && direct < 0 && (get || op === "page" || op === "summary"))
+    if (!demoReader && manager && direct < 0 && (get || ["page", "summary", "analytics", "renderView"].includes(op))
+        && !auditedReads?.has(id || space)) {
       this.audit(actor, "space.admin.read", id || space);
+      auditedReads?.add(id || space);
+    }
     const scope=this.enterprise && id && op ? policy(db,id) : undefined;
     const limited=scope?.inherit===false && s.owner!==actor && !manager;
     const inherited=limited?-1:direct;
     const additional=scope && directOps.has(op)?grant(db,id,actor):-1;
     const standalone=inherited<0 && !manager;
-    const rank = demoReader ? 0 : Math.max(manager ? 0 : -1, inherited, additional),
+    const rank = roleRank(inherited, additional),
       admin = rank >= 3,
       editor = rank >= 2;
     if (op === "request" && !get && rank < 0 && !s.archived) {
@@ -650,6 +971,19 @@ export class Spaces {
       this.audit(actor, s.archived ? "space.reopen" : "space.archive", space);
       return { ok: true };
     }
+    if (op === "rename" && !id && !get) {
+      check(category !== "common" && !demoReader && (manager || rank === 4));
+      check(b.version === s.version, "内容已更改，请刷新", 409);
+      const name = short(b.name);
+      const dup = db
+        .exec<{ id: string }>("SELECT id FROM spaces WHERE id<>? AND archived=0 AND lower(name)=lower(?)", space, name)
+        .toArray();
+      check(!dup.length, "空间名称已存在", 409);
+      db.exec("UPDATE spaces SET name=?,version=version+1 WHERE id=?", name, space);
+      this.audit(actor, "space.rename_space", space);
+      const updated = db.exec<SpaceRow>("SELECT * FROM spaces WHERE id=?", space).one();
+      return { ok: true, ...updated, category };
+    }
     if ((!op || op==="index") && get) {
       const revision = db.exec<{rev:number}>("SELECT rev FROM space_list_rev WHERE space=?", space).toArray()[0]?.rev ?? 0;
       // Only item metadata is reusable. Always return current grants, roles and notices.
@@ -665,7 +999,7 @@ export class Spaces {
       const items = unchanged ? [] : paged
         ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? AND (? OR deleted=0) AND id NOT IN (SELECT value FROM json_each(?))
             ORDER BY modified DESC,id LIMIT 101 OFFSET ?`, space, editor ? 1 : 0, JSON.stringify(denied),start).toArray().map(meta)
-        : this.list(space).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
+        : this.list(space, b.sizes === true).filter(i => (!i.deleted || editor)&&!denied.includes(i.id));
       const more = paged && items.length > 100;
       if (more) items.pop();
       if (paged) projectAttachments(db, space, items, denied);
@@ -678,7 +1012,7 @@ export class Spaces {
           .map((r) => r.actor),
       );
       return {
-        ...s, category, manager: manager && !demoReader, ...(demoReader?{demoReader:true}:{}),
+        ...s, category, manager: manager && !demoReader, ...(demoReader?{demoReader:true}:{}), ...(readOnlyKnowledge?{readOnlyKnowledge:true}:{}),
         ...(rank === 4 ? this.linkInfo(space) : {}),
         actor,
         role: roles[rank],
@@ -725,11 +1059,12 @@ export class Spaces {
       return {count:rows.length};
     }
     if (op === "copyTables" && !get) {
-      check(internalCopy && editor);
+      check(internalCopy && editor && !demoReader);
       if(this.enterprise && Array.isArray(b.snapshots))for(const t of b.snapshots)this.checkName(short(t?.meta?.name,240),"table",space);
-      const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3]);
+      const materialized: string[] = [];
+      const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3], materialized);
       for (const key of tables) this.audit(actor, "space.copyTable", key);
-      return { id: tables[0], tables };
+      return { id: tables[0], tables, ...(materialized.length ? { materialized } : {}) };
     }
     if (op === "seedSkills" && !get) {
       check(this.enterprise && admin && !demoReader);
@@ -755,6 +1090,10 @@ export class Spaces {
         created++;
       }
       return {created, skipped:BUILTIN_SKILLS.length-created};
+    }
+    if(op==="stage" && !get){
+      check(admin && !demoReader && !internalAI && !id);
+      return {ok:true};
     }
     if (op === "create" && !get) {
       check(editor);
@@ -796,7 +1135,11 @@ export class Spaces {
         check(originalAccess.inherit||s.owner===actor||manager||grant(db,origin,actor)>=2);
       }
       let text = splitDocument(content(b.text ?? "")).content;
-      if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
+      if (snapshot) {
+        check(kind==="table" && admin && !demoReader && !internalAI && b.revision===snapshot.revision);
+        db.exec("INSERT INTO space_tables(item,config) VALUES (?,?)", key,
+          JSON.stringify({fields:snapshot.fields,ownOnly:false,sharedView:"",snapshotSchema:snapshot.signature}));
+      } else if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
         if (!uploaded) {
           const data = content(b.bytes, 8 * 1024 * 1024);
@@ -808,6 +1151,7 @@ export class Spaces {
       }
       if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
       const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false, ...factProposal(db,space,key,b,{},admin) } : {};
+      if(snapshot)Object.assign(extra,{analyticalRevision:snapshot.revision});
       if (kind === "file" && b.attachmentSource !== undefined) Object.assign(extra, {attachmentSource:short(b.attachmentSource)});
       if(kind === "task") Object.assign(extra, { taskMarkdown: true });
       if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
@@ -822,6 +1166,7 @@ export class Spaces {
         JSON.stringify(extra),
       );
       db.exec("INSERT INTO space_versions VALUES (?,1,?,?,?)", key, text, actor, now);
+      if (text.length <= 64 * 1024) syncSpaceItemTextSearch(db, key);
       if(originalAccess?.version)setAccess(db,key,{...originalAccess,version:0});
       if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
@@ -872,13 +1217,44 @@ export class Spaces {
       }
       return {ok:true,pinned:b.pinned!==false};
     }
+    if (get && op === "pinMeta") {
+      return {
+        ...item,
+        ...(this.enterprise ? { documentRole: rank === 1.5 ? "reviewer" : roles[rank] } : {}),
+        pinned: true,
+        space,
+      };
+    }
+    if(item.analyticalRevision && item.kind==="table"){
+      check(!demoReader);
+      if(!get && op==="publishSnapshot"){
+        check(admin && snapshot && !internalAI && orgAdmin);
+        if(item.analyticalRevision===snapshot.revision)return {id,rev:item.rev};
+        check(b.previous===item.analyticalRevision,"版本已变化",409);
+        const engine=new TeamEngine(db,id,actor,admin);
+        const config=engine.config();
+        check(!config.ownOnly && config.snapshotSchema===snapshot.signature,"分析表字段不匹配",400);
+        db.exec("UPDATE space_tables SET config=?,generation=generation+1 WHERE item=?",
+          JSON.stringify({...config,fields:snapshot.fields}),id);
+        db.exec("UPDATE space_items SET extra=json_set(extra,'$.analyticalRevision',?),modified=?,rev=rev+1 WHERE id=?",
+          snapshot.revision,now,id);
+        db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)",id,item.rev+1,"",actor,now);
+        this.audit(actor,"space.table.publish",id);
+        return {id,rev:item.rev+1};
+      }
+      if(!get && ["analytics","renderView","page"].includes(op)){
+        if(internalAI)check(rank>=1);
+        return new Snapshot(id,item.title,space,item.analyticalRevision,admin);
+      }
+      check(!["summary","descriptor","item"].includes(op),"分析表只读",403);
+    }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
     if (!get && op==="renderView") {
       check(item.kind==="table","表格不存在",404);
       const reader=new AuthorizedTable(new TeamEngine(db,id,actor,admin),b.lang==="en"?"en":"zh");
       try { return reader.view(b.spec,b.page); } catch(e) { if(e instanceof ViewError) throw new SpaceError(e.message,e.status,{code:e.code,path:e.path}); throw e; }
     }
-    const storedText = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
+    const storedText = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview", "presence"].includes(op)
       ? ""
       : this.version(id, item.rev);
     const text = item.kind === "task" ? taskDocument(storedText, item, this.members(), !item.taskMarkdown) : storedText;
@@ -925,7 +1301,13 @@ export class Spaces {
         return {name:documentName(item.title,item.kind),content:markdownDocument(text,attrs)};
       }
       if (op === "file" && item.kind === "file") return fileSource(db, id);
-      if (op === "version") return { text: this.version(id, Number(seg[4])) };
+      if (op === "version") {
+        const rev = Number(seg[4]);
+        const text = this.version(id, rev);
+        if (!b.previous) return { text };
+        const prev = this.previousVersion(id, rev);
+        return { text, previousRev: prev?.rev ?? null, previousText: prev?.text ?? "" };
+      }
       check(op === "item" || op === "detail", "内容不存在", 404);
       // Legacy item readers need all comments. Detail reads use a stable
       // insertion cursor so simultaneous replies never move page boundaries.
@@ -1055,6 +1437,147 @@ export class Spaces {
       if (op !== "activity") this.audit(actor, "space." + op, id);
       return result;
     }
+    if (op === "presence") {
+      const TTL = 25_000;
+      const MAX_ROOMS = 200;
+      const MAX_CLIENTS_PER_ROOM = 100;
+      const client = typeof b.client === "string" && b.client ? short(b.client, 64) : "default";
+      const reqEpoch = typeof b.epoch === "number" && Number.isFinite(b.epoch) && b.epoch > 0 ? Math.floor(b.epoch) : 0;
+      const key = `${actor}:${client}`;
+
+      // 1. 先清理过期房间与离开记录，再决定是否新建房间（避免新建空房间被立即误删）
+      if (this.presenceMap.size >= MAX_ROOMS) {
+        for (const [docId, r] of this.presenceMap) {
+          for (const [k, v] of r) if (now - v.at > TTL) r.delete(k);
+          if (!r.size) this.presenceMap.delete(docId);
+        }
+      }
+      if (this.presenceDeparted.size >= MAX_ROOMS) {
+        for (const [docId, dep] of this.presenceDeparted) {
+          for (const [k, v] of dep) if (now - v.at > TTL) dep.delete(k);
+          if (!dep.size) this.presenceDeparted.delete(docId);
+        }
+      }
+
+      let room = this.presenceMap.get(id);
+      if (room) {
+        for (const [k, v] of room) {
+          if (now - v.at > TTL) room.delete(k);
+        }
+      }
+      let depRoom = this.presenceDeparted.get(id);
+      if (depRoom) {
+        for (const [k, v] of depRoom) {
+          if (now - v.at > TTL) depRoom.delete(k);
+        }
+        if (!depRoom.size) {
+          this.presenceDeparted.delete(id);
+          depRoom = undefined;
+        }
+      }
+
+      if (b.leave === true) {
+        if (reqEpoch > 0) {
+          if (!depRoom) {
+            if (this.presenceDeparted.size >= MAX_ROOMS) {
+              const firstDoc = this.presenceDeparted.keys().next().value;
+              if (firstDoc !== undefined) this.presenceDeparted.delete(firstDoc);
+            }
+            depRoom = new Map();
+            this.presenceDeparted.set(id, depRoom);
+          }
+          const prevDep = depRoom.get(key);
+          if (!prevDep || reqEpoch >= prevDep.epoch) {
+            if (!prevDep && depRoom.size >= MAX_CLIENTS_PER_ROOM) {
+              const firstKey = depRoom.keys().next().value;
+              if (firstKey !== undefined) depRoom.delete(firstKey);
+            }
+            depRoom.set(key, { epoch: reqEpoch, at: now });
+          }
+        }
+        if (room) {
+          const existing = room.get(key);
+          if (existing && (reqEpoch === 0 || reqEpoch >= existing.epoch)) {
+            room.delete(key);
+          }
+          if (!room.size) this.presenceMap.delete(id);
+        }
+        return { others: [] };
+      }
+
+      // 迟到心跳（epoch <= 已确认离开的最高代次）直接忽略，禁止复活已离开的编辑者
+      const departed = depRoom?.get(key);
+      if (departed) {
+        if (reqEpoch > 0 && reqEpoch <= departed.epoch) {
+          const others: { actor: string; name: string; editing: boolean; at: number }[] = [];
+          if (room) {
+            const byActor = new Map<string, { actor: string; name: string; editing: boolean; at: number }>();
+            for (const [k, v] of room) {
+              if (k === key) continue;
+              const prev = byActor.get(v.actor);
+              if (!prev || (!prev.editing && v.editing) || v.at > prev.at) {
+                byActor.set(v.actor, { actor: v.actor, name: v.name, editing: prev?.editing || v.editing, at: Math.max(prev?.at ?? 0, v.at) });
+              }
+            }
+            others.push(...byActor.values());
+          }
+          return { others, stale: true };
+        }
+        depRoom!.delete(key);
+        if (!depRoom!.size) this.presenceDeparted.delete(id);
+      }
+
+      // 2. 新房间超出容量上限时，淘汰最久未活跃的房间，保证新加入的活跃文档（含第 201 个）正常保留
+      if (!room) {
+        if (this.presenceMap.size >= MAX_ROOMS) {
+          let oldestDoc: string | null = null;
+          let oldestAt = Infinity;
+          for (const [docId, r] of this.presenceMap) {
+            let latest = 0;
+            for (const v of r.values()) if (v.at > latest) latest = v.at;
+            if (latest < oldestAt) { oldestAt = latest; oldestDoc = docId; }
+          }
+          if (oldestDoc) this.presenceMap.delete(oldestDoc);
+        }
+        room = new Map();
+        this.presenceMap.set(id, room);
+      } else {
+        // 刷新 LRU 顺序
+        this.presenceMap.delete(id);
+        this.presenceMap.set(id, room);
+      }
+
+      const existing = room.get(key);
+      if (!existing || reqEpoch === 0 || reqEpoch >= existing.epoch) {
+        if (!existing && room.size >= MAX_CLIENTS_PER_ROOM) {
+          let oldestKey: string | null = null;
+          let oldestAt = Infinity;
+          for (const [k, v] of room) {
+            if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
+          }
+          if (oldestKey) room.delete(oldestKey);
+        }
+        const display = this.members().find((m) => m.id === actor)?.name || actor;
+        room.set(key, {
+          actor,
+          name: display,
+          client,
+          editing: b.editing === true && editor,
+          at: now,
+          epoch: reqEpoch || (existing?.epoch ?? 0),
+        });
+      }
+
+      const byActor = new Map<string, { actor: string; name: string; editing: boolean; at: number }>();
+      for (const [k, v] of room) {
+        if (k === key) continue;
+        const prev = byActor.get(v.actor);
+        if (!prev || (!prev.editing && v.editing) || v.at > prev.at) {
+          byActor.set(v.actor, { actor: v.actor, name: v.name, editing: prev?.editing || v.editing, at: Math.max(prev?.at ?? 0, v.at) });
+        }
+      }
+      return { others: [...byActor.values()] };
+    }
     if (op === "page" || op === "summary") {
       check(item.kind === "table", "表格不存在", 404);
       if (internalAI) check(rank >= 1);
@@ -1166,6 +1689,7 @@ export class Spaces {
           .toArray()[0];
         check(applicant && this.rank(s, applicant.author) >= 2);
       }
+      check(!item.analyticalRevision,"分析表只读",403);
       const result = sheet.change(op, b, editor);
       if (
         op === "columns" ||
@@ -1264,6 +1788,16 @@ export class Spaces {
         }
       }
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);
+      const client = typeof b.client === "string" && b.client.trim() ? short(b.client, 128) : null;
+      if (op === "save" && (client || merged)) {
+        db.exec(
+          "INSERT OR REPLACE INTO space_version_meta(item,rev,client,merged) VALUES(?,?,?,?)",
+          id,
+          item.rev + 1,
+          client,
+          Number(merged),
+        );
+      }
       db.exec(
         "UPDATE space_items SET rev=rev+1,modified=?,title=?,extra=?,deleted=? WHERE id=?",
         now,
@@ -1272,6 +1806,7 @@ export class Spaces {
         deleted,
         id,
       );
+      if (next.length <= 64 * 1024) syncSpaceItemTextSearch(db, id);
       if (op !== "save")
         record(
           db,
@@ -1312,4 +1847,103 @@ export class Spaces {
     this.notify(s.id, assignee, actor, id, "task");
     return { assignee, due, done: b.done === true };
   }
+}
+
+const VERSION_GRACE = 10 * 60_000;
+const VERSION_WINDOW = 10 * 60_000;
+const MERGE_BASE_KEEP_REVS = 20;
+const MERGE_BASE_GRACE = 24 * 60 * 60_000;
+const SYSTEM_AUTHORS = new Set(["组织通讯录", "system", "assistant", "助理"]);
+
+export interface SpaceVersionRow {
+  rev: number;
+  author: string | null;
+  modified: number | null;
+  client?: string | null;
+  merged?: number | boolean | null;
+}
+
+export interface ThinVersionOptions {
+  grace?: number;
+  window?: number;
+  mergeKeepRevs?: number;
+  mergeGrace?: number;
+}
+
+function validTimestamp(t: unknown): t is number {
+  return typeof t === "number" && Number.isFinite(t) && t > 0;
+}
+
+/// 同客户端连续自动保存的安全抽稀：rows 须按 rev 升序。
+/// 保守保留以下全部版本：
+/// 1. 第 1 版（rev <= 1）、当前版（最后一条）与所有被 space_activity 引用的版本；
+/// 2. 独立于 10 分钟宽限期的近期合并基准（最近 mergeKeepRevs 版，或距 now 不足 mergeGrace 的版本）；
+/// 3. 缺来源标识（client 为空）、合并版（merged=1）、空作者或系统作者（如「组织通讯录」）；
+/// 4. 缺失/非法/回拨/乱序时间戳（任一连续编辑间隔不在 [0, window) 内）；
+/// 5. 跨作者/跨客户端编辑边界，以及连续会话的开头、每隔 window 的节点与会话结尾版。
+export function thinSpaceVersions(
+  rows: readonly SpaceVersionRow[],
+  protectedRevs: ReadonlySet<number>,
+  now: number,
+  opts: ThinVersionOptions = {},
+): number[] {
+  const grace = opts.grace ?? VERSION_GRACE;
+  const window = opts.window ?? VERSION_WINDOW;
+  const mergeKeepRevs = opts.mergeKeepRevs ?? MERGE_BASE_KEEP_REVS;
+  const mergeGrace = opts.mergeGrace ?? MERGE_BASE_GRACE;
+  if (!validTimestamp(now) || !(window > 0)) return [];
+  const minAge = Math.max(grace, mergeGrace);
+
+  const drop: number[] = [];
+  let keptAt = -Infinity;
+  let maxTime = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], prev = rows[i - 1], next = rows[i + 1];
+    const author = typeof r.author === "string" ? r.author.trim() : "";
+    const client = typeof r.client === "string" ? r.client.trim() : "";
+    const prevAuthor = typeof prev?.author === "string" ? prev.author.trim() : "";
+    const nextAuthor = typeof next?.author === "string" ? next.author.trim() : "";
+    const prevClient = typeof prev?.client === "string" ? prev.client.trim() : "";
+    const nextClient = typeof next?.client === "string" ? next.client.trim() : "";
+
+    const rTime = validTimestamp(r.modified) ? r.modified : null;
+    const prevTime = validTimestamp(prev?.modified) ? prev!.modified : null;
+    const nextTime = validTimestamp(next?.modified) ? next!.modified : null;
+    const rolledBack = rTime !== null && rTime < maxTime;
+
+    const isProtected =
+      r.rev <= 1 ||
+      !prev ||
+      !next ||
+      protectedRevs.has(r.rev) ||
+      rows.length - 1 - i < mergeKeepRevs ||
+      !author ||
+      SYSTEM_AUTHORS.has(author) ||
+      !client ||
+      Boolean(r.merged) ||
+      rTime === null ||
+      prevTime === null ||
+      nextTime === null ||
+      rolledBack ||
+      now - rTime < minAge;
+
+    if (!isProtected && rTime !== null && prevTime !== null && nextTime !== null) {
+      const sameSource = prevAuthor === author && nextAuthor === author && prevClient === client && nextClient === client;
+      const monotonic = rTime >= prevTime && nextTime >= rTime;
+      const sinceKept = rTime - keptAt;
+      const toNext = nextTime - rTime;
+      if (sameSource && monotonic && sinceKept >= 0 && sinceKept < window && toNext >= 0 && toNext < window) {
+        drop.push(r.rev);
+        maxTime = Math.max(maxTime, rTime);
+        continue;
+      }
+    }
+    if (rTime === null || rolledBack) {
+      keptAt = -Infinity;
+    } else {
+      keptAt = rTime;
+      maxTime = Math.max(maxTime, rTime);
+    }
+  }
+  return drop;
 }

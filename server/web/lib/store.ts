@@ -1,7 +1,11 @@
 // 全局状态：对话列表、各对话的消息、运行状态。WebSocket 事件和 REST 结果都汇到这里
 import { applyDeltas, type Delta } from "./joinDelta";
 import { create } from "zustand";
-import { API, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+import { API, auth, type PendingCall, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
+
+export function callKey(run: RunRecord, p: PendingCall): string {
+  return JSON.stringify([auth.userId, run.convId, run.logId, run.step, p.kind, p.requestId ?? p.callId]);
+}
 
 interface State {
   conversations: ConversationSummary[];
@@ -107,7 +111,7 @@ export const useStore = create<State>((set, get) => ({
   // 分页读：第一页（最近的 100 个）到了就显示，其余的在后面一页页接上，对话很多时不用等全部读完
   async loadList() {
     const turn = ++listTurn, started = Date.now();
-    set({ listFailed: false });
+    set({ listFailed: false, listComplete: false });
     const seen = new Set<string>();
     let cursor: string | null = null;
     for (;;) {
@@ -228,7 +232,10 @@ export const useStore = create<State>((set, get) => ({
     set((s) => {
       const list = s.messages[convId];
       const conversations = s.conversations.map((c) =>
-        c.id === convId ? { ...c, preview: m.role !== "tool" && !m.isNote && m.text ? plainPreview(m.text) : c.preview, updatedAt: Math.max(c.updatedAt, m.createdAt) } : c);
+        c.id === convId ? { ...c,
+          ...(m.role !== "tool" && (!m.isNote || m.providerSetup) && m.text
+            ? { preview: plainPreview(m.text), providerSetup: !!(m.isNote && m.providerSetup) } : {}),
+          updatedAt: Math.max(c.updatedAt, m.createdAt) } : c);
       if (!list) return { conversations: sortList(conversations) };
       const i = list.findIndex((x) => x.id === m.id);
       const next = i >= 0 ? list.map((x, j) => (j === i ? m : x)) : [...list, m];
@@ -254,10 +261,16 @@ export const useStore = create<State>((set, get) => ({
 
   setRun(convId, run) {
     runTouched.set(convId, ++runTick);
-    set((s) => ({
-      runs: { ...s.runs, [convId]: run },
-      conversations: s.conversations.map((c) => (c.id === convId ? { ...c, run } : c)),
-    }));
+    set((s) => {
+      const runs = { ...s.runs, [convId]: run };
+      // Frequent step/tool updates during an active run only need `runs[convId]`;
+      // keep `conversations` reference stable unless running/idle state transitions.
+      const idx = s.conversations.findIndex((c) => c.id === convId);
+      if (idx < 0 || Boolean(s.conversations[idx].run) === Boolean(run)) return { runs };
+      const conversations = s.conversations.slice();
+      conversations[idx] = { ...conversations[idx], run };
+      return { runs, conversations };
+    });
   },
 
   setRuns(list, since = runTick) {
@@ -266,7 +279,10 @@ export const useStore = create<State>((set, get) => ({
       for (const k of Object.keys(s.runs)) runs[k] = touchedSince(k, since) ? s.runs[k] : null;
       for (const r of list) if (!touchedSince(r.convId, since)) runs[r.convId] = r;
       snapshotTick = ++runTick;
-      return { runs, conversations: s.conversations.map((c) => ({ ...c, run: runs[c.id] ?? null })) };
+      const changed = s.conversations.some((c) => (c.run ?? null) !== (runs[c.id] ?? null));
+      return changed
+        ? { runs, conversations: s.conversations.map((c) => ((c.run ?? null) === (runs[c.id] ?? null) ? c : { ...c, run: runs[c.id] ?? null })) }
+        : { runs };
     });
   },
 

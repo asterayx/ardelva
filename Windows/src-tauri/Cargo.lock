@@ -89,6 +89,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "tauri-winrt-notification",
  "tokio",
+ "windows",
 ]
 
 [[package]]

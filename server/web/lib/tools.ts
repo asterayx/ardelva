@@ -2,7 +2,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Search, Globe, Clock, MapPin, Calendar, Bell, ListChecks, ClipboardCopy, FileText, ArrowUpDown, Brain,
-  Code2, AlarmClock, Puzzle, Table2,
+  Code2, AlarmClock, Puzzle, Table2, HelpCircle,
 } from "lucide-react";
 import { locale, t } from "./i18n";
 
@@ -13,7 +13,7 @@ const titles: Record<string, string> = {
   clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件", read_attachment: "读取附件",
   http_request: "发送请求", search_places: "搜索地点", geocode: "查找地址", travel_time: "估算路程",
   memory_search: "查找记忆", company_search: "查找企业资料", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
-  run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
+  run_python: "运行代码", render_pages: "生成文件", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
   update_scheduled_task: "修改定时任务", delete_scheduled_task: "删除定时任务",
   folder_note_list: "查看文件夹", folder_note_read: "读取笔记", folder_note_edit: "修改笔记", folder_note_move: "移动", folder_note_delete: "删除",
   folder_note_create: "新建笔记", folder_note_append: "追加到已有笔记",
@@ -24,8 +24,10 @@ const titles: Record<string, string> = {
   calendar_add_event: "添加日程", calendar_update_event: "编辑日程", calendar_delete_event: "删除日程",
   note_search: "搜索笔记", note_list: "查看文件夹", note_pages: "查看页面", note_jot: "记到随手记",
   note_daily_append: "写入今日手帐", note_tasks: "查看待办", note_task_update: "更新待办",
-  mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据",
-  apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", skill_load: "加载技能",
+  mail_search: "搜索邮件", mail_read: "读取邮件", mail_campaign_stats: "查看邮件活动数据", mail_campaign_recipients: "查看收件人追踪明细",
+  apollo_people_search: "搜索潜在客户", apollo_enrich_person: "补全客户资料", apollo_enrich_people: "批量补全客户资料", skill_load: "加载技能",
+  explore: "深入探索资料", ask_user_question: "向你确认",
+  search_company_knowledge: "查找企业资料", check_owner_freebusy: "查看忙闲", submit_owner_inbox_item: "提交待办确认",
 };
 
 export function toolTitle(name: string): string {
@@ -35,13 +37,14 @@ export function toolTitle(name: string): string {
 }
 
 export function toolIcon(name: string): LucideIcon {
-  if (name === "search_web" || name === "company_search") return Search;
+  if (name === "search_web" || name === "company_search" || name === "search_company_knowledge" || name === "explore") return Search;
+  if (name === "ask_user_question") return HelpCircle;
   if (name === "fetch_webpage" || name === "open_url") return Globe;
   if (name === "get_current_datetime") return Clock;
   if (["get_current_location", "search_places", "geocode", "travel_time"].includes(name)) return MapPin;
-  if (name.startsWith("calendar_")) return Calendar;
+  if (name.startsWith("calendar_") || name === "check_owner_freebusy") return Calendar;
   if (name === "schedule_notification") return Bell;
-  if (name.startsWith("reminders_")) return ListChecks;
+  if (name.startsWith("reminders_") || name === "submit_owner_inbox_item") return ListChecks;
   if (name.startsWith("clipboard_")) return ClipboardCopy;
   if (name === "create_file" || name === "read_attachment") return FileText;
   if (name === "http_request") return ArrowUpDown;
@@ -57,7 +60,7 @@ export function toolSubject(args: string): string | null {
   let obj: Record<string, unknown>;
   try { obj = JSON.parse(args); } catch { return null; }
   if (!obj || typeof obj !== "object") return null;
-  for (const key of ["query", "q", "url", "title", "filename", "name", "table", "path", "content", "prompt", "text", "address", "destination", "code"]) {
+  for (const key of ["query", "q", "question", "url", "title", "filename", "name", "table", "path", "content", "prompt", "text", "address", "destination", "code"]) {
     const v = obj[key];
     if (typeof v !== "string") continue;
     const one = v.replace(/\s+/g, " ").trim();

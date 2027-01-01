@@ -1,5 +1,6 @@
 // 邮件 → 待办：先用规则筛掉明显的群发，再让模型判断要不要跟踪；生成待办行和详情笔记。
 
+import { parseJsonValue } from "../llm/structured";
 import { addDaysStr } from "../calendar/ics";
 import { PRIORITY_SIGN } from "../notes/todo";
 import type { Address, ParsedMail } from "./mime";
@@ -104,10 +105,9 @@ export function triageUser(items: TriageInput[], fmtDate: (ms: number) => string
 /// 模型输出 → 每封邮件的判断（按编号；缺了的为 null）
 export function parseVerdicts(text: string, n: number): (Verdict | null)[] {
   const out: (Verdict | null)[] = Array(n).fill(null);
-  const s = text.indexOf("["), e = text.lastIndexOf("]");
-  let arr: unknown;
-  try { arr = JSON.parse(s >= 0 && e > s ? text.slice(s, e + 1) : text); } catch { return out; }
-  if (!Array.isArray(arr)) return out;
+  const parsed = parseJsonValue<unknown[]>(text, "array");
+  if (!parsed.ok) return out;
+  const arr = parsed.value;
   arr.forEach((raw, k) => {
     if (!raw || typeof raw !== "object") return;
     const o = raw as Record<string, unknown>;

@@ -113,8 +113,10 @@ export interface SearchOptions {
   stageTimeoutMs?: { embed: number; rerank: number };
 }
 
-/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在十几秒内返回关键词结果
-export const TOOL_SEARCH_TIMEOUT = { embed: 8000, rerank: 10000 };
+/// 助理调用 memory_search 时每一步的时限：外部向量、重排服务慢时，工具照样在几秒内返回关键词结果
+export const TOOL_SEARCH_TIMEOUT = { embed: 5000, rerank: 6000 };
+const RERANK_BREAKER_THRESHOLD = 2;
+const RERANK_BREAKER_MS = 60_000;
 
 function stageSignal(outer: AbortSignal | undefined, ms: number | undefined): AbortSignal | undefined {
   if (!ms) return outer;
@@ -259,12 +261,15 @@ export class MemoryService {
   deriveDelayMs = KNOWLEDGE.deriveDelayMs;
   /// 用户停手多久后从修改里找识别纠错（测试里改短）
   speechEditDelayMs = 180_000;
+  /// 重排连续超时熔断状态
+  private rerankTimeouts = 0;
+  private rerankOpenUntil = 0;
 
   constructor(private readonly deps: MemoryDeps) {
     // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
     this.getDB = lazyService(() => new MemoryDB(deps.sql,deps.experimentalChunkWindow,
       deps.experimentalIndexSnapshot && deps.experimentalIndexDigest
-        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined, deps.experimentalIndexedCounts),
+        ? {owner:deps.experimentalIndexSnapshot, digest:deps.experimentalIndexDigest} : undefined, deps.experimentalIndexedCounts ?? true),
       () => deps.sql.exec("PRAGMA table_info(memories)").toArray().length > 0);
   }
 
@@ -612,27 +617,42 @@ export class MemoryService {
     let top = ordered.slice(0, poolSize);
 
     if (useRerank && top.length > 0) {
-      const r = await this.reranker();
-      if (r) {
-        const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
-        try {
-          if (this.invalidating.size) await this.settled();
-          const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
-          const valid = () => {
-            if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
-          };
-          const ranked = eligible.length ? await span("重排",
-            () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
-            () => `${eligible.length} 条`) : [];
-          for (const { index, score } of ranked) {
-            if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
+      if (Date.now() < this.rerankOpenUntil) {
+        degraded = (degraded ? degraded + "；" : "") + "重排服务近期多次超时，已暂时跳过重排，按融合排序返回";
+      } else {
+        const r = await this.reranker();
+        if (r) {
+          const signal = stageSignal(opts.signal, opts.stageTimeoutMs?.rerank);
+          try {
+            if (this.invalidating.size) await this.settled();
+            const eligible = rerankPool(ordered, poolSize, exact).filter(h => this.isCurrentHit(h));
+            const valid = () => {
+              if (eligible.some(h => !this.isCurrentHit(h))) throw Error("重排前来源已变更");
+            };
+            const ranked = eligible.length ? await span("重排",
+              () => r.rerank(query, eligible.map((h) => h.text), undefined, signal, valid),
+              () => `${eligible.length} 条`) : [];
+            this.rerankTimeouts = 0;
+            this.rerankOpenUntil = 0;
+            for (const { index, score } of ranked) {
+              if (index >= 0 && index < eligible.length) { eligible[index].rerank = score; eligible[index].score = score; }
+            }
+            if (ranked.length) top = orderPersonalHits(eligible,byCode,
+              !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
+          } catch (err) {
+            const timedOut = (signal?.aborted && !opts.signal?.aborted)
+              || (err instanceof Error && (err.name === "TimeoutError" || /超时/.test(err.message)));
+            if (timedOut) {
+              this.rerankTimeouts += 1;
+              if (this.rerankTimeouts >= RERANK_BREAKER_THRESHOLD) {
+                this.rerankOpenUntil = Date.now() + RERANK_BREAKER_MS;
+                this.rerankTimeouts = 0;
+              }
+            }
+            degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
+              ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
+              : `重排服务不可用（${errText(err)}）`);
           }
-          if (ranked.length) top = orderPersonalHits(eligible,byCode,
-            !codes.length && !!r.cfg.qwenTemplate && /^qwen3-reranker-4b$/i.test(r.cfg.model));
-        } catch (err) {
-          degraded = (degraded ? degraded + "；" : "") + (signal?.aborted && !opts.signal?.aborted
-            ? `重排服务 ${opts.stageTimeoutMs!.rerank / 1000} 秒没有响应，按融合排序返回`
-            : `重排服务不可用（${errText(err)}）`);
         }
       }
     }
@@ -776,7 +796,7 @@ export class MemoryService {
   /// 执行一批修改并记录，返回给用户看的摘要
   /// keepIds：add 带的 id 在库里没有时沿用（手机排队的修改，镜像里对得上）；模型给的 add 不用
   async apply(ops: MemoryOp[], batch: string = newBatch(), conv: string | null, note: string, keepIds = false,
-      pending?: PendingOp): Promise<string[]> {
+      pending?: PendingOp, strictCore = false): Promise<string[]> {
     this.ensureLoaded();
     const epoch = this.memoryEpoch;
     const current = () => epoch === this.memoryEpoch && (!pending || this.db.pendingCurrent(pending));
@@ -789,7 +809,8 @@ export class MemoryService {
       if (!e) return null;
       try { return await e.embedOne(t); } catch { return null; }
     };
-    let coreCount = this.personal().filter((m) => m.core).length;
+    // 嵌入请求期间另一写入可能占用最后一个名额。在落盘前同步重查。
+    const coreFull = () => this.personal().filter(m => m.core).length >= 20;
     for (const op of ops) {
       if (!current()) break;
       if (op.op !== "add" && targets.get(op.id) !== this.memories.find(m => m.id === op.id)) continue;
@@ -809,7 +830,10 @@ export class MemoryService {
             sourceConv: conv, created: now, updated: now, kind: "personal", expires: op.expires ?? null,
             source: null, stale: false, hits: 0, lastUsed: null,
           };
-          if (op.core === true && coreCount < 20) { m.core = true; coreCount++; }
+          if (op.core === true) {
+            if (!coreFull()) m.core = true;
+            else if (strictCore) continue;
+          }
           this.db.upsert(m, v, sig);
           this.db.log(batch, "add", m.id, null, m, note);
           this.memories.unshift(m);
@@ -828,16 +852,19 @@ export class MemoryService {
           if (op.category != null) m.category = op.category;
           if (op.expires !== undefined) m.expires = op.expires;
           // 核心资料最多 20 条
-          if (op.core != null && op.core !== m.core && (!op.core || coreCount < 20)) {
-            m.core = op.core;
-            coreCount += op.core ? 1 : -1;
-          }
+          if (op.core != null) m.core = op.core;
           if (m.content === before.content && m.category === before.category && m.core === before.core && (m.expires ?? null) === (before.expires ?? null)) continue;
-          m.updated = Date.now();
+          m.updated = Math.max(Date.now(), before.updated + 1);
           let v = this.memoryVectors.get(id) ?? null;
           if (m.content !== before.content) v = await embedOne(m.content);
           const cur = this.memories.findIndex((x) => x.id === id);
           if (!current() || this.memories[cur] !== before) continue;
+          if (strictCore && (m.content !== before.content || isExpired(before, Date.now())) &&
+              !isExpired(m, Date.now()) && this.findPersonalByContent(m.content, false, id)) continue;
+          if (m.core && !before.core && coreFull()) {
+            if (strictCore || (m.content === before.content && m.category === before.category && (m.expires ?? null) === (before.expires ?? null))) continue;
+            m.core = false;
+          }
           this.db.upsert(m, v, v ? sig : null);
           this.db.log(batch, "update", id, before, m, note);
           this.memories[cur] = m;
@@ -864,6 +891,12 @@ export class MemoryService {
     }
     if (summary.length > 0) this.deps.changed();
     return summary;
+  }
+
+  findPersonalByContent(content: string, includeExpired = false, exceptId?: string) {
+    this.ensureLoaded();
+    const key = memoryKey(content);
+    return this.personal().find(m => m.id !== exceptId && (includeExpired || !isExpired(m, Date.now())) && memoryKey(m.content) === key);
   }
 
   async add(content: string, category = "其他", core = false, conv: string | null = null, note = "手动添加", expires: number | null = null): Promise<MemoryItem | null> {
@@ -1233,8 +1266,9 @@ export class MemoryService {
       if (st.indexConversations && !company) await this.indexLastExchange(convId, t, msgs, valid);
       if (!valid()) return;
       await this.indexNewDocuments(convId, msgs, valid);
-      // 之前向量化失败的，顺便补上
-      if (this.memories.some((m) => !this.memoryVectors.has(m.id)) || (this.loadedSig && this.getDB.existing()?.missing(this.loadedSig,0).length)) {
+      // 之前向量化失败的，顺便补上（排除已过期/已陈旧记忆，避免每轮触发无意义的 chunkStats 全表扫描）
+      const now = Date.now();
+      if (this.memories.some((m) => !m.stale && !isExpired(m, now) && !this.memoryVectors.has(m.id)) || (this.loadedSig && this.getDB.existing()?.missing(this.loadedSig,0).length)) {
         await this.ensureEmbeddings();
       }
     }).finally(() => {
@@ -2411,7 +2445,8 @@ export class MemoryService {
           const scope: SearchScope = (["all", "memories", "conversations", "documents"] as const).find((x) => x === s) ?? "all";
           const limit = Math.min(Math.max(Math.trunc(argNumber(args, "limit") ?? 8), 1), 20);
           const { hits, degraded } = await this.search(q, { scope, limit, signal: ctx.signal, stageTimeoutMs: TOOL_SEARCH_TIMEOUT });
-          if (hits.length === 0) return { text: "没有找到相关内容。" };
+          if (degraded) ctx.reportStatus?.(`检索已降级：${degraded}`);
+          if (hits.length === 0) return { text: degraded ? `（${degraded}）\n没有找到相关内容。` : "没有找到相关内容。" };
           const readable = hits.some(h => h.chunk?.source === "document" && h.chunk.convID === ctx.convId)
             ? { convId: ctx.convId, uploads: new Set(ctx.attachments().filter(a => isChatUpload(a, ctx.userId)).map(a => a.id)) }
             : undefined;

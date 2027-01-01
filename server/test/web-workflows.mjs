@@ -66,12 +66,19 @@ try {
   assert.equal(await task.locator("input").isChecked(), false);
   await task.getByTitle("编辑").click();
   await dialog.locator("textarea").fill("更新每周计划");
+  // 保存后列表还没拉回来就删除：页面要已经用上保存结果，不能拿旧版本去删
+  const slowList = async route => {
+    if (route.request().method() === "GET") await new Promise(r => setTimeout(r, 3000));
+    await route.continue().catch(() => {});
+  };
+  await page.route("**/api/tasks", slowList);
   await save.click();
   await dialog.waitFor({ state: "hidden" });
   assert.equal((await dev.api("GET", "/tasks"))[0].prompt, "更新每周计划");
   await task.getByTitle("删除").click();
   await button("删除", dialog).click();
   await page.getByText("还没有定时任务").waitFor();
+  await page.unroute("**/api/tasks", slowList);
   console.log("✓ 定时任务校验、失败保留、重试、停用、改动和删除");
   await go("/memory");
   await page.locator(".memory-tabs").waitFor();
@@ -110,31 +117,75 @@ try {
   await input.press("Enter");
   const todo = page.locator(".todo-row").filter({ hasText: "核对独立网页" }).first();
   await todo.waitFor();
+  // 等 addTask 广播的 notes_changed 与防抖自动刷新落定，避免旧刷新在故障注入期间误清重试条
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(350);
+  // R6-P2-01：从首次点击前到恢复后持续监听全部 toggle POST，避免局部路由计数遗漏重试/刷新期间的重复写入
+  let allTogglePosts = 0;
+  const onToggleReq = r => {
+    if (r.url().endsWith("/api/notes/tasks/toggle") && r.method() === "POST") allTogglePosts++;
+  };
+  page.on("request", onToggleReq);
+  let releaseRefreshGate;
+  let refreshGateHit;
+  let refreshPhase = "fail";
+  const refreshInterleaved = new Promise(resolve => { refreshGateHit = resolve; });
   await page.route("**/api/notes/tasks/toggle", route => route.fulfill({ status: 503, json: { error: "模拟写入失败" } }), { times: 1 });
-  await page.route("**/api/notes/tasks?*", route => route.fulfill({ status: 503, json: { error: "模拟刷新失败" } }));
-  await todo.locator("input.cm-task").click();
-  await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor();
-  assert.equal(await todo.locator("input.cm-task").isChecked(), false);
-  await page.unroute("**/api/notes/tasks?*");
-  await button("重试", page.locator(".todo-panel")).click();
-  await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor({ state: "hidden" });
-  const toggled = page.waitForResponse(r => r.url().endsWith("/api/notes/tasks/toggle"));
-  await todo.locator("input.cm-task").click();
-  assert.ok((await toggled).ok());
-  await page.locator(".todo-row:not(.done)").filter({ hasText: "核对独立网页" }).waitFor({ state: "hidden" });
+  await page.route("**/api/notes/tasks?*", async route => {
+    if (refreshPhase === "fail") {
+      return route.fulfill({ status: 503, json: { error: "模拟刷新失败" } });
+    }
+    if (refreshPhase === "hold") {
+      refreshPhase = "pass";
+      refreshGateHit();
+      await new Promise(resolve => { releaseRefreshGate = resolve; });
+    }
+    return route.continue();
+  });
+  try {
+    await todo.locator("input.cm-task").click();
+    await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor();
+    assert.equal(await todo.locator("input.cm-task").isChecked(), false);
+    assert.equal(allTogglePosts, 1);
+
+    // 控制刷新与手动“重试”交错：先让首轮重试刷新挂起，在途再次触发刷新后放行，断言整个过程无新增 toggle POST
+    refreshPhase = "hold";
+    const retryBtn = button("重试", page.locator(".todo-panel"));
+    await retryBtn.click();
+    await refreshInterleaved;
+    // 首轮刷新尚在途时再次点击重试，验证 inflight/again 合并刷新不会触发任何重复写入
+    await retryBtn.click();
+    const retryDone = page.waitForResponse(r => r.url().includes("/api/notes/tasks?") && r.ok());
+    releaseRefreshGate();
+    await retryDone;
+    await page.locator(".todo-err").filter({ hasText: "模拟刷新失败" }).waitFor({ state: "hidden" });
+    await page.waitForTimeout(350);
+    assert.equal(allTogglePosts, 1, "刷新与手动重试交错期间不得产生任何新增 toggle POST");
+
+    const toggled = page.waitForResponse(r => r.url().endsWith("/api/notes/tasks/toggle"));
+    await todo.locator("input.cm-task").click();
+    assert.ok((await toggled).ok());
+    assert.equal(allTogglePosts, 2, "最终勾选应精确产生 1 次新的 toggle POST");
+    await page.locator(".todo-row:not(.done)").filter({ hasText: "核对独立网页" }).waitFor({ state: "hidden" });
+  } finally {
+    page.off("request", onToggleReq);
+    await page.unroute("**/api/notes/tasks?*");
+  }
   await page.locator('.plan-tabs a[href="/plan/calendar"]').tap();
   await page.waitForURL("**/plan/calendar");
   await page.locator(".todo-add-input").first().waitFor();
   console.log("✓ 新增、勾选待办与日历切换");
   await page.setViewportSize({ width: 1366, height: 768 });
-  await page.locator(".sidebar").getByRole("tab", { name: "知识库" }).click();
+  await page.locator(".sidebar").getByRole("tab", { name: "资料" }).click();
   const row = page.locator(".side-tree .tree-row").first();
   await row.waitFor();
-  await row.focus();
-  const expanded = await row.getAttribute("aria-expanded");
+  // 键盘焦点和展开状态在名字上（行里还有菜单按钮，按钮不能嵌套）
+  const name = row.locator(".name");
+  await name.focus();
+  const expanded = await name.getAttribute("aria-expanded");
   assert.ok(expanded);
   await page.keyboard.press("Enter");
-  assert.notEqual(await row.getAttribute("aria-expanded"), expanded);
+  assert.notEqual(await name.getAttribute("aria-expanded"), expanded);
   await row.locator(".row-menu button").first().focus();
   await page.keyboard.press("Enter");
   await row.locator(".pop-menu").waitFor();

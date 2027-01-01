@@ -13,6 +13,8 @@ RUN --mount=type=secret,id=extra_ca \
     if [ -s /run/secrets/extra_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/extra_ca npm_config_cafile=/run/secrets/extra_ca; fi; \
     npm ci --no-audit --no-fund --loglevel=error
 COPY . .
+# 版本号（侧栏「服务器」版本、/version.json）：镜像里没有 .git，由构建参数传入（npm run selfhost:image 自动填当前提交）
+ARG BUILD_HASH=""
 RUN npm run build
 # 运行时只需要 wrangler 和 miniflare（启动 workerd）；沿用 package-lock.json 里锁定的版本
 RUN --mount=type=secret,id=extra_ca \
@@ -22,7 +24,7 @@ RUN --mount=type=secret,id=extra_ca \
     npm install --omit=dev --no-audit --no-fund --loglevel=error
 
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini openssl \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini openssl python3 \
     && rm -rf /var/lib/apt/lists/*
 # 只要 Docker 命令行（构建和启动沙盒镜像），守护进程用宿主机的
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker

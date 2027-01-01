@@ -7,7 +7,13 @@ fn main() {
             "shell_get_server",
             "shell_set_server",
             "shell_notify",
+            "shell_call_alert",
+            "shell_call_dismiss",
+            "shell_change_server",
+            "shell_busy",
+            "shell_quit",
             "shell_device_tool",
+            "shell_system_audio",
         ]),
     ))
     .expect("tauri-build 失败");

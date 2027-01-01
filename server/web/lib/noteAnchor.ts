@@ -46,15 +46,26 @@ export function applyNoteEdit(view: EditorView, original: string, from: number, 
   return true;
 }
 
-/// 插到光标处时和前后的内容隔开：多行的内容（段落、列表、表格）前后空一行，一句话直接插进去
+/// 以这些开头的行是标题、列表、引用、表格、代码块等：插在行首会把它们变成普通文字
+const BLOCK_START = /^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||```|~~~|\$\$)/;
+/// 以这些开头的行接一句话会变成这一行的一部分（标题、表格行、代码块的边界），要另起一段
+const CLOSED_LINE = /^(#{1,6}\s|\||```|~~~|\$\$)/;
+
+/// 插到光标处时和前后的内容隔开：多行的内容（段落、列表、表格）前后空一行；一句话直接插进去，
+/// 但光标在标题、列表、表格等的行首，或者标题、表格行的行尾时，单独成一段
 export function placeText(doc: string, from: number, to: number, text: string): string {
   let t = text.replace(/^\n+|\s+$/g, "");
+  const before = doc.slice(0, from), after = doc.slice(to);
+  const lineStart = before.lastIndexOf("\n") + 1, lineEnd = after.indexOf("\n");
+  const line = doc.slice(lineStart, lineEnd < 0 ? doc.length : to + lineEnd);
+  const block = /\n/.test(t)
+    || (from === lineStart && BLOCK_START.test(line))
+    || (to === lineStart + line.length && CLOSED_LINE.test(line));
   if (from !== to) {
     // 替换选中的文字：保留选区首尾的空白（三击选中一整行时带着换行）
     const sel = doc.slice(from, to);
     t = (/^\s*/.exec(sel)?.[0] ?? "") + t + (/\s*$/.exec(sel)?.[0] ?? "");
-  } else if (/\n/.test(t)) {
-    const before = doc.slice(0, from), after = doc.slice(to);
+  } else if (block) {
     if (before && !before.endsWith("\n\n")) t = (before.endsWith("\n") ? "\n" : "\n\n") + t;
     if (after && !after.startsWith("\n\n")) t += after.startsWith("\n") ? "\n" : "\n\n";
   }

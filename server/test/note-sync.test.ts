@@ -77,8 +77,8 @@ function device(sv: Server, name: string) {
   let state: SyncState = { seq: 0, entries: {} };
   let allow = false;
   /// 同步一次。hook：每个请求发出、服务器答完之后调用（模拟「上传期间本机又改了」「断网」）
-  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>): Promise<SyncDone & { requests: SyncRequest[] }> => {
-    const run = runSync(fs, { state: structuredClone(state), allowMassDelete: allow });
+  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>, opts: { filesLater?: boolean; laterBudget?: number } = {}): Promise<SyncDone & { requests: SyncRequest[] }> => {
+    const run = runSync(fs, { state: structuredClone(state), allowMassDelete: allow, ...opts });
     const requests: SyncRequest[] = [];
     let step = run.next();
     while (!step.done) {
@@ -402,16 +402,25 @@ test("删除空文件夹时另一端写入子文件，撤销删除并拉回", as
   assert.equal(a.text("目录/a.md"), "新内容");
 });
 
-test("分页游标不跳过笔记，首页和末页保留图标和别名", async () => {
+test("分页同步遵守 Durable Object 的 100 个绑定参数上限，保留正文、图标和别名", async () => {
   const sv = server(), a = device(sv, "手机");
   for (let i = 0; i < 257; i++) await sv.s.saveMd({ path: i + ".md", content: "---\nicon: 🍎\naliases: [Apple]\n---\n" }, null);
+  // node:sqlite permits more variables than workerd. Enforce the deployed limit here.
+  const exec = sv.sql.exec.bind(sv.sql);
+  sv.sql.exec = (query, ...bindings) => {
+    assert.ok(bindings.length <= 100, `too many SQL variables: ${bindings.length}`);
+    return exec(query, ...bindings);
+  };
   const first = sv.s.changes(0, 256), last = sv.s.changes(first.seq, 256);
   assert.equal(first.more, true);
   assert.equal(last.changes.length, 1);
   assert.equal(last.changes[0].icon, "🍎");
   assert.deepEqual(first.changes[0].aliases, ["Apple"]);
-  assert.equal((await a.sync()).error, undefined);
+  const result = await a.sync();
+  assert.equal(result.error, undefined);
+  assert.equal(result.requests.filter(q => q.kind === "json" && q.path.startsWith("/notes/file?")).length, 0);
   assert.equal(a.paths().length, 257);
+  assert.equal(a.text("256.md"), "---\nicon: 🍎\naliases: [Apple]\n---\n");
 });
 
 test("子文件和父目录的遍历顺序不会改变移动结果", async () => {
@@ -681,6 +690,90 @@ test("首次同步：小篇笔记的正文随清单返回，不逐篇请求；�
   assert.ok(!JSON.stringify(b.state).includes("正文 7"));
 });
 
+test("首次同步可以先不下载附件（filesLater）：笔记先到，下一轮再下载附件；期间服务器改了、删了、移动了附件都按最新的", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("笔记/一.md", "# 一\n\n![](../附件/图.png)\n");
+  a.put("附件/图.png", new Uint8Array([1, 2, 3]));
+  a.put("附件/删.png", new Uint8Array([4]));
+  a.put("附件/改.png", new Uint8Array([5]));
+  a.put("附件/移.png", new Uint8Array([6]));
+  assert.equal((await a.sync()).error, undefined);
+
+  const first = await b.sync(undefined, { filesLater: true });
+  assert.equal(first.error, undefined);
+  assert.equal(first.requests.filter((q) => q.kind === "download").length, 0, "第一轮一个附件都不下载");
+  assert.deepEqual(b.paths(), ["笔记/一.md"]);
+  assert.deepEqual(Object.keys(b.state.later ?? {}).length, 4);
+  assert.ok(!Object.values(b.state.entries).some((e) => e.kind === "file"), "没下载的附件不记进 entries（上传时不会当成本机删了）");
+  assert.equal(b.state.seq, sv.s.changes(0).seq, "清单已经确认到最新");
+
+  // 期间别的设备删了、改了、移动了附件
+  a.files.delete("附件/删.png");
+  a.put("附件/改.png", new Uint8Array([7, 7]));
+  a.fs.move("附件/移.png", "附件/新/移.png");
+  assert.equal((await a.sync()).error, undefined);
+
+  // 第一轮之后什么都不传；再带 filesLater 也不下载
+  const idle = await b.sync(undefined, { filesLater: true });
+  assert.equal(idle.requests.filter((q) => q.kind !== "json" || q.method !== "GET").length, 0);
+  assert.equal(live(sv).length, 4, "服务器上的附件没有因为本机没有而被删除");
+
+  const second = await b.sync();
+  assert.equal(second.error, undefined);
+  assert.deepEqual(b.paths(), ["笔记/一.md", "附件/图.png", "附件/改.png", "附件/新/移.png"]);
+  assert.deepEqual([...b.files.get("附件/改.png")!], [7, 7], "下载的是改过的那一版");
+  assert.equal(b.state.later, undefined);
+  assert.deepEqual(b.state.entries, a.state.entries);
+  const again = await b.sync();
+  assert.deepEqual(again.requests.map((q) => q.kind === "json" ? q.method : q.kind), ["GET"]);
+});
+
+test("filesLater：下载前本机同路径出现了不同的文件，另存冲突副本，两份都在", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("附件/图.png", new Uint8Array([1]));
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal((await b.sync(undefined, { filesLater: true })).error, undefined);
+  b.put("附件/图.png", new Uint8Array([2]));
+  const r = await b.sync();
+  assert.equal(r.error, undefined);
+  assert.equal(r.notices.filter((n) => n.kind === "conflict").length, 1);
+  assert.deepEqual([...b.files.get("附件/图.png")!], [1]);
+  assert.equal(b.paths().length, 2);
+  await b.sync();
+  assert.equal(live(sv).length, 2, "本机那份作为副本传上去");
+});
+
+test("先前没下载的附件按 laterBudget 分批下载：每轮一批，期间别处新写的笔记下一轮就到", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  for (let i = 0; i < 5; i++) a.put(`附件/${i}.bin`, new Uint8Array(10).fill(i));
+  a.put("附件/大.bin", new Uint8Array(100).fill(9));
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal((await b.sync(undefined, { filesLater: true })).error, undefined);
+  assert.equal(Object.keys(b.state.later ?? {}).length, 6);
+
+  const downloads = (r: { requests: SyncRequest[] }) => r.requests.filter((q) => q.kind === "download").length;
+  const r1 = await b.sync(undefined, { laterBudget: 25 });
+  assert.equal(r1.error, undefined);
+  assert.ok(downloads(r1) >= 1 && downloads(r1) <= 2, "一轮只下一批：" + downloads(r1));
+  const left1 = Object.keys(b.state.later ?? {}).length;
+  assert.equal(left1, 6 - downloads(r1));
+
+  // 下载期间别的设备写了一篇笔记：下一轮先拉到它
+  a.put("笔记/新.md", "# 新\n");
+  assert.equal((await a.sync()).error, undefined);
+  const r2 = await b.sync(undefined, { laterBudget: 25 });
+  assert.equal(b.text("笔记/新.md"), "# 新\n");
+  assert.ok(downloads(r2) >= 1);
+
+  // 超过预算的大文件单独成一批，不会卡住
+  let rounds = 2;
+  while (b.state.later && rounds < 20) { assert.equal((await b.sync(undefined, { laterBudget: 25 })).error, undefined); rounds++; }
+  assert.equal(b.state.later, undefined);
+  assert.equal(b.paths().length, 7);
+  assert.deepEqual([...b.files.get("附件/大.bin")!], new Array(100).fill(9));
+  assert.deepEqual(b.state.entries, a.state.entries);
+});
+
 test("清单正文每页合计不超过 2 MB，超出的逐篇请求", async () => {
   const sv = server(), b = device(sv, "电脑");
   const body = "# x\n\n" + "a".repeat(200 * 1024);
@@ -707,3 +800,28 @@ test("老服务器不带正文：退回逐篇下载，结果一样", async () =>
   assert.equal(b.text("3.md"), "第 3 篇\n");
 });
 
+
+test("#574 旧方括号路径下载后仍可编辑同步，不能误判为本机删除", async () => {
+  const sv=server(), a=device(sv,"电脑");
+  const {note}=await sv.s.saveMd({path:"old.md",content:"原文",baseRev:0},null);
+  const path="[旧目录]/报告.md";
+  sv.sql.exec("UPDATE notes SET path=?,path_key=? WHERE id=?",path,path.toLowerCase(),note.id);
+  assert.equal((await a.sync()).error,undefined);
+  assert.equal(a.text(path),"原文");
+  a.put(path,"本机编辑");
+  assert.equal((await a.sync()).error,undefined);
+  assert.equal(onServer(sv,path),"本机编辑");
+  a.restoreMissing();
+  assert.ok(a.state.entries[note.id]);
+  // NFD 组合字符形式的旧方括号路径也不应被误判为本机删除
+  const nfcPath = "[旧目录]/caf\u00e9.md";
+  const {note: nfcNote} = await sv.s.saveMd({path:"cafe.md",content:"v1",baseRev:0},null);
+  sv.sql.exec("UPDATE notes SET path=?,path_key=? WHERE id=?",nfcPath,nfcPath.toLowerCase(),nfcNote.id);
+  assert.equal((await a.sync()).error,undefined);
+  const nfdKey = "[旧目录]/cafe\u0301.md";
+  const rawContent = a.files.get(nfcPath)!;
+  a.files.delete(nfcPath);
+  a.files.set(nfdKey, rawContent);
+  assert.equal((await a.sync()).error,undefined);
+  assert.equal(onServer(sv,nfcPath),"v1");
+});

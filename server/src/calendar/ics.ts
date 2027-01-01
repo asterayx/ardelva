@@ -176,14 +176,33 @@ export function parseTimeValue(v: string, params: Record<string, string>, fallba
   return zoned(local, resolveTZ(params.TZID, fallbackTZ, vtz));
 }
 
-/// 时间 → 写回 .ics 的值和参数（跟原来的写法一致：全天用 DATE，有时区的写本地钟点，否则 UTC）
-export function formatTime(t: CalTime, like?: { params: Record<string, string> }): { value: string; params: Record<string, string> } {
+/// 时间 → 写回 .ics 的值和参数（跟原来的写法一致：全天用 DATE，有时区的按对应 TZID 写本地钟点，否则 UTC）
+export function formatTime(
+  t: CalTime,
+  like?: { params: Record<string, string> },
+  vtz?: Map<string, number>,
+): { value: string; params: Record<string, string> } {
   if ("date" in t) return { value: t.date.replace(/-/g, ""), params: { VALUE: "DATE" } };
+  const sec = ((Math.floor(t.ms / 1000) % 60) + 60) % 60;
   const tzid = like?.params.TZID;
-  if (tzid && t.tz && t.tz !== "UTC") {
-    const p = localParts(t.ms, t.tz);
-    const s = Math.floor((t.ms % 60_000) / 1000);
-    return { value: `${pad(p.y, 4)}${pad(p.m)}${pad(p.d)}T${pad(p.h)}${pad(p.min)}${pad(s)}`, params: { TZID: tzid } };
+  if (tzid) {
+    const resolved = resolveTZ(tzid, "", vtz);
+    if ("tz" in resolved && resolved.tz) {
+      if (resolved.tz === "UTC") return { value: utcStamp(t.ms), params: {} };
+      const p = localParts(t.ms, resolved.tz);
+      return { value: `${pad(p.y, 4)}${pad(p.m)}${pad(p.d)}T${pad(p.h)}${pad(p.min)}${pad(sec)}`, params: { TZID: tzid } };
+    }
+    if ("offsetMin" in resolved) {
+      const d = new Date(t.ms + resolved.offsetMin * 60_000);
+      return {
+        value: `${pad(d.getUTCFullYear(), 4)}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`,
+        params: { TZID: tzid },
+      };
+    }
+    if (t.tz && t.tz !== "UTC" && validTZ(t.tz)) {
+      const p = localParts(t.ms, t.tz);
+      return { value: `${pad(p.y, 4)}${pad(p.m)}${pad(p.d)}T${pad(p.h)}${pad(p.min)}${pad(sec)}`, params: { TZID: t.tz } };
+    }
   }
   return { value: utcStamp(t.ms), params: {} };
 }
@@ -360,9 +379,12 @@ export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: 
   const base: YMD = "date" in start
     ? { y: +start.date.slice(0, 4), m: +start.date.slice(5, 7), d: +start.date.slice(8, 10) }
     : { y: start.local.y, m: start.local.m, d: start.local.d };
+  const fixedOffsetMin = !("date" in start) && !start.tz
+    ? Math.round((Date.UTC(start.local.y, start.local.m - 1, start.local.d, start.local.h, start.local.min, start.local.s) - start.ms) / 60_000)
+    : 0;
   const make = (x: YMD): CalTime => "date" in start
     ? { date: ymd(x.y, x.m, x.d) }
-    : zoned({ ...x, h: start.local.h, min: start.local.min, s: start.local.s }, start.tz && start.tz !== "UTC" ? { tz: start.tz } : { offsetMin: 0 });
+    : zoned({ ...x, h: start.local.h, min: start.local.min, s: start.local.s }, start.tz && start.tz !== "UTC" ? { tz: start.tz } : { offsetMin: fixedOffsetMin });
   const untilMs = rule.until ? timeMs(rule.until, tz) + ("date" in rule.until ? 86400_000 - 1 : 0) : Infinity;
   const startMs = timeMs(start, tz);
   let count = 0;
@@ -494,16 +516,16 @@ function touch(c: Component) {
   setProp(c, "LAST-MODIFIED", now);
 }
 
-function applyFields(c: Component, f: EventFields) {
+function applyFields(c: Component, f: EventFields, vtz?: Map<string, number>) {
   if (f.title !== undefined) setProp(c, "SUMMARY", escapeText(f.title));
   if (f.location !== undefined) setProp(c, "LOCATION", f.location ? escapeText(f.location) : null);
   if (f.description !== undefined) setProp(c, "DESCRIPTION", f.description ? escapeText(f.description) : null);
   if (f.start) {
-    const t = formatTime(f.start, prop(c, "DTSTART"));
+    const t = formatTime(f.start, prop(c, "DTSTART"), vtz);
     setProp(c, "DTSTART", t.value, t.params);
   }
   if (f.end) {
-    const t = formatTime(f.end, prop(c, "DTEND") ?? prop(c, "DTSTART"));
+    const t = formatTime(f.end, prop(c, "DTEND") ?? prop(c, "DTSTART"), vtz);
     setProp(c, "DTEND", t.value, t.params);
     setProp(c, "DURATION", null);
   }
@@ -555,7 +577,7 @@ export function editWhole(ics: string, uid: string, f: EventFields): string | nu
   const cal = parseICS(ics);
   const m = cal && masterOf(cal, uid);
   if (!cal || !m) return null;
-  applyFields(m, f);
+  applyFields(m, f, vtimezoneOffsets(cal));
   return serializeICS(cal);
 }
 
@@ -564,9 +586,9 @@ export function editOccurrence(ics: string, uid: string, key: string, f: EventFi
   const cal = parseICS(ics);
   const m = cal && masterOf(cal, uid);
   if (!cal || !m) return null;
+  const vtz = vtimezoneOffsets(cal);
   let ov = overrideOf(cal, key, tz);
   if (!ov) {
-    const vtz = vtimezoneOffsets(cal);
     const master = readEvent(m, tz, vtz);
     if (!master) return null;
     // 原来那一次的开始、结束
@@ -580,14 +602,14 @@ export function editOccurrence(ics: string, uid: string, key: string, f: EventFi
     const origEnd: CalTime = "date" in orig ? { date: addDaysStr(orig.date, Math.max(1, Math.round(len / 86400_000))) } : { ms: orig.ms + len, tz: orig.tz, local: orig.local };
     ov = { name: "VEVENT", props: m.props.filter((p) => !["RRULE", "EXDATE", "RDATE", "EXRULE", "DTSTART", "DTEND", "DURATION", "SEQUENCE"].includes(p.name)), children: [] };
     const ds = prop(m, "DTSTART")!;
-    const rid = formatTime(orig, ds);
+    const rid = formatTime(orig, ds, vtz);
     ov.props.push({ name: "RECURRENCE-ID", params: rid.params, value: rid.value });
-    const s = formatTime(orig, ds), e = formatTime(origEnd, prop(m, "DTEND") ?? ds);
+    const s = formatTime(orig, ds, vtz), e = formatTime(origEnd, prop(m, "DTEND") ?? ds, vtz);
     ov.props.push({ name: "DTSTART", params: s.params, value: s.value }, { name: "DTEND", params: e.params, value: e.value });
     ov.props.push({ name: "SEQUENCE", params: {}, value: prop(m, "SEQUENCE")?.value ?? "0" });
     cal.children.push(ov);
   }
-  applyFields(ov, f);
+  applyFields(ov, f, vtz);
   return serializeICS(cal);
 }
 
@@ -609,7 +631,7 @@ export function deleteOccurrence(ics: string, uid: string, key: string, tz: stri
     const p = parseTimeValue(key, {}, tz)!;
     t = { ...p, tz: st.tz } as CalTime;
   }
-  const v = formatTime(t, ds);
+  const v = formatTime(t, ds, vtz);
   m.props.push({ name: "EXDATE", params: v.params, value: v.value });
   touch(m);
   return serializeICS(cal);

@@ -3,6 +3,19 @@
 const ttl = 6000;
 type Lease = { owner: string; until: number; done?: boolean };
 class Superseded extends Error {}
+export class UnloadingAbort extends Error {}
+
+let pageUnloading = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => { pageUnloading = true; });
+  window.addEventListener("pagehide", () => { pageUnloading = true; });
+  window.addEventListener("pageshow", () => { pageUnloading = false; });
+}
+export const isPageUnloading = () => pageUnloading;
+export const isNavigationAbort = (e: unknown) =>
+  pageUnloading ||
+  e instanceof UnloadingAbort ||
+  /due to access control checks/i.test(String((e as Error)?.message ?? e));
 
 function waitForChange(key: string, lease: Lease) {
   return new Promise<void>(resolve => {
@@ -59,6 +72,7 @@ export async function coordinateSync(
       if (!current()) throw Error("登录身份已更新");
     };
     let done = false;
+    let unloading = false;
     const heartbeat = window.setInterval(() => {
       void locked(() => {
         check();
@@ -70,12 +84,22 @@ export async function coordinateSync(
       check();
       return;
     } catch (e) {
+      if (isNavigationAbort(e)) {
+        unloading = true;
+        return;
+      }
       if (!(e instanceof Superseded)) throw e;
     } finally {
       clearInterval(heartbeat);
-      await locked(() => {
-        if (read()?.owner === owner) write({ owner, until: 0, done });
-      });
+      if (isPageUnloading() || unloading) {
+        try { if (read()?.owner === owner) write({ owner, until: 0, done }); } catch { /* 卸载中 */ }
+      } else {
+        await locked(() => {
+          if (read()?.owner === owner) write({ owner, until: 0, done });
+        }).catch(() => {
+          try { if (read()?.owner === owner) write({ owner, until: 0, done }); } catch { /* 忽略 */ }
+        });
+      }
     }
   }
 }

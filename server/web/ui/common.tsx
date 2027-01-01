@@ -1,3 +1,4 @@
+import {X} from "lucide-react";
 import { BlobCache } from "../lib/blobCache";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
@@ -13,6 +14,13 @@ function onEscKey(e: KeyboardEvent) {
   e.preventDefault();
   e.stopPropagation();
   escStack[escStack.length - 1].current();
+}
+
+/// 供 Android 返回手势调用：若有打开的弹窗 / 菜单 / 抽屉则关闭最顶层并返回 true
+export function dismissTopEscape(): boolean {
+  if (!escStack.length) return false;
+  escStack[escStack.length - 1].current();
+  return true;
 }
 
 /// 这一层打开期间按 Esc 调用 onClose；只有最上面一层会收到
@@ -34,8 +42,9 @@ export function useEscape(onClose: () => void, active = true) {
 const FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 /// 对话框：打开时把焦点移进来，Tab 不跑到后面的页面，关掉后焦点回到原来的地方
-export function useFocusTrap(ref: { current: HTMLElement | null }) {
+export function useFocusTrap(ref: { current: HTMLElement | null }, active = true) {
   useEffect(() => {
+    if (!active) return;
     const box = ref.current;
     if (!box) return;
     const before = document.activeElement as HTMLElement | null;
@@ -56,10 +65,10 @@ export function useFocusTrap(ref: { current: HTMLElement | null }) {
       box.removeEventListener("keydown", onKey);
       if (before && before.isConnected) before.focus({ preventScroll: true });
     };
-  }, [ref]);
+  }, [ref, active]);
 }
 
-export function Modal({ title, children, onClose, actions, protect = false }: { protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+export function Modal({ title, children, onClose, actions, protect = false, closeButton }: { closeButton?: boolean; protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
   const dirty = useRef(false);
   const asking = useRef(false);
   const dismiss = async () => {
@@ -78,13 +87,28 @@ export function Modal({ title, children, onClose, actions, protect = false }: { 
   return createPortal(
     <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) void dismiss(); }}>
       <div className="modal" onInputCapture={() => { dirty.current = true; }} role="dialog" aria-modal="true" aria-label={title} ref={box} tabIndex={-1}>
-        <h3>{title}</h3>
+        {closeButton ? <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <h3 style={{flex:1,minWidth:0,overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}}>{title}</h3>
+          <button type="button" className="icon-btn" aria-label={t("关闭")} onClick={()=>void dismiss()}><X size={18}/></button>
+        </div> : <h3>{title}</h3>}
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
       </div>
     </div>,
     document.body,
   );
+}
+
+/** 受控表单用同一个关闭入口处理取消、遮罩与 Escape。 */
+export function useDraftClose(dirty: boolean, busy: boolean, onClose: () => void) {
+  const asking = useRef(false);
+  return async () => {
+    if (busy || asking.current) return;
+    asking.current = true;
+    try {
+      if (!dirty || await askConfirm(t("放弃未保存的修改？"), { confirm: t("放弃"), danger: true })) onClose();
+    } finally { asking.current = false; }
+  };
 }
 
 /// 确认框：返回一个 open(options) 函数和要渲染的节点
@@ -144,20 +168,33 @@ function withImageType(b: Blob, key: string): Blob {
 
 export function AuthImage({ k, className, alt, onClick }: { k: string; className?: string; alt?: string; onClick?: (url: string) => void }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
+    setFailed(false);
     // 这张图显示着的时候缓存不会放掉它（见 BlobCache），卸载、换图时归还
-    blobCache.acquire(k, () => API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k)))).then((u) => live && setUrl(u), () => {});
+    blobCache.acquire(k, () => API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k)))).then(
+      (u) => live && setUrl(u),
+      () => live && setFailed(true),
+    );
     return () => { live = false; blobCache.release(k); };
   }, [k]);
-  return url
-    ? <img src={url} className={className} alt={alt ?? ""} onClick={() => onClick?.(url)} />
-    : <div className={className} />;
+  if (url) return <img src={url} className={className} alt={alt ?? ""} onClick={() => onClick?.(url)} onError={() => setFailed(true)} />;
+  if (failed) return <div className={`${className ?? ""} auth-img-err`.trim()} role="img" aria-label={alt || t("图片加载失败")} title={t("图片加载失败")}>{t("图片加载失败")}</div>;
+  return <div className={className} />;
 }
 
 export function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
   useEscape(onClose);
-  return createPortal(<div className="lightbox" onClick={onClose}><img src={url} alt="" /></div>, document.body);
+  useFocusTrap(box);
+  return createPortal(
+    <div ref={box} className="lightbox" role="dialog" aria-modal="true" aria-label={t("图片预览")} onClick={onClose}>
+      <button type="button" className="icon-btn" aria-label={t("关闭")} style={{ position: "fixed", top: 16, right: 16, color: "#fff" }} onClick={onClose}>×</button>
+      <img src={url} alt="" />
+    </div>,
+    document.body,
+  );
 }
 
 export function Toggle({ checked, onChange, disabled, label }: { label?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
@@ -213,7 +250,19 @@ export function useContextMenu() {
   useEffect(() => {
     if (!state) return;
     const close = (e: Event) => { if (!(e.target instanceof Node && ref.current?.contains(e.target))) setState(null); };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setState(null); } };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); setState(null); return; }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const items = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
+      if (!items.length) return;
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = e.key === "Home" ? 0
+        : e.key === "End" ? items.length - 1
+        : e.key === "ArrowDown" ? (idx + 1) % items.length
+        : (idx <= 0 ? items.length - 1 : idx - 1);
+      items[next]?.focus();
+    };
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("scroll", close, true);
     window.addEventListener("keydown", key, true);
@@ -226,6 +275,7 @@ export function useContextMenu() {
     const r = el.getBoundingClientRect();
     if (r.right > innerWidth - 8) el.style.left = `${Math.max(8, innerWidth - r.width - 8)}px`;
     if (r.bottom > innerHeight - 8) el.style.top = `${Math.max(8, innerHeight - r.height - 8)}px`;
+    el.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
   }, [state]);
   const open = (at: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void } | HTMLElement, items: MenuItem[]) => {
     let x: number, y: number;
@@ -250,13 +300,13 @@ export function useContextMenu() {
 
 // MARK: 底部提示（带「撤销」）
 
-const useToasts = create<{ list: { id: number; text: string; undo?: () => void }[] }>(() => ({ list: [] }));
+const useToasts = create<{ list: { id: number; text: string; undo?: () => void; error?: boolean }[] }>(() => ({ list: [] }));
 let toastId = 0;
 
 /// 底部弹一条提示，6 秒后消失；给了 undo 就带「撤销」按钮（也可以按 ⌘Z / Ctrl+Z）
-export function toast(text: string, undo?: () => void) {
+export function toast(text: string, undo?: () => void, opts?: { error?: boolean }) {
   const id = ++toastId;
-  useToasts.setState((s) => ({ list: [...s.list.slice(-2), { id, text, undo }] }));
+  useToasts.setState((s) => ({ list: [...s.list.slice(-2), { id, text, undo, error: opts?.error }] }));
   setTimeout(() => useToasts.setState((s) => ({ list: s.list.filter((x) => x.id !== id) })), 6000);
 }
 
@@ -278,7 +328,7 @@ export function ToastHost() {
   return createPortal(
     <div className="toasts" role="status" aria-live="polite">
       {list.map((x) => (
-        <div key={x.id} className="toast">
+        <div key={x.id} className={x.error ? "toast error" : "toast"} role={x.error ? "alert" : undefined}>
           <span>{x.text}</span>
           {x.undo && <button onClick={() => { dismiss(x.id); x.undo!(); }}>{t("撤销")}</button>}
         </div>

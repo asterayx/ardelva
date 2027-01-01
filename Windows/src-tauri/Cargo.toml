@@ -30,9 +30,10 @@ base64 = "0.22"
 tokio = { version = "1", features = ["time"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
-# 系统通知用 WinRT Toast（点通知能回调，打开对应对话）
+# 系统通知用 WinRT Toast（点通知能回调，打开对应对话）；系统音频直采用 WASAPI Loopback
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
 
 [profile.release]
 codegen-units = 1

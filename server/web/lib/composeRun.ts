@@ -1,4 +1,5 @@
 import { api, ndjson, type Attachment } from "./api";
+import { t } from "./i18n";
 import { NotesAPI } from "./notes";
 import { article, checkedPage, chunks, discussionPrompt, editions, longForm, minutes, OCR, paragraphs, parseJSON, shieldImages, translatePage, translationPrompt, translations, verbatim, type Bundle, type Page, type Turn } from "./compose";
 
@@ -26,7 +27,7 @@ export class Composition {
         this.signal.throwIfAborted();
         if(n || [400,401,403,413,429].includes((e as {status:number}).status))
           throw Error(label+" · "+(e as Error).message);
-        this.report(label+" · 正在重试");
+        this.report(label+" · "+t("正在重试"));
       }
     }
   }
@@ -35,62 +36,62 @@ export class Composition {
     const text=this.team
       ? (await api<{answer:string}>("POST",this.team.path,{...payload,rev:this.team.rev,mode:"writing"},{signal:this.signal})).answer
       : await ndjson("/ask",payload,{signal:this.signal,onDelta:this.delta});
-    if(!text.trim()) throw Error("模型没有返回正文");
+    if(!text.trim()) throw Error(t("模型没有返回正文"));
     return text.trim();
   };
   async web(url:string):Promise<Bundle>{
-    this.report("读取网页全文");
-    const page=await this.stage("url:"+url,()=>api<{content:string;source:string;title?:string}>("POST",this.team?.path??"/compose/web",this.team?{mode:"writing",rev:this.team.rev,url}:{url},{signal:this.signal}),"网页提取");
+    this.report(t("读取网页全文"));
+    const page=await this.stage("url:"+url,()=>api<{content:string;source:string;title?:string}>("POST",this.team?.path??"/compose/web",this.team?{mode:"writing",rev:this.team.rev,url}:{url},{signal:this.signal}),t("网页提取"));
     const parts=chunks(article(page.content));
-    if (!parts.length) throw Error("没有读到正文");
+    if (!parts.length) throw Error(t("没有读到正文"));
     const translated:string[]=[];
     for(const [i,part] of parts.entries()){
-      const label=page.source+" · 翻译 "+(i+1)+" / "+parts.length;
+      const label=page.source+" · "+t("翻译 {n} / {total}",{n:i+1,total:parts.length});
       this.report(label);
       // 代码块、图片、独立公式原样保留（不送去翻译，译文里的位置不变），其余逐段翻译
       const items=paragraphs(part), shields=items.filter(s=>!verbatim(s)).map(shieldImages), prose=shields.map(s=>s.text);
       const output=await this.stage("zh:"+part,async()=>{
         if(!prose.length) return items;
         const zh=translations(prose,await this.ask(translationPrompt(prose)));
-        if(!zh.some(s=>/\p{Script=Han}/u.test(s))&&/[a-z]{4}/i.test(prose.join(" "))) throw Error("未得到中文译文");
+        if(!zh.some(s=>/\p{Script=Han}/u.test(s))&&/[a-z]{4}/i.test(prose.join(" "))) throw Error(t("未得到中文译文"));
         let n=0;
         return items.map(s=>{if(verbatim(s))return s;const i=n++;return shields[i].restore(zh[i]??"");});
       },label);
       translated.push(...output);
     }
-    const body=translated.join("\n\n")+"\n\n---\n\n来源 <"+new URL(url).href+">";
-    return {docs:[{name:"网页译文",body}],figures:[]};
+    const body=translated.join("\n\n")+"\n\n---\n\n"+t("来源")+" <"+new URL(url).href+">";
+    return {docs:[{name:t("网页译文"),body}],figures:[]};
   }
   async pictures(files:File[]):Promise<Bundle>{
-    if (!files.length||files.length>60) throw Error("请按原文顺序选择 1 到 60 张截图");
+    if (!files.length||files.length>60) throw Error(t("请按原文顺序选择 1 到 60 张截图"));
     const pages:{en:Page;zh:Page}[]=[];
     for(const [i,file] of files.entries()){
-      const label="第 "+(i+1)+" / "+files.length+" 页";
+      const label=t("第 {n} / {total} 页",{n:i+1,total:files.length});
       this.report(label+" · "+file.name);
       this.signal.throwIfAborted();
       let image=this.files.get(file);
       if(!image){
         image=await api<Attachment>("POST","/attachments?filename="+encodeURIComponent(file.name),file,{signal:this.signal,headers:{"content-type":file.type}});
-        if(image.kind!=="image"||!image.fileKey)throw Error(label+" · 文件不是可读取的图片");
+        if(image.kind!=="image"||!image.fileKey)throw Error(label+" · "+t("文件不是可读取的图片"));
         this.files.set(file,image);
       }
-      const en=await this.stage("ocr:"+image.id,async()=>checkedPage(parseJSON(await this.ask(OCR,image))),label+" · 识别");
-      this.report(label+" · 翻译并核对图表");
-      const zh=await this.stage("page:"+image.id,()=>translatePage(en,this.ask),label+" · 翻译");
+      const en=await this.stage("ocr:"+image.id,async()=>checkedPage(parseJSON(await this.ask(OCR,image))),label+" · "+t("识别"));
+      this.report(label+" · "+t("翻译并核对图表"));
+      const zh=await this.stage("page:"+image.id,()=>translatePage(en,this.ask),label+" · "+t("翻译"));
       pages.push({en,zh});
     }
     return editions(pages,files.length);
   }
   chat(turns:Turn[],question:string){
-    this.report("正在思考");
+    this.report(t("正在思考"));
     return this.ask(discussionPrompt(turns,question));
   }
   summarize(turns:Turn[]){
-    if(!turns.length) throw Error("请先与助理讨论");
-    this.report("梳理讨论记录");
+    if(!turns.length) throw Error(t("请先与助理讨论"));
+    this.report(t("梳理讨论记录"));
     return minutes(turns,async p=>{
-      const text=await this.stage("minutes:"+p,()=>this.ask(p),"纪要");
-      this.report("核对更正、数字与未决事项");
+      const text=await this.stage("minutes:"+p,()=>this.ask(p),t("纪要"));
+      this.report(t("核对更正、数字与未决事项"));
       return text;
     });
   }
@@ -101,10 +102,10 @@ export class Composition {
       return await longForm(topic,count,min,p=>{
         const key=prefix+p;
         pending.add(key);
-        return this.stage(key,()=>this.ask(p),"分章写作");
+        return this.stage(key,()=>this.ask(p),t("分章写作"));
       },label=>{
         if(label.startsWith("撰写")) pending.clear();
-        this.report(label);
+        this.report(t(label));
       });
     } catch(e) {
       if(!this.signal.aborted)for(const k of pending)this.done.delete(k);

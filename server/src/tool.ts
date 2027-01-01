@@ -4,6 +4,8 @@ import type { AttachmentDeps } from "./attach";
 
 /// 工具运行时可用的上下文
 export interface ToolContext {
+  userText?: string;
+  reportStatus?(status: string): void;
   env: Env;
   userId: string;
   convId: string;
@@ -13,6 +15,8 @@ export interface ToolContext {
   /// 把生成的文件存进 R2，返回可以放进消息里的 OutputFile
   saveFile(bytes: Uint8Array, filename: string, mimeType: string): Promise<OutputFile>;
   signal: AbortSignal;
+  /// 在本轮表格写入的同步调用栈内报告已提交版本，不能等到异步返回后再取版本。
+  tableWritten?(id: string, seq: number): void;
   /// 用户时区（IANA），默认 Asia/Shanghai
   timeZone: string;
   /// 读取本用户在 R2 里的文件（附件原件、提取的文字、生成的文件）
@@ -23,6 +27,8 @@ export interface ToolContext {
   docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
   prepareSandbox?(box:SandboxHandle): Promise<void>;
   online?(deviceId: string): boolean;
+  /// 单元格局部改写等严格离线只读上下文：禁止触发附件解析、沙盒 OCR、网络模型调用或状态写入
+  offlineReadOnly?: boolean;
   /// 分几次调用写完的长内容（create_file 的 more）：存在这一轮任务里，任务结束就清掉。
   draft?: { get(key: string): string; set(key: string, text: string | null): void };
 }
@@ -30,8 +36,12 @@ export interface ToolContext {
 export interface ToolOutput {
   text: string;
   files?: OutputFile[];
+  /// 要给模型看的图片（不显示成生成的文件）
+  attachments?: Attachment[];
   createdTable?: ChatMessage["createdTable"];
   isError?: boolean;
+  /// 动态标记本次工具执行读取了不可信外部内容（例如只读子代理内部调用了联网工具），用于向父任务传播 tainted
+  tainted?: boolean;
 }
 
 /// 工具在服务端执行时，发现这次调用只能在手机上完成（例如生成 PDF），抛出这个错误，
@@ -43,7 +53,21 @@ export class DelegateToClient extends Error {
 
 export class ToolError extends Error {}
 
+const LOCAL_ONLY_TOOL_ERROR_RE =
+  /^(?:执行出错：|工具执行出错：)?(?:query 为空|需要有效的 http\(s\) url|Jina 地址无效|Firecrawl 地址无效|无效的地址：|「[^」]+」不是搜索服务|还没有配置搜索服务|默认搜索暂时不可用|INVALID_JSON|工具参数不是合法|权限或前置校验失败|已拦截潜在外泄风险|只读探索不可使用工具|未知工具|当前客户端暂不支持|这是定时任务|not configured|invalid url)/i;
+
+/** Returns true only for deterministic local config/validation errors that cannot contain untrusted external response bodies. */
+export function isLocalOnlyToolError(text: string): boolean {
+  return LOCAL_ONLY_TOOL_ERROR_RE.test(text.trim());
+}
+
+export type ExploreDomain = "library" | "enterprise" | "mail" | "attachment" | "web";
+
 export interface AgentToolDef {
+  /** Built-in sandbox operations that cannot issue network requests. */
+  offline?: boolean;
+  /** Explicit data domain for read-only Explore subagent scope isolation (decoupled from untrusted). */
+  exploreDomain?: ExploreDomain;
   name: string;
   description: string;
   /// JSON Schema（type: object）
@@ -52,8 +76,13 @@ export interface AgentToolDef {
   where: "server" | "client";
   /// 会改变外部状态（写日历、发请求、打开链接等）。本轮读过不可信内容后，这类工具一律需要确认
   sideEffect?: boolean;
+  /// 只读网络工具的整次执行上限，包含等待共享连接和读取响应体。
+  timeoutMs?: number;
   /// 改的是用户自己知识库里能退回的东西（笔记有历史版本、表格有修改记录）：读过不可信内容后也直接执行，不用确认
   reversible?: boolean;
+  /// 请求外部网站、接口不因已读取外部内容额外要求确认。
+  /// 全局确认和工具自己的 needsApproval（如 HTTP 非 GET）仍生效。
+  external?: boolean;
   /// 结果包含外部不可信内容（网页、搜索结果、MCP 返回），执行后本轮标记为 tainted
   untrusted?: boolean;
   /// Bind server-selected values to the persisted approval, never to model-supplied identifiers.

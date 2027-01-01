@@ -21,6 +21,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { probeOrigin } from "./origin-probe.mjs";
+import { buildForwardHeaders } from "./proxy-headers.mjs";
+import { startDnsGuard } from "./dns-guard.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = resolve(process.env.DATA_DIR || resolve(root, "data"));
@@ -75,6 +77,8 @@ if (containers) {
   log(`沙盒镜像架构 ${dockerEnv.SANDBOX_PLATFORM}`);
 }
 
+const dnsGuard = await startDnsGuard();
+
 function startWorker() {
   const direct = runtime === "miniflare";
   const bin = direct ? process.execPath : resolve(root, "node_modules/.bin/wrangler");
@@ -86,9 +90,11 @@ function startWorker() {
     "--ip", "127.0.0.1", "--port", String(INTERNAL_PORT),
     "--persist-to", state,
     "--env-file", ENV_FILE,
+    "--var", `SELFHOST_DNS_GUARD:${dnsGuard.url}`,
     "--show-interactive-dev-session=false", "--live-reload=false", "--log-level", process.env.LOG_LEVEL || "info",
   ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: {
     ...process.env, ...dockerEnv, WRANGLER_SEND_METRICS: "false",
+    SELFHOST_DNS_GUARD: dnsGuard.url,
     // wrangler 默认把每个请求的 trace 和日志记到 state/v3/observability 里（本地调试界面用），从不清理：
     // 每个对话轮次约 160 KB，200 人一年能到几百 GB。私有化部署不用这个界面（/cdn-cgi 也不对外），关掉
     X_LOCAL_OBSERVABILITY: process.env.X_LOCAL_OBSERVABILITY ?? "false",
@@ -145,13 +151,23 @@ const server = http.createServer((req, res) => {
   if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
-    headers: { ...req.headers, host: INTERNAL_HOST, "x-forwarded-for": req.socket.remoteAddress ?? "" },
+    headers: buildForwardHeaders(req, INTERNAL_HOST),
   }, (r) => {
-    res.writeHead(r.statusCode ?? 502, r.headers);
+    const outHeaders = { ...r.headers };
+    if (!outHeaders["x-content-type-options"]) outHeaders["x-content-type-options"] = "nosniff";
+    if (!outHeaders["referrer-policy"]) outHeaders["referrer-policy"] = "no-referrer";
+    if (!path.startsWith("/api/preview") && !outHeaders["content-security-policy"]) {
+      outHeaders["content-security-policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+    }
+    res.writeHead(r.statusCode ?? 502, outHeaders);
     r.pipe(res);
   });
+  const abortUpstream = () => { if (!up.destroyed) up.destroy(); };
+  req.on("aborted", abortUpstream);
+  res.on("close", () => { if (!res.writableEnded) abortUpstream(); });
   up.on("error", () => {
-    if (!res.headersSent) res.writeHead(503, { "content-type": "application/json" });
+    if (res.headersSent) { res.destroy(); return; }
+    res.writeHead(503, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "服务正在启动，请稍后再试" }));
   });
   req.pipe(up);
@@ -161,15 +177,17 @@ const server = http.createServer((req, res) => {
 // 放宽到 1 小时；请求头仍然要在 headersTimeout（默认 60 秒）内到齐，请求体大小由 Worker 的 MAX_REQUEST_MB 管。
 server.requestTimeout = 60 * 60 * 1000;
 
-// WebSocket：把升级请求原样转给 Worker，之后双向转发字节
+// WebSocket：经 buildForwardHeaders 清理不可信代理头后转给 Worker，之后双向转发字节
 server.on("upgrade", (req, socket, head) => {
   const path = normalize(req.url);
   if (path === null || blocked(path, req)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
+  const fwd = buildForwardHeaders(req, INTERNAL_HOST);
   const up = net.connect(INTERNAL_PORT, "127.0.0.1", () => {
     const lines = [`${req.method} ${path} HTTP/1.1`];
-    lines.push(`Host: ${INTERNAL_HOST}`);
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      if (req.rawHeaders[i].toLowerCase() !== "host") lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    for (const [k, v] of Object.entries(fwd)) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) for (const item of v) lines.push(`${k}: ${item}`);
+      else lines.push(`${k}: ${v}`);
     }
     up.write(lines.join("\r\n") + "\r\n\r\n");
     if (head?.length) up.write(head);
@@ -230,6 +248,7 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     log("正在停止");
     server.close();
+    void dnsGuard.close();
     if (!worker) process.exit(0);
     worker.once("exit", exitAfterWorker);
     stopWorker();

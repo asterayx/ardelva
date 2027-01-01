@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import CoreAudio
+import Darwin
 
 // 系统音频旁路（macOS 14.4+ 的 Core Audio process tap）：录电脑正在播放的声音（会议里对方说话），不影响正常播放。
 // 做法：建一个全局的立体声 tap → 把它放进一个私有的聚合设备 → 在聚合设备的 IOProc 里拿到声音。
@@ -18,6 +19,11 @@ final class SystemAudioTap: @unchecked Sendable {
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "ardelva.recorder.tap", qos: .userInitiated)
     private var outputListener: AudioObjectPropertyListenerBlock?
+    private var watchedDeviceID = AudioObjectID(kAudioObjectUnknown)
+    private var sampleRateListener: AudioObjectPropertyListenerBlock?
+    private var watchedTapID = AudioObjectID(kAudioObjectUnknown)
+    private var tapFormatListener: AudioObjectPropertyListenerBlock?
+    private var routeChangeAction: (() -> Void)?
 
     var isRunning: Bool { procID != nil }
 
@@ -63,6 +69,9 @@ final class SystemAudioTap: @unchecked Sendable {
             }, String(localized: "接收系统声音"))
             procID = proc
             try Self.check(AudioDeviceStart(agg, proc), String(localized: "开始录系统声音"))
+            if let action = routeChangeAction {
+                installFormatListeners(action)
+            }
         } catch {
             stop()
             throw error
@@ -70,6 +79,7 @@ final class SystemAudioTap: @unchecked Sendable {
     }
 
     func stop() {
+        removeFormatListeners()
         if let procID, aggregateID != kAudioObjectUnknown {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -81,21 +91,62 @@ final class SystemAudioTap: @unchecked Sendable {
         tapID = AudioObjectID(kAudioObjectUnknown)
     }
 
-    /// 默认输出设备变了（插上耳机、连上 AirPods）时调用，用来重建旁路
+    /// 默认输出设备变更、或同一设备的采样率/旁路格式变化（如蓝牙耳机 A2DP ↔ HFP 切换）时调用，用来重建旁路
     func onOutputChange(_ action: @escaping () -> Void) {
         removeOutputListener()
+        routeChangeAction = action
         var addr = Self.defaultOutputAddress
         let block: AudioObjectPropertyListenerBlock = { _, _ in action() }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block) == noErr {
             outputListener = block
         }
+        installFormatListeners(action)
     }
 
     func removeOutputListener() {
+        removeFormatListeners()
+        routeChangeAction = nil
         guard let block = outputListener else { return }
         var addr = Self.defaultOutputAddress
         AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
         outputListener = nil
+    }
+
+    private func installFormatListeners(_ action: @escaping () -> Void) {
+        removeFormatListeners()
+        let outDev = Self.defaultDevice(input: false)
+        if outDev != kAudioObjectUnknown {
+            var srAddr = Self.sampleRateAddress
+            let srBlock: AudioObjectPropertyListenerBlock = { _, _ in action() }
+            if AudioObjectAddPropertyListenerBlock(outDev, &srAddr, queue, srBlock) == noErr {
+                watchedDeviceID = outDev
+                sampleRateListener = srBlock
+            }
+        }
+        if tapID != kAudioObjectUnknown {
+            var fmtAddr = Self.tapFormatAddress
+            let fmtBlock: AudioObjectPropertyListenerBlock = { _, _ in action() }
+            if AudioObjectAddPropertyListenerBlock(tapID, &fmtAddr, queue, fmtBlock) == noErr {
+                watchedTapID = tapID
+                tapFormatListener = fmtBlock
+            }
+        }
+    }
+
+    private func removeFormatListeners() {
+        if let srBlock = sampleRateListener, watchedDeviceID != kAudioObjectUnknown {
+            var srAddr = Self.sampleRateAddress
+            AudioObjectRemovePropertyListenerBlock(watchedDeviceID, &srAddr, queue, srBlock)
+        }
+        sampleRateListener = nil
+        watchedDeviceID = AudioObjectID(kAudioObjectUnknown)
+
+        if let fmtBlock = tapFormatListener, watchedTapID != kAudioObjectUnknown {
+            var fmtAddr = Self.tapFormatAddress
+            AudioObjectRemovePropertyListenerBlock(watchedTapID, &fmtAddr, queue, fmtBlock)
+        }
+        tapFormatListener = nil
+        watchedTapID = AudioObjectID(kAudioObjectUnknown)
     }
 
     deinit {
@@ -107,6 +158,10 @@ final class SystemAudioTap: @unchecked Sendable {
 
     private static let defaultOutputAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private static let sampleRateAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private static let tapFormatAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
     static func defaultOutputUID() throws -> String {
         var device = AudioObjectID(kAudioObjectUnknown)
@@ -138,8 +193,39 @@ final class SystemAudioTap: @unchecked Sendable {
         return running != 0
     }
 
+    /// 正在占用 Core Audio 输入的进程信息（保留 PID 和可执行文件路径，便于从 helper / 子进程反查所属主 .app）
+    struct AudioClientProcess: Sendable {
+        let pid: pid_t
+        let bundleID: String
+        let executablePath: String
+    }
+
+    /// 正在用麦克风（录音输入）的进程列表（macOS 14.2+ Core Audio 进程对象）
+    static func processesUsingMicrophone() -> [AudioClientProcess] {
+        processObjects().compactMap { p in
+            guard processBool(p, selector: kAudioProcessPropertyIsRunningInput) else { return nil }
+            let pid = processPID(p)
+            let bundleID = processBundleID(p)
+            return AudioClientProcess(pid: pid, bundleID: bundleID, executablePath: executablePath(for: pid))
+        }
+    }
+
     /// 正在用麦克风（录音输入）的进程的 bundle id（macOS 14.2+ 的 Core Audio 进程对象；浏览器、Electron 多半是它们的 helper 进程）
     static func appsUsingMicrophone() -> [String] {
+        processesUsingMicrophone().compactMap { $0.bundleID.isEmpty ? nil : $0.bundleID }
+    }
+
+    /// 是否有除当前进程外的其他 App 正在播放音频输出（避免被录音助手自己的系统音频旁路/回声消除误判）
+    static func otherAppOutputInUse() -> Bool {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        return processObjects().contains { p in
+            guard processBool(p, selector: kAudioProcessPropertyIsRunningOutput) else { return false }
+            let pid = processPID(p)
+            return pid != selfPID
+        }
+    }
+
+    private static func processObjects() -> [AudioObjectID] {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
@@ -147,18 +233,43 @@ final class SystemAudioTap: @unchecked Sendable {
         guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { p in
-            var running: UInt32 = 0
-            var sz = UInt32(MemoryLayout<UInt32>.size)
-            var a = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
-                                               mElement: kAudioObjectPropertyElementMain)
-            guard AudioObjectGetPropertyData(p, &a, 0, nil, &sz, &running) == noErr, running != 0 else { return nil }
-            var bid: Unmanaged<CFString>?
-            sz = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            a.mSelector = kAudioProcessPropertyBundleID
-            guard AudioObjectGetPropertyData(p, &a, 0, nil, &sz, &bid) == noErr, let id = bid?.takeRetainedValue() else { return nil }
-            return id as String
-        }
+        return ids
+    }
+
+    private static func processBool(_ object: AudioObjectID, selector: AudioObjectPropertySelector) -> Bool {
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(object, &addr, 0, nil, &size, &value) == noErr && value != 0
+    }
+
+    private static func processPID(_ object: AudioObjectID) -> pid_t {
+        var pid: pid_t = 0
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(object, &addr, 0, nil, &size, &pid) == noErr ? pid : 0
+    }
+
+    private static func processBundleID(_ object: AudioObjectID) -> String {
+        var bid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(object, &addr, 0, nil, &size, &bid) == noErr,
+              let id = bid?.takeRetainedValue() else { return "" }
+        return id as String
+    }
+
+    private static func executablePath(for pid: pid_t) -> String {
+        guard pid > 0 else { return "" }
+        var buf = [CChar](repeating: 0, count: 4096)
+        let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard len > 0 else { return "" }
+        let count = min(Int(len), buf.count - 1)
+        buf[count] = 0
+        return String(cString: buf)
     }
 
     // MARK: 诊断

@@ -1,8 +1,9 @@
 // 本地诊断。每种部署用独立测试 Worker 和两个独立浏览器配置，不连接在线账号。
 // local 必须不上传个人文档。额外打印服务器生成的文档能否在个人库解析，供排查断链。
 import assert from "node:assert/strict";
-import { startDevServer, launchBrowser, startEmbedServer } from "./embed/host.mjs";
+import { startDevServer, launchBrowser, startEmbedServer, waitUntil } from "./embed/host.mjs";
 
+const muted = new Set();
 async function audit(browser, mode, port) {
   const dev = await startDevServer(port, "test-only", {}, "PERSONAL_STORAGE=" + mode + "\n");
   const contexts = [];
@@ -11,6 +12,11 @@ async function audit(browser, mode, port) {
     const context = await browser.newContext({ locale: "zh-CN" });
     const page = await context.newPage();
     contexts.push(context);
+    // 服务器推送原样转发；muted 里的页面暂时收不到推送（用来固定同步的时序）
+    await page.routeWebSocket(/\/api\/ws/, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => { if (!muted.has(page)) ws.send(message); });
+    });
     page.setDefaultTimeout(60000);
     if (process.env.DEBUG_SYNC) {
       page.on("console",m=>{if(m.type()==="error") console.log(m.text().slice(0,200))});
@@ -34,7 +40,7 @@ async function audit(browser, mode, port) {
     });
     await page.getByRole("button", { name: "进入", exact: true }).click();
     await page.locator(".shell .main").waitFor();
-    await page.waitForFunction(async () => !!(await import("/web/lib/api.ts")).auth.userId);
+    await waitUntil(page, async () => !!(await import("/web/lib/api.ts")).auth.userId);
     return page;
   }
   try {
@@ -42,7 +48,7 @@ async function audit(browser, mode, port) {
     const sibling = await a.context().newPage();
     await sibling.goto(dev.base + "/notes");
     await sibling.locator(".shell .main").waitFor();
-    await sibling.waitForFunction(async () => (await import("/web/lib/notes.ts")).useNotes.getState().loaded);
+    await waitUntil(sibling, async () => (await import("/web/lib/notes.ts")).useNotes.getState().loaded);
     const result = await a.evaluate(async () => {
       const { api, auth } = await import("/web/lib/api.ts");
       const { note } = await api("PUT", "/notes/file", { path: "独立测试.md", baseRev: 0, content: "- [ ] private-audit-text" });
@@ -64,7 +70,7 @@ async function audit(browser, mode, port) {
       };
     });
     // 第二个标签页不手动刷新，应该能在提交后看到同库的新笔记。
-    await sibling.waitForFunction(async () => {
+    await waitUntil(sibling, async () => {
       const { useNotes } = await import("/web/lib/notes.ts");
       return Object.values(useNotes.getState().notes).some(n => n.path === "独立测试.md");
     });
@@ -81,7 +87,7 @@ async function audit(browser, mode, port) {
       await exerciseOrder(a,dev);
       await exerciseNative(browser,dev);
       const old=await signIn(true);
-      await old.waitForFunction(async()=>(await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+      await waitUntil(old, async()=>(await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
       assert.equal((await dev.api("GET","/notes?since=0")).changes.some(n=>n.path==="原有资料.md"),false);
       assert.deepEqual(await old.evaluate(async()=>{
         const mod=await import("/web/lib/personalSync.ts");
@@ -223,7 +229,7 @@ async function exerciseReplicas(a,b,dev) {
   assert.ok(!(await dev.api("GET","/notes?since=0")).changes.some(m=>!m.deleted && m.path===moved.note.path));
   console.log("remote delete, offline draft, restart and recovery export OK");
   await dev.api("PUT","/notes/file",{path:"邮件/模拟清单.md",baseRev:0,content:"- [ ] 模拟后台任务"});
-  await b.waitForFunction(async()=>Object.values((await import("/web/lib/notes.ts")).useNotes.getState().notes).some(n=>n.path==="邮件/模拟清单.md"));
+  await waitUntil(b, async()=>Object.values((await import("/web/lib/notes.ts")).useNotes.getState().notes).some(n=>n.path==="邮件/模拟清单.md"));
   await call(a,"POST",url+"/rows/delete",{ids:[row.id]});
   await sync(a);
   await sync(b);
@@ -278,6 +284,62 @@ async function exerciseNative(browser,dev) {
     assert.ok(catalog.tables.some(x=>x.id===t.id));
     assert.equal(commits,2);
     console.log("embedded background table replication OK");
+    // 表格页（tables.html）走同一个本机库：第一次读先同步，之后读和写都不等和服务器的那一趟。
+    const editor=await context.newPage();
+    let hold=null,replications=0;
+    await editor.exposeBinding("localBridge",async (_,m)=>{
+      if (m.type!=="library")return;
+      if(m.replicate) { replications++; await hold; return dev.api("POST","/personal/tables",JSON.parse(m.replicate)); }
+      if(m.sqlite) {
+        assert.equal(m.revision,state.revision);
+        state={...state,sqlite:m.sqlite,revision:String(++commits)};
+        return {};
+      }
+      return state;
+    });
+    await editor.addInitScript(()=>{
+      window.ardelvaInApp=true;
+      window.webkit={messageHandlers:{ardelva:{postMessage:async m=>{
+        if(m.type==="library") {
+          try { window.ardelva.apiReply(m.id,200,JSON.stringify(await window.localBridge(m))); }
+          catch(e) { window.ardelva.apiReply(m.id,409,"{}"); }
+        }
+      }}}};
+    });
+    await editor.goto(embed.origin+"/tables.html");
+    const request=(method,path,body)=>editor.evaluate(async([method,path,body])=>{
+      const res=await fetch("/api"+path,{method,headers:{"content-type":"application/json"},body:body&&JSON.stringify(body)});
+      return res.json();
+    },[method,path,body]);
+    const table=catalog.tables.find(t=>t.name==="试制记录");
+    await request("POST","/tables/"+table.id+"/query",{});
+    assert.ok(replications>0);
+    const column=table.columns.find(c=>c.type==="text");
+    const row=(await request("POST","/tables/"+table.id+"/rows",{rows:[{[column.name]:"原值"}]})).rows[0];
+    let release;
+    hold=new Promise(resolve=>{release=resolve});
+    const patch=text=>request("PATCH","/tables/"+table.id+"/rows",{rows:[{id:row.id,values:{[column.id]:text}}]});
+    const started=replications;
+    assert.equal((await patch("不等同步")).rows[0].values[column.id],"不等同步");
+    // 同步已经发出去、卡在网络上：这时照样能读、能再改（同步不占表格请求的队列）
+    for(let i=0;replications===started;i++){
+      assert.ok(i<100,"后台同步没有开始");
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    const again=await request("POST","/tables/"+table.id+"/query",{});
+    assert.equal(again.rows.find(r=>r.id===row.id).values[column.id],"不等同步");
+    assert.equal((await patch("同步时又改")).rows[0].values[column.id],"同步时又改");
+    release();
+    hold=null;
+    // 卡住的那次同步手里的库已经旧了：不能写回去盖掉后改的值，重新同步后服务器上是后改的值
+    for(let i=0;;i++){
+      if((await dev.api("POST","/tables/"+table.id+"/query",{})).rows.some(r=>r.values[column.id]==="同步时又改"))break;
+      assert.ok(i<150,"改动没有同步到服务器");
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    const local=await request("POST","/tables/"+table.id+"/query",{});
+    assert.equal(local.rows.find(r=>r.id===row.id).values[column.id],"同步时又改");
+    console.log("embedded table editor reads and writes during replication OK");
   } finally {
     await context.close();
     await embed.close();
@@ -321,8 +383,13 @@ async function exerciseOrder(p,dev) {
 
   // Force a race between pressing "start meeting" and the replication pass.
   // The old id still exists, but its content is no longer what was selected.
+  // Take the lock while no pass is running or scheduled: a pass already on the
+  // network could pull the other device's edit before the command captures its input,
+  // and its heartbeat would be mistaken for the command's own pass waiting below.
   await p.evaluate(async()=>{
     const {auth}=await import("/web/lib/api.ts");
+    const {useReplica}=await import("/web/lib/personalSync.ts");
+    while (useReplica.getState().phase!=="synced") await new Promise(resolve=>setTimeout(resolve,20));
     await new Promise(resolve=>{navigator.locks.request("ardelva.sync."+auth.userId,()=>new Promise(end=>{window.releaseSync=end; resolve();}));});
   });
   let sent=0;
@@ -333,10 +400,15 @@ async function exerciseOrder(p,dev) {
   });
   try {
     await p.evaluate(async id=>{
-      const {api}=await import("/web/lib/api.ts");
+      const {api,auth}=await import("/web/lib/api.ts");
+      const {withLibrary}=await import("/web/lib/device.ts");
       window.result=api("POST","/meetings",{noteId:id}).then(()=>200,e=>e.status);
+      // The command reads the selected version from the device library first. A read
+      // queued behind it returns after that one, so the edit below cannot be captured.
+      await withLibrary(auth.userId,store=>store.read("sqlite"));
     },n.id);
-    await p.waitForFunction(async()=> (await navigator.locks.query()).pending.some(v=>v.name.startsWith("ardelva.sync.")));
+    // The command (or a pass it joined) now waits for the lease held above.
+    await waitUntil(p, async()=> (await navigator.locks.query()).pending.some(v=>v.name.startsWith("ardelva.sync.")));
     const {note}=await dev.api("GET","/notes/file?id="+n.id);
     await dev.api("PUT","/notes/file",{id:n.id,path:n.path,content:"other device",baseRev:note.rev});
   } finally { await p.evaluate(()=>window.releaseSync()); }
@@ -344,4 +416,45 @@ async function exerciseOrder(p,dev) {
   assert.equal(sent,0);
   await p.unroute("**/api/meetings");
   console.log("changed input blocked before meeting creation OK");
+
+  // 一次同步已经读过服务器、还没写回时按「开始会议」，之后别的设备改了这篇：
+  // 不能沿用那次同步的旧结果放行（同步的网络请求在锁外进行，上面那段测不到这种时序）。
+  let held=false, release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await p.route(/\/api\/notes\?/,async route=>{
+    if (held) return route.continue();
+    held=true;
+    const stale=await route.fetch();
+    await gate;
+    return route.fulfill({response:stale});
+  });
+  let late=0;
+  await p.route("**/api/meetings",route=>{
+    if (route.request().method()!=="POST") return route.continue();
+    late++;
+    return route.fulfill({status:500});
+  });
+  muted.add(p); // 推送晚到时，正在进行的同步不会再补一轮
+  try {
+    await p.evaluate(async()=>{
+      const {synchronize}=await import("/web/lib/personalSync.ts");
+      window.background=synchronize().catch(()=>{});
+    });
+    for (let i=0; !held; i++) { assert.ok(i<200,"后台同步没有去读服务器"); await new Promise(r=>setTimeout(r,50)); }
+    await p.evaluate(async id=>{
+      const {api}=await import("/web/lib/api.ts");
+      window.lateResult=api("POST","/meetings",{noteId:id}).then(()=>200,e=>e.status);
+    },n.id);
+    const {note}=await dev.api("GET","/notes/file?id="+n.id);
+    await dev.api("PUT","/notes/file",{id:n.id,path:n.path,content:"third device",baseRev:note.rev});
+  } finally { release(); }
+  try {
+    assert.equal(await p.evaluate(()=>window.lateResult),409);
+    assert.equal(late,0);
+    await p.evaluate(()=>window.background);
+  } finally { muted.delete(p); }
+  await p.evaluate(async()=>(await import("/web/lib/personalSync.ts")).synchronize());
+  await p.unroute(/\/api\/notes\?/);
+  await p.unroute("**/api/meetings");
+  console.log("in-flight sync is not reused for a later command OK");
 }

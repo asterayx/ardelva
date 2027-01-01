@@ -42,7 +42,8 @@ export function watchRuns() {
       if (!conv) continue;
       const last = s.messages[id]?.at(-1);
       // 模型请求失败时最后一条是错误提示（noteKind），不是带 isError 的回答
-      const failed = !!last?.isError || last?.noteKind === "error";
+      // 从未打开过的后台对话没有 messages，配置错误仍会随摘要更新。
+      const failed = !!last?.isError || last?.noteKind === "error" || !!conv.providerSetup;
       // App 壳：窗口不在前台时发系统通知（正在打开的对话也发），点了回到这个对话
       shellNotifyIfAway(conv.title || t("新对话"), failed ? t("任务出错了") : t("任务已完成"), `/c/${id}`);
       if (id === sync.openConversation) continue;

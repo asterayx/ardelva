@@ -158,6 +158,14 @@ try {
         await input.tap();
         const focused = await height();
         assert.ok(focused > compact);
+        const expandedOverflow = await composer.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          return [...el.querySelectorAll(".composer-bar button")].filter(b => {
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1 || r.right > innerWidth + 1);
+          }).map(b => b.getAttribute("aria-label") || b.textContent || b.className);
+        });
+        assert.deepEqual(expandedOverflow, [], `${width}px 展开输入框时工具栏按钮不能超出边框或视口`);
         await input.fill("首行");
         await input.press("Shift+Enter");
         await page.keyboard.insertText("第二行");
@@ -322,8 +330,10 @@ try {
       await chat.locator(".msg-tools").last().getByRole("button", { name: "复制", exact: true }).click();
       await chat.locator(".msg-tools .copy-status.failed").waitFor();
       console.log("✓", engine, "jump to latest, wrap code, denied clipboard");
-      const downloaded = page.waitForEvent("download");
       await page.locator(".file-card").click();
+      await page.locator(".conv-files-pane .conv-file-text", { hasText: content.toString("utf8").slice(0, 20) }).waitFor();
+      const downloaded = page.waitForEvent("download");
+      await page.locator(".file-card-download").click();
       const download = await downloaded;
       assert.equal(download.suggestedFilename(), "report.txt");
       assert.deepEqual(readFileSync(await download.path()), content);

@@ -13,8 +13,19 @@ export class InternalError extends Error {
 }
 
 /// 发一个内部请求，返回 JSON；出错时抛出 InternalError（带对方返回的 error）
-export async function call<T = any>(stub: DurableObjectStub, path: string, body: unknown, headers?: Record<string, string>): Promise<T> {
-  const r = await stub.fetch(`https://do${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body ?? {}) });
+export async function call<T = any>(
+  stub: DurableObjectStub,
+  path: string,
+  body: unknown,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const r = await stub.fetch(`https://do${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body ?? {}),
+    ...(signal ? { signal } : {}),
+  });
   const j = await r.json<any>().catch(() => ({}));
   if (!r.ok) throw new InternalError(j?.error ?? `HTTP ${r.status}`, r.status);
   return j as T;

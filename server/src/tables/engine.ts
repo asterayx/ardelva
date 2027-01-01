@@ -1,8 +1,10 @@
 // 表格的取值：把用户或助理给的值规整成列的类型、算公式和关联取值、显示成文字、按条件筛选和排序。
 // 不碰数据库：表和行由 DataSource 提供（服务里是 SQLite，测试里是内存）。
-import { compareVals, evaluate, formatPlain, FormulaError, isDate, isErr, parseFormula, toText, type Node, type Val } from "./formula";
-import type { CellValue, Column, FilterOp, LinkRef, NumberFormat, RowOut, TableMeta, TableRow, ViewFilter, ViewSort } from "./types";
-import { CHOICE_COLORS, LIMITS } from "./types";
+import {formulaLink} from "./choiceRange";
+import {computeOp} from "./special";
+import { compareVals, evaluate, formatPlain, FormulaError, MissingReference, isDate, isErr, parseFormula, toText, type Node, type Val } from "./formula";
+import type { CellValue, Column, FilterGroup, FilterOp, LinkRef, NumberFormat, RowOut, TableMeta, TableRow, ViewFilter, ViewSort } from "./types";
+import { CHOICE_COLORS, LIMITS, isReadOnlyColumn } from "./types";
 
 export interface DataSource {
   table(id: string): TableMeta | null;
@@ -12,10 +14,12 @@ export interface DataSource {
   /// 用户时区的今天 YYYY-MM-DD 和现在 YYYY-MM-DD HH:MM
   today: string;
   now: string;
+  /// 可选：按用户时区格式化毫秒时间戳为 YYYY-MM-DD HH:MM
+  formatTime?(ms: number): string;
 }
 
 export class TableError extends Error {
-  constructor(message: string, public status = 400) { super(message); }
+  constructor(message: string, public status = 400, public columnId?: string) { super(message); }
 }
 
 // MARK: 列
@@ -31,12 +35,43 @@ export function needColumn(t: TableMeta, ref: string): Column {
   return c;
 }
 
-/// 算出来的列（不能直接写）
-export const isComputed = (c: Column) => c.type === "formula";
+/// 算出来的列（不落库，不能直接写）
+export const isComputed = (c: Column) =>
+  c.type === "formula" || c.type === "created_time" || c.type === "updated_time" || c.type === "lookup" || c.type === "rollup";
+
+/// 只读列（含服务端自动编号）
+export const isReadOnly = (c: Column) => isReadOnlyColumn(c);
+
+export function parseAttachmentRef(raw: string): { key: string; name: string } {
+  const i = raw.indexOf("|");
+  if (i > 0) return { key: raw.slice(0, i), name: raw.slice(i + 1) || raw.slice(0, i) };
+  const seg = raw.split("/").pop() || raw;
+  return { key: raw, name: seg };
+}
+
+export function formatAttachmentRef(key: string, name: string): string {
+  const cleanName = name.replace(/[\r\n|]/g, "_").slice(0, 180) || "file";
+  return `${key}|${cleanName}`;
+}
+
+export function safeHref(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (/^(javascript|vbscript|data):/i.test(s)) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$|\?|#)/i.test(s)) return `https://${s}`;
+  return null;
+}
 
 // MARK: 规整输入
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+export function formatEpochMinute(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
 
 export function normalizeDate(raw: unknown, time: boolean): string | null {
   if (raw === null || raw === undefined || raw === "") return null;
@@ -64,17 +99,34 @@ export function normalizeDate(raw: unknown, time: boolean): string | null {
   return date;
 }
 
-export function parseNumber(raw: unknown): number | null {
+const INT_LITERAL = /^[+-]?\d+$/;
+function cleanNumberInput(raw: unknown): { s: string; scale: number } | null {
   if (raw === null || raw === undefined || raw === "") return null;
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
-  if (typeof raw === "boolean") return raw ? 1 : 0;
   let s = String(raw).trim().replace(/[,，\s]/g, "").replace(/^[¥$￥€£]|元$/g, "");
   let scale = 1;
   if (s.endsWith("%")) { s = s.slice(0, -1); scale = 0.01; }
   else if (s.endsWith("万")) { s = s.slice(0, -1); scale = 10000; }
   else if (s.endsWith("亿")) { s = s.slice(0, -1); scale = 1e8; }
-  if (!s || isNaN(Number(s))) return null;
-  return Number(s) * scale;
+  return s ? { s, scale } : null;
+}
+
+function isUnsafeIntegerLiteral(s: string): boolean {
+  if (!INT_LITERAL.test(s)) return false;
+  try {
+    const n = BigInt(s);
+    return n > BigInt(Number.MAX_SAFE_INTEGER) || n < BigInt(Number.MIN_SAFE_INTEGER);
+  } catch { return false; }
+}
+
+export function parseNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "boolean") return raw ? 1 : 0;
+  const cleaned = cleanNumberInput(raw);
+  if (!cleaned) return null;
+  if (cleaned.scale === 1 && isUnsafeIntegerLiteral(cleaned.s)) return null;
+  const n = Number(cleaned.s) * cleaned.scale;
+  return Number.isFinite(n) ? n : null;
 }
 
 export function parseBool(raw: unknown): boolean {
@@ -108,8 +160,81 @@ export function normalizeValue(col: Column, raw: unknown, ctx: NormalizeCtx): Ce
       if (s.length > LIMITS.cellChars) throw new TableError(`「${col.name}」的内容太长（最多 ${LIMITS.cellChars} 字）`);
       return s === "" ? null : s;
     }
+    case "url": {
+      if (raw === null || raw === "") return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      if (s.length > 2000) throw new TableError(`「${col.name}」的链接太长`);
+      if (/^(javascript|vbscript|data):/i.test(s) || !safeHref(s)) {
+        throw new TableError(`「${col.name}」要填有效的网址（http/https），「${s.slice(0, 40)}」不是有效链接`);
+      }
+      return s;
+    }
+    case "email": {
+      if (raw === null || raw === "") return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      if (s.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) {
+        throw new TableError(`「${col.name}」要填有效的邮箱地址，「${s.slice(0, 40)}」格式不对`);
+      }
+      return s;
+    }
+    case "phone": {
+      if (raw === null || raw === "") return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      if (s.length > 40 || !/^[\d+\-().\s]{3,40}$/.test(s)) {
+        throw new TableError(`「${col.name}」要填有效的电话号码，「${s.slice(0, 40)}」格式不对`);
+      }
+      return s;
+    }
+    case "rating": {
+      if (raw === null || raw === "") return null;
+      const max = col.max && Number.isInteger(col.max) && col.max >= 3 && col.max <= 10 ? col.max : 5;
+      const n = typeof raw === "number" ? raw : parseNumber(raw);
+      if (n === null || !Number.isFinite(n)) throw new TableError(`「${col.name}」要填 0 到 ${max} 的评分`);
+      const rounded = Math.round(n);
+      if (rounded < 0 || rounded > max) throw new TableError(`「${col.name}」的评分范围是 0 到 ${max}`);
+      return rounded === 0 ? null : rounded;
+    }
+    case "progress": {
+      if (raw === null || raw === "") return null;
+      let n: number | null;
+      if (typeof raw === "string" && raw.trim().endsWith("%")) {
+        const num = Number(raw.trim().slice(0, -1).replace(/[,，\s]/g, ""));
+        n = Number.isFinite(num) ? num : null;
+      } else {
+        n = typeof raw === "number" ? raw : parseNumber(raw);
+      }
+      if (n === null || !Number.isFinite(n)) throw new TableError(`「${col.name}」要填 0 到 100 的进度数字`);
+      if (n < 0 || n > 100) throw new TableError(`「${col.name}」的进度范围是 0 到 100`);
+      return Math.round(n * 100) / 100;
+    }
+    case "attachment": {
+      if (raw === null || raw === "") return null;
+      const list = Array.isArray(raw) ? raw.map((x) => String(x ?? "").trim()).filter(Boolean) : [String(raw).trim()].filter(Boolean);
+      if (list.length > 20) throw new TableError(`「${col.name}」每格最多 20 个附件`);
+      const out: string[] = [];
+      for (const item of list) {
+        if (item.length > 400) throw new TableError(`「${col.name}」的附件标识太长`);
+        if (!out.includes(item)) out.push(item);
+      }
+      return out.length ? out : null;
+    }
+    case "auto_number": {
+      if (raw === null || raw === "") return null;
+      const s = String(raw).trim();
+      if (s.length > 80) throw new TableError(`「${col.name}」的编号太长`);
+      return s || null;
+    }
     case "number": {
       if (raw === null || raw === "") return null;
+      if (typeof raw === "string") {
+        const cleaned = cleanNumberInput(raw);
+        if (cleaned && cleaned.scale === 1 && isUnsafeIntegerLiteral(cleaned.s)) {
+          throw new TableError(`「${col.name}」超出整数安全范围（±9007199254740991），如需精确保存长编号请使用文本列`);
+        }
+      }
       const n = parseNumber(raw);
       if (n === null) throw new TableError(`「${col.name}」要填数字，「${String(raw)}」不是数字`);
       return n;
@@ -144,15 +269,20 @@ export function normalizeValue(col: Column, raw: unknown, ctx: NormalizeCtx): Ce
       if (col.single && out.length > 1) return [out[out.length - 1]];
       return out.length ? out : null;
     }
-    case "formula": return null;
+    case "formula":
+    case "created_time":
+    case "updated_time":
+    case "lookup":
+    case "rollup":
+      return null;
   }
 }
 
 function choiceName(col: Column, name: string, ctx: NormalizeCtx): string {
   const hit = (col.choices ?? []).find((c) => c.name === name) ?? (col.choices ?? []).find((c) => c.name.toLowerCase() === name.toLowerCase());
   if (hit) return hit.name;
-  if (name.length > 100) throw new TableError(`选项「${name.slice(0, 20)}…」太长`);
-  if (!ctx.addChoice) throw new TableError(`「${col.name}」没有「${name}」这个选项`);
+  if (name.length > 100) throw new TableError(`选项「${name.slice(0, 20)}…」太长`, 400, col.id);
+  if (!ctx.addChoice) throw new TableError(`「${col.name}」没有「${name}」这个选项`, 400, col.id);
   ctx.addChoice(col, name);
   return name;
 }
@@ -163,13 +293,15 @@ export function nextChoiceColor(col: Column): string {
 
 // MARK: 计算
 
-type Compiled = { node: Node } | { error: string };
+type Compiled = { node: Node } | { error: string; missing:boolean };
 
 /// 一次请求里的计算器：缓存各表的行、编译好的公式和算出的值
 export class Engine {
   private rowCache = new Map<string, Map<string, TableRow>>();
   private compiled = new Map<string, Compiled>();
   private memo = new Map<string, Val>();
+  private rangeCache = new Map<string, Val[]>();
+  private titleIndex = new Map<string, Map<string, string>>();
   private remainingText = 2_000_000;
   private busy = new Set<string>();
 
@@ -184,6 +316,20 @@ export class Engine {
     return m;
   }
 
+  /// 按小写标题哈希查找目标表行 ID，消除导入/关联解析的 O(N*M) 线性扫描
+  findByTitle(t: TableMeta, lowerTitle: string): string | null {
+    let idx = this.titleIndex.get(t.id);
+    if (!idx) {
+      idx = new Map<string, string>();
+      for (const r of this.rowsOf(t.id).values()) {
+        const key = this.title(t, r).trim().toLowerCase();
+        if (!idx.has(key)) idx.set(key, r.id);
+      }
+      this.titleIndex.set(t.id, idx);
+    }
+    return idx.get(lowerTitle) ?? null;
+  }
+
   compile(t: TableMeta, c: Column): Compiled {
     const key = `${t.id}:${c.id}:${c.formula ?? ""}`;
     let r = this.compiled.get(key);
@@ -191,7 +337,7 @@ export class Engine {
       try {
         r = { node: parseFormula(c.formula ?? "", this.resolver(t)) };
       } catch (e) {
-        r = { error: e instanceof FormulaError ? e.message : String(e) };
+        r = { missing:e instanceof MissingReference, error: e instanceof FormulaError ? e.message : String(e) };
       }
       this.compiled.set(key, r);
     }
@@ -217,7 +363,7 @@ export class Engine {
 
   /// 关联列里各个 id 的名字
   links(t: TableMeta, col: Column, ids: string[]): LinkRef[] {
-    if (!col.target) return [];
+    if (!col.target || !ids.length) return [];
     if ("note" in col.target) {
       return ids.map((id) => {
         const n = this.src.note(id);
@@ -232,37 +378,145 @@ export class Engine {
     });
   }
 
-  /// 一格的值（公式算好；关联是名字的一组）
+  /// 一格的值（公式/查找/汇总/系统时间算好；关联是名字的一组）
   value(t: TableMeta, row: TableRow, col: Column): Val {
     const raw = row.values[col.id];
     switch (col.type) {
       case "formula": return this.formula(t, row, col);
+      case "created_time": return this.formatTs(row.created);
+      case "updated_time": return this.formatTs(row.mtime);
+      case "lookup": return this.evalLookup(t, row, col);
+      case "rollup": return this.evalRollup(t, row, col);
       case "relation": {
         const ids = Array.isArray(raw) ? raw : [];
         return this.links(t, col, ids).filter((l) => !l.missing).map((l) => l.title);
       }
-      case "multi": return Array.isArray(raw) ? raw : raw == null ? [] : [String(raw)];
+      case "multi":
+      case "attachment":
+        return Array.isArray(raw) ? raw : raw == null ? [] : [String(raw)];
       case "checkbox": return raw === true;
-      case "number": return typeof raw === "number" ? raw : null;
+      case "number":
+      case "rating":
+      case "progress":
+        return typeof raw === "number" ? raw : null;
       default: return raw == null ? null : Array.isArray(raw) ? raw.join(", ") : (raw as string | number | boolean);
     }
   }
 
+  private formatTs(ms: number): string {
+    return this.src.formatTime ? this.src.formatTime(ms) : formatEpochMinute(ms);
+  }
+
+  private evalLookup(t: TableMeta, row: TableRow, col: Column): Val {
+    const cfg = col.lookup;
+    if (!cfg?.relationCol || !cfg.targetCol) return { err: "#REF!" };
+    const key = `${t.id}:${row.id}:${col.id}`;
+    if (this.memo.has(key)) return this.memo.get(key)!;
+    if (this.busy.has(key)) return { err: "#CYCLE!" };
+    const rel = t.columns.find((c) => c.id === cfg.relationCol && c.type === "relation");
+    if (!rel?.target || !("table" in rel.target)) return { err: "#REF!" };
+    const target = this.src.table(rel.target.table);
+    const tc = target?.columns.find((c) => c.id === cfg.targetCol);
+    if (!target || !tc) return { err: "#REF!" };
+    this.busy.add(key);
+    try {
+      const vals = this.lookup(t, row, rel.id, tc.id).filter((x) => !blank(x));
+      const err = vals.find(isErr);
+      const out: Val = err ? err : rel.single && vals.length <= 1 ? (vals[0] ?? null) : vals;
+      this.memo.set(key, out);
+      return out;
+    } finally {
+      this.busy.delete(key);
+    }
+  }
+
+  private evalRollup(t: TableMeta, row: TableRow, col: Column): Val {
+    const cfg = col.rollup;
+    if (!cfg?.relationCol || !cfg.fn) return { err: "#REF!" };
+    const key = `${t.id}:${row.id}:${col.id}`;
+    if (this.memo.has(key)) return this.memo.get(key)!;
+    if (this.busy.has(key)) return { err: "#CYCLE!" };
+    const rel = t.columns.find((c) => c.id === cfg.relationCol && c.type === "relation");
+    if (!rel?.target || !("table" in rel.target)) return { err: "#REF!" };
+    const target = this.src.table(rel.target.table);
+    if (!target) return { err: "#REF!" };
+    if (cfg.fn === "count" && !cfg.targetCol) {
+      const ids = Array.isArray(row.values[rel.id]) ? (row.values[rel.id] as string[]) : [];
+      const rows = this.rowsOf(target.id);
+      const n = ids.filter((id) => rows.has(id)).length;
+      this.memo.set(key, n);
+      return n;
+    }
+    const tc = cfg.targetCol ? target.columns.find((c) => c.id === cfg.targetCol) : target.columns[0];
+    if (!tc) return { err: "#REF!" };
+    this.busy.add(key);
+    try {
+      const vals = this.lookup(t, row, rel.id, tc.id);
+      const err = vals.find(isErr);
+      const out: Val = err ? err : aggregate(cfg.fn, vals);
+      this.memo.set(key, out);
+      return out;
+    } finally {
+      this.busy.delete(key);
+    }
+  }
+
+  // One exact-match index per query. Rebuild on the next request so edits,
+  // insertions and moves cannot leave stale key mappings.
+  private indexes=new Map<string,Map<Val,TableRow>>();
+  private sheetLookup(t:TableMeta,row:TableRow,n:Node):Val|undefined {
+    if (n.k!=="call" || n.name!=="XLOOKUP" || n.args.length!==3) return;
+    const [needle,key,result]=n.args;
+    if (needle.k!=="col" || key.k!=="lookup" || result.k!=="lookup" || key.rel!==result.rel) return;
+    const rel=t.columns.find(c=>c.id===key.rel && c.sheetRange);
+    if (!rel?.target || !("table" in rel.target)) return;
+    const target=this.src.table(rel.target.table);
+    const a=t.columns.find(c=>c.id===needle.id), b=target?.columns.find(c=>c.id===key.target), c=target?.columns.find(c=>c.id===result.target);
+    if (!target || !a || !b || !c) return {err:"#REF!"};
+    if (!["text","select","number","date"].includes(b.type)) return;
+    const normalize=(v:Val)=>typeof v==="string"?v.toLowerCase():v;
+    const id=target.id+":"+key.target;
+    let index=this.indexes.get(id);
+    if (!index) {
+      index=new Map();
+      for (const r of this.rowsOf(target.id).values()) {
+        const value=normalize(this.value(target,r,b));
+        if (!index.has(value)) index.set(value,r);
+      }
+      this.indexes.set(id,index);
+    }
+    const value=this.value(t,row,a);
+    if (isErr(value)) return value;
+    if (Array.isArray(value)) return;
+    const hit=index.get(normalize(value));
+    return hit ? this.value(target,hit,c) : {err:"#N/A"};
+  }
+
   private formula(t: TableMeta, row: TableRow, col: Column): Val {
+    const raw=row.values[col.id];
+    const op=col.sheetOps?.[row.id];
+    if (!op && col.mixed && raw!==undefined) return raw;
     const key = `${t.id}:${row.id}:${col.id}`;
     if (this.memo.has(key)) return this.memo.get(key)!;
     if (this.busy.has(key)) return { err: "#CYCLE!" };
     const c = this.compile(t, col);
-    if ("error" in c) return { err: "#ERROR!" };
+    if ("error" in c) return { err: c.missing?"#REF!":"#ERROR!" };
     this.busy.add(key);
     let v: Val;
     try {
-      v = evaluate(c.node, {
+      const origin=op?.source?this.src.table(op.source):t;
+      if(!origin)return {err:"#REF!"};
+      const match=op ? computeOp(op,this.rowsOf(origin.id).keys(),(rid,cid)=>{
+        const source=this.rowsOf(origin.id).get(rid);
+        const field=origin.columns.find(x=>x.id===cid);
+        return source && field ? this.value(origin,source,field) : {err:"#REF!"};
+      },raw??null) : this.sheetLookup(t,row,c.node);
+      v = match!==undefined ? match : evaluate(c.node, {
         get: (id) => {
           const cc = t.columns.find((x) => x.id === id);
           return cc ? this.value(t, row, cc) : { err: "#REF!" };
         },
-        lookup: (relId, targetId) => this.lookup(t, row, relId, targetId),
+        lookup: (relId, targetId) => this.lookup(t, row, relId, targetId, true),
         today: this.src.today,
         now: this.src.now,
       });
@@ -281,20 +535,34 @@ export class Engine {
     return v;
   }
 
-  lookup(t: TableMeta, row: TableRow, relId: string, targetId: string): Val[] {
+  lookup(t: TableMeta, row: TableRow, relId: string, targetId: string, preserveRecords = false): Val[] {
     const rel = t.columns.find((c) => c.id === relId);
     if (!rel?.target || !("table" in rel.target)) return [];
     const target = this.src.table(rel.target.table);
     const tc = target?.columns.find((c) => c.id === targetId);
     if (!target || !tc) return [];
+    if (rel.sheetRange) {
+      const rk = `${target.id}:${tc.id}:${preserveRecords ? "r" : "f"}`;
+      const cached = this.rangeCache.get(rk);
+      if (cached) return cached;
+      const rows = this.rowsOf(target.id);
+      const out: Val[] = [];
+      for (const r of rows.values()) {
+        const v = this.value(target, r, tc);
+        if (!preserveRecords && Array.isArray(v)) out.push(...v); else out.push(v);
+      }
+      this.rangeCache.set(rk, out);
+      return out;
+    }
     const rows = this.rowsOf(target.id);
     const ids = Array.isArray(row.values[relId]) ? row.values[relId] as string[] : [];
+    if (!ids.length && formulaLink(t, rel)) return [{ err: "#REF!" }];
     const out: Val[] = [];
     for (const id of ids) {
       const r = rows.get(id);
       if (!r) continue;
       const v = this.value(target, r, tc);
-      if (Array.isArray(v)) out.push(...v); else out.push(v);
+      if (!preserveRecords && Array.isArray(v)) out.push(...v); else out.push(v);
     }
     return out;
   }
@@ -302,22 +570,27 @@ export class Engine {
   /// 显示成文字（搜索、导出、给助理看）
   display(t: TableMeta, col: Column, v: Val): string {
     if (isErr(v)) return v.err;
+    if (col.type === "attachment") {
+      const arr = Array.isArray(v) ? v : v == null ? [] : [v];
+      return arr.map((x) => parseAttachmentRef(toText(x)).name).filter(Boolean).join(", ");
+    }
     if (Array.isArray(v)) return v.map((x) => this.display(t, { ...col, type: "text" }, x)).filter(Boolean).join(", ");
     if (v === null || v === undefined) return "";
     if (col.type === "checkbox") return v ? "✓" : "";
+    if (col.type === "progress" && typeof v === "number") return `${formatPlain(v)}%`;
     if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
     if (typeof v === "number") return formatNumber(v, col.format);
     return String(v);
   }
 
-  /// 输出一行：公式列放算好的值（错误另列），关联列带上名字
+  /// 输出一行：计算列放算好的值（错误另列），关联列带上名字
   out(t: TableMeta, row: TableRow): RowOut {
     const values: Record<string, CellValue> = { ...row.values };
     const links: Record<string, LinkRef[]> = {};
     let errors: Record<string, string> | undefined;
     for (const c of t.columns) {
-      if (c.type === "formula") {
-        const v = this.formula(t, row, c);
+      if (isComputed(c)) {
+        const v = this.value(t, row, c);
         if (isErr(v)) { (errors ??= {})[c.id] = v.err; values[c.id] = null; }
         else if (Array.isArray(v)) {
           const e = v.find(isErr);
@@ -343,13 +616,22 @@ export class Engine {
     return testFilter(col, v, f.op, resolveFilterValue(f.value, this.src.today));
   }
 
-  /// 按视图的条件筛选、排序、搜索
-  select(t: TableMeta, opt: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; stable?: boolean }): TableRow[] {
+  /// 按视图的条件筛选、排序、搜索（支持平铺 filters + 二级嵌套 filterGroups）
+  select(t: TableMeta, opt: { filters?: ViewFilter[]; filterGroups?: FilterGroup[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; stable?: boolean }): TableRow[] {
     let rows = [...this.rowsOf(t.id).values()];
     if (opt.stable) rows.sort((a, b) => a.id.localeCompare(b.id));
     const fs = (opt.filters ?? []).filter((f) => findColumn(t, f.column));
-    if (fs.length) {
-      rows = rows.filter((r) => opt.match === "any" ? fs.some((f) => this.matches(t, r, f)) : fs.every((f) => this.matches(t, r, f)));
+    const gs = (opt.filterGroups ?? [])
+      .map((g) => ({ match: g.match === "any" ? "any" as const : "all" as const, filters: (g.filters ?? []).filter((f) => findColumn(t, f.column)) }))
+      .filter((g) => g.filters.length > 0);
+    if (fs.length || gs.length) {
+      rows = rows.filter((r) => {
+        const clauses: boolean[] = [
+          ...fs.map((f) => this.matches(t, r, f)),
+          ...gs.map((g) => g.match === "any" ? g.filters.some((f) => this.matches(t, r, f)) : g.filters.every((f) => this.matches(t, r, f))),
+        ];
+        return opt.match === "any" ? clauses.some(Boolean) : clauses.every(Boolean);
+      });
     }
     const q = opt.search?.trim().toLowerCase();
     if (q) {
@@ -380,16 +662,28 @@ export class Engine {
 
 const blank = (v: Val) => v === null || v === "" || (Array.isArray(v) && v.length === 0) || isErr(v);
 
+// Creating an ICU formatter per cell is costly when scrolling currency columns.
+const numberFormats=new Map<string,Intl.NumberFormat>();
+function localizedNumber(n:number,group:boolean,d?:number) {
+  const key=String(group)+":"+d;
+  let format=numberFormats.get(key);
+  if (!format) {
+    format=new Intl.NumberFormat("en-US",{useGrouping:group,minimumFractionDigits:d,maximumFractionDigits:d??10});
+    if (d===undefined || Number.isInteger(d) && d>=0 && d<=10) numberFormats.set(key,format);
+  }
+  return format.format(n);
+}
 export function formatNumber(n: number, f?: NumberFormat): string {
   if (!Number.isFinite(n)) return "#VALUE!";
   const style = f?.style ?? "plain";
   const x = style === "percent" ? n * 100 : n;
+  const group=f?.grouping ?? (style==="currency");
   const d = f?.decimals;
   let s: string;
   if (d !== null && d !== undefined && d >= 0) {
-    s = x.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: style === "currency" });
+    s = localizedNumber(x,group,d);
   } else {
-    s = style === "currency" ? x.toLocaleString("en-US", { maximumFractionDigits: 10 }) : formatPlain(x);
+    s = group || style==="currency" ? localizedNumber(x,group) : formatPlain(x);
   }
   if (style === "percent") return `${s}%`;
   if (style === "currency") return `${f?.symbol || "¥"}${s}`;

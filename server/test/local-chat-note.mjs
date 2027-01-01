@@ -1,7 +1,7 @@
 // 普通聊天 → 浏览器个人库。使用真实 Worker、模拟模型和手机宽度的浏览器。
 import assert from "node:assert/strict";
 import http from "node:http";
-import { startDevServer, launchBrowser } from "./embed/host.mjs";
+import { startDevServer, launchBrowser, waitUntil } from "./embed/host.mjs";
 
 const uuid = () => crypto.randomUUID().toUpperCase();
 const noteCall = (path, content) => ({id: uuid(), name:"note_create", arguments:JSON.stringify({path, content})});
@@ -11,7 +11,7 @@ const model = http.createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const input = JSON.parse(body);
-  const generate = input.tools?.length && !input.messages.some(m => m.role === "tool");
+  const generate = input.tools?.length && input.messages.at(-1).role === "user";
   if (input.tools?.length) requests.push(input);
   const message = generate
     ? {role:"assistant", content:"", tool_calls:[{id:call.id, type:"function", function:{name:call.name, arguments:call.arguments}}]}
@@ -43,7 +43,7 @@ try {
     await tab.goto(dev.base+"/chat");
     await tab.getByPlaceholder("访问令牌").fill(dev.token);
     await tab.getByRole("button",{name:"进入",exact:true}).click();
-    await tab.waitForFunction(async () => (await import("/web/lib/api.ts")).auth.localLibrary &&
+    await waitUntil(tab, async () => (await import("/web/lib/api.ts")).auth.localLibrary &&
       (await import("/web/lib/store.ts")).useStore.getState().connection === "online");
   }));
   // 模拟首次回执丢失，重连后从本机记录确认保存，不重复新建。
@@ -65,7 +65,9 @@ try {
     return changes.some(n => n.path === "文章/新的文章.md");
   }),false);
   await other.close();
-  assert.ok(!requests[0].tools.some(t => t.function.name === "note_list"));
+  for (const name of ["note_list","note_search","note_read","table_list","table_query"]) {
+    assert.ok(requests[0].tools.some(t => t.function.name === name), name);
+  }
   assert.equal(await page.locator(".call-card, .tool-line").count(),0);
   assert.equal(await page.getByText("保存到本机知识库").count(),0);
   await page.getByRole("link",{name:"文章/新的文章.md"}).click();
@@ -73,6 +75,30 @@ try {
   await page.goto(dev.base+"/notes");
   await page.locator(".notes-home").getByText("文章",{exact:true}).click();
   await page.locator(".notes-home").getByText("新的文章",{exact:true}).first().waitFor();
+  // 模型跨轮重复同一个编号和参数，两次操作都要生效。
+  call.name="note_append";
+  call.arguments=JSON.stringify({path:"文章/新的文章.md",content:"打卡完成"});
+  for(let k=0;k<2;k++){
+    await page.evaluate(async id=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      await API.send(id,{id:newID(),role:"user",text:"追加一次打卡",toolCalls:[],createdAt:Date.now()});
+    },convId);
+    await waitUntil(page,async ({id,count})=>{
+      const {API}=await import("/web/lib/api.ts");
+      const c=await API.conversation(id);
+      return !c.run && c.messages.filter(m=>m.role==="tool").length>=count;
+    },{id:convId,count:k+2});
+  }
+  const history=await dev.api("GET","/conversations/"+convId);
+  const receipts=history.messages.filter(m=>m.role==="tool").map(m=>m.toolRequestId);
+  assert.equal(new Set(receipts).size,3);
+  assert.ok(receipts.every(Boolean));
+  assert.equal(await page.evaluate(async ()=>{
+    const {NotesAPI}=await import("/web/lib/notes.ts");
+    const {api}=await import("/web/lib/api.ts");
+    const file=(await api("GET","/notes?since=0")).changes.find(n=>n.path==="文章/新的文章.md");
+    return (await NotesAPI.read(file.id)).content.match(/打卡完成/g)?.length;
+  }),2);
   // 旧版服务器成功创建的文章，第一次查看时迁入。
   const old = uuid(), legacy = noteCall("文章/旧稿", "旧稿正文");
   await dev.api("POST", "/conversations", {id:old, title:"旧对话"});
@@ -120,6 +146,28 @@ try {
   },[old,legacy]);
   assert.deepEqual(removed, {note:null, deleted:true});
   assert.deepEqual(leaks, []);
+  // 只读工具也要遵守“所有工具调用都需要确认”。确认前不得回传本机查询结果。
+  const current = await dev.api("GET","/config");
+  current.config.settings.confirmAllTools = true;
+  await dev.api("PUT","/config",{config:current.config,secrets:{}});
+  const readId = uuid();
+  call.id = uuid();
+  call.name = "table_list";
+  call.arguments = "{}";
+  await page.evaluate(async id => {
+    const {API, api, newID} = await import("/web/lib/api.ts");
+    await api("POST","/tables",{name:"本机验收表",columns:[{name:"编号",type:"text"}]});
+    await API.send(id,{id:newID(),role:"user",text:"查看本机表格",toolCalls:[],createdAt:Date.now()});
+  },readId);
+  await page.goto(dev.base+"/c/"+readId);
+  const allow = page.getByRole("button",{name:"在此设备执行",exact:true});
+  await allow.waitFor();
+  assert.equal((await dev.api("GET","/conversations/"+readId)).run.pending[0].confirm,true);
+  await allow.click();
+  await page.getByText("已收到保存结果",{exact:true}).waitFor();
+  const readHistory = await dev.api("GET","/conversations/"+readId);
+  assert.match(readHistory.messages.find(m=>m.role==="tool").text,/本机验收表/);
+  console.log("OK: confirmed local table read");
   console.log("OK: local chat note, mobile folder, legacy recovery, idempotent append, no library HTTP");
 } finally {
   await browser?.close();

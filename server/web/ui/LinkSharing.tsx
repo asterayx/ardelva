@@ -1,29 +1,92 @@
+import { CopyPreview, ReceiveApp } from "./AppSharing";
 import { QRCodeSVG } from "qrcode.react";
+import { withoutTitle } from "../lib/sharedDocument";
 import { post } from "../embed/bridge";
-import { useEffect, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { canShellShare, shellShare } from "../lib/shell";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
+import { remarkCjkAutolink } from "../markdown/cjkAutolink";
 import { Check, Copy, Globe2, Link2, RefreshCw, ShieldCheck, Users } from "lucide-react";
 import type {
   ShareContent,
+  ShareCover,
   ShareKind,
   ShareMeta,
   ShareMode,
   ShareOptions,
   ShareView,
 } from "../../src/shareContent";
-import { api, apiResponse, APIError, saveBlob } from "../lib/api";
+import { validRecipient } from "../../src/apps/recipient";
+import { auth, api, apiResponse, APIError, saveBlob } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useConfirm, Modal, errorText, formatTime } from "./common";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
+import { renderOgCardPng, type RenderedOgCard } from "../lib/ogCard";
+import { Link } from "wouter";
+import { openTeamNote } from "../lib/teamEmbed";
+import { peekMermaidImageUrl, renderMermaidImageUrl } from "../markdown/mermaid";
+import { ReshareBar } from "./ReshareBar";
 
-type Source = { kind: ShareKind; source: string };
-type Preview = { files: { id: string; name: string }[]; content: ShareContent; revision: string };
+type Source = { kind: ShareKind; source: string; appVersion?:number };
+type Preview = {
+  files: { id: string; name: string }[];
+  content: ShareContent;
+  revision: string;
+  excerpt?: string;
+  coverOptions?: { id: string; name: string }[];
+  defaultCover?: ShareCover;
+};
 const label = (mode: ShareMode) => ({ live: t("实时只读"), fixed: t("固定快照"), publish: t("可更新快照") })[mode];
 
-// 分享内容不能调用已登录账号的解析器、图表、HTML 预览、笔记跳转或外部图片加载器。
-export function Document({ content }: { content: ShareContent }) {
+const SharedMermaid = memo(function SharedMermaid({ code }: { code: string }) {
+  const [src, setSrc] = useState<string | null>(() => peekMermaidImageUrl(code));
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const cached = peekMermaidImageUrl(code);
+    if (cached) {
+      setSrc(cached);
+      setFailed(false);
+      return;
+    }
+    let live = true;
+    setSrc(null);
+    setFailed(false);
+    void renderMermaidImageUrl(code)
+      .then((url) => { if (live) setSrc(url); })
+      .catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [code]);
+  if (failed) return <pre><code className="md-inline-code">{code}</code></pre>;
+  if (!src) return <div className="link-mermaid muted">{t("正在绘制图表…")}</div>;
+  return <div className="link-mermaid"><img src={src} alt={t("Mermaid 图")} /></div>;
+});
+
+// ReactMarkdown 的 remarkPlugins 与 components 必须保持稳定引用：
+// 若内联创建 components，每次父组件重渲染都会让 pre 换新函数身份，导致 SharedMermaid 反复卸载重挂、高度塌陷抖动。
+const SHARED_REMARK_PLUGINS = [remarkGfm, remarkCjkAutolink, remarkCjkFriendly];
+const SHARED_MD_COMPONENTS: Components = {
+  a: ({ children }) => <span>{children}</span>,
+  img: ({ alt }) => <span className="muted">〔{alt || t("图片")}〕</span>,
+  table: ({ children }) => (
+    <div className="md-table">
+      <table>{children}</table>
+    </div>
+  ),
+  pre: ({ children }) => {
+    const el = (Array.isArray(children) ? children[0] : children) as { props?: { className?: string; children?: unknown } };
+    const lang = /language-([\w+#.-]+)/.exec(el?.props?.className ?? "")?.[1]?.toLowerCase() ?? "";
+    const code = String(el?.props?.children ?? "").replace(/\n$/, "");
+    if (lang === "mermaid" && code.trim()) return <SharedMermaid code={code} />;
+    return <pre>{children}</pre>;
+  },
+  code: ({ children }) => <code className="md-inline-code">{children}</code>,
+};
+
+// 分享内容不能调用已登录账号的解析器、HTML 预览、笔记跳转或外部图片加载器；
+// Mermaid 仅在 strict 模式下渲染为独立 SVG Data URL 放进 <img>（浏览器隔离沙盒，零脚本/零外网请求）。
+export const Document = memo(function Document({ content }: { content: ShareContent }) {
   return (
     <article className="link-document">
       {content.title && <h1>{content.title}</h1>}
@@ -31,33 +94,25 @@ export function Document({ content }: { content: ShareContent }) {
         <span aria-hidden="true">{Array.from(content.author || t("匿名作者"))[0]}</span>
         <span>{t("作者")} · <b>{content.author || t("匿名作者")}</b></span>
       </div>
+      {content.app && <CopyPreview copy={content.app}/> }
       {content.table && <SharedTable table={content.table} />}
       {content.blocks.map(({ role, text }, index) => (
         <section key={index} className={"link-block " + role}>
           {role !== "note" && <strong>{role === "user" ? t("提问") : t("助理")}</strong>}
           <div className="md">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkCjkFriendly]}
+              remarkPlugins={SHARED_REMARK_PLUGINS}
               skipHtml
-              components={{
-                a: ({ children }) => <span>{children}</span>,
-                img: ({ alt }) => <span className="muted">〔{alt || t("图片")}〕</span>,
-                table: ({ children }) => (
-                  <div className="md-table">
-                    <table>{children}</table>
-                  </div>
-                ),
-                code: ({ children }) => <code className="md-inline-code">{children}</code>,
-              }}
+              components={SHARED_MD_COMPONENTS}
             >
-              {text}
+              {index === 0 && role === "note" ? withoutTitle(text, content.title) : text}
             </ReactMarkdown>
           </div>
         </section>
       ))}
     </article>
   );
-}
+});
 
 function SharedTable({ table }: { table: NonNullable<ShareContent["table"]> }) {
   const [limit, setLimit] = useState(100);
@@ -83,9 +138,12 @@ export function ShareDialog({ target, close }: { target?: Source; close: () => v
   );
 }
 
+type ExpiryPreset = 0 | 1 | 7 | 30 | null;
+
 function Policy({
   nativeCopy,
   expires,
+  expiryPreset,
   password,
   setExpires,
   setPassword,
@@ -93,33 +151,55 @@ function Policy({
 }: {
   nativeCopy?: (text: string) => void;
   expires: number;
+  expiryPreset: ExpiryPreset;
   password?: string;
-  setExpires: (n: number) => void;
+  setExpires: (n: number, preset?: ExpiryPreset) => void;
   setPassword: (s: string | undefined) => void;
   locked?: boolean;
 }) {
   const { copy, result } = useCopyFeedback();
   const local = new Date(expires);
   const value = expires ? new Date(expires - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  const activePreset = expires === 0 ? 0 : expiryPreset;
   return (
     <div className="link-policy">
-      <label>
-        {t("有效期")}
-        <input
-          type="datetime-local"
-          className="input"
-          value={value}
-          onChange={(e) => setExpires(Date.parse(e.target.value) || 0)}
-        />
+      <label className="link-policy-field">
+        <span className="link-policy-head">
+          <span>{t("有效期")}</span>
+          <small>{expires ? formatTime(expires) : t("永久有效")}</small>
+        </span>
+        <span className="link-date-wrap">
+          <input
+            type="datetime-local"
+            className="input"
+            data-empty={value ? undefined : "true"}
+            value={value}
+            onChange={(e) => {
+              const next = Date.parse(e.target.value) || 0;
+              setExpires(next, next ? null : 0);
+            }}
+          />
+          {!value && (
+            <span className="link-date-placeholder" aria-hidden="true">
+              {t("永久有效（点击选择到期时间）")}
+            </span>
+          )}
+        </span>
       </label>
       <div className="link-actions">
-        {[0, 1, 7, 30].map((d) => (
-          <button key={d} className="btn sm" onClick={() => setExpires(d ? Date.now() + d * 86400000 : 0)}>
+        {([0, 1, 7, 30] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            className="btn sm"
+            aria-pressed={activePreset === d}
+            onClick={() => setExpires(d ? Date.now() + d * 86400000 : 0, d)}
+          >
             {d ? t("{n} 天", { n: d }) : t("永久")}
           </button>
         ))}
       </div>
-      <label>
+      <label className="link-policy-field">
         {t("访问密码")}
         <input
           type="text"
@@ -161,15 +241,29 @@ function Policy({
 }
 
 export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy?: (text: string) => void }) {
+  const app=target?.kind==="app";
+  const direct=app && auth.demoReader;
+  const [recipient,setRecipient]=useState("");
+  const localCopy=(source:string)=>direct && auth.localLibrary
+    ?api("GET","/light-apps/export?id="+encodeURIComponent(source)):undefined;
+  const [reviewed,setReviewed]=useState(false);
   const [data, setData] = useState<ShareOptions>();
   const [org, setOrg] = useState("");
   const [external, setExternal] = useState(false);
   const [mode, setMode] = useState<ShareMode>("fixed");
   const [preview, setPreview] = useState<Preview & { ref: Source; existing?: ShareMeta }>();
   const [files, setFiles] = useState<string[]>([]);
+  const [cover, setCover] = useState<ShareCover>({ kind: "auto" });
+  const [coverUrl, setCoverUrl] = useState("");
+  const [ogCard, setOgCard] = useState<RenderedOgCard | null>(null);
   const [policy, setPolicy] = useState<ShareMeta>();
   const [password, setPassword] = useState<string>();
-  const [expires, setExpires] = useState(0);
+  const [expires, setExpiresState] = useState(0);
+  const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>(0);
+  const setExpires = (next: number, preset: ExpiryPreset = next ? null : 0) => {
+    setExpiresState(next);
+    setExpiryPreset(preset);
+  };
   const [filter, setFilter] = useState("");
   const [qr, setQr] = useState(false);
   const [url, setUrl] = useState("");
@@ -187,8 +281,8 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
         if (!active) return;
         setData(options);
         setOrg(options.orgs[0]?.id ?? "");
-        setExternal(!options.orgs.length);
-        setMode(target?.kind === "chat" ? "fixed" : options.orgs.length ? "live" : "publish");
+        setExternal(!app && !options.orgs.length);
+        setMode(app || target?.kind === "chat" ? "fixed" : options.orgs.length ? "live" : "publish");
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -197,6 +291,27 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       active = false;
     };
   }, [reload, target?.kind, target?.source]);
+
+  useEffect(() => {
+    if (!preview || preview.content.app) {
+      setOgCard(null);
+      return;
+    }
+    let alive = true;
+    const badge = preview.content.table ? t("表格分享") : preview.ref.kind === "chat" ? t("对话分享") : t("文章分享");
+    void renderOgCardPng({
+      title: preview.content.title,
+      excerpt: preview.excerpt,
+      author: preview.content.author,
+      host: location.host,
+      badge,
+    }).then((rendered) => {
+      if (alive) setOgCard(rendered);
+    }).catch(() => {
+      if (alive) setOgCard(null);
+    });
+    return () => { alive = false; };
+  }, [preview]);
 
   const act = async (job: () => Promise<void>) => {
     setBusy(true);
@@ -212,9 +327,13 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   };
   const review = (ref: Source, existing?: ShareMeta) =>
     act(async () => {
-      const body = { kind: ref.kind, source: ref.source };
-      const p = await api<Preview>("POST", "/links/preview", body);
+      const body = { kind: ref.kind, source: ref.source, appVersion:ref.appVersion };
+      setReviewed(false);
+      const p = await api<Preview>("POST", "/links/preview", {...body,localCopy:await localCopy(ref.source)});
       setFiles([]);
+      const initialCover = p.defaultCover ?? { kind: "auto" };
+      setCover(initialCover);
+      setCoverUrl(initialCover.kind === "url" ? initialCover.url : "");
       setQr(false);
       setUrl("");
       setRevoke("");
@@ -225,14 +344,19 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       if (!preview || !data) return;
       const { existing, revision, ref } = preview;
       const path = existing ? "/links/" + existing.id + "/publish" : "/links";
+      const chosenCover: ShareCover = cover.kind === "url" ? { kind: "url", url: coverUrl.trim() } : cover;
       const r = await api<{ link: ShareMeta; url?: string }>("POST", path, {
         ...ref,
         mode,
         org,
         files,
+        cover: app ? undefined : chosenCover,
+        ogCardPng: !app && chosenCover.kind === "auto" ? ogCard?.base64 : undefined,
         password,
         expires,
         public: external,
+        reviewed:app?reviewed:undefined,
+        recipient:direct?recipient:undefined,localCopy:await localCopy(ref.source),
         version: existing?.version,
         revision,
       });
@@ -279,7 +403,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
       {policy ? (
         <>
           <strong>{policy.title}</strong>
-          <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} locked={!!policy.locked} />
+          <Policy {...{ nativeCopy, expires, expiryPreset, setExpires, password, setPassword }} locked={!!policy.locked} />
           <div className="link-actions">
             <button
               className="btn"
@@ -317,21 +441,68 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
         <>
           <div className="link-summary">
             {isPublic ? <Globe2 size={17} /> : <ShieldCheck size={17} />}
-            {label(activeMode)} · {audience(isPublic, preview.existing?.org ?? org)}
+            {label(activeMode)} · {direct?t("仅指定接收者")+" · "+recipient:audience(isPublic, preview.existing?.org ?? org)}
           </div>
-          <p className="hint">{preview.content.table
+          <p className="hint">{preview.content.app ? t("不包含原表、默认值、原对话、手帐或运行记录。请检查下方文字中是否仍有客户资料或凭证。") : preview.content.table
             ? t("仅分享已保存视图的可见列和筛选结果。临时搜索和勾选不限制分享范围。")
             : t("以下是已同步的正文。仅分享勾选的附件，工具记录和查询结果不随链接分享。")}</p>
           {activeMode === "live" && <p className="hint">{t("今后保存的修改也会对读者可见。")}</p>}
           <div className="link-preview">
             <Document content={preview.content} />
-            {!preview.content.table && <details>
+            {!preview.content.app && !preview.content.table && <details>
               <summary>{t("查看将分享的 Markdown 原文")}</summary>
               {preview.content.blocks.map((block, i) => (
                 <pre key={i}>{block.text}</pre>
               ))}
             </details>}
           </div>
+          {isPublic && !preview.content.app && (
+            <fieldset className="link-policy link-og-panel">
+              <legend>{t("社媒分享卡片")}</legend>
+              <label>
+                {t("封面图片")}
+                <select
+                  className="select"
+                  aria-label={t("封面图片")}
+                  value={cover.kind === "file" ? `file:${cover.fileId}` : cover.kind}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === "auto") setCover({ kind: "auto" });
+                    else if (v === "url") setCover({ kind: "url", url: coverUrl });
+                    else if (v.startsWith("file:")) {
+                      const fileId = v.slice(5);
+                      const found = preview.coverOptions?.find((x) => x.id === fileId);
+                      setCover({ kind: "file", fileId, name: found?.name });
+                    }
+                  }}
+                >
+                  <option value="auto">{t("自动生成标题卡片（PNG）")}</option>
+                  {(preview.coverOptions ?? []).map((img) => (
+                    <option key={img.id} value={`file:${img.id}`}>
+                      {t("Markdown 图片：{name}", { name: img.name })}
+                    </option>
+                  ))}
+                  <option value="url">{t("手动填写封面链接（HTTPS）")}</option>
+                </select>
+              </label>
+              {cover.kind === "url" && (
+                <input
+                  type="url"
+                  className="input"
+                  aria-label={t("封面图片链接")}
+                  placeholder="https://example.com/cover.png"
+                  value={coverUrl}
+                  onChange={(e) => setCoverUrl(e.target.value)}
+                />
+              )}
+              {cover.kind === "auto" && ogCard && (
+                <img className="link-og-preview" src={ogCard.dataUrl} alt={t("社媒卡片预览")} />
+              )}
+              <small>
+                {t("分享到 X、LinkedIn、Telegram、微信等平台时展示标题、摘要与封面图；也可在 Markdown 开头属性写 cover: 图片.png 或 ![[图片.png|cover]] 指定。")}
+              </small>
+            </fieldset>
+          )}
           {!!preview.files.length && (
             <fieldset className="link-policy">
               <legend>{t("授权下载附件")}</legend>
@@ -350,7 +521,9 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
               ))}
             </fieldset>
           )}
-          {!preview.existing && <Policy {...{ nativeCopy, expires, setExpires, password, setPassword }} />}
+          {preview.content.app && <small>{t("请检查名称、参数名和说明中是否仍含表名、默认值或私人资料。")}</small>}
+          {preview.content.app && <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> {direct?t("我已核对副本内容和接收码"):t("我已核对副本内容，可以分享给所选组织的成员")}</label>}
+          {!preview.existing && <Policy {...{ nativeCopy, expires, expiryPreset, setExpires, password, setPassword }} />}
           <div className="link-actions">
             <button
               className="btn"
@@ -362,7 +535,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
             >
               {t("返回")}
             </button>
-            <button className="btn primary" disabled={busy} onClick={publish}>
+            <button className="btn primary" disabled={busy || (app && !reviewed)} onClick={publish}>
               {preview.existing ? t("发布新版本") : t("创建链接")}
             </button>
           </div>
@@ -385,11 +558,15 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
               <button className="btn" onClick={() => setQr(!qr)}>
                 {t("二维码")}
               </button>
-              {(!!nativeCopy || typeof navigator.share === "function") && (
+              {(!!nativeCopy || canShellShare() || typeof navigator.share === "function") && (
                 <button
                   className="btn"
                   onClick={() =>
-                    nativeCopy ? post("shareURL", { url }) : void navigator.share({ url }).catch(() => {})
+                    nativeCopy
+                      ? post("shareURL", { url })
+                      : canShellShare()
+                        ? void shellShare({ url }).catch(() => {})
+                        : void navigator.share({ url }).catch(() => {})
                   }
                 >
                   {t("系统分享")}
@@ -406,13 +583,16 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
           {data &&
             target &&
             !url &&
-            (data.orgs.length || data.publicAllowed ? (
+            (direct || data.orgs.length || (!app && data.publicAllowed) ? (
               <>
                 <div className="link-summary">
                   {external ? <Globe2 size={17} /> : <Users size={17} />}
                   {t("谁可以查看")}
                 </div>
-                <select
+                {direct?<label className="field">{t("同事的轻应用接收码")}
+                  <input className="input" value={recipient} onChange={e=>setRecipient(e.target.value.trim().toLowerCase())}/>
+                  <small>{t("请同事从「我的应用」复制接收码。只有该账号登录后才能打开链接。")}</small>
+                </label>:<select
                   className="select"
                   aria-label={t("谁可以查看")}
                   value={external ? "public" : org}
@@ -420,7 +600,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                     const pub = e.target.value === "public";
                     setExternal(pub);
                     if (!pub) setOrg(e.target.value);
-                    setMode(target.kind === "chat" ? "fixed" : pub ? "publish" : "live");
+                    setMode(app || target.kind === "chat" ? "fixed" : pub ? "publish" : "live");
                   }}
                 >
                   {data.orgs.map((o) => (
@@ -428,8 +608,8 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                       {o.name} · {t("仅组织成员")}
                     </option>
                   ))}
-                  {data.publicAllowed && <option value="public">{t("任何持有链接的人")}</option>}
-                </select>
+                  {!app && data.publicAllowed && <option value="public">{t("任何持有链接的人")}</option>}
+                </select>}
                 {external && data.orgs.length > 0 && (
                   <label>
                     {t("所属组织")}
@@ -444,7 +624,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                 )}
                 <div className="link-modes">
                   {(["live", "fixed", "publish"] as const).map((m) =>
-                    m === "live" && target.kind === "chat" ? null : (
+                    (app && m!=="fixed") || (m === "live" && target.kind === "chat") ? null : (
                       <button key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>
                         <strong>{label(m)}</strong>
                         {mode === m && <Check size={16} />}
@@ -460,12 +640,12 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                   )}
                 </div>
                 {mode !== "live" && <p className="hint">{t("删除原文不会删除快照。要停止分享，请撤销链接。")}</p>}
-                <button className="btn primary" disabled={busy} onClick={() => review(target)}>
+                <button className="btn primary" disabled={busy || (direct && !validRecipient(recipient))} onClick={() => review(target)}>
                   {t("预览分享内容")}
                 </button>
               </>
             ) : (
-              <p className="hint">{t("当前部署未开放公开链接，请先加入组织。")}</p>
+              <p className="hint">{app?t("轻应用仅限组织内分享，请先加入组织。"):t("当前部署未开放公开链接，请先加入组织。")}</p>
             ))}
           {data && (
             <div className="link-rows">
@@ -506,7 +686,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                   {t("撤销所选链接")} ({selected.length})
                 </button>
               )}
-              {!target && !links.length && <p>{t("还没有分享链接")}</p>}
+              {!target && !data.links.length && <p>{t("还没有分享链接。打开笔记、对话或表格，在「更多」菜单中选择「链接分享」。")}</p>}
               {links.map((x) => (
                 <div key={x.id} className="link-row">
                   <strong>
@@ -524,7 +704,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                     {x.title}
                   </strong>
                   <small>
-                    {label(x.mode)} · {audience(x.public, x.org)} {x.mode === "publish" && "· v" + x.version} ·{" "}
+                    {label(x.mode)} · {x.recipient?t("仅指定接收者")+" · "+x.recipient:x.participants?t("仅参会人"):audience(x.public, x.org)} {x.mode === "publish" && "· v" + x.version} ·{" "}
                     {formatTime(x.updated)}
                   </small>
                   <small>
@@ -534,7 +714,7 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
                         ? t("链接已过期")
                         : t("到期时间") + " " + formatTime(x.expires)
                       : t("永久")}{" "}
-                    · {t("读取 {n} 次", { n: x.visits })}{" "}
+                    · {t("{n} 人阅读", { n: x.readers ?? 0 })} · {t("读取 {n} 次", { n: x.visits })}{" "}
                     {x.lastVisit > 0 && " · " + t("最近访问") + " " + formatTime(x.lastVisit)}
                   </small>
                   {x.inactive && <small>{t("链接已停用")}</small>}
@@ -643,31 +823,68 @@ export function SharePanel({ target, nativeCopy }: { target?: Source; nativeCopy
   );
 }
 
+/** 在应用里打开分享（团队会话里的通话纪要）：不离开这一页，通话不断 */
+export function SharedDialog({ token, onClose }: { token: string; onClose: () => void }) {
+  return (
+    <Modal title={t("通话纪要")} onClose={onClose} closeButton>
+      <ReadLink token={token} signedIn login={null} onClose={onClose} />
+    </Modal>
+  );
+}
+
+function readLocationShareKey(): string {
+  const path = location.pathname;
+  if (path.startsWith("/l/") && path.length > 3) {
+    try { return decodeURIComponent(path.slice(3)); } catch { return path.slice(3); }
+  }
+  return location.hash.slice(1);
+}
+
+function getAnonymousVisitorId(): string | undefined {
+  try {
+    const key = "ardelva.linkVisitor";
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
 export function SharedReader({ signedIn, login }: { signedIn: boolean; login: ReactNode }) {
-  const [key, change] = useState(location.hash.slice(1));
+  const [key, change] = useState(readLocationShareKey);
   useEffect(() => {
-    const update = () => change(location.hash.slice(1));
+    const update = () => change(readLocationShareKey());
     const restore = (e: PageTransitionEvent) => {
       if (e.persisted) location.reload();
     };
     window.addEventListener("hashchange", update);
+    window.addEventListener("popstate", update);
     window.addEventListener("pageshow", restore);
     return () => {
       window.removeEventListener("hashchange", update);
+      window.removeEventListener("popstate", update);
       window.removeEventListener("pageshow", restore);
     };
   }, []);
   return <ReadLink key={key} token={key} signedIn={signedIn} login={login} />;
 }
 
-function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean; login: ReactNode }) {
+/// onClose：在弹窗里打开，刷新时只重新读取，不重新载入整页
+function ReadLink({ token, signedIn, login, onClose }: { token: string; signedIn: boolean; login: ReactNode; onClose?: () => void }) {
+  const [denied, setDenied] = useState(false);
   const [view, setView] = useState<ShareView>();
   const [fileError, setFileError] = useState("");
   const [status, setStatus] = useState(0);
   const [password, setPassword] = useState("");
   const [attempt, submit] = useState({ password: "" });
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const progressRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(17);
   const [outline, setOutline] = useState<string[]>([]);
   const [picture, setPicture] = useState("");
@@ -678,7 +895,8 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
     [picture],
   );
   const request = async (options: object, signal?: AbortSignal) => {
-    const body = { key: token, ...options };
+    const visitor = getAnonymousVisitorId();
+    const body = { key: token, ...(visitor ? { visitor } : {}), ...options };
     const r = await fetch("/api/link/read", {
       method: "POST",
       credentials: "omit",
@@ -687,13 +905,14 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
       body: JSON.stringify(body),
     });
     if (r.status === 401 && signedIn) return apiResponse("POST", "/links/read", body, { signal });
-    if (!r.ok) throw new APIError("", r.status);
+    if (!r.ok) throw new APIError("", r.status, undefined, (await r.json().catch(() => ({})) as { code?: string }).code);
     return r;
   };
   useEffect(() => {
     const controller = new AbortController();
     setView(undefined);
     setStatus(0);
+    if (progressRef.current) progressRef.current.style.transform = "scaleX(0)";
     void request(attempt, controller.signal)
       .then((r) => r.json())
       .then((data) => {
@@ -703,7 +922,9 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
         setPassword("");
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setStatus(e.status || 500);
+        if (controller.signal.aborted) return;
+        setDenied(e.code === "participants");
+        setStatus(e.status || 500);
       });
     return () => controller.abort();
   }, [token, signedIn, attempt]);
@@ -712,6 +933,12 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
     const heads = document.querySelectorAll(".link-block :is(h1,h2,h3)");
     setOutline(Array.from(heads, (h) => h.textContent ?? ""));
   }, [view]);
+  useEffect(() => {
+    if (onClose || !view) return;
+    const prev = document.title;
+    document.title = view.content.title ? `${view.content.title} — Ardelva` : "Ardelva";
+    return () => { document.title = prev; };
+  }, [onClose, view]);
   const act = async (fn: () => Promise<void>, file = false) => {
     setBusy(true);
     setFileError("");
@@ -730,24 +957,29 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
   };
   if (status === 401 && !signedIn) return login;
   const locked = [403, 423, 429].includes(status);
+  const reload = () => (onClose ? submit({ password: "" }) : location.reload());
+  const Root = onClose ? "div" : "main";
+  const canonicalShareUrl = token ? `${location.origin}/l/${token}` : location.href;
+  const shareTitle = view?.content.title || "Ardelva";
   return (
-    <main
-      className="link-reader"
+    <Root
+      className={onClose ? "link-reader in-dialog" : "link-reader"}
       onScroll={(e) => {
         const el = e.currentTarget;
-        setProgress(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight));
+        const p = el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight);
+        if (progressRef.current) progressRef.current.style.transform = `scaleX(${p})`;
       }}
     >
       <div>
-        <div className="link-progress" style={{ transform: "scaleX(" + progress + ")" }} />
-        <header>
+        <div ref={progressRef} className="link-progress" style={{ transform: "scaleX(0)" }} />
+        {!onClose && <header>
           <strong>Ardelva</strong>
           {view && (
             <span>
               {label(view.mode)} {view.mode === "publish" && "· v" + view.version}
             </span>
           )}
-        </header>
+        </header>}
         {locked ? (
           <form
             className="link-gate"
@@ -778,10 +1010,10 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
         ) : !view ? (
           <section className="link-gate" role="alert">
             <Link2 />
-            <h2>{status === 410 ? t("链接已过期") : t("无法查看。链接可能已撤销，或你没有访问权限。")}</h2>
-            <button className="btn" onClick={() => location.reload()}>
+            <h2>{denied ? t("只有参会人能查看这份纪要") : status === 410 ? t("链接已过期") : t("无法查看。链接可能已撤销，或你没有访问权限。")}</h2>
+            {!denied && <button className="btn" onClick={reload}>
               {t("刷新")}
-            </button>
+            </button>}
           </section>
         ) : (
           <>
@@ -828,6 +1060,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
             <div style={{ fontSize: size }}>
               <Document content={view.content} />
             </div>
+            {signedIn && view.content.app && <ReceiveApp copy={view.content.app} token={token} ticket={view.ticket} version={view.version}/>}
             {!!view.files?.length && (
               <section className="link-files">
                 <h3>{t("附件")}</h3>
@@ -867,33 +1100,49 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
                 <img style={{ width: "100%" }} src={picture} alt="" />
               </Modal>
             )}
-            <footer>
-              <button className="btn" onClick={() => location.reload()}>
-                <RefreshCw size={15} />
-                {t("刷新")}
-              </button>
-              {signedIn && !view.content.table && view.content.blocks[0]?.role !== "note" && (
-                <button
-                  className="btn primary"
-                  disabled={busy}
-                  onClick={() =>
-                    act(async () => {
-                      const r = await api<{ id: string }>("POST", "/links/continue", {
-                        key: token,
-                        ticket: view.ticket,
-                        version: view.version,
-                      });
-                      location.assign("/c/" + r.id);
-                    })
-                  }
-                >
-                  {t("复制到我的对话并继续")}
-                </button>
+            <footer className="link-footer">
+              <div className="link-actions">
+                {view.mode !== "fixed" && <button className="btn" onClick={reload}>
+                  <RefreshCw size={15} />
+                  {t("刷新")}
+                </button>}
+                {view.own && (
+                  <Link className="btn primary" href={"/notes/" + view.own}
+                    onClick={(e) => { if (openTeamNote("/notes/" + view.own)) e.preventDefault(); onClose?.(); }}>
+                    {t("打开原笔记")}
+                  </Link>
+                )}
+                {signedIn && !view.content.app && !view.content.table && view.content.blocks[0]?.role !== "note" && (
+                  <button
+                    className="btn primary"
+                    disabled={busy}
+                    onClick={() =>
+                      act(async () => {
+                        const r = await api<{ id: string }>("POST", "/links/continue", {
+                          key: token,
+                          ticket: view.ticket,
+                          version: view.version,
+                        });
+                        location.assign("/c/" + r.id);
+                      })
+                    }
+                  >
+                    {t("复制到我的对话并继续")}
+                  </button>
+                )}
+              </div>
+              {!onClose && view.public && <ReshareBar url={canonicalShareUrl} title={shareTitle} />}
+              {typeof view.visits === "number" && (
+                <div className="link-stats" aria-label={t("阅读统计")}>
+                  <span>{t("{n} 人阅读", { n: view.readers ?? 0 })}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{t("{n} 次访问", { n: view.visits })}</span>
+                </div>
               )}
             </footer>
           </>
         )}
       </div>
-    </main>
+    </Root>
   );
 }

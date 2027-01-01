@@ -20,6 +20,9 @@ export function fakeSql(): SqlStorage {
     return v as Value;
   };
   const exec = (query: string, ...bindings: unknown[]) => {
+    if (bindings.length > 100) {
+      throw new Error(`Durable Object SQLite allows at most 100 bound parameters, got ${bindings.length}`);
+    }
     // SqlStorage.exec 支持一批建表语句，node:sqlite prepare 只执行第一条。
     if (!bindings.length && /^\s*CREATE\s/i.test(query) && /;\s*CREATE\s/i.test(query)) {
       db.exec(query);

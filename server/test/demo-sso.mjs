@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {launchBrowser} from "./embed/host.mjs";
+import {launchBrowser,waitUntil} from "./embed/host.mjs";
 
 // Runs under auth-e2e's local signed OIDC issuer. The test subject is deliberately
 // aliased to the owner in non-demo deployments.
@@ -14,12 +14,16 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
     const selected=system.match(/- (company:[^ ]+) \| 云杉科技 \/ 演示企业技能:/)?.[1];
     const companyCall=companyQuestion && selected && !body.messages.some(m=>m.role==="tool");
+    const searchQuestion=body.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("DEMO_COMPANY_SEARCH"));
+    const searchCall=searchQuestion && body.tools?.some(t=>t.function?.name==="company_search") && !body.messages.some(m=>m.role==="tool");
     const brandLink=system.match(/企业品牌规范的可点击来源：(\[\[org:[^\]]+\]\])/)?.[1]??"";
-    const content=companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
+    const content=system.includes("可重复执行的具体步骤")?JSON.stringify({
+      name:"个人摘要",output:"document",instructions:"提炼摘要",inputs:[{label:"材料",kind:"text",value:""}],
+    }):searchQuestion?(body.messages.some(m=>m.role==="tool")?"企业检索完成":"没有企业检索工具"):companyQuestion?"企业技能已应用\n\n[[品牌规范]]\n\n"+brandLink+"\n\n[[个人品牌规范]]":plan?JSON.stringify({items:[{kind:"task",title:"准备演示方案",due:""}]}):"演示助理已经收到问题";
     res.writeHead(200,{"content-type":"application/json"});
     const save=body.tools?.some(t=>t.function?.name==="note_create") && JSON.stringify(body.messages).includes("请保存演示笔记") && !body.messages.some(m=>m.role==="tool");
-    const message=companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
-    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
+    const message=searchCall?{role:"assistant",content:"",tool_calls:[{id:"company_find",type:"function",function:{name:"company_search",arguments:JSON.stringify({query:"访客检索口令"})}}]}:companyCall?{role:"assistant",content:"",tool_calls:[{id:"company_load",type:"function",function:{name:"company_skill_load",arguments:JSON.stringify({name:selected})}}]}:save?{role:"assistant",content:"",tool_calls:[{id:"save_demo",type:"function",function:{name:"note_create",arguments:JSON.stringify({path:"助理保存.md",content:"# 助理写入当前浏览器"})}}]}:{role:"assistant",content};
+    res.end(JSON.stringify({choices:[{message,finish_reason:save||companyCall||searchCall?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:8}}));
   });
   await new Promise(resolve=>model.listen(18953,"127.0.0.1",resolve));
   const owner=async(path,body,method=body?"POST":"GET")=>{
@@ -37,6 +41,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
   const common=rooms.find(s=>s.category==="common");
   const root=o+"/spaces/"+common.id;
   const enterpriseSkill=await owner(root+"/create",{kind:"note",title:"技能/演示企业技能",text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_ONE"});
+  await owner(root+"/create",{kind:"note",title:"访客检索口令",text:"访客检索口令是 DEMO-SEARCH-7731，只用于验证只读检索。"});
   const items=(await owner(root)).items;
   const dept=items.find(i=>i.directory==="departments");
   const before=await owner(o+"/members");
@@ -52,6 +57,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     if(process.env.TEAM_SHOTS)await p.screenshot({path:process.env.TEAM_SHOTS+"/"+name+".png"});
   };
   try{
+    if(process.argv.includes("--apps-only"))return await testVisitorApps(b,base,root,setUser);
     await testPersonalTokens(b,base,setUser,token);
     if (process.argv.includes("--tokens-only")) return;
     calls.length=0;
@@ -184,7 +190,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     // SSO uses the standard workspace, a real per-account conversation and the
     // organization's managed model without exposing its credential to the client.
     await p.goto(base+"/chat");
-    await p.waitForFunction(async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
+    await waitUntil(p, async()=>(await import("/web/lib/store.ts")).useStore.getState().connection==="online");
     const config=await (await api("/config")).json();
     assert.ok(config.config.providers.some(x=>x.managedBy?.id===org.id || x.managedBy===org.id),JSON.stringify(config));
     assert.ok(!JSON.stringify(config).includes("demo-model-secret"));
@@ -201,7 +207,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
       const c=await API.createConversation(newID());
       await API.send(c.id,{id:newID(),role:"user",text:"请保存演示笔记",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
     });
-    await p.waitForFunction(async()=>{
+    await waitUntil(p, async()=>{
       const {api}=await import("/web/lib/api.ts");
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md");
     });
@@ -223,6 +229,18 @@ export async function testDemo(base,token,setUser,loginPhone) {
     };
     await useCompanySkill();
     assert.ok(calls.some(c=>JSON.stringify(c.body.messages.filter(m=>m.role==="system")).includes("COMPANY_VERSION_ONE")));
+    // SSO visitors are not members, yet their private assistant can search the demo company read-only.
+    const searched=await p.evaluate(async()=>{
+      const {API,newID}=await import("/web/lib/api.ts");
+      const c=await API.createConversation(newID());
+      await API.send(c.id,{id:newID(),role:"user",text:"DEMO_COMPANY_SEARCH",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+      return c;
+    });
+    await p.goto(base+"/c/"+searched.id);
+    await p.getByText("企业检索完成",{exact:true}).first().waitFor();
+    const found=calls.flatMap(c=>c.body.messages).filter(m=>m.role==="tool"&&m.tool_call_id==="company_find").map(m=>JSON.stringify(m.content)).join("\n");
+    assert.match(found,/DEMO-SEARCH-7731/);
+    assert.match(found,/\[\[org:/);
     await owner(root+"/save/"+enterpriseSkill.id,{rev:1,text:"---\nname: 演示企业技能\ndescription: 验证企业最新规范\n---\nCOMPANY_VERSION_TWO"});
     const firstCall=calls.length;
     await useCompanySkill();
@@ -285,17 +303,14 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await p.reload();
     await p.getByText("准备演示方案",{exact:true}).first().waitFor();
     assert.ok(calls.length>=2);
-    assert.ok(calls.every(c=>!c.body.tools?.some(t=>t.function?.name.startsWith("table_"))),"Do not write invisible server tables from a local trial library");
+    assert.ok(
+      calls.every(c=>!c.body.tools?.some(t=>t.function?.name.startsWith("table_") && t.function.name !== "table_list" && t.function.name !== "table_query")),
+      "Do not write invisible server tables from a local trial library",
+    );
     assert.ok(calls.every(c=>c.key==="Bearer demo-model-secret"));
     assert.equal((await api("/calendar/accounts")).status(),200);
     await p.goto(base+"/settings#org");
-    await p.locator(".settings-admin").getByRole("link",{name:"组织管理中心"}).click();
-    await p.waitForURL(base+"/org/"+org.id);
-    await p.locator(".demo-bar").getByText("只读管理员").waitFor();
-    await p.getByText("组织运行概览").waitFor();
-    await shot("sso-center");
-    assert.equal(await button("更新额度").count(),0);
-    assert.equal(await button("重建知识索引").count(),0);
+    assert.equal(await p.locator(".settings-admin").getByRole("link",{name:"组织管理中心"}).count(),0,"Demo SSO 标准成员不应看到组织管理中心入口");
     const me=await (await api("/me")).json();
     assert.match(me.userId,/^visit-/);
     assert.equal(me.demoOrg,org.id);
@@ -311,24 +326,43 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.equal(me.personalStorage,"local");
     assert.equal((await (await api("/links")).json()).publicAllowed,false);
     assert.equal((await phone.api("POST","/notes/tasks/feed",{})).status,403);
-    assert.equal((await (await api(o)).json()).role,"admin");
+    assert.equal((await (await api(o)).json()).role,"member");
     for(const room of rooms){
       const s=await (await api(o+"/spaces/"+room.id)).json();
       assert.equal(s.role,"reader");
       assert.equal(s.manager,false);
     }
     for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
+      [o+"/dashboard","GET"],[o+"/usage","GET"],[o+"/index-status","GET"],
+      [o+"/im/admin/channels","GET"],
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
-      [root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
+      [o+"/spaces","POST"],[root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
       ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
       ["/orgs","POST"],[root+"/retrieve/"+common.id,"POST"],[root+"/verify/"+common.id,"POST"],[root+"/ask/"+common.id,"POST"]]){
       assert.equal((await api(path,method,method==="GET"?undefined:{})).status(),403,path);
     }
-    await p.locator(".demo-bar a[href='/members']").click();
-    await p.locator(".demo-member").first().waitFor();
-    await p.locator(".demo-bar a[href='/usage']").click();
-    await p.locator(".section .list").first().waitFor();
-    await p.locator(".demo-bar a[href^='/spaces']").click();
+    // Demo SSO 标准成员可以在「团队」中发起私聊并实时互发消息，同时保留只读知识库边界
+    const membersNow=await owner(o+"/members");
+    const visitorRow=membersNow.find(m=>m.userId===me.userId);
+    assert.equal(visitorRow?.role,"member","Demo SSO 账号应以标准成员身份加入演示组织");
+    await p.goto(base+"/team/"+encodeURIComponent(org.id)+"/contacts");
+    const ownerId=membersNow.find(m=>m.role==="owner").userId;
+    const ownerSeen=(await (await api(o+"/members")).json()).find(m=>m.userId===ownerId);
+    const ownerName=ownerSeen.name||ownerSeen.email||ownerId;
+    await p.getByPlaceholder("搜索同事、部门或助手").fill(ownerName);
+    await p.getByRole("button",{name:"发消息 "+ownerName,exact:true}).click();
+    const imComposer=p.locator(".team-composer textarea");
+    await imComposer.waitFor();
+    await imComposer.fill("Demo SSO 成员发送的实时消息");
+    await imComposer.press("Enter");
+    await p.locator(".team-feed").getByText("Demo SSO 成员发送的实时消息").waitFor();
+    const dmChId=decodeURIComponent(new URL(p.url()).pathname.split("/c/")[1]);
+    const ownerReply=await fetch(base+"/api"+o+"/im/channels/"+dmChId+"/messages",{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify({content:"组织所有者回复给 SSO 成员"})});
+    assert.equal(ownerReply.status,201,"组织所有者回复 IM 消息应返回 201");
+    await p.locator(".team-feed").getByText("组织所有者回复给 SSO 成员").waitFor();
+    assert.equal(await p.locator("a[href='/team/"+encodeURIComponent(org.id)+"/admin']").count(),0,"标准成员不应看到组织管理入口");
+
+    await p.goto(base+"/spaces?org="+org.id);
     await button(common.name+" · 空间概览").click();
     await p.locator(".ent-home").first().waitFor();
     await shot("sso-room");
@@ -339,7 +373,8 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.ok(!/"error"/.test(await knowledge.text()),await knowledge.text());
     assert.equal((await (await api(root+"/knowledge-history")).json()).turns.length,1);
     await button("成员").click();
-    await p.getByText("访问权限",{exact:true}).waitFor();
+    await p.getByText(/成员 · \d+/).waitFor();
+    assert.equal(await p.getByText("访问权限",{exact:true}).count(),0,"标准成员在只读知识库中不应看到管理员授权表");
     assert.equal(await button("新建内容").count(),0);
     await p.setViewportSize({width:1366,height:840});
     await p.goto(base+"/spaces?org="+org.id+"&space="+common.id+"&item="+dept.id);
@@ -347,7 +382,6 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await shot("sso-table");
     assert.equal(await p.locator(".roster-edit").count(),0);
     assert.equal(await button("新增部门").count(),0);
-    assert.deepEqual(await owner(o+"/members"),before);
     assert.deepEqual(failures,[]);
     await p.locator(".sidebar .conn").getByRole("link",{name:"设置",exact:true}).click();
     await p.getByRole("tab",{name:"账号",exact:true}).click();
@@ -373,6 +407,11 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await p.waitForURL(base+"/");
     assert.notEqual((await (await api("/me")).json()).userId,me.userId);
     await p.locator(".sidebar .demo-account-email").filter({hasText:"second@example.com"}).waitFor({state:"attached"});
+    // 另一位 SSO 成员在成员列表中可以看到第一位成员，但绝不能泄露对方私人邮箱
+    const secondViewMembers=await (await api(o+"/members")).json();
+    const firstFromSecond=secondViewMembers.find(m=>m.userId===me.userId);
+    assert.ok(firstFromSecond,"另一位 SSO 成员应在通讯录看到同组织成员");
+    assert.equal(firstFromSecond.email,null,"不得向其他演示 SSO 成员泄露私人邮箱");
     assert.deepEqual(await (await api("/conversations")).json(),[]);
     assert.equal((await api("/conversations/"+conversation.id)).status(),404);
     assert.equal(await p.evaluate(async()=>{
@@ -380,9 +419,11 @@ export async function testDemo(base,token,setUser,loginPhone) {
       return (await api("GET","/notes?since=0")).changes.some(n=>n.path==="助理保存.md" || n.path==="私人测试.md");
     }),false);
     assert.deepEqual((await (await api(root+"/knowledge-history")).json()).turns,[]);
+    await testVisitorApps(b,base,root,setUser);
     await testPersonalSync(b, base, root, setUser, loginPhone);
-    assert.deepEqual(await owner(o+"/members"),before);
-    console.log("Demo administrator token login/write, SSO, assistant, plan, managed model and account isolation, local personal CRUD/persistence, viewer isolation, dashboard, members, spaces, table and logout passed");
+    const finalMembers=await owner(o+"/members");
+    assert.ok(finalMembers.every(m=>before.some(x=>x.userId===m.userId) || (/^visit-/.test(m.userId) && m.role==="member")),"演示组织只允许初始成员与标准成员角色的 SSO 访客");
+    console.log("Demo administrator token login/write, SSO standard member IM, read-only library, assistant, plan, managed model and account isolation passed");
   }catch(e){
     console.error(failures,(await p.locator("body").innerText()).slice(0,500));
     throw e;
@@ -429,7 +470,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.equal((await phone.api("POST","/shares",{})).status,403);
     assert.equal((await phone.api("POST","/personal/tables",{since:0})).status,200);
     const manifest = async () => (await (await phone.api("GET","/notes?since=0")).json()).changes;
-    await web.waitForFunction(async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
+    await waitUntil(web, async () => (await import("/web/lib/personalSync.ts")).useReplica.getState().phase==="migration");
     await web.locator('.sidebar .replica-indicator[data-phase="migration"]').waitFor();
     await web.locator(".sidebar .replica-status").getByText("确认同步本机资料").waitFor();
     assert.equal((await manifest()).some(n=>n.path==="local.md"),false);
@@ -461,7 +502,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     await web.locator(".sidebar .side-filter input").fill("unrelated");
     await nested.click();
     await web.locator(".file-path").getByRole("button",{name:"nested.md"}).click();
-    await tree.locator('.tree-row[aria-current="page"]').filter({hasText:"nested"}).waitFor();
+    await tree.locator('.tree-row:has(> .name[aria-current="page"])').filter({hasText:"nested"}).waitFor();
     // A second browser may already have initialized an empty database.
     // It should download the library without a migration click, even after reload.
     const fresh = await b.newPage({locale:"zh-CN",viewport:{width:340,height:780}});
@@ -493,7 +534,7 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
         assert.match(await icon.getAttribute("aria-label"),/已同步/);
         assert.equal(await icon.textContent(),"");
         assert.equal(await fresh.locator(".replica-status").count(),0);
-        await fresh.waitForFunction(async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
+        await waitUntil(fresh, async id=>!!(await import("/web/lib/notes.ts")).useNotes.getState().notes[id],saved.note.id);
       }
     } finally { await fresh.close(); }
     const ref = {source:saved.note.id,kind:"note"};
@@ -503,9 +544,19 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
     assert.deepEqual(options.links,[]);
     assert.equal((await (await mac.api("GET","/notes/tasks/feed")).json()).url,null);
     const publish = () => phone.api("POST","/links",{...ref,revision:preview.revision,mode:"fixed",public:true});
-    const readShare = url => fetch(base+"/api/link/read",{method:"POST",body:JSON.stringify({key:new URL(url).hash.slice(1)})});
+    const readShare = url => {
+      const u = new URL(url);
+      const key = u.hash ? u.hash.slice(1) : u.pathname.replace(/^\/l\//, "");
+      return fetch(base+"/api/link/read",{method:"POST",body:JSON.stringify({key})});
+    };
     const share = await (await publish()).json();
     assert.equal((await readShare(share.url)).status,200);
+    const anonPage = await b.newPage({locale:"zh-CN"});
+    try {
+      await anonPage.goto(share.url);
+      await anonPage.locator(".link-document").waitFor();
+      assert.equal(await anonPage.getByRole("button",{name:"使用 SSO 登录"}).count(),0);
+    } finally { await anonPage.close(); }
     const feed = await (await mac.api("POST","/notes/tasks/feed",{})).json();
     assert.match(await (await fetch(feed.url)).text(),/BEGIN:VCALENDAR/);
     assert.equal((await phone.api("DELETE","/links/"+share.link.id)).status,200);
@@ -555,11 +606,19 @@ async function testPersonalSync(b, base, root, setUser, loginPhone) {
 }
 
 async function testPersonalTokens(browser, base, setUser, admin) {
-  const page = await browser.newPage({locale:"zh-CN",viewport:{width:375,height:812}});
+  // 手机浏览器登录的会话记成 web_mobile，和电脑网页一样能生成令牌
+  const page = await browser.newPage({locale:"zh-CN",viewport:{width:375,height:812},
+    userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"});
+  const desktop = await browser.newPage({locale:"zh-CN"});
   const url = path => base + "/api" + path;
   try {
     setUser({sub:"token-visitor",email:"tokens@ardelva.com",email_verified:true,name:"Token test"});
+    await desktop.goto(base+"/auth/login?return=/settings%23account");
+    await desktop.getByRole("button",{name:"生成令牌"}).waitFor();
+    assert.equal((await (await desktop.request.get(url("/sessions"))).json()).find(x=>x.current).platform,"web");
+    await desktop.close();
     await page.goto(base+"/auth/login?return=/settings%23account");
+    assert.equal((await (await page.request.get(url("/sessions"))).json()).find(x=>x.current).platform,"web_mobile");
     const name = page.getByLabel("令牌名称",{exact:true});
     await name.fill("记忆验收");
     await page.getByLabel("有效期",{exact:true}).selectOption("1");
@@ -632,4 +691,100 @@ async function testPersonalTokens(browser, base, setUser, admin) {
     await page.close();
     setUser({sub:"old-owner",email:"alice@example.com",name:"Alice"});
   }
+}
+
+async function testVisitorApps(browser,base,root,setUser){
+  const login=async(sub,sync)=>{
+    setUser({sub,email:sub+(sync?"@ardelva.com":"@example.org"),email_verified:true,name:sub});
+    const page=await browser.newPage({locale:"zh-CN"});
+    page.setDefaultTimeout(15000);
+    page.on("pageerror",e=>console.error(e.message));
+    await page.goto(base+"/auth/login?return=/tables");
+    await page.getByRole("button",{name:"我的应用",exact:true}).last().click();
+    const code=await page.getByLabel("我的轻应用接收码").inputValue();
+    assert.match(code,/^[a-f0-9]{24}$/);
+    return {page,code};
+  };
+  const local=await login("local-sales",false), synced=await login("synced-sales",true);
+  try {
+    for(const [sender,receiver] of [[local,synced],[synced,local]]){
+      const p=sender.page;
+      const {conv,quote}=await p.evaluate(async()=>{
+        const {api,API,newID}=await import("/web/lib/api.ts");
+        const c=await API.createConversation(newID()), id=newID();
+        await API.send(c.id,{id,role:"user",text:"演示个人问题",createdAt:Date.now(),toolCalls:[],isError:false,isNote:false});
+        const table=await api("POST","/tables",{name:"私人目录",columns:[{name:"名称"},{name:"目录价",type:"number"}]});
+        const {rows}=await api("POST","/tables/"+table.id+"/rows",{rows:[{名称:"私人型号",目录价:500}]});
+        const {seq}=await api("GET","/light-apps/sources");
+        const binding={id:table.id,view:table.views[0].id,seq,rows:[]};
+        const quote=await api("POST","/light-apps",{definition:{name:"私人报价"+table.id,scenario:"quote",output:"pdf",
+          inputs:[{label:"客户资料",kind:"multiline",value:"私人客户"}],instructions:"按目录报价"},bindings:[binding]});
+        const r=await api("POST","/light-apps/runs",{run:newID(),id:quote.id,version:1,values:["客户"],trial:false,
+          lines:[{product:rows[0].id,quantity:"2",percent:"90"}]});
+        if(!r.text.includes("900.00"))throw Error("wrong quote");
+        return {conv:c.id,quote};
+      });
+      const modal=p.getByRole("dialog");
+      const button=(name,scope=modal)=>scope.getByRole("button",{name,exact:true}).last();
+      await p.goto(base+"/tables/"+quote.bindings[0].id);
+      await p.getByText("私人型号",{exact:true}).waitFor();
+      await p.locator(".dt-toolbar button[aria-label=更多]:visible").last().click();
+      await p.getByText("做成小应用",{exact:true}).click();
+      await modal.locator("textarea").last().fill("提炼产品摘要");
+      await button("生成预览").click();
+      await button("保存应用").click();
+      await button("填写并运行").waitFor();
+      await p.goto(base+"/c/"+conv);
+      await button("做成小应用",p).click();
+      await button("生成预览").click();
+      await button("保存应用").click();
+      await button("填写并运行").click();
+      await modal.getByLabel("材料",{exact:true}).fill("工作材料");
+      await button("运行").click();
+      await modal.getByText("演示助理已经收到问题",{exact:true}).waitFor();
+      await p.goto(base+"/tables");
+      await button("我的应用",p).click();
+      await modal.getByText(quote.definition.name,{exact:true}).click();
+      await button("分享给同事").click();
+      await modal.getByLabel("同事的轻应用接收码").fill(receiver.code);
+      await button("预览分享内容").click();
+      await modal.getByLabel(/我已核对副本内容/).check();
+      const publishing=p.waitForRequest(req=>req.url()===base+"/api/links" && req.method()==="POST");
+      await button("创建链接").click();
+      const published=(await publishing).postDataJSON();
+      const url=await modal.getByLabel("分享地址").inputValue(),key=new URL(url).hash.slice(1);
+      const post=(page,path,data)=>page.request.post(base+"/api"+path,{headers:{"x-ardelva":"1"},data});
+      for(const patch of [{public:true},{org:"o-other"},{reviewed:false},{recipient:sender.code},{mode:"live"},{files:["x"]}]){
+        assert.equal((await post(p,"/links",{...published,...patch})).status(),403);
+      }
+      assert.equal((await post(p,"/link/read",{key})).status(),401);
+      assert.equal((await post(p,"/links/read",{key})).status(),404);
+      const view=await (await post(receiver.page,"/links/read",{key})).json();
+      assert.ok(view.content?.app);
+      assert.doesNotMatch(JSON.stringify(view),/私人客户|私人型号|私人目录/);
+      assert.equal((await post(p,root+"/create",{kind:"note",title:"denied"})).status(),403);
+      await receiver.page.goto(url);
+      await receiver.page.getByText("保存为我的副本",{exact:true}).waitFor();
+      await receiver.page.evaluate(async({key,version,quote})=>{
+        const {api}=await import("/web/lib/api.ts");
+        const t=await api("POST","/tables",{name:"自己的产品",columns:[{name:"名称"},{name:"目录价",type:"number"}]});
+        const {rows}=await api("POST","/tables/"+t.id+"/rows",{rows:[{名称:"自有产品",目录价:25}]});
+        const {seq}=await api("GET","/light-apps/sources");
+        const receive=bindings=>api("POST","/light-apps/import",{key,version,reviewed:true,appVersion:1,bindings});
+        if(await receive(quote.bindings).then(()=>true,()=>false))throw Error("owner binding accepted");
+        const result=await receive([{id:t.id,view:t.views[0].id,seq,rows:[]}]);
+        if(!result.id)throw Error("missing copy");
+        const run=await api("POST","/light-apps/runs",{run:crypto.randomUUID(),id:result.id,version:1,trial:false,values:["收件人"],
+          lines:[{product:rows[0].id,quantity:"1",percent:"100"}]});
+        if(!run.text.includes("25.00"))throw Error("recipient table not used");
+      },{key,version:view.version,quote});
+      const links=await (await p.request.get(base+"/api/links")).json();
+      const share=links.links.find(l=>l.source===quote.id);
+      assert.equal(share.org,null);
+      assert.equal(share.public,false);
+      assert.equal((await p.request.delete(base+"/api/links/"+share.id,{headers:{"x-ardelva":"1"}})).status(),200);
+      assert.equal((await post(receiver.page,"/links/read",{key})).status(),404);
+    }
+    console.log("SSO local and synced personal apps, directed copies, rebinding and revocation passed");
+  } finally {await local.page.close();await synced.page.close();}
 }

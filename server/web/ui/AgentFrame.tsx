@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Sparkles, Maximize2, Minimize2, X } from "lucide-react";
 import { t } from "../lib/i18n";
+import { useEscape } from "./common";
 
 export function AgentFrame({
   title,
@@ -14,6 +15,10 @@ export function AgentFrame({
   embedded?: boolean;
 }) {
   const [full, setFull] = useState(false);
+  useEscape(() => {
+    if (document.querySelector(".modal-scrim, .lightbox, .palette-backdrop, .ctx-menu, .pop-menu")) return;
+    onClose?.();
+  }, !embedded && !!onClose);
   return (
     <aside className={`agent-panel ${full ? "full" : ""} ${embedded ? "agent-main" : ""}`}>
       <div className="agent-head">

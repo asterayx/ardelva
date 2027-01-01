@@ -46,7 +46,7 @@ CI：**推送** 每次推送和每晚全量跑（`.github/workflows/server.yml`�
 | C4 | 搜索、快速打开（⌘K）、标签、反向链接 | W i M | 网页 `Palette`；原生 `QuickOpenSheet`、`TagsView` | notes.test.ts、NoteIndexTests.swift | 推送、Apple | 快速打开界面无测试 | P0 |
 | C5 | 属性、页面类型、模板、图标、大纲 | W i M | 网页 `Properties`、`Templates`、`Outline`；原生对应 sheet | note-pages、note-structure 等单测；Properties/Template/Structure/Pages FixtureTests | 推送、Apple | — | P1 |
 | C6 | 查询块（页面、待办、日历、网络） | W i M | 网页；内置 editor 由 App 回答 | note-calquery、note-pages 单测；CalendarQuery/Pages FixtureTests | 推送、Apple | — | P1 |
-| C7 | 今日手帐、随手记、灵感 | W i M | 网页手机底栏；原生 `NoteJournal` | notes.test.ts、inspiration.mjs、JournalTests.swift | 推送、Apple | — | P0 |
+| C7 | 今日手帐、随手记、灵感 | W i M | 手机资料首页右上角；原生 `NoteJournal` | notes.test.ts、inspiration.mjs、JournalTests.swift | 推送、Apple | — | P0 |
 | C8 | 待办（GTD、重复、到期、邮件转待办） | W i M | 内置 `/plan/todo`、`/plan/mail`（离线） | note-todo 单测、screens-e2e.mjs、TodoFixtureTests.swift | 推送、Apple | plan-mail.mjs 不在 CI；原生到期提醒无测试 | P0 |
 | C9 | 离线编辑和同步（App 本机库、网页本机库） | W i M | 原生 `LocalNotesAPI`、`NoteSync`；网页 `ReplicaStatus` | note-sync、local-notes、replica 单测；personal-storage-audit、ssot-recovery、recovery-e2e；NoteSync/LocalNotes Tests | 推送、Apple | 真机断网、切后台的场景只能手动 | P0 |
 | C10 | 导入（Markdown、docx、zip、文件夹）、剪藏、对话转笔记 | W i M | 网页；原生拖放、`.md` 打开方式、分享扩展 | importer.test.ts、local-folder.mjs、e2e.mjs | 推送 | 原生拖放和「打开方式」无测试 | P1 |

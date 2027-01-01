@@ -16,15 +16,27 @@ export type NoteLang = "zh" | "en";
 /// 账号设置 → 笔记内容的语言（没设置时是中文）
 export const noteLang = (s?: { language?: string | null } | null): NoteLang => (s?.language === "en" ? "en" : "zh");
 
+/// 新账号还没选语言时，按第一个请求的 Accept-Language（浏览器、手机系统的语言）定下来：
+/// 排在最前（q 最高）的是中文就用中文，是别的语言就用英文；没有这个头时返回 null（等下一个请求）
+export function langFromAcceptLanguage(header: string | null | undefined): NoteLang | null {
+  const ranked = (header ?? "").split(",").map((part, i) => {
+    const [tag, ...params] = part.trim().split(";");
+    const q = Number(params.map((p) => /^\s*q=([\d.]+)/.exec(p)?.[1]).find(Boolean) ?? 1);
+    return { tag: tag.trim(), q: Number.isFinite(q) ? q : 0, i };
+  }).filter((x) => x.tag && x.tag !== "*" && x.q > 0).sort((a, b) => b.q - a.q || a.i - b.i);
+  if (!ranked.length) return null;
+  return /^zh\b/i.test(ranked[0].tag) ? "zh" : "en";
+}
+
 /// 默认文件夹（和文件）名
 export const FOLDER_NAMES = {
   zh: {
     templates: "模板", daily: "日记", dailyTemplate: "日记", meetings: "会议", transcripts: "转写",
-    attachments: "附件", skills: "技能", mail: "邮件", mailTodo: "邮件待办", aiChats: "AI 对话", inspiration: "灵感",
+    attachments: "附件", skills: "技能", mail: "邮件", mailTodo: "邮件待办", aiChats: "AI 对话", inspiration: "灵感", unsorted: "待整理",
   },
   en: {
     templates: "Templates", daily: "Journal", dailyTemplate: "Journal", meetings: "Meetings", transcripts: "Transcripts",
-    attachments: "Attachments", skills: "Skills", mail: "Mail", mailTodo: "Mail tasks", aiChats: "AI chats", inspiration: "Inspiration",
+    attachments: "Attachments", skills: "Skills", mail: "Mail", mailTodo: "Mail tasks", aiChats: "AI chats", inspiration: "Inspiration", unsorted: "Unsorted",
   },
 } as const;
 export type FolderKind = keyof typeof FOLDER_NAMES.zh;

@@ -1,14 +1,23 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
 
+import { KNOWLEDGE_ID, COMMUNITY_NAME, KNOWLEDGE_NAME } from "./model";
+import { knowledgeAdmin, reservedName } from "./knowledgeOrg";
+import { isDemoVisitor } from "./demoRead";
 import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../platform/objects";
 import type { Env } from "../types";
 import type { OrgRole, OrgSummary, PendingInvite } from "./model";
 import { call, normEmail, orgStub, randomId } from "./stubs";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
+const RESERVED_HANDLES = new Set([
+  "admin", "api", "app", "auth", "blog", "docs", "help", "home", "index",
+  "l", "b", "d", "f", "c", "s", "og", "org", "settings", "static", "assets",
+  "www", "support", "about", "login", "logout", "register", "new", "edit",
+  "share", "shares", "ardelva",
+]);
 
 export interface DirectoryUser { userId: string; email: string | null; emailVerified: boolean; name: string | null }
 
@@ -30,8 +39,15 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS example_orgs(org_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS creations(user_id TEXT, request_id TEXT, name TEXT, org_id TEXT, created INTEGER,
         PRIMARY KEY(user_id, request_id));
+      CREATE TABLE IF NOT EXISTS published_sites (
+        kind TEXT NOT NULL, handle TEXT NOT NULL, user_id TEXT NOT NULL, address TEXT NOT NULL, updated INTEGER NOT NULL,
+        PRIMARY KEY (kind, handle)
+      );
+      CREATE INDEX IF NOT EXISTS published_sites_owner ON published_sites(kind, user_id);
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    this.sql.exec("UPDATE orgs SET name=? WHERE id=? AND name=?", COMMUNITY_NAME, KNOWLEDGE_ID, KNOWLEDGE_NAME);
+    this.sql.exec("UPDATE creations SET name=? WHERE org_id=? AND name=?", JSON.stringify([COMMUNITY_NAME,false]), KNOWLEDGE_ID, JSON.stringify([KNOWLEDGE_NAME,false]));
   }
 
   // Only an explicitly authorized founder may reserve the instance. Persist the
@@ -56,18 +72,49 @@ export class Directory extends DurableObject<Env> {
           const rows=this.sql.exec("SELECT id,name FROM orgs LIMIT 2").toArray();
           return rows.length===1 ? json(rows[0]) : json({error:"演示组织尚未就绪"},503);
         }
+        case "/internal/ensure-demo-member": {
+          if (this.env.DEMO_SSO !== "on" || this.env.ORG_SINGLE !== "on") return json({}, 404);
+          const rawUser = b.user as DirectoryUser | undefined;
+          if (!rawUser?.userId || !isDemoVisitor(this.env, rawUser.userId)) return json({ error: "无效请求" }, 403);
+          const rows = this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM orgs LIMIT 2").toArray();
+          if (rows.length !== 1) return json({ error: "演示组织尚未就绪" }, 503);
+          const org = rows[0];
+          const prev = this.sql.exec<{ email: string | null; name: string | null }>(
+            "SELECT email, name FROM users WHERE user_id = ?", rawUser.userId,
+          ).toArray()[0];
+          const u = this.saveUser(rawUser);
+          const existing = this.sql.exec<{ role: OrgRole }>(
+            "SELECT role FROM user_orgs WHERE user_id = ? AND org_id = ?", u.userId, org.id,
+          ).toArray()[0];
+          const profileChanged = !prev || prev.name !== u.name || prev.email !== u.email;
+          if (existing && !profileChanged) {
+            return json({ id: org.id, name: org.name, role: existing.role, joined: true });
+          }
+          const res = await call<{ joined: boolean; role: OrgRole | null }>(
+            orgStub(this.env, org.id),
+            "/internal/join-demo-member",
+            { user: u },
+          );
+          return json({ id: org.id, name: org.name, role: res.role, joined: res.joined });
+        }
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);
           await this.ensureDefault(u);
-          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId), spacesEnabled: spacesEnabled(this.env) });
+          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId),
+            canCreateKnowledge: knowledgeAdmin(this.env, u.userId) &&
+              !this.sql.exec("SELECT 1 FROM user_orgs WHERE org_id=?", KNOWLEDGE_ID).toArray().length, spacesEnabled: spacesEnabled(this.env) });
         }
         case "/internal/orgs-of":
           return json({ orgs: this.orgsOf(String(b.userId ?? ""), true) });
         case "/internal/create-org": {
-          if (!this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
-          const name = String(b.name ?? "").trim().slice(0, 80);
+          const knowledge = b.knowledge === true;
+          if (knowledge ? !knowledgeAdmin(this.env, b.user?.userId) : !this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
+          const name = knowledge ? COMMUNITY_NAME : String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
           const example = b.example === true;
+          if (knowledge && example || !knowledge && reservedName(name)) return json({error:"此名称由部署管理员保留"},403);
+          if (knowledge && this.sql.exec<{id:string;name:string}>("SELECT id,name FROM orgs").toArray()
+              .some(o => o.id !== KNOWLEDGE_ID && reservedName(o.name))) return json({error:"已存在同名组织，请先更名"},409);
           const single = this.env.ORG_SINGLE === "on";
           if (single && example) return json({error:"企业实例只能创建正式组织"},409);
           if (example && !spacesEnabled(this.env)) return json({error:"团队空间已暂停"}, 409);
@@ -79,7 +126,7 @@ export class Directory extends DurableObject<Env> {
           const prior = requestId ? this.sql.exec<{name: string; org_id: string}>(
             "SELECT name, org_id FROM creations WHERE user_id=? AND request_id=?", u.userId, requestId).toArray()[0] : undefined;
           if (prior && prior.name !== signature) return json({error:"无效请求"},409);
-          let id = prior?.org_id ?? randomId("o-");
+          let id = prior?.org_id ?? (knowledge ? KNOWLEDGE_ID : randomId("o-"));
           if (single) {
             const r = this.sql.exec<{value:string}>("SELECT value FROM kv WHERE key='founder'").toArray()[0];
             if (r) {
@@ -101,6 +148,50 @@ export class Directory extends DurableObject<Env> {
         case "/internal/sync":
           this.ctx.storage.transactionSync(() => applyChanges(this.sql, b.orgId, b.changes));
           return json({ ok: true });
+        // 个人站点（博客 / 未来文档）短名全局唯一映射
+        case "/internal/site-claim": {
+          const kind = String(b.kind ?? "").trim().toLowerCase();
+          const handle = String(b.handle ?? "").trim().toLowerCase();
+          const userId = String(b.userId ?? "").trim();
+          const address = String(b.address ?? "").trim();
+          if (!/^[a-z]{2,16}$/.test(kind) || !userId || !/^[0-9a-f]{64}$/.test(address)) {
+            return json({ error: "无效请求" }, 400);
+          }
+          if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(handle) || handle.includes("--") || RESERVED_HANDLES.has(handle)) {
+            return json({ error: "站点短名需为 3 至 32 位小写字母、数字或连字符，且不能使用保留词" }, 400);
+          }
+          const ok = this.ctx.storage.transactionSync(() => {
+            const existing = this.sql.exec<{ user_id: string }>(
+              "SELECT user_id FROM published_sites WHERE kind = ? AND handle = ?",
+              kind,
+              handle,
+            ).toArray()[0];
+            if (existing && existing.user_id !== userId) return false;
+            this.sql.exec("DELETE FROM published_sites WHERE kind = ? AND user_id = ? AND handle != ?", kind, userId, handle);
+            this.sql.exec(
+              "INSERT INTO published_sites (kind, handle, user_id, address, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind, handle) DO UPDATE SET address = excluded.address, updated = excluded.updated",
+              kind,
+              handle,
+              userId,
+              address,
+              Date.now(),
+            );
+            return true;
+          });
+          if (!ok) return json({ error: "这个地址已被占用，请换一个短名" }, 409);
+          return json({ handle });
+        }
+        case "/internal/site-resolve": {
+          const kind = String(b.kind ?? "").trim().toLowerCase();
+          const handle = String(b.handle ?? "").trim().toLowerCase();
+          if (!kind || !handle) return json({ error: "站点不存在" }, 404);
+          const row = this.sql.exec<{ address: string; user_id: string }>(
+            "SELECT address, user_id FROM published_sites WHERE kind = ? AND handle = ?",
+            kind,
+            handle,
+          ).toArray()[0];
+          return row ? json({ address: row.address, userId: row.user_id }) : json({ error: "站点不存在" }, 404);
+        }
       }
       return json({ error: "接口不存在" }, 404);
     } catch (e) {

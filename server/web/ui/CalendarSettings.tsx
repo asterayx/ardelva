@@ -81,7 +81,7 @@ export function CalendarSection() {
   return (
     <div className="section" id="calendar" tabIndex={-1}>
       <div className="section-head"><h2>{t("日历")}</h2></div>
-      <p className="page-sub" style={{ marginTop: 0 }}>{t("连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「工具 → 日历」直接读手机自带的日历，不用在这里连接。")}</p>
+      <p className="page-sub" style={{ marginTop: 0 }}>{t("连接后在「日历」页统一查看和修改，助理也能查日程、找空档。手机上的「计划 → 日历」直接读手机自带的日历，不用在这里连接。")}</p>
       <div className="list cal-settings-box">
       {error && <p className="error-text">{error}</p>}
       {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
@@ -115,14 +115,15 @@ export function CalendarSection() {
             <button className="btn sm" onClick={() => setAdding("ics")} title={t("只读订阅，例如 Google 日历的私密地址；个人 Google 账户用这个")}>+ {t("ICS 订阅")}</button>
           </div>
 
+          {!s.google && <p className="hint">{t("服务器还没有配置 Google 应用。如需只读查看个人 Google 日历，可使用 ICS 订阅。")}</p>}
           <CalendarZones setup={s} save={setPrefs}/>
           <NotificationSettings/>
           {!!s.missed?.length&&<details><summary>{t("最近错过的提醒")} · {s.missed.length}</summary>
             {s.missed.map((at,i)=><p key={i}>{formatTime(at)}</p>)}
           </details>}
           {s.accounts.length > 0 && <>
-            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{s.devices?.length?t("日程提醒由连接的系统日历发出，这里只推送待办提醒"):t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
-            <Toggle checked={!!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
+            {!auth.localLibrary&&<div className="cal-pref-row"><span>{t("日程与待办提醒")}<small>{!auth.pushConfigured ? t("服务器未配置推送密钥，配置后才会推送到手机") : s.devices?.length?t("日程提醒由连接的系统日历发出，这里只推送待办提醒"):t("仅为已同步的事项推送到已授权的 Apple 设备")}</small></span>
+            <Toggle disabled={!auth.pushConfigured} checked={auth.pushConfigured && !!s.prefs.planAlerts} onChange={planAlerts=>setPrefs({planAlerts})}/></div>}
             {!auth.localLibrary&&!auth.demoReader&&s.accounts.some(a=>a.id==="internal")&&<CalendarDevices devices={s.devices??[]} changed={devices=>setS({...s,devices})}/>}
             <h4>{t("助理")}</h4>
             <div className="cal-pref-row">
@@ -200,7 +201,7 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
           <div className="sub">{a.kind === "ics" ? [a.emails[0], a.username].filter(Boolean).join(" · ") : a.emails[0] ?? a.username ?? ""}{a.syncedAt ? ` · ${t("{time} 同步", { time: formatTime(a.syncedAt) })}` : ""}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
-        {a.kind!=="internal" && <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>}
+        {a.kind!=="internal" && <button className="icon-btn" title={t("断开")} aria-label={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>}
       </div>
       {calendars.map((c) => (
         <div key={c.id} className="cal-cal">

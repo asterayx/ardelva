@@ -2,12 +2,13 @@ import { ReadingNotes, useReading } from "./ReadingNotes";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Minus, Plus, Search, Sparkles, FolderInput } from "lucide-react";
-import { inbox } from "../../../src/notes/documentBrief";
-import { autoArchive, archive, briefKey, loadBrief, recent, useBriefs } from "../../lib/documentImports";
+import { isInboxDir } from "../../../src/notes/documentBrief";
+import { autoArchive, archive, briefKey, currentInbox, loadBrief, recent, useBriefs } from "../../lib/documentImports";
 import { openReader, type Reader } from "../../lib/documentReader";
+import { watchRemoteProgress, type RemoteProgress } from "../../lib/remoteProgress";
 import { t } from "../../lib/i18n";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
-import { errorText, formatSize, formatTime, toast } from "../common";
+import { errorText, formatSize, formatTime, toast, useEscape } from "../common";
 import "./documentPreview.css";
 
 function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Reader|undefined>;note:NoteMeta;page:number;go:(page:number)=>void;expanded:boolean;expand:(v:boolean)=>void}) {
@@ -19,6 +20,9 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
   const [scanned,setScanned]=useState(0);
   const [hits,setHits]=useState<number[]>();
   const [attempt,retry]=useState(0);
+  // 网页上只在服务器上的大附件：打开时要先下载，显示进度
+  const [download,setDownload]=useState<RemoteProgress>();
+  useEffect(()=>reader ? undefined : watchRemoteProgress(note.id,p=>setDownload(p.done?undefined:p)),[note.id,reader]);
   const stage=useRef<HTMLDivElement>(null);
   const start=useRef(0);
   useEffect(()=>{
@@ -65,10 +69,10 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
     },320);
     return ()=>{cancelled=true;clearTimeout(timer);};
   },[reader,query,search]);
+  useEscape(() => expand(false), expanded);
   useEffect(()=>{
     if(!expanded)return;
     const key=(e:KeyboardEvent)=>{
-      if(e.key==="Escape")expand(false);
       if(e.target instanceof HTMLInputElement)return;
       if(e.key==="ArrowLeft" && page>1) go(page-1);
       if(e.key==="ArrowRight" && reader && page<reader.count) go(page+1);
@@ -86,7 +90,10 @@ function Pages({note,page,go,expanded,expand,source}:{source:React.RefObject<Rea
         if(zoom===1 && reader && Math.abs(dx)>65)go(Math.max(1,Math.min(reader.count,page+(dx>0?-1:1))));
       }} />
     {failed ? <div role="alert">{t("无法预览，请下载原件查看")} <button onClick={()=>{setReader(undefined);retry(attempt+1);}}>{t("重试")}</button></div>
-      : !reader && <small>{t("正在打开文档…")}</small>}
+      : !reader && <small className="doc-opening" role="status">{download
+        ? download.total ? t("正在从服务器下载 {loaded} / {total}",{loaded:formatSize(download.loaded),total:formatSize(download.total)})
+          : t("正在从服务器下载 {loaded}",{loaded:formatSize(download.loaded)})
+        : t("正在打开文档…")}</small>}
     <div className="doc-bar">
       {button(t("上一页"),<ChevronLeft/>,()=>go(page-1),page<=1)}
       <span aria-live="polite">{`${page} / ${reader?.count ?? "…"}`}</span>
@@ -122,8 +129,8 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
         : <div className="doc-path"><FolderInput size={16}/>{dir||t("根目录")}</div>}
       <h2>{baseName(note.path)}</h2>
       <div className="doc-meta">{formatSize(note.size)} · {formatTime(note.mtime)}</div>
-      {undo && <button className="btn ghost" onClick={()=>move(inbox)}>{t("撤销归档")}</button>}
-      {dir===inbox && data?.folder && <button className="btn ghost" onClick={()=>move(data.folder!)}>{t("归档至「{dir}」",{dir:data.folder})}</button>}
+      {undo && <button className="btn ghost" onClick={()=>move(currentInbox())}>{t("撤销归档")}</button>}
+      {isInboxDir(dir) && data?.folder && <button className="btn ghost" onClick={()=>move(data.folder!)}>{t("归档至「{dir}」",{dir:data.folder})}</button>}
       <section className="doc-summary">
         <strong><Sparkles size={17}/>{data?.ai?t("AI 摘要"):data?t("原文摘录"):t("文档摘要")}</strong>
         {state?.busy && <p role="status">{t("正在分析文档…")}</p>}
@@ -133,7 +140,7 @@ export function DocumentPreview({note,onMove,ask,children}:{note:NoteMeta;onMove
         {data && !data.ai && data.points.length>0 && <small>{t("未生成 AI 摘要，以下为原文片段。")}</small>}
         {data && !data.ai && !data.points.length && <p>{t("未提取到文字，请查看原文")}</p>}
         {data?.partial && data.points.length>0 && <small>{t("仅依据部分可读内容生成")}</small>}
-        {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(window.innerWidth<780)expand(true);}}>
+        {data?.points.map((p,i)=><button className="doc-point" key={i} onClick={()=>{go(p.page);if(matchMedia("(max-width: 820px)").matches)expand(true);}}>
           <span>{p.text}</span><b>{t("第 {n} 页",{n:p.page})}</b></button>)}
         {!state?.busy && <button className="doc-path" onClick={()=>void loadBrief(note,!!data).catch(()=>{})}>{data?.ocr?.pending?t("补识别并更新摘要"):data?t("重新生成"):t("生成摘要")}</button>}
       </section>

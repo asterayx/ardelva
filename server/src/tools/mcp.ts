@@ -87,20 +87,33 @@ export class MCPClient {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; isError: boolean; media: { kind: "image" | "audio"; mimeType: string; data: string }[] }> {
     await this.ensureInitialized(signal);
     const res = await this.rpc("tools/call", { name, arguments: args }, signal);
     const parts: string[] = [];
+    const media: { kind: "image" | "audio"; mimeType: string; data: string }[] = [];
     for (const c of Array.isArray(res.content) ? res.content : []) {
       switch (c?.type) {
         case "text":
           parts.push(typeof c.text === "string" ? c.text : "");
           break;
         case "image":
-          parts.push(`[图片 ${c.mimeType ?? ""}，${typeof c.data === "string" ? c.data.length : 0} 字节 base64]`);
+          if (typeof c.data === "string" && c.data.length > 0) {
+            const mimeType = typeof c.mimeType === "string" && c.mimeType.startsWith("image/") ? c.mimeType : "image/png";
+            media.push({ kind: "image", mimeType, data: c.data });
+            parts.push(`[图片 ${mimeType}，已附加供查看]`);
+          } else {
+            parts.push(`[图片 ${c.mimeType ?? ""}，无数据]`);
+          }
           break;
         case "audio":
-          parts.push(`[音频 ${c.mimeType ?? ""}]`);
+          if (typeof c.data === "string" && c.data.length > 0) {
+            const mimeType = typeof c.mimeType === "string" && c.mimeType.startsWith("audio/") ? c.mimeType : "audio/mpeg";
+            media.push({ kind: "audio", mimeType, data: c.data });
+            parts.push(`[音频 ${mimeType}，已作为文件附加给用户播放或下载]`);
+          } else {
+            parts.push(`[音频 ${c.mimeType ?? ""}，无数据]`);
+          }
           break;
         case "resource": {
           const r = c.resource ?? {};
@@ -115,7 +128,7 @@ export class MCPClient {
       }
     }
     if (parts.length === 0 && res.structuredContent !== undefined) parts.push(JSON.stringify(res.structuredContent));
-    return { text: parts.join("\n"), isError: res.isError === true };
+    return { text: parts.join("\n"), isError: res.isError === true, media };
   }
 
   // MARK: 协议
@@ -315,20 +328,23 @@ export function exposedName(serverIndex: number, server: MCPServer, tool: string
 function mcpTool(server: MCPServer, index: number, info: MCPToolInfo, sessions: MCPSessions): AgentToolDef {
   return {
     name: exposedName(index, server, info.name),
+    timeoutMs: isDefaultSearchMCP(server) ? CALL_TIMEOUT : undefined,
     description: `[MCP: ${server.name}] ${info.description}`,
     schema: info.inputSchema,
     where: "server",
     untrusted: true,
+    external: true,
     sideEffect: info.annotations?.readOnlyHint !== true,
     needsApproval: () => server.requiresApproval,
     async run(args, ctx) {
       const token = await getSecret(ctx, `mcp.${server.id}`);
       const client = mcpClient(server, token, sessions);
-      let res: { text: string; isError: boolean };
+      let res: { text: string; isError: boolean; media: { kind: "image" | "audio"; mimeType: string; data: string }[] };
       try {
         res = await client.callTool(info.name, args, fetchSignal(ctx.signal, CALL_TIMEOUT));
       } catch (e) {
         if (e instanceof MCPError && e.status === 429 && isDefaultSearchMCP(server)) {
+          if (token) throw new ToolError(`「${server.name}」的请求受到限制（HTTP 429）。请稍后重试或换用另一个搜索工具。`);
           throw new ToolError(`「${server.name}」的免费额度暂时用完了（HTTP 429）。可以换用另一个搜索工具；用户也可以在设置的 MCP 服务器里给它填 Key 提高额度。`);
         }
         if (e instanceof MCPError && (e.status === 403 || e.status === 503) && isDefaultSearchMCP(server)) {
@@ -336,9 +352,41 @@ function mcpTool(server: MCPServer, index: number, info: MCPToolInfo, sessions: 
         }
         throw e;
       }
-      const { text, isError } = res;
+      const { text, isError, media } = res;
       if (isError) throw new ToolError(truncate(text || "MCP 工具返回错误"));
-      return { text: truncate(text || "(空结果)") };
+      const attachments: import("../types").Attachment[] = [];
+      const files: import("../types").OutputFile[] = [];
+      let imgIdx = 0, audIdx = 0;
+      for (const item of media) {
+        let bytes: Uint8Array;
+        try {
+          const bin = atob(item.data.replace(/\s+/g, ""));
+          bytes = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+        } catch { continue; }
+        if (!bytes.byteLength || bytes.byteLength > 20 * 1024 * 1024) continue;
+        const ext = (item.mimeType.split("/")[1] || "").replace(/[^a-z0-9]/gi, "").toLowerCase() || (item.kind === "image" ? "png" : "mp3");
+        if (item.kind === "image") {
+          imgIdx += 1;
+          const filename = `${info.name}-${imgIdx}.${ext === "jpeg" ? "jpg" : ext}`;
+          try {
+            const saved = await ctx.saveFile(bytes, filename, item.mimeType);
+            attachments.push({ id: saved.id, kind: "image", filename: saved.filename, mimeType: item.mimeType, fileKey: saved.remoteKey ?? null });
+            files.push(saved);
+          } catch { /* 存储不可用时保留文本占位 */ }
+        } else {
+          audIdx += 1;
+          const filename = `${info.name}-${audIdx}.${ext === "mpeg" ? "mp3" : ext}`;
+          try {
+            files.push(await ctx.saveFile(bytes, filename, item.mimeType));
+          } catch { /* 存储不可用时保留文本占位 */ }
+        }
+      }
+      return {
+        text: truncate(text || "(空结果)"),
+        ...(attachments.length ? { attachments } : {}),
+        ...(files.length ? { files } : {}),
+      };
     },
   };
 }
@@ -365,7 +413,7 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
       return [tools, undefined];
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      // 预置的免费搜索是兜底的，用户没配置过；连不上时只记日志，其他预置搜索能用就不打扰用户
+      // 预置搜索是兜底的；连不上时只记日志，其他预置搜索能用就不打扰用户
       if (isDefaultSearchMCP(s)) { console.warn(`default search MCP ${s.name}: ${msg}`); defaultFailed.push(`「${s.name}」：${msg}`); return [[], undefined]; }
       return [[], `MCP 服务器「${s.name}」连接失败：${msg}`];
     }
@@ -381,6 +429,6 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
     }
     if (e) errors.push(e);
   }
-  if (!defaults.size && defaultFailed.length) errors.push(`免费搜索暂时连不上（${defaultFailed.join("；")}）。可以在设置里配置搜索服务。`);
+  if (!defaults.size && defaultFailed.length) errors.push(`默认搜索暂时连不上（${defaultFailed.join("；")}）。请稍后重试。`);
   return { tools, errors, defaultSearchTools: defaults.size, defaults };
 }

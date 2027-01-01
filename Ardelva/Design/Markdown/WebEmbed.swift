@@ -88,6 +88,7 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         if path.hasPrefix("/fonts/") {
             let name = String(path.dropFirst("/fonts/".count))
             if !name.contains("/") { file = Bundle.main.url(forResource: name, withExtension: nil) }
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
         } else if path == "/api/preview" {
             file = WebEmbed.root?.appendingPathComponent("preview.html")
             headers["Content-Security-Policy"] = Self.previewCSP
@@ -99,9 +100,18 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         } else if path.hasPrefix("/file/") {
             file = MainActor.assumeIsolated { fileResolver?(String(path.dropFirst("/file/".count))) }
             headers["Content-Security-Policy"] = Self.fileCSP
+        } else if path.hasPrefix("/chat-file/") {
+            // .md 文件里引用的图：对话里生成、已经下载到设备上的那一份（/chat-file/<文件 id>/<文件名>）
+            let parts = path.dropFirst("/chat-file/".count).split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2, let id = UUID(uuidString: parts[0]) { file = ExportStore.remoteURL(id: id, filename: parts[1]) }
+            headers["Content-Security-Policy"] = Self.fileCSP
         } else if let root = WebEmbed.root, !path.contains("..") {
             file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
-            if path == "/reader.html" || path == "/editor.html" { headers["Content-Security-Policy"] = Self.pageCSP }
+            if path.hasPrefix("/assets/") {
+                headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            }
+            let ext = file?.pathExtension.lowercased()
+            if ext == "html" || ext == "htm" { headers["Content-Security-Policy"] = Self.pageCSP }
         }
         guard let file, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
@@ -161,10 +171,36 @@ private final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
 /// 内置网页用的 WKWebView：可以往系统的选中菜单（拷贝、粘贴那一排）里加东西（笔记编辑器加加粗、斜体……）
 final class EmbedWebView: WKWebView {
     var editMenu: ((UIMenuBuilder) -> Void)?
+    /// 没选中文字时的「拷贝」（⌘C）、不在输入框里的「粘贴」（⌘V）：WebKit 这时不接，系统也不把按键交给网页；
+    /// 表格页用它拷贝、粘贴选中的格子
+    var copyWithoutSelection: (() -> Void)?
+    var pasteWithoutEditing: (() -> Void)?
 
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         editMenu?(builder)
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(copy(_:)), copyWithoutSelection != nil { return true }
+        if action == #selector(paste(_:)), pasteWithoutEditing != nil, UIPasteboard.general.hasStrings { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if let pasteWithoutEditing, !super.canPerformAction(#selector(paste(_:)), withSender: sender) {
+            pasteWithoutEditing()
+        } else {
+            super.paste(sender)
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        if let copyWithoutSelection, !super.canPerformAction(#selector(copy(_:)), withSender: sender) {
+            copyWithoutSelection()
+        } else {
+            super.copy(sender)
+        }
     }
 }
 
@@ -172,6 +208,8 @@ final class EmbedWebView: WKWebView {
 /// 网页进程被系统回收后自动重新加载，并重放最近一次的设置和内容
 @MainActor
 final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private static let sharedProcessPool = WKProcessPool()
+
     let webView: WKWebView
     let page: String
     private(set) var ready = false
@@ -182,7 +220,9 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// scrolls：网页自己滚动（编辑器整页）；否则高度由外面按内容定（对话回复）
     init(page: String, scrolls: Bool = false) {
         self.page = page
+        PerfMarks.mark("embed.create \(page)")
         let cfg = WKWebViewConfiguration()
+        cfg.processPool = Self.sharedProcessPool
         cfg.setURLSchemeHandler(EmbedSchemeHandler.shared, forURLScheme: WebEmbed.scheme)
         let proxy = WeakMessageProxy()
         cfg.userContentController.add(proxy, name: "ardelva")
@@ -228,6 +268,7 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         if type == "ready" {
             ready = true
+            PerfMarks.mark("embed.ready \(page)")
             for s in sticky { webView.evaluateJavaScript(s.js, completionHandler: nil) }
         }
         if type == "library" {
@@ -274,6 +315,15 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { [weak alert] _ in
                 cont.resume(returning: alert?.textFields?.first?.text ?? "")
             })
+            host.present(alert, animated: true)
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+        guard let host = Self.presenter(webView) else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { _ in cont.resume() })
             host.present(alert, animated: true)
         }
     }
@@ -377,6 +427,7 @@ enum ReaderPool {
         p.webView.removeFromSuperview()
         guard idle.count < 8 else { return }
         p.call("render", "", sticky: "render")
+        p.call("files", [Any](), sticky: "files")
         idle.append(p)
     }
 
@@ -403,6 +454,12 @@ enum ReaderHeights {
 struct WebMarkdownView: UIViewRepresentable {
     let text: String
     @Binding var height: CGFloat
+    /// 对话里的文件：正文里写到的文件名（链接、图片）对应到它们
+    var files: [OutputFile] = []
+    /// 变了说明又下载好了一张图，要重新告诉网页哪些图能显示
+    var loadedImages = 0
+    /// 点了指向某个文件的链接
+    var onFile: (OutputFile) -> Void = { _ in }
     var onFullscreen: (String, String) -> Void = { _, _ in }
     var onLink: (URL) -> Void = { UIApplication.shared.open($0) }
     /// 回复里的图表点了「打开表格」（/tables/<id>?view=…）
@@ -419,6 +476,7 @@ struct WebMarkdownView: UIViewRepresentable {
         var text = ""
         var look: [String: Any] = [:]
         var lookKey = ""
+        var filesKey = "[]"
         var onHeight: ((CGFloat) -> Void)?
         var lastWidth: CGFloat = 0
         /// 网页里能横着滚的几块（宽表格），网页报上来的；手指在这些地方横向拖动时转给网页
@@ -556,6 +614,8 @@ struct WebMarkdownView: UIViewRepresentable {
                 }
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href) }
+            case "file":
+                if let id = body["id"] as? String, let f = parent.files.first(where: { $0.id.uuidString == id }) { parent.onFile(f) }
             case "fullscreen":
                 parent.onFullscreen(body["html"] as? String ?? "", body["title"] as? String ?? "")
             default: break
@@ -603,6 +663,16 @@ struct WebMarkdownView: UIViewRepresentable {
         if lookKey != host.lookKey {
             host.lookKey = lookKey
             host.page.call("look", look, sticky: "look")
+        }
+        // ready：图片已经下载，能在正文里显示（只有图片需要看文件在不在）
+        let list: [[String: Any]] = !text.contains("](") ? [] : files.map { f in
+            ["id": f.id.uuidString, "filename": f.filename,
+             "ready": f.remoteKey != nil && FileImagePreview.supports(f.fileExtension) && FileManager.default.fileExists(atPath: f.url.path)]
+        }
+        let filesKey = WebEmbed.js(list)
+        if filesKey != host.filesKey {
+            host.filesKey = filesKey
+            host.page.call("files", list, sticky: "files")
         }
         if text != host.text {
             host.text = text

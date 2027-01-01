@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pencil, RefreshCw, Trash2, Undo2, X } from "lucide-react";
 import type { SpeechFix } from "../../src/memory/model";
 import { api, API, type ConfigState } from "../lib/api";
@@ -10,10 +10,11 @@ interface Props {
   words: string[];
   excluded: string[];
   fixes: SpeechFix[];
-  onChanged(): void;
+  onChanged(): Promise<unknown> | void;
+  onUpdatedFixes?: (fixes: SpeechFix[]) => void;
 }
 
-export function SpeechVocabulary({ words, excluded, fixes, onChanged }: Props) {
+export function SpeechVocabulary({ words, excluded, fixes, onChanged, onUpdatedFixes }: Props) {
   const version = useStore(s => s.configVersion);
   const [config, setConfig] = useState<ConfigState>();
   const [draft, setDraft] = useState<{ base: string; text: string }>();
@@ -22,6 +23,7 @@ export function SpeechVocabulary({ words, excluded, fixes, onChanged }: Props) {
   const [right, setRight] = useState("");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState("");
+  const busyRef = useRef(false);
   const [error, setError] = useState("");
   const confirm = useConfirm();
 
@@ -40,11 +42,19 @@ export function SpeechVocabulary({ words, excluded, fixes, onChanged }: Props) {
   const hidden = excluded.filter(matches);
 
   async function run(action: string, work: () => Promise<unknown>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(action);
     setError("");
     try { await work(); }
     catch (e) { setError(errorText(e)); }
-    finally { setBusy(""); onChanged(); }
+    finally {
+      try { await onChanged(); }
+      finally {
+        busyRef.current = false;
+        setBusy("");
+      }
+    }
   }
 
   function configure(patch: { speechCustomWords?: string; speechMemoryHints?: boolean }) {
@@ -68,7 +78,8 @@ export function SpeechVocabulary({ words, excluded, fixes, onChanged }: Props) {
 
   function changeFix(previous: SpeechFix | null, next: SpeechFix | null) {
     void run("fix", async () => {
-      await api("PATCH", "/memory/speech-fixes", { previous, next });
+      const res = await api<{ speechFixes?: SpeechFix[] }>("PATCH", "/memory/speech-fixes", { previous, next });
+      if (Array.isArray(res?.speechFixes)) onUpdatedFixes?.(res.speechFixes);
       if (next || editing?.wrong === previous?.wrong) edit(null);
     });
   }
@@ -126,7 +137,7 @@ export function SpeechVocabulary({ words, excluded, fixes, onChanged }: Props) {
       <p className="hint">{t("在会议记录、灵感笔记里改正识别错误，或对助理说「X 应该是 Y」，会记成待确认的纠错，在记忆的待确认里保存后生效；拒绝过的不再提。")}</p>
       <form className="speech-editor" onSubmit={e => {
         e.preventDefault();
-        if (!busy && wrong.trim() && right.trim()) changeFix(editing, { wrong, right });
+        if (!busyRef.current && !busy && wrong.trim() && right.trim() && wrong.trim() !== right.trim()) changeFix(editing, { wrong, right });
       }}>
         <input className="input" disabled={!!busy} value={wrong} placeholder={t("识别错的写法")} onChange={e => setWrong(e.target.value)}/>
         <input className="input" disabled={!!busy} value={right} placeholder={t("正确写法")} onChange={e => setRight(e.target.value)}/>

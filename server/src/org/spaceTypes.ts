@@ -19,6 +19,7 @@ export interface Space {
   category?: "common" | "department";
   manager?: boolean;
   demoReader?: boolean;
+  readOnlyKnowledge?: boolean;
   parent?: string;
   inherit?: number;
   id: string;
@@ -38,6 +39,7 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  analyticalRevision?:string;
   icon?: string | null;
   pinned?: boolean;
   builtinSkill?: { id: string; lang: "zh" | "en" };
@@ -45,6 +47,8 @@ export interface Item {
   documentRole?:SpaceRole|"reviewer";
   format?: SpaceFormat;
   filename?: string;
+  /** GET space?sizes=1. UTF-8 body or original attachment bytes. */
+  size?: number | null;
   attachmentIds?: string[];
   /** Files uploaded by this document. A link alone never grants ownership. */
   ownedAttachmentIds?: string[];
@@ -98,6 +102,8 @@ export interface RecordData {
   display?: Record<string, string>;
   versions: Record<string, number>;
   deleted: number;
+  created?: number;
+  mtime?: number;
 }
 export interface EditLog {
   seq: number;
@@ -123,6 +129,7 @@ export interface SheetCursor {
   seq: number;
 }
 export interface Sheet {
+  analytics?:{revision:string;source:string;after?:unknown};
   presentation?:Presentation;
   cursor: SheetCursor;
   total: number;

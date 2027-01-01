@@ -25,7 +25,7 @@ export const useAgentRequest = create<{ req: AgentRequest | null; send(r: Omit<A
 
 /// 随手记一条的几种处理（发给助理的话）
 export type JotAction = "page" | "merge" | "blog";
-export const JOT_ACTIONS: { kind: JotAction; label: string; hint: string }[] = [
+export const jotActions = (): { kind: JotAction; label: string; hint: string }[] => [
   { kind: "page", label: t("转成页面"), hint: t("整理成一篇独立页面（会议、人、项目、文档……），这里留下链接") },
   { kind: "merge", label: t("并入…"), hint: t("并入一篇已有页面（助理先找到那篇，请你确认）") },
   { kind: "blog", label: t("写成博客"), hint: t("保留你的口吻扩写成一篇博客") },

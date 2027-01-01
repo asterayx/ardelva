@@ -3,6 +3,7 @@
 // 2. 交给模型判断哪些是识别错了（同音、近音的人名术语），哪些只是改写措辞
 // 3. 模型给出的对子必须真在改前、改后的原文里，再进待确认（用户确认后转写时才替换）
 import { diffLines } from "../notes/merge";
+import { parseJsonValue } from "../llm/json-extract";
 import { speechFixes } from "./prompts";
 import type { SpeechFix } from "./model";
 
@@ -103,12 +104,9 @@ export function editFixesInput(cands: EditCandidate[]): string {
 
 /// 模型的回答 → 纠错对：必须对得上某一处改动（错误写法在改前、正确写法在改后，且包含改动的字），至少两个字
 export function parseEditFixes(out: string, cands: EditCandidate[]): SpeechFix[] | null {
-  let raw: unknown;
-  try {
-    const s = out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1);
-    raw = (JSON.parse(s) as { fixes?: unknown }).fixes;
-  } catch { return null; }
-  if (!Array.isArray(raw)) return null;
+  const parsed = parseJsonValue<{ fixes?: unknown }>(out, "object");
+  if (!parsed.ok || !Array.isArray(parsed.value.fixes)) return null;
+  const raw = parsed.value.fixes;
   return speechFixes(raw).filter((f) => Array.from(f.wrong).length >= 2 && Array.from(f.right).length >= 2 &&
     cands.some((c) => c.before.includes(f.wrong) && c.after.includes(f.right) && f.wrong.includes(c.removed) && f.right.includes(c.added)));
 }

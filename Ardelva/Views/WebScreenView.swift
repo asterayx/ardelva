@@ -195,6 +195,7 @@ struct WebScreenWebView: UIViewRepresentable {
         }
         if c.started != path {
             c.started = path
+            PerfMarks.mark("screen.go \(path)\(c.page.ready ? "" : "（网页还没加载好）")")
             c.page.call("go", path, sticky: "go")
         }
     }
@@ -249,6 +250,17 @@ struct WebScreenWebView: UIViewRepresentable {
             }
             guard let data = try? JSONSerialization.data(withJSONObject: rows) else { return "[]" }
             return String(decoding: data, as: UTF8.self)
+        }
+
+        /// 记忆、定时任务：先给上次取到的内容，再换成新的（见 ScreenReads）
+        private lazy var reads = ScreenReads { [weak self] in self?.page.call("changed", $0) }
+        private func remote(_ method: String, _ path: String, send: @escaping () async -> CloudBridge.Reply) async -> CloudBridge.Reply {
+            let api = CloudBridge.api
+            let r = await reads.answer(method: method, path: path, owner: api.map { "\($0.base) \($0.token)" } ?? "") {
+                let r = await send()
+                return (r.status, r.body, r.base64)
+            }
+            return CloudBridge.Reply(status: r.status, body: r.body, base64: r.base64)
         }
 
         init(_ parent: WebScreenWebView) {
@@ -319,10 +331,12 @@ struct WebScreenWebView: UIViewRepresentable {
                     }
                     return
                 }
-                Task { [page] in
+                PerfMarks.mark("screen.api \(path)")
+                Task { [self, page] in
+                    defer { PerfMarks.mark("screen.reply \(path)") }
                     let r = local
                         ? await LocalNotesAPI.answer(method: method, path: path, body: text, base64: base64, contentType: contentType, settings: settings, notes: notes)
-                        : await CloudBridge.send(method: method, path: path, body: text, base64: base64, contentType: contentType)
+                        : await remote(method, path) { await CloudBridge.send(method: method, path: path, body: text, base64: base64, contentType: contentType) }
                     page.call("apiReply", id, r.status, r.body, r.base64)
                 }
             case "spaceFile":
@@ -330,7 +344,8 @@ struct WebScreenWebView: UIViewRepresentable {
                    let name = body["name"] as? String { parent.onFile(data, name) }
             case "shareURL":
                 if let raw = body["url"] as? String, let url = URL(string: raw),
-                   url.scheme == "https" || url.scheme == "http", ["/l", "/l/"].contains(url.path), url.fragment != nil {
+                   url.scheme == "https" || url.scheme == "http",
+                   ((["/l", "/l/"].contains(url.path) && url.fragment != nil) || (url.path.hasPrefix("/l/") && url.path.count > 3)) {
                     parent.onShare(url)
                 }
             case "copy":
@@ -348,6 +363,7 @@ struct WebScreenWebView: UIViewRepresentable {
             case "shareFile":
                 if let p = parent.documentPath, body["path"] as? String == p, parent.notes.exists(p) { parent.onShare(parent.notes.url(p)) }
             case "ready":
+                PerfMarks.mark("screen.ready \(parent.path)")
                 parent.onReady()
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href, (body["line"] as? NSNumber)?.intValue) }

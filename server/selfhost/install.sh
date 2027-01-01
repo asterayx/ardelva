@@ -110,6 +110,8 @@ release=$(mktemp -d /opt/ardelva-releases/release.XXXXXXXX)
 rsync -a --exclude /node_modules --exclude /dist --exclude /.wrangler --exclude /.git "$APP_DIR/" "$release/"
 install -o root -g root -m 0750 "$APP_DIR/selfhost/backup.sh" /usr/local/lib/ardelva/backup.sh
 install -o root -g root -m 0750 "$APP_DIR/selfhost/restore.sh" /usr/local/lib/ardelva/restore.sh
+install -d -o root -g root -m 0750 /usr/local/lib/ardelva/analytics
+install -o root -g root -m 0750 "$APP_DIR/selfhost/analytics/verify.py" /usr/local/lib/ardelva/analytics/verify.py
 APP_DIR="$release"
 chown -R ardelva:ardelva "$APP_DIR"
 

@@ -15,11 +15,12 @@ export interface SessionInfo {
   expires?: number;
   timeZone: string | null;
   tools: string[];
+  capabilities?: string[];
 }
 
 export interface Profile { sub: string; email: string | null; name: string | null; emailVerified?: boolean }
 
-type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; expires: number | null; tools: string | null; time_zone: string | null };
+type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; expires: number | null; tools: string | null; time_zone: string | null; capabilities: string | null };
 
 export const isTestSession = (id: string) => id.startsWith("TEST-");
 const TEST_HOURS = new Set([1, 24, 168, 720]);
@@ -39,23 +40,23 @@ export class Sessions {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, platform TEXT NOT NULL, name TEXT NOT NULL,
-        created INTEGER NOT NULL, last_seen INTEGER NOT NULL, tools TEXT, time_zone TEXT, parent TEXT, expires INTEGER
+        created INTEGER NOT NULL, last_seen INTEGER NOT NULL, tools TEXT, time_zone TEXT, parent TEXT, expires INTEGER, capabilities TEXT
       );
       CREATE TABLE IF NOT EXISTS auth_codes (
-        id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, challenge TEXT NOT NULL, name TEXT NOT NULL, expires INTEGER NOT NULL
+        id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, challenge TEXT NOT NULL, name TEXT NOT NULL, expires INTEGER NOT NULL, platform TEXT NOT NULL DEFAULT 'ios'
       );
       CREATE TABLE IF NOT EXISTS handoffs (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, parent TEXT NOT NULL, path TEXT NOT NULL, expires INTEGER NOT NULL
       );
     `);
     // 从 App 跳过来的网页会话记下 App 的会话：App 退出登录时一起退出
-    addMissingColumns(this.sql, "sessions", ["parent TEXT", "expires INTEGER"]);
+    addMissingColumns(this.sql, "sessions", ["parent TEXT", "expires INTEGER", "capabilities TEXT"]);
+    addMissingColumns(this.sql, "auth_codes", ["platform TEXT NOT NULL DEFAULT 'ios'"]);
   }
 
   async create(platform: string, name: string, parent: string | null = null) {
     const secret = randomToken(32);
     const digest = await sha256(secret);
-    if (Number.isFinite(this.idleMs)) this.sql.exec("DELETE FROM sessions WHERE expires IS NULL AND last_seen < ?", Date.now() - this.idleMs);
     return this.insert(platform,name,parent,secret,digest,null);
   }
 
@@ -83,11 +84,51 @@ export class Sessions {
     return this.sql.exec<{at:number|null}>("SELECT min(expires) AS at FROM sessions").one().at;
   }
 
-  expired(): string[] {
-    return this.sql.exec<{id:string}>("SELECT id FROM sessions WHERE expires<=?",Date.now()).toArray().map(row=>row.id);
+  /** P1-06：返回固定有效期与空闲超时两者中最早的会话到期时间，供 UserAgent 调度 alarm 主动清理僵尸会话与 RTC/WS */
+  nextAnyExpiry(): number | null {
+    const fixed = this.nextExpiry();
+    if (!Number.isFinite(this.idleMs)) return fixed;
+    const minLastSeen = this.sql.exec<{ at: number | null }>(
+      "SELECT min(last_seen) AS at FROM sessions WHERE expires IS NULL",
+    ).one().at;
+    const idleAt = minLastSeen != null ? minLastSeen + this.idleMs : null;
+    if (fixed == null) return idleAt;
+    if (idleAt == null) return fixed;
+    return Math.min(fixed, idleAt);
   }
 
-  /// 校验会话；有效时顺便更新最后活跃时间（最多 5 分钟写一次）
+  /** 固定有效期的已过期会话（如 Demo TEST 令牌） */
+  expired(): string[] {
+    return this.sql.exec<{ id: string }>(
+      "SELECT id FROM sessions WHERE expires IS NOT NULL AND expires <= ?",
+      Date.now(),
+    ).toArray().map(row => row.id);
+  }
+
+  /** 空闲超时的普通会话（由 UserAgent 统一经 revokeSession 清理父子会话、设备、WS 4001 与 Hub/RTC） */
+  idleExpired(): string[] {
+    if (!Number.isFinite(this.idleMs)) return [];
+    return this.sql.exec<{ id: string }>(
+      "SELECT id FROM sessions WHERE expires IS NULL AND last_seen < ?",
+      Date.now() - this.idleMs,
+    ).toArray().map(row => row.id);
+  }
+
+  /** 检查指定会话记录是否存在且已达固定期限或空闲期限（供 UserAgent 在 verify 失败后触发完整撤权） */
+  isExpired(id: string): boolean {
+    if (!id) return false;
+    const r = this.sql.exec<{ last_seen: number; expires: number | null }>(
+      "SELECT last_seen, expires FROM sessions WHERE id = ?",
+      id,
+    ).toArray()[0];
+    if (!r) return false;
+    const now = Date.now();
+    if (r.expires != null && now >= r.expires) return true;
+    if (r.expires == null && Number.isFinite(this.idleMs) && now - r.last_seen > this.idleMs) return true;
+    return false;
+  }
+
+  /// 校验会话；有效时顺便更新最后活跃时间（最多 5 分钟写一次）；过期时不直接绕过 UserAgent 删行
   async verify(id: string, secret: string): Promise<boolean> {
     if (!id || !secret) return false;
     const h = await sha256(secret);
@@ -104,10 +145,12 @@ export class Sessions {
     for (let i = 0; i < Math.min(h.length, c.hash.length); i++) d |= h.charCodeAt(i) ^ c.hash.charCodeAt(i);
     if (d !== 0) return false;
     const now = Date.now();
-    if (c.expires != null && now >= c.expires) return false;
-    if (c.expires == null && now - c.lastSeen > this.idleMs) {
+    if (c.expires != null && now >= c.expires) {
       this.cache.delete(id);
-      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+      return false;
+    }
+    if (c.expires == null && Number.isFinite(this.idleMs) && now - c.lastSeen > this.idleMs) {
+      this.cache.delete(id);
       return false;
     }
     if (now - c.lastSeen > SEEN_WRITE_INTERVAL || (c.expires != null && first)) {
@@ -122,13 +165,60 @@ export class Sessions {
     return r ? toInfo(r) : null;
   }
 
+  /** P0-06 / R3-P0-04：基于服务端持久化的会话（及父级 App 会话）平台返回可信设备类别，移动端与未知平台会话永不可伪造为桌面端 */
+  effectiveClientPlatform(id: string): "mobile" | "desktop" | "web" {
+    if (!id) return "mobile";
+    const row = this.sql.exec<{ platform: string; parent: string | null }>(
+      "SELECT platform, parent FROM sessions WHERE id = ?",
+      id,
+    ).toArray()[0];
+    if (!row) return "mobile";
+    const p = row.platform.toLowerCase();
+    if (p === "ios" || p === "android" || p === "web_mobile") return "mobile";
+    if (p === "mac" || p === "windows") return "desktop";
+    if (p === "web") {
+      if (row.parent) {
+        const parentRow = this.sql.exec<{ platform: string }>(
+          "SELECT platform FROM sessions WHERE id = ?",
+          row.parent,
+        ).toArray()[0];
+        const pp = parentRow?.platform?.toLowerCase() ?? "";
+        if (pp === "ios" || pp === "android" || pp === "web_mobile") return "mobile";
+        if (pp === "mac" || pp === "windows") return "desktop";
+        return "mobile";
+      }
+      return "web";
+    }
+    // 未知/测试平台默认受限（fail-closed）
+    return "mobile";
+  }
+
+  /** NEW-P0-02：同一设备原生 App 会话与其派生的 WebView 会话共享同一个 sessionFamilyId，供原生来电一次性接听票据绑定校验 */
+  sessionFamilyId(id: string): string {
+    if (!id) return "";
+    const row = this.sql.exec<{ parent: string | null }>(
+      "SELECT parent FROM sessions WHERE id = ?",
+      id,
+    ).toArray()[0];
+    return row?.parent || id;
+  }
+
   list(): SessionInfo[] {
-    return this.sql.exec<Row>("SELECT * FROM sessions WHERE expires IS NULL OR expires>? ORDER BY last_seen DESC", Date.now()).toArray().map(toInfo);
+    const now = Date.now();
+    if (Number.isFinite(this.idleMs)) {
+      return this.sql.exec<Row>(
+        "SELECT * FROM sessions WHERE (expires IS NULL AND last_seen >= ?) OR (expires IS NOT NULL AND expires > ?) ORDER BY last_seen DESC",
+        now - this.idleMs,
+        now,
+      ).toArray().map(toInfo);
+    }
+    return this.sql.exec<Row>("SELECT * FROM sessions WHERE expires IS NULL OR expires>? ORDER BY last_seen DESC", now).toArray().map(toInfo);
   }
 
   revoke(id: string): boolean {
     this.cache.delete(id);
     const n = this.sql.exec("DELETE FROM sessions WHERE id = ?", id).rowsWritten;
+    try { this.sql.exec("DELETE FROM devices WHERE session_id = ?", id); } catch {}
     return n > 0;
   }
 
@@ -137,10 +227,14 @@ export class Sessions {
     return this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE parent = ?", id).toArray().map((r) => r.id);
   }
 
-  /// hello 里设备报告的工具和时区
-  setDevice(id: string, tools: ClientToolSpec[] | null, timeZone: string | null) {
-    this.sql.exec("UPDATE sessions SET tools = ?, time_zone = ?, last_seen = ? WHERE id = ?",
-      tools ? JSON.stringify(tools) : null, timeZone, Date.now(), id);
+  /// hello 里设备报告的工具、时区和扩展能力
+  setDevice(id: string, tools: ClientToolSpec[] | null, timeZone: string | null, capabilities?: string[] | null) {
+    this.sql.exec("UPDATE sessions SET tools = ?, time_zone = ?, capabilities = ?, last_seen = ? WHERE id = ?",
+      tools ? JSON.stringify(tools) : null,
+      timeZone,
+      capabilities?.length ? JSON.stringify(capabilities) : null,
+      Date.now(),
+      id);
   }
 
   /// 所有设备能执行的工具，每个工具带上能执行它的设备（最近活跃的在前）。
@@ -203,25 +297,30 @@ export class Sessions {
     return { path: r.path, token };
   }
 
-  // MARK: App（iOS、Mac 录音助手）一次性兑换码（PKCE）
+  // MARK: App（iOS、Mac 录音助手、Windows、Android）一次性兑换码（PKCE）
 
-  async createCode(challenge: string, name: string): Promise<string> {
+  async createCode(challenge: string, name: string, platform: string = "ios"): Promise<string> {
     this.sql.exec("DELETE FROM auth_codes WHERE expires < ?", Date.now());
     const id = crypto.randomUUID().toUpperCase();
     const secret = randomToken(32);
-    this.sql.exec("INSERT INTO auth_codes (id, secret_hash, challenge, name, expires) VALUES (?, ?, ?, ?, ?)",
-      id, await sha256(secret), challenge, name, Date.now() + CODE_TTL);
+    const boundPlatform = ["ios", "mac", "windows", "android"].includes(platform) ? platform : "ios";
+    this.sql.exec("INSERT INTO auth_codes (id, secret_hash, challenge, name, expires, platform) VALUES (?, ?, ?, ?, ?, ?)",
+      id, await sha256(secret), challenge, name, Date.now() + CODE_TTL, boundPlatform);
     return `${this.userId()}~${id}~${secret}`;
   }
 
-  /// 兑换：码只能用一次，过期或 verifier 不对都失败
-  async redeem(id: string, secret: string, challenge: string, name?: string, platform: string = "ios"): Promise<{ token: string } | { error: string }> {
-    const r = this.sql.exec<{ secret_hash: string; challenge: string; name: string; expires: number }>(
-      "SELECT secret_hash, challenge, name, expires FROM auth_codes WHERE id = ?", id).toArray()[0];
+  /// 兑换：码只能用一次，过期、verifier 不对或平台声明与登录授权不一致均失败（R3-P0-04）
+  async redeem(id: string, secret: string, challenge: string, name?: string, platform?: string): Promise<{ token: string } | { error: string }> {
+    const r = this.sql.exec<{ secret_hash: string; challenge: string; name: string; expires: number; platform?: string }>(
+      "SELECT secret_hash, challenge, name, expires, platform FROM auth_codes WHERE id = ?", id).toArray()[0];
     this.sql.exec("DELETE FROM auth_codes WHERE id = ?", id);
     if (!r || r.expires < Date.now()) return { error: "兑换码已失效，请重新登录" };
     if (r.secret_hash !== await sha256(secret) || r.challenge !== challenge) return { error: "兑换码校验失败" };
-    const { token } = await this.create(platform, name || r.name);
+    const boundPlatform = ["ios", "mac", "windows", "android"].includes(r.platform ?? "") ? r.platform! : "ios";
+    if (platform && platform !== boundPlatform) {
+      return { error: "设备平台与登录请求不一致" };
+    }
+    const { token } = await this.create(boundPlatform, name || r.name);
     return { token };
   }
 }
@@ -229,5 +328,18 @@ export class Sessions {
 function toInfo(r: Row): SessionInfo {
   let tools: string[] = [];
   try { tools = r.tools ? (JSON.parse(r.tools) as ClientToolSpec[]).map((t) => t.name) : []; } catch { /* 坏数据 */ }
-  return { id: r.id, platform: r.platform, name: r.name, created: r.created, ...(r.expires == null ? {} : {expires:r.expires}), lastSeen: r.last_seen, timeZone: r.time_zone, tools };
+  let capabilities: string[] | undefined;
+  try {
+    const parsed = r.capabilities ? JSON.parse(r.capabilities) : null;
+    if (Array.isArray(parsed)) {
+      const list = parsed.filter((c): c is string => typeof c === "string" && c.length > 0);
+      if (list.length) capabilities = list;
+    }
+  } catch { /* 坏数据 */ }
+  return {
+    id: r.id, platform: r.platform, name: r.name, created: r.created,
+    ...(r.expires == null ? {} : { expires: r.expires }),
+    lastSeen: r.last_seen, timeZone: r.time_zone, tools,
+    ...(capabilities ? { capabilities } : {}),
+  };
 }

@@ -6,15 +6,18 @@ import { t } from "../lib/i18n";
 
 type State = "idle" | "starting" | "recording" | "transcribing";
 
-export function MicButton({ onText, onPreview, onError, onState, disabled }: {
+export function MicButton({ onText, onPreview, onError, onState, onLevel, disabled }: {
   onPreview: (text: string) => void;
   onText: (text: string) => void;
   onError: (message: string | null) => void;
   /// 录音中返回已录秒数，识别中返回 -1，空闲返回 null（输入框底部显示状态用）
   onState?: (s: number | null) => void;
+  /// 实时音量平滑电平（0...1）
+  onLevel?: (level: number) => void;
   disabled?: boolean;
 }) {
   const [state, setState] = useState<State>("idle");
+  const [level, setLevel] = useState(0);
   const rec = useRef<ReturnType<typeof voiceInput> | null>(null);
   const insert = useRef(onText);
   insert.current = onText;
@@ -27,6 +30,8 @@ export function MicButton({ onText, onPreview, onError, onState, disabled }: {
       const t = setInterval(() => onState?.(Math.floor((Date.now() - started.current) / 1000)), 500);
       return () => clearInterval(t);
     }
+    setLevel(0);
+    onLevel?.(0);
     onState?.(state === "idle" ? null : -1);
   }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -45,7 +50,12 @@ export function MicButton({ onText, onPreview, onError, onState, disabled }: {
     if (rec.current) return;
     onError(null);
     setState("starting");
-    const r = voiceInput({ livePreview: chatPreviewEnabled(), onStopped: () => setState("transcribing") }, {
+    const r = voiceInput({
+      livePreview: chatPreviewEnabled(),
+      draftKey: "chat",
+      onLevel(lvl) { setLevel(lvl); onLevel?.(lvl); },
+      onStopped: () => { setLevel(0); onLevel?.(0); setState("transcribing"); },
+    }, {
       preview: onPreview,
       error: onError,
       result(text) {
@@ -74,7 +84,8 @@ export function MicButton({ onText, onPreview, onError, onState, disabled }: {
   }
   if (state === "recording") {
     return (
-      <button className="circle mic-on" onClick={() => rec.current?.stop()} aria-label={t("停止录音")} title={t("停止并识别（Esc 取消）")}>
+      <button className="circle mic-on" style={{ "--lvl": level } as React.CSSProperties}
+        onClick={() => rec.current?.stop()} aria-label={t("停止录音")} title={t("停止并识别（Esc 取消）")}>
         <Square size={12} fill="currentColor" />
       </button>
     );
@@ -84,6 +95,16 @@ export function MicButton({ onText, onPreview, onError, onState, disabled }: {
       title={t("语音输入")}>
       <Mic size={18} />
     </button>
+  );
+}
+
+/// 克制的 3 柱实时拾音条（纯装饰，不占位、不改变状态文字）
+export function VoiceMeter({ level }: { level: number }) {
+  const clamped = Math.max(0, Math.min(1, level));
+  return (
+    <span className="voice-meter" aria-hidden="true" style={{ "--lvl": clamped } as React.CSSProperties}>
+      <i /><i /><i />
+    </span>
   );
 }
 

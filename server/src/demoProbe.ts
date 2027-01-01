@@ -9,10 +9,11 @@ type ProbeEnv = Pick<Env, "DEMO_PROBE" | "DEMO_REVISION" | "DEMO_SSO">;
 export async function demoProbe(req: Request, env: ProbeEnv, bearer: string, now = Date.now()) {
   if (!env.DEMO_PROBE) return null;
   const url = new URL(req.url);
-  if (url.origin !== "https://demo.ardelva.com" || url.search || req.headers.has("upgrade") ||
+  if (url.origin !== "https://demo.ardelva.com" || req.headers.has("upgrade") ||
       req.headers.has("cookie") || req.headers.has("origin") || req.headers.has("x-ardelva-browser") ||
       req.headers.get("authorization") !== "Bearer " + bearer) return null;
   const memory = /^\/api\/memory\/[a-f0-9]{8}$/.test(url.pathname);
+  if (url.search && !(memory && req.method === "DELETE" && /^\?updated=\d+$/.test(url.search))) return null;
   const allowed = req.method === "GET" && (memory || ["/api/me", "/api/config", "/api/memory"].includes(url.pathname))
     || req.method === "POST" && ["/api/ask", "/api/memory", "/api/memory/search"].includes(url.pathname)
     || req.method === "DELETE" && memory;

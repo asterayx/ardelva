@@ -48,7 +48,13 @@ final class ShareModel {
     let context: NSExtensionContext?
     var loading = true
     var loaded = ItemLoader.Loaded()
-    var action: Action = .summarize { didSet { if action != .ask { prompt = action.prompt } } }
+    // 换成「提问」时清掉上一个动作预填的话（「请翻译这些内容。」之类），用户自己写的留着
+    var action: Action = .summarize {
+        didSet {
+            if action != .ask { prompt = action.prompt }
+            else if Action.allCases.contains(where: { $0.prompt == prompt.trimmingCharacters(in: .whitespacesAndNewlines) }) { prompt = "" }
+        }
+    }
     var prompt = Action.summarize.prompt
     var answer = ""
     var running = false
@@ -75,6 +81,20 @@ final class ShareModel {
             if let pageText { s += "\n<page>\n\(TextUtil.truncate(pageText, max: 60_000))\n</page>" }
         }
         if !loaded.text.isEmpty { s += "\n\n<shared_text>\n\(loaded.text)\n</shared_text>" }
+        return s
+    }
+
+    /// 发到 App 的问题：会作为用户的消息显示在对话里，写成人看的样子（不带 <shared_text> 这类标记）。
+    /// 从 Safari 分享网页时附带的文字是网页标题，和网址写在一起
+    private func appPrompt() -> String {
+        var s = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { s = Action.summarize.prompt }
+        let text = loaded.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isTitle = loaded.url != nil && !text.isEmpty && !text.contains("\n") && text.count <= 200
+        if let u = loaded.url { s += "\n\n网页：" + (isTitle ? "\(text) " : "") + u.absoluteString }
+        if !text.isEmpty, !isTitle {
+            s += "\n\n" + text.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+        }
         return s
     }
 
@@ -124,7 +144,7 @@ final class ShareModel {
     /// 交给主 App：写入共享收件箱，发一条通知，点开即可继续
     func sendToApp() {
         do {
-            var p = fullPrompt(pageText: nil)
+            var p = appPrompt()
             // 在 App 里可以用工具，待办直接加到提醒事项
             if action == .todo { p = p.replacingOccurrences(of: Action.todo.prompt, with: "请从这些内容中提取待办事项和时间节点，并加到我的提醒事项里。") }
             try Inbox.put(InboxItem(prompt: p, attachments: loaded.attachments))

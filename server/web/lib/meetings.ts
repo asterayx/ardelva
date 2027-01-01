@@ -6,10 +6,15 @@
 import { create } from "zustand";
 import { recordings, type RecordingKey, type Segment } from "./recordingStore";
 import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers } from "./api";
-import { PcmCapture, speechAudio } from "./speechstream";
+import { PcmCapture, createSpeechAudioContext, speechAudio } from "./speechstream";
 import { LiveCaptions } from "./meetingCaptions";
 import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
-import { t } from "./i18n";
+import { meetingNoteContent, type MeetingInfo } from "../../src/meetings/transcript";
+import { existsIn, localName } from "../../src/notes/lang";
+import { NotesAPI, safeFileName, useNotes, type NoteMeta } from "./notes";
+import { lang, t } from "./i18n";
+import { canShellSystemAudio, onShellAudio, onShellAudioEnded, registerShellBusyProvider, shellRecording, shellSystemAudio, syncShellBusy } from "./shell";
+import { toast } from "../ui/common";
 
 export interface Meeting {
   id: string;
@@ -20,6 +25,7 @@ export interface Meeting {
   notePath: string | null;
   transcriptId: string;
   transcriptPath: string | null;
+  local?: boolean;
   chunks: { pending: number; done: number; failed: number; recordedMs: number; retryable?: number };
   /// 这个会议显示不显示实时字幕：null 跟着设置
   captions?: boolean | null;
@@ -32,6 +38,13 @@ export interface Meeting {
 export interface MeetingInput {
   eventKey?: string | null;
   noteId?: string | null;
+  notePath?: string | null;
+  local?: boolean;
+  localNoteId?: string | null;
+  replaceLocalNoteId?: string;
+  localNotePath?: string | null;
+  transcriptNoteId?: string | null;
+  transcriptPath?: string | null;
   title?: string | null;
   start?: number | null;
   end?: number | null;
@@ -49,14 +62,137 @@ const qs = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]
 
 export type EnhancedNote = { content: string; noteId: string; path: string; baseRev: number; sourceHash?: string };
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const meetingFileName = (title: string) => safeFileName(title.replace(/(\d{1,2}):(\d{2})/g, "$1.$2"));
+
+function freeLocalPath(folder: string, stem: string, taken: Set<string>): string {
+  const prefix = folder ? `${folder}/` : "";
+  let candidate = `${prefix}${stem}.md`;
+  for (let i = 2; taken.has(candidate.toLowerCase()); i++) candidate = `${prefix}${stem} ${i}.md`;
+  return candidate;
+}
+
+async function prepareLocalMeetingInput(input: MeetingInput): Promise<{ payload: MeetingInput; createdLocalNoteId?: string }> {
+  if (!useNotes.getState().loaded) await useNotes.getState().refresh().catch(() => undefined);
+  const notesMap = useNotes.getState().notes;
+  const allNotes = Object.values(notesMap).filter((n) => !n.deleted);
+
+  let previous: Meeting | undefined;
+  if (input.eventKey) {
+    previous = (await MeetingsAPI.list()).find((m) => m.eventKey === input.eventKey);
+    if (previous) {
+      try {
+        const {note} = await NotesAPI.read(previous.noteId);
+        return { payload: {...input, local:true, noteId:note.id, localNoteId:note.id, localNotePath:note.path} };
+      } catch (e) {
+        if (!(e instanceof APIError && e.status === 404)) throw e;
+      }
+    }
+  }
+
+  // 已有本机笔记（例如从会议模板新建后点「开始录音」）
+  if (input.noteId) {
+    let localNote: NoteMeta | undefined = notesMap[input.noteId];
+    if (!localNote) {
+      localNote = (await NotesAPI.read(input.noteId)).note;
+    }
+    return {
+      payload: {
+        ...input,
+        local: true,
+        noteId: localNote.id,
+        localNoteId: localNote.id,
+        localNotePath: localNote.path,
+      },
+    };
+  }
+
+  // 日历日程或「临时会议」：先在本机库创建会议笔记，再把真实 noteId 和 path 交给 /api/meetings
+  const when = Number.isFinite(Number(input.start)) && input.start ? Number(input.start) : Date.now();
+  const dt = new Date(when);
+  const date = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const startHm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  const endDt = Number.isFinite(Number(input.end)) && input.end ? new Date(Number(input.end)) : null;
+  const endHm = endDt ? `${pad2(endDt.getHours())}:${pad2(endDt.getMinutes())}` : null;
+  const time = input.start && !input.allDay ? `${startHm}${endHm ? `–${endHm}` : ""}` : null;
+  const noteLang = lang === "en" ? "en" : "zh";
+  const title = (input.title ?? "").trim().slice(0, 120) || (noteLang === "en" ? `Meeting ${startHm}` : `会议 ${startHm}`);
+
+  const paths = allNotes.map((n) => n.path);
+  const taken = new Set(paths.map((p) => p.toLowerCase()));
+  const folder = localName("meetings", noteLang, existsIn(paths));
+  const trDir = localName("transcripts", noteLang, existsIn(paths), folder);
+  const safeTitle = meetingFileName(title);
+  const notePath = freeLocalPath(folder, `${date} ${safeTitle}`, taken);
+  const trPath = previous?.transcriptPath || freeLocalPath(`${folder}/${trDir}`, `${date} ${safeTitle} · ${noteLang === "en" ? "Transcript" : "转写"}`, taken);
+  const attendees = (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50);
+  const info: MeetingInfo = {
+    title,
+    date,
+    time,
+    event: input.eventKey ? title : null,
+    calendar: input.calendar?.trim() || null,
+    location: input.location?.trim() || null,
+    attendees,
+  };
+  const content = meetingNoteContent(info, trPath.replace(/\.md$/i, ""), noteLang);
+  const saved = await NotesAPI.save({ path: notePath, baseRev: 0, content, strictRev:true });
+  return {
+    createdLocalNoteId: saved.note.id,
+    payload: {
+      ...input,
+      title,
+      local: true,
+      replaceLocalNoteId: previous?.noteId,
+      noteId: saved.note.id,
+      localNoteId: saved.note.id,
+      localNotePath: saved.note.path,
+      transcriptPath: trPath,
+    },
+  };
+}
+
+/// 本机知识库模式：把服务端转写缓冲（GET /meetings/:id/transcript）同步到本机知识库的转写笔记，返回该本机笔记
+const transcriptWrites = new Map<string, Promise<NoteMeta | null>>();
+export async function syncLocalTranscript(meeting: Meeting, restore = false): Promise<NoteMeta | null> {
+  const library = auth.localLibraryId;
+  if (!library) return null;
+  const key = library + ":" + meeting.id;
+  const work = (transcriptWrites.get(key) ?? Promise.resolve()).catch(() => null).then(async () => {
+    if (library !== auth.localLibraryId) return null;
+    const r = await MeetingsAPI.transcript(meeting.id);
+    const path = (r.transcriptPath ?? meeting.transcriptPath ?? "").trim();
+    if (!path || library !== auth.localLibraryId) return null;
+    const result = await api<{note:NoteMeta; localEdits?:boolean}>("POST", "/notes/_transcript", {
+      meeting:meeting.id, id:r.transcriptId, path, content:r.transcript, ...(restore ? { restore: true } : {}),
+    });
+    if (library !== auth.localLibraryId) return null;
+    useNotes.getState().apply([result.note]);
+    if (result.localEdits) toast(t("已保留本机编辑的转写稿，未写入新转写。"), undefined, {error:true});
+    return result.note;
+  });
+  transcriptWrites.set(key, work);
+  try { return await work; }
+  finally { if (transcriptWrites.get(key) === work) transcriptWrites.delete(key); }
+}
+
 export const MeetingsAPI = {
   list: () => api<{ meetings: Meeting[] }>("GET", "/meetings").then((r) => r.meetings),
   open: async (input: MeetingInput) => {
-    const r = await api<{ meeting: Meeting; created: boolean }>("POST", "/meetings", input);
-    void useMeetings.getState().refresh();
-    return r;
+    const prepared = auth.localLibrary ? await prepareLocalMeetingInput(input) : { payload: input };
+    try {
+      const r = await api<{ meeting: Meeting; created: boolean }>("POST", "/meetings", prepared.payload);
+      void useMeetings.getState().refresh();
+      return r;
+    } catch (e) {
+      if (prepared.createdLocalNoteId) {
+        await NotesAPI.remove({ id: prepared.createdLocalNoteId }, 1).catch(() => undefined);
+      }
+      throw e;
+    }
   },
   get: (id: string) => api<{ meeting: Meeting }>("GET", `/meetings/${id}`).then((r) => r.meeting),
+  transcript: (id: string) => api<{ transcript: string; transcriptId: string; transcriptPath: string | null }>("GET", `/meetings/${id}/transcript`),
   chunk: (id: string, p: { session: string; track: Track; seq: number; at: number; start: number; duration: number }, audio: Blob) =>
     api<{ status: string }>("POST", `/meetings/${id}/chunks?${qs(p)}`, audio, { signal: AbortSignal.timeout(90_000), headers: { "content-type": audio.type || "audio/wav" } }),
   importText: (id: string, text: string) => api<{ lines: number }>("POST", `/meetings/${id}/import`, { text }),
@@ -122,15 +258,22 @@ interface RecorderState {
   /// 实时字幕开着没有、识别出的错（给用户看）
   captionsOn: boolean;
   captionError: string | null;
-  start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean }) => Promise<void>;
+  start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean; call?: { mic: MediaStream; others: MediaStream } }) => Promise<void>;
   /// 录音中途打开、关掉实时字幕
   setCaptions: (on: boolean) => void;
-  stop: () => Promise<void>;
+  stop: (targetMeetingId?: string) => Promise<void>;
 }
+
+type PcmSource = (onPcm: (pcm: Int16Array) => void) => () => void;
+
+const streamSource = (c: AudioContext, stream: MediaStream): PcmSource => (onPcm) => {
+  const cap = new PcmCapture(c, stream, onPcm);
+  return () => cap.stop();
+};
 
 /// 一路声音：取 PCM、每帧看音量决定在哪里切（SpeechCutter），切下的一段交给 emit
 class TrackRecorder {
-  private cap: PcmCapture | null = null;
+  private stopSource: (() => void) | null = null;
   private cutter = new SpeechCutter();
   private chunks: Int16Array[] = [];
   private samples = 0;
@@ -139,13 +282,13 @@ class TrackRecorder {
   private rest = new Int16Array(0);
   seq = 0;
 
-  constructor(private ctx: AudioContext, private stream: MediaStream, readonly track: Track,
+  constructor(private source: PcmSource, readonly track: Track,
     private emit: (chunks: Int16Array[], at: number, duration: number, seq: number, peak: number) => void,
     private onLevel?: (level: number) => void) {}
 
   start() {
     this.segAt = Date.now();
-    this.cap = new PcmCapture(this.ctx, this.stream, (pcm) => this.push(pcm));
+    this.stopSource = this.source((pcm) => this.push(pcm));
   }
 
   private push(pcm: Int16Array) {
@@ -182,8 +325,8 @@ class TrackRecorder {
   }
 
   stop() {
-    this.cap?.stop();
-    this.cap = null;
+    this.stopSource?.();
+    this.stopSource = null;
     if (this.rest.length) { this.add(this.rest); this.rest = new Int16Array(0); }
     this.flush();
   }
@@ -198,7 +341,11 @@ function concat(a: Int16Array, b: Int16Array): Int16Array {
 
 let streams: MediaStream[] = [];
 let tracks: TrackRecorder[] = [];
+let nativeSystemAudio = false;
+let stopNativeAudioEnded: (() => void) | null = null;
 let starting = false;
+let startingMeetingId: string | null = null;
+let captureGeneration = 0;
 let ctx: AudioContext | null = null;
 let captions: LiveCaptions | null = null;
 /// 字幕旁听的声音（两轨时是混在一起的）
@@ -213,7 +360,7 @@ onSessionEnd(async () => {
   await useRecorder.getState().stop();
   const pending = await Promise.allSettled(queue.map(p => p.ready));
   if (pending.some(p => p.status === "rejected" || p.value)) {
-    window.alert(t("录音未能全部保存，请检查浏览器存储空间。"));
+    toast(t("录音未能全部保存，请检查浏览器存储空间。"), undefined, { error: true });
   }
   window.removeEventListener("beforeunload", warnUnload);
 });
@@ -236,11 +383,14 @@ export const useRecorder = create<RecorderState>((set, get) => ({
 
   start: async (m, withSystem, opts) => {
     if (ending || get().meetingId || starting) return;
+    const gen = ++captureGeneration;
     starting = true;
+    startingMeetingId = m.id;
     try {
-      await startRecording(m, withSystem, opts?.captions ?? false);
+      await startRecording(m, withSystem, opts?.captions ?? false, gen, opts?.call);
     } finally {
       starting = false;
+      if (startingMeetingId === m.id) startingMeetingId = null;
     }
   },
 
@@ -249,8 +399,17 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     if (on) startCaptions(); else stopCaptions();
   },
 
-  stop: async () => {
-    if (!get().meetingId) return;
+  stop: async (targetMeetingId?: string) => {
+    if (targetMeetingId) {
+      // P0-08：若目标会议仍在异步申请麦克风权限阶段，立即递增代数取消尚未落地的采集，且绝不误停其他会议的录音
+      if (starting && startingMeetingId === targetMeetingId) {
+        captureGeneration++;
+      }
+      if (get().meetingId !== targetMeetingId) return;
+    } else {
+      captureGeneration++;
+      if (!get().meetingId) return;
+    }
     // 停止采集会同步登记尾段，排队中的编码和重传继续使用原会话。
     stopCapture();
     set({ meetingId: null, level: 0, mixed: false, caption: "", captionLive: "", captionsOn: false, captionError: null });
@@ -280,6 +439,13 @@ function stopCaptions() {
 }
 
 function stopCapture() {
+  shellRecording(false);
+  stopNativeAudioEnded?.();
+  stopNativeAudioEnded = null;
+  if (nativeSystemAudio) {
+    nativeSystemAudio = false;
+    void shellSystemAudio(false).catch(() => undefined);
+  }
   captions?.stop();
   captions = null;
   captionSource = null;
@@ -290,36 +456,54 @@ function stopCapture() {
   if (ctx) { void ctx.close(); ctx = null; }
 }
 
-async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean) {
+/// call：团队通话里的两路声音（lib/callAudio.ts），不另外打开麦克风
+async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean, gen: number, call?: { mic: MediaStream; others: MediaStream }) {
   const set = useRecorder.setState;
   set({ error: null });
-  if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
+  if ((!call && !navigator.mediaDevices?.getUserMedia) || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
   let mic: MediaStream;
   try {
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    mic = call?.mic ?? await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (e) {
     const name = (e as DOMException)?.name;
     if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
     if (name === "NotFoundError") throw new Error(t("没有找到麦克风"));
     throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
   }
-  let sys: MediaStream | null = null;
+  if (ending || gen !== captureGeneration) {
+    mic.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  let sys: MediaStream | null = call?.others ?? null;
+  let useNativeSystem = false;
   let warning: string | null = null;
-  if (withSystem) {
-    try {
-      sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include" } as DisplayMediaStreamOptions);
-    } catch {
-      mic.getTracks().forEach((t) => t.stop());
-      throw new Error(t("没有共享会议声音（取消了共享）"));
-    }
-    // 共享里没有声音（共享了窗口或整个屏幕，或者没勾「分享标签页音频」）：不停下，只录麦克风，同时提示
-    if (!sys.getAudioTracks().length) {
-      sys.getTracks().forEach((t) => t.stop());
-      sys = null;
-      warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
+  if (withSystem && !sys) {
+    if (canShellSystemAudio()) {
+      try {
+        useNativeSystem = await shellSystemAudio(true);
+      } catch {
+        warning = t("无法直接采集系统音频，这次只录麦克风：请确认电脑已有默认音频输出设备。");
+      }
+    } else {
+      try {
+        sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include" } as DisplayMediaStreamOptions);
+      } catch {
+        mic.getTracks().forEach((t) => t.stop());
+        throw new Error(t("没有共享会议声音（取消了共享）"));
+      }
+      // 共享里没有声音（共享了窗口或整个屏幕，或者没勾「分享标签页音频」）：不停下，只录麦克风，同时提示
+      if (!sys.getAudioTracks().length) {
+        sys.getTracks().forEach((t) => t.stop());
+        sys = null;
+        const isWin = typeof window !== "undefined" && (window.ardelvaShell?.platform === "windows" || /Windows/i.test(navigator.userAgent));
+        warning = isWin
+          ? t("共享里没有声音，这次只录麦克风：要同时录下会议声音，请共享整个屏幕并勾选底部的「分享系统音频」。")
+          : t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
+      }
     }
   }
-  if (ending) {
+  if (ending || gen !== captureGeneration) {
+    if (useNativeSystem) void shellSystemAudio(false).catch(() => undefined);
     for (const track of [...mic.getTracks(), ...(sys?.getTracks() ?? [])]) track.stop();
     return;
   }
@@ -331,13 +515,16 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
     enqueue({ session, start: sessionStart, meetingId: m.id, track, seq, at, duration, chunks });
   };
   try {
-    ctx = new AudioContext();
+    ctx = createSpeechAudioContext();
     const c = ctx;
     const level = (v: number) => set({ level: v });
     const sysAudio = sys ? new MediaStream(sys.getAudioTracks()) : null;
     tracks = sysAudio
-      ? [new TrackRecorder(c, mic, "me", emit("me"), level), new TrackRecorder(c, sysAudio, "others", emit("others"))]
-      : [new TrackRecorder(c, mic, "room", emit("room"), level)];
+      ? [new TrackRecorder(streamSource(c, mic), "me", emit("me"), level), new TrackRecorder(streamSource(c, sysAudio), "others", emit("others"))]
+      : useNativeSystem
+        ? [new TrackRecorder(streamSource(c, mic), "me", emit("me"), level), new TrackRecorder(onShellAudio, "others", emit("others"))]
+        : [new TrackRecorder(streamSource(c, mic), "room", emit("room"), level)];
+    nativeSystemAudio = useNativeSystem;
     tracks.forEach((t) => t.start());
     // 实时字幕：两轨时把两路声音混在一起送（录音中途也可以打开、关掉）
     captionSource = mic;
@@ -348,6 +535,14 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
         c.createMediaStreamSource(sysAudio).connect(dest);
         captionSource = dest.stream;
       } catch { /* 混不了就只听麦克风 */ }
+    }
+    if (useNativeSystem) {
+      stopNativeAudioEnded = onShellAudioEnded(() => {
+        if (ctx !== c) return;
+        tracks.find(t => t.track === "others")?.stop();
+        nativeSystemAudio = false;
+        set({ mixed: false });
+      });
     }
     // 停止共享（浏览器的「停止共享」按钮）：只停对方那一轨
     sys?.getAudioTracks()[0]?.addEventListener("ended", () => {
@@ -360,7 +555,8 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       void useRecorder.getState().stop();
       set({ error: t("麦克风断开了，录音已停止") });
     });
-    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning, caption: "", captionLive: "", captionsOn: false, captionError: null });
+    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!(sys || useNativeSystem), level: 0, error: warning, caption: "", captionLive: "", captionsOn: false, captionError: null });
+    shellRecording(true, m.title);
     if (showCaptions) startCaptions();
     window.addEventListener("beforeunload", warnUnload);
   } catch (error) {
@@ -479,6 +675,12 @@ async function pump() {
 }
 
 if (typeof window !== "undefined") window.addEventListener("online", () => { for (const p of queue) p.notBefore = 0; void pump(); });
+
+registerShellBusyProvider("recording", () => {
+  const s = useRecorder.getState();
+  return s.meetingId || s.queued > 0 ? t("当前正在会议录音或上传音频分段") : null;
+});
+useRecorder.subscribe(() => syncShellBusy());
 
 /// 0:03:12
 export function elapsed(ms: number): string {

@@ -4,6 +4,8 @@
 
 **和云端版是同一份代码、同一份构建产物**：`npm run build` 生成的 `dist/` 原样在本机运行，只是运行环境不同。私有化部署不需要改任何代码，也没有单独维护的分支。
 
+私有化无容器模式可选启用[分析型表格](../../docs/architecture/analytical-tables.md)。需要 Python 3.11+，快照与其他数据一起保存在 state 中。
+
 ## 怎么做到的
 
 云端版和私有化版的完整架构（含架构图）见 [docs/architecture](../../docs/architecture/README.md)。
@@ -74,8 +76,8 @@ docker compose logs ardelva | grep 访问令牌   # 第一次启动生成的访�
 - **代码沙盒**：Ardelva 通过挂进去的 `/var/run/docker.sock` 在宿主机的 Docker 里构建沙盒镜像、启动沙盒容器（第一次要几分钟），停止时一起删掉。不要沙盒就去掉 `compose.yaml` 里挂 docker.sock 的那一行。挂 docker.sock 等同于给容器 root 权限，机器最好只跑 Ardelva。
 - **ARM 服务器和 Apple 芯片的 Mac**：沙盒镜像默认按宿主机 Docker 的架构构建，ARM 上原生运行 arm64，不用模拟（`SANDBOX_PLATFORM` 可以指定 `linux/amd64` 或 `linux/arm64`）。Cloudflare 只发布 x86 的 `sandbox-shim`，arm64 镜像第一次构建时从同一版本的源码编译，要多几分钟。云端版仍然是 x86。`install.sh` 装的也一样。
 - **网络**：用 `network_mode: host`，因为 Ardelva 要从 `127.0.0.1` 连沙盒容器映射出来的端口。默认只监听 `127.0.0.1`。
-- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。
-- **构建镜像**：`docker build -f selfhost/Dockerfile -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。
+- **配置和升级**：应用配置在数据目录的 `ardelva.env`，改完 `docker compose restart ardelva`。升级：更新代码后 `docker compose up -d --build`。备份：停掉后打包整个数据目录（含 `ardelva.env` 里的 `MASTER_KEY`）。恢复：把 `state/` 和 `ardelva.env` 一起放回数据目录再启动；只有 `state/` 没有 `ardelva.env` 时容器拒绝启动（新生成的 `MASTER_KEY` 解不开已保存的 API Key）。日志里出现「数据目录是空的，按第一次启动初始化」说明挂载的不是恢复的目录：macOS 上的 colima、Docker Desktop 默认只共享用户主目录，放在 `/tmp` 等位置的目录在容器里是空的。
+- **构建镜像**：`docker build -f selfhost/Dockerfile --build-arg BUILD_HASH=$(git rev-parse HEAD) -t ardelva-server .`（在 `server/` 目录，或 `npm run selfhost:image`；`BUILD_HASH` 是网页和 App 里显示的服务器版本，不给就显示「—」），可以推到自己的镜像仓库，在别的机器上用 `.env` 的 `ARDELVA_IMAGE` 拉取。
 - **测试**：`npm run selfhost:image && npm run test:selfhost` 用这个镜像跑私有化部署的端到端测试（Linux，需要 Docker）。
 
 ## 登录方式
@@ -191,7 +193,7 @@ sudo -u ardelva env DATA_DIR=/var/lib/ardelva PORT=8787 node selfhost/check.mjs 
 | 数据 | 估算（按一个重度用户每个工作日 20 轮对话、3 个附件） | 说明 |
 |---|---|---|
 | 对话（含工具结果） | 每轮 5～50 KB，一年约 50～150 MB | 网页读取的结果每段最多 1.8 万字，占大头 |
-| 附件 | 每个约 1～3 MB，一年约 1 GB | 原文件 + 提取的文字 + 扫描页图片，最大 30 MB；删除对话时一起删 |
+| 附件 | 每个约 1～3 MB，一年约 1 GB | 原文件 + 提取的文字 + 扫描页图片，最大 50 MiB；删除对话时一起删 |
 | 生成的文件、笔记图片、导出的 PDF | 一年约 50～200 MB | |
 | 记忆 | 一年约 10～30 MB | 每条带一个 1024 维向量（4 KB） |
 | 笔记 | 文字很小 | 每篇保留最近 50 个版本（全文），常改的长笔记会多一些 |
@@ -256,6 +258,7 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 ## 已知限制
 
 - **默认的免费网页搜索会访问外部服务**：每个账号预置了 Exa、Parallel 的免 Key 搜索 MCP，用户没有配置搜索服务时，搜索词会发到 `mcp.exa.ai` / `search.parallel.ai`。要让数据不出域，在 `ardelva.env` 里设置 `DEFAULT_SEARCH_MCP=off`（已有账号里的这两项也会移除），需要搜索时让用户添加自建 SearXNG 等搜索服务。
+- **读 X（Twitter）帖子默认不走外部接口**：云端版用 FxEmbed 的公共接口读 x.com 的帖子和长文；私有化部署不带这一项，x.com 的地址和别的网页一样直接抓（通常拿不到正文）。需要时在 `ardelva.env` 里设置 `X_POST_API`（公共接口或自建的 FxEmbed），助理只把帖子编号发过去。
 
 - **iPhone 推送通知**：需要 App 所属开发者账号的 APNs 密钥。私有化部署默认没有推送；App 打开时照常收到结果。
 - **从云端迁移数据**：目前不提供云端到私有化的数据迁移，私有化部署从空数据开始（模型服务商、外部服务等配置可以在 iPhone 上重新同步上去）。

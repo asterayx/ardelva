@@ -73,7 +73,7 @@ enum NotesRoute: Hashable {
     case skills
 }
 
-/// 知识库导航栈里的各个页面（知识库首页和计划页共用）
+/// 知识库导航栈里的各个页面（知识库和计划页共用）
 struct NotesRouteView: View {
     let route: NotesRoute
     @Binding var path: [NotesRoute]
@@ -92,7 +92,7 @@ struct NotesRouteView: View {
             }
         case .agenda: MeetingAgendaView(path: $path)
         case .tables(let start):
-            TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
+            TablesView(start: start, onLeave: { path.removeAll() }).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
         case .templates: TemplatesManagerView(open: { path.append(.note($0)) })
         case .skills: SkillsSettingsView().navigationTitle(String(localized: "技能"))
         }
@@ -107,6 +107,8 @@ struct NotesHomeView: View {
     /// 宽屏（iPad、Mac，左边有侧栏）从侧栏、链接打开的笔记直接换掉导航栈最底下这一页：不经过文件夹列表、
     /// 没有推入动画（Mac 上把 [A] 换成 [B] 导航栈有时不跳，先退回再进又会闪一下列表）。返回靠侧栏
     @State private var root: String?
+    /// 这一页正露在外面（手机上切到别的底部图标时还留着，但不算）
+    @State private var visible = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -128,7 +130,7 @@ struct NotesHomeView: View {
         .onChange(of: notes.openPath, initial: true) {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
-            workspace?.current = .home
+            workspace?.current = .root
             // 上一个附件的系统预览还开着：先关掉，不然盖住要打开的这一篇
             notes.previewRequest = nil
             notes.closePreviews &+= 1
@@ -147,7 +149,7 @@ struct NotesHomeView: View {
                     root = nil
                     if let workspace {
                         // 宽屏（iPad、Mac）：右边直接换成这个文件夹，不往导航栈里推
-                        workspace.current = dir.isEmpty ? .home : .personal(dir)
+                        workspace.current = .personalFolder(dir)
                         path = []
                     } else {
                         path = dir.isEmpty ? [] : [.folder(dir)]
@@ -160,13 +162,17 @@ struct NotesHomeView: View {
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) { root = p; path = [] }
-            } else {
-                path = [.note(p)]
+            } else if path.last != .note(p) || notes.pendingJump[p] != nil {
+                // 正停在这一篇（从别的页面切回来）：保持原样，返回还能回到上一篇。
+                // 这一页还没露面（刚启动、从别的页面过来）：直接就是这篇笔记，不先画一遍列表再滑进来
+                var t = Transaction()
+                t.disablesAnimations = !visible
+                withTransaction(t) { path = [.note(p)] }
             }
         }
         // iPad 侧栏点「知识库」：回到最外层
         .onChange(of: notes.showRoot, initial: true) {
-            if notes.showRoot { workspace?.current = .home; root = nil; path = []; notes.showRoot = false }
+            if notes.showRoot { workspace?.current = .root; root = nil; path = []; notes.showRoot = false }
         }
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）；最底下那篇被删了、移走了就回到文件夹列表
         .onChange(of: notes.items) {
@@ -174,9 +180,20 @@ struct NotesHomeView: View {
             // 改名、移动了：跟到新位置；真的删掉了才回到列表
             if let r = root, !notes.exists(r) { root = notes.currentPath(r) }
         }
-        .onAppear { rescheduleReminders() }
+        .onDisappear { visible = false }
+        .onAppear {
+            visible = true
+            rescheduleReminders()
+            // 切到别的页面期间没了的笔记（没写字的空笔记离开时自动删掉）：回来时不再停在上面
+            if path.contains(where: gone) { path.removeAll(where: gone) }
+        }
         // 上次没传完的会议录音接着传
         .task { MeetingUploader.shared.kick() }
+    }
+
+    private func gone(_ r: NotesRoute) -> Bool {
+        if case .note(let p) = r { return !notes.exists(p) && notes.currentPath(p) == nil }
+        return false
     }
 
     @ViewBuilder private var rootView: some View {
@@ -184,8 +201,8 @@ struct NotesHomeView: View {
             // 不用 .id(root) 重建：同一个笔记页、同一个编辑器原地换内容，不闪
             NoteDetailView(path: root, nav: $path, switchTo: root)
         } else {
-            switch workspace?.current ?? .home {
-            case .home: NotesFolderView(folder: "", path: $path)
+            switch workspace?.current ?? .root {
+            case .root: NotesFolderView(folder: "", path: $path)
             case .personal(let folder): NotesFolderView(folder: folder, path: $path).id(folder)
             case .room(let id, let folder): LibraryRoomPane(id: id, folder: folder).id([id, folder])
             case .network(let location, let title):
@@ -240,7 +257,7 @@ struct NotesFolderView: View {
     @State private var mobileCatalog = LibraryCatalog()
     private var catalog: LibraryCatalog { workspace?.catalog ?? mobileCatalog }
     private var selectedOrg: String? {
-        guard folder.isEmpty, workspace == nil || workspace?.current == .home else { return nil }
+        guard folder.isEmpty else { return nil }
         return catalog.selected(notes.library)?.id
     }
     struct NamePrompt: Identifiable {
@@ -282,6 +299,9 @@ struct NotesFolderView: View {
                 Task { await mobileCatalog.load(cloud.api, preferred: notes.library.organization) }
             }
         }
+        .onChange(of: workspace?.request) { _, place in
+            if place == .root { query = "" }
+        }
         .phoneSearchable(text: $query, prompt: "搜索笔记")
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
         .mainMenuButton(title: String(localized: "知识库"), folder.isEmpty)
@@ -294,10 +314,20 @@ struct NotesFolderView: View {
             if notes.isSyncing && !folder.isEmpty {
                 ToolbarSpinner()
             }
-            // 和网页一样：「新建页面」直接点，其余收进「⋯」
+            // 同手机网页：资料首页右上角一键打开今日手帐（iPad、Mac 在侧栏里）
+            if folder.isEmpty && UIDevice.current.userInterfaceIdiom == .phone {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: openDaily) { Image(systemName: "calendar") }
+                        .accessibilityLabel("今日手帐")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { pickTemplate = true } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("新建页面")
+                Menu {
+                    Button("新建页面", systemImage: "doc.badge.plus") { pickTemplate = true }
+                    Button("新建表格", systemImage: "tablecells") { path.append(.tables(TablesView.createPath)) }
+                } label: { Image(systemName: "plus") }
+                .menuOrder(.fixed)
+                .accessibilityLabel("新建")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -610,72 +640,76 @@ struct NotesFolderView: View {
     }
 
     @ViewBuilder private func libraryContents(_ workspace: LibraryWorkspace) -> some View {
-        let home = workspace.current == .home
-        if home {
-            LibraryOverview()
-                .listRowSeparator(.hidden)
-        } else {
+        if !folder.isEmpty {
             Button {
-                workspace.request = folder.isEmpty ? .home : .personal(NotePaths.parent(folder))
+                workspace.request = workspace.current.parent(in: catalog.rooms)
             } label: {
-                Label(folder.isEmpty ? String(localized: "知识库首页") : String(localized: "个人知识库") + " / " + folder,
-                      systemImage: "chevron.left")
+                Label(String(localized: "个人知识库") + " / " + folder, systemImage: "chevron.left")
                     .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    .lineLimit(1).truncationMode(.middle)
             }
             .listRowSeparator(.hidden)
         }
-        if selectedOrg != nil {
-            if catalog.org != selectedOrg && !catalog.failed.contains("") { ProgressView() }
-            else if catalog.org == selectedOrg && catalog.rooms.isEmpty { Text("暂无可访问的空间") }
+        let awaitingMembership = folder.isEmpty && cloud.api != nil && catalog.awaitingMembership(for: notes.library)
+        if awaitingMembership || selectedOrg != nil {
+            if catalog.failed.contains("") {
+                Button("重试") { Task { await catalog.load(cloud.api, preferred: notes.library.organization) } }
+            } else if awaitingMembership || catalog.org != selectedOrg {
+                ProgressView()
+            } else if catalog.rooms.isEmpty {
+                Text("暂无可访问的空间")
+            } else {
+                LibraryFileHeader(enterprise: true)
+                LibraryRoomRows(rooms: LibraryRoom.children(of: nil, in: catalog.rooms))
+            }
         } else if folder.isEmpty && sideTab == "tags" {
             PersonalLibraryTags(open: open) { item in
                 row(item, depth: 0).contextMenu { itemMenu(item) }
             }
         } else if folder.isEmpty && sideTab == "tables" {
             LibraryTables { path.append(.tables($0)) }
-        } else if home {
-            NewPageSuggestionsSection(onOpen: open)
-            let recent = recentItems
-            if !recent.isEmpty {
-                Section("最近打开") {
-                    ForEach(recent) { item in
-                        row(item, depth: 0).contextMenu { itemMenu(item) }
-                    }
-                }
-            }
         } else {
+            if folder.isEmpty { NewPageSuggestionsSection(onOpen: open) }
             let special = notes.specialKeys(NoteTemplates.settings(store.settings))
             let items = notes.children(of: folder).filter { !notes.isSpecial($0.path, keys: special) }
-            ForEach(items.filter(\.isReadme)) { item in
-                row(item, depth: 0).contextMenu { itemMenu(item) }
-            }
-            let folders = items.filter(\.isDir)
-            if !folders.isEmpty {
-                LibraryGrid {
-                    ForEach(folders) { item in
-                        LibraryTile(name: item.name, symbol: "folder", place: .personal(item.path))
-                            .contextMenu {
-                                if notes.cloudAPI != nil {
-                                    Button("图标…", systemImage: "face.smiling") { folderIconFor = item.path }
-                                }
-                                itemMenu(item)
-                            }
-                    }
+            if items.isEmpty {
+                Text("还没有笔记").foregroundStyle(Theme.secondaryInk)
+            } else {
+                let sort = workspace.fileSort
+                let folders = sort.ordered(items.filter(\.isDir), modified: { $0.modified }, size: { _ in nil })
+                let files = sort.ordered(items.filter { !$0.isDir && !$0.isReadme }, modified: { $0.modified }, size: { $0.size })
+                LibraryFileHeader()
+                ForEach(items.filter(\.isReadme) + folders + files) { item in
+                    personalFileRow(item, workspace: workspace)
                 }
             }
-            ForEach(items.filter { !$0.isDir && !$0.isReadme }) { item in
-                row(item, depth: 0).contextMenu { itemMenu(item) }
-            }
-            if items.isEmpty { Text("还没有笔记").foregroundStyle(Theme.secondaryInk) }
         }
     }
 
-    private var recentItems: [NotesStore.Item] {
-        let paths = notes.recent.prefix(12)
-        let lookup = Set(paths)
-        let items = Dictionary(notes.items.filter { $0.isMarkdown && lookup.contains($0.path) }
-            .map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        return paths.compactMap { items[$0] }
+    private func personalFileRow(_ item: NotesStore.Item, workspace: LibraryWorkspace) -> some View {
+        let symbol = item.isDir ? "folder.fill" : item.isMarkdown ? "doc.text" :
+            WebPreview.isWebFile(item.path) ? "globe" : NotePaths.isImage(item.path) ? "photo" : "paperclip"
+        return Button {
+            if item.isDir { workspace.request = .personal(item.path) }
+            else if item.isMarkdown { open(item.path) }
+            else { openAttachment(item) }
+        } label: {
+            LibraryFileRow(name: item.displayName, symbol: symbol,
+                           icon: item.isDir ? notes.folderIcon(item.path) : notes.icon(item),
+                           modified: item.modified == .distantPast ? nil : item.modified,
+                           size: item.isDir ? nil : item.size,
+                           suggestion: item.isMarkdown && NoteSuggestionStore.shared.count(forPath: item.path) > 0)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            if !item.isDir && !item.isMarkdown { moreButton(item) }
+        }
+        .contextMenu {
+            if item.isDir, notes.cloudAPI != nil {
+                Button("图标…", systemImage: "face.smiling") { folderIconFor = item.path }
+            }
+            itemMenu(item)
+        }
     }
 
     /// 一项的操作：长按菜单和附件行右边的「⋯」共用
@@ -795,7 +829,7 @@ struct NotesFolderView: View {
         } else if WebPreview.isWebFile(it.path) {
             // 网页 / SVG：在 App 里打开（脚本能运行），长按可以分享
             HStack {
-                Button { openWeb(it) } label: {
+                Button { openAttachment(it) } label: {
                     Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
                 }
@@ -807,10 +841,7 @@ struct NotesFolderView: View {
         } else {
             // 其他附件（图片、PDF、Office、音频、视频…）：点了用系统预览，「⋯」里可以分享
             HStack {
-                Button {
-                    if NotePaths.isDocument(it.path) { path.append(.network(NotePaths.documentScreen(it.path), it.name)) }
-                    else { previewFile = notes.url(it.path) }
-                } label: {
+                Button { openAttachment(it) } label: {
                     Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                         .appFont(.body).foregroundStyle(Theme.secondaryInk)
                         .lineLimit(1).truncationMode(.tail)
@@ -841,8 +872,16 @@ struct NotesFolderView: View {
 
     private func open(_ p: String) { path.append(.note(p)) }
 
-    private func openWeb(_ it: NotesStore.Item) {
-        if let page = WebPreview.page(forFile: notes.url(it.path)) { webPage = NoteDetailView.WebPage(html: page, title: it.name) }
+    private func openAttachment(_ item: NotesStore.Item) {
+        if WebPreview.isWebFile(item.path) {
+            if let page = WebPreview.page(forFile: notes.url(item.path)) {
+                webPage = NoteDetailView.WebPage(html: page, title: item.name)
+            }
+        } else if NotePaths.isDocument(item.path) {
+            path.append(.network(NotePaths.documentScreen(item.path), item.name))
+        } else {
+            previewFile = notes.url(item.path)
+        }
     }
 
     private func openDaily() {
@@ -1616,6 +1655,7 @@ struct NoteDetailView: View {
         }
         .onDisappear {
             stopInspirationJob()
+            editorActions.editor?.leave()
             save()
             if !detached && notes.visiblePath == path { notes.visiblePath = nil }
             if !detached { notes.leave(path) }

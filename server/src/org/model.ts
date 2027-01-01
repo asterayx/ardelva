@@ -1,6 +1,14 @@
 // 组织的数据结构（服务端和网页共用，不能依赖 Workers 运行时类型）。设计见 docs/architecture/organizations.md
 import type { CustomToolDef, MCPServer, Provider, ServiceConfig } from "../protocol";
 
+export const KNOWLEDGE_ID = "o-ardelvaknowledge0001";
+// Keep the deployed ID so old invitations, memberships and space IDs stay valid.
+export const COMMUNITY_NAME = "Ardelva Community";
+export const communityRoles = ["chat","embedding","rerank","speech","search","extract"] as const;
+export type CommunityRole = typeof communityRoles[number];
+export type CommunityModes = Record<CommunityRole,"server"|"custom"|"off">;
+export type CommunityState = { modes: CommunityModes; names: Partial<Record<CommunityRole,string>>; custom: Partial<Record<CommunityRole,string>>; blocked: CommunityRole[] };
+export const KNOWLEDGE_NAME = "Ardelva Knowledge";
 export const MAX_MEMBERS = 200;
 export type OrgRole = "owner" | "admin" | "member";
 export const ORG_ROLES: OrgRole[] = ["owner", "admin", "member"];
@@ -59,6 +67,7 @@ export interface OrgInfo {
   memberCount: number;
   /// 是不是部署时设置的默认组织（DEFAULT_ORG）：所有能登录的人自动加入，不能删除，成员不能自己退出
   isDefault: boolean;
+  canConfigureIdentity?: boolean;
 }
 
 export interface OrgMember {
@@ -134,4 +143,17 @@ export interface CenterReport {
   month:string; active:number; shares:number; files:number; pending:number; comments:number;
   overdue:number; quota:number; used:number;
   health:{model:string;attempts:number;failed:number;completed:number;ms:number}[];
+}
+
+export type OrgProvider = "google" | "logto";
+export interface OrgLogin {
+  kind: OrgProvider;
+  clientId: string;
+  issuer: string;
+  domain: string;
+}
+export interface OrgLoginSettings {
+  providers: OrgLogin[];
+  revision: string;
+  issuers: string[];
 }

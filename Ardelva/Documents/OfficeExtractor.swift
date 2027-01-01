@@ -232,8 +232,8 @@ enum OfficeExtractor {
     private static func sheetRows(_ xml: Data, shared: [String], dateStyles: Set<Int>) -> [[String]] {
         var rows: [[String]] = []
         var cells: [Int: String] = [:]
-        var ref = "", type = "", style = 0, value = ""
-        var inValue = false, nextCol = 1
+        var ref = "", type = "", style = 0, value = "", formula = ""
+        var inValue = false, inFormula = false, nextCol = 1
 
         XMLWalker.walk(xml, start: { name, attrs in
             switch name {
@@ -243,16 +243,22 @@ enum OfficeExtractor {
                 type = attrs["t"] ?? ""
                 style = Int(attrs["s"] ?? "") ?? 0
                 value = ""
+                formula = ""
             case "v", "t": inValue = true
+            case "f": inFormula = true
             default: break
             }
         }, end: { name in
             switch name {
             case "v", "t": inValue = false
+            case "f": inFormula = false
             case "c":
                 let col = columnIndex(ref) ?? nextCol
                 nextCol = col + 1
-                let text = cellText(value, type: type, isDate: dateStyles.contains(style), shared: shared)
+                // 只有公式、没存算好的值：给出公式本身（与服务器 office.ts 一致）
+                var text = cellText(value, type: type, isDate: dateStyles.contains(style), shared: shared)
+                let f = formula.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty && !f.isEmpty { text = "=" + f }
                 if !text.isEmpty { cells[col] = text }
             case "row":
                 if let maxCol = cells.keys.max() {
@@ -263,7 +269,7 @@ enum OfficeExtractor {
             default: break
             }
         }, text: { s in
-            if inValue { value += s }
+            if inValue { value += s } else if inFormula { formula += s }
         })
         while let last = rows.last, last.isEmpty { rows.removeLast() }
         return rows

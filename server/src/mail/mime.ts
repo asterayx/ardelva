@@ -5,6 +5,22 @@ import { htmlToText } from "../tools/util";
 
 export interface Address { name: string; email: string }
 
+export interface DeliveryStatusRecipient {
+  action?: string;
+  status?: string;
+  finalRecipient?: string;
+  diagnosticCode?: string;
+}
+
+export interface DeliveryStatusInfo {
+  action?: string;
+  status?: string;
+  finalRecipient?: string;
+  originalMessageId?: string;
+  diagnosticCode?: string;
+  recipients?: DeliveryStatusRecipient[];
+}
+
 export interface ParsedMail {
   messageId: string | null;
   inReplyTo: string | null;
@@ -22,6 +38,8 @@ export interface ParsedMail {
   text: string;
   attachments: string[];
   headers: Map<string, string[]>;
+  /// RFC 3464 结构化投递状态通知（message/delivery-status + text/rfc822-headers）
+  dsn?: DeliveryStatusInfo;
 }
 
 /// 字节 → 字符串（未知字符集按 UTF-8，再不行按 latin1）
@@ -191,23 +209,79 @@ function partBytes(body: string, cte: string | null): Uint8Array {
   return bytesOf(body);
 }
 
-interface Walk { plain: string[]; html: string[]; attachments: string[] }
+interface Walk {
+  plain: string[];
+  html: string[];
+  attachments: string[];
+  dsn?: DeliveryStatusInfo;
+}
 
-function walk(raw: string, w: Walk, depth = 0) {
+function parseDsnFields(raw: string, out: DeliveryStatusInfo) {
+  const blocks = raw.split(/\r?\n\r?\n/);
+  for (const blk of blocks) {
+    if (!blk.trim()) continue;
+    const { headers } = splitHeaders(blk + "\r\n\r\n");
+    const action = h1(headers, "action")?.trim().toLowerCase();
+    const status = h1(headers, "status")?.trim();
+    const recip = h1(headers, "final-recipient") ?? h1(headers, "original-recipient");
+    const diag = h1(headers, "diagnostic-code")?.trim();
+    const origId = msgIds(h1(headers, "original-message-id") ?? h1(headers, "message-id"))[0];
+    const recipEmail = recip
+      ? /(?:rfc822\s*;\s*)?([a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@(?:[a-z0-9-]+\.)+[a-z]{2,63})/i.exec(recip)?.[1]?.toLowerCase()
+      : undefined;
+    if (action && !out.action) out.action = action;
+    if (status && !out.status) out.status = status;
+    if (diag && !out.diagnosticCode) out.diagnosticCode = diag;
+    if (origId && !out.originalMessageId) out.originalMessageId = origId;
+    if (recipEmail && !out.finalRecipient) out.finalRecipient = recipEmail;
+    if (recipEmail || status || action) {
+      out.recipients = out.recipients ?? [];
+      out.recipients.push({
+        ...(action ? { action } : {}),
+        ...(status ? { status } : {}),
+        ...(recipEmail ? { finalRecipient: recipEmail } : {}),
+        ...(diag ? { diagnosticCode: diag } : {}),
+      });
+    }
+  }
+}
+
+function walk(raw: string, w: Walk, depth = 0, inReport = false) {
   const { headers, body } = splitHeaders(raw);
   const ct = parseParams(h1(headers, "content-type") ?? "text/plain");
   const disp = parseParams(h1(headers, "content-disposition"));
   const name = disp.params.filename ?? ct.params.name;
   if (ct.value.startsWith("multipart/") && ct.params.boundary && depth < 8) {
+    const isReport = inReport || ct.value === "multipart/report";
     const b = "--" + ct.params.boundary;
     const segs = body.split(new RegExp(`(?:^|\\r?\\n)${b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:--)?[ \\t]*(?=\\r?\\n|$)`));
     for (const s of segs.slice(1)) {
       const part = s.replace(/^\r?\n/, "");
-      if (part.trim()) walk(part, w, depth + 1);
+      if (part.trim()) walk(part, w, depth + 1, isReport);
     }
     return;
   }
-  if (ct.value === "message/rfc822" && depth < 8) { walk(body, w, depth + 1); return; }
+  if (ct.value === "message/delivery-status") {
+    const decoded = decodeBytes(partBytes(body, h1(headers, "content-transfer-encoding")), ct.params.charset);
+    w.dsn = w.dsn ?? {};
+    parseDsnFields(decoded, w.dsn);
+    return;
+  }
+  if (ct.value === "text/rfc822-headers" || (ct.value === "message/rfc822" && depth < 8)) {
+    const decoded = decodeBytes(partBytes(body, h1(headers, "content-transfer-encoding")), ct.params.charset);
+    if (inReport || ct.value === "text/rfc822-headers") {
+      const inner = splitHeaders(decoded);
+      const innerId = msgIds(h1(inner.headers, "message-id"))[0];
+      if (innerId) {
+        w.dsn = w.dsn ?? {};
+        if (!w.dsn.originalMessageId) w.dsn.originalMessageId = innerId;
+      }
+      if (ct.value === "message/rfc822") walk(decoded, w, depth + 1, inReport);
+    } else if (name) {
+      w.attachments.push(name);
+    }
+    return;
+  }
   if (disp.value === "attachment" || (name && !ct.value.startsWith("text/"))) {
     if (name) w.attachments.push(name);
     return;
@@ -227,6 +301,7 @@ export function parseMail(raw: string): ParsedMail {
   const text = w.plain.join("\n\n").trim() || htmlToText(w.html.join("\n"));
   const date = g("date") ? Date.parse(g("date")!.replace(/\s*\([^)]*\)\s*$/, "")) : NaN;
   const prec = (g("precedence") ?? "").toLowerCase();
+  const hasDsnStatus = !!(w.dsn && (w.dsn.action || w.dsn.status || w.dsn.finalRecipient || w.dsn.recipients?.length));
   return {
     messageId: msgIds(g("message-id"))[0] ?? null,
     inReplyTo: msgIds(g("in-reply-to"))[0] ?? null,
@@ -243,6 +318,7 @@ export function parseMail(raw: string): ParsedMail {
     text: cleanText(text, /^(fwd?|fw|转发)\s*[:：]/i.test(subject)),
     attachments: w.attachments,
     headers,
+    ...(hasDsnStatus ? { dsn: w.dsn } : {}),
   };
 }
 

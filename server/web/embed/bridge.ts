@@ -44,6 +44,8 @@ export function interceptLinks() {
     const href = a.getAttribute("href") ?? "";
     // [[笔记]] 链接由 Markdown 里的点击处理交给 App（MarkdownHost.openNote）
     if (href.startsWith("#note=")) return;
+    // 指向对话里某个文件的链接同样（MarkdownFiles.open）
+    if (href.startsWith("#file=")) return;
     post("link", { href });
   }, true);
 }

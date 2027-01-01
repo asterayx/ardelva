@@ -4,9 +4,9 @@ import { accountKey } from "./account";
 import { create } from "zustand";
 
 export type Section = "conv" | "notes";
-/// 侧栏顶上的三块（同 Claude 桌面版左上角的几个图标）：下面的列表跟着换
-export type Mode = "notes" | "chats" | "plan";
-export const MODES: Mode[] = ["notes", "chats", "plan"];
+/// 侧栏顶上的四块（资料 / 助理 / 团队 / 计划）：下面的列表跟着换
+export type Mode = "notes" | "chats" | "team" | "plan";
+export const MODES: Mode[] = ["notes", "chats", "team", "plan"];
 const MODE = "ardelva.sidebar.mode";
 const LAST_HREF = "ardelva.sidebar.lastHref";
 const RECENT = "ardelva.sidebar.recent";
@@ -22,6 +22,7 @@ export const clampWidth = (w: number) => Math.round(Math.min(MAX_WIDTH, Math.max
 export function modeOf(path: string): Mode | null {
   if (/^\/(notes|tables|templates|skills|spaces)(\/|$)/.test(path)) return "notes";
   if (path === "/" || path === "/chat" || path === "/chats" || path.startsWith("/c/")) return "chats";
+  if (/^\/(team|org|join)(\/|$)/.test(path)) return "team";
   if (/^\/(plan|calendar)(\/|$)/.test(path)) return "plan";
   return null;
 }
@@ -45,7 +46,7 @@ interface SidebarState {
   /// 每块上次停在的地址：点顶上的图标回到那里
   lastHref: Partial<Record<Mode, string>>;
   /// 地址变了：记下它属于的那块和停在哪
-  visit(path: string): void;
+  visit(path: string, opts?: { skipLast?: boolean }): void;
   /// 侧栏切到某一组的列表（例如在文件树里定位文件夹时切到知识库）
   expand(s: Section): void;
   recentOpen: boolean;
@@ -66,12 +67,12 @@ export const useSidebar = create<SidebarState>((set, get) => ({
     set({ mode });
   },
   lastHref: {},
-  visit(path) {
+  visit(path, opts) {
     const m = modeOf(path);
     // 「/」只是打开网页时的跳板（马上换成对话或今日手帐），不记
     if (!m || path === "/") return;
     get().setMode(m);
-    if (get().lastHref[m] === path) return;
+    if (opts?.skipLast || get().lastHref[m] === path) return;
     const lastHref = { ...get().lastHref, [m]: path };
     write(accountKey(LAST_HREF), lastHref);
     set({ lastHref });

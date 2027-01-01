@@ -10,6 +10,7 @@ import { NotesService, type NotesDeps } from "../src/notes/index";
 import { ZipWriter } from "../src/export/zip";
 import { makeFile } from "../src/export";
 import { processAttachment } from "../src/attach";
+import { NoteError } from "../src/notes/errors";
 import { truncate } from "../src/tool";
 import { makePDF } from "./fixtures.mjs";
 import { fakeSql } from "./memory-helpers";
@@ -1064,6 +1065,83 @@ test("存为笔记：工具结果上的文件算到这一轮的回答；助理�
   assert.equal(s.changes(0).changes.filter((n) => n.path.startsWith("附件/")).length, 1);
 });
 
+test("助理保存 X 链接译文：单独的 Markdown 文件直接成为笔记，随对话保存时嵌入可编辑的笔记", async () => {
+  const content = "# 译文\n\n[原文](https://x.com/example/status/123)\n\n第一段。\n";
+  const data = new TextEncoder().encode(content);
+  const file = { id: "F", filename: "译文.md", size: data.length, remoteKey: "u/U/files/F/译文.md" };
+  const conv = {
+    conv: { id: "C", title: "译文" },
+    messages: [
+      { id: "U", role: "user", text: "翻译 https://x.com/example/status/123", createdAt: 1 },
+      { id: "T", role: "tool", text: "已生成译文", files: [file], createdAt: 2 },
+      { id: "A", role: "assistant", text: "翻译好了", createdAt: 3 },
+    ],
+  };
+  const { s, b, indexed } = service({ conversation: (() => conv) as never });
+  await b.bucket.put(file.remoteKey, data);
+  const create = s.tools().find((t) => t.name === "note_create")!;
+  await create.run!({ path: "翻译/X 帖子.md", content: "![[译文.md]]" }, { convId: "C" } as never);
+  assert.equal(s.read({ path: "翻译/X 帖子.md" }).content, content);
+  assert.equal(s.changes(0).changes.length, 1);
+
+  const chat = await s.fromChat({ convId: "C", messageIds: ["A"], title: "译文" }, null);
+  const [link] = parseLinks(s.read({ id: chat.note.id }).content!);
+  assert.ok(link.embed && link.target.endsWith("译文.md"));
+  const note = s.linkedEntry(link.target, chat.note.path)!;
+  assert.equal(note.kind, "md");
+  assert.equal(note.content, content);
+  assert.deepEqual(await s.chatFilesToNotes("C", "A", null), ["译文.md"]);
+  const mixed = await s.embedChatFiles("原文和译文\n![[译文.md#译文|中文]]", { convId: "C" });
+  const [embedded] = parseLinks(mixed);
+  assert.equal(s.linkedEntry(embedded.target)?.id, note.id);
+  assert.equal(embedded.heading, "译文");
+  assert.equal(embedded.alias, "中文");
+  await s.flushIndex();
+  assert.ok(indexed.includes(note.id));
+  assert.equal(s.changes(0).changes.length, 3);
+});
+
+test("网页单独存 Markdown 文件：原文新建或追加，不能读取其他用户的文件", async () => {
+  const { s, b, events } = service();
+  const content = "---\ntitle: 原标题\n---\n\n# 译文\n\n正文\n";
+  const key = "u/U/files/F/译文.md";
+  const other = "u/OTHER/files/F/译文.md";
+  for (const k of [key, other]) await b.bucket.put(k, new TextEncoder().encode(content));
+  const clip = (markdownKey: string, appendTo?: string) => {
+    const url = new URL("http://x/api/notes/clip");
+    const body = JSON.stringify({ markdownKey, title: "译文", folder: "收藏", appendTo });
+    return s.handleHTTP(new Request(url, { method: "POST", body }), ["notes", "clip"], url, "网页");
+  };
+  assert.equal((await clip(other)).status, 404);
+  assert.equal((await clip(key)).status, 200);
+  assert.equal(s.read({ path: "收藏/译文.md" }).content, content);
+  assert.equal(s.changes(0).changes.length, 1);
+  assert.equal(events.at(-1), s.seq());
+  await s.saveMd({ path: "摘录.md", content: "已有内容" }, null);
+  assert.equal((await clip(key, "摘录.md")).status, 200);
+  const appended = s.read({ path: "摘录.md" }).content!;
+  assert.ok(appended.startsWith("已有内容") && appended.includes(content));
+  assert.equal(s.changes(0).changes.length, 2);
+  const local = await s.clip({ markdown: content, verbatim: true, title: "本机保存" }, null);
+  assert.equal(s.read({ id: local.note.id }).content, content);
+});
+
+test("Markdown 附件按笔记名避让重名、保留扩展名，不复用旧的 .md.txt", async () => {
+  const { s, events } = service();
+  const data = new TextEncoder().encode("# 新译文");
+  await s.saveBlob("附件/译文.md.txt", data, "text/plain", null);
+  await s.saveMd({ path: "文档/译文.md", content: "原有笔记" }, null);
+  const name = await s.storeAttachment(data, "译文.MD", "text/plain", null);
+  assert.equal(name, "译文 2.md");
+  assert.equal(s.read({ path: "文档/译文.md" }).content, "原有笔记");
+  assert.equal(s.read({ path: "附件/译文 2.md" }).content, "# 新译文");
+  assert.equal(events.at(-1), s.seq());
+  assert.equal(await s.storeAttachment(data, "别名.markdown", "text/markdown", null), name);
+  const long = await s.storeAttachment(new TextEncoder().encode("# 长标题"), "长".repeat(100) + ".markdown", "text/markdown", null);
+  assert.ok(long.endsWith(".md"));
+  assert.equal(s.linkedEntry(long)?.content, "# 长标题");
+});
+
 test("单独存一段：附件起不重复的名字、同样内容复用；clip 新建或追加", async () => {
   const { s } = service({ conversation: (() => ({ conv: { id: "C3", title: "做图" }, messages: [] })) as never });
   const enc = (t: string) => new TextEncoder().encode(t);
@@ -1071,7 +1149,7 @@ test("单独存一段：附件起不重复的名字、同样内容复用；clip 
   const b = await s.storeAttachment(enc("<svg/>"), "别名.svg", "image/svg+xml", null);
   const c = await s.storeAttachment(enc("<svg><g/></svg>"), "图.svg", "image/svg+xml", null);
   assert.deepEqual([a, b, c], ["图.svg", "图.svg", "图 2.svg"]);
-  assert.equal(await s.storeAttachment(enc("# x"), "说明.md", "text/markdown", null), "说明.md.txt");
+  assert.equal(await s.storeAttachment(enc("# x"), "说明.md", "text/markdown", null), "说明.md");
   const r = await s.clip({ convId: "C3", title: "柱状图", markdown: "![[图 预览.png]]\n\n📎 [[图.svg]]" }, null);
   assert.equal(r.note.path, "AI 对话/柱状图.md");
   const md = s.read({ path: r.note.path }).content ?? "";
@@ -1458,14 +1536,19 @@ test("搜索、待办、页面索引只读命中或改过的笔记正文", async
   assert.equal(s.pageIndex().find((p) => p.path === "b.md")!.type, "项目");
   const reads: string[] = [];
   const exec = sql.exec.bind(sql);
-  sql.exec = ((q: string, ...args: unknown[]) => { if (/SELECT \* FROM notes WHERE deleted = 0 AND id IN/.test(q)) reads.push(...(args as string[])); return exec(q, ...args); }) as typeof sql.exec;
+  sql.exec = ((q: string, ...args: unknown[]) => { if (/SELECT (?:\*|id, rev, hash, content) FROM notes WHERE deleted = 0 AND id IN/.test(q)) reads.push(...(args as string[])); return exec(q, ...args); }) as typeof sql.exec;
   assert.equal(s.allTasks().length, 2);
   assert.equal(s.pageIndex().length, 3);
   assert.deepEqual(reads, []);
-  // 改了一篇：只重读这一篇，结果跟着变
+  // 改了一篇：保存时已同步刷新 note_derived 与缓存，汇总待办无需再次读正文，结果跟着变
   const a = s.read({ path: "a.md" });
   await s.saveMd({ path: "a.md", baseRev: a.note.rev, content: "Apple\n- [ ] 买梨" }, null);
   assert.deepEqual(s.allTasks().map((t) => t.text).sort(), ["买梨", "吃香蕉"]);
+  assert.deepEqual(reads, []);
+  // 若某篇派生行缺失/失效，重建时仍只读这一篇正文
+  exec("DELETE FROM note_derived WHERE note_id = ?", a.note.id);
+  const { s: cold } = service({}, sql);
+  assert.deepEqual(cold.allTasks().map((t) => t.text).sort(), ["买梨", "吃香蕉"]);
   assert.deepEqual(reads, [a.note.id]);
   // 删掉的笔记不再出现
   await s.remove({ path: "b.md" });
@@ -1493,6 +1576,13 @@ test("文档摘要：只引用真实页，移动后复用，版本变化拒绝�
   assert.deepEqual(await s.documentBrief(id,hash,false,false),brief);
   assert.equal(calls,1);
   await assert.rejects(s.documentBrief(id,"old",false,false),/文件已更新/);
+});
+
+test("文档摘要：解析不了时把原因和状态码交给客户端，不当成服务器故障",async()=>{
+  const {s}=documentService();
+  const n=await s.saveBlob("待整理/坏的.pptx",new TextEncoder().encode("not a zip"),"application/vnd.openxmlformats-officedocument.presentationml.presentation",null);
+  await assert.rejects(s.documentBrief(n.id,n.hash,false,false),
+    (e:unknown)=>e instanceof NoteError && e.status===422 && /无法读取「坏的\.pptx」/.test(e.message));
 });
 
 test("PPTX 无模型时使用分页摘录，多个目录匹配不能自动移动",async()=>{
@@ -1642,3 +1732,29 @@ test("用户亲手保存时告诉记忆服务改了什么：改前是用户改�
   assert.ok(conflict.conflict);
   assert.equal(edits.length, m);
 });
+
+test("单标签页草稿携带原 client 恢复保存不产生冲突副本，不同标签页改同一段仍判冲突", async () => {
+  const { s } = service();
+  const put = async (body: unknown) => {
+    const url = new URL("https://device.invalid/notes/file");
+    const res = await s.handleHTTP(new Request(url, { method: "PUT", body: JSON.stringify(body) }), ["notes", "file"], url, "device", "device");
+    return res.json() as Promise<{ note: { id: string; rev: number }; content?: string; conflict?: { path: string } }>;
+  };
+  const path = "文档/CX204D.md";
+  const r1 = await put({ path, baseRev: 0, content: "# 标题\n\n今天，通过数台主机组网", client: "tabA" });
+  const { id } = r1.note;
+  // 上一次异步保存已在本地落库（rev 2），草稿仍停留在 baseRev=1 但保留了原 client=tabA
+  const r2 = await put({ id, path, baseRev: 1, content: "# 标题\n\n今天，通过数台主机组网，在企业环境中运行", client: "tabA" });
+  assert.equal(r2.note.rev, 2);
+  assert.ok(!r2.conflict);
+  // 刷新后携带草稿里记录的原 client=tabA 和旧 baseRev=1 继续保存：同端线性续写，不应产生冲突副本
+  const r3 = await put({ id, path, baseRev: 1, content: "# 标题\n\n今天，通过数台主机组网，在企业环境中运行开源模型，大家", client: "tabA" });
+  assert.ok(!r3.conflict, "携带原标签页 client 恢复草稿不应产生冲突副本");
+  assert.equal(r3.note.rev, 3);
+  assert.equal(s.read({ id }).content, "# 标题\n\n今天，通过数台主机组网，在企业环境中运行开源模型，大家");
+  // 另一个不同标签页（tabB）拿旧 baseRev=1 改同一段：仍应判冲突并另存副本
+  const r4 = await put({ id, path, baseRev: 1, content: "# 标题\n\n今天，完全不同的另一段修改", client: "tabB" });
+  assert.ok(r4.conflict, "不同标签页并发改同一段仍须生成冲突副本");
+  assert.match(r4.conflict!.path, /冲突副本 device/);
+});
+

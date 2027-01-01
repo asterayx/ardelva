@@ -8,17 +8,21 @@ import type { NoteMeta } from "../../src/notes/types";
 import { sqlAdapter } from "./device";
 
 type Row = { id:string; path:string; kind:string; size:number; hash:string; rev:number; blob_key:string|null; icon:string|null };
-type File = { source?:Row; body?:string; blob?:Blob; hash:string; dir:boolean };
+/// remote：大附件只登记、不下载，内容留在服务器（blob_key 用 remote/ 开头，读的时候向服务器要）
+type File = { source?:Row; body?:string; blob?:Blob; remote?:true; hash:string; dir:boolean };
+export const isRemoteKey=(key:unknown)=>typeof key==="string" && key.startsWith("remote/");
 type Remote = (path:string,init:RequestInit)=>Promise<Response>;
 
 export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
-  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void) {
+  readBlob:(key:string)=>Promise<Blob>, writes:Map<string,unknown>, client:string, allowMassDelete:boolean,restoreMissing:boolean,received:()=>void,filesLater=false,laterBudget?:number,remoteOver=Infinity) {
   const sql = sqlAdapter(db);
   const before = sql.exec("SELECT id,path,kind,hash,size,rev,blob_key,icon FROM notes WHERE deleted=0").toArray() as Row[];
   const files = new Map<string,File>(before.map(r => [r.path,{source:r,hash:r.hash,dir:r.kind==="dir"}]));
   const deleted = new Set<string>();
   let prefsChanged=false;
   const meta = new Map<string,NoteMeta>();
+  // 上一轮先没下载的附件：清单里已经确认过的那一版，下载时按它核对
+  for (const f of Object.values(state.later??{})) meta.set(f.path,f as NoteMeta);
   const content = (f:File) => f.body ?? (f.source ? sql.exec("SELECT content FROM notes WHERE id=?",f.source.id).one().content as string : null);
   const blob = async (f:File) => f.blob ?? await readBlob(f.source!.blob_key!);
   const disk:SyncFiles = {
@@ -52,6 +56,13 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
       const body = await blob(files.get(req.from)!);
       response = await remote(req.path,{method:"PUT",body,headers:{"content-type":body.type||req.contentType}});
     } else if (req.kind==="download") {
+      const m=meta.get(req.to);
+      if (m && (m.size??0)>remoteOver) {
+        // 大附件不下载：登记成服务器上的文件，打开时再取
+        files.set(req.to,{dir:false,remote:true,hash:m.hash});
+        received();
+        return {status:200,written:true};
+      }
       response = await remote(req.path,{method:"GET"});
       if (response.ok) {
         const body = await response.blob();
@@ -94,7 +105,7 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     }
     return {status:response.status,body};
   }
-  const sync = runSync(disk,{state:restoreMissing?forgetMissing(disk,state):state,allowMassDelete});
+  const sync = runSync(disk,{state:restoreMissing?forgetMissing(disk,state):state,allowMassDelete,filesLater,laterBudget});
   let step = sync.next();
   while (!step.done) step=sync.next(await request(step.value));
   const done=step.value;
@@ -155,18 +166,22 @@ export async function syncDocuments(db:Database, state:SyncState, remote:Remote,
     const text=e.kind==="md"?content(f):null;
     if (text!==null && await sha256Hex(text)!==e.hash) throw Error("笔记内容校验失败");
     const info=meta.get(e.path);
-    const key=e.kind==="file"?"device/"+e.id+"/"+e.hash:null;
-    if (key && old?.blob_key!==key) writes.set(key,await blob(f));
+    const remoteFile=f.remote || !f.blob && isRemoteKey(f.source?.blob_key);
+    const key=e.kind!=="file"?null:(remoteFile?"remote/":"device/")+e.id+"/"+e.hash;
+    if (key && old?.blob_key!==key && !remoteFile) writes.set(key,await blob(f));
     if (old?.blob_key && old.blob_key!==key) writes.set(old.blob_key,null);
     const now=info?.mtime ?? Date.now();
     const rev=Math.max(e.rev,Number(sql.exec("SELECT rev FROM notes WHERE id=?",e.id).toArray()[0]?.rev??0)+1);
+    const prevClient = old && old.hash === e.hash
+      ? (sql.exec("SELECT client FROM note_revs WHERE note_id=? AND rev=?", e.id, old.rev).toArray()[0]?.client ?? null)
+      : null;
     const size=info?.size ?? f.source?.size ?? 0;
     db.run(`INSERT OR REPLACE INTO notes(id,path,path_key,kind,rev,seq,content,blob_key,size,hash,mtime,created,deleted,title,tags,links,icon,derived)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)`,[e.id,e.path,pathKey(e.path),e.kind,rev,++seq,text,key,size,e.hash,now,now,
       text===null?baseName(e.path):noteTitle(text,e.path),JSON.stringify(parseTags(text??"")),
       JSON.stringify([...new Set(parseLinks(text??"").map(l=>linkKey(l.target)).filter(Boolean))]),e.icon??null,JSON.stringify(derivedFields(text??""))]);
     if (text!==null) {
-      db.run("INSERT OR REPLACE INTO note_revs(note_id,rev,content,hash,mtime) VALUES(?,?,?,?,?)",[e.id,rev,text,e.hash,now]);
+      db.run("INSERT OR REPLACE INTO note_revs(note_id,rev,content,hash,mtime,client,at) VALUES(?,?,?,?,?,?,?)",[e.id,rev,text,e.hash,now,prevClient,Date.now()]);
       db.run("DELETE FROM note_revs WHERE note_id=? AND rev<=?",[e.id,rev-100]);
     }
   }

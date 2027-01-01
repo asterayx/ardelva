@@ -10,7 +10,7 @@ import AppKit
 /// ArdelvaTests/DesignTokenTests 检查两边没有改岔。文字在这几处跟系统字体走（扩展有内存上限，不带 Noto 字体）。
 enum StatusColor {
     static let action = shared(light: 0x14657A, dark: 0x81D5DA)
-    static let danger = shared(light: 0xC2382F, dark: 0xE5675C)
+    static let danger = shared(light: 0xC2382F, dark: 0xE86E63)
     static let ok = shared(light: 0x2F7D4F, dark: 0x5FBF85)
     static let warn = shared(light: 0x96580C, dark: 0xD9A04E)
 

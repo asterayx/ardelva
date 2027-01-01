@@ -25,7 +25,7 @@ final class CloudSession {
         }
     }
 
-    @ObservationIgnored private var accountEpoch = 0
+    @ObservationIgnored private(set) var accountEpoch = 0
 
     let store: AppStore
     @ObservationIgnored weak var runner: AgentRunner?
@@ -105,7 +105,6 @@ final class CloudSession {
     init(store: AppStore) {
         self.store = store
         store.didSave = { [weak self] in self?.scheduleConfigSync() }
-        store.didDeleteConversation = { [weak self] id in self?.deleteRemote(id) }
     }
 
     // MARK: 状态
@@ -186,6 +185,7 @@ final class CloudSession {
         lastSeq = 0
         configBase = nil
         sentSecretHashes = [:]
+        store.configSecrets = ConfigSecretState()
         applyServerConfig(state, unlessChangedFrom: SyncedConfig.local(store), switching: true)
         // Already-saved API keys on this device predate the new session. Only future edits are uploaded.
         recordSent(changedSecrets())
@@ -218,7 +218,9 @@ final class CloudSession {
         lastDeviceTools = nil
         unsent.removeAll()
         inFlight.removeAll()
-        for id in Array(askingApproval.keys) { dismissApproval(for: id) }
+        askingApproval.removeAll()
+        askingQuestion.removeAll()
+        runner?.dismissAllPromptsForAccountReset()
         runs = [:]
         sending = [:]
         queuedHints = [:]
@@ -423,8 +425,8 @@ final class CloudSession {
                 let e = try dec.decode(CloudConversationDeletedEvent.self, from: data)
                 if let id = convUUID(e.convId) {
                     store.removeConversationLocally(id)
-                    dismissApproval(for: id)
                     runs[id] = nil
+                    reconcilePrompts(for: id, liveRun: nil)
                     scheduleStoreSave()
                 }
             case "message":
@@ -524,9 +526,9 @@ final class CloudSession {
         // 服务端给出的运行中任务是权威状态
         var newRuns: [UUID: CloudRunRecord] = [:]
         for r in ack.runs ?? [] { if let id = convUUID(r.convId) { newRuns[id] = r } }
-        let finished = runs.keys.filter { newRuns[$0] == nil }
+        let previousIDs = Set(runs.keys).union(askingApproval.keys).union(askingQuestion.keys)
         runs = newRuns
-        for id in finished { dismissApproval(for: id) }
+        for id in previousIDs { reconcilePrompts(for: id, liveRun: newRuns[id]) }
         if ack.resync == true { lastSeq = ack.seq }
         // 重连后：同步对话列表、配置、设备令牌、记忆、热词；补发没送达的工具结果；处理等待中的调用
         Task {
@@ -538,6 +540,7 @@ final class CloudSession {
             await self.notes?.refreshRecent()
             await self.notes?.refreshPins()
         }
+        restorePersistedQuestionAnswers(against: newRuns)
         for (callID, _) in unsent where !inFlight.contains(callID) {
             inFlight.insert(callID)
             Task { await self.deliver(callID) }
@@ -550,9 +553,8 @@ final class CloudSession {
     private func applyRun(_ run: CloudRunRecord?, for id: UUID) {
         sending[id] = nil
         runs[id] = run
+        reconcilePrompts(for: id, liveRun: run)
         if let run {
-            // 正在弹的确认已经不在等待了（在别的设备上处理了）：收起
-            if let asking = askingApproval[id], !(run.pending ?? []).contains(where: { $0.callId == asking }) { dismissApproval(for: id) }
             for call in run.pending ?? [] { handleCall(call, convID: id) }
             // 重连、重启后恢复插话提示：服务端还在排队的消息
             for q in run.queued ?? []
@@ -562,7 +564,6 @@ final class CloudSession {
                 }
             }
         } else {
-            dismissApproval(for: id)
             scheduleStoreSave()
             tts?.runEnded(convID: id)
         }
@@ -570,10 +571,41 @@ final class CloudSession {
 
     static let queuedText = String(localized: "已排队，下一步会看到")
 
+    /// 供 AgentRunner 在真正弹出排队中的 Sheet 前再次核对服务端权威 pending 状态
+    func isPendingCallActive(convID: UUID, requestId: String) -> Bool {
+        runs[convID]?.pending?.contains(where: { ($0.requestId ?? $0.callId) == requestId }) == true
+    }
 
-    /// 任务结束或取消时，关掉这个对话还在等待的确认框
-    private func dismissApproval(for id: UUID) {
-        if let p = runner?.pendingApproval, p.convID == id { runner?.answerApproval(false) }
+    /// 统一清理入口：对照服务端权威运行状态关闭已消失或已在其他端结算的审批/提问（含排队项）
+    private func reconcilePrompts(for id: UUID, liveRun: CloudRunRecord?) {
+        guard let liveRun else {
+            dismissApproval(for: id)
+            dismissQuestion(for: id)
+            return
+        }
+        let activeIDs = Set((liveRun.pending ?? []).map { $0.requestId ?? $0.callId })
+        for rid in askingApproval[id] ?? [] where !activeIDs.contains(rid) {
+            dismissApproval(for: id, requestId: rid)
+        }
+        if let p = runner?.pendingApproval, p.convID == id, let rid = p.requestId, !activeIDs.contains(rid) {
+            dismissApproval(for: id, requestId: rid)
+        }
+        for rid in askingQuestion[id] ?? [] where !activeIDs.contains(rid) {
+            dismissQuestion(for: id, requestId: rid)
+        }
+        if let q = runner?.pendingQuestion, q.convID == id, let rid = q.requestId, !activeIDs.contains(rid) {
+            dismissQuestion(for: id, requestId: rid)
+        }
+    }
+
+    /// 任务结束、取消或在别处结算时，关掉这个对话（或指定 requestId）还在等待的确认框
+    private func dismissApproval(for id: UUID, requestId: String? = nil) {
+        runner?.dismissApproval(for: id, requestId: requestId)
+    }
+
+    /// 任务结束、取消或在别处结算时，关掉这个对话（或指定 requestId）还在等待的提问卡片（不回传结果）
+    private func dismissQuestion(for id: UUID, requestId: String? = nil) {
+        runner?.dismissQuestion(for: id, requestId: requestId)
     }
 
     // MARK: 对话镜像
@@ -720,16 +752,37 @@ final class CloudSession {
         }
     }
 
-    private func deleteRemote(_ id: UUID) {
-        // 删掉正在跑的对话：服务器会中断任务；这边的确认框、运行状态一起清掉
-        dismissApproval(for: id)
-        runs[id] = nil
-        guard let api = self.api else { return }
-        Task {
-            do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
-            catch CloudError.http(404, _) {}
-            catch { self.report(String(localized: "删除云端对话失败：\(error.localizedDescription)")) }
+    /// Confirm on the server before removing local messages or attachments.
+    func deleteConfirmed(_ id: UUID, using api: CloudAPI, linked: ConversationTaskLink?, pause: Bool) async throws {
+        let deletion = ConversationDeletion(id: id, linked: linked, pause: pause)
+        try await deletion.perform {
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+        } request: { path in
+            try await api.perform("DELETE", path)
+        } removeLocal: {
+            removeConfirmedConversation(id)
         }
+    }
+
+    /// DELETE 的响应可能丢失。只读核对，不用重发删除来探测结果。
+    func verifyConversationRemoved(_ id: UUID, using api: CloudAPI) async throws -> Bool {
+        guard isCurrent(api) else { throw CloudError.notConfigured }
+        do {
+            try await api.perform("GET", "/conversations/" + id.uuidString + "?limit=1")
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+            return false
+        } catch CloudError.http(404, _) {
+            guard isCurrent(api) else { throw CloudError.notConfigured }
+            removeConfirmedConversation(id)
+            return true
+        }
+    }
+
+    private func removeConfirmedConversation(_ id: UUID) {
+        runs[id] = nil
+        reconcilePrompts(for: id, liveRun: nil)
+        store.removeConversationLocally(id)
+        store.save()
     }
 
     private func scheduleStoreSave() {
@@ -894,9 +947,12 @@ final class CloudSession {
     }
 
     func cancel(_ convID: UUID) {
-        dismissApproval(for: convID)
+        reconcilePrompts(for: convID, liveRun: nil)
         for (mid, h) in queuedHints where h.convID == convID { queuedHints[mid] = nil }
-        guard let api = self.api else { return }
+        guard let api = self.api else {
+            runs[convID] = nil
+            return
+        }
         Task {
             do {
                 try await api.perform("POST", "/conversations/\(convID.uuidString)/cancel")
@@ -904,15 +960,84 @@ final class CloudSession {
                 self.report(String(localized: "停止失败：\(error.localizedDescription)"))
             }
             // 服务端会推送 run: null；没连上时直接清掉
-            if self.connection != .connected { self.runs[convID] = nil }
+            if self.connection != .connected {
+                self.runs[convID] = nil
+                self.reconcilePrompts(for: convID, liveRun: nil)
+            }
         }
     }
 
     // MARK: 手机端工具 / 确认
 
     private static let handledKey = "cloud.handledCalls"
-    /// 每个对话正在弹框请用户确认的调用
-    @ObservationIgnored private var askingApproval: [UUID: String] = [:]
+    private static let pendingQuestionsKey = "cloud.pendingQuestionAnswers"
+    /// 每个对话正在弹框或排队请用户确认的调用（按 requestId ?? callId 集合追踪，避免同一步并行调用互相覆盖）
+    @ObservationIgnored private var askingApproval: [UUID: Set<String>] = [:]
+    /// 每个对话正在弹出或排队中的提问卡片调用
+    @ObservationIgnored private var askingQuestion: [UUID: Set<String>] = [:]
+
+    private struct PersistedQuestionAnswer: Codable {
+        let convID: UUID
+        let requestId: String?
+        let callId: String
+        let text: String
+        let isError: Bool
+        let savedAt: TimeInterval
+    }
+
+    private func loadPersistedQuestionAnswers() -> [String: PersistedQuestionAnswer] {
+        guard let data = UserDefaults.standard.data(forKey: Self.pendingQuestionsKey),
+              var map = try? JSONDecoder().decode([String: PersistedQuestionAnswer].self, from: data) else {
+            return [:]
+        }
+        let now = Date().timeIntervalSince1970
+        map = map.filter { now - $0.value.savedAt < 3 * 86400 }
+        return map
+    }
+
+    private func savePersistedQuestionAnswers(_ map: [String: PersistedQuestionAnswer]) {
+        if map.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.pendingQuestionsKey)
+        } else if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: Self.pendingQuestionsKey)
+        }
+    }
+
+    private func persistQuestionAnswer(_ key: String, convID: UUID, body: CloudToolResultBody) {
+        var map = loadPersistedQuestionAnswers()
+        map[key] = PersistedQuestionAnswer(convID: convID, requestId: body.requestId, callId: body.callId,
+                                           text: body.text, isError: body.isError, savedAt: Date().timeIntervalSince1970)
+        savePersistedQuestionAnswers(map)
+    }
+
+    private func clearPersistedQuestionAnswer(_ key: String) {
+        var map = loadPersistedQuestionAnswers()
+        guard map.removeValue(forKey: key) != nil else { return }
+        savePersistedQuestionAnswers(map)
+    }
+
+    /// 重连/冷启动后对照服务端权威 pending 列表：仍在等待的提问答案补发，已结算或消失的清除
+    private func restorePersistedQuestionAnswers(against activeRuns: [UUID: CloudRunRecord]) {
+        let prefix = "\(syncKey)/"
+        var map = loadPersistedQuestionAnswers()
+        var dirty = false
+        for (key, item) in map where key.hasPrefix(prefix) {
+            let stillPending = activeRuns[item.convID]?.pending?.contains(where: {
+                $0.callId == item.callId && ($0.requestId == nil || item.requestId == nil || $0.requestId == item.requestId)
+            }) == true
+            if stillPending {
+                if unsent[key] == nil {
+                    let body = CloudToolResultBody(requestId: item.requestId, callId: item.callId,
+                                                   text: item.text, isError: item.isError, files: nil)
+                    unsent[key] = (item.convID, .tool(body))
+                }
+            } else {
+                map.removeValue(forKey: key)
+                dirty = true
+            }
+        }
+        if dirty { savePersistedQuestionAnswers(map) }
+    }
 
     private func isHandled(_ callID: String) -> Bool {
         let d = UserDefaults.standard.dictionary(forKey: Self.handledKey) as? [String: Double] ?? [:]
@@ -931,39 +1056,90 @@ final class CloudSession {
         // 服务器把设备工具交给某一台设备（见 PROTOCOL.md「设备工具」）：不是给自己的就不执行。
         // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
         // 确认也一样：服务器交给了发出这轮消息的设备时，别的设备不弹框（那台断开后服务器会改成不指定，再发一次）
-        if let target = call.deviceId, target != sessionID { return }
-        guard !inFlight.contains(call.callId) else { return }
-        if unsent[call.callId] != nil {
+        // 新版客户端支持 ask_user_question 时，与 Web 一致允许跨端接续作答（服务端仍保留 deviceId 保护旧版 App），
+        // 避免在网页发起提问后关闭标签页导致手机/Mac 对话永久卡死；多端并发提交由服务端 409 already_answered 仲裁。
+        let isQuestion = !call.isApproval && call.name == AskUserQuestionPayload.toolName
+        if !isQuestion, let target = call.deviceId, target != sessionID { return }
+        let reqID = call.requestId ?? call.callId
+        let key = "\(syncKey)/\(convID.uuidString)/\(call.kind)/\(reqID)"
+        guard !inFlight.contains(key) else { return }
+        if unsent[key] != nil {
             // 执行过但没送达：只补发结果，不重复执行
-            inFlight.insert(call.callId)
-            Task { await self.deliver(call.callId) }
+            inFlight.insert(key)
+            Task { await self.deliver(key) }
             return
         }
-        guard !isHandled(call.callId) else { return }
-        inFlight.insert(call.callId)
+        if isQuestion, let saved = loadPersistedQuestionAnswers()[key] {
+            // 上次提交答案前 App 被杀/断网：恢复并直接补发，无需重复打扰用户
+            let body = CloudToolResultBody(requestId: saved.requestId, callId: saved.callId,
+                                           text: saved.text, isError: saved.isError, files: nil)
+            unsent[key] = (convID, .tool(body))
+            inFlight.insert(key)
+            Task { await self.deliver(key) }
+            return
+        }
+        guard isQuestion || !isHandled(key) else { return }
+        inFlight.insert(key)
         let epoch = accountEpoch
         Task {
-            guard self.accountEpoch == epoch else { return }
+            guard self.accountEpoch == epoch else { self.inFlight.remove(key); return }
             let result: CallResult
             if call.isApproval {
-                self.askingApproval[convID] = call.callId
-                defer { self.askingApproval[convID] = nil }
+                self.askingApproval[convID, default: []].insert(reqID)
+                defer {
+                    self.askingApproval[convID]?.remove(reqID)
+                    if self.askingApproval[convID]?.isEmpty == true { self.askingApproval[convID] = nil }
+                }
                 self.bringToFront(convID)
                 let ok = await self.runner?.askApproval(tool: call.name,
                                                         detail: call.detail ?? JSONText.pretty(call.arguments),
-                                                        convID: convID) ?? false
-                result = .approval(CloudApprovalBody(callId: call.callId, approved: ok))
+                                                        convID: convID,
+                                                        requestId: reqID,
+                                                        accountEpoch: epoch) ?? false
+                guard self.accountEpoch == epoch, self.isPendingCallActive(convID: convID, requestId: reqID) else {
+                    self.inFlight.remove(key)
+                    return
+                }
+                result = .approval(CloudApprovalBody(requestId: call.requestId, callId: call.callId, approved: ok))
+            } else if isQuestion {
+                guard let payload = AskUserQuestionPayload.parse(arguments: call.arguments) else {
+                    let body = CloudToolResultBody(requestId: call.requestId, callId: call.callId,
+                                                   text: "问题参数格式无效，请改为直接文字询问。", isError: true, files: nil)
+                    guard self.accountEpoch == epoch else { self.inFlight.remove(key); return }
+                    self.persistQuestionAnswer(key, convID: convID, body: body)
+                    self.unsent[key] = (convID, .tool(body))
+                    await self.deliver(key)
+                    return
+                }
+                self.askingQuestion[convID, default: []].insert(reqID)
+                defer {
+                    self.askingQuestion[convID]?.remove(reqID)
+                    if self.askingQuestion[convID]?.isEmpty == true { self.askingQuestion[convID] = nil }
+                }
+                self.bringToFront(convID)
+                let answer = await self.runner?.askQuestion(payload, convID: convID, requestId: reqID, accountEpoch: epoch) ?? .dismissed
+                guard self.accountEpoch == epoch, let out = answer.toolResultPayload else {
+                    self.inFlight.remove(key)
+                    return
+                }
+                let body = CloudToolResultBody(requestId: call.requestId, callId: call.callId,
+                                               text: out.text, isError: out.isError, files: nil)
+                // 提问卡片禁止在服务端确认前写入 handledKey；改为持久化待发送答案，断网杀进程后重启自动补发
+                self.persistQuestionAnswer(key, convID: convID, body: body)
+                self.unsent[key] = (convID, .tool(body))
+                await self.deliver(key)
+                return
             } else {
                 result = .tool(await self.execute(call, convID: convID))
             }
-            guard self.accountEpoch == epoch else { return }
-            self.markHandled(call.callId)
-            self.unsent[call.callId] = (convID, result)
-            await self.deliver(call.callId)
+            guard self.accountEpoch == epoch else { self.inFlight.remove(key); return }
+            self.markHandled(key)
+            self.unsent[key] = (convID, result)
+            await self.deliver(key)
         }
     }
 
-    /// 回传结果；网络问题时保留，重连后再发
+    /// 回传结果；网络问题、408/429 保留并在重连后重试；409 冲突时刷新服务端权威状态
     private func deliver(_ callID: String) async {
         defer { inFlight.remove(callID) }
         guard let entry = unsent[callID], let api = self.api else { return }
@@ -974,9 +1150,15 @@ final class CloudSession {
             case .approval(let b): try await api.perform("POST", path + "approvals", body: b)
             }
             unsent[callID] = nil
-        } catch let CloudError.http(code, msg) where (400..<500).contains(code) {
-            // 调用已经不在等待（任务取消、超时等），不再重发
+            clearPersistedQuestionAnswer(callID)
+        } catch let CloudError.http(code, msg) where (400..<500).contains(code) && code != 408 && code != 429 {
+            // 调用已经不在等待（任务取消、超时、其他端已回答等），不再重发
             unsent[callID] = nil
+            clearPersistedQuestionAnswer(callID)
+            if code == 409 {
+                let cid = entry.convID
+                Task { await self.loadConversation(cid) }
+            }
             if code != 404 && code != 409 { lastError = String(localized: "回传工具结果失败：\(msg)") }
         } catch {
             lastError = String(localized: "回传工具结果失败，重连后重试：\(error.localizedDescription)")
@@ -985,7 +1167,7 @@ final class CloudSession {
 
     private func execute(_ call: PendingCall, convID: UUID) async -> CloudToolResultBody {
         func fail(_ text: String) -> CloudToolResultBody {
-            CloudToolResultBody(callId: call.callId, text: text, isError: true, files: nil)
+            CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: text, isError: true, files: nil)
         }
         let tools = CloudClientTools.tools(store: store)
         guard let tool = tools.first(where: { $0.name == call.name }) else {
@@ -1002,7 +1184,7 @@ final class CloudSession {
         }
         do {
             let out = try await tool.runDetailed(args)
-            return CloudToolResultBody(callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
+            return CloudToolResultBody(requestId: call.requestId, callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
                                        files: out.files.isEmpty ? nil : out.files)
         } catch {
             return fail("执行出错：\(error.localizedDescription)")
@@ -1058,8 +1240,14 @@ final class CloudSession {
         var out: [String: String] = [:]
         for k in CloudSecrets.keys(store) {
             let v = Keychain.get(k) ?? ""
-            if v.isEmpty { if sent[k] != nil { out[k] = "" } }
-            else if sent[k] != Self.hash(v) { out[k] = v }
+            if let present = store.configSecrets.pending[k] {
+                // 允许清除仅在服务器保存的密钥，也允许重新填入曾被其他设备清除的相同值。
+                if !present { out[k] = "" }
+                else if !v.isEmpty { out[k] = v }
+            } else if !v.isEmpty && sent[k] != Self.hash(v) {
+                // 兼容旧版本还没同步的本机密钥。钥匙串暂时读不到不代表用户执行了清除。
+                out[k] = v
+            }
         }
         return out
     }
@@ -1115,7 +1303,7 @@ final class CloudSession {
                 guard epoch == accountEpoch else { return }
                 recordSent(secrets)
             }
-            if let state { applyServerConfig(state, unlessChangedFrom: local) }
+            if let state { applyServerConfig(state, unlessChangedFrom: local, sent: secrets) }
             lastConfigSync = Date()
             // 品牌 Logo 换了：下载到本机（离线导出 PDF 用）
             let brand = store.settings.brand
@@ -1133,12 +1321,19 @@ final class CloudSession {
 
     /// 套用服务端的配置（只替换可同步的部分，设备自己的设置保留）。
     /// 等待服务端期间本机又改了配置时不覆盖，只更新 base：下一轮会把新的改动提交上去
-    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig, switching: Bool = false) {
+    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig, switching: Bool = false,
+                                   sent: [String: String] = [:]) {
+        // 别的设备只改密钥时，配置正文可能完全没变。
+        let previousSecrets = store.configSecrets
+        store.configSecrets.receive(state.secretKeys, sent: sent)
         let d = SyncedConfig.decodeServer(state.config)
         let server = d.canonical
         configBase = server
         let now = SyncedConfig.local(store)
-        guard now != server, now == before else { return }
+        guard now != server, now == before else {
+            if store.configSecrets != previousSecrets { store.save() }
+            return
+        }
         // 别的设备删掉的条目：本机钥匙串里的密钥也删掉
         let before = Set(switching ? [] : CloudSecrets.keys(store))
         store.providers = d.providers
@@ -1156,24 +1351,29 @@ final class CloudSession {
             store.settings = s
         }
         let gone = before.subtracting(CloudSecrets.keys(store))
-        for k in gone { Keychain.set("", for: k) }
+        for k in gone { store.forgetSecret(k) }
         if !gone.isEmpty { recordSent(Dictionary(uniqueKeysWithValues: gone.map { ($0, "") })) }
         store.save()
     }
 
     // MARK: 设备信息
 
+    private static let supportedCapabilities = [AskUserQuestionPayload.toolName]
+
     private func deviceInfo() -> (info: CloudHello.Device, toolsData: Data?)? {
         let tools = CloudClientTools.specs(store: store)
-        return (CloudHello.Device(tools: tools, timeZone: TimeZone.current.identifier), try? CloudAPI.encoder(sorted: true).encode(tools))
+        return (
+            CloudHello.Device(tools: tools, timeZone: TimeZone.current.identifier, capabilities: Self.supportedCapabilities),
+            try? CloudAPI.encoder(sorted: true).encode(tools)
+        )
     }
 
     /// 关掉 / 打开了某个内置工具等：把新的工具列表告诉服务端
     private func sendDeviceIfChanged() {
         guard connection == .connected, let socket, let device = deviceInfo(), device.toolsData != lastDeviceTools else { return }
         lastDeviceTools = device.toolsData
-        struct Msg: Encodable { var type = "device"; var tools: [ClientToolSpec]; var timeZone: String }
-        guard let d = try? JSONEncoder().encode(Msg(tools: device.info.tools, timeZone: device.info.timeZone)),
+        struct Msg: Encodable { var type = "device"; var tools: [ClientToolSpec]; var timeZone: String; var capabilities: [String]? }
+        guard let d = try? JSONEncoder().encode(Msg(tools: device.info.tools, timeZone: device.info.timeZone, capabilities: device.info.capabilities)),
               let text = String(data: d, encoding: .utf8) else { return }
         Task { try? await socket.send(.string(text)) }
     }
@@ -1195,6 +1395,7 @@ final class CloudSession {
         resetAccountTasks()
         configBase = nil
         sentSecretHashes = [:]
+        store.configSecrets = ConfigSecretState()
         Self.setExplicitlySignedOut(true, from: store.settings.cloudURL)
         Keychain.clearSession()
         cachedToken = ""
@@ -1227,18 +1428,39 @@ final class CloudSession {
     // MARK: 推送 / 热词 / 文件
 
     func registerDevice() async {
-        guard let api = self.api, let token = CloudPush.shared.deviceToken else { return }
+        guard let api = self.api else { return }
         #if DEBUG
         let env = "sandbox"
         #else
         let env = "production"
         #endif
-        do {
-            let body: [String: String] = ["token": token, "environment": env]
-            try await api.perform("POST", "/devices", body: body)
-        } catch {
-            lastError = String(localized: "注册推送失败：\(error.localizedDescription)")
+        if let token = CloudPush.shared.deviceToken {
+            do {
+                let body: [String: String] = ["token": token, "environment": env, "channel": "apns", "platform": "ios"]
+                try await api.perform("POST", "/devices", body: body)
+            } catch {
+                lastError = String(localized: "注册推送失败：\(error.localizedDescription)")
+            }
         }
+        if let voip = CallManager.shared.voipToken {
+            await registerVoipDevice(token: voip)
+        }
+    }
+
+    func registerVoipDevice(token: String) async {
+        guard let api = self.api, !token.isEmpty else { return }
+        #if DEBUG
+        let env = "sandbox"
+        #else
+        let env = "production"
+        #endif
+        let body: [String: String] = ["token": token, "environment": env, "channel": "apns_voip", "platform": "ios"]
+        try? await api.perform("POST", "/devices", body: body)
+    }
+
+    func unregisterDevice(token: String) async {
+        guard let api = self.api, !token.isEmpty else { return }
+        try? await api.perform("DELETE", "/devices", body: ["token": token])
     }
 
     private var hintsRequest = 0

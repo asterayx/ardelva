@@ -1,6 +1,7 @@
 // 编辑器里的网页代码照常调 /api/…（NotesAPI 等）：这里把这些请求转给 App，由 App 用本机的笔记库回答。
 // 附件原文件（/api/notes/raw）和预览外壳页（/api/preview）直接由 App 的自定义地址提供，不经过这里。
 // 一行一个 JSON 的接口（accept: application/x-ndjson，翻译等）请 App 流式转发：apiStart → apiChunk… → apiEnd，边收边交给调用方
+import { isTablePurge } from "../lib/tableCommands";
 import { post } from "./bridge";
 
 type Reply = { status: number; body: string; base64?: boolean } | { status: number; stream: ReadableStream<Uint8Array> };
@@ -30,10 +31,13 @@ async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
     post("library",{id,...data});
   });
 }
+/// 页面是 App 里的内置网页（表格走本机库）。测试里没有 ardelva-embed:// 地址，用 window.ardelvaInApp 顶替。
+const inApp=()=>location.protocol==="ardelva-embed:"||(window as {ardelvaInApp?:boolean}).ardelvaInApp===true;
 let pending:Promise<unknown>=Promise.resolve();
 let pinnedAccount:string|undefined;
 export let deviceOnlyTables = false;
-export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount){
+export async function nativeTables(path:string,init:RequestInit,expected=pinnedAccount,background=false){
+  const seen=localWrites;
   let state=await library<LocalState>(expected?{account:expected}:{});
   if(expected && expected!==state.account)throw Error("登录身份已更新");
   pinnedAccount=state.account;
@@ -45,13 +49,20 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
   const store:import("../lib/device").Store={
     nativePages:()=>library<{pages:import("../../src/notes/pages").PageEntry[];exclude:string[]}>({directory:"personal",...(account?{account}:{})}),
     read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
-    write:async (changes,catalog,definitions)=>{
-      const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
-      if(!db||!catalog)throw Error("表格更新失败");
-      await library({replicated:replicated?"1":"0",revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{}),...(account?{account}:{})});
-      const next=await library<LocalState>(account?{account}:{});
-      if(next.account!==account)throw Error("登录身份已更新");
-      state=next;
+    write:(changes,catalog,definitions)=>{
+      const write=async()=>{
+        // 后台同步用的是开始时的那份库：这期间页面又改过，就放弃这一次（不写回去盖掉新改动），稍后重新同步
+        if(background && seen!==localWrites)throw new Outdated();
+        const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
+        if(!db||!catalog)throw Error("表格更新失败");
+        await library({replicated:replicated?"1":"0",revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{}),...(account?{account}:{})});
+        const next=await library<LocalState>(account?{account}:{});
+        if(next.account!==account)throw Error("登录身份已更新");
+        state=next;
+        if(!background)localWrites++;
+      };
+      // 后台同步不排队（见 replicateSoon），只有它写回本机库的这一步排进队里，不会落在别的请求读和写的中间
+      return background?queued(write):write();
     },
   };
   async function replicate(){
@@ -66,6 +77,7 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
       window.dispatchEvent(new CustomEvent("table-conflict",{detail:result.conflicts}));
       window.dispatchEvent(new CustomEvent("table-sync",{detail:true}));
     } catch(e) {
+      if(e instanceof Outdated)throw e;
       // A failed transfer leaves the local sequence ahead of its last acknowledgement.
       // Reopening the table or coming back online retries from that point.
       window.dispatchEvent(new CustomEvent("table-sync",{detail:false}));
@@ -77,18 +89,63 @@ export async function nativeTables(path:string,init:RequestInit,expected=pinnedA
     await replicate();
     return new Response(null,{status:204});
   }
+  if(path===REPLICATE){
+    await refresh();
+    return new Response(null,{status:204});
+  }
   const read=!init.method || init.method==="GET" || /\/(query|view|_selected)$/.test(path);
-  if(state.replica && /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path)){
+  if(state.replica && (isTablePurge(init.method, path) || /\/(suggest|suggestions|history)(?:[/?]|$)/.test(path))){
     await refresh(true);
     return null;
   }
-  if(read || !state.sqlite) await refresh(path==="/tables/_selected");
+  // 读：页面打开后的第一次先和服务器同步再回答（和以前一样）；之后直接用本机库回答，同步排在后面做。
+  // 同步带回了变化时 App 会通知页面（tables_changed → window.ardelva.changed），页面重新读一次就是新的。
+  // 以前每次读（翻页、汇总、保存后的刷新）都先等一趟网络，后面的请求全排在它后面。
+  // /tables/_selected 要把选中的行交给服务器，必须先同步成功。
+  const selected=path==="/tables/_selected";
+  const first=caughtUp!==state.account;
+  if(selected || !state.sqlite || (read && first)){
+    await refresh(selected);
+    caughtUp=state.account;
+  } else if(read && state.replica) replicateSoon();
   const response=await device.executeLocal(store,path,init);
-  if(!read && response.ok)await refresh();
+  // 改动已经存进本机库就回答，界面不用等和服务器的那一趟；同步排在后面做（连着改几格只同步一次）。
+  // 页面这时关掉也没关系：App 收到写入后自己会再安排一次同步（DeviceLibrary.scheduleTables）。
+  if(!read && response.ok && state.replica)replicateSoon();
   return response;
 }
+const REPLICATE="/tables/_replicate";
+class Outdated extends Error {}
+/// 这个页面写进本机库的次数：后台同步靠它知道自己手里的那份是不是旧了
+let localWrites=0;
+let replicating=false, again=false;
+/// 这个页面已经和服务器同步过一次的账号（见 nativeTables 里读的处理）
+let caughtUp:string|undefined;
+let trailing:ReturnType<typeof setTimeout>|undefined;
+// 和服务器同步要等网络，不占表格请求的队列：同步的时候照样能读、能改。
+// 一次只做一个；做的时候又有新的读写，做完再来一次。
+function replicateSoon(){
+  clearTimeout(trailing);
+  trailing=setTimeout(async()=>{
+    if(replicating){ again=true; return; }
+    replicating=true;
+    let retry=false;
+    try { await nativeTables(REPLICATE,{method:"GET"},pinnedAccount,true); }
+    catch(e){ retry=e instanceof Outdated; }
+    finally {
+      replicating=false;
+      if(again || retry){ again=false; replicateSoon(); }
+    }
+  },300);
+}
+/// 表格请求一个接一个地做：每个请求都要读、写整个本机库
+function queued<T>(run:()=>Promise<T>):Promise<T>{
+  const result=pending.then(run,run);
+  pending=result.then(()=>{},()=>{});
+  return result;
+}
 export async function saveTable(path:string,filename:string){
-  if(location.protocol==="ardelva-embed:"){
+  if(inApp()){
     const result=await nativeTables(path,{method:"GET"});
     if(result){
       if(!result.ok)throw Error("导出失败");
@@ -109,16 +166,15 @@ export function installFetchShim() {
     // 上传文件时的类型（服务器按它认图片格式等），App 转发时带上
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const contentType = headers.get("content-type") ?? undefined;
+    const speechContext = headers.get("x-speech-context") ?? undefined;
     const stream = /application\/x-ndjson/.test(headers.get("accept") ?? "") || undefined;
     let raw = init?.body;
-    if(location.protocol==="ardelva-embed:"){
+    if(inApp()){
       const path=url.pathname.slice(4)+url.search;
       if(/^\/tables(?:[/?]|$)/.test(path)||path.endsWith("/copyTables")){
         const copy=path.endsWith("/copyTables");
         const run=()=>nativeTables(copy?"/tables/_selected":path,{...init,method});
-        const result=pending.then(run,run);
-        pending=result.then(()=>{},()=>{});
-        const local=await result;
+        const local=await queued(run);
         if(local){
           if(!copy||!local.ok)return local;
           raw=await local.text();
@@ -145,8 +201,12 @@ export function installFetchShim() {
         if (stream) post("apiCancel", { id });
       }, { once: true });
       waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
-      post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType, stream });
+      post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType, ...(speechContext ? { speechContext } : {}), stream });
     });
+    if (inApp() && r.status >= 200 && r.status < 300 && isTablePurge(method, url.pathname.slice(4)+url.search)) {
+      // 下一次读目录前等待服务端清除标记下发。
+      caughtUp = undefined;
+    }
     if ("stream" in r) return new Response(r.stream, { status: r.status, headers: { "content-type": "application/x-ndjson" } });
     // 图片等二进制内容 App 用 base64 送回来
     if (r.base64) return new Response(Uint8Array.from(atob(r.body), (c) => c.charCodeAt(0)), { status: r.status });

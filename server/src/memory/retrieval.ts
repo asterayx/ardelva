@@ -1,3 +1,4 @@
+import { credentialProviders } from "../personalConnections";
 import { parseHeaderLines } from "../tool";
 import { withApiLabel } from "../apilog";
 import { serviceCategory, type ServiceCategory, type ServiceConfig, type UserConfig } from "../types";
@@ -43,34 +44,13 @@ export const RetrievalHTTP = {
     const own = await secret(`service.${cfg.id}`).catch(() => "");
     if (own) return own;
     if (cfg.credentialOwner) throw new Error("关联服务密钥不可用");
-    if (["https://api.voyageai.com/v1","https://api.jina.ai/v1","https://api.elevenlabs.io/v1"].includes(cfg.baseURL)) return "";
-    const host = originOf(cfg.baseURL);
-    if (!host) return "";
-    for (const p of config.providers ?? []) {
-      if (cfg.managedBy?.id !== p.managedBy?.id || originOf(rootBase(p.baseURL)) !== host) continue;
+    for (const p of credentialProviders(cfg, config)) {
       const k = await secret(`provider.${p.id}`).catch(() => "");
       if (k) return k;
     }
     return "";
   },
 };
-
-function originOf(u: string): string | null {
-  try {
-    const url = new URL((u ?? "").trim());
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
-  } catch {
-    return null;
-  }
-}
-
-/// 与 Provider.rootBase 一致：去掉结尾的 / 和 /chat/completions、/messages
-function rootBase(baseURL: string): string {
-  let b = (baseURL ?? "").trim();
-  while (b.endsWith("/")) b = b.slice(0, -1);
-  for (const s of ["/chat/completions", "/messages"]) if (b.endsWith(s)) b = b.slice(0, -s.length);
-  return b;
-}
 
 // MARK: 向量
 
@@ -205,6 +185,10 @@ export class RerankClient {
 
   constructor(readonly cfg: ServiceConfig, readonly key: string, private readonly current?: () => void) {}
 
+  static readonly maxBatchDocs = 40;
+  static readonly maxBatchChars = 10_000;
+  static readonly defaultDocChars = 2000;
+
   /// 返回 (原下标, 相关度)，按相关度从高到低
   async rerank(query: string, documents: string[], topN?: number, signal?:AbortSignal, beforeSend?: () => void | Promise<void>): Promise<{ index: number; score: number }[]> {
     if (documents.length === 0) return [];
@@ -212,27 +196,73 @@ export class RerankClient {
     if (!url) throw new Error("重排服务地址无效");
     const useTemplate = !!this.cfg.qwenTemplate;
     const q = useTemplate ? `${RerankClient.prefix}<Instruct>: ${RerankClient.instruction}\n<Query>: ${query}\n` : query;
-    const docs = documents.map((d) => {
-      const t = cpPrefix(d, 4000);
+    const formatDoc = (raw: string, cap: number) => {
+      const t = cpPrefix(raw, cap);
       return useTemplate ? `<Document>: ${t}${RerankClient.suffix}` : t;
-    });
-    const body: Record<string, unknown> = { model: this.cfg.model, query: q, documents: docs };
-    if (topN != null) body[url === "https://api.voyageai.com/v1/rerank" ? "top_k" : "top_n"] = topN;
-    const obj = (await withApiLabel({ kind: "rerank", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
-      method: "POST", signal,
-      headers: RetrievalHTTP.headers(this.cfg, this.key),
-      body: JSON.stringify(body),
-    }, undefined, () => { this.current?.(); return beforeSend?.(); }))) as Record<string, unknown>;
-    // vLLM / Jina / Cohere 用 results，有的实现用 data
-    const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
-    if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
-    const out: { index: number; score: number }[] = [];
-    for (const r of items) {
-      if (typeof r?.index !== "number" || !Number.isInteger(r.index)) continue;
-      const s = typeof r.relevance_score === "number" ? r.relevance_score : typeof r.score === "number" ? r.score : 0;
-      out.push({ index: r.index, score: s });
+    };
+
+    type IndexedDoc = { origIndex: number; raw: string };
+    const indexed: IndexedDoc[] = documents.map((raw, origIndex) => ({ origIndex, raw }));
+    // 按条数和字符预算分批，避免上游重排服务因单次请求过大报 HTTP 400/413/422
+    const batches: IndexedDoc[][] = [];
+    let currentBatch: IndexedDoc[] = [];
+    let currentChars = 0;
+    for (const item of indexed) {
+      const est = formatDoc(item.raw, RerankClient.defaultDocChars).length;
+      if (currentBatch.length > 0 && (currentBatch.length >= RerankClient.maxBatchDocs || currentChars + est > RerankClient.maxBatchChars)) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentChars = 0;
+      }
+      currentBatch.push(item);
+      currentChars += est;
     }
-    return out.sort((a, b) => b.score - a.score);
+    if (currentBatch.length > 0) batches.push(currentBatch);
+
+    const requestBatch = async (batch: IndexedDoc[], docCap: number, batchTopN?: number): Promise<{ index: number; score: number }[]> => {
+      const docs = batch.map((b) => formatDoc(b.raw, docCap));
+      const body: Record<string, unknown> = { model: this.cfg.model, query: q, documents: docs };
+      if (batchTopN != null) body[url === "https://api.voyageai.com/v1/rerank" ? "top_k" : "top_n"] = batchTopN;
+      try {
+        const obj = (await withApiLabel({ kind: "rerank", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
+          method: "POST", signal,
+          headers: RetrievalHTTP.headers(this.cfg, this.key),
+          body: JSON.stringify(body),
+        }, undefined, () => { this.current?.(); return beforeSend?.(); }))) as Record<string, unknown>;
+        // vLLM / Jina / Cohere 用 results，有的实现用 data
+        const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
+        if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
+        const out: { index: number; score: number }[] = [];
+        for (const r of items) {
+          if (typeof r?.index !== "number" || !Number.isInteger(r.index) || r.index < 0 || r.index >= batch.length) continue;
+          const s = typeof r.relevance_score === "number" ? r.relevance_score : typeof r.score === "number" ? r.score : 0;
+          out.push({ index: batch[r.index].origIndex, score: s });
+        }
+        return out;
+      } catch (err) {
+        if (err instanceof HTTPError && (err.status === 400 || err.status === 413 || err.status === 422)) {
+          if (batch.length > 1) {
+            const mid = Math.ceil(batch.length / 2);
+            const nextCap = Math.max(400, Math.floor(docCap * 0.7));
+            const left = await requestBatch(batch.slice(0, mid), nextCap);
+            const right = await requestBatch(batch.slice(mid), nextCap);
+            return [...left, ...right];
+          }
+          if (docCap > 500) {
+            return requestBatch(batch, Math.max(400, Math.floor(docCap / 2)), batchTopN);
+          }
+        }
+        throw err;
+      }
+    };
+
+    const merged: { index: number; score: number }[] = [];
+    const singleBatch = batches.length === 1;
+    for (const batch of batches) {
+      merged.push(...await requestBatch(batch, RerankClient.defaultDocChars, singleBatch ? topN : undefined));
+    }
+    merged.sort((a, b) => b.score - a.score);
+    return topN != null ? merged.slice(0, topN) : merged;
   }
 }
 

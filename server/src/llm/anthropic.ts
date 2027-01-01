@@ -10,6 +10,21 @@ const FALLBACK_MODELS = new Set(["claude-fable-5-2", "claude-fable-5-1", "claude
 
 type Block = Record<string, any>;
 
+/// 报错里拒绝过 output_config.format（json_schema）的 Anthropic 兼容服务（地址 + 模型）
+const learnedAnthropicFormatUnsupported = new Set<string>();
+const ANTHROPIC_SCHEMA_BUG_RE = /invalid schema|additionalProperties.*required/i;
+const ANTHROPIC_FORMAT_MENTION_RE = /output_config|output_format|json_schema|structured[_ ]output/i;
+const ANTHROPIC_FORMAT_UNSUPPORTED_RE = /not supported|unsupported|unknown|unrecognized|extra inputs|unexpected|invalid|not permitted|does not support|doesn't support/i;
+
+function isAnthropicFormatUnsupported(message: string): boolean {
+  if (ANTHROPIC_SCHEMA_BUG_RE.test(message)) return false;
+  return ANTHROPIC_FORMAT_MENTION_RE.test(message) && ANTHROPIC_FORMAT_UNSUPPORTED_RE.test(message);
+}
+
+export function resetLearnedAnthropicFormatForTest() {
+  learnedAnthropicFormatUnsupported.clear();
+}
+
 /// Anthropic Messages API 客户端（官方 API 或兼容该格式的第三方服务）
 export class AnthropicClient implements LLMClient {
   constructor(private p: Provider, private apiKey: string) {}
@@ -32,11 +47,23 @@ export class AnthropicClient implements LLMClient {
     });
     if (p.serverWebSearch) tools.push({ type: "web_search_20260209", name: "web_search" });
     if (cache && tools.length) tools[tools.length - 1].cache_control = { type: "ephemeral" };
-    if (tools.length) settings.tools = tools;
+    if (tools.length) {
+      settings.tools = tools;
+      if (o.toolChoice === "none") settings.tool_choice = { type: "none" };
+    }
 
-    if (p.thinkingSummary) settings.thinking = { type: "adaptive", display: "summarized" };
-    const effort = effortOf(p, o);
-    if (effort) settings.output_config = { effort };
+    const effort = o.effort === "none" ? null : effortOf(p, o);
+    if (p.thinkingSummary && o.effort !== "none") settings.thinking = { type: "adaptive", display: "summarized" };
+    const formatKey = rootBase(p) + " " + p.model;
+    const useSchemaFormat = !tools.length && o.responseFormat?.type === "json_schema" && !learnedAnthropicFormatUnsupported.has(formatKey);
+    if (effort || useSchemaFormat) {
+      const outputConfig: Record<string, unknown> = {};
+      if (effort) outputConfig.effort = effort;
+      if (useSchemaFormat && o.responseFormat?.type === "json_schema") {
+        outputConfig.format = { type: "json_schema", schema: o.responseFormat.schema };
+      }
+      settings.output_config = outputConfig;
+    }
     const betas: string[] = [];
     if (p.refusalFallback && official && FALLBACK_MODELS.has(p.model)) {
       settings.fallbacks = "default";
@@ -44,14 +71,33 @@ export class AnthropicClient implements LLMClient {
     }
     if (stream) settings.stream = true;
 
-    const body = fitRequest(p, o.messages, o.budgetTurn, history => {
+    const body: Record<string, unknown> = fitRequest(p, o.messages, o.budgetTurn, history => {
       const messages = convert(history, o.attachments ?? emptyAttachmentCache);
       if (cache) markLastForCache(messages);
       return { ...settings, messages };
     });
     const headers = providerHeaders(p, this.apiKey);
     if (betas.length) headers.set("anthropic-beta", betas.join(","));
-    const resp = await fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
+    const request = () => fetchWithRetry(rootBase(p) + "/messages", { method: "POST", headers, body: JSON.stringify(body) }, o.signal, 4, o.beforeSend);
+    let resp: Response;
+    try {
+      resp = await request();
+    } catch (error) {
+      if (useSchemaFormat && error instanceof LLMError && (error.status === 400 || error.status === 422) && isAnthropicFormatUnsupported(error.message)) {
+        const cfg = body.output_config as Record<string, unknown> | undefined;
+        if (cfg) {
+          delete cfg.format;
+          if (!Object.keys(cfg).length) delete body.output_config;
+        }
+        resp = await request();
+        learnedAnthropicFormatUnsupported.add(formatKey);
+      } else if (body.tool_choice !== undefined && error instanceof LLMError && (error.status === 400 || error.status === 422) && /tool_choice/i.test(error.message)) {
+        delete body.tool_choice;
+        resp = await request();
+      } else {
+        throw error;
+      }
+    }
 
     if (!stream) {
       const obj: any = await resp.json();
@@ -69,7 +115,8 @@ export class AnthropicClient implements LLMClient {
     let usage: any = {};
     await readSSE(resp, (payload) => {
       let ev: any;
-      try { ev = JSON.parse(payload); } catch { return; }
+      try { ev = JSON.parse(payload); } catch { return "ignore"; }
+      if (ev.type === "ping") return "ignore";
       const idx: number = ev.index ?? 0;
       switch (ev.type) {
         case "message_start":
@@ -218,7 +265,13 @@ function attachmentBlocks(a: Attachment, c: AttachmentCache): Block[] {
       const d = a.fileKey ? c.base64(a.fileKey) : undefined;
       if (d) return [{ type: "document", title: a.filename, source: { type: "base64", media_type: "application/pdf", data: d } }];
       const t = a.textKey ? c.text(a.textKey) : undefined;
-      return t ? [{ type: "document", title: a.filename, source: { type: "text", media_type: "text/plain", data: t } }] : [missing];
+      if (!t) return [missing];
+      const blocks: Block[] = [{ type: "document", title: a.filename, source: { type: "text", media_type: "text/plain", data: t } }];
+      for (const k of a.imageKeys ?? []) {
+        const img = c.base64(k);
+        if (img) blocks.push({ type: "image", source: { type: "base64", media_type: imageMimeOf(k), data: img } });
+      }
+      return blocks;
     }
     default: {
       const t = a.textKey ? c.text(a.textKey) : undefined;
@@ -261,7 +314,10 @@ export function convert(msgs: ChatMessage[], c: AttachmentCache): Block[] {
       }
       append("assistant", blocks);
     } else {
-      const block: Block = { type: "tool_result", tool_use_id: safeID(m.toolCallId ?? ""), content: m.text || "(empty)" };
+      // 工具读到的图片放在这条结果里
+      const images = (m.attachments ?? []).flatMap((a) => attachmentBlocks(a, c));
+      const block: Block = { type: "tool_result", tool_use_id: safeID(m.toolCallId ?? ""),
+        content: images.length ? [{ type: "text", text: m.text || "(empty)" }, ...images] : m.text || "(empty)" };
       if (m.isError) block.is_error = true;
       append("user", [block]);
     }

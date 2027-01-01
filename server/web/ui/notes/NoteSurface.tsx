@@ -6,23 +6,25 @@ type Props = ComponentProps<typeof NoteEditor> & {
   toolbar?: ComponentProps<typeof FormatBar>;
   before?: ReactNode;
   outline?: ReactNode;
+  split?: ReactNode;
   children?: ReactNode;
 };
 
 /** The document canvas is independent of the current library and route. */
-export function NoteSurface({ toolbar, before, outline, children, ...props }: Props) {
+export function NoteSurface({ toolbar, before, outline, split, children, ...props }: Props) {
   return (
     <>
       {!props.readOnly && toolbar && <FormatBar key={props.note.id} {...toolbar} />}
       {before}
-      <div className="notes-body">
+      <div className={`notes-body${split ? " has-split" : ""}`}>
         <div className="notes-scroll">
           <div className="notes-page">
             <NoteEditor key={props.note.id} {...props} />
             {children}
           </div>
         </div>
-        {outline}
+        {split}
+        {!split && outline}
       </div>
     </>
   );

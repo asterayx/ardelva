@@ -12,9 +12,10 @@ import { bytesToBase64 } from "./secure";
 import { RetrievalHTTP } from "./memory/retrieval";
 import { MAX_NOTE_CHARS, aiEditPrompt, aiEditUserMessage, applyAIEdits, markedNote, parseAIEdits } from "./notes/aiedit";
 import { autoEffort, classifyEffort, resolveEffort } from "./llm/effort";
+import { cleanSpeechNoise } from "./speech-noise";
 
 export class AssistError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
+  constructor(message: string, readonly status = 400, readonly code?: string) { super(message); }
 }
 
 export interface AssistDeps {
@@ -56,7 +57,51 @@ export function translatePrompt(target: string): string {
 - 只输出译文，不要解释、不要加引号或前后缀。
 - 准确、通顺、符合目标语言习惯；专有名词、代码、网址、数字保持原样。
 - 保留原有的 Markdown 格式（标题、列表、表格、粗体、链接）和段落结构。
-- 如果内容已经是${target}，润色后原样输出。`;
+- 如果内容已经是${target}，润色后原样输出。
+- 形如 ⟦T1⟧ 的占位符原样保留在原来的位置，不要翻译、改动或删除。`;
+}
+
+// 标签（#灵感、#项目/甲）不能被译掉：译了就不再属于原来的标签。翻译前换成占位符，译完换回原文。
+// 规则和 parseTags 的正文标签一致（行首或空白、括号、逗号、句号后的 #，排除标题和颜色值）
+const TAG_IN_TEXT = /(^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu;
+
+export function maskTags(text: string): { text: string; tags: string[] } {
+  const tags: string[] = [];
+  const masked = text.replace(TAG_IN_TEXT, (_m, lead: string, tag: string) => {
+    if (/^\d+$/.test(tag)) return `${lead}#${tag}`;
+    tags.push(`#${tag}`);
+    return `${lead}⟦T${tags.length}⟧`;
+  });
+  return { text: masked, tags };
+}
+
+/// 换回标签原文；模型漏掉的占位符对应的标签补在最后一行，标签不会丢
+export function unmaskTags(text: string, tags: string[]): string {
+  const seen = new Set<number>();
+  const out = text.replace(/⟦T(\d+)⟧/g, (m, n: string) => {
+    const i = Number(n) - 1;
+    if (!tags[i]) return m;
+    seen.add(i);
+    return tags[i];
+  });
+  const lost = tags.filter((_, i) => !seen.has(i));
+  return lost.length ? `${out.trimEnd()}\n\n${[...new Set(lost)].join(" ")}` : out;
+}
+
+/// 流式输出里换回占位符：一个占位符可能分在两段里，没收完的部分先留着
+export function tagUnmasker(tags: string[]) {
+  let pending = "";
+  const swap = (s: string) => s.replace(/⟦T(\d+)⟧/g, (m, n: string) => tags[Number(n) - 1] ?? m);
+  return {
+    push(delta: string): string {
+      const s = pending + delta;
+      const open = s.lastIndexOf("⟦");
+      if (open >= 0 && !s.includes("⟧", open) && s.length - open < 12) { pending = s.slice(open); return swap(s.slice(0, open)); }
+      pending = "";
+      return swap(s);
+    },
+    flush(): string { const s = swap(pending); pending = ""; return s; },
+  };
 }
 
 const CHUNK_CHARS = 3000;
@@ -92,7 +137,7 @@ export type StreamEvent =
 function providerFor(cfg: UserConfig, id?: string | null): Provider {
   const p = (id ? cfg.providers.find((x) => x.id === id) : undefined)
     ?? cfg.providers.find((x) => x.id === cfg.selectedProviderID) ?? cfg.providers[0];
-  if (!p || !p.model) throw new AssistError("还没有配置模型服务", 409);
+  if (!p || !p.model) throw new AssistError("还没有配置模型服务", 409, "model_required");
   return p;
 }
 
@@ -112,23 +157,27 @@ export async function translate(
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), "翻译");
   // 整篇统一判断目标语言，避免「自动」模式下各块方向不一致
   const target = resolvedTarget(body.target ?? cfg.settings.translateTarget ?? "auto", text);
-  const chunks = body.document ? splitForTranslation(text) : [text];
+  const masked = maskTags(text);
+  const chunks = body.document ? splitForTranslation(masked.text) : [masked.text];
   const out: string[] = [];
   for (const [i, c] of chunks.entries()) {
     signal.throwIfAborted();
     if (body.document) emit({ progress: [i, chunks.length] });
+    const live = tagUnmasker(masked.tags);
     const r = await client.complete({
       system: translatePrompt(target), messages: [userMessage(c)], tools: [], signal,
       // 翻译不需要推理：自动模式下用 low，译得更快
       effort: autoEffort(p) ? "low" : undefined,
-      onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+      onDelta: (d) => { if (d.kind === "text") { const t = live.push(d.text); if (t) emit({ delta: t }); } },
     });
+    const rest = live.flush();
+    if (rest) emit({ delta: rest });
     if (r.notice) throw new AssistError(r.notice, 502);
     out.push(r.text.trim());
     if (body.document && i < chunks.length - 1) emit({ delta: "\n\n" });
   }
   if (body.document) emit({ progress: [chunks.length, chunks.length] });
-  return out.join("\n\n");
+  return unmaskTags(out.join("\n\n"), masked.tags);
 }
 
 // MARK: 快捷问答（不用工具）
@@ -193,24 +242,29 @@ export async function noteEdit(
 
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
-  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
+  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "none" | "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
+    noStream?: boolean; responseFormat?: import("./llm/core").ResponseFormat;
     /// 模型的思考过程（有的模型先想再写，期间没有正文）：只用来报进度
     onReasoning?: (text: string) => void },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
-  const configured = resolveEffort(p, () => req.effort ?? "medium");
-  const direct = req.directLookup && configured==="low" && autoEffort(p) &&
+  const fastNoReasoning = req.effort === "none";
+  const configured = resolveEffort(p, () => (req.effort === "none" ? "low" : req.effort) ?? "medium");
+  const direct = !req.noStream && !req.responseFormat && req.directLookup && configured==="low" && autoEffort(p) &&
     p.format==="openai" && /^inkling-2-small$/i.test(p.model);
+  const tryQuick = fastNoReasoning || !!direct;
   let started=false;
   const first=new AbortController();
   const timer=direct && p.stream ? setTimeout(()=>first.abort(),8000) : null;
   const generate=(quick:boolean)=>completeAnswer(client, {
     beforeSend: req.beforeSend ?? req.directLookup,
     system: req.system, messages: [userMessage(req.user)], tools: [],
-    signal:quick?AbortSignal.any([signal,first.signal]):signal,
-    effort:quick?"none":configured, thinkingTokenBudget:quick?32:undefined,
+    noStream: req.noStream,
+    responseFormat: req.responseFormat,
+    signal:quick && direct?AbortSignal.any([signal,first.signal]):signal,
+    effort:quick?"none":configured, thinkingTokenBudget:quick && direct?32:undefined,
     onDelta: d => {
       if(d.kind==="reasoning" && d.text) req.onReasoning?.(d.text);
       if(d.kind==="text" && d.text && !(quick && first.signal.aborted)){
@@ -220,12 +274,12 @@ export async function complete(
       }
     },
   }, req.instruction);
-  const r=await generate(!!direct).finally(()=>clearTimeout(timer)).catch(async error=>{
+  const r=await generate(tryQuick).finally(()=>clearTimeout(timer)).catch(async error=>{
     // Only the first, uncommitted fast attempt may be repeated. Revalidate
     // document revisions and authorization before sending any material again.
     const unsupported=error instanceof LLMError && [400,422].includes(error.status) &&
       /reasoning|effort|thinking_token_budget/i.test(error.message);
-    if(!direct || started || signal.aborted || !(first.signal.aborted || unsupported))throw error;
+    if(!tryQuick || started || signal.aborted || !((direct && first.signal.aborted) || unsupported))throw error;
     signal.throwIfAborted();
     return generate(false);
   });
@@ -249,12 +303,21 @@ export function tidyDictationPrompt(hints: string[]): string {
   ].join("\n");
 }
 
-/// 听写：识别的文字交给模型整理（去口头语、改识别错误、标点、分段）
+/// 听写：识别的文字交给模型整理（去口头语、改识别错误、标点、分段）。
+/// 强制走非推理低延迟路径并设 12 秒上限，避免高思考强度主模型长时间思考导致客户端整理预算超时。
 export async function tidyDictation(deps: AssistDeps, body: { text?: string; providerId?: string }, signal: AbortSignal): Promise<string> {
   const text = (body.text ?? "").trim();
   if (!text) return "";
   if (text.length > MAX_DICTATION_CHARS) throw new AssistError("听写太长了，没有整理", 413);
-  const out = await complete(deps, { system: tidyDictationPrompt(deps.speechHints()), user: text, label: "听写整理", beforeSend:deps.beforeSend, effort: "low", providerId: body.providerId }, () => undefined, signal);
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+  const out = await complete(deps, {
+    system: tidyDictationPrompt(deps.speechHints()),
+    user: text,
+    label: "听写整理",
+    beforeSend: deps.beforeSend,
+    effort: "none",
+    providerId: body.providerId,
+  }, () => undefined, bounded);
   return out.trim() || text;
 }
 
@@ -282,10 +345,43 @@ function speechService(cfg: UserConfig, id?: string | null): ServiceConfig {
   return s;
 }
 
-/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字。
-/// 提示词的语言会影响识别结果的语言：按识别服务设置的语言写，没设时按账号语言。
-export function hintPrompt(hints: string[], language?: string | null): string | null {
-  if (!hints.length) return null;
+/// 记住明确拒绝 `prompt` 字段的 OpenAI 兼容语音服务（如自建 vLLM 部署的 Cohere Transcribe 2），
+/// 仅在去掉 prompt 重试成功后才写入缓存，避免无关 400 污染。
+const promptUnsupported = new Map<string, number>();
+const PROMPT_UNSUPPORTED_TTL = 6 * 3600_000;
+const PROMPT_UNSUPPORTED_MAX = 200;
+
+export function resetSpeechPromptCache() { promptUnsupported.clear(); }
+
+function shortKeyHash(secret: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < secret.length; i++) {
+    h ^= secret.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function isPromptUnsupportedError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e ?? "");
+  const statusProp = (e as { status?: number } | null)?.status;
+  const httpMatch = /^HTTP\s+(\d{3})\b/.exec(msg);
+  const status = typeof statusProp === "number" ? statusProp : (httpMatch ? Number(httpMatch[1]) : undefined);
+  if (status !== 400 && status !== 422) return false;
+  return /\bprompt\b|extra_forbidden|extra inputs are not permitted|unexpected.*field|unknown.*field/i.test(msg);
+}
+
+function rememberPromptUnsupported(key: string) {
+  if (promptUnsupported.size >= PROMPT_UNSUPPORTED_MAX) {
+    const oldest = promptUnsupported.keys().next().value;
+    if (oldest !== undefined) promptUnsupported.delete(oldest);
+  }
+  promptUnsupported.set(key, Date.now() + PROMPT_UNSUPPORTED_TTL);
+}
+
+/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字；
+/// 传入上一分段末尾（context）时附在后面，用于跨段续接人名、语种和标点风格。
+export function hintPrompt(hints: string[], language?: string | null, context?: string | null): string | null {
   const words: string[] = [];
   let length = 0;
   for (const h of hints) {
@@ -293,19 +389,30 @@ export function hintPrompt(hints: string[], language?: string | null): string | 
     words.push(h);
     length += [...h].length + 1;
   }
-  if (!words.length) return null;
-  if (language && !/^zh\b/i.test(language)) return "The following terms may come up in this conversation: " + words.join(", ") + ".";
-  return "以下对话中可能出现这些词：" + words.join("、") + "。";
+  const cleanCtx = (context ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(-120).trim();
+  const isNonZh = !!language && !/^zh\b/i.test(language);
+  const parts: string[] = [];
+  if (words.length) {
+    parts.push(isNonZh
+      ? "The following terms may come up in this conversation: " + words.join(", ") + "."
+      : "以下对话中可能出现这些词：" + words.join("、") + "。");
+  }
+  if (cleanCtx) {
+    parts.push(isNonZh ? `Previous transcript: ${cleanCtx}` : `上文：${cleanCtx}`);
+  }
+  return parts.length ? parts.join(" ") : null;
 }
 
-/// 识别：识别服务的结果按确认过的纠错替换
-export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
-  const text = await transcribeRaw(deps, audio, contentType, serviceId, signal);
+/// 识别：过滤静音幻觉/异常复读，并按确认过的纠错替换
+export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal, context?: string | null): Promise<string> {
+  const raw = await transcribeRaw(deps, audio, contentType, serviceId, signal, context);
+  const clean = cleanSpeechNoise(raw);
+  if (!clean) return "";
   const fixes = deps.speechFixes();
-  return fixes.length ? applySpeechFixes(text, fixes) : text;
+  return fixes.length ? applySpeechFixes(clean, fixes) : clean;
 }
 
-async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
+async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal, context?: string | null): Promise<string> {
   if (!audio.byteLength) throw new AssistError("录音是空的");
   if (audio.byteLength > 25 * 1024 * 1024) throw new AssistError("录音超过 25 MB", 413);
   const config = deps.config();
@@ -335,24 +442,39 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
     if (isEleven(cfg)) {
       const form = new FormData();
       form.set("model_id", cfg.model || "scribe_v3");
-      if (cfg.language) form.set("language_code",cfg.language);
-      form.set("file",new Blob([audio],{type:contentType || "audio/mp4"}),"audio."+extFor(contentType));
-      const result = await sendJSON(ELEVEN+"/speech-to-text",{
-        method:"POST",redirect:"error",headers:{"xi-api-key":key},body:form,signal:timeout,
+      if (cfg.language) form.set("language_code", cfg.language);
+      form.set("file", new Blob([audio], { type: contentType || "audio/mp4" }), "audio." + extFor(contentType));
+      headers.delete("authorization");
+      headers.set("xi-api-key", key);
+      const result = await sendJSON(ELEVEN + "/speech-to-text", {
+        method: "POST", redirect: "manual", headers, body: form, signal: timeout,
       });
       return String(result.text ?? "");
     }
     const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "");
-    const form = new FormData();
-    form.set("model", cfg.model || "whisper-1");
-    form.set("response_format", "json");
-    if (cfg.language) form.set("language", cfg.language);
-    const prompt = hintPrompt(hints, cfg.language || deps.lang?.());
-    if (prompt) form.set("prompt", prompt);
-    form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
+    const model = cfg.model || "whisper-1";
+    const promptKey = `${cfg.id}|${base}|${model}`;
+    const skipPrompt = (promptUnsupported.get(promptKey) ?? 0) > Date.now();
+    const prompt = skipPrompt ? null : hintPrompt(hints, cfg.language || deps.lang?.(), context);
     if (key) headers.set("authorization", `Bearer ${key}`);
-    const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect:"error", headers, body: form, signal: timeout });
-    return String(obj.text ?? "");
+    const buildForm = (withPrompt: boolean) => {
+      const form = new FormData();
+      form.set("model", model);
+      form.set("response_format", "json");
+      if (cfg.language) form.set("language", cfg.language);
+      if (withPrompt && prompt) form.set("prompt", prompt);
+      form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
+      return form;
+    };
+    try {
+      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "manual", headers, body: buildForm(!!prompt), signal: timeout });
+      return String(obj.text ?? "");
+    } catch (e) {
+      if (!prompt || !isPromptUnsupportedError(e)) throw e;
+      const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", redirect: "manual", headers, body: buildForm(false), signal: timeout });
+      rememberPromptUnsupported(promptKey);
+      return String(obj.text ?? "");
+    }
   });
 }
 
@@ -363,21 +485,27 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
   if (cfg.kind !== "openaiTranscription") throw new AssistError("这个识别服务没有实时接口", 409);
   if (cfg.realtime === false) throw new StreamDisabled("这个识别服务关掉了实时识别");
   const key = await RetrievalHTTP.key(cfg, config, deps.secret);
+  const keyTag = key ? shortKeyHash(key) : "";
   const headers = new Headers();
   applyHeaderLines(headers, cfg.extraHeaders);
   if (isEleven(cfg)) {
-    const url = new URL(ELEVEN+"/speech-to-text/realtime");
-    url.searchParams.set("model_id","scribe_v3_live");
-    url.searchParams.set("audio_format","pcm_16000");
-    url.searchParams.set("commit_strategy","manual");
-    if (cfg.language) url.searchParams.set("language_code",cfg.language);
-    return {protocol:"eleven", key:"eleven-"+cfg.id, url:url.href, headers:new Headers({"xi-api-key":key}),
-      model:"scribe_v3_live",language:cfg.language || null,prompt:null,fixes:deps.speechFixes()};
+    const model = cfg.model && /(live|realtime)/i.test(cfg.model) ? cfg.model : "scribe_v3_live";
+    const url = new URL(ELEVEN + "/speech-to-text/realtime");
+    url.searchParams.set("model_id", model);
+    url.searchParams.set("audio_format", "pcm_16000");
+    url.searchParams.set("commit_strategy", "manual");
+    if (cfg.language) url.searchParams.set("language_code", cfg.language);
+    headers.delete("authorization");
+    headers.set("xi-api-key", key);
+    return {
+      protocol: "eleven", key: `eleven|${cfg.id}|${model}|${keyTag}`, url: url.href, headers,
+      model, language: cfg.language || null, prompt: null, fixes: deps.speechFixes(),
+    };
   }
   if (key) headers.set("authorization", `Bearer ${key}`);
   const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "").replace(/\/+$/, "");
   return {
-    key: `${base}|${cfg.model}|${key ? "k" : ""}`,
+    key: `${cfg.id}|${base}|${cfg.model}|${keyTag}`,
     url: `${base}/realtime`,
     headers,
     model: cfg.model || "whisper-1",
@@ -421,7 +549,7 @@ export async function speak(deps: AssistDeps, body: { text?: string; serviceId?:
       headers.set("xi-api-key", key);
     }
     const resp = await doFetch(eleven ? ELEVEN+"/text-to-speech/"+encodeURIComponent(voice) : `${base}/audio/speech`, {
-      method: "POST", redirect:"error", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+      method: "POST", redirect: "manual", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
       body: JSON.stringify(eleven ? {text,model_id:cfg.model || "eleven_v4_turbo"} : { model: cfg.model || "gpt-4o-mini-tts", input: text, voice, response_format: "mp3" }),
     });
     if (!resp.ok) throw new AssistError(`「${cfg.name}」朗读失败：HTTP ${resp.status}：${extractMessage(await resp.text())}`, 502);

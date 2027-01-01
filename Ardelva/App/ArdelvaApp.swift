@@ -21,10 +21,25 @@ enum PerfMarks {
     nonisolated(unsafe) private static var once = Set<String>()
     static func mark(_ name: String, once: Bool = false) {
         if once { guard Self.once.insert(name).inserted else { return } }
-        log.notice("\(name, privacy: .public) \(Int(Date().timeIntervalSince(start) * 1000), privacy: .public) ms")
+        note("\(name) \(Int(Date().timeIntervalSince(start) * 1000)) ms")
     }
+    /// 记一行。给了 ARDELVA_PERF_LOG 时同时写进那个文件（系统日志一条最长 1 KB，放不下调用栈）
+    static func note(_ text: String) {
+        log.notice("\(text, privacy: .public)")
+        guard let file else { return }
+        writer.async {
+            file.seekToEndOfFile()
+            file.write(Data((text + "\n").utf8))
+        }
+    }
+    private static let writer = DispatchQueue(label: "ardelva.perf-log")
+    private static let file: FileHandle? = {
+        guard let path = ProcessInfo.processInfo.environment["ARDELVA_PERF_LOG"] else { return nil }
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        return FileHandle(forWritingAtPath: path)
+    }()
     #else
-    @inline(__always) static func mark(_ name: String, once: Bool = false) {}
+    @inline(__always) static func mark(_ name: @autoclosure () -> String, once: Bool = false) {}
     #endif
 }
 
@@ -39,6 +54,7 @@ struct ArdelvaApp: App {
     @State private var notes: NotesStore
 
     init() {
+        PerfMarks.mark("app.init")
         // 第一次建 WebSocket 时系统要加载网络组件，在主线程上会卡一两秒（启动时连云端）：先在后台建一个不用的，让它在后台加载
         DispatchQueue.global(qos: .userInitiated).async {
             if let u = URL(string: "wss://localhost/") { _ = URLSession.shared.webSocketTask(with: u) }
@@ -66,11 +82,13 @@ struct ArdelvaApp: App {
         NoteSuggestionStore.shared.attach(cloud: c, notes: n)
         _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c, notes: n)
+        CallManager.shared.attach(cloud: c)
         _store = State(initialValue: s)
         _memory = State(initialValue: m)
         _runner = State(initialValue: r)
         _cloud = State(initialValue: c)
         _tts = State(initialValue: t)
+        PerfMarks.mark("app.init.done")
     }
 
     var body: some Scene {
@@ -87,13 +105,16 @@ struct ArdelvaApp: App {
                 .environment(notes)
                 .task {
                     HangWatch.start()
+                    #if DEBUG
+                    PerfProbe.start()
+                    #endif
                     cloud.start()
                     // 预先建好网页（第一次打开笔记、第一条回复不用等网页加载）。每个网页是一个单独的进程，
                     // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建。
                     // 新建网页时要等网页进程起来，主线程会被挡住（启动时网页进程要好几秒才起来，曾经卡住界面 6 秒多）：
                     // 阅读页等编辑器的网页加载好（网页进程已经起来）、界面再空闲两秒以后才建
                     try? await Task.sleep(for: .milliseconds(800))
-                    EditorPool.warm()
+                    if !EditorPool.started { EditorPool.warm() }
                     for _ in 0..<40 where !EditorPool.warmReady { try? await Task.sleep(for: .milliseconds(500)) }
                     try? await Task.sleep(for: .seconds(2))
                     ReaderPool.warm()
@@ -111,6 +132,7 @@ struct ArdelvaApp: App {
                 .task(id: cloud.isSignedIn) {
                     // 没登录（退出了、登录失效了、还没登录过）：系统搜索和桌面小组件里不留笔记和待办
                     guard cloud.isSignedIn else { SpotlightIndex.clear(); WidgetFeed.clear(); Inbox.owner = ""; return }
+                    CallManager.shared.start()
                     Inbox.owner = notes.accountKey
                     SpotlightIndex.schedule(notes, cloud: cloud, after: 3)
                     await memory.load()
@@ -139,6 +161,7 @@ struct ArdelvaApp: App {
                     if url.host == "inbox" { importSharedNotes(); runner.importInbox() }
                     // 桌面小组件的几个入口
                     if url.host == "plan" { store.selectedTab = .plan }
+                    if url.host == "team" { CloudPush.shared.openTeam("/team") }
                     if url.host == "new-chat" { store.selectedTab = .chats; store.openConversationID = UUID() }
                     if url.host == "daily", let r = try? notes.openDaily(NoteTemplates.settings(store.settings)) {
                         if let c = r.cursor { notes.pendingCursor[r.path] = c }
@@ -147,9 +170,10 @@ struct ArdelvaApp: App {
                     if url.host == "inspiration" || url.host == "translate", let p = try? notes.createInspiration() { CloudPush.shared.openNote(p) }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
-                    // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）
+                    // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）：只打开文件（不把文件夹当文件预览）；
+                    // 刚建的笔记还没同步下来时先同步再打开
                     if url.host == "note", let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
-                        CloudPush.shared.openNote(p)
+                        CloudPush.shared.openNoteLink(p, exactPath: true)
                     }
                 }
         }
@@ -302,9 +326,13 @@ struct ContentView: View {
             .animation(.snappy, value: watch.notice)
             .animation(.snappy, value: cloud.failure)
         }
+        .overlay {
+            NativeHuddleOverlay()
+        }
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)
+        .onChange(of: store.selectedTab) { _, tab in PerfMarks.mark("tab.\(tab)") }
         // 界面语言属于账号：别的设备改了时，下次打开 App 用新的语言
         .onChange(of: store.settings.language, initial: true) {
             AppLanguage.apply(store.settings.language)
@@ -377,8 +405,39 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        // 云端推送带 convId：打开那个对话；带 notePath（紧急邮件）：打开那篇笔记
+        // 云端推送带 kind=im/call_invite/assistant_inbox 打开团队对应页面；带 notePath（紧急邮件）打开那篇笔记；带 convId 打开助理对话
         let info = response.notification.request.content.userInfo
+        if let kind = info["kind"] as? String, kind == "im" || kind == "call_invite" || kind == "assistant_inbox" {
+            let path: String = {
+                if kind == "assistant_inbox" {
+                    let inboxId = (info["inboxId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let fallback: String = {
+                        if let orgId = info["orgId"] as? String, !orgId.isEmpty {
+                            let base = "/team/\(CloudAPI.segment(orgId))/contacts"
+                            return inboxId.isEmpty ? base : "\(base)?inbox=\(CloudAPI.segment(inboxId))"
+                        }
+                        return "/team"
+                    }()
+                    if let p = info["path"] as? String, p.hasPrefix("/team/") && !p.hasPrefix("//") && !p.hasPrefix("/\\") && !p.contains("/c/") {
+                        if !inboxId.isEmpty && !p.contains("inbox=") {
+                            let sep = p.contains("?") ? "&" : "?"
+                            return "\(p)\(sep)inbox=\(CloudAPI.segment(inboxId))"
+                        }
+                        return p
+                    }
+                    return fallback
+                }
+                if let p = info["path"] as? String, p.hasPrefix("/") && !p.hasPrefix("//") && !p.hasPrefix("/\\") {
+                    return p
+                }
+                if let orgId = info["orgId"] as? String, let channelId = info["channelId"] as? String {
+                    return "/team/\(CloudAPI.segment(orgId))/c/\(CloudAPI.segment(channelId))"
+                }
+                return "/team"
+            }()
+            await MainActor.run { CloudPush.shared.openTeam(path) }
+            return
+        }
         if let path = info["notePath"] as? String {
             await MainActor.run { CloudPush.shared.openNote(path) }
             return

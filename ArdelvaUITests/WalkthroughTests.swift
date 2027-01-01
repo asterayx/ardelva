@@ -21,10 +21,10 @@ final class WalkthroughTests: XCTestCase {
 
     /// 一步：只填用到的那几项
     private struct Step: Decodable {
-        /// tap、tapAt、drag、type、key、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
+        /// tap、tapAt、press（长按）、doubleTap、drag、type、key、snap、burst、dump、wait、waitFor、background、foreground、swipe、back、
         /// app（name 是另一个 App 的 bundle id，之后的步骤都对它做；name 为 ardelva 时回到 Ardelva）
         var `do`: String
-        /// tap / waitFor：界面上的文字或读屏标签（包含即可）
+        /// tap / press / doubleTap / waitFor：界面上的文字或读屏标签（包含即可）
         var label: String?
         /// 同名的有好几个时取第几个（从 0 数）
         var index: Int?
@@ -32,11 +32,11 @@ final class WalkthroughTests: XCTestCase {
         var text: String?
         /// snap / burst / dump：文件名
         var name: String?
-        /// wait / waitFor：秒；burst：两张之间隔多久
+        /// wait / waitFor：秒；burst：两张之间隔多久；press：按多久
         var seconds: Double?
         /// burst：连拍几张
         var count: Int?
-        /// tapAt：屏幕上的位置，0–1；swipe：up / down / left / right
+        /// tapAt / press / doubleTap（没给 label 时）：屏幕上的位置，0–1；swipe：up / down / left / right
         var x: Double?
         var y: Double?
         var direction: String?
@@ -71,6 +71,8 @@ final class WalkthroughTests: XCTestCase {
         // ARDELVA_UITEST_ATTACH=1：不重新启动，接着用已经开着的 App（Mac 上先手动登录好再走查）
         // ARDELVA_UITEST_KEYCHAIN=memory：App 把登录信息只放在内存里（本机签名的 Mac 测试包写不进钥匙串，见 Keychain.swift）
         if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        // ARDELVA_PERF=1：App 量点按响应和掉帧，写到 ARDELVA_PERF_LOG（见 PerfProbe）
+        for k in ["ARDELVA_PERF", "ARDELVA_PERF_LOG"] { if let v = env[k] { app.launchEnvironment[k] = v } }
         if env["ARDELVA_UITEST_ATTACH"] == "1" { app.activate() } else { app.launch() }
         if env["ARDELVA_UITEST_ATTACH"] != "1" { try signInIfNeeded(config) }
         snap("00-start")
@@ -135,9 +137,23 @@ final class WalkthroughTests: XCTestCase {
         case "tap":
             let e = element(s.label ?? "", index: s.index ?? 0)
             guard e.waitForExistence(timeout: s.seconds ?? 8) else { return missing(s) }
-            if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            // 开关：点右侧的开关本身。iOS 26 起点整行的中间不会切换
+            if e.elementType == .switch { e.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            else if e.isHittable { e.tap() } else { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         case "tapAt":
             surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5)).tap()
+        case "press", "doubleTap":
+            // press：长按（弹出复制等上下文菜单，seconds 是按多久）；doubleTap：双击（选中一个词）。
+            // 给了 label 按元素，没给按屏幕位置 (x, y)
+            let target: XCUICoordinate
+            if let label = s.label {
+                let e = element(label, index: s.index ?? 0)
+                guard e.waitForExistence(timeout: 8) else { return missing(s) }
+                target = e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            } else {
+                target = surface.coordinate(withNormalizedOffset: CGVector(dx: s.x ?? 0.5, dy: s.y ?? 0.5))
+            }
+            if s.do == "press" { target.press(forDuration: s.seconds ?? 1.0) } else { target.doubleTap() }
         case "key":
             // Mac 版用菜单快捷键切页面（例如 ⌥⌘3 是「计划」），比点按钮稳
             var flags: XCUIElement.KeyModifierFlags = []
@@ -300,6 +316,7 @@ final class WalkthroughTests: XCTestCase {
         let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: env["ARDELVA_UITEST_CONFIG"]!)))
         app = XCUIApplication()
         if let k = env["ARDELVA_UITEST_KEYCHAIN"] { app.launchEnvironment["ARDELVA_UITEST_KEYCHAIN"] = k }
+        for k in ["ARDELVA_PERF", "ARDELVA_PERF_LOG"] { if let v = env[k] { app.launchEnvironment[k] = v } }
         app.launch()
         try signInIfNeeded(config)
         XCTAssertTrue(waitShown(app.buttons["知识库"].firstMatch, timeout: 60), "首页没出来")

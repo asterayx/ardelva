@@ -3,27 +3,41 @@ import { fmtSize } from "./formatSize";
 import type { AgentToolDef } from "../tool";
 import { pageParams } from "../tools/pagination";
 import { documentParams, readDocument } from "../tools/document";
+import { diagnoseEditMismatch } from "../tools/edit-match";
 import { ToolError, argString } from "../tool";
 import { withParent, pageResultText } from "./pages";
 import { BUILTIN_TYPES } from "./pagetypes";
 import { extractSubpath, parseSubpath } from "./structure";
 import type { SaveResult } from "./types";
 import { GROUP_LABEL, GROUP_ORDER, PRIORITY_NAME, compareTasks, parseTaskLine, runTaskQuery, taskGroup, type DateField } from "./todo";
-import { baseName, normalizePath, pathKey, resolveLink } from "./paths";
+import { baseName, linkKey, normalizePath, pathKey, resolveLink } from "./paths";
 
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
 
 // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
 // 改内容的工具标了 reversible：这一轮读过网页等外部内容时也直接执行（有历史版本兜底）；删除、移动照旧确认
 
-// 本机笔记由发起对话的浏览器直接写入，不向模型提供服务器上的另一套笔记。
+const LOCAL_NOTE_DESC: Record<string, string> = {
+  note_list: "列出用户当前浏览器个人知识库里的笔记和文件夹（可按文件夹筛选），带标题和标签。",
+  note_search: "在用户当前浏览器的个人知识库里按关键词搜索 Markdown 笔记，返回路径和片段。用户提到「我的笔记」「我记过」时先搜索。",
+  note_read: "读取用户当前浏览器个人知识库里的 Markdown 笔记正文（路径可带 #标题 或 #^块ID 读章节/段落）。",
+  note_create: "在用户当前浏览器的个人知识库新建 Markdown 笔记，path 可带文件夹。长文可先新建再用 note_append 分段追加。只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
+  note_append: "在用户当前浏览器的个人知识库向已有笔记追加 Markdown 正文。只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
+};
+
+// 本机笔记由发起对话的浏览器直接读写，不向模型提供服务器上的另一套笔记。
 export function localNoteTools(tools: AgentToolDef[]): AgentToolDef[] {
-  return tools.filter(t => t.name === "note_create" || t.name === "note_append").map(({name, schema}) => ({
-    name, schema, where: "client", sideEffect: true, reversible: true,
-    description: (name === "note_create" ? "在用户当前浏览器的个人知识库新建 Markdown 笔记，path 可带文件夹。长文可先新建再用 note_append 分段追加。"
-      : "在用户当前浏览器的个人知识库向已有笔记追加 Markdown 正文。")
-      + "只写文字，不复制对话附件。浏览器会自动保存，收到成功结果后才能说已保存。",
-  }));
+  return tools.filter(t => t.name in LOCAL_NOTE_DESC).map(({name, schema}) => {
+    const write = name === "note_create" || name === "note_append";
+    return {
+      name,
+      schema,
+      where: "client",
+      sideEffect: write,
+      ...(write ? { reversible: true } : {}),
+      description: LOCAL_NOTE_DESC[name],
+    };
+  });
 }
 
 const fixPath = (raw: string) => {
@@ -40,7 +54,7 @@ export async function writeAssistantNote(notes: NotesService, name: "note_create
     const path = fixPath(raw);
     if (notes.occupied(path)) throw new ToolError(`「${path}」已经存在。换一个名字，或用 note_append 追加`);
     const parent = (argString(args, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
-    const content = await notes.embedChatFiles(body, ctx);
+    const content = await notes.embedChatFiles(body, ctx, true);
     return notes.saveMd({ path, baseRev: 0, content: parent ? withParent(content, parent, notes.lang()) : content }, "助理");
   }
   const r = needMarkdown(notes, raw);
@@ -51,7 +65,22 @@ export async function writeAssistantNote(notes: NotesService, name: "note_create
 }
 
 function needMarkdown(notes: NotesService, raw: unknown) {
-  const r = notes.find({ path: typeof raw === "string" ? raw : "" });
+  const text = typeof raw === "string" ? raw.trim().replace(/^\[\[|\]\]$/g, "").trim() : "";
+  const exact = text ? notes.find({ path: text }) : null;
+  let r = exact && !exact.deleted && exact.kind === "md"
+    ? exact
+    : (text && !/\.md$/i.test(text) ? notes.find({ path: `${text}.md` }) : null) ?? exact;
+  // 完整路径指向明确目录。即使别处只有一篇同名笔记，也不能代替目标。
+  if ((!r || r.deleted) && text && !/[\\/]/.test(text)) {
+    const mdPaths = notes.mdPaths();
+    const key = linkKey(text);
+    const matches = mdPaths.filter((p) => linkKey(p) === key);
+    if (matches.length > 1) {
+      throw new ToolError(`找到多篇同名笔记「${text}」，请提供完整路径：${matches.join("、")}`);
+    }
+    const hit = resolveLink(text, mdPaths);
+    if (hit) r = notes.find({ path: hit });
+  }
   if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
   if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
   return r;
@@ -124,7 +153,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         const raw = hash >= 0 ? full.slice(0, hash) : full;
         const sub = hash >= 0 ? full.slice(hash + 1) : undefined;
         let r = notes.find({ path: raw }) ?? notes.find({ path: raw + ".md" });
-        if (!r || r.deleted) {
+        if ((!r || r.deleted) && !/[\\/]/.test(raw)) {
           const hit = resolveLink(raw, notes.mdPaths());
           r = hit ? notes.find({path: hit}) : null;
         }
@@ -136,7 +165,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
           if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
           return { text: readDocument(`# ${r.path}${sub ? "#" + sub : ""}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n`, t.text, a, sub) };
         }
-        notes.markRead(r.id);
+        if (!ctx.offlineReadOnly) notes.markRead(r.id);
         if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
           const part = extractSubpath(r.content ?? "", sub);
           if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
@@ -147,7 +176,7 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
     },
     {
       name: "note_create",
-      description: "在用户的笔记库里新建一篇 Markdown 笔记，用于把对话中的结论、整理的资料、清单等保存下来；用户要 Markdown、文字稿、文档而没有指定别的格式时也用它（存进笔记库可以直接看，不要生成 .md 附件）。内容很长（大约超过 6000 字）时不要一次写完：先新建并写开头一段，再用 note_append 依次追加。可以用 [[笔记名]] 链接其他笔记、用 #标签 分类。路径已存在时会失败（改已有笔记用 note_append / note_edit）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
+      description: "在用户的笔记库里新建一篇 Markdown 笔记，用于把对话中的结论、整理的资料、清单等保存下来；用户要 Markdown、文字稿、文档而没有指定别的格式时也用它（存进笔记库可以直接看，不要生成 .md 附件）。内容很长（大约超过 6000 字）时不要一次写完：先新建并写开头一段，再用 note_append 依次追加。可以用 [[笔记名]] 链接其他笔记、用 #标签 分类。路径已存在时会失败（改已有笔记用 note_append / note_edit）。如果对话已生成 Markdown 文件（如链接译文），要把它直接存为这篇笔记，正文只写 ![[文件名.md]]。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
       schema: {
         type: "object",
         properties: {
@@ -283,10 +312,27 @@ export function noteTools(notes: NotesService): AgentToolDef[] {
         let text: string;
         const old = argString(a, "old_text");
         if (old !== undefined && old !== "") {
-          const n = cur.split(old).length - 1;
-          if (n !== 1) throw new ToolError(n ? `old_text 出现了 ${n} 次，请包含更多上下文` : "笔记里没有找到 old_text，请先用 note_read 读取原文");
-          const nt = await notes.embedChatFiles(argString(a, "new_text") ?? "", ctx);
-          text = cur.replace(old, () => nt);
+          let targetOld = old;
+          let preserveCRLF = false;
+          let n = cur.split(targetOld).length - 1;
+          if (n === 0 && cur.includes("\r\n") && !old.includes("\r\n") && old.includes("\n")) {
+            const crlfOld = old.replace(/\n/g, "\r\n");
+            const crlfCount = cur.split(crlfOld).length - 1;
+            if (crlfCount === 1) {
+              targetOld = crlfOld;
+              preserveCRLF = true;
+              n = 1;
+            }
+          }
+          if (n !== 1) {
+            throw new ToolError(diagnoseEditMismatch(cur, old, n, {
+              notFoundBase: "笔记里没有找到 old_text，请核对原文或用 note_read 读取原文",
+              multipleBase: (count) => `old_text 出现了 ${count} 次，请包含更多上下文`,
+            }));
+          }
+          const rawNew = await notes.embedChatFiles(argString(a, "new_text") ?? "", ctx);
+          const nt = preserveCRLF ? rawNew.replace(/\r?\n/g, "\r\n") : rawNew;
+          text = cur.replace(targetOld, () => nt);
         } else if (typeof a.content === "string") text = await notes.embedChatFiles(a.content, ctx);
         else throw new ToolError("请给出 old_text + new_text，或 content");
         return done(await notes.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已修改");

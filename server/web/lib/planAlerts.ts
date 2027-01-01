@@ -4,6 +4,7 @@ import { deviceZone } from "./clock";
 import { reminders, deviceOwnsAlerts, type Reminder } from "../../src/calendar/reminders";
 import { stamp, wallChoices } from "../../src/calendar/personal";
 import { t } from "./i18n";
+import { shellNotifyIfAway } from "./shell";
 import type { TaskItem } from "./todo";
 
 const key = () => "ardelva.planAlerts." + auth.userId;
@@ -87,6 +88,7 @@ export function listenForAlerts(show: (title: string) => void) {
           if (item.at < start || item.at > now || seen[item.key]) continue;
           seen[item.key] = now;
           localStorage.setItem(key() + ".sent", JSON.stringify(seen));
+          shellNotifyIfAway("Ardelva", t("提醒") + " · " + item.title, "/plan");
           if (typeof Notification !== "undefined" && Notification.permission === "granted") {
             try {
               new Notification("Ardelva", { body: t("提醒") });

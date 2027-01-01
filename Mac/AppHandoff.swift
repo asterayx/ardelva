@@ -25,8 +25,8 @@ enum AppHandoff {
         switch url.host {
         case "record":
             let t = q.first { $0.name == "t" }?.value.flatMap(Double.init).map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
-            // 从哪篇笔记交过来的：之后点「会议笔记」回到那篇（只认 App 的 ardelva:// 地址）
-            if let r = q.first(where: { $0.name == "return" })?.value, let u = URL(string: r), u.scheme == "ardelva", !id.isEmpty {
+            // 从哪篇笔记交过来的：之后点「会议笔记」回到那篇
+            if let r = q.first(where: { $0.name == "return" })?.value, notePath(from: r) != nil, !id.isEmpty {
                 var all = UserDefaults.standard.dictionary(forKey: returnKey) as? [String: String] ?? [:]
                 all[id] = r
                 if all.count > 50 { all = Dictionary(uniqueKeysWithValues: all.suffix(50).map { ($0.key, $0.value) }) }
@@ -74,24 +74,39 @@ enum AppHandoff {
 
     // MARK: 打开会议笔记
 
-    /// 菜单里点「会议笔记」：App 交过来录的，回到当时点录音的那篇；否则装了 Ardelva App 就在 App 里打开会议笔记；都没有才开网页
-    static func openNote(_ m: Meeting) {
-        let saved = (UserDefaults.standard.dictionary(forKey: returnKey) as? [String: String])?[m.id].flatMap(URL.init(string:))
-        if let saved, appInstalled { NSWorkspace.shared.open(saved); return }
-        if let path = m.notePath, appInstalled {
-            var c = URLComponents()
-            c.scheme = "ardelva"
-            c.host = "note"
-            c.queryItems = [URLQueryItem(name: "path", value: path)]
-            if let u = c.url { NSWorkspace.shared.open(u); return }
-        }
-        if m.notePath != nil, let u = Account.shared.webURL("/notes/\(API.segment(m.noteId))") { NSWorkspace.shared.open(u) }
+    private static func notePath(from link: String) -> String? {
+        guard let c = URLComponents(string: link), c.scheme == "ardelva", c.host == "note",
+              let path = c.queryItems?.first(where: { $0.name == "path" })?.value, !path.isEmpty else { return nil }
+        return path
     }
 
-    /// 这台 Mac 上装了 Ardelva App（能打开 ardelva:// 地址）
-    static var appInstalled: Bool {
-        guard let u = URL(string: "ardelva://note") else { return false }
-        return NSWorkspace.shared.urlForApplication(toOpen: u) != nil
+    /// App 交过来录的回到当时那篇。旧版 App 也注册了 ardelva://，却不处理 note，和没装 App 一样走网页。
+    static func openNote(_ m: Meeting, inBrowser: Bool = false) {
+        guard let path = m.notePath else { return }
+        let web = Account.shared.webURL("/notes/\(API.segment(m.noteId))")
+        Task { @MainActor in
+            let workspace = NSWorkspace.shared
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            if !inBrowser, let app = workspace.urlForApplication(withBundleIdentifier: "com.ardelva.app"),
+               Bundle(url: app)?.object(forInfoDictionaryKey: "ArdelvaSupportsNoteLinks") as? Bool == true {
+                let saved = UserDefaults.standard.dictionary(forKey: returnKey)?[m.id] as? String
+                var c = URLComponents()
+                c.scheme = "ardelva"
+                c.host = "note"
+                c.queryItems = [URLQueryItem(name: "path", value: saved.flatMap(notePath(from:)) ?? path)]
+                // 指定刚检查过的 App，等待系统确认打开成功。启动失败时仍能在网页里看。
+                if let url = c.url,
+                   (try? await workspace.open([url], withApplicationAt: app, configuration: config)) != nil { return }
+            }
+            do {
+                guard let web else { throw URLError(.badURL) }
+                _ = try await workspace.open(web, configuration: config)
+            } catch {
+                NSApp.activate()
+                NSAlert(error: error).runModal()
+            }
+        }
     }
 
     /// 录音停了（Recorder.stopCapture 调用）：是 App 交过来的就告诉 App

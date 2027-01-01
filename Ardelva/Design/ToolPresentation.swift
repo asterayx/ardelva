@@ -69,9 +69,13 @@ enum ToolPresentation {
         case "mail_search": return String(localized: "搜索邮件")
         case "mail_read": return String(localized: "读取邮件")
         case "mail_campaign_stats": return String(localized: "查看邮件活动数据")
+        case "mail_campaign_recipients": return String(localized: "查看收件人追踪明细")
         case "apollo_people_search": return String(localized: "搜索潜在客户")
         case "apollo_enrich_person": return String(localized: "补全客户资料")
+        case "apollo_enrich_people": return String(localized: "批量补全客户资料")
         case "skill_load": return String(localized: "加载技能")
+        case "explore": return String(localized: "深入探索资料")
+        case "ask_user_question": return String(localized: "向你确认")
         default:
             if name.hasPrefix("mcp_") || name.contains("__") { return name.replacingOccurrences(of: "__", with: " · ") }
             return name
@@ -80,7 +84,8 @@ enum ToolPresentation {
 
     static func icon(_ name: String) -> String {
         switch name {
-        case "search_web", "company_search": return "magnifyingglass"
+        case "search_web", "company_search", "explore": return "magnifyingglass"
+        case "ask_user_question": return "questionmark.circle"
         case "fetch_webpage", "open_url": return "globe"
         case "get_current_datetime": return "clock"
         case "get_current_location", "search_places", "geocode", "travel_time": return "location"
@@ -101,7 +106,7 @@ enum ToolPresentation {
     static func subject(_ arguments: String) -> String? {
         guard let data = arguments.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        for key in ["query", "q", "url", "title", "filename", "name", "content", "prompt", "text", "address", "destination", "code"] {
+        for key in ["query", "q", "question", "url", "title", "filename", "name", "content", "prompt", "text", "address", "destination", "code"] {
             if let s = obj[key] as? String {
                 let one = s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
                 guard !one.isEmpty else { continue }

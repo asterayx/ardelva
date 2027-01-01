@@ -37,6 +37,10 @@ export const SPEECH_RATIO = 3.2;
 export const MIN_SPEECH_RMS = 160;
 /// 连续有声音多久才算开始说话（免得一下咔哒声就开始）
 const START_MS = 40;
+/// 说话状态中，仅当能量持续低于此值且起伏极小（平稳环境底噪，而非有起伏的人声）时，才允许噪声底缓慢抬升
+const MAX_SPEECH_NOISE = 800;
+const FLAT_RATIO = 1.8;
+const FLAT_MS = 1000;
 
 export class SpeechCutter {
   private readonly startFrames: number;
@@ -44,11 +48,14 @@ export class SpeechCutter {
   private readonly minFrames: number;
   private readonly softFrames: number;
   private readonly maxFrames: number;
+  private readonly flatLimit: number;
   private readonly frameMs: number;
   private noise = 60;
   private speaking = false;
   private loud = 0;
   private quiet = 0;
+  private flatFrames = 0;
+  private flatRef = 0;
   /// 这一段已经多少帧
   private frames = 0;
 
@@ -60,6 +67,7 @@ export class SpeechCutter {
     this.minFrames = Math.round((o.minMs ?? 15000) / f);
     this.softFrames = Math.round((o.softMs ?? 27000) / f);
     this.maxFrames = Math.round((o.maxMs ?? 30000) / f);
+    this.flatLimit = Math.max(1, Math.ceil(FLAT_MS / f));
   }
 
   get inSpeech() { return this.speaking; }
@@ -69,16 +77,43 @@ export class SpeechCutter {
   /// 一帧的音量（均方根，16 位整数的刻度：0～32768）
   push(level: number): CutterStep {
     const voiced = level >= Math.max(MIN_SPEECH_RMS, this.noise * SPEECH_RATIO);
-    // 噪声底：遇到更安静的快速降下来，否则慢慢往上走（每秒约 16%，和帧长无关）
-    this.noise = level < this.noise ? this.noise * 0.7 + level * 0.3 : this.noise * Math.pow(1.003, this.frameMs / 20);
+    const upStep = Math.pow(1.003, this.frameMs / 20);
+    // 噪声底：遇到更安静的快速降下来；非说话状态或持续平稳中低底噪时缓慢跟上，连续讲话期间不随人声指数抬升
+    if (level < this.noise) {
+      this.noise = this.noise * 0.7 + level * 0.3;
+    } else if (!this.speaking) {
+      this.noise = Math.min(level, this.noise * upStep);
+    } else {
+      if (level <= MAX_SPEECH_NOISE && this.flatRef > 0 && level <= this.flatRef * FLAT_RATIO && this.flatRef <= level * FLAT_RATIO) {
+        this.flatFrames++;
+      } else {
+        this.flatFrames = 0;
+        this.flatRef = level;
+      }
+      if (this.flatFrames >= this.flatLimit) {
+        this.noise = Math.min(level, this.noise * upStep);
+      }
+    }
     let started = false;
     let ended = false;
     if (!this.speaking) {
       this.loud = voiced ? this.loud + 1 : 0;
-      if (this.loud >= this.startFrames) { this.speaking = true; this.quiet = 0; started = true; }
+      if (this.loud >= this.startFrames) {
+        this.speaking = true;
+        this.quiet = 0;
+        this.flatFrames = 0;
+        this.flatRef = level;
+        started = true;
+      }
     } else {
       this.quiet = voiced ? 0 : this.quiet + 1;
-      if (this.quiet >= this.hangoverFrames) { this.speaking = false; this.loud = 0; ended = true; }
+      if (this.quiet >= this.hangoverFrames) {
+        this.speaking = false;
+        this.loud = 0;
+        this.flatFrames = 0;
+        this.flatRef = 0;
+        ended = true;
+      }
     }
     this.frames++;
     const cut = (this.frames >= this.minFrames && !this.speaking)

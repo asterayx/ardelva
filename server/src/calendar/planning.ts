@@ -17,14 +17,30 @@ export interface Person {
   burden?: number;
   holidays?: string[];
 }
-export function people(pages: PageEntry[]): Person[] {
+const DAY_CODES: Record<string, number> = {
+  mon: 1, mo: 1, monday: 1, 周一: 1, 星期一: 1,
+  tue: 2, tu: 2, tuesday: 2, 周二: 2, 星期二: 2,
+  wed: 3, we: 3, wednesday: 3, 周三: 3, 星期三: 3,
+  thu: 4, th: 4, thursday: 4, 周四: 4, 星期四: 4,
+  fri: 5, fr: 5, friday: 5, 周五: 5, 星期五: 5,
+  sat: 6, sa: 6, saturday: 6, 周六: 6, 星期六: 6,
+  sun: 7, su: 7, sunday: 7, 周日: 7, 周天: 7, 星期日: 7,
+};
+export function people(pages: PageEntry[], exclude: string[] = []): Person[] {
+  const excluded = exclude.map((d) => d.replace(/^\/+|\/+$/g, "").toLowerCase()).filter(Boolean);
   return pages
-    .filter((p) => p.type === "人")
+    .filter((p) => {
+      if (p.type !== "人" && p.type !== "Person" && p.type !== "People") return false;
+      const low = p.path.toLowerCase();
+      if (excluded.some((d) => low === d || low.startsWith(d + "/"))) return false;
+      const rawName = String(p.props.name || p.title || "").trim();
+      return !!rawName && !/^\{\{[^{}]+\}\}$/.test(rawName);
+    })
     .map((p) => {
       const v = p.props,
         week = Array.isArray(v.working_days)
           ? v.working_days
-              .map((w) => Number(w) || ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(w))
+              .map((w) => Number(w) || DAY_CODES[String(w).trim().toLowerCase()] || 0)
               .filter((x) => x >= 1 && x <= 7)
           : undefined;
       return {

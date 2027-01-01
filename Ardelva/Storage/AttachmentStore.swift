@@ -27,7 +27,7 @@ enum AttachmentStore {
 
     /// 文本内容：文本文件本身，或 PDF / Office / 图片中提取出的文字
     static func text(_ a: Attachment) -> String? {
-        if a.kind == .text { return data(a).flatMap { String(data: $0, encoding: .utf8) } }
+        if a.kind == .text, a.textStoredName == nil { return data(a).flatMap { String(data: $0, encoding: .utf8) } }
         if let n = a.textStoredName, let d = try? Data(contentsOf: fileURL(n)) { return String(data: d, encoding: .utf8) }
         if a.kind == .pdf { return legacyPDFText(a) }
         return nil
@@ -101,9 +101,15 @@ enum AttachmentStore {
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
             throw ToolError.message(String(localized: "不支持的文件类型：\(name)"))
         }
-        let stored = try write(Data(clip(text).utf8), ext: "txt")
-        return Attachment(kind: .text, filename: name, mimeType: "text/plain", storedName: stored,
-                          summary: String(localized: "文本 · \(text.count) 字"))
+        // 原文件原样保存（发到 App、上传给服务器的是它，不能只留截断后的文字）；
+        // 太长或不是 UTF-8 时另存一份截断的 UTF-8 文字，给本机回答和翻译用
+        var a = Attachment(kind: .text, filename: name, mimeType: "text/plain",
+                           storedName: try write(data, ext: ext.isEmpty ? "txt" : ext),
+                           summary: String(localized: "文本 · \(text.count) 字"))
+        if text.count > maxTextChars || String(data: data, encoding: .utf8) == nil {
+            a.textStoredName = try write(Data(clip(text).utf8), ext: "txt")
+        }
+        return a
     }
 
     // MARK: 图片

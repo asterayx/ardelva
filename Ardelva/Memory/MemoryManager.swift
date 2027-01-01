@@ -126,8 +126,9 @@ final class MemoryManager {
         return await cloudCall("PATCH", "/memory/" + CloudAPI.segment(id), body: body)
     }
 
-    func delete(_ id: String) async -> Bool {
-        await cloudCall("DELETE", "/memory/" + CloudAPI.segment(id))
+    func delete(_ item: MemoryItem) async -> Bool {
+        let updated = Int64((item.updated.timeIntervalSince1970 * 1000).rounded())
+        return await cloudCall("DELETE", "/memory/" + CloudAPI.segment(item.id) + "?updated=\(updated)")
     }
 
     /// 撤销一批修改

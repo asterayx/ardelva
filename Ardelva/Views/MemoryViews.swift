@@ -171,7 +171,7 @@ struct MemorySettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。").appFont(.footnote)
-                    Text("关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。").appFont(.footnote)
+                    Text("关于人、组织、项目的事实默认直接写进知识库页面和表格（页面有历史版本、表格有修改记录，都可以退回）；关闭后会先放进待确认列表。读过网页等外部内容的一轮总是先确认。").appFont(.footnote)
                 }
             }
 

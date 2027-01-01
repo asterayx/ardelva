@@ -123,6 +123,7 @@ enum TaskSchedule: Codable, Hashable {
 }
 
 struct ScheduledTask: Decodable, Identifiable, Hashable {
+    var revision: Int?
     var id: String
     var title: String
     var prompt: String
@@ -464,8 +465,8 @@ extension CloudSession {
         try await requireAPI().request("PATCH", "/tasks/" + CloudAPI.segment(id), body: body, as: ScheduledTask.self)
     }
 
-    func deleteTask(_ id: String) async throws {
-        try await requireAPI().perform("DELETE", "/tasks/" + CloudAPI.segment(id))
+    func deleteTask(_ task: ScheduledTask) async throws {
+        try await requireAPI().perform("DELETE", "/tasks/" + CloudAPI.segment(task.id) + "?revision=\(task.revision ?? 0)")
     }
 
     func runTaskNow(_ id: String) async throws {

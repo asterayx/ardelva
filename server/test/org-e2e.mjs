@@ -78,6 +78,10 @@ const llm = http.createServer((req, res) => {
       res.writeHead(200,{"content-type":"audio/mpeg"});
       return res.end("managed audio");
     }
+    if (req.url === "/v1/embeddings" || req.url === "/v1/rerank") {
+      res.writeHead(503);
+      return res.end("{}");
+    }
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
@@ -440,6 +444,34 @@ async function cloudRound() {
   assert.match(csv, /org\.create/);
   assert.equal(csv.match(/,invite.create,"batch/g)?.length, 200);
   log("audit ok");
+
+  // A managed deployment still uses the curated service exclusively inside its library.
+  const library = (await tester.ok("POST","/orgs",{knowledge:true})).org;
+  const K = "/o/"+library.id;
+  const curatedId = uuid(), key="provider."+curatedId;
+  await tester.ok("POST",K+"/config/ops",{baseRev:0,modes:{chat:"custom",embedding:"off",rerank:"off"},ops:[
+    {op:"put",coll:"providers",item:provider(curatedId,"library-only")},
+    {op:"select",providerID:curatedId}],secrets:{[key]:"library-key"}});
+  await tester.ok("PUT",K+"/policies",{membersOwnProviders:"off"});
+  const before = await alice.ok("GET","/config");
+  const invite = await tester.ok("POST",K+"/invite-links",{role:"member"});
+  await alice.ok("POST","/orgs/join",{code:invite.code});
+  const after = await alice.ok("GET","/config");
+  assert.deepEqual(after.org,before.org);
+  assert.deepEqual(after.secretKeys,before.secretKeys);
+  assert.deepEqual(after.config,before.config);
+  assert.equal((await alice.ok("GET",K)).managedServices,false);
+  assert.equal((await alice.no("POST",K+"/reindex",{retry:true})).status,403);
+  assert.equal((await tester.ok("POST",K+"/reindex",{retry:true})).ok,true);
+  assert.equal((await tester.ok("POST",K+"/reindex",{})).ok,true);
+  assert.equal((await alice.no("POST",O+"/reindex",{})).status,404);
+  const room=(await alice.ok("GET",K+"/spaces")).spaces[0].id;
+  const path=K+"/spaces/"+room;
+  assert.equal((await tester.no("POST",path+"/rename",{version:1,name:"changed"})).status,403);
+  llmAuth.length=0;
+  await alice.ok("POST",path+"/knowledge/"+room,{text:"Ardelva Knowledge 使用指南",scope:"current"});
+  assert.deepEqual(llmAuth,["Bearer library-key"]);
+  log("managed library stays out of personal services, reindex and team credentials ok");
 }
 
 // MARK: 第二轮：私有化部署的默认组织
@@ -541,6 +573,10 @@ async function separateRound() {
     await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
     const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
     const ask = path + "/ask/" + chat.id;
+    // 审计日志：空间显示空间名；空间里的内容只显示所在空间名，不透露标题
+    const named = await alice.ok("GET", `${O}/audit?limit=20`);
+    assert.equal(named.find((a) => a.action === "space.create" && a.target === space.id)?.targetName, "room");
+    assert.equal(named.find((a) => a.action === "space.create.chat" && a.target === chat.id)?.targetName, "room");
     for (const kind of ["openaiTTS","appleTTS"]) {
       const item={id:uuid(),kind,name:"voice"};
       assert.equal((await alice.no("POST",O+"/config/ops",{baseRev:0,ops:[{op:"put",coll:"services",item}]})).status,403);
@@ -573,6 +609,9 @@ async function separateRound() {
     assert.deepEqual(report.total, { runs: 1, inputTokens: 120, outputTokens: 7 });
     assert.equal(report.byUser[0].userId, "lt-bob");
   }
+  // Preset presence and isolation were checked above. This credential check
+  // must only reach our mock model, even when the public MCPs are offline.
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "settings", patch: { disabledBuiltins: ["search"] } }] });
   const conv = uuid();
   await bob.ok("POST", "/conversations", { id: conv });
   await bob.ok("POST", "/conversations/" + conv + "/send", { message: { id: uuid(), role: "user", text: "个人", createdAt: Date.now() } });
@@ -583,6 +622,143 @@ async function separateRound() {
     assert.equal((await bob.no("POST", ask, { text: "revoked" })).status, 404);
     await checkPersonal();
   }
+  const founder = tokenUser("founder", TOKEN);
+  assert.equal((await founder.ok("GET","/orgs")).canCreateKnowledge,true);
+  assert.equal((await alice.no("POST","/orgs",{knowledge:true})).status,403);
+  assert.equal((await alice.no("POST","/orgs",{name:"Ardelva　 KNOwledge"})).status,403);
+  assert.equal((await alice.no("PATCH",rooms[0].O,{name:"Ardelva Knowledge"})).status,403);
+  assert.equal((await alice.no("POST","/orgs",{name:"Ardelva　COMMUNITY"})).status,403);
+  const {org} = await founder.ok("POST","/orgs",{knowledge:true});
+  assert.equal(org.name,"Ardelva Community");
+  assert.equal((await founder.ok("GET","/orgs")).orgs.find(o=>o.id===org.id).name,org.name);
+  assert.equal((await founder.ok("POST","/orgs",{knowledge:true})).org.id,org.id);
+  const K = "/o/"+org.id;
+  assert.equal((await founder.no("PATCH",K,{name:"Other"})).status,403);
+  assert.equal((await alice.no("GET",K+"/spaces")).status,404);
+  const {code} = await founder.ok("POST", K+"/invite-links",{role:"member"});
+  await bob.ok("POST","/orgs/join",{code});
+  const {spaces} = await bob.ok("GET",K+"/spaces");
+  assert.equal(spaces.length,1);
+  assert.equal(spaces[0].role,"reader");
+  assert.equal(spaces[0].category,"common");
+  assert.equal(spaces[0].name,"Ardelva Knowledge");
+  const path=K+"/spaces/"+spaces[0].id;
+  const {items}=await bob.ok("GET",path);
+  assert.equal(items.length,1);
+  assert.match(JSON.stringify(await bob.ok("GET",path+"/detail/"+items[0].id)),/使用指南/);
+  assert.equal((await bob.no("POST",path+"/create",{kind:"note",title:"x"})).status,403);
+  assert.equal((await bob.no("POST",path+"/save/"+items[0].id,{text:"x",rev:1})).status,403);
+  assert.equal((await founder.no("POST",path+"/access",{subject:"*",role:"editor",version:1})).status,403);
+  const queryPath = path+"/knowledge/"+spaces[0].id;
+  const question = {text:"Ardelva Knowledge 使用指南",scope:"current"};
+  const configPath=K+"/config/ops";
+  const cfg=await founder.ok("GET",K+"/config");
+  assert.equal(Object.keys(cfg.community.modes).length,6);
+  assert.ok(Object.values(cfg.community.modes).every(v=>v==="server"));
+  assert.equal(cfg.config.providers.length,0);
+  assert.equal((await founder.no("PUT",K+"/policies",{teamPersonalApi:"on"})).status,400);
+  assert.equal((await alice.no("POST",rooms[0].O+"/config/ops",{baseRev:(await alice.ok("GET",rooms[0].O+"/config")).rev,modes:{chat:"server"}})).status,400);
+  assert.equal(cfg.community.names.chat,"Community-test");
+  assert(!JSON.stringify(cfg).includes("deployment-test-key"));
+  assert.equal((await bob.no("POST",configPath,{baseRev:0,modes:{chat:"off"}})).status,403);
+  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{invalid:"off"}})).status,400);
+  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"personal"}})).status,400);
+  llmAuth.length=0;
+  await bob.ok("POST",queryPath,question);
+  assert.deepEqual(llmAuth,["Bearer deployment-test-key"]);
+  const serviceAudit = async () => (await founder.ok("GET",K+"/audit?limit=100"))
+    .filter(a => ["policy.change","config.change"].includes(a.action));
+  const disabled = await founder.ok("POST",configPath,{baseRev:0,modes:{chat:"off",search:"server"}});
+  const repeated = await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"off"}});
+  assert.deepEqual(repeated, disabled);
+  assert.deepEqual((await serviceAudit()).map(a=>[a.action,a.detail]), [["policy.change","chat: server → off"]]);
+  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"server"}})).status,409);
+  assert.equal((await bob.no("POST",queryPath,question)).status,409);
+  await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"custom"},...setProvider("curated")});
+  const audit = await serviceAudit();
+  assert.equal(audit.filter(a=>a.action==="config.change").length,1);
+  assert.ok(audit.some(a=>a.action==="policy.change" && a.detail==="chat: off → custom"));
+  llmAuth.length=0;
+  const answer=await bob.ok("POST",queryPath,question);
+  assert.deepEqual(llmAuth,["Bearer curated"],JSON.stringify(answer));
+  await founder.ok("POST",configPath,{baseRev:2,modes:{chat:"server"}});
+  await bob.ok("POST",queryPath,question);
+  await founder.ok("POST",configPath,{baseRev:3,modes:{chat:"custom"}});
+  await bob.ok("POST",queryPath,question);
+  assert.deepEqual(llmAuth,["Bearer curated","Bearer deployment-test-key","Bearer curated"]);
+  await checkPersonal();
+  log("knowledge organization: reservation, reader access and organization credentials ok");
+  await founder.ok("PATCH",K+"/members/lt-bob",{role:"admin"});
+  const capped=await bob.ok("GET",path);
+  assert.equal(capped.role,"reader");
+  assert.equal(capped.manager,false);
+  assert.equal(capped.readOnlyKnowledge,true);
+  assert.equal((await bob.ok("GET",path+"/detail/"+items[0].id)).canDictate,false);
+  assert.equal((await bob.no("POST",path+"/create",{kind:"note",title:"admin write"})).status,403);
+  await founder.ok("PATCH",K+"/members/lt-bob",{role:"member"});
+  const endpoint=K+"/identity";
+  const state = await founder.ok("GET",endpoint);
+  assert.deepEqual(state.issuers,[ISSUER]);
+  assert.equal((await bob.no("GET",endpoint)).status,403);
+  const settings={kind:"logto",issuer:ISSUER,clientId:CLIENT_ID,secret:CLIENT_SECRET,revision:state.revision};
+  assert.equal((await bob.no("PUT",endpoint,settings)).status,403);
+  assert.equal((await founder.no("PUT",endpoint,{...settings,issuer:"https://unknown.test/oidc"})).status,400);
+  const first=await founder.ok("PUT",endpoint,settings);
+  assert.ok(!JSON.stringify(first).includes(CLIENT_SECRET));
+  assert.equal((await founder.no("PUT",endpoint,settings)).status,409);
+  const google={kind:"google",clientId:"testing",secret:"testing-secret",domain:"example.com",revision:first.revision};
+  const second=await founder.ok("PUT",endpoint,google);
+  assert.equal(second.providers.length,2);
+  await founder.ok("POST",K+"/invites",{emails:[ALICE.email],role:"member"});
+  const {orgId,inviteId} = (await alice.ok("GET","/orgs")).invites.find(i=>i.orgId===org.id);
+  const invitation={orgId,inviteId};
+  assert.equal((await bob.no("POST","/orgs/identity",invitation)).status,403);
+  assert.equal((await alice.no("POST","/orgs/accept",invitation)).status,403);
+  const list=await alice.ok("POST","/orgs/identity",invitation);
+  assert.deepEqual(list.providers.map(p=>p.kind),["logto","google"]);
+  const g = await alice.ok("POST","/orgs/identity",{...invitation,kind:"google"});
+  assert.equal(new URL(g.url).origin,"https://accounts.google.com");
+  assert.equal(new URL(g.url).searchParams.get("hd"),"example.com");
+  const authorize=async(user,invite,profile)=>{
+    const result=await user.ok("POST","/orgs/identity",{...invite,kind:"logto"});
+    const url=new URL(result.url);
+    assert.equal(url.searchParams.get("redirect_uri"),BASE+"/auth/org/logto/callback");
+    assert.equal(url.searchParams.get("code_challenge_method"),"S256");
+    currentUser=profile;
+    const r=await fetch(url,{redirect:"manual"});
+    const dest=new URL(r.headers.get("location"));
+    assert.equal(dest.searchParams.get("state"),result.state);
+    assert.equal((await fetch(dest)).status,200);
+    return {state:result.state,authorizationCode:dest.searchParams.get("code")};
+  };
+  const wrong=await authorize(alice,invitation,BOB);
+  assert.equal((await alice.no("POST","/orgs/accept",{...invitation,proof:wrong})).status,403);
+  const stale=await authorize(alice,invitation,ALICE);
+  await founder.ok("PUT",endpoint,{revision:second.revision,kind:"google",remove:true});
+  assert.equal((await alice.no("POST","/orgs/accept",{...invitation,proof:stale})).status,403);
+  const proof=await authorize(alice,invitation,ALICE);
+  const link=await founder.ok("POST",K+"/invite-links",{role:"member",maxUses:1});
+  assert.equal((await alice.no("POST","/orgs/join",{code:link.code,proof})).status,403);
+  await alice.ok("POST","/orgs/accept",{...invitation,proof});
+  const other=new User("other");
+  await other.login(DAVE);
+  const join={code:link.code};
+  assert.equal((await other.no("POST","/orgs/join",join)).status,403);
+  const duplicate=await authorize(other,join,ALICE);
+  assert.equal((await other.no("POST","/orgs/join",{...join,proof:duplicate})).status,403);
+  assert.equal((await other.no("POST","/orgs/join",{...join,proof:duplicate})).status,403);
+  await other.ok("POST","/orgs/join",{...join,proof:await authorize(other,join,DAVE)});
+  assert.equal((await other.ok("GET",K)).role,"member");
+  await founder.ok("DELETE",K+"/members/lt-bob");
+  await founder.ok("POST",K+"/invites",{emails:[BOB.email],role:"member"});
+  const removed=(await bob.ok("GET","/orgs")).invites.find(i=>i.orgId===org.id);
+  const blocked=await bob.no("POST","/orgs/identity",{orgId:org.id,inviteId:removed.inviteId,kind:"logto"});
+  assert.equal(blocked.status,403);
+  assert.match(blocked.error,/恢复成员资格/);
+  assert.equal((await bob.no("GET",path)).status,404);
+  assert.equal((await bob.no("POST",queryPath,question)).status,403);
+  await checkPersonal();
+  log("organization identity: discovery, challenge, binding, expiry and revocation ok");
   log("separate providers, same UUID, allowlist, usage, search defaults and departure ok");
 }
 
@@ -630,7 +806,7 @@ async function main() {
     return log("ALL PASSED");
   }
   // 云端模拟部署显式指定个人默认模型，私有化部署仍不预置模型。
-  let st = await startServer(["ORG_SERVICE_MODE=managed", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+  let st = await startServer(["ORG_SERVICE_MODE=managed","SERVER_DEFAULT_ADMINS=tester", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
     log("round 1: legacy managed accounts");
     await cloudRound();
@@ -640,8 +816,10 @@ async function main() {
     log("round 2: selfhost default org");
     await selfhostRound();
   } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
-  st = await startServer(["ORG_CREATE=allowlist", "ORG_CREATORS=lt-alice,lt-bobby", "ORG_SERVICE_MODE=separate",
-    "DEFAULT_SEARCH_MCP=on", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+  st = await startServer(["SERVER_DEFAULT_ADMINS=tester", "ORG_CREATE=allowlist", "ORG_CREATORS=lt-alice,lt-bobby", "ORG_SERVICE_MODE=separate",
+    "DEFAULT_SEARCH_MCP=on", "SERVER_CHAT_API_KEY=deployment-test-key",
+    "SERVER_DEFAULTS="+JSON.stringify({chat:{model:"Community-test",baseURL:`http://127.0.0.1:${LLM_PORT}/v1`},search:{kind:"free"}}),
+    `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
     await separateRound();
   } catch (e) { console.error(st.out.slice(-2000)); throw e; } finally { await stop(st); }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {startDevServer,launchBrowser} from "./embed/host.mjs";
+import {startDevServer,launchBrowser,waitUntil} from "./embed/host.mjs";
 
 const dev=await startDevServer(18896,"attachment-owner");
 let browser;
@@ -51,7 +51,7 @@ try {
   await footer.getByRole("button",{name:"删除 项目/logo.txt"}).click();
   await p.getByRole("button",{name:"删除",exact:true}).last().click();
   await footer.getByText("logo.txt").waitFor({state:"detached"});
-  await p.waitForFunction(async ({base,token})=>{
+  await waitUntil(p, async ({base,token})=>{
     const res=await fetch("/api"+base+"?page=1",{headers:{authorization:"Bearer "+token}});
     return (await res.json()).items.some(i=>i.title==="项目/logo.txt"&&i.deleted);
   },{base,token:dev.token});

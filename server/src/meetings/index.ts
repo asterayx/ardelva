@@ -14,6 +14,7 @@ import {
   applySpeechFixes, enhancePrompt, stripCitations, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
   TRANSCRIPT_INTRO, dropFailedLines, failedLineText, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
+import { isSpeechNoise } from "../speech-noise";
 
 export interface MeetingDeps {
   sql: SqlStorage;
@@ -23,8 +24,8 @@ export interface MeetingDeps {
   notes: NotesService;
   settings: () => NoteSettings;
   timeZone: () => string;
-  /// 语音识别（hints 是这场会议的标题、参会人，追加在用户的识别提示词前面）
-  transcribe: (audio: Uint8Array, contentType: string, hints: string[], signal: AbortSignal) => Promise<string>;
+  /// 语音识别（hints 是这场会议的标题、参会人，追加在用户的识别提示词前面；context 是同轨上一段末尾，用于跨段续接）
+  transcribe: (audio: Uint8Array, contentType: string, hints: string[], signal: AbortSignal, context?: string) => Promise<string>;
   /// 语音识别纠错（记忆里的纠错表）：confirmed 的转写时直接替换，全部交给整理纪要的模型参考
   speechFixes?: () => SpeechFixRef[];
   /// 文字生成（流式）
@@ -39,13 +40,24 @@ export interface MeetingDeps {
   splitAudio: ((src: { key: string; name: string; size: number }, outPrefix: string, signal: AbortSignal) => Promise<AudioSegment[]>) | null;
   /// 导入音频的大小上限（MB）
   maxAudioMB?: () => number;
+  /// 不等它做完（整理要几分钟，不能占着定时维护）
+  defer?: (p: Promise<unknown>) => void;
+  /// 团队通话的纪要整理完了：只读分享给参会人，并在会话里发卡片。抛错时稍后重试
+  callReady?: (job: CallNotesJob, result: CallNotesResult) => Promise<void>;
   /// 有失败的段要在 at 时重试：让 alarm 不晚于这个时间
   wakeAt: (at: number) => void;
   /// 转写状态变了（客户端刷新进度）
   changed: (meetingId: string) => void;
+  /// 客户端本机知识库模式（personalStorage: "local"）：笔记存在客户端，不读写服务器 notes 表
+  localLibrary?: () => boolean;
 }
 
 export interface AudioSegment { key: string; ms: number; duration: number; type: string }
+
+/// 团队通话的纪要：停止记录后在服务器上等转写、整理、分享（客户端已经挂断、退出也照样做完）
+export type CallNotesJob = { meeting: string; note_id: string; org: string; channel: string; call: string; state: string; stopped: number; next_try: number; attempts: number; result: string | null };
+/// ready：整理好了；failed：没整理成（录制人之后可以自己整理）；empty：没有录到说话内容
+export type CallNotesResult = "ready" | "failed" | "empty";
 
 type ImportRow = {
   id: string; meeting: string; name: string; key: string; type: string; size: number; status: string; error: string | null;
@@ -61,6 +73,12 @@ type ChunkRow = {
   type: string; status: string; text: string | null; error: string | null; attempts: number; next_try: number; done_at: number | null;
 };
 
+type StoredMeetingInfo = MeetingInfo & {
+  local?: boolean;
+  notePath?: string | null;
+  transcriptPath?: string | null;
+};
+
 export interface Meeting {
   id: string;
   eventKey: string | null;
@@ -70,6 +88,8 @@ export interface Meeting {
   notePath: string | null;
   transcriptId: string;
   transcriptPath: string | null;
+  /// 是否为客户端本机知识库模式（笔记存在客户端）
+  local?: boolean;
   /// 录音（转写）进度
   chunks: { pending: number; done: number; failed: number; recordedMs: number; retryable: number };
   /// 这个会议录音时显示不显示实时字幕（灰字）：null 跟着设置（默认显示）
@@ -86,6 +106,13 @@ export interface MeetingInput {
   /// 给已有的笔记开会议记录（不新建会议笔记）：按 id 或路径
   noteId?: string | null;
   notePath?: string | null;
+  /// 客户端本机知识库模式（personalStorage: "local"）
+  local?: boolean;
+  localNoteId?: string | null;
+  replaceLocalNoteId?: string;
+  localNotePath?: string | null;
+  transcriptNoteId?: string | null;
+  transcriptPath?: string | null;
   title?: string | null;
   start?: number | null;
   end?: number | null;
@@ -93,6 +120,8 @@ export interface MeetingInput {
   calendar?: string | null;
   location?: string | null;
   attendees?: string[] | null;
+  /// 团队通话：两轨各是谁
+  speakers?: { me: string; others: string } | null;
   /// 参会人的名字和邮箱（日历里有邮箱时客户端一起带上，用来认出知识库里的人页、组织页）；没有时按 attendees 的文字认
   people?: { name?: string | null; email?: string | null }[] | null;
 }
@@ -113,6 +142,16 @@ const ECHO_PAD = 3000;
 /// 「我」这一段结束后最多等「对方」同一时间的那一段多久
 const ECHO_WAIT = 60_000;
 const DAY = 86400_000;
+/// 通话停止记录后等这么久再整理：客户端最后几段还在上传
+const CALL_SETTLE = 8_000;
+/// 转写一直没做完（识别服务出错在重试）时，最多等这么久
+const CALL_WAIT = 15 * 60_000;
+/// 整理一次占用的时间（比整理的最长用时长）：服务中途重启时，过了这个时间重新做
+const CALL_LEASE = 6 * 60_000;
+const CALL_ATTEMPTS = 3;
+const NOTHING_TO_ENHANCE = "笔记和转写稿都是空的，先记一点或者录一段";
+/// 进度和时长只数一轨（两轨同时录，不重复计）。通话里全程静音时只有「对方」一轨，就数它，不然看不到进度，也没法重新转写
+const COUNTED = "(track != 'others' OR NOT EXISTS (SELECT 1 FROM meeting_chunks o WHERE o.meeting = c.meeting AND o.track != 'others'))";
 /// 没转写成的段的录音至少留这么久（保留期设成「转写完就删」也留着），好在改好识别设置后重新转写
 const FAILED_KEEP_DAYS = 7;
 
@@ -180,10 +219,51 @@ export class MeetingService {
         id TEXT PRIMARY KEY, meeting TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
         status TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
       )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS meeting_imports_meeting ON meeting_imports(meeting, status)");
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS meeting_enhance (
         meeting TEXT PRIMARY KEY, status TEXT NOT NULL, result TEXT, error TEXT, started INTEGER NOT NULL, finished INTEGER
       )`);
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meeting_calls (
+        meeting TEXT PRIMARY KEY, org TEXT NOT NULL, channel TEXT NOT NULL, call TEXT NOT NULL, state TEXT NOT NULL,
+        stopped INTEGER NOT NULL, next_try INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, result TEXT
+      )`);
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meeting_local_transcripts (
+        meeting TEXT PRIMARY KEY, content TEXT NOT NULL
+      )`);
+  }
+
+  private ensureLocalTranscriptTable() {
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meeting_local_transcripts (
+        meeting TEXT PRIMARY KEY, content TEXT NOT NULL
+      )`);
+  }
+
+  private isLocalInput(input: MeetingInput): boolean {
+    return !!input.local || !!input.localNoteId || !!input.localNotePath || !!this.d.localLibrary?.();
+  }
+
+  private isLocalRow(r: MeetingRow): boolean {
+    return !!this.info(r).local;
+  }
+
+  private readLocalTranscript(r: MeetingRow): string {
+    this.ensureLocalTranscriptTable();
+    const row = this.rows<{ content: string }>("SELECT content FROM meeting_local_transcripts WHERE meeting = ?", r.id)[0];
+    if (row) return row.content;
+    const info = this.info(r);
+    const lang = this.d.settings().lang ?? "zh";
+    const init = transcriptNoteContent(info, (info.notePath ?? info.title).replace(/\.md$/i, ""), lang);
+    this.d.sql.exec("INSERT OR REPLACE INTO meeting_local_transcripts (meeting, content) VALUES (?, ?)", r.id, init);
+    return init;
+  }
+
+  private writeLocalTranscript(meetingId: string, content: string) {
+    this.ensureLocalTranscriptTable();
+    this.d.sql.exec("INSERT OR REPLACE INTO meeting_local_transcripts (meeting, content) VALUES (?, ?)", meetingId, content);
   }
 
   // MARK: 整理笔记（后台任务）
@@ -231,8 +311,15 @@ export class MeetingService {
       this.d.changed(id);
       // 没有客户端在等（锁屏、切走、关了网页）：推送
       const r = this.row(id);
-      const note = r ? this.d.notes.find({ id: r.note_id }) : null;
-      if (!listeners.size && r && note && !note.deleted) this.d.notify?.(ok ? "会议笔记整理好了" : "会议笔记没有整理成", ok ? r.title : `${r.title}：${error}`, note.path);
+      if (!listeners.size && r) {
+        const info = this.info(r);
+        if (info.local) {
+          this.d.notify?.(ok ? "会议笔记整理好了" : "会议笔记没有整理成", ok ? r.title : `${r.title}：${error}`, info.notePath ?? "");
+        } else {
+          const note = this.d.notes.find({ id: r.note_id });
+          if (note && !note.deleted) this.d.notify?.(ok ? "会议笔记整理好了" : "会议笔记没有整理成", ok ? r.title : `${r.title}：${error}`, note.path);
+        }
+      }
     };
     defer(promise.then((r) => finish(true, r, null), (e) => finish(false, null, e instanceof Error ? e.message : String(e))));
     return job;
@@ -271,21 +358,26 @@ export class MeetingService {
   }
   private row(id: string): MeetingRow | null { return this.rows<MeetingRow>("SELECT * FROM meetings WHERE id = ?", id)[0] ?? null; }
 
+  private notePath(id: string): string | null {
+    const row = this.rows<{ path: string; deleted: number }>("SELECT path, deleted FROM notes WHERE id = ?", id)[0];
+    return row && !row.deleted ? row.path : null;
+  }
+
   private view(r: MeetingRow): Meeting {
-    const note = this.d.notes.find({ id: r.note_id });
-    const tr = this.d.notes.find({ id: r.transcript_id });
     const c = this.rows<{ status: string; n: number; ms: number }>(
-      "SELECT status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms FROM meeting_chunks WHERE meeting = ? AND track != 'others' GROUP BY status", r.id);
+      `SELECT status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms FROM meeting_chunks c WHERE meeting = ? AND ${COUNTED} GROUP BY status`, r.id);
     const count = (s: string) => c.find((x) => x.status === s)?.n ?? 0;
     const last = this.rows<{ t: number | null }>("SELECT MAX(at + duration) AS t FROM meeting_chunks WHERE meeting = ?", r.id)[0]?.t ?? null;
+    const info = this.info(r);
     return {
       id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
-      noteId: r.note_id, notePath: note && !note.deleted ? note.path : null,
-      transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
+      noteId: r.note_id, notePath: info.local ? (info.notePath ?? null) : this.notePath(r.note_id),
+      transcriptId: r.transcript_id, transcriptPath: info.local ? (info.transcriptPath ?? null) : this.notePath(r.transcript_id),
+      ...(info.local ? { local: true } : {}),
       // recordedMs：已经转写出来的时长（还在转写、没转写成的不算）；retryable：没转写成、录音还在、可以重新转写的段
       chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.find((x) => x.status === "done")?.ms ?? 0,
-        retryable: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND track != 'others' AND status = 'failed' AND r2_key IS NOT NULL", r.id)[0]?.n ?? 0 },
-      captions: this.info(r).captions ?? null,
+        retryable: this.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM meeting_chunks c WHERE meeting = ? AND ${COUNTED} AND status = 'failed' AND r2_key IS NOT NULL`, r.id)[0]?.n ?? 0 },
+      captions: info.captions ?? null,
       lastAt: last,
       imports: {
         pending: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_imports WHERE meeting = ? AND status = 'pending'", r.id)[0]?.n ?? 0,
@@ -296,7 +388,66 @@ export class MeetingService {
   }
 
   list(): Meeting[] {
-    return this.rows<MeetingRow>("SELECT * FROM meetings ORDER BY COALESCE(start, created) DESC LIMIT 500").map((r) => this.view(r));
+    const list = this.rows<MeetingRow>("SELECT * FROM meetings ORDER BY COALESCE(start, created) DESC LIMIT 500");
+    if (!list.length) return [];
+    const infos = new Map(list.map((r) => [r.id, this.info(r)]));
+    const ids = list.map((r) => r.id);
+    const placeholders = (n: number) => Array(n).fill("?").join(",");
+    const noteIds = [...new Set(list.filter((r) => !infos.get(r.id)?.local).flatMap((r) => [r.note_id, r.transcript_id]).filter(Boolean))];
+    const paths = new Map<string, string>();
+    // Durable Object SQLite 单条语句最多绑定 100 个参数，按 80 条分批留出安全余量。
+    const BATCH = 80;
+    for (let i = 0; i < noteIds.length; i += BATCH) {
+      const slice = noteIds.slice(i, i + BATCH);
+      for (const n of this.rows<{ id: string; path: string }>(
+        `SELECT id, path FROM notes WHERE deleted = 0 AND id IN (${placeholders(slice.length)})`, ...slice,
+      )) paths.set(n.id, n.path);
+    }
+    const chunkMap = new Map<string, { pending: number; done: number; failed: number; recordedMs: number; retryable: number }>();
+    const lastMap = new Map<string, number | null>();
+    const impPending = new Map<string, number>();
+    const impFailed = new Map<string, { name: string; error: string }[]>();
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const slice = ids.slice(i, i + BATCH);
+      const ph = placeholders(slice.length);
+      for (const c of this.rows<{ meeting: string; status: string; n: number; ms: number; retryable: number }>(
+        `SELECT meeting, status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms,
+          SUM(CASE WHEN status = 'failed' AND r2_key IS NOT NULL THEN 1 ELSE 0 END) AS retryable
+         FROM meeting_chunks c WHERE ${COUNTED} AND meeting IN (${ph}) GROUP BY meeting, status`, ...slice,
+      )) {
+        const st = chunkMap.get(c.meeting) ?? { pending: 0, done: 0, failed: 0, recordedMs: 0, retryable: 0 };
+        if (c.status === "pending") st.pending = c.n;
+        else if (c.status === "done") { st.done = c.n; st.recordedMs = c.ms; }
+        else if (c.status === "failed") { st.failed = c.n; st.retryable = c.retryable; }
+        chunkMap.set(c.meeting, st);
+      }
+      for (const l of this.rows<{ meeting: string; t: number | null }>(
+        `SELECT meeting, MAX(at + duration) AS t FROM meeting_chunks WHERE meeting IN (${ph}) GROUP BY meeting`, ...slice,
+      )) lastMap.set(l.meeting, l.t);
+      for (const p of this.rows<{ meeting: string; n: number }>(
+        `SELECT meeting, COUNT(*) AS n FROM meeting_imports WHERE status = 'pending' AND meeting IN (${ph}) GROUP BY meeting`, ...slice,
+      )) impPending.set(p.meeting, p.n);
+      for (const f of this.rows<{ meeting: string; name: string; error: string | null }>(
+        `SELECT meeting, name, error FROM meeting_imports WHERE status = 'failed' AND meeting IN (${ph}) ORDER BY created`, ...slice,
+      )) {
+        const arr = impFailed.get(f.meeting) ?? [];
+        arr.push({ name: f.name, error: f.error ?? "" });
+        impFailed.set(f.meeting, arr);
+      }
+    }
+    return list.map((r) => {
+      const info = infos.get(r.id)!;
+      return {
+        id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
+        noteId: r.note_id, notePath: info.local ? (info.notePath ?? null) : (paths.get(r.note_id) ?? null),
+        transcriptId: r.transcript_id, transcriptPath: info.local ? (info.transcriptPath ?? null) : (paths.get(r.transcript_id) ?? null),
+        ...(info.local ? { local: true } : {}),
+        chunks: chunkMap.get(r.id) ?? { pending: 0, done: 0, failed: 0, recordedMs: 0, retryable: 0 },
+        captions: info.captions ?? null,
+        lastAt: lastMap.get(r.id) ?? null,
+        imports: { pending: impPending.get(r.id) ?? 0, failed: impFailed.get(r.id) ?? [] },
+      };
+    });
   }
 
   get(id: string): Meeting {
@@ -305,7 +456,7 @@ export class MeetingService {
     return this.view(r);
   }
 
-  private info(r: MeetingRow): MeetingInfo { return JSON.parse(r.info) as MeetingInfo; }
+  private info(r: MeetingRow): StoredMeetingInfo { return JSON.parse(r.info) as StoredMeetingInfo; }
 
   /// 这个会议显示不显示实时字幕（null：跟着设置）
   setCaptions(id: string, on: boolean | null): Meeting {
@@ -329,14 +480,18 @@ export class MeetingService {
 
   /// 新建（或找到已有的）会议：同一个日程只建一次；按日程找不到时，同标题、同开始时间的也算同一场（手机和网页的日程 ID 不一样）
   async open(input: MeetingInput, device: string | null): Promise<{ meeting: Meeting; created: boolean }> {
+    if (this.isLocalInput(input)) return this.openBatch(input, device);
     return this.d.notes.publishChanges(() => this.openBatch(input, device));
   }
 
   private async openBatch(input: MeetingInput, device: string | null): Promise<{ meeting: Meeting; created: boolean }> {
-    if (input.expectedRev!==undefined && (!input.noteId || !this.d.notes.matchesVersions({[input.noteId]:input.expectedRev})))
+    const isLocal = this.isLocalInput(input);
+    const reqNoteId = (input.localNoteId ?? input.noteId)?.trim() || null;
+    const reqNotePath = (input.localNotePath ?? input.notePath)?.trim() || null;
+    if (!isLocal && input.expectedRev!==undefined && (!input.noteId || !this.d.notes.matchesVersions({[input.noteId]:input.expectedRev})))
       throw new MeetingError("笔记已变化，请重新选择",409);
     const key = input.eventKey?.trim() || null;
-    if (!input.noteId && input.notePath) {
+    if (!isLocal && !input.noteId && input.notePath) {
       const n = this.d.notes.find({ path: input.notePath });
       if (!n || n.deleted) throw new MeetingError("笔记还没同步到服务器，稍后再试", 404);
       input = { ...input, noteId: n.id };
@@ -345,14 +500,31 @@ export class MeetingService {
     const title = (input.title ?? "").trim().slice(0, 120);
     if (key) {
       const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE event_key = ?", key)[0];
+      if (r && isLocal && this.isLocalRow(r) && reqNoteId && reqNotePath) {
+        // 仅在客户端核实旧笔记已不存在后重新绑定，不丢弃录音、转写和任务。
+        const nextId = reqNoteId.toUpperCase();
+        const replaceId = input.replaceLocalNoteId?.trim().toUpperCase();
+        if (nextId !== r.note_id && replaceId !== r.note_id) {
+          throw new MeetingError("会议笔记已变化，请刷新后重试", 409);
+        }
+        const info = this.info(r);
+        if (nextId !== r.note_id || info.notePath !== reqNotePath) {
+          this.d.sql.exec("UPDATE meetings SET note_id=?,info=? WHERE id=?", nextId,
+            JSON.stringify({...info,notePath:reqNotePath}), r.id);
+          this.d.changed(r.id);
+        }
+        return {meeting:this.view(this.row(r.id)!), created:false};
+      }
       if (r && this.alive(r)) return { meeting: this.view(r), created: false };
       if (r) this.d.sql.exec("DELETE FROM meetings WHERE id = ?", r.id); // 两篇笔记都删了：重新建
     }
-    if (input.noteId) {
-      const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE note_id = ?", input.noteId.toUpperCase())[0];
+    const lookupNoteId = isLocal ? reqNoteId : input.noteId?.trim() || null;
+    if (lookupNoteId) {
+      const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE note_id = ?", lookupNoteId.toUpperCase())[0];
       if (r) return { meeting: await this.ensureTranscript(r, device), created: false };
     }
-    if (start && title) {
+    // 本机有明确的笔记 ID。同一分钟同名的临时会议也可能是两篇不同笔记。
+    if (!isLocal && start && title) {
       const r = this.rows<MeetingRow>("SELECT * FROM meetings WHERE title = ? AND start BETWEEN ? AND ?", title, start - 60_000, start + 60_000)[0];
       if (r && this.alive(r)) return { meeting: this.view(r), created: false };
     }
@@ -361,14 +533,44 @@ export class MeetingService {
     const when = start ?? Date.now();
     const date = input.allDay || !start ? (start ? this.ymd(start) : this.today()) : this.ymd(start);
     const time = start && !input.allDay ? `${this.hm(start)}${input.end ? `–${this.hm(Number(input.end))}` : ""}` : null;
+    const lang = s.lang ?? "zh";
+    const folder = s.meetingFolder;
+    const link = (p: string) => p.replace(/\.md$/i, "");
+
+    if (isLocal) {
+      const name = title || reqNotePath?.split("/").pop()?.replace(/\.md$/i, "") || `${lang === "en" ? "Meeting" : "会议"} ${this.hm(when)}`;
+      const baseInfo: MeetingInfo = {
+        title: name, date, time, event: key && !input.speakers ? name : null,
+        calendar: input.calendar?.trim() || null, location: input.location?.trim() || null,
+        attendees: (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50),
+        ...(input.speakers ? { speakers: input.speakers } : {}),
+      };
+      const people = (Array.isArray(input.people) && input.people.length
+        ? input.people.map((p) => ({ name: typeof p?.name === "string" ? p.name.trim() || null : null, email: typeof p?.email === "string" ? p.email.trim() || null : null }))
+        : baseInfo.attendees.map(parseAddress)).filter((p) => p.name || p.email).slice(0, 50);
+      if (!baseInfo.attendees.length) baseInfo.attendees = people.map((p) => p.name || p.email!.split("@")[0]);
+      const noteId = (reqNoteId ?? crypto.randomUUID()).toUpperCase();
+      const transcriptId = (input.transcriptNoteId?.trim() || crypto.randomUUID()).toUpperCase();
+      const notePath = reqNotePath || `${folder}/${date} ${fileName(name)}.md`;
+      const trPath = input.transcriptPath?.trim() || `${folder}/${this.transcriptsDir(folder)}/${date} ${fileName(name)} · ${lang === "en" ? "Transcript" : "转写"}.md`;
+      const storedInfo: StoredMeetingInfo = { ...baseInfo, local: true, notePath, transcriptPath: trPath };
+      const id = crypto.randomUUID().toUpperCase();
+      this.d.sql.exec(
+        "INSERT INTO meetings (id, note_id, transcript_id, event_key, title, start, info, rec_start, created) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        id, noteId, transcriptId, key, name, start, JSON.stringify(storedInfo), Date.now(),
+      );
+      this.writeLocalTranscript(id, transcriptNoteContent(baseInfo, link(notePath), lang));
+      return { meeting: this.view(this.row(id)!), created: true };
+    }
+
     const existing = input.noteId ? this.d.notes.find({ id: input.noteId }) : null;
     if (input.noteId && (!existing || existing.deleted || existing.kind !== "md")) throw new MeetingError("笔记不存在", 404);
-    const lang = s.lang ?? "zh";
     const name = title || existing?.title || `${lang === "en" ? "Meeting" : "会议"} ${this.hm(when)}`;
     const info: MeetingInfo = {
-      title: name, date, time, event: key ? name : null,
+      title: name, date, time, event: key && !input.speakers ? name : null,
       calendar: input.calendar?.trim() || null, location: input.location?.trim() || null,
       attendees: (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50),
+      ...(input.speakers ? { speakers: input.speakers } : {}),
     };
     const people = (Array.isArray(input.people) && input.people.length
       ? input.people.map((p) => ({ name: typeof p?.name === "string" ? p.name.trim() || null : null, email: typeof p?.email === "string" ? p.email.trim() || null : null }))
@@ -376,10 +578,8 @@ export class MeetingService {
     if (!info.attendees.length) info.attendees = people.map((p) => p.name || p.email!.split("@")[0]);
     // 会议笔记里认得出的参会人写成 [[人]]，再记下涉及的组织（人页、组织页的往来记录就能列出这场会）
     const linked = typeof this.d.notes.entities === "function" ? linkAttendees(this.d.notes.entities(), people) : { attendees: info.attendees, orgs: [] };
-    const folder = s.meetingFolder;
     const notePath = existing ? existing.path : this.d.notes.freePath(folder, `${date} ${fileName(name)}`);
     const trPath = this.d.notes.freePath(`${folder}/${this.transcriptsDir(folder)}`, `${date} ${fileName(name)} · ${lang === "en" ? "Transcript" : "转写"}`);
-    const link = (p: string) => p.replace(/\.md$/i, "");
 
     const tr = await this.d.notes.saveMd({ path: trPath, baseRev: 0, content: transcriptNoteContent(info, link(notePath), lang) }, device);
     let noteId: string;
@@ -404,18 +604,23 @@ export class MeetingService {
   }
 
   /// 转写稿里的说话人（按账号语言：我 / 对方，Me / Others）
-  private speaker(track: string): string | null {
-    const n = speakerNames(this.d.settings().lang ?? "zh");
+  private speaker(r: MeetingRow, track: string): string | null {
+    const n = this.info(r).speakers ?? speakerNames(this.d.settings().lang ?? "zh");
     return track === "me" ? n.me : track === "others" ? n.others : null;
   }
 
   private alive(r: MeetingRow): boolean {
+    if (this.isLocalRow(r)) return true;
     const n = this.d.notes.find({ id: r.note_id });
     return !!n && !n.deleted;
   }
 
-  /// 转写稿被删了：重新建一篇
+  /// 转写稿被删了：重新建一篇（本机知识库模式只维护服务端转写缓冲，不创建云端笔记）
   private async ensureTranscript(r: MeetingRow, device: string | null): Promise<Meeting> {
+    if (this.isLocalRow(r)) {
+      this.readLocalTranscript(r);
+      return this.view(r);
+    }
     const tr = this.d.notes.find({ id: r.transcript_id });
     if (tr && !tr.deleted) return this.view(r);
     const info = this.info(r);
@@ -453,6 +658,8 @@ export class MeetingService {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0)`,
       r.id, p.session, p.track, p.seq, Math.round(p.at), Math.max(0, Math.round(p.duration || 0)), key, type,
     );
+    // 断网后补传上来的通话录音：纪要已经整理过的，带上这一段重新整理
+    this.d.sql.exec("UPDATE meeting_calls SET state = 'waiting', attempts = 0, next_try = ? WHERE meeting = ? AND state != 'waiting' AND ? <= stopped + 5000", Date.now() + CALL_SETTLE, r.id, Math.round(p.at));
     return { status: "pending" };
   }
 
@@ -488,6 +695,9 @@ export class MeetingService {
     const end = c.at + c.duration;
     const until = end + ECHO_WAIT;
     if (c.attempts > 0 || Date.now() >= until) return null;
+    // 通话已经停止记录：对方不会再有新的声音，只等最后几段传完
+    const stopped = this.rows<{ stopped: number }>("SELECT stopped FROM meeting_calls WHERE meeting = ?", c.meeting)[0]?.stopped;
+    if (stopped && stopped >= end) return Date.now() >= stopped + CALL_SETTLE ? null : stopped + CALL_SETTLE;
     const later = this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = 'others' AND at + duration >= ?",
       c.meeting, c.session, end)[0]?.n ?? 0;
     return later ? null : until;
@@ -518,10 +728,13 @@ export class MeetingService {
         return;
       }
       const info = this.info(r);
-      const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal)).trim());
+      const prevTail = this.rows<{ text: string | null }>(
+        `SELECT text FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = ? AND status = 'done' AND seq < ? AND text IS NOT NULL AND text != ''
+         ORDER BY seq DESC LIMIT 1`, c.meeting, c.session, c.track, c.seq)[0]?.text?.trim().slice(-100) || undefined;
+      const text = this.fix((await this.d.transcribe(new Uint8Array(await obj.arrayBuffer()), c.type, [info.title, ...info.attendees], signal, prevTail)).trim());
       line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
       // 先写进转写稿，写好了才算这一段完成（写失败按失败重试，不会显示完成了却没有字）
-      if (line && !isNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: line }]);
+      if (line && !isSpeechNoise(line)) await this.appendLines(r, [{ ms, speaker: this.speaker(r, c.track), text: line }]);
       this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -531,7 +744,7 @@ export class MeetingService {
       } else {
         // 重试也没用的错（识别服务没配置、选的是设备上识别……）马上报，不白等几分钟；录音留着，改好设置后可以重新转写
         this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', attempts = ?, error = ?, done_at = ? WHERE ${where}`, attempts, msg, Date.now(), ...ids);
-        try { await this.appendLines(r, [{ ms, speaker: this.speaker(c.track), text: failedLineText(lang, msg) }]); } catch (e2) { console.error("meeting failed line", e2); }
+        try { await this.appendLines(r, [{ ms, speaker: this.speaker(r, c.track), text: failedLineText(lang, msg) }]); } catch (e2) { console.error("meeting failed line", e2); }
       }
       this.d.changed(r.id);
       return;
@@ -551,12 +764,19 @@ export class MeetingService {
     if (!r) throw new MeetingError("会议不存在", 404);
     const failed = this.rows<ChunkRow>("SELECT * FROM meeting_chunks WHERE meeting = ? AND status = 'failed' AND r2_key IS NOT NULL", r.id);
     if (!failed.length) return { queued: 0 };
-    const tr = this.d.notes.find({ id: r.transcript_id });
-    if (tr && !tr.deleted) {
-      const next = dropFailedLines(tr.content ?? "", failed.map((c) => Math.max(0, c.at - (r.rec_start ?? c.at))));
-      if (next !== tr.content) {
-        const res = await this.d.notes.saveMd({ id: tr.id, path: tr.path, baseRev: tr.rev, content: next }, "转写");
-        if (!res.conflict) this.d.notes.notify();
+    const failedMs = failed.map((c) => Math.max(0, c.at - (r.rec_start ?? c.at)));
+    if (this.isLocalRow(r)) {
+      const cur = this.readLocalTranscript(r);
+      const next = dropFailedLines(cur, failedMs);
+      if (next !== cur) this.writeLocalTranscript(r.id, next);
+    } else {
+      const tr = this.d.notes.find({ id: r.transcript_id });
+      if (tr && !tr.deleted) {
+        const next = dropFailedLines(tr.content ?? "", failedMs);
+        if (next !== tr.content) {
+          const res = await this.d.notes.saveMd({ id: tr.id, path: tr.path, baseRev: tr.rev, content: next }, "转写");
+          if (!res.conflict) this.d.notes.notify();
+        }
       }
     }
     this.d.sql.exec("UPDATE meeting_chunks SET status = 'pending', attempts = 0, next_try = 0, error = NULL, done_at = NULL WHERE meeting = ? AND status = 'failed' AND r2_key IS NOT NULL", r.id);
@@ -576,8 +796,13 @@ export class MeetingService {
     this.d.sql.exec("UPDATE meeting_chunks SET r2_key = NULL WHERE meeting = ? AND session = ? AND track = ? AND seq = ?", c.meeting, c.session, c.track, c.seq);
   }
 
-  /// 按时间插进转写稿（转写稿被删了就重建）
+  /// 按时间插进转写稿（转写稿被删了就重建；本机知识库模式写到服务端转写缓冲）
   private async appendLines(r: MeetingRow, lines: TranscriptLine[]) {
+    if (this.isLocalRow(r)) {
+      const cur = this.readLocalTranscript(r);
+      this.writeLocalTranscript(r.id, insertLines(cur, lines));
+      return;
+    }
     await this.ensureTranscript(r, "转写");
     const id = this.row(r.id)!.transcript_id;
     for (let i = 0; i < 3; i++) {
@@ -594,7 +819,100 @@ export class MeetingService {
   nextDueAt(): number | null {
     const a = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_chunks WHERE status = 'pending'")[0]?.t ?? null;
     const b = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_imports WHERE status = 'pending'")[0]?.t ?? null;
-    return a == null ? b : b == null ? a : Math.min(a, b);
+    const c = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_calls WHERE state != 'done'")[0]?.t ?? null;
+    const due = [a, b, c].filter((x): x is number => x != null);
+    return due.length ? Math.min(...due) : null;
+  }
+
+  // MARK: 团队通话的纪要
+
+  /// 停止记录了（录制人点了停止、挂断、断线，或通话结束）：等转写做完就整理、分享。重复通知没有副作用
+  finishCall(id: string, call: { org: string; channel: string; call: string; stopped: number; attendees?: string[] }) {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    // 开始记录以后才加入的人也算参会人
+    if (call.attendees?.length) this.d.sql.exec("UPDATE meetings SET info = ? WHERE id = ?", JSON.stringify({ ...this.info(r), attendees: call.attendees.slice(0, 50) }), r.id);
+    const at = Date.now() + CALL_SETTLE;
+    this.d.sql.exec(
+      `INSERT INTO meeting_calls (meeting, org, channel, call, state, stopped, next_try) VALUES (?, ?, ?, ?, 'waiting', ?, ?)
+       ON CONFLICT(meeting) DO UPDATE SET state = 'waiting', stopped = excluded.stopped, next_try = excluded.next_try, attempts = 0
+       WHERE excluded.stopped > meeting_calls.stopped`,
+      r.id, call.org, call.channel, call.call, Math.round(call.stopped), at);
+    this.d.wakeAt(at);
+  }
+
+  private callJob(id: string): CallNotesJob | undefined {
+    return this.rows<CallNotesJob>("SELECT c.*, m.note_id FROM meeting_calls c JOIN meetings m ON m.id = c.meeting WHERE c.meeting = ?", id)[0];
+  }
+
+  /// 到期的通话纪要：转写没做完就再等等；做完了整理、存进笔记，再分享
+  private runCalls() {
+    const now = Date.now();
+    for (const { meeting } of this.rows<{ meeting: string }>("SELECT meeting FROM meeting_calls WHERE state != 'done' AND next_try <= ?", now)) {
+      const job = this.callJob(meeting);
+      if (!job) { this.d.sql.exec("DELETE FROM meeting_calls WHERE meeting = ?", meeting); continue; }
+      const pending = this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND status = 'pending'", meeting)[0]?.n ?? 0;
+      if (job.state === "waiting" && pending && now < job.stopped + CALL_WAIT) {
+        this.d.sql.exec("UPDATE meeting_calls SET next_try = ? WHERE meeting = ?", now + 5_000, meeting);
+        continue;
+      }
+      // 先占住：服务中途重启时到时间重新做，正在做的不会再做一遍
+      this.d.sql.exec("UPDATE meeting_calls SET next_try = ? WHERE meeting = ?", now + CALL_LEASE, meeting);
+      const work = this.finishNotes(job).catch((e) => console.error("call notes", e));
+      if (this.d.defer) this.d.defer(work);
+    }
+  }
+
+  private async finishNotes(job: CallNotesJob) {
+    // 期间又有补传的录音、又接着记录：这一次的结果不算数，由新的一次写
+    const mine = "meeting = ? AND state = ? AND stopped = ? AND next_try = ?";
+    const lease = this.callJob(job.meeting)?.next_try ?? 0;
+    const key = [job.meeting, job.state, job.stopped, lease];
+    let result = job.result as CallNotesResult | null;
+    if (job.state === "waiting") {
+      result = await this.enhanceCall(job.meeting);
+      if (result === "failed" && job.attempts + 1 < CALL_ATTEMPTS) {
+        const at = Date.now() + 30_000 * 2 ** job.attempts;
+        this.d.sql.exec(`UPDATE meeting_calls SET attempts = attempts + 1, next_try = ? WHERE ${mine}`, at, ...key);
+        this.d.wakeAt(at);
+        return;
+      }
+      if (!this.d.sql.exec(`UPDATE meeting_calls SET state = 'sharing', result = ?, attempts = 0 WHERE ${mine} RETURNING meeting`, result, ...key).toArray().length) return;
+      key[1] = "sharing";
+    }
+    try {
+      await this.d.callReady?.({ ...job, state: "sharing", result }, result ?? "failed");
+      this.d.sql.exec(`UPDATE meeting_calls SET state = 'done' WHERE ${mine}`, ...key);
+    } catch (e) {
+      console.error("call notes share", e);
+      const n = this.callJob(job.meeting)?.attempts ?? 0;
+      const at = Date.now() + Math.min(3600_000, 10_000 * 2 ** n);
+      this.d.sql.exec(`UPDATE meeting_calls SET attempts = attempts + 1, next_try = ?, state = CASE WHEN attempts >= 20 THEN 'done' ELSE state END WHERE ${mine}`, at, ...key);
+      this.d.wakeAt(at);
+    }
+  }
+
+  /// 整理并直接存进笔记。整理期间笔记被改过：用新的内容再整理一次，不覆盖用户写的
+  private async enhanceCall(id: string): Promise<CallNotesResult> {
+    for (let i = 0; i < 2; i++) {
+      let deferred: Promise<unknown> = Promise.resolve();
+      try {
+        const out = JSON.parse(await this.enhanceJob(id, undefined, (p) => { deferred = p; }).promise) as { content: string; noteId: string; path: string; baseRev: number };
+        await this.d.notes.saveMd({ id: out.noteId, path: out.path, baseRev: out.baseRev, content: out.content, strictRev: true }, "会议纪要");
+        this.d.notes.notify();
+        return "ready";
+      } catch (e) {
+        if (e instanceof NoteError && e.status === 409) continue;
+        if (e instanceof MeetingError && e.message === NOTHING_TO_ENHANCE) return "empty";
+        console.error("call notes enhance", e);
+        return "failed";
+      } finally {
+        await deferred;
+        this.clearEnhance(id);
+        this.d.changed(id);
+      }
+    }
+    return "failed";
   }
 
   /// 最早一段录音过了保留期的时间（alarm 按它安排清理）；永久保留或没有录音时为 null
@@ -608,6 +926,7 @@ export class MeetingService {
   async runDue(): Promise<void> {
     await this.splitImports();
     await this.pump();
+    this.runCalls();
     if (Date.now() - this.lastCleanup < 3600_000) return;
     this.lastCleanup = Date.now();
     await this.cleanup();
@@ -737,25 +1056,54 @@ export class MeetingService {
 
   // MARK: 整理笔记
 
+  /// 读取会议转写稿正文（本机知识库模式从服务端转写缓冲读，云端模式从转写笔记读）
+  transcript(id: string): { transcript: string; transcriptId: string; transcriptPath: string | null } {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    const info = this.info(r);
+    if (info.local) {
+      return { transcript: this.readLocalTranscript(r), transcriptId: r.transcript_id, transcriptPath: info.transcriptPath ?? null };
+    }
+    const tr = this.d.notes.find({ id: r.transcript_id });
+    return { transcript: tr && !tr.deleted ? tr.content ?? "" : "", transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null };
+  }
+
   /// 生成整理后的会议笔记全文（不保存）。baseRev 是生成时笔记的版本，客户端保存时带上
   /// content：客户端编辑器里的当前内容（可能还没保存）；不给就用服务器上的
   async enhance(id: string, emit: (e: StreamEvent) => void, signal: AbortSignal, content?: string | null): Promise<string> {
     const r = this.row(id.toUpperCase());
     if (!r) throw new MeetingError("会议不存在", 404);
-    const note = this.d.notes.find({ id: r.note_id });
-    if (!note || note.deleted) throw new MeetingError("会议笔记不存在", 404);
-    const tr = this.d.notes.find({ id: r.transcript_id });
-    const trMd = tr && !tr.deleted ? tr.content ?? "" : "";
+    const storedInfo = this.info(r);
+    const isLocal = !!storedInfo.local;
+    let noteId = r.note_id;
+    let notePath = storedInfo.notePath ?? "";
+    let baseRev = 0;
+    let source = typeof content === "string" ? content : "";
+    let trMd = "";
+    let trPathForCitations: string | null = null;
+    if (isLocal) {
+      trMd = this.readLocalTranscript(r);
+      trPathForCitations = storedInfo.transcriptPath ? storedInfo.transcriptPath.replace(/\.md$/i, "") : null;
+    } else {
+      const note = this.d.notes.find({ id: r.note_id });
+      if (!note || note.deleted) throw new MeetingError("会议笔记不存在", 404);
+      noteId = note.id;
+      notePath = note.path;
+      baseRev = note.rev;
+      if (typeof content !== "string") source = note.content ?? "";
+      const tr = this.d.notes.find({ id: r.transcript_id });
+      trMd = tr && !tr.deleted ? tr.content ?? "" : "";
+      trPathForCitations = tr && !tr.deleted ? tr.path.replace(/\.md$/i, "") : null;
+    }
     const entries = parseEntries(trMd);
-    const source = typeof content === "string" ? content : note.content ?? "";
     const { fm, body, original } = splitMeetingNote(source);
     const { title, rest } = stripTitle(body);
     // 再次整理时：之前换成链接的时间引用还原成 [03:12]
     const notes = rest.replace(/\[\[[^\]|\n]*#\^[\w-]+\|(\d{1,2}(?::\d{2}){1,2})\]\]/g, "[$1]");
     const transcript = transcriptForPrompt(entries, trMd.replace(TRANSCRIPT_INTRO, ""));
     const hasTranscript = entries.length > 0 || transcript.replace(/^#.*$/m, "").trim().length > 0;
-    if (!notes.trim() && !hasTranscript) throw new MeetingError("笔记和转写稿都是空的，先记一点或者录一段");
-    const info = { ...this.info(r), title: title ?? this.info(r).title };
+    if (!notes.trim() && !hasTranscript) throw new MeetingError(NOTHING_TO_ENHANCE);
+    const info = { ...storedInfo, title: title ?? storedInfo.title };
     const lang = this.d.settings().lang ?? "zh";
     emit({ meta: { step: "reading", transcriptChars: hasTranscript ? transcript.length : 0, lines: entries.length, noteChars: notes.trim().length } satisfies EnhanceProgress });
     // 模型的思考过程不显示，只报思考了多少字（最多每 0.3 秒一次）
@@ -772,11 +1120,11 @@ export class MeetingService {
     let gen = out.trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, "$1").replace(/^#[ \t]+.+\n+/, "").trim();
     if (!gen) throw new MeetingError("模型没有给出内容", 502);
     if (!cite) gen = stripCitations(gen);
-    else if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
+    else if (trPathForCitations) gen = linkCitations(gen, trPathForCitations, entries);
     const keep = original ?? (notes.trim() ? originalCallout(notes, lang) : null);
     const out2 = `${fm}${fm && !fm.endsWith("\n") ? "\n" : ""}${fm ? "\n" : ""}# ${info.title}\n\n${gen}\n${keep ? `\n${keep}\n` : ""}`;
     // 同一会议的并发请求会接入同一任务。客户端自动写入前须核对实际参与生成的原文。
-    return JSON.stringify({ content: out2, noteId: note.id, path: note.path, baseRev: note.rev, sourceHash: await sha256Hex(source) });
+    return JSON.stringify({ content: out2, noteId, path: notePath, baseRev, sourceHash: await sha256Hex(source) });
   }
 
   // MARK: HTTP：/meetings…
@@ -798,6 +1146,7 @@ export class MeetingService {
         return json(res);
       }
       if (id && !act && m === "GET") return json({ meeting: this.get(id) });
+      if (act === "transcript" && m === "GET") return json(this.transcript(id));
       if (id && !act && m === "PATCH") {
         // 不带 captions（或 null）：跟着设置
         const v = (await req.json<{ captions?: unknown }>()).captions ?? null;
@@ -877,12 +1226,6 @@ export class MeetingService {
 
 /// 文件名里不能有冒号：「会议 17:22」→「会议 17.22」
 const fileName = (title: string) => safeFileName(title.replace(/(\d{1,2}):(\d{2})/g, "$1.$2"));
-
-/// 识别服务对静音常给出的套话
-function isNoise(text: string): boolean {
-  const t = text.replace(/[\s。.,，!！?？…]/g, "");
-  return !t || /^(谢谢观看|字幕由.*提供|请不吝点赞订阅转发打赏支持明镜与点点栏目|Thanksforwatching|ご視聴ありがとうございました)$/i.test(t);
-}
 
 /// 已有的笔记开会议记录：frontmatter 里加上 transcript（没有 frontmatter 就加一个）
 function addTranscriptProp(md: string, link: string): string {

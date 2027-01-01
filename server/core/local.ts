@@ -11,10 +11,10 @@ import { localHits, localTerms } from "../src/notes/deviceEvidence";
 // 和服务器不一样的地方：笔记的 id 就是路径；没有版本历史和三方合并（本机只有一个写的人，和服务器的同步由 App 的 NotesStore 做）。
 import type { NoteMeta, NoteSaveResult } from "../src/protocol";
 import {
-  baseName, isMarkdown, linkKey, normalizePath, noteTitle, parseAliases, parseIconProp, parseLinks, parseTags, pathKey,
+  baseName, isMarkdown, linkKey, normalizePath, normalizeStoredPath, noteTitle, parseAliases, parseIconProp, parseLinks, parseTags, pathKey,
 } from "../src/notes/paths";
 import {
-  dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, type DateField, type NoteTask,
+  dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, taskUndo, undoTaskChange, type TaskUndo, type DateField, type NoteTask,
 } from "../src/notes/todo";
 import { dailyPath, noteSettings, renderTemplate, templatePath, type DateParts, type NoteSettings } from "../src/notes/template";
 import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem, plannedTaskLines } from "../src/notes/journal";
@@ -258,7 +258,7 @@ export class LocalNotes {
   private mds(): Cached[] { return this.live().filter((c) => this.kind(c.file) === "md"); }
 
   private find(ref: { id?: string | null; path?: string | null }): Cached | null {
-    const p = normalizePath(ref.id ?? ref.path ?? "");
+    const p = normalizeStoredPath(ref.id ?? ref.path ?? "");
     if (!p) return null;
     const hit = this.cache.get(p);
     if (hit) return hit;
@@ -268,7 +268,7 @@ export class LocalNotes {
   }
 
   private exists = (path: string): boolean => {
-    const p = normalizePath(path);
+    const p = normalizeStoredPath(path);
     if (!p) return false;
     const k = pathKey(p);
     for (const c of this.cache.values()) { const ck = pathKey(c.file.path); if (ck === k || ck.startsWith(k + "/")) return true; }
@@ -276,7 +276,7 @@ export class LocalNotes {
   };
 
   private under(folder: string | null | undefined, path: string): boolean {
-    const f = folder ? normalizePath(folder) : null;
+    const f = folder ? normalizeStoredPath(folder) : null;
     return !!f && pathKey(path).startsWith(pathKey(f) + "/");
   }
 
@@ -320,19 +320,32 @@ export class LocalNotes {
     return c;
   }
 
-  private toggleTaskIn(input: { id?: string; path?: string; line: number; raw?: string }): NoteSaveResult {
+  private toggleTaskIn(input: { id?: string; path?: string; rev?: number; line: number; raw?: string }) {
     const c = this.taskNote(input), md = this.content(c);
-    const res = toggleTask(md, this.taskLine(md, Number(input.line), input.raw), this.today());
+    if (input.rev != null && c.rev !== input.rev) throw new LocalError("笔记已变化，请刷新", 409);
+    const line = this.taskLine(md, Number(input.line), input.raw);
+    const res = toggleTask(md, line, this.today());
     if (!res) throw new LocalError("那一行不是待办");
-    return this.save(c.file.path, res.text);
+    const saved = this.save(c.file.path, res.text);
+    return { ...saved, undo: taskUndo(saved.note.id, saved.note.rev, line, md, res.text, res.inserted) };
   }
 
-  private setTaskDateIn(input: { id?: string; path?: string; line: number; raw?: string; field: DateField; value: string | null }): NoteSaveResult {
+  private setTaskDateIn(input: { id?: string; path?: string; rev?: number; line: number; raw?: string; field: DateField; value: string | null }) {
     const c = this.taskNote(input), md = this.content(c);
+    if (input.rev != null && c.rev !== input.rev) throw new LocalError("笔记已变化，请刷新", 409);
+    const line = this.taskLine(md, Number(input.line), input.raw);
     if (!["due", "scheduled", "start"].includes(input.field)) throw new LocalError("只能改到期、计划、开始日期");
     if (input.value !== null && !DATE.test(String(input.value))) throw new LocalError("日期格式应为 YYYY-MM-DD");
-    const text = setTaskDateInNote(md, this.taskLine(md, Number(input.line), input.raw), input.field, input.value);
+    const text = setTaskDateInNote(md, line, input.field, input.value);
     if (text === null) throw new LocalError("那一行不是待办");
+    const saved = this.save(c.file.path, text);
+    return { ...saved, undo: taskUndo(saved.note.id, saved.note.rev, line, md, text) };
+  }
+
+  private undoTask(input: TaskUndo) {
+    const c = this.taskNote(input);
+    const text = undoTaskChange(this.content(c), c.rev, input);
+    if (text === null) throw new LocalError("笔记已变化，请刷新", 409);
     return this.save(c.file.path, text);
   }
 
@@ -563,9 +576,10 @@ export class LocalNotes {
       }
       if (m === "PUT") {
         const b = body<{ id?: string | null; path?: string; content?: string }>();
-        const p = normalizePath(b.id ?? b.path ?? "");
+        const raw = b.id ?? b.path ?? "";
+        const p = this.find({path:raw})?.file.path ?? normalizePath(raw);
         if (!p || !isMarkdown(p)) throw new LocalError("路径不合法");
-        return this.save(this.find({ path: p })?.file.path ?? p, String(b.content ?? ""));
+        return this.save(p, String(b.content ?? ""));
       }
     }
     if (route === "/notes/today" && m === "POST") return { note: this.ensureToday() };
@@ -596,6 +610,7 @@ export class LocalNotes {
       if(c&&content===old)return {note:this.meta(c)};
       return this.save(c?.file.path??inboxPath(a),content);
     }
+    if (route === "/notes/tasks/undo" && m === "POST") return this.undoTask(body());
     if (route === "/notes/tasks/toggle" && m === "POST") return this.toggleTaskIn(body());
     if (route === "/notes/tasks/date" && m === "POST") return this.setTaskDateIn(body());
     return undefined;

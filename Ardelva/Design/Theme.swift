@@ -30,9 +30,9 @@ enum Theme {
     /// 细线（表格边框、代码块描边、引用竖线）
     static let hairline = dynamic(light: 0xDFE5E3, dark: 0x2D3E46)
     /// 卡片（文件、附件）底色
-    static let card = dynamic(light: 0xF6F5F2, dark: 0x1F1F22)
+    static let card = dynamic(light: 0xF6F5F2, dark: 0x1A262E)
     /// 输入框底色
-    static let composer = dynamic(light: 0xF4F3F0, dark: 0x1F1F22)
+    static let composer = dynamic(light: 0xF4F3F0, dark: 0x1C2931)
     /// 正文颜色：不用纯黑，减少刺眼
     static let ink = dynamic(light: 0x1A2D34, dark: 0xEDF2EF)
     /// 次要文字
@@ -42,7 +42,7 @@ enum Theme {
 
     // 状态色，和网页的 --danger / --ok / --warn / --link 一样。出错、完成、提醒都用这几个，
     // 不直接写系统的 .red / .green / .orange / .blue（ArdelvaTests/DesignTokenTests 检查）
-    static let danger = dynamic(light: 0xC2382F, dark: 0xE5675C)
+    static let danger = dynamic(light: 0xC2382F, dark: 0xE86E63)
     static let ok = dynamic(light: 0x2F7D4F, dark: 0x5FBF85)
     static let warn = dynamic(light: 0x96580C, dark: 0xD9A04E)
     static let link = dynamic(light: 0x1078C3, dark: 0x5FB4E8)

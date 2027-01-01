@@ -46,23 +46,53 @@ export class CompanySearch {
     private demo: () => boolean) {}
 
   tools(): AgentToolDef[] {
-    if (!orgsEnabled(this.env) || this.env.ORG_SINGLE !== "on" || this.demo()) return [];
+    if (!orgsEnabled(this.env) || this.env.ORG_SINGLE !== "on") return [];
     return [{
-      name: "company_search", where: "server", sideEffect: false, untrusted: true,
+      name: "company_search", where: "server", sideEffect: false, untrusted: true, exploreDomain: "enterprise",
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；个人笔记用 note_search。",
-      schema: Schema.object({query: Schema.string("检索内容，1 至 500 个字，用具体的名词和关键词")}, ["query"]),
+      schema: Schema.object({
+        ...(this.env.ANALYTICS ? {analytics:Schema.string('分析表精确查询 JSON 字符串。先 {"list":true} 获取 org、space 和 id，再 {"org":"…","space":"…","tableId":"…","query":{"limit":1}} 看 columns 和来源。统计例 {"kind":"aggregate","groupBy":[{"columnId":"country"}],"metrics":[{"id":"sales","fn":"sum","columnId":"amount"}]}。query 支持 view v1 的 rows、filters、filterGroups、sorts、aggregate、多个 groupBy、metrics，limit≤20，单排序，join:{tableId,left,right} 右表唯一键。按字段 id 查询。金额用返回的十进制值。注明 revision、口径、截断。可用 view 代码块生成动态图表。')} : {}),
+        query: Schema.string("检索内容，1 至 500 个字，用具体的名词和关键词")}, ["query"]),
       run: async (args, ctx) => {
         const query = (argString(args, "query") ?? "").trim();
         if (!query || query.length > 500) throw new ToolError("检索内容需要 1 至 500 个字");
+        const raw=argString(args,"analytics");
+        let analytics: unknown;
+        if (raw) {
+          try { analytics=JSON.parse(raw); } catch { throw new ToolError("分析查询无效"); }
+          if(!analytics || typeof analytics!=="object" || Array.isArray(analytics) || !this.env.ANALYTICS || this.demo())
+            throw new ToolError("分析查询无效");
+        }
         const user = this.user();
-        const {orgs} = await call<{orgs: {id: string}[]}>(directoryStub(this.env), "/internal/me", {user});
+        // 演示站的 SSO 访客不是成员：只读检索演示组织，Org 按只读访客的范围算（和企业技能同一个标记）。
+        const demo = this.demo();
+        const orgs = demo ? [await call<{id: string}>(directoryStub(this.env), "/internal/demo-company", {})]
+          : (await call<{orgs: {id: string}[]}>(directoryStub(this.env), "/internal/me", {user})).orgs;
         if (!orgs.length) throw new ToolError("你还没有加入企业");
         const model = this.model(ctx.config);
         const results: Result[] = [];
+        const selection = analytics as {list?:boolean; org?:string} | undefined;
+        const tables: {org:string; id:string; title:string; space:string}[] = [];
+        let listed = false, truncated = false;
         let refused = 0;
         for (const o of orgs) {
           try {
-            results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model}));
+            if(analytics && this.env.ANALYTICS && !demo){
+              if (selection?.org !== undefined && selection.org !== o.id) continue;
+              const data=await call<{tables:{id:string; title:string; space:string}[]; truncated?:boolean}>(orgStub(this.env,o.id),"/internal/member-search",
+                {userId:user.userId,text:query,model,analytics});
+              if (selection?.list !== true) return {text:JSON.stringify({org:o.id,data})};
+              listed = true;
+              for (const table of data.tables) {
+                if (tables.length >= 50) { truncated = true; break; }
+                const entry = {...table,org:o.id};
+                if (JSON.stringify([...tables,entry]).length > 15900) { truncated = true; break; }
+                tables.push(entry);
+              }
+              truncated ||= !!data.truncated;
+              continue;
+            }
+            results.push(await call<Result>(orgStub(this.env, o.id), "/internal/member-search", {userId: user.userId, text: query, model, ...(demo ? {demoReader: true} : {})}));
           } catch (e) {
             if (e instanceof InternalError && e.status === 422) { refused++; continue; }
             if (e instanceof InternalError && [403, 404].includes(e.status)) continue;
@@ -70,7 +100,9 @@ export class CompanySearch {
             throw e;
           }
         }
+        if (listed) return {text:JSON.stringify({tables,truncated,limit:50})};
         if (refused && !results.length) throw new ToolError(POLICY_REFUSED);
+        if (analytics) throw new ToolError("找不到表格或无权访问");
         return {text: formatCompanyResults(results)};
       },
     }];

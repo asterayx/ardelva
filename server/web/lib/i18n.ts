@@ -5,7 +5,6 @@
 // - 只包界面文字。笔记里的数据（文件夹名、页面类型、属性名、标题「## 随心聊」这类）不要包，按服务器给的为准。
 // 语言属于账号（settings.language，各设备同步）；没登录或没设置时按浏览器语言。切换时整页重新载入。
 import { Fragment, createElement, type ReactNode } from "react";
-import { en } from "../i18n/en";
 
 export type Lang = "zh" | "en";
 const KEY = "ardelva.lang";
@@ -21,6 +20,15 @@ function detect(): Lang {
 
 export const lang: Lang = detect();
 if (typeof document !== "undefined") document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+
+let enDict: Record<string, string> = {};
+let enLoading: Promise<void> | null = null;
+
+/// 按需加载英文词典：中文环境完全跳过 286 KB 词典下载；英文环境在入口导入业务模块前 await 一次，确保模块顶层 t() 也命中英文
+export function initI18n(): Promise<void> {
+  if (lang === "zh") return Promise.resolve();
+  return (enLoading ??= import("../i18n/en").then((m) => { enDict = m.en; }, () => { enLoading = null; }));
+}
 
 /// 日期、数字格式用的 locale
 export const locale = lang === "zh" ? "zh-CN" : "en-US";
@@ -53,7 +61,7 @@ function fill(s: string, vars?: Vars): string {
 /// 界面文字
 export function t(zh: string, vars?: Vars): string {
   if (lang === "zh") return keys(fill(zh.replace(/\{(\w+):[^:{}]*:[^{}]*\}/g, "{$1}"), vars));
-  return keys(fill(en[zh] ?? zh, vars));
+  return keys(fill(enDict[zh] ?? zh, vars));
 }
 
 const apple = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
@@ -75,7 +83,7 @@ export function keys(s: string): string {
 
 /// 句子里夹着元素：占位符 {name} 换成 parts[name]
 export function tx(zh: string, parts: Record<string, ReactNode>): ReactNode {
-  const s = keys(lang === "zh" ? zh : (en[zh] ?? zh));
+  const s = keys(lang === "zh" ? zh : (enDict[zh] ?? zh));
   const out: ReactNode[] = [];
   let last = 0, i = 0;
   for (const m of s.matchAll(/\{(\w+)\}/g)) {

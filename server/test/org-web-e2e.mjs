@@ -1,8 +1,40 @@
 // 在隔离开发服务器上验证组织入口、网络错误、重试和剪贴板拒绝。
 import { launchBrowser, startDevServer } from "./embed/host.mjs";
 import assert from "node:assert/strict";
+import { createHmac, generateKeyPairSync, sign } from "node:crypto";
+import http from "node:http";
 
-const dev = await startDevServer(18785, undefined, {}, "ORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\n");
+const issuer="http://127.0.0.1:18786/oidc";
+const {privateKey,publicKey}=generateKeyPairSync("ec",{namedCurve:"P-256"});
+let nonce, holdLogin = false;
+function logtoReply(req,res) {
+  const url = new URL(req.url,issuer);
+  if (url.pathname==="/oidc/auth") {
+    if (holdLogin) return res.writeHead(200,{"content-type":"text/html"}).end("<p>Waiting for work login</p>");
+    nonce=url.searchParams.get("nonce");
+    const dest=new URL(url.searchParams.get("redirect_uri"));
+    dest.searchParams.set("state",url.searchParams.get("state"));
+    dest.searchParams.set("code","temporary");
+    return res.writeHead(302,{location:dest.href}).end();
+  }
+  if (url.pathname==="/oidc/jwks") return res.end(JSON.stringify({keys:[{...publicKey.export({format:"jwk"}),kid:"web"}]}));
+  const b64 = value=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const payload = b64({alg:"ES256",kid:"web"})+"."+b64({iss:issuer,aud:"org-web",sub:"staff",nonce,
+    email:"staff@example.org",email_verified:true,exp:Math.floor(Date.now()/1000)+300});
+  const signature=sign("sha256",Buffer.from(payload),{key:privateKey,dsaEncoding:"ieee-p1363"});
+  res.end(JSON.stringify({id_token:payload+"."+signature.toString("base64url")}));
+}
+
+const dev = await startDevServer(18785, undefined, {"member-token":"member"}, "SERVER_DEFAULT_ADMINS=tester\nORG_LOGTO_ISSUERS="+issuer+"\nORG_INTERNAL_AI_URLS=https://gateway.invalid/v1\nALLOW_PRIVATE_HOSTS=127.0.0.1\n");
+// 假的 LiveKit：只核对签名，返回空的房间列表
+const LK_SECRET = "org-web-livekit-secret-123456";
+const livekit = http.createServer((req, res) => {
+  if(req.url.startsWith("/oidc/")) return logtoReply(req,res);
+  const [head, body, sig] = (req.headers.authorization ?? "").replace(/^Bearer /, "").split(".");
+  const ok = sig === createHmac("sha256", LK_SECRET).update(`${head}.${body}`).digest("base64url");
+  res.writeHead(ok ? 200 : 401, { "content-type": "application/json" }).end(ok ? '{"rooms":[]}' : '{"code":"unauthenticated","msg":"invalid token"}');
+});
+await new Promise((resolve) => livekit.listen(18786, "127.0.0.1", resolve));
 let browser;
 try {
   browser = await launchBrowser();
@@ -19,12 +51,15 @@ try {
   await click("进入");
   await page.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
   assert.equal(await page.locator('a[href="/spaces"]').count(), 0);
+  await page.goto(dev.base + "/spaces");
+  await page.getByRole("link",{name:"组织",exact:true}).click();
+  await page.waitForURL("**/settings#org");
   await page.setViewportSize({width:390,height:844});
   await click("创建示例组织");
   const example = page.getByRole("dialog");
   await example.getByText(/29 名无法登录/).waitFor();
   await example.getByRole("button",{name:"创建示例组织"}).click();
-  await page.getByText("海棠项目 · 示例组织", {exact:true}).waitFor();
+  await page.getByRole("heading", { name: "海棠项目 · 示例组织", exact: true }).waitFor();
   await page.getByText(/其中 29 名为示例成员/).waitFor();
   await page.getByText(/30 \/ 200/).waitFor();
   assert.equal(await page.getByTitle("移出组织").count(),0);
@@ -79,6 +114,13 @@ try {
   await tab("邀请");
   await page.getByRole("alert").getByText("重试").click();
   await page.getByText("暂无待处理的邀请").waitFor();
+  const email = page.getByPlaceholder("每行一个邮箱，也可以用逗号分隔");
+  const form = page.locator(".section").filter({has:email});
+  await email.fill("not-an-email");
+  await form.getByRole("button",{name:"邀请",exact:true}).click();
+  await form.getByRole("alert").filter({hasText:/邮箱格式不对/}).waitFor();
+  await email.fill("");
+  assert.equal(await form.getByRole("alert").count(),0);
   await click("生成链接");
   const url = await page.locator(".notice .mono").innerText();
   assert.ok(url.startsWith(dev.base + "/join/"));
@@ -141,9 +183,129 @@ try {
   await dialog.getByLabel(/Base URL/).fill("https://other.invalid/v1");
   assert.equal(await dialog.getByText("从服务器获取模型列表").count(),0);
   await click("取消");
+  // 通话服务：整段粘贴，测试通过才保存；不对时留在原地说明原因
+  const calls = page.locator("#org-calls");
+  const paste = calls.getByLabel("LiveKit 连接信息");
+  const env = (secret) => `LIVEKIT_URL=ws://127.0.0.1:18786\nLIVEKIT_API_KEY=orgkey\nLIVEKIT_API_SECRET=${secret}`;
+  await paste.fill("LIVEKIT_URL=ws://127.0.0.1:18786");
+  await calls.getByText("还缺：API Key、API Secret").waitFor();
+  assert.ok(await calls.getByRole("button", { name: "连接并启用" }).isDisabled());
+  await paste.fill(env("wrong-secret"));
+  await calls.getByText("已识别服务器地址、API Key 和 API Secret").waitFor();
+  await calls.getByRole("button", { name: "连接并启用" }).click();
+  await calls.getByRole("alert").getByText("API Key 或 API Secret 不对").waitFor();
+  assert.equal((await dev.api("GET", configPath)).config.services.length, saved.config.services.length);
+  await paste.fill(env(LK_SECRET));
+  if (process.env.ORG_CAPTURE) await page.screenshot({ path: process.env.ORG_CAPTURE + "-calls-form.png" });
+  await calls.getByRole("button", { name: "连接并启用" }).click();
+  await calls.getByText("已连接，成员可以打语音和视频通话了").waitFor();
+  if (process.env.ORG_CAPTURE) await page.screenshot({ path: process.env.ORG_CAPTURE + "-calls.png" });
+  assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).source, "org");
+  await calls.getByRole("button", { name: "测试连接" }).click();
+  await calls.getByText("连接正常", { exact: true }).waitFor();
+  await calls.getByRole("button", { name: "移除" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "移除" }).click();
+  await paste.waitFor();
+  assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).configured, false);
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
-  await page.evaluate(() => localStorage.setItem("ardelva.lang", "en"));
+  // The work account is verified in a separate popup. A personal token remains
+  // the identity used for membership and for the read-only knowledge library.
+  await page.goto(dev.base + "/settings#org");
+  await click("Ardelva Community");
+  await page.getByRole("dialog").getByRole("button",{name:"创建",exact:true}).click();
+  await tab("模型和服务");
+  const sources=page.locator("section").filter({has:page.getByRole("heading",{name:"社区服务来源"})}).last();
+  await sources.getByLabel("对话模型",{exact:true}).waitFor();
+  assert.deepEqual(await sources.locator("select").evaluateAll(xs=>xs.map(x=>x.value)),Array(6).fill("server"));
+  for (const [role,mode] of [["对话模型","custom"],["重排","off"]]) {
+    const saved=page.waitForResponse(r=>r.url().endsWith("/config/ops") && r.request().method()==="POST");
+    await sources.getByLabel(role,{exact:true}).selectOption(mode);
+    assert((await saved).ok());
+    await sources.locator("select:enabled").first().waitFor();
+  }
+  await page.reload();
+  await tab("模型和服务");
+  assert.equal(await sources.getByLabel("对话模型",{exact:true}).inputValue(),"custom");
+  assert.equal(await sources.getByLabel("重排",{exact:true}).inputValue(),"off");
+  assert.equal(await sources.getByLabel("向量化",{exact:true}).inputValue(),"server");
+  const communityConfig = new URL(page.url()).pathname.replace("/org/", "/o/") + "/config";
+  const actual = await dev.api("GET", communityConfig);
+  // Another administrator saves first. A failed selection reloads the real state.
+  await dev.api("POST",communityConfig+"/ops",{baseRev:actual.rev,modes:{speech:"off"}});
+  const conflict = page.waitForResponse(r=>r.url().endsWith("/config/ops") && r.status()===409);
+  await sources.getByLabel("对话模型",{exact:true}).selectOption("off");
+  await conflict;
+  await sources.locator('select[aria-label="语音识别"] option[value="off"]:checked').waitFor({state:"attached"});
+  assert.equal(await sources.getByLabel("对话模型",{exact:true}).inputValue(),"custom");
+  assert.equal(await sources.getByRole("alert").count(),0);
+  await sources.getByText("请在下方添加独立配置").waitFor();
+  // Simulate an existing provider blocked by a stricter deployment policy.
+  const restricted = await dev.api("GET", communityConfig);
+  restricted.config.providers.push(provider);
+  restricted.blocked = ["providers."+provider.id];
+  await page.route("**/api"+communityConfig, route=>route.fulfill({json:restricted}),{times:1});
+  await page.reload();
+  await tab("模型和服务");
+  await sources.locator(".row",{hasText:"对话模型"}).getByText("已被组织策略停用").waitFor();
+  await tab("邀请");
+  const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
+  const google = page.locator("details").filter({has:page.locator("summary",{hasText:"Google Workspace"})});
+  await google.locator("summary").click();
+  await google.getByLabel("Workspace 主域名").fill("draft.example.org");
+  await logto.locator("summary").click();
+  await logto.locator("select").selectOption(issuer);
+  await logto.getByLabel("Client ID").fill("org-web");
+  await logto.getByLabel("Client Secret").fill("local-only");
+  await logto.getByRole("button",{name:"保存"}).click();
+  await logto.locator("summary",{hasText:issuer}).waitFor();
+  assert.equal(await google.getByLabel("Workspace 主域名").inputValue(),"draft.example.org");
+  assert.equal(await google.getByLabel("Workspace 主域名").isVisible(),true);
+  const libraryId = new URL(page.url()).pathname.split("/").pop();
+  await click("生成链接");
+  const invitation=await page.locator(".notice .mono").innerText();
+  const member = await browser.newPage({locale:"zh-CN"});
+  member.on("pageerror",e=>errors.push(e.message));
+  await member.goto(dev.base+"/settings#org");
+  await member.getByPlaceholder("访问令牌").fill("member-token");
+  await member.getByRole("button",{name:"进入",exact:true}).click();
+  await member.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
+  assert.equal(await member.getByRole("button",{name:"Ardelva Community"}).count(),0);
+  await member.goto(invitation);
+  const join = member.getByRole("button",{name:"加入",exact:true});
+  const prompt=member.getByRole("dialog");
+  holdLogin = true;
+  for (const close of ["manual","cancel"]) {
+    await join.click();
+    const opened = member.context().waitForEvent("page");
+    await prompt.getByRole("button",{name:"确定",exact:true}).click();
+    const popup = await opened;
+    await popup.getByText("Waiting for work login").waitFor();
+    assert.equal(await join.isDisabled(),true);
+    if (close==="manual") await popup.close();
+    else await prompt.getByRole("button",{name:"取消",exact:true}).click();
+    await prompt.waitFor({state:"hidden",timeout:6000});
+    await member.getByText("工作账号验证未完成").waitFor({timeout:6000});
+    assert.equal(await join.isEnabled(),true);
+  }
+  holdLogin = false;
+  await join.click();
+  await prompt.getByLabel("验证工作账号",{exact:true}).waitFor();
+  await prompt.getByRole("button",{name:"确定",exact:true}).click();
+  await member.waitForURL(dev.base+"/org/"+libraryId);
+  await member.goto(dev.base+"/spaces?org="+libraryId);
+  await member.locator(".team-grid button").first().click();
+  await member.getByText(/Ardelva Knowledge 使用指南/).first().click();
+  await member.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
+  assert.equal(await member.getByRole("button",{name:"新建空间"}).count(),0);
+  await member.locator(".row-menu > button").last().click();
+  await member.getByText("复制全文",{exact:true}).waitFor();
+  assert.equal(await member.getByText("导出 PDF",{exact:true}).count(),0);
+  assert.equal(await member.getByText("置顶",{exact:true}).count(),0);
+  await member.close();
+  await page.goto(orgUrl);
+  // 语言属于账号：中文浏览器第一次登录定成了中文，改成英文要改账号设置（只改本机的会被账号语言盖掉）
+  await dev.api("POST", "/config/ops", { ops: [{ op: "settings", patch: { language: "en" } }] });
   await page.reload();
   await page.getByText("1 member", { exact: false }).waitFor();
   await page.getByLabel("Organization overview").waitFor();
@@ -185,4 +347,5 @@ try {
 } finally {
   await browser?.close();
   dev.stop();
+  livekit.close();
 }

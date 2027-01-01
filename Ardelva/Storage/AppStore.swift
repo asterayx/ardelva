@@ -38,13 +38,18 @@ final class AppStore {
     var openConversationID: UUID?
     /// 当前选中的 Tab
     var selectedTab: AppTab = .chats
+    /// 团队模块当前目标路径（APNs 推送 / CallKit 接听直达对应会话）
+    var teamPath: String = "/team" { didSet { teamPathSerial += 1 } }
+    /// 每次请求打开都加一：重复打开同一个会话时团队页也知道要跳过去
+    private(set) var teamPathSerial = 0
+    /// 手机底部点「计划」时加一：计划页收起里面打开的笔记，回到首页
+    var planHome = 0
     /// 设置后对话页回到对话列表（iPad 侧栏的「全部对话…」）
     var showConversationList = false
     /// 正在显示的对话（聊天页出现时设置），用来决定刷新哪个对话、是否需要跳转去确认
     var visibleConversationID: UUID?
-    /// 保存后同步配置；用户删除对话时同步删除服务端的对话
+    /// 保存后同步配置
     @ObservationIgnored var didSave: (@MainActor () -> Void)?
-    @ObservationIgnored var didDeleteConversation: (@MainActor (UUID) -> Void)?
     /// 旧版本「本机模式」的对话：只为一次性迁移成笔记（见 LocalModeMigration），迁移完就清空
     @ObservationIgnored private(set) var legacyLocalConversations: [Conversation] = []
 
@@ -59,6 +64,7 @@ final class AppStore {
         var mcpServers: [MCPServer]?   // 可选：兼容旧版本数据
         var services: [ServiceConfig]?
         var activeServiceIDs: [String: UUID]?
+        var configSecrets: ConfigSecretState?
         /// 旧版本把服务器上对话的本机缓存也放在这个文件里；现在单独存在 conversationsURL，这里只为读旧文件
         var cloudConversations: [Conversation]?
     }
@@ -112,6 +118,7 @@ final class AppStore {
             mcpServers = s.mcpServers ?? []
             services = s.services ?? []
             activeServiceIDs = s.activeServiceIDs ?? [:]
+            configSecrets = s.configSecrets ?? ConfigSecretState()
             if let old = s.cloudConversations {
                 // 旧版本：对话在同一个文件里。直接用，下次保存时分开存
                 conversations = old
@@ -135,7 +142,7 @@ final class AppStore {
                           conversations: legacyLocalConversations, customTools: customTools,
                           memories: memories, settings: settings, mcpServers: mcpServers,
                           services: services, activeServiceIDs: activeServiceIDs,
-                          cloudConversations: nil)
+                          configSecrets: configSecrets, cloudConversations: nil)
         // 对话只在改过、而且文件已经读完时才写
         let chats: [Conversation]? = conversationsLoaded && conversationsChanged ? conversations : nil
         if chats != nil { conversationsChanged = false }
@@ -249,14 +256,6 @@ final class AppStore {
         return c.id
     }
 
-    func deleteConversation(_ id: UUID) {
-        // 只删附件；生成的文件留在「导出」文件夹里，用户可能还要用
-        conversation(id)?.messages.flatMap { $0.attachments ?? [] }.forEach(AttachmentStore.delete)
-        conversations.removeAll { $0.id == id }
-        didDeleteConversation?(id)
-        save()
-    }
-
     /// 服务端通知对话已删除：只删本机副本，不再通知服务端
     func removeConversationLocally(_ id: UUID) {
         conversation(id)?.messages.flatMap { $0.attachments ?? [] }.forEach(AttachmentStore.delete)
@@ -322,17 +321,37 @@ final class AppStore {
         endLiveReplies([msgID])
     }
 
+    // MARK: 配置密钥
+
+    var configSecrets = ConfigSecretState()
+
+    func hasSecret(_ key: String) -> Bool {
+        configSecrets.contains(key, local: !(Keychain.get(key) ?? "").isEmpty)
+    }
+
+    /// nil 保留原值（包括只在服务器上保存的密钥），空串表示明确清除。
+    private func saveSecret(_ value: String?, for key: String) {
+        guard let value else { return }
+        Keychain.set(value, for: key)
+        configSecrets.edited(key, present: !value.isEmpty)
+    }
+
+    func forgetSecret(_ key: String) {
+        Keychain.delete(key)
+        configSecrets.forget(key)
+    }
+
     // MARK: 自定义工具
 
-    func upsertCustomTool(_ t: CustomToolDef, secret: String) {
+    func upsertCustomTool(_ t: CustomToolDef, secret: String?) {
         if let i = customTools.firstIndex(where: { $0.id == t.id }) { customTools[i] = t }
         else { customTools.append(t) }
-        Keychain.set(secret, for: t.keychainKey)
+        saveSecret(secret, for: t.keychainKey)
         save()
     }
 
     func deleteCustomTool(_ id: UUID) {
-        if let t = customTools.first(where: { $0.id == id }) { Keychain.delete(t.keychainKey) }
+        if let t = customTools.first(where: { $0.id == id }) { forgetSecret(t.keychainKey) }
         customTools.removeAll { $0.id == id }
         save()
     }
@@ -345,7 +364,7 @@ final class AppStore {
 
     // MARK: MCP 服务器
 
-    func upsertMCPServer(_ s: MCPServer, token: String) {
+    func upsertMCPServer(_ s: MCPServer, token: String?) {
         var s = s
         // 预置的免费搜索：名称、地址固定，只能改 Key、开关、确认
         if let p = MCPServer.defaultSearchPresets.first(where: { $0.id == s.id }) {
@@ -353,18 +372,23 @@ final class AppStore {
         }
         if let i = mcpServers.firstIndex(where: { $0.id == s.id }) { mcpServers[i] = s }
         else { mcpServers.append(s) }
-        Keychain.set(token, for: s.keychainKey)
+        saveSecret(token, for: s.keychainKey)
         save()
     }
 
     func deleteMCPServer(_ id: UUID) {
         guard !MCPServer.defaultSearchPresets.contains(where: { $0.id == id }) else { return }   // 预置的不能删除
-        if let s = mcpServers.first(where: { $0.id == id }) { Keychain.delete(s.keychainKey) }
+        if let s = mcpServers.first(where: { $0.id == id }) { forgetSecret(s.keychainKey) }
         mcpServers.removeAll { $0.id == id }
         save()
     }
 
     // MARK: 语音识别 / 搜索等服务
+
+    var usesDefaultSearch: Bool {
+        !settings.disabledBuiltins.contains("search") && servicesOf(.search).isEmpty
+            && mcpServers.contains { $0.isDefaultSearch && $0.enabled }
+    }
 
     func servicesOf(_ c: ServiceCategory) -> [ServiceConfig] {
         services.filter { $0.kind.category == c }
@@ -380,5 +404,5 @@ final class AppStore {
 }
 
 enum AppTab: Hashable {
-    case chats, notes, plan, more
+    case chats, notes, team, plan, more
 }

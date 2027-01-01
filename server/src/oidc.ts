@@ -117,10 +117,11 @@ export async function verifyIdToken(env: Env, d: Discovery, token: string): Prom
   const key = await crypto.subtle.importKey("jwk", jwk, alg.import, false, ["verify"]);
   const ok = await crypto.subtle.verify(alg.verify, key, unb64url(s), enc.encode(`${h}.${p}`));
   if (!ok) throw new Error("ID Token 签名无效");
-  const c = JSON.parse(dec.decode(unb64url(p))) as IdClaims & { iss: string; aud: string | string[]; exp: number; iat?: number };
+  const c = JSON.parse(dec.decode(unb64url(p))) as IdClaims & { iss: string; aud: string | string[]; azp?: string; exp: number; iat?: number };
   const now = Date.now() / 1000;
   if (c.iss !== d.issuer) throw new Error("ID Token 签发者不匹配");
   const aud = Array.isArray(c.aud) ? c.aud : [c.aud];
+  if (aud.length > 1 && c.azp !== env.OIDC_CLIENT_ID!) throw new Error("ID Token 授权方不匹配");
   if (!aud.includes(env.OIDC_CLIENT_ID!)) throw new Error("ID Token 受众不匹配");
   if (!c.exp || c.exp < now - 60) throw new Error("ID Token 已过期");
   if (typeof c.sub !== "string" || !c.sub.trim()) throw new Error("ID Token 缺少 sub");
@@ -128,11 +129,14 @@ export async function verifyIdToken(env: Env, d: Discovery, token: string): Prom
 }
 
 /// IdP 用户 → Ardelva 用户 ID（Durable Object 的名字）。USER_ALIASES 可以把某个 IdP 用户接到已有的用户上（迁移旧数据）
-export function userIdFor(env: Env, sub: string): string {
+export async function userIdFor(env: Env, sub: string): Promise<string> {
   try {
     const aliases = JSON.parse(env.USER_ALIASES || "{}") as Record<string, string>;
     const a = aliases[sub];
     if (typeof a === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(a)) return a;
   } catch { /* 配置错误时忽略 */ }
-  return ("lt-" + sub.replace(/[^A-Za-z0-9_.-]/g, "_")).slice(0, 64);
+  const clean = sub.replace(/[^A-Za-z0-9_.-]/g, "_");
+  if (sub.length <= 61) return "lt-" + clean;
+  const digest = (await sha256(sub)).slice(0, 17);
+  return `lt-${clean.slice(0, 43)}-${digest}`;
 }

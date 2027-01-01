@@ -1,7 +1,10 @@
+import { effectiveDefaults, reconcileDefaults, restorePersonal, type Plan } from "./serverDefaults";
+import { reconcileLocal } from "./localPolicy";
+import type { LocalAI } from "./localModels";
 import { addMissingColumns } from "./schema";
 import { excerptOf } from "./notes/pages";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
-import { emptyConfig, serviceCategory } from "./types";
+import { newMessage, emptyConfig, serviceCategory } from "./types";
 import { hostedModel, hostedReaders, defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
 import type { OrgOverlay } from "./org/model";
 import { collections } from "./configsync";
@@ -10,9 +13,9 @@ import { mergeOverlay, stripOverlay } from "./org/overlay";
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
   /// defaultSearchMCP：是否预置免费搜索 MCP（env.DEFAULT_SEARCH_MCP，默认开启）
-  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels } = {}) {}
+  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels; localAI?: LocalAI; plan?: Plan } = {}) {}
 
-  private get searchMCP() { return this.opts.defaultSearchMCP !== false; }
+  private get searchMCP() { return this.opts.plan?.free ?? (this.opts.defaultSearchMCP !== false); }
 
   init() {
     this.sql.exec(`
@@ -22,24 +25,52 @@ export class Store {
         id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
         summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0, subject TEXT, trashed INTEGER, imported INTEGER
       );
+      CREATE INDEX IF NOT EXISTS conversations_updated_at ON conversations(updated);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv_id, idx);
+      CREATE TABLE IF NOT EXISTS message_search (id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS image_transcripts (
         conv_id TEXT NOT NULL, file_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conv_id, file_key)
       );
+      CREATE TABLE IF NOT EXISTS light_app_imports(receipt TEXT PRIMARY KEY,app TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS light_app_runs(
+        run TEXT PRIMARY KEY, app TEXT NOT NULL, version INTEGER NOT NULL, request TEXT NOT NULL,
+        conv TEXT, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS light_app_history ON light_app_runs(app,version);
+      CREATE TABLE IF NOT EXISTS run_results (
+        conv_id TEXT NOT NULL, call_id TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL,
+        tainted INTEGER NOT NULL, drafts TEXT, PRIMARY KEY (conv_id, call_id)
+      );
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
+      CREATE TABLE IF NOT EXISTS devices (
+        token TEXT PRIMARY KEY,
+        environment TEXT NOT NULL,
+        updated INTEGER NOT NULL,
+        session_id TEXT,
+        channel TEXT NOT NULL DEFAULT 'apns',
+        platform TEXT NOT NULL DEFAULT 'ios',
+        reg_version INTEGER NOT NULL DEFAULT 1
+      );
       CREATE TABLE IF NOT EXISTS run_log (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, started INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_log_started ON run_log(started);
       CREATE INDEX IF NOT EXISTS run_log_conversation ON run_log(conv_id, started);
       CREATE TABLE IF NOT EXISTS queued (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
     `);
-    addMissingColumns(this.sql, "devices", ["session_id TEXT"]);
+    addMissingColumns(this.sql, "devices", [
+      "session_id TEXT",
+      "channel TEXT NOT NULL DEFAULT 'apns'",
+      "platform TEXT NOT NULL DEFAULT 'ios'",
+      "reg_version INTEGER NOT NULL DEFAULT 1",
+    ]);
     addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER", "imported INTEGER"]);
+    this.sql.exec("CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(trashed, updated DESC, id DESC)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS queued_conv ON queued(conv_id, created)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_next_run ON tasks(next_run)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS devices_session ON devices(session_id)");
   }
 
   // MARK: 键值
@@ -50,6 +81,9 @@ export class Store {
   }
   setKV(key: string, value: string) {
     this.sql.exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+  }
+  deleteKV(key: string) {
+    this.sql.exec("DELETE FROM kv WHERE key = ?", key);
   }
 
   // MARK: 配置
@@ -105,24 +139,54 @@ export class Store {
             changed = true;
           }
         }
+        if (this.opts.plan || this.opts.localAI) {
+          const pinned = this.opts.plan ? reconcileDefaults(c,this.opts.plan,this.opts.localAI)
+            : reconcileLocal(c, this.opts.localAI!, this.opts.defaultModels?.model);
+          if (JSON.stringify(pinned) !== JSON.stringify(c)) {
+            Object.assign(c, pinned);
+            changed = true;
+          }
+        }
         if (changed) {
           this.setConfig(c);
           this.bumpConfigRev();
         }
       }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
-      else this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
+      else {
+        const fresh = defaultConfig(this.searchMCP, this.opts.plan ? {} : this.opts.defaultModels);
+        if (this.opts.plan) fresh.services = fresh.services.filter(s=>s.kind==="appleMaps");
+        this.setConfig(this.opts.plan ? reconcileDefaults(fresh,this.opts.plan) : this.opts.localAI ? reconcileLocal(fresh, this.opts.localAI, this.opts.defaultModels?.model) : fresh);
+        // 语言等第一个带 Accept-Language 的请求来定（见 Agent.chooseLanguage）
+        this.setKV("language.pending", "1");
+      }
       // 新账号也要标记完成，避免下次加载时覆盖用户主动设置的 16000。
       if (!this.getKV("migrated.parallelReaders")) this.setKV("migrated.parallelReaders", "1");
       if (!migrationDone) this.setKV(migrationKey, "1");
     }
-    return this.configCache!;
+    return effectiveDefaults(this.configCache!, this.opts.plan);
+  }
+
+  // Never permit writes to the credentials or IDs of temporarily hidden items.
+  hiddenDefaults() {
+    const plan = this.opts.plan;
+    if (!plan?.locked.length || !this.configCache) return new Set<string>();
+    const visible=this.personalConfig();
+    const hidden = new Set<string>();
+    for (const coll of ["providers","services"] as const) {
+      const prefix = coll==="providers" ? "provider." : "service.";
+      for (const item of this.configCache[coll])
+        if (!visible[coll].some(x=>x.id===item.id)) hidden.add(prefix+item.id.toUpperCase());
+    }
+    return hidden;
   }
   /// 保存配置。预置的搜索 MCP 不能删除、不能改地址：这里统一纠正，调用方保存后应以 config() 为准
   setConfig(c: UserConfig) {
     // 传进来的通常是 config()（叠加了组织配置）改过的：去掉组织的条目再保存
     const o = this.overlay();
-    if (o && this.configCache) c = stripOverlay(c, this.configCache, o);
+    if (o && this.configCache) c = stripOverlay(c, effectiveDefaults(this.configCache,this.opts.plan), o);
+    if (this.opts.plan && this.configCache && c!==this.configCache)
+      c = restorePersonal(c,this.configCache,this.opts.plan);
     // 旧客户端可以整份回写配置。组织来源只能由服务端叠加，不能从个人配置声明。
     for (const coll of collections) {
       if (c[coll].some(item => item.managedBy)) c = { ...c, [coll]: c[coll].filter(item => !item.managedBy) };
@@ -205,10 +269,18 @@ export class Store {
   touchConversation(id: string) {
     this.sql.exec("UPDATE conversations SET updated = ? WHERE id = ?", Date.now(), id);
   }
+  recordAppRun(conv:string, appRun:NonNullable<ChatMessage["appRun"]>, name:string, inputs:string, text:string) {
+    const conversation=this.createConversation(conv, name+" · v"+appRun.version);
+    this.upsertMessage(conv,newMessage("user",{text:name+"\n"+inputs,appRun}));
+    this.upsertMessage(conv,newMessage("assistant",{text,appRun}));
+    return conversation;
+  }
   deleteConversation(id: string) {
+    this.sql.exec("DELETE FROM light_app_runs WHERE conv = ?",id);
     this.sql.exec("DELETE FROM image_transcripts WHERE conv_id = ?", id);
+    this.sql.exec("DELETE FROM message_search WHERE id IN (SELECT id FROM messages WHERE conv_id = ?)", id);
     this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
-    this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);
+    this.deleteRun(id);
     this.sql.exec("DELETE FROM queued WHERE conv_id = ?", id);
     this.sql.exec("DELETE FROM conversations WHERE id = ?", id);
   }
@@ -267,11 +339,20 @@ export class Store {
   }
   /// 从 since（毫秒）以来更新过的对话里，在首页发的用户消息（context.source = home），按时间排序
   homeMessages(since: number): { id: string; text: string; createdAt: number; convId: string }[] {
+    const rows = this.sql.exec<{ conv_id: string; json: string }>(
+      `SELECT m.conv_id, m.json FROM messages m
+       JOIN conversations c ON c.id = m.conv_id
+        WHERE c.updated >= ?
+          AND c.trashed IS NULL
+          AND json_extract(m.json, '$.role') = 'user'
+          AND json_extract(m.json, '$.context.source') = 'home'
+          AND json_extract(m.json, '$.createdAt') >= ?`,
+      since, since,
+    ).toArray();
     const out: { id: string; text: string; createdAt: number; convId: string }[] = [];
-    for (const c of this.sql.exec<{ id: string }>("SELECT id FROM conversations WHERE updated >= ?", since).toArray()) {
-      for (const m of this.messages(c.id)) {
-        if (m.role === "user" && m.context?.source === "home" && m.createdAt >= since && m.text?.trim()) out.push({ id: m.id, text: m.text, createdAt: m.createdAt, convId: c.id });
-      }
+    for (const r of rows) {
+      const m = JSON.parse(r.json) as ChatMessage;
+      if (m.text?.trim()) out.push({ id: m.id, text: m.text, createdAt: m.createdAt, convId: r.conv_id });
     }
     return out.sort((a, b) => a.createdAt - b.createdAt);
   }
@@ -290,16 +371,101 @@ export class Store {
       ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
     return row ? JSON.parse(row.json) : undefined;
   }
+  private searchBody(m: ChatMessage) {
+    return m.role === "user" || m.role === "assistant" ? (m.text ?? "").toLowerCase() : "";
+  }
+  /// 将小写文本里的 1-based 码点位置映射回原文码点索引，避免如 "İ".toLowerCase() 变长导致切片越界
+  private snippetFromLowerPos(text: string, lowerPos1: number): string {
+    const chars = Array.from(text);
+    const targetLower = Math.max(0, lowerPos1 - 1);
+    let origIdx = 0;
+    let acc = 0;
+    while (origIdx < chars.length && acc < targetLower) {
+      acc += Array.from(chars[origIdx].toLowerCase()).length;
+      origIdx++;
+    }
+    const start = Math.max(0, origIdx - 28);
+    return chars.slice(start, start + 120).join("");
+  }
+
+  // 旧端没有 next。仅在有限预算内扫完时返回数组，避免把部分结果当成全集。
+  legacySearch(query: string, trashed = false, before?: number) {
+    const found = new Map<string, string>();
+    for (let i = 0; i < 12; i++) {
+      const page = this.searchConversations(query, trashed, before);
+      for (const hit of page.hits) if (!found.has(hit.id)) found.set(hit.id, hit.snippet);
+      if (!page.next) return Array.from(found, ([id, snippet]) => ({ id, snippet }));
+      before = page.next;
+    }
+    return null;
+  }
+
+  // 以消息插入顺序翻页。先限定扫描窗口并按对话去重，避免单个高频对话占满多页。
+  searchConversations(query: string, trashed = false, before = Number.MAX_SAFE_INTEGER) {
+    const needle = query.toLowerCase();
+    const floor = this.sql.exec<{ n: number }>(
+      "SELECT rowid AS n FROM messages WHERE rowid < ? ORDER BY rowid DESC LIMIT 1 OFFSET 1024", before).toArray()[0]?.n;
+    const windowLow = floor ?? 0;
+    // 旧库随翻页逐批补齐索引，每批最多 100 条，避免把整批大消息保留在内存。
+    const legacyRows = this.sql.exec<{ n: number; id: string; conv: string }>(`
+      SELECT m.rowid AS n, m.id, m.conv_id AS conv
+      FROM messages m CROSS JOIN conversations c LEFT JOIN message_search s ON s.id = m.id
+      WHERE m.rowid < ? AND m.rowid > ? AND c.id = m.conv_id AND c.trashed IS ${trashed ? "NOT" : ""} NULL
+        AND s.body IS NULL
+      ORDER BY m.rowid DESC LIMIT 100`, before, windowLow).toArray();
+    for (const row of legacyRows) {
+      const m = this.message(row.conv, row.id);
+      if (!m) continue;
+      this.sql.exec("INSERT OR REPLACE INTO message_search(id, body) VALUES (?, ?)", row.id, this.searchBody(m));
+    }
+    const legacyTruncated = legacyRows.length === 100;
+    const scanLow = legacyTruncated ? legacyRows[99].n - 1 : windowLow;
+    // 在扫描窗口内按 conv_id 去重，每个对话只取最新命中的一条消息。
+    const rows = this.sql.exec<{ n: number; conv: string }>(`
+      SELECT MAX(m.rowid) AS n, m.conv_id AS conv
+      FROM messages m CROSS JOIN conversations c JOIN message_search s ON s.id = m.id
+      WHERE m.rowid < ? AND m.rowid > ? AND c.id = m.conv_id AND c.trashed IS ${trashed ? "NOT" : ""} NULL
+        AND instr(s.body, ?) > 0
+      GROUP BY m.conv_id
+      ORDER BY n DESC LIMIT 100`, before, scanLow, needle).toArray();
+    const found = new Map<string, string>();
+    for (const row of rows) {
+      const hit = this.sql.exec<{ json: string; pos: number }>(`
+        SELECT m.json, instr(s.body, ?) AS pos
+        FROM messages m JOIN message_search s ON s.id = m.id
+        WHERE m.rowid = ?`, needle, row.n).toArray()[0];
+      if (!hit || hit.pos <= 0) continue;
+      const m = JSON.parse(hit.json) as ChatMessage;
+      found.set(row.conv, this.snippetFromLowerPos(m.text ?? "", hit.pos));
+    }
+    const next = rows.length === 100
+      ? rows[99].n
+      : legacyTruncated
+        ? legacyRows[99].n
+        : floor === undefined ? undefined : floor + 1;
+    return { hits: Array.from(found, ([id, snippet]) => ({ id, snippet })), next };
+  }
+
   /// 每个对话最后一条消息的开头（对话列表的预览）：一条查询、只取开头一小段，不把每条消息整条读出来；
   /// 去掉 Markdown 标记（**、[[ ]]、# 等），列表里只显示文字
-  previews(only?: string[]): Map<string, string> {
+  previews(only?: string[], setup?: Set<string>): Map<string, string> {
     if (only && !only.length) return new Map();
-    const scope = only ? `WHERE conv_id IN (${only.map(() => "?").join(",")})` : "";
-    const rows = this.sql.exec<{ id: string; preview: string | null }>(
-      `SELECT m.conv_id AS id, substr(json_extract(m.json, '$.text'), 1, 240) AS preview
-       FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
-       ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(only ?? [])).toArray();
-    return new Map(rows.map((r) => [r.id, excerptOf(r.preview ?? "", 80)]));
+    const out = new Map<string, string>();
+    // Durable Object SQLite 单条查询最多绑定 100 个参数，按 90 条分批避免 limit>100 时 500。
+    const batches = only ? Array.from({ length: Math.ceil(only.length / 90) }, (_, i) => only.slice(i * 90, (i + 1) * 90)) : [undefined];
+    for (const batch of batches) {
+      const scope = batch ? `WHERE conv_id IN (${batch.map(() => "?").join(",")})` : "";
+      const rows = this.sql.exec<{ id: string; preview: string | null; setup: number }>(
+        `SELECT m.conv_id AS id, json_extract(m.json, '$.providerSetup') AND json_extract(m.json, '$.isNote') AS setup,
+          substr(json_extract(m.json, '$.text'), 1, 240) AS preview
+         FROM messages m JOIN (SELECT conv_id, MAX(idx) AS idx FROM messages ${scope} GROUP BY conv_id) l
+         ON l.conv_id = m.conv_id AND l.idx = m.idx`, ...(batch ?? [])).toArray();
+      for (const row of rows) {
+        if (setup && row.setup) setup.add(row.id);
+        out.set(row.id, excerptOf(row.preview ?? "", 80));
+      }
+    }
+    return out;
   }
   lastMessage(convId: string): ChatMessage | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();
@@ -311,9 +477,12 @@ export class Store {
       VALUES (?, ?, (SELECT COALESCE(MAX(idx), 0) + 1 FROM messages WHERE conv_id = ?), ?)
       ON CONFLICT(id) DO UPDATE SET json = excluded.json WHERE messages.conv_id = excluded.conv_id`,
       m.id, convId, convId, JSON.stringify(m));
+    this.sql.exec(`INSERT OR REPLACE INTO message_search(id, body)
+      SELECT id, ? FROM messages WHERE id = ? AND conv_id = ?`, this.searchBody(m), m.id, convId);
     this.touchConversation(convId);
   }
   deleteMessage(id: string) {
+    this.sql.exec("DELETE FROM message_search WHERE id = ?", id);
     this.sql.exec("DELETE FROM messages WHERE id = ?", id);
   }
 
@@ -323,23 +492,45 @@ export class Store {
 
   run(convId: string): RunRecord | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM runs WHERE conv_id = ?", convId).toArray();
-    return rows.length ? this.withQueued(JSON.parse(rows[0].json)) : null;
+    return rows.length ? this.restoreRun(JSON.parse(rows[0].json)) : null;
   }
   runs(): RunRecord[] {
-    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.withQueued(JSON.parse(r.json)));
+    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.restoreRun(JSON.parse(r.json)));
   }
   saveRun(r: RunRecord) {
     r.updatedAt = Date.now();
     const { queued: _q, ...rest } = r;
     this.sql.exec("INSERT INTO runs (conv_id, json) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET json = excluded.json",
       r.convId, JSON.stringify(rest));
+    // 第一批工具调用才把 step 从 0 增至 1。普通聊天和首字前的状态没有增量。
+    if (r.step > 0) this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", r.convId);
+  }
+
+  // 完整快照之间仅记录新结果。读回时按完成顺序恢复草稿，结算顺序仍由 calls 决定。
+  saveToolResult(r: RunRecord, id: string, draftsChanged: boolean) {
+    r.updatedAt = Date.now();
+    this.sql.exec(`INSERT OR REPLACE INTO run_results(conv_id,call_id,json,updated,tainted,drafts)
+      VALUES(?,?,?,?,?,?)`, r.convId, id, JSON.stringify(r.results[id]), r.updatedAt, r.tainted ? 1 : 0,
+      draftsChanged ? JSON.stringify(r.drafts ?? {}) : null);
   }
   deleteRun(convId: string) {
+    this.sql.exec("DELETE FROM run_results WHERE conv_id = ?", convId);
     this.sql.exec("DELETE FROM runs WHERE conv_id = ?", convId);
   }
-  private withQueued(r: RunRecord): RunRecord {
+  private restoreRun(r: RunRecord): RunRecord {
     const q = this.queued(r.convId);
     if (q.length) r.queued = q; else delete r.queued;
+    if (!r.calls?.length) return r;
+    const results = this.sql.exec<{ call_id: string; json: string; updated: number; tainted: number; drafts: string | null }>(
+      "SELECT call_id,json,updated,tainted,drafts FROM run_results WHERE conv_id = ? ORDER BY rowid", r.convId);
+    for (const row of results.toArray()) {
+      r.results[row.call_id] = JSON.parse(row.json);
+      r.updatedAt = Math.max(r.updatedAt, row.updated);
+      if (row.tainted) r.tainted = true;
+      if (row.drafts) r.drafts = JSON.parse(row.drafts);
+    }
+    r.pending = r.pending.filter(p => p.kind !== "client_tool" || !r.results[p.callId]
+      || r.results[p.callId].requestId !== p.requestId);
     return r;
   }
   queued(convId: string): ChatMessage[] {
@@ -384,18 +575,70 @@ export class Store {
 
   // MARK: 设备
 
-  saveDevice(token: string, environment: string, sessionId: string | null = null) {
-    this.sql.exec("INSERT INTO devices (token, environment, updated, session_id) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET environment = excluded.environment, updated = excluded.updated, session_id = excluded.session_id",
-      token, environment, Date.now(), sessionId);
+  saveDevice(
+    token: string,
+    environment: string,
+    sessionId: string | null = null,
+    channel: "apns" | "apns_voip" | "fcm" | "selfhost" = "apns",
+    platform: "ios" | "android" | "windows" | "web" = "ios",
+  ) {
+    this.sql.exec(
+      `INSERT INTO devices (token, environment, updated, session_id, channel, platform, reg_version)
+       VALUES (?, ?, ?, ?, ?, ?, 1)
+       ON CONFLICT(token) DO UPDATE SET
+         environment = excluded.environment,
+         updated = excluded.updated,
+         session_id = excluded.session_id,
+         channel = excluded.channel,
+         platform = excluded.platform,
+         reg_version = COALESCE(devices.reg_version, 1) + 1`,
+      token, environment, Date.now(), sessionId, channel, platform,
+    );
   }
   removeDevicesOfSession(sessionId: string) {
     this.sql.exec("DELETE FROM devices WHERE session_id = ?", sessionId);
   }
-  devices(): { token: string; environment: string; sessionId: string | null }[] {
-    return this.sql.exec<any>("SELECT token, environment, session_id AS sessionId FROM devices").toArray();
+  devices(): {
+    token: string;
+    environment: string;
+    sessionId: string | null;
+    channel: "apns" | "apns_voip" | "fcm" | "selfhost";
+    platform: "ios" | "android" | "windows" | "web";
+    updated: number;
+    regVersion: number;
+  }[] {
+    return this.sql.exec<any>(
+      "SELECT token, environment, session_id AS sessionId, COALESCE(channel, 'apns') AS channel, COALESCE(platform, 'ios') AS platform, updated, COALESCE(reg_version, 1) AS regVersion FROM devices",
+    ).toArray();
   }
-  removeDevice(token: string) {
-    this.sql.exec("DELETE FROM devices WHERE token = ?", token);
+  removeDevice(
+    token: string,
+    opts?: { sessionId?: string | null; channel?: string; maxUpdated?: number; regVersion?: number },
+  ) {
+    const conds = ["token = ?"];
+    const args: unknown[] = [token];
+    if (opts?.sessionId !== undefined) {
+      if (opts.sessionId === null) {
+        conds.push("session_id IS NULL");
+      } else {
+        // P1-13：严格限定当前 session_id，禁止非空会话误删其他会话或遗留空会话记录
+        conds.push("session_id = ?");
+        args.push(opts.sessionId);
+      }
+    }
+    if (opts?.channel) {
+      conds.push("COALESCE(channel, 'apns') = ?");
+      args.push(opts.channel);
+    }
+    if (opts?.regVersion !== undefined) {
+      conds.push("COALESCE(reg_version, 1) = ?");
+      args.push(opts.regVersion);
+    }
+    if (opts?.maxUpdated !== undefined) {
+      conds.push("updated <= ?");
+      args.push(opts.maxUpdated);
+    }
+    this.sql.exec(`DELETE FROM devices WHERE ${conds.join(" AND ")}`, ...args);
   }
 
   // MARK: 运行记录
@@ -417,6 +660,11 @@ export class Store {
       : this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE started >= ? ORDER BY started DESC LIMIT ?", opts.since ?? 0, limit).toArray();
     return rows.map((r) => JSON.parse(r.json));
   }
+  // 逐行消费 SQLite 游标，不将整个周期的日志或工具明细装入数组。
+  *logsSince(since: number): IterableIterator<RunLog> {
+    for (const row of this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE started >= ? ORDER BY started DESC", since))
+      yield JSON.parse(row.json);
+  }
   pruneRunLogs() {
     this.sql.exec("DELETE FROM run_log WHERE started < ?", Date.now() - Store.KEEP_LOG_DAYS * 86400_000);
   }
@@ -432,6 +680,7 @@ export class Store {
     return rows.length ? JSON.parse(rows[0].json) : null;
   }
   saveTask(t: ScheduledTask) {
+    t.revision = (t.revision ?? 0) + 1;
     const next = t.enabled ? t.nextRunAt : null;
     this.sql.exec("INSERT INTO tasks (id, next_run, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET next_run = excluded.next_run, json = excluded.json",
       t.id, next, JSON.stringify(t));

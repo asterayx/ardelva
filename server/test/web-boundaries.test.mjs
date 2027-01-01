@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { TablesService } from "../src/tables/index.ts";
 import { NotesService } from "../src/notes/index.ts";
 import { noteSettings } from "../src/notes/template.ts";
 import { fakeSql } from "./memory-helpers.ts";
@@ -142,14 +143,15 @@ test("06 已确认的分段 PDF 应交给在线设备，并保留全文", async 
   await runner.executeCalls(run, [createFileTool], new AbortController().signal);
   assert.equal(store.run("C").pending[0]?.kind, "approval");
   assert.ok(runner.toolResult("C", "c1", {text: "premature"}).error);
-  await runner.approval("C", "c1", true);
-  await runner.approval("C", "c1", true);
+  const requestId = store.run("C").pending[0].requestId;
+  await runner.approval("C", "c1", true, requestId);
+  await runner.approval("C", "c1", true, requestId);
   assert.equal(events.filter(e => e.type === "client_call" && e.call.kind === "client_tool").length, 1);
   const call = events.find(e => e.type === "client_call" && e.call.kind === "client_tool");
   assert.ok(call, "确认后没有设备调用");
   assert.equal(JSON.parse(call.call.arguments).content, "first\nlast");
   assert.equal(store.run("C").drafts["sample.pdf"], "first");
-  runner.toolResult("C", "c1", {text: "saved"});
+  runner.toolResult("C", "c1", {text: "saved"}, call.call.requestId);
   assert.equal(store.run("C").drafts["sample.pdf"], undefined);
 });
 
@@ -236,7 +238,11 @@ test("11 张图片生成九宫格，补传正文时不重复识别", async t => 
   assert.equal(steps.length, 3);
   for (const step of steps) assert.match(step[0].text, /"page":1\}.*"page":11\}/);
   assert.match(steps[1].at(-1).text, /重新调用 create_file.*content/);
-  assert.equal(steps[2].at(-1).files[0].filename, "九宫格.html");
+  assert.equal(steps[2].at(-1).files, null);
+  const messages = store.messages("C");
+  assert.ok(messages.slice(0, -1).every(m => !m.files?.length));
+  assert.equal(messages.at(-1).role, "assistant");
+  assert.deepEqual(messages.at(-1).files.map(f => f.filename), ["九宫格.html"]);
   assert.deepEqual(saved, [html]);
   assert.equal(store.messages("C")[0].attachments.length, 11);
   assert.equal(store.run("C"), null);
@@ -306,4 +312,50 @@ test("跨轮改稿复用已校验的图片转写，重启后只读新增附件�
   store.deleteConversation("A");
   assert.equal(store.imagePageCache("A").get("1"), undefined);
   assert.equal(store.imagePageCache("B").get("1"), "正文1");
+});
+
+test("表格助理同轮插入、修改后回查，不能越过其他端的写入或失效选区", async () => {
+  const tables = new TablesService({sql:fakeSql(),changed() {},timeZone:()=>"UTC",note:()=>null,findNote:()=>null,searchNotes:()=>[]});
+  tables.init();
+  const t = tables.createTable({name:"记录",columns:[{name:"名称",type:"text"},{name:"分钟",type:"number"}]});
+  const [row] = tables.insertRows(t.id,[{名称:"A",分钟:47}]);
+  const table = {id:t.id,name:t.name,seq:tables.seq(),view:t.views[0].id,rows:[row.id]};
+  const {runner,store} = agent({checkSources(ctx) { if (!tables.matchesSource(ctx.table)) throw Error("已变化"); }});
+  const user = store.lastUserMessage("C");
+  store.upsertMessage("C",{...user,context:{table}});
+  const call = async (name,args={}) => {
+    const run = store.run("C");
+    run.sourceMessageId=user.id;
+    run.calls=[{id:name,name,arguments:JSON.stringify({table:t.name,...args})}];
+    run.results={};
+    run.step++;
+    store.saveRun(run);
+    await runner.executeCalls(run,tables.tools(),new AbortController().signal);
+    return store.run("C").results[name];
+  };
+  assert.equal((await call("table_insert",{rows:[{名称:"B",分钟:53},{名称:"C",分钟:0}]})).isError,false);
+  assert.match((await call("table_query")).text,/53/);
+  assert.equal((await call("table_update",{updates:[{id:row.id,values:{分钟:49}}]})).isError,false);
+  assert.match((await call("table_query")).text,/49/);
+  assert.equal(store.lastUserMessage("C").context.table.seq,table.seq);
+  tables.updateRow(t.id,row.id,{分钟:55});
+  assert.match((await call("table_query")).text,/已变化/);
+  assert.match((await call("table_insert",{rows:[{名称:"重复"}]})).text,/已变化/);
+  assert.equal(tables.rowsOf(t.id).length,3);
+});
+
+test("缺少模型服务商或模型 ID 时标记失败，列表能识别设置入口", async () => {
+  for (const providers of [[], [{id:"test",name:"Test",model:"",format:"openai"}]]) {
+    const {runner,store}=agent({hasClients:()=>true});
+    store.setConfig({...store.config(),providers});
+    const run=store.run("C");
+    delete run.modelRoute;
+    store.saveRun(run);
+    await runner.loop("C",new AbortController().signal);
+    assert.equal(store.lastMessage("C").noteKind,"error");
+    const setup=new Set();
+    store.previews(["C"],setup);
+    assert.ok(setup.has("C"));
+    assert.equal(store.runLog(run.logId).status,"error");
+  }
 });

@@ -1,10 +1,10 @@
 .member-tree {min-width:0; font-size:var(--fs-md); color:var(--ink)}
-.mt-tools,.mt-person,.mt-name,.mt-group {display:flex; align-items:center; gap:9px}
+.mt-tools,.mt-person,.mt-name,.mt-group {display:flex; align-items:center; gap:8px}
 .mt-tools {margin-bottom:12px}
 .mt-tools .input {min-width:0; flex:1}
 .mt-group,.mt-name {
   border:none; background:none; color:inherit; text-align:left; font:inherit;
-  padding:9px; min-height:44px; cursor:pointer; border-radius:var(--r-md);
+  padding:8px; min-height:44px; cursor:pointer; border-radius:var(--r-md);
 }
 .mt-group {width:100%; margin-block:3px; background:var(--panel)}
 .mt-group b {overflow-wrap:anywhere}
@@ -12,7 +12,7 @@
 .mt-group svg,.mt-name svg {flex:none; color:var(--ink-3)}
 .mt-group svg:nth-child(2) {color:var(--action)}
 .mt-group[aria-expanded=true] svg:first-child {transform:rotate(90deg)}
-.mt-children {margin-left:16px; padding-left:9px; border-left:1px solid var(--hairline)}
+.mt-children {margin-left:16px; padding-left:8px; border-left:1px solid var(--hairline)}
 .mt-person {gap:4px; border-radius:var(--r-md)}
 .mt-person:hover,.mt-group:hover {background:var(--action-bg)}
 .mt-name {flex:1; min-width:0}
@@ -27,14 +27,14 @@
 .mt-identity {display:flex; align-items:center; gap:12px; padding-block:6px 16px; border-bottom:1px solid var(--hairline)}
 .mt-identity .mt-avatar {width:44px; height:44px; font-size:var(--fs-3xl)}
 .mt-profile strong {font-size:var(--fs-3xl)}
-.mt-profile dl {display:grid; grid-template-columns:auto 1fr; gap:15px; font-size:var(--fs-md)}
+.mt-profile dl {display:grid; grid-template-columns:auto 1fr; gap:16px; font-size:var(--fs-md)}
 .mt-profile dt {color:var(--ink-3)}
 .mt-profile dd {margin:0; min-width:0}
-@media(max-width:600px) {
+@media(max-width:560px) {
   .mt-label small {flex-basis:100%}
-  .mt-children {margin-left:6px; padding-left:5px}
+  .mt-children {margin-left:6px; padding-left:6px}
   .mt-person .select {max-width:30%; padding-inline:4px}
-  .mt-name {gap:5px; padding-inline:4px}
+  .mt-name {gap:6px; padding-inline:4px}
   .mt-tools .input {font-size:var(--fs-xl)}
 }
 .mt-access {border-top:1px solid var(--hairline); padding-top:14px; font-size:var(--fs-md)}

@@ -1,4 +1,4 @@
-import { bytesToBase64 } from "../secure";
+import { base64ToBytes, bytesToBase64 } from "../secure";
 import { check, SpaceError } from "./spaceError";
 
 // Never accept a bucket key supplied by a client. Both old and new clients read
@@ -37,9 +37,7 @@ export class SpaceFiles {
   }
 
   async upload(file: FileUpload, commit: (object: ObjectFile) => unknown) {
-    const raw = atob(file.data);
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const bytes = base64ToBytes(file.data);
     const id = crypto.randomUUID();
     const created = Date.now();
     this.db.exec("INSERT INTO pending_space_files(id,created) VALUES (?,?)", id, created);

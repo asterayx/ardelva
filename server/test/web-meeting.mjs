@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chromium } from "playwright";
-import { startDevServer } from "./embed/host.mjs";
+import { startDevServer, waitUntil } from "./embed/host.mjs";
 
 const dev = await startDevServer(18789, "alice-token", { "bob-token": "bob" });
 let browser;
@@ -390,7 +390,7 @@ try {
   await bob.close();
   const tabs = await Promise.all([ctx.newPage(), ctx.newPage()]);
   await Promise.all(tabs.map(p => p.goto(dev.base + "/chat", { waitUntil: "networkidle" })));
-  await tabs[0].waitForFunction(async () => {
+  await waitUntil(tabs[0], async () => {
     const { recordings } = await import("/web/lib/recordingStore.ts");
     return (await recordings.keys("tester")).length === 0;
   });

@@ -1,3 +1,5 @@
+import { AnalyticsSheet,type AnalysisPage } from "./AnalyticsSheet";
+import {paintStyle,useTablePaint} from "./TablePaint";
 import { SheetMembers } from "./MemberTree";
 import {TableGrid, useGridDensity} from "./TableGrid";
 import { fitContentWidths } from "./contentWidths";
@@ -11,13 +13,24 @@ import { TeamInput, AddColumn } from "./TeamColumns";
 import { TeamInsights } from "./TeamInsights";
 import { TeamCalendar } from "./TeamCalendar";
 import { TYPE_ICON, CellView } from "./TableCells";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
+import { isReadOnlyColumn } from "../../src/tables/types";
 import type { SpaceData, Entry, Field, Sheet } from "../../src/org/spaceTypes";
 import type { Send } from "./TeamSpaces";
 import { api, APIError } from "../lib/api";
 import { Modal, errorText, formatTime, useConfirm } from "./common";
 import { t } from "../lib/i18n";
 import { laneOrder } from "../lib/boardLanes";
+
+function parseMultiCell(raw?: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 type Draft = {
   row: string;
@@ -37,7 +50,7 @@ type Props = {
   counter: number;
   native: boolean;
 };
-type PageOptions = { query: string; offset: number; sort: string; desc: boolean; view: string };
+type PageOptions = AnalysisPage;
 type Change =
   | Sheet
   | { unchanged: true; cursor: Sheet["cursor"] }
@@ -53,13 +66,25 @@ function reconcile(prev: Sheet | undefined, d: Change): Sheet {
     changes: [...d.changes, ...prev!.changes].slice(0, 100),
   };
 }
+const initialPage: PageOptions = { query: "", offset: 0, sort: "", desc: false, view: "" };
+
 export function TeamSheet(props: Props) {
+  const { base, item, s } = props;
+  // A snapshot cursor and filter form are scoped to exactly one access context.
+  // Collaborative sheets keep their existing draft lifetime.
+  const scope = item.analyticalRevision
+    ? JSON.stringify([base, item.id, s.actor, s.role, s.version, item.documentRole, item.rev, item.analyticalRevision])
+    : "collaborative";
+  return <SheetSession key={scope} {...props} />;
+}
+
+function SheetSession(props: Props) {
   const { base, item, s, counter } = props;
   const [draft, setDraft] = useState<Draft>();
   const [page, show] = useState<Sheet>();
-  const [params, change] = useState<PageOptions>({ query: "", offset: 0, sort: "", desc: false, view: "" });
+  const [params, change] = useState<PageOptions>(initialPage);
   const [refresh, reload] = useState(0);
-  const [error, fail] = useState("");
+  const [error, fail] = useState<{ message: string; invalidFilter: boolean }>();
   const [loading, load] = useState(false);
   const [rev, remember] = useState("");
   const identity = [base, item.id, s.actor, s.role, s.version, item.rev].join(":");
@@ -75,14 +100,23 @@ export function TeamSheet(props: Props) {
         last.current = { page: next, identity };
         show(next);
         remember(identity);
-        fail("");
-        if (params.offset === 20000) change({ ...params, offset: next.offset });
+        fail(undefined);
+        if (!next.analytics && params.offset === 20000) change({ ...params, offset: next.offset });
         else if (!prev && next.view && !params.query) change({ ...params, query: next.view });
       })
       .catch((e) => {
         if (!c.signal.aborted) {
-          fail(errorText(e));
-          if (e instanceof APIError && [403, 404].includes(e.status)) {
+          if (item.analyticalRevision && e instanceof APIError && e.status === 409 && params !== initialPage) {
+            last.current = undefined;
+            show(undefined);
+            fail(undefined);
+            change(initialPage);
+            return;
+          }
+          // Keep rejected filters editable, but don't export the previous result as a new one.
+          fail({ message: errorText(e), invalidFilter: !!prev?.analytics && e instanceof APIError && e.status === 400 });
+          if (e instanceof APIError && ([403, 404].includes(e.status) ||
+              (item.analyticalRevision && e.status === 409))) {
             last.current = undefined;
             setDraft(undefined);
             show(undefined);
@@ -94,7 +128,7 @@ export function TeamSheet(props: Props) {
       });
     return () => c.abort();
   }, [params, refresh, counter, identity]);
-  const patch = (options: Partial<PageOptions>) => change((p) => ({ ...p, offset: 0, ...options }));
+  const patch = (options: Partial<PageOptions>) => change((p) => ({ ...p, offset: 0, after: undefined, ...options }));
   const submit: Send = async (op, data) => {
     if (["columns", "addField", "view"].includes(op)) await props.submit(op, data);
     else await api("POST", base + "/" + op + "/" + item.id, data);
@@ -106,13 +140,17 @@ export function TeamSheet(props: Props) {
     <>
       {error && (
         <p className="error-text" role="alert">
-          {error}{" "}
-          <button className="btn sm" onClick={() => reload((r) => r + 1)}>
+          {error.message}{" "}
+          {!error.invalidFilter && <button className="btn sm" onClick={() => {
+            if (item.analyticalRevision) change(initialPage);
+            reload((r) => r + 1);
+          }}>
             {t("重试")}
-          </button>
+          </button>}
         </p>
       )}
       {page && rev === identity ? (
+        page.analytics ? <AnalyticsSheet key={identity} sheet={page} invalidFilter={!!error?.invalidFilter} {...{params,patch,loading}}/> :
         <SheetEditor onDirectorySave={(created)=>{
           last.current=undefined;
           if(created)patch({query:"",view:""});
@@ -137,6 +175,7 @@ function SheetEditor({
   patch,
   loading, draft, setDraft, onDirectorySave,
 }: Props & { onDirectorySave:(created:boolean)=>void; draft?: Draft; setDraft: (next?: Draft) => void; sheet: Sheet; params: PageOptions; patch: (p: Partial<PageOptions>) => void; loading: boolean }) {
+  const readOnlySpace = s.demoReader || s.readOnlyKnowledge;
   const [reasons, reason] = useState<Record<string, string>>({});
   useEffect(() => {
     if (
@@ -180,7 +219,8 @@ function SheetEditor({
       setDraft(undefined);
     } catch (e) {
       if (draft && e instanceof APIError && e.conflict?.version !== undefined) {
-        setDraft({ ...draft, latest: e.conflict.current, latestVersion: e.conflict.version });
+        const attempted = (data as { value?: string }).value;
+        setDraft({ ...draft, value: attempted ?? draft.value, latest: e.conflict.current, latestVersion: e.conflict.version });
       } else setError(errorText(e));
     } finally {
       setBusy(false);
@@ -192,15 +232,49 @@ function SheetEditor({
     </p>
   );
   const rows = sheet.rows;
+  const rowIndexMap = useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows]);
   const manage=!!item.directory&&s.manager&&!s.archived;
   const [roster,openRoster]=useState<string>();
   const [selectedId, selectRow] = useState<string>();
   const selected = item.directory && selectedId ? rows.find(row=>row.id===selectedId) : undefined;
-  const visibleFields = sheet.fields.filter(
-    (f) => !sheet.views.find((v) => v.id === params.view)?.hidden.includes(f.id),
-  );
+  const visibleFields = useMemo(() => {
+    const hidden = sheet.views.find((v) => v.id === params.view)?.hidden;
+    return hidden?.length ? sheet.fields.filter((f) => !hidden.includes(f.id)) : sheet.fields;
+  }, [sheet.fields, sheet.views, params.view]);
   const cell = (r: Sheet["rows"][number], f: Field) => r.display?.[f.id] ?? r.cells[f.id];
-  const editable = (f: Field) => editor && f.type !== "formula" && !f.reverse && (admin || f.access === "edit");
+  const editable = (f: Field) => editor && !isReadOnlyColumn(f) && !f.reverse && (admin || f.access === "edit");
+  const hasFieldDefault = (f: Field) =>
+    f.defaultValue !== undefined &&
+    f.defaultValue !== null &&
+    f.defaultValue !== "" &&
+    !(Array.isArray(f.defaultValue) && f.defaultValue.length === 0);
+  const canFillOnAdd = (f: Field) =>
+    editor && !isReadOnlyColumn(f) && !f.reverse && (admin || (!f.approval && f.access === "edit"));
+  const addRowFields = useMemo(() => sheet.fields.filter(
+    (f) => canFillOnAdd(f) && ((f.required && !hasFieldDefault(f)) || (f.unique && hasFieldDefault(f))),
+  ), [sheet.fields, editor, admin]);
+  const initialAddValue = (f: Field): string => {
+    if (!hasFieldDefault(f)) return "";
+    if (Array.isArray(f.defaultValue)) return JSON.stringify(f.defaultValue);
+    return String(f.defaultValue);
+  };
+  const [adding, setAdding] = useState<Record<string, string> | null>(null);
+  const [addError, setAddError] = useState("");
+  const submitAddRow = async () => {
+    if (!adding || busy) return;
+    setAddError("");
+    setBusy(true);
+    try {
+      await submit("addRow", { cells: adding });
+      filter("");
+      setAdding(null);
+      setAddError("");
+    } catch (e) {
+      setAddError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [batch, paste] = useState(false);
   const [tools, expand] = useState(false);
   const [threshold, thresholdAt] = useState(""),
@@ -208,26 +282,37 @@ function SheetEditor({
   const density=useGridDensity();
   const [firstRow, scrolled]=useState(0);
   const grid = useRef<HTMLDivElement>(null);
+  const scrollRaf = useRef(0);
+  useEffect(() => () => { if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current); }, []);
+  const onGridScroll = (el: HTMLDivElement) => {
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const next = Math.floor(el.scrollTop / density.height);
+      scrolled((prev) => (prev === next ? prev : next));
+    });
+  };
   const dragged = useRef<Draft | null>(null);
   const [menu, context] = useState<Draft>();
-  const [compact,setCompact]=useState(()=>window.matchMedia("(max-width:600px)").matches);
+  const [compact,setCompact]=useState(()=>window.matchMedia("(max-width:560px)").matches);
   useEffect(()=>{
-    const query=window.matchMedia("(max-width:600px)");
+    const query=window.matchMedia("(max-width:560px)");
     const resize=()=>setCompact(query.matches);
     query.addEventListener("change",resize);
     return ()=>query.removeEventListener("change",resize);
   },[]);
-  const gridFields = compact && item.directory === "departments"
-    ? visibleFields.filter(f=>f.id!=="name") : visibleFields;
+  const gridFields = useMemo(() => (
+    compact && item.directory === "departments" ? visibleFields.filter(f=>f.id!=="name") : visibleFields
+  ), [compact, item.directory, visibleFields]);
   const selectedView=sheet.views.find(v=>v.id===params.view);
   const [widths,resize]=useState<Record<string,number>>(sheet.presentation?.widths??{});
   const [contentWidths, setContentWidths] = useState<Record<string, number>>({});
   // Compact defaults are display-only. Never save device widths into a shared view.
-  const displayWidths=compact?{
+  const displayWidths=useMemo(()=>compact?{
     ...Object.fromEntries(visibleFields.map(f=>[f.id,["number","formula"].includes(f.type)?94:118])),
     ...(item.directory==="departments"?{path:112,members:120}:{}),
     ...widths
-  }:{...contentWidths, ...widths};
+  }:{...contentWidths, ...widths},[compact,visibleFields,item.directory,widths,contentWidths]);
   const [layout, mode] = useState<string>(() => {
     if (item.directory === "people" && !sheet.presentation?.layout) return "tree";
     const initial=sheet.presentation?.layout??"grid";
@@ -240,11 +325,13 @@ function SheetEditor({
     const context = canvas.getContext("2d");
     if (!context) return;
     const measure = () => {
-      const family = getComputedStyle(container).fontFamily;
+      const style = getComputedStyle(container);
+      const family = style.fontFamily;
+      const size = style.fontSize || "13px";
       const natural = Object.fromEntries(visibleFields.map(f => {
-        context.font = `600 13px ${family}`;
+        context.font = `600 ${size} ${family}`;
         let width = context.measureText(f.name).width + 54; // padding, type and sort icons
-        context.font = `400 13.5px ${family}`;
+        context.font = `400 ${size} ${family}`;
         for (const r of rows) {
           const value = cell(r, f) || "—";
           for (const line of value.split(/\r?\n/))
@@ -263,8 +350,8 @@ function SheetEditor({
     void document.fonts.ready.then(() => { if (live) measure(); });
     return () => { live = false; observer.disconnect(); };
   }, [sheet, params.view, widths, compact, layout, manage, admin, item.directory]);
-  const bulkFields = visibleFields.filter((f) => editable(f) && f.type !== "relation");
-  const selectFields = visibleFields.filter((f) => ["number", "formula"].includes(f.type));
+  const bulkFields = useMemo(() => visibleFields.filter((f) => editable(f) && f.type !== "relation"), [visibleFields, editor, admin]);
+  const selectFields = useMemo(() => visibleFields.filter((f) => ["number", "formula"].includes(f.type)), [visibleFields]);
   const low = (r: Sheet["rows"][number], f: Field) =>
     !!r.cells[f.id] &&
     (highlight
@@ -288,21 +375,29 @@ function SheetEditor({
     if(grid.current)grid.current.scrollTop=firstRow*density.height;
   },[density.height]);
   const [group, groupBy] = useState(sheet.presentation?.groupBy??"");
-  const presentation={layout,groupBy:group,widths};
+  const [colors,setColors]=useState(sheet.presentation?.paint);
+  const presentation={layout,groupBy:group,widths,paint:colors};
+  const paint=useTablePaint(colors,next=>{
+    setColors(next);
+    void run("view",{query:sheet.view??"",presentation:{...sheet.presentation,paint:next}});
+  });
   const groupField =
     visibleFields.find((f) => f.id === group) ??
     visibleFields.find((f) => (layout === "calendar" ? f.type === "date" : f.type === "select")) ??
     visibleFields[0];
-  const groups = new Map<string, Sheet["rows"]>();
-  if (groupField)
-    for (const r of rows)
-      if (!r.deleted) {
-        const key = cell(r, groupField) || "";
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key)!.push(r);
-      }
-  if (groupField?.type === "select" && layout === "board" && editable(groupField))
-    for (const option of groupField.choices ?? []) if (!groups.has(option.name)) groups.set(option.name, []);
+  const groups = useMemo(() => {
+    const map = new Map<string, Sheet["rows"]>();
+    if (groupField)
+      for (const r of rows)
+        if (!r.deleted) {
+          const key = cell(r, groupField) || "";
+          if (!map.has(key)) map.set(key, []);
+          map.get(key)!.push(r);
+        }
+    if (groupField?.type === "select" && layout === "board" && editable(groupField))
+      for (const option of groupField.choices ?? []) if (!map.has(option.name)) map.set(option.name, []);
+    return map;
+  }, [rows, groupField, layout, editor, admin]);
   const [hovered, hover] = useState<string>();
   const caption = visibleFields.find((f) => f.type === "number" && f.id !== groupField?.id);
   const drag = (r: Sheet["rows"][number], f: Field) => {
@@ -322,10 +417,10 @@ function SheetEditor({
     setDraft(undefined);
     setError("");
   };
-  const saveDraft = () => {
+  const saveDraft = (value: string) => {
     if (!draft || busy) return;
     void run("cell", {
-      row: draft.row, field: draft.field, value: draft.value,
+      row: draft.row, field: draft.field, value,
       version: draft.latestVersion ?? draft.version,
     });
   };
@@ -351,8 +446,9 @@ function SheetEditor({
         {layout !== "tree" && <strong>{t("共 {n} 行", { n: sheet.total })}</strong>}
         {manage ? item.directory==="departments"?
           <button className="btn sm primary" onClick={()=>openRoster("")}><Plus size={15}/>{t("新增部门")}</button>:
-          <Link className="btn sm" href={"/org/"+base.split("/")[2]+"?tab=members"}><Users size={15}/>{t("管理成员")}</Link>
+          <Link className="btn sm" href={`/team/${base.split("/")[2]}/admin?tab=members&returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`}><Users size={15}/>{t("管理成员")}</Link>
           :item.directory&&<small>{t("由组织通讯录自动更新")}</small>}
+        {item.directory && <Link className="btn sm ghost" href={"/team/"+base.split("/")[2]+"/contacts"}>{t("前往团队通讯录")}</Link>}
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />
         <div className="dt-views">
           {[
@@ -391,7 +487,7 @@ function SheetEditor({
             aria-label={t("视图")}
             onChange={(e)=>{
               const v=sheet.views.find(x=>x.id===e.target.value);
-              mode(v?.layout??"grid");groupBy(v?.groupBy??"");resize(v?.widths??{});
+              mode(v?.layout??"grid");groupBy(v?.groupBy??"");resize(v?.widths??{});setColors(v?.paint??sheet.presentation?.paint);
               patch({view:e.target.value});
             }}
           >
@@ -410,8 +506,9 @@ function SheetEditor({
           placeholder={t("筛选记录")}
           onChange={(e) => filter(e.target.value)}
         />
+        {layout==="grid" && !readOnlySpace && !item.directory && paint.control}
         {layout==="grid" && density.control}
-        {(!s.demoReader||!!selectFields.length)&&<button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
+        {(!readOnlySpace||!!selectFields.length)&&<button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
           aria-label={t("表格工具")} title={t("表格工具")} onClick={() => expand(!tools)}>
           <SlidersHorizontal size={16} />
         </button>}
@@ -420,6 +517,11 @@ function SheetEditor({
             className="btn primary"
             disabled={busy}
             onClick={() => {
+              if (addRowFields.length > 0) {
+                setAddError("");
+                setAdding(Object.fromEntries(addRowFields.map((f) => [f.id, initialAddValue(f)])));
+                return;
+              }
               filter("");
               void run("addRow");
             }}
@@ -428,8 +530,9 @@ function SheetEditor({
           </button>
         )}
       </div>
+      {paint.dialog}
       <div className="team-line team-tools" data-open={tools}>
-        {!s.demoReader&&<button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
+        {!readOnlySpace&&<button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
           {t("保存个人筛选")}
         </button>}
         {admin && (
@@ -534,7 +637,11 @@ function SheetEditor({
             .map((r) => (
               <article key={r.id} className="team-card team-record">
                 <div className="team-line">
-                  {!item.directory&&<b>{who(r.owner)}</b>}
+                  {/* 标题和看板一样用第一列；行归属放在下面的小字里 */}
+                  <span className="team-card-title">
+                    <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + (rowIndexMap.get(r.id) ?? 0) + 1)}</b>
+                    {!item.directory&&<small title={t("行归属")}>{who(r.owner)}</small>}
+                  </span>
                   <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />
                 </div>
                 {visibleFields.map((f) => (
@@ -628,7 +735,7 @@ function SheetEditor({
                         disabled={!groupField || !editable(groupField)}
                         onClick={() => edit(r, groupField)}
                       >
-                        <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + rows.indexOf(r) + 1)}</b>
+                        <b>{cell(r, visibleFields[0]) || "#" + (sheet.offset + (rowIndexMap.get(r.id) ?? 0) + 1)}</b>
                         {caption && cell(r, caption) && (
                           <span>
                             {caption.name} · {cell(r, caption)}
@@ -645,9 +752,10 @@ function SheetEditor({
       ) : (
         <div
           className="team-table"
+          data-density={density.mode}
           ref={grid}
           style={{"--dt-height":density.height+"px"} as React.CSSProperties}
-          onScroll={(e) => scrolled(Math.floor(e.currentTarget.scrollTop/density.height))}
+          onScroll={(e) => onGridScroll(e.currentTarget)}
           onKeyDown={(e) => {
             if(e.nativeEvent.isComposing)return;
             if(e.key==="F2" && (e.target as HTMLElement).matches("td[data-kind] button")){
@@ -661,7 +769,16 @@ function SheetEditor({
             const delta = ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : 1;
             const horizontal = ["ArrowLeft", "ArrowRight"].includes(e.key);
             const row = cell.parentElement as HTMLTableRowElement;
-            const next = (horizontal ? row : row.parentElement?.children[row.sectionRowIndex + delta])?.children[
+            let targetRow: Element | undefined = row;
+            if (!horizontal) {
+              const siblings = row.parentElement?.children;
+              let idx = row.sectionRowIndex + delta;
+              while (siblings && idx >= 0 && idx < siblings.length && siblings[idx].getAttribute("aria-hidden") === "true") {
+                idx += delta;
+              }
+              targetRow = siblings?.[idx];
+            }
+            const next = targetRow?.children[
               cell.cellIndex + (horizontal ? delta : 0)
             ]?.querySelector("button");
             if (next && !next.disabled) {
@@ -673,10 +790,10 @@ function SheetEditor({
           <TableGrid columns={gridFields} rows={rows.slice(windowStart,windowEnd)}
             view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths:displayWidths}}
             indexWidth={manage?40:compact||item.directory?48:138} endWidth={admin?78:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{manage?t("编辑"):compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
-            onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
+            onColumnMenu={(_,f)=>paint.active?paint.open({col:f.id,label:f.name}):patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
-            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}/>}
-            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*density.height}}/>}
+            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}><td colSpan={gridFields.length + 1 + (admin ? 1 : 0)} style={{padding:0,border:0}}/></tr>}
+            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*density.height}}><td colSpan={gridFields.length + 1 + (admin ? 1 : 0)} style={{padding:0,border:0}}/></tr>}
             row={(r,index)=>{
               const i=index+windowStart;
               return <>
@@ -687,10 +804,10 @@ function SheetEditor({
                       {!item.directory && !r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
                     {gridFields.map((f) => (
-                      <td key={f.id} data-kind={f.type}>
+                      <td key={f.id} data-kind={f.type} style={paintStyle(colors,r.id,f.id)}>
                         <button
                           aria-label={f.name + " " + (sheet.offset+i + 1)}
-                          disabled={!!r.deleted || (!item.directory && !editable(f))}
+                          disabled={!!r.deleted || (!paint.active && !item.directory && !editable(f))}
                           title={cell(r, f)}
                           onContextMenu={(e) => {
                             if(item.directory)return;
@@ -703,7 +820,7 @@ function SheetEditor({
                             });
                           }}
                           className={low(r, f) ? "team-low" : ""}
-                          onClick={() => edit(r, f)}
+                          onClick={() => paint.active?paint.open({row:r.id,col:f.id,label:f.name+" · "+String(cell(r,f)??"")}):edit(r,f)}
                         >
                           {["select", "multi", "checkbox"].includes(f.type) ? (
                             <CellView
@@ -720,7 +837,7 @@ function SheetEditor({
                                     f.type === "checkbox"
                                       ? r.cells[f.id] === "true"
                                       : f.type === "multi"
-                                        ? JSON.parse(r.cells[f.id] || "[]")
+                                        ? parseMultiCell(r.cells[f.id])
                                         : (r.cells[f.id] ?? null),
                                 },
                               }}
@@ -915,39 +1032,121 @@ function SheetEditor({
         })}
       </details>}
       {draft && column(draft.field) && editable(column(draft.field)) && (
-        <Modal protect title={column(draft.field).name} onClose={closeDraft} actions={<>
-          <button className="btn ghost" disabled={busy} onClick={closeDraft}>{t("取消")}</button>
-          <button className="btn primary" disabled={busy} onClick={saveDraft}>
-            {draft.latest === undefined ? t("保存") : t("确认覆盖")}
-          </button>
-        </>}>
-          <div className="modal-scroll sheet-cell-editor" onKeyDown={e=>{
-            if(e.nativeEvent.isComposing || e.key!=="Enter" || draft.latest!==undefined)return;
-            if((e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
-               ((e.metaKey||e.ctrlKey)&&(e.target as HTMLElement).matches("textarea"))){
-              e.preventDefault();
-              saveDraft();
-            }
-          }}>
-            <small>{t("第 {n} 行",{n:sheet.offset+rows.findIndex(r=>r.id===draft.row)+1})}</small>
-            {draft.latest !== undefined && (
-              <>
-                <strong>{t("当前值")}</strong>
-                <pre>{draft.latest || "—"}</pre>
-                <small>{t("请核对后再覆盖当前值，取消将保留当前值。")}</small>
-              </>
+        <TeamDraftModal
+          key={`${draft.row}:${draft.field}:${draft.latestVersion ?? draft.version}`}
+          base={base}
+          field={column(draft.field)}
+          draft={draft}
+          rowNumber={sheet.offset + (rowIndexMap.get(draft.row) ?? 0) + 1}
+          busy={busy}
+          admin={admin}
+          failure={failure}
+          onClose={closeDraft}
+          onSave={saveDraft}
+        />
+      )}
+      {adding && (
+        <Modal
+          protect
+          title={t("添加记录")}
+          onClose={() => { if (!busy) { setAdding(null); setAddError(""); } }}
+          actions={
+            <>
+              <button className="btn ghost" disabled={busy} onClick={() => { setAdding(null); setAddError(""); }}>
+                {t("取消")}
+              </button>
+              <button className="btn primary" disabled={busy} onClick={() => void submitAddRow()}>
+                {t("保存")}
+              </button>
+            </>
+          }
+        >
+          <div
+            className="modal-scroll sheet-cell-editor"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.key !== "Enter") return;
+              if (
+                (e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
+                ((e.metaKey || e.ctrlKey) && (e.target as HTMLElement).matches("textarea"))
+              ) {
+                e.preventDefault();
+                void submitAddRow();
+              }
+            }}
+          >
+            {addRowFields.map((f, idx) => (
+              <div key={f.id} className="team-field">
+                <label>
+                  <strong>{f.name}{f.required ? " *" : ""}</strong>
+                </label>
+                <TeamInput
+                  base={base}
+                  field={f}
+                  label={f.name}
+                  autoFocus={idx === 0}
+                  value={adding[f.id] ?? ""}
+                  change={(value) => setAdding((prev) => (prev ? { ...prev, [f.id]: value } : prev))}
+                />
+              </div>
+            ))}
+            {addError && (
+              <p className="error-text" role="alert">
+                {addError}
+              </p>
             )}
-            <TeamInput
-              base={base}
-              field={column(draft.field)}
-              value={draft.value}
-              change={(value) => setDraft({ ...draft, value })}
-            />
-            {column(draft.field).approval && !admin && <small>{t("修改需审批")}</small>}
-            {failure}
           </div>
         </Modal>
       )}
     </section>
+  );
+}
+
+function TeamDraftModal({
+  base, field, draft, rowNumber, busy, admin, failure, onClose, onSave,
+}: {
+  base: string;
+  field: Field;
+  draft: Draft;
+  rowNumber: number;
+  busy: boolean;
+  admin: boolean;
+  failure: React.ReactNode;
+  onClose: () => void;
+  onSave: (value: string) => void;
+}) {
+  const [value, setValue] = useState(draft.value);
+  return (
+    <Modal protect title={field.name} onClose={onClose} actions={<>
+      <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy} onClick={() => onSave(value)}>
+        {draft.latest === undefined ? t("保存") : t("确认覆盖")}
+      </button>
+    </>}>
+      <div className="modal-scroll sheet-cell-editor" onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.key !== "Enter" || draft.latest !== undefined) return;
+        if ((e.target as HTMLElement).matches("input[type=number],input[type=date],input[type=datetime-local]") ||
+           ((e.metaKey || e.ctrlKey) && (e.target as HTMLElement).matches("textarea"))) {
+          e.preventDefault();
+          onSave(value);
+        }
+      }}>
+        <small>{t("第 {n} 行", { n: rowNumber })}</small>
+        {draft.latest !== undefined && (
+          <>
+            <strong>{t("当前值")}</strong>
+            <pre>{draft.latest || "—"}</pre>
+            <small>{t("请核对后再覆盖当前值，取消将保留当前值。")}</small>
+          </>
+        )}
+        <TeamInput
+          base={base}
+          field={field}
+          value={value}
+          change={setValue}
+        />
+        {field.approval && !admin && <small>{t("修改需审批")}</small>}
+        {failure}
+      </div>
+    </Modal>
   );
 }

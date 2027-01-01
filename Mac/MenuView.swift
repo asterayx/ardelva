@@ -100,7 +100,7 @@ private struct StartView: View {
                 Button("录音") { Task { await recorder.start(title: title) } }
                     .disabled(recorder.busy)
             }
-            let others = store.recent.filter { m in !store.events.contains { "cal:\($0.id)" == m.eventKey } }
+            let others = store.recent.filter { m in !store.events.contains { "cal:\($0.meetingKey ?? $0.id)" == m.eventKey } }
             if !others.isEmpty {
                 Text("最近的会议").font(.caption).foregroundStyle(.secondary)
                 ForEach(others.prefix(3)) { m in RecentMeetingRow(meeting: m) }
@@ -130,6 +130,9 @@ private struct RecentMeetingRow: View {
                     Button("纪要") { AppHandoff.openNote(meeting) }.help("打开会议笔记")
                 }
                 Menu {
+                    if meeting.notePath != nil {
+                        Button("在浏览器中打开会议笔记", systemImage: "safari") { AppHandoff.openNote(meeting, inBrowser: true) }
+                    }
                     Button("接着录这场会议", systemImage: "record.circle") { resume() }.disabled(recorder.busy)
                 } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -187,7 +190,7 @@ private struct EventRow: View {
     }
 }
 
-/// 打开会议笔记（App 交过来录的回到那篇；装了 App 在 App 里开；否则网页）
+/// 打开会议笔记（App 交过来录的回到那篇；App 不支持或打不开时用网页）
 private struct NoteLink: View {
     let meeting: Meeting
 

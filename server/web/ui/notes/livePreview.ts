@@ -4,16 +4,27 @@
 // 表格（光标不在表格里时）显示成真正的表格。跨行的块（表格、嵌入、公式块、Mermaid、注释块、折叠的提示框）在 blocks.ts。
 // 行内另外处理：==高亮==、$公式$、[^脚注]、%%注释%%、提示框 > [!note] 的样式。
 import { isExternalLink, openExternal } from "../../lib/links";
-import { SPAN_RE, safeStyle } from "../../lib/inlineStyle";
+import {
+  extractSvgDimensions,
+  extractSvgTitle,
+  normalizeSvgSource,
+  parseSafeAnchorOpen,
+  parseSafeImgTag,
+  SAFE_INLINE_TAGS,
+  SPAN_RE,
+  safeStyle,
+} from "../../../src/notes/safeHtml";
 import { syntaxTree } from "@codemirror/language";
-import { StateEffect, type EditorState, type Range } from "@codemirror/state";
+import { type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
-import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, renderMath, toggleCallout, calloutToggled } from "./blocks";
+import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, refreshPreview, renderMath, toggleCallout, calloutToggled } from "./blocks";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { FIELD_SIGN, parseTaskLine, toggleTask, type DateField } from "../../../src/notes/todo";
 import { localToday, pickDate, relDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
 import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
+import { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec } from "./editorEnhancements";
+export { parseImageSpec, updateImageWidthMarkdown, type ImageSizeSpec, refreshPreview };
 
 export interface LiveOptions {
   library?:{table:import("./ViewSource").EmbedSource;list():NoteMeta[];read(id:string):Promise<{note:NoteMeta;content:string|null}>};
@@ -24,16 +35,17 @@ export interface LiveOptions {
   exists(target: string): boolean;
   /// 图片：返回可以放进 <img> 的地址（附件需要带登录信息下载，所以是异步的）
   imageURL(target: string): Promise<string | null> | null;
+  /// 图片资源身份键（包含文件 ID/hash/rev），用于同步或同名替换后失效旧预览
+  imageKey?: (target: string) => string;
   /// 正在编辑的笔记（嵌入时按它解析相对链接）
   host?: () => NoteMeta | null;
   /// 光标附近露出多少原文：line = 光标所在的整行（默认），element = 只露出光标碰到的那个标记（加粗、链接、标题的 # …）
   reveal?: () => RevealMode;
+  /// 点图片放大查看（灯箱）
+  onImageClick?: (url: string, alt: string) => void;
 }
 
 export type RevealMode = "line" | "element";
-
-/// 设置变了（比如露出原文的方式），重新排版
-export const refreshPreview = StateEffect.define<null>();
 
 const hidden = Decoration.replace({});
 const markSrc = Decoration.mark({ class: "cm-mark-src" });
@@ -131,7 +143,7 @@ class OrderedWidget extends WidgetType {
 /// 列表行开头（缩进 + 圆点 / 编号 + 空格）换成一块固定宽度：整行再用同样宽度做悬挂缩进，折行后的文字和第一行的文字对齐
 class ListLeadWidget extends WidgetType {
   constructor(readonly width: number, readonly inner: WidgetType) { super(); }
-  eq(o: ListLeadWidget) { return o.width === this.width && o.inner.eq(this.inner as never); }
+  eq(o: ListLeadWidget) { return o.width === this.width && o.inner.constructor === this.inner.constructor && o.inner.eq(this.inner as never); }
   toDOM(view: EditorView) {
     const s = document.createElement("span");
     s.className = "cm-list-lead";
@@ -173,21 +185,25 @@ function orderedPath(item: TreeNode, doc: EditorState["doc"]): number[] {
 
 class CheckboxWidget extends WidgetType {
   constructor(readonly checked: boolean, readonly pos: number) { super(); }
-  eq(o: CheckboxWidget) { return o.checked === this.checked && o.pos === this.pos; }
+  eq(o: CheckboxWidget) { return o.checked === this.checked; }
   toDOM(view: EditorView) {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.className = "cm-task";
     box.checked = this.checked;
+    // 读屏软件读出这条待办的内容（去掉日期、优先级这些标记）
+    const line = view.state.doc.lineAt(Math.min(this.pos, view.state.doc.length)).text;
+    box.setAttribute("aria-label", parseTaskLine(line)?.text.trim() || tr("完成"));
     box.addEventListener("mousedown", (e) => e.preventDefault());
     box.addEventListener("click", (e) => {
       // 不让浏览器自己切换勾选状态：重复待办在上面插入新行后，这个位置的勾选框仍是「未完成」，由文档决定
       e.preventDefault();
-      // 按 Obsidian Tasks 的规则：完成时加 ✅ 日期，有 🔁 的在上面生成下一次
-      const l = view.state.doc.lineAt(this.pos);
+      // 用实时 DOM 位置而非构造时快照 pos，避免上方打字后销毁重建所有下方复选框
+      const livePos = view.posAtDOM(box);
+      const l = view.state.doc.lineAt(livePos);
       const res = parseTaskLine(l.text) ? toggleTask(l.text, 0, todayStr()) : null;
       if (res) view.dispatch({ changes: { from: l.from, to: l.to, insert: res.text }, userEvent: "input.task" });
-      else view.dispatch({ changes: { from: this.pos + 1, to: this.pos + 2, insert: this.checked ? " " : "x" } });
+      else view.dispatch({ changes: { from: livePos + 1, to: livePos + 2, insert: this.checked ? " " : "x" } });
     });
     return box;
   }
@@ -200,8 +216,12 @@ const FIELD_TITLE: Record<DateField, string> = { due: "到期：{date}", schedul
 
 /// 待办里的日期：显示成小标签（今天 / 明天 / 12月10日 周四），过期标红；点到期、计划、开始日期弹出日期选择器
 class TaskDateWidget extends WidgetType {
-  constructor(readonly field: DateField, readonly date: string, readonly done: boolean, readonly from: number, readonly to: number) { super(); }
-  eq(o: TaskDateWidget) { return o.field === this.field && o.date === this.date && o.done === this.done && o.from === this.from && o.to === this.to; }
+  readonly rawLen: number;
+  constructor(readonly field: DateField, readonly date: string, readonly done: boolean, from: number, to: number) {
+    super();
+    this.rawLen = to - from;
+  }
+  eq(o: TaskDateWidget) { return o.field === this.field && o.date === this.date && o.done === this.done && o.rawLen === this.rawLen; }
   toDOM(view: EditorView) {
     const today = todayStr();
     const el = document.createElement("span");
@@ -218,9 +238,11 @@ class TaskDateWidget extends WidgetType {
       el.addEventListener("click", (e) => {
         e.preventDefault();
         pickDate(el, this.date, (v) => {
+          const liveFrom = view.posAtDOM(el);
+          const liveTo = Math.min(view.state.doc.length, liveFrom + this.rawLen);
           // 去掉时连同前面的空格
-          const from = !v && view.state.sliceDoc(this.from - 1, this.from) === " " ? this.from - 1 : this.from;
-          view.dispatch({ changes: { from, to: this.to, insert: v ? `${FIELD_SIGN[this.field]} ${v}` : "" }, userEvent: "input.task" });
+          const from = !v && liveFrom > 0 && view.state.sliceDoc(liveFrom - 1, liveFrom) === " " ? liveFrom - 1 : liveFrom;
+          view.dispatch({ changes: { from, to: liveTo, insert: v ? `${FIELD_SIGN[this.field]} ${v}` : "" }, userEvent: "input.task" });
         });
       });
     }
@@ -245,17 +267,192 @@ class LinkWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(readonly target: string, readonly alt: string, readonly src: Promise<string | null> | null) { super(); }
-  eq(o: ImageWidget) { return o.target === this.target && o.alt === this.alt; }
-  toDOM() {
+  private cleanupDrag: (() => void) | null = null;
+  private disposed = false;
+  constructor(
+    readonly target: string,
+    readonly alt: string,
+    readonly src: Promise<string | null> | null,
+    readonly width: number | null,
+    readonly height: number | null,
+    readonly raw: string,
+    readonly readOnly: boolean,
+    readonly assetKey: string,
+    readonly onImageClick?: (url: string, alt: string) => void,
+  ) { super(); }
+  eq(o: ImageWidget) {
+    return o.target === this.target &&
+      o.alt === this.alt &&
+      o.width === this.width &&
+      o.height === this.height &&
+      o.raw === this.raw &&
+      o.readOnly === this.readOnly &&
+      o.assetKey === this.assetKey;
+  }
+  toDOM(view: EditorView) {
+    this.disposed = false;
     const wrap = document.createElement("span");
     wrap.className = "cm-image";
-    if (!this.src) { wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.alt || this.target })}`; wrap.classList.add("missing"); return wrap; }
+    if (!this.src) {
+      wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.alt || this.target })}`;
+      wrap.classList.add("missing");
+      return wrap;
+    }
+    const frame = document.createElement("span");
+    frame.className = "cm-image-frame";
     const img = document.createElement("img");
     img.alt = this.alt;
-    wrap.appendChild(img);
-    void this.src.then((u) => { if (u) img.src = u; else { wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.target })}`; wrap.classList.add("missing"); } }).catch(() => undefined);
+    img.referrerPolicy = "no-referrer";
+    if (this.width) img.style.width = `${this.width}px`;
+    if (this.height) img.style.height = `${this.height}px`;
+    if (this.width || this.height) img.style.maxHeight = "none";
+    img.addEventListener("load", () => {
+      // 无显式像素宽高的 SVG（仅 viewBox 或 width="100%"）在 display:inline-block 容器里会塌缩成 0px：
+      // 加载后检测到渲染宽为 0 时切到块级自适应宽度
+      if (!this.width && !this.height && img.getBoundingClientRect().width === 0) {
+        frame.classList.add("svg-fluid");
+      }
+      view.requestMeasure();
+    });
+    img.addEventListener("error", () => view.requestMeasure());
+    let loadedUrl = "";
+    img.addEventListener("click", (e) => {
+      if (!loadedUrl || !this.onImageClick) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.onImageClick(loadedUrl, this.alt || this.target);
+    });
+    frame.appendChild(img);
+
+    // 悬停右侧拖拽调宽（支持鼠标与触屏 Pointer Events，只读或 HTML <img> 标签时隐藏）
+    if (!this.readOnly && !view.state.readOnly && this.raw.startsWith("![")) {
+      const handle = document.createElement("span");
+      handle.className = "cm-image-resize";
+      handle.title = tr("拖动调整图片宽度");
+      handle.addEventListener("pointerdown", (e) => {
+        if (view.state.readOnly) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.cleanupDrag?.();
+        const pointerId = e.pointerId;
+        const startX = e.clientX;
+        const startW = img.getBoundingClientRect().width || this.width || 320;
+        const maxW = Math.max(240, view.contentDOM.clientWidth - 16);
+        let curW = startW;
+        wrap.classList.add("resizing");
+        frame.classList.remove("svg-fluid");
+        try { handle.setPointerCapture(pointerId); } catch { /* ignore */ }
+
+        const onMove = (mv: PointerEvent) => {
+          if (mv.pointerId !== pointerId) return;
+          curW = Math.max(80, Math.min(maxW, Math.round(startW + (mv.clientX - startX))));
+          img.style.width = `${curW}px`;
+          img.style.height = "";
+          img.style.maxHeight = "none";
+          view.requestMeasure();
+        };
+        const stop = (commitResize: boolean) => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onCancel);
+          window.removeEventListener("blur", onCancel);
+          try { if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId); } catch { /* ignore */ }
+          wrap.classList.remove("resizing");
+          this.cleanupDrag = null;
+          if (!commitResize || view.state.readOnly || Math.abs(curW - startW) < 4) return;
+          try {
+            const from = view.posAtDOM(wrap);
+            if (view.state.doc.sliceString(from, from + this.raw.length) === this.raw) {
+              const next = updateImageWidthMarkdown(this.raw, curW);
+              if (next !== this.raw) {
+                view.dispatch({ changes: { from, to: from + this.raw.length, insert: next }, userEvent: "input.image" });
+              }
+            }
+          } catch { /* 节点已不在文档中 */ }
+        };
+        const onUp = (ev: PointerEvent) => { if (ev.pointerId === pointerId) stop(true); };
+        const onCancel = () => stop(false);
+        this.cleanupDrag = onCancel;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+        window.addEventListener("blur", onCancel);
+      });
+      frame.appendChild(handle);
+    }
+
+    wrap.appendChild(frame);
+    void this.src.then((u) => {
+      if (this.disposed) return;
+      if (u) {
+        loadedUrl = u;
+        img.src = u;
+        if (this.onImageClick) img.classList.add("zoomable");
+      } else {
+        wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.target })}`;
+        wrap.classList.add("missing");
+        view.requestMeasure();
+      }
+    }).catch(() => undefined);
     return wrap;
+  }
+  destroy() {
+    this.disposed = true;
+    this.cleanupDrag?.();
+    this.cleanupDrag = null;
+  }
+  ignoreEvent() { return true; }
+}
+
+/// 正文里的 <br> / <br/>：不改文档行号，用视觉换行占位
+class BrWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() {
+    const s = document.createElement("span");
+    s.className = "cm-br";
+    return s;
+  }
+}
+
+/// 行内内联的 <svg>…</svg>：始终用 <img src="blob:image/svg+xml"> 渲染
+class InlineSvgSpanWidget extends WidgetType {
+  private url: string | null = null;
+  constructor(
+    readonly svg: string,
+    readonly title: string,
+    readonly onImageClick?: (url: string, alt: string) => void,
+  ) { super(); }
+  eq(o: InlineSvgSpanWidget) { return o.svg === this.svg && o.title === this.title; }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-svg-inline";
+    const dims = extractSvgDimensions(this.svg);
+    const img = document.createElement("img");
+    this.url = URL.createObjectURL(new Blob([this.svg], { type: "image/svg+xml" }));
+    img.src = this.url;
+    img.alt = this.title || tr("SVG 图");
+    if (dims.width) img.width = dims.width;
+    if (dims.height) img.height = dims.height;
+    if (dims.fluid) {
+      img.style.width = dims.viewBoxWidth ? `${Math.min(Math.round(dims.viewBoxWidth), 960)}px` : "100%";
+      img.style.maxWidth = "100%";
+      img.style.height = "auto";
+    }
+    img.addEventListener("load", () => view.requestMeasure());
+    if (this.onImageClick) {
+      img.classList.add("zoomable");
+      img.addEventListener("click", (e) => {
+        if (!this.url) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.onImageClick?.(this.url, this.title || tr("SVG 图"));
+      });
+    }
+    wrap.append(img);
+    return wrap;
+  }
+  destroy() {
+    if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
   }
   ignoreEvent() { return true; }
 }
@@ -290,13 +487,46 @@ class MathWidget extends WidgetType {
 }
 
 class FootnoteWidget extends WidgetType {
-  constructor(readonly label: string, readonly text: string | null) { super(); }
-  eq(o: FootnoteWidget) { return o.label === this.label && o.text === this.text; }
-  toDOM() {
+  constructor(readonly label: string, readonly text: string | null, readonly defPos: number | null) { super(); }
+  eq(o: FootnoteWidget) { return o.label === this.label && o.text === this.text && o.defPos === this.defPos; }
+  toDOM(view: EditorView) {
     const s = document.createElement("sup");
-    s.className = `cm-footnote${this.text === null ? " missing" : ""}`;
+    s.className = `cm-footnote${this.text === null ? " missing" : ""}${this.defPos !== null ? " clickable" : ""}`;
     s.textContent = this.label;
     s.title = this.text ?? tr("没有找到这条脚注的内容（在文末写「[^{label}]: 内容」）", { label: this.label });
+    if (this.defPos !== null) {
+      const targetPos = this.defPos;
+      s.setAttribute("role", "button");
+      s.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      s.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        view.dispatch({ effects: EditorView.scrollIntoView(Math.min(targetPos, view.state.doc.length), { y: "center" }) });
+      });
+    }
+    return s;
+  }
+  ignoreEvent() { return false; }
+}
+
+class FootnoteDefWidget extends WidgetType {
+  constructor(readonly label: string, readonly refPos: number | null) { super(); }
+  eq(o: FootnoteDefWidget) { return o.label === this.label && o.refPos === this.refPos; }
+  toDOM(view: EditorView) {
+    const s = document.createElement("span");
+    s.className = `cm-footnote-def-badge${this.refPos !== null ? " clickable" : ""}`;
+    s.textContent = `${this.label}.`;
+    if (this.refPos !== null) {
+      const targetPos = this.refPos;
+      s.setAttribute("role", "button");
+      s.title = tr("跳回正文中的引用");
+      s.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      s.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        view.dispatch({ effects: EditorView.scrollIntoView(Math.min(targetPos, view.state.doc.length), { y: "center" }) });
+      });
+    }
     return s;
   }
   ignoreEvent() { return false; }
@@ -325,7 +555,7 @@ export function calloutStyle(type: string): { icon: string; color: string; name:
 
 class CalloutTitleWidget extends WidgetType {
   constructor(readonly type: string, readonly title: string, readonly fold: "" | "open" | "closed", readonly pos: number) { super(); }
-  eq(o: CalloutTitleWidget) { return o.type === this.type && o.title === this.title && o.fold === this.fold && o.pos === this.pos; }
+  eq(o: CalloutTitleWidget) { return o.type === this.type && o.title === this.title && o.fold === this.fold; }
   toDOM(view: EditorView) {
     const st = calloutStyle(this.type);
     const s = document.createElement("span");
@@ -339,7 +569,12 @@ class CalloutTitleWidget extends WidgetType {
       b.className = "cm-callout-fold";
       b.textContent = this.fold === "closed" ? "▸" : "▾";
       b.title = this.fold === "closed" ? tr("展开") : tr("收起");
-      b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); view.dispatch({ effects: toggleCallout.of(this.pos) }); });
+      b.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const lineFrom = view.state.doc.lineAt(view.posAtDOM(s)).from;
+        view.dispatch({ effects: toggleCallout.of(lineFrom) });
+      });
       s.prepend(b);
     }
     return s;
@@ -347,14 +582,43 @@ class CalloutTitleWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
-/// 文中的脚注定义：「[^标签]: 内容」
-let fnCache: { doc: string; map: Map<string, string> } | null = null;
-function footnoteDefs(doc: string): Map<string, string> {
-  if (fnCache?.doc === doc) return fnCache.map;
-  const map = new Map<string, string>();
-  for (const m of doc.matchAll(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/gm)) map.set(m[1], m[2]);
-  fnCache = { doc, map };
-  return map;
+interface FootnoteIndex {
+  defs: Map<string, { text: string; pos: number }>;
+  refs: Map<string, number>;
+}
+/// 文中的脚注定义与首个引用位置（按文档 Text 对象 WeakMap 缓存，避免光标移动反复 doc.toString()）
+const fnCache = new WeakMap<EditorState["doc"], FootnoteIndex>();
+function footnoteIndex(doc: EditorState["doc"]): FootnoteIndex {
+  const cached = fnCache.get(doc);
+  if (cached) return cached;
+  const defs = new Map<string, { text: string; pos: number }>();
+  const refs = new Map<string, number>();
+  let pos = 0;
+  const iter = doc.iterLines();
+  while (!iter.next().done) {
+    const line = iter.value;
+    const m = /^\[\^([^\]\s]+)\]:[ \t]*(.*)$/.exec(line);
+    if (m) {
+      if (!defs.has(m[1])) defs.set(m[1], { text: m[2], pos });
+    } else if (line.includes("[^")) {
+      for (const rm of line.matchAll(/\[\^([^\]\s]+)\](?!:)/g)) {
+        if (!refs.has(rm[1])) refs.set(rm[1], pos + (rm.index ?? 0));
+      }
+    }
+    pos += line.length + 1;
+  }
+  const idx = { defs, refs };
+  fnCache.set(doc, idx);
+  return idx;
+}
+
+/// 统计引用行开头的 `>` 嵌套层数（1..4）
+function quoteDepth(text: string): number {
+  const m = /^[ \t]*(?:>[ \t]*)+/.exec(text);
+  if (!m) return 1;
+  let d = 0;
+  for (const ch of m[0]) if (ch === ">") d++;
+  return Math.max(1, Math.min(4, d));
 }
 
 function build(view: EditorView, o: LiveOptions): DecorationSet {
@@ -469,25 +733,40 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               }
               return;
             }
-            for (let p = n.from; p <= n.to;) { const l = doc.lineAt(p); line(l.from, "cm-quote"); p = l.to + 1; }
+            // 嵌套引用由最外层 Blockquote 统一按每行 `>` 数量标深度，避免同一行重复叠加装饰
+            if (n.node.parent?.name === "Blockquote") return;
+            for (let p = n.from; p <= n.to;) {
+              const l = doc.lineAt(p);
+              const d = quoteDepth(l.text);
+              line(l.from, d > 1 ? `cm-quote cm-quote-d${d}` : "cm-quote");
+              p = l.to + 1;
+            }
             return;
           }
           case "QuoteMark": {
-            const end = doc.sliceString(n.to, n.to + 1) === " " ? n.to + 1 : n.to;
+            const l = doc.lineAt(n.from);
+            const end = n.to < l.to && doc.sliceString(n.to, n.to + 1) === " " ? n.to + 1 : n.to;
             if (shows(n.from, end)) { faded(n.from, n.to); return; }
             decos.push(hidden.range(n.from, end));
             return;
           }
           case "ListMark": {
+            const l = doc.lineAt(n.from);
+            const lead = doc.sliceString(l.from, n.from);
+            // 只替换这一行的第一个列表标记（前面仅允许空白或引用符 `>`），避免把 `- - test` 的第二个 `-` 也换成圆点
+            if (!/^[ \t>]*$/.test(lead)) return;
             const text = doc.sliceString(n.from, n.to);
             const item = n.node.parent;
             const task = item?.getChild("Task");
             if (task) {
               // 「- [ ] 」：隐藏圆点，勾选框由 TaskMarker 显示
-              if (!shows(n.from, task.from + 4)) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from)));
+              if (!shows(n.from, Math.min(task.from + 4, l.to))) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from, l.to)));
               return;
             }
-            if (!item || shows(doc.lineAt(n.from).from, n.to + 1)) return;
+            const nextCh = n.to < l.to ? doc.sliceString(n.to, n.to + 1) : "";
+            const hasTrailSpace = nextCh === " " || nextCh === "\t";
+            const markEnd = hasTrailSpace ? Math.min(n.to + 1, l.to) : n.to;
+            if (!item || shows(l.from, markEnd)) return;
             const depth = listDepth(item);
             let inner: WidgetType | null = null, label: string | null = null;
             if (/^[-*+]$/.test(text)) inner = new BulletWidget(depth);
@@ -497,27 +776,25 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               inner = new OrderedWidget(label);
             }
             if (!inner) return;
-            const l = doc.lineAt(n.from);
-            const lead = doc.sliceString(l.from, n.from);
-            // 列表标记在行首（只有缩进在前面）时：缩进、标记和后面的空格合成一块，整行悬挂缩进
-            if (/^[ \t]*$/.test(lead) && doc.sliceString(n.to, n.to + 1) === " ") {
+            // 列表标记在行首（只有缩进在前面）时：缩进、标记和后面的空格合成一块，整行悬挂缩进；替换区间严格不超过行尾 l.to
+            if (/^[ \t]*$/.test(lead) && (hasTrailSpace || n.to === l.to)) {
               const w = listLeadWidth(depth, label);
-              decos.push(Decoration.replace({ widget: new ListLeadWidget(w, inner) }).range(l.from, n.to + 1));
+              decos.push(Decoration.replace({ widget: new ListLeadWidget(w, inner) }).range(l.from, Math.min(markEnd, l.to)));
               decos.push(Decoration.line({ class: "cm-li", attributes: { style: `padding-left: ${w}em; text-indent: -${w}em` } }).range(l.from));
             } else {
-              decos.push(Decoration.replace({ widget: inner }).range(n.from, n.to));
+              decos.push(Decoration.replace({ widget: inner }).range(n.from, Math.min(n.to, l.to)));
             }
             return;
           }
           case "TaskMarker": {
+            const l = doc.lineAt(n.from);
             const checked = /x/i.test(doc.sliceString(n.from, n.to));
             if (checked) {
-              const l = doc.lineAt(n.from);
               if (n.to < l.to) decos.push(Decoration.mark({ class: "cm-task-done" }).range(n.to, l.to));
             }
             // 和前面的「- 」一起露出（ListMark 那里用的是同一段范围）
             const lead = n.node.parent?.parent?.getChild("ListMark")?.from ?? n.from;
-            if (!shows(lead, n.to + 1)) decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, n.from) }).range(n.from, n.to));
+            if (!shows(lead, Math.min(n.to + 1, l.to))) decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, n.from) }).range(n.from, n.to));
             return;
           }
           case "HorizontalRule":
@@ -531,8 +808,12 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             const label = doc.sliceString(marks[0].to, marks[1].from);
             if (name === "Image") {
               if (shows(n.from, n.to)) return;
-              const src = /^https?:/i.test(href) ? (o.library?null:Promise.resolve(href)) : o.imageURL(decodeSafe(href));
-              decos.push(Decoration.replace({ widget: new ImageWidget(href, label, src) }).range(n.from, n.to));
+              const isExt = /^https?:/i.test(href);
+              const decoded = isExt ? href : decodeSafe(href);
+              const src = isExt ? (o.library ? null : Promise.resolve(href)) : o.imageURL(decoded);
+              const key = isExt ? `ext:${href}` : (o.imageKey?.(decoded) ?? `local:${decoded}:${src ? "1" : "0"}`);
+              const spec = parseImageSpec(label);
+              decos.push(Decoration.replace({ widget: new ImageWidget(href, spec.alt, src, spec.width, spec.height, doc.sliceString(n.from, n.to), state.readOnly, key, o.onImageClick) }).range(n.from, n.to));
               return false;
             }
             decos.push(Decoration.mark({ class: "cm-link", attributes: { "data-href": href } }).range(marks[0].to, marks[1].from));
@@ -558,12 +839,17 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
     for (const m of text.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
       if (inCode(a)) continue;
-      const [raw, alias] = m[2].split("|", 2);
+      const pipe = m[2].indexOf("|");
+      const raw = pipe >= 0 ? m[2].slice(0, pipe) : m[2];
+      const alias = pipe >= 0 ? m[2].slice(pipe + 1) : undefined;
       const target = raw.split("#")[0].trim();
       const cursorIn = focused && state.selection.ranges.some((r) => r.from <= b && r.to >= a);
       if (m[1] && IMG_EXT.test(target)) {
         if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }
-        decos.push(Decoration.replace({ widget: new ImageWidget(target, alias ?? "", o.imageURL(target)) }).range(a, b));
+        const spec = parseImageSpec(alias ?? "");
+        const src = o.imageURL(target);
+        const key = o.imageKey?.(target) ?? `wiki:${target}:${src ? "1" : "0"}`;
+        decos.push(Decoration.replace({ widget: new ImageWidget(target, spec.alt, src, spec.width, spec.height, m[0], state.readOnly, key, o.onImageClick) }).range(a, b));
         continue;
       }
       if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }
@@ -578,17 +864,90 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-blockid" }).range(a, b));
       else decos.push(hidden.range(m[1] ? a - m[1].length : a, b));
     }
-    // <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
+    // 安全行内 HTML 渲染（跳过代码区与光标编辑区，避免嵌套重叠替换）
+    const htmlReplaced: [number, number][] = [];
+    const inHtmlReplaced = (a: number, b: number) => htmlReplaced.some(([x, y]) => a < y && b > x);
+    // 1. 单行 HTML 注释 <!-- ... -->
+    for (const m of text.matchAll(/<!--[^\n]*?-->/g)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b)) continue;
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-comment" }).range(a, b));
+      else { decos.push(hidden.range(a, b)); htmlReplaced.push([a, b]); }
+    }
+    // 2. 行内内联 <svg>…</svg>（独立成块的已由 blocks.ts 处理；此处兜底行内混排）
+    if (text.includes("<svg") || text.includes("<SVG")) {
+      for (const m of text.matchAll(/<svg\b[^\n]*?<\/svg>/gi)) {
+        const a = from + (m.index ?? 0), b = a + m[0].length;
+        if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+        const norm = normalizeSvgSource(m[0]);
+        if (!norm) continue;
+        decos.push(Decoration.replace({ widget: new InlineSvgSpanWidget(norm, extractSvgTitle(norm), o.onImageClick) }).range(a, b));
+        htmlReplaced.push([a, b]);
+      }
+    }
+    // 3. 行内 <img …>
+    if (text.includes("<img") || text.includes("<IMG")) {
+      for (const m of text.matchAll(/<img\b[^>]*?\/?>/gi)) {
+        const a = from + (m.index ?? 0), b = a + m[0].length;
+        if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+        const img = parseSafeImgTag(m[0]);
+        if (!img) continue;
+        const isExt = /^https?:/i.test(img.src);
+        const isDirect = /^data:|^blob:/i.test(img.src);
+        const decoded = isExt || isDirect ? img.src : decodeSafe(img.src);
+        const src = isDirect ? Promise.resolve(img.src) : isExt ? (o.library ? null : Promise.resolve(img.src)) : o.imageURL(decoded);
+        const key = isExt || isDirect ? `ext:${img.src}` : (o.imageKey?.(decoded) ?? `local:${decoded}:${src ? "1" : "0"}`);
+        decos.push(Decoration.replace({ widget: new ImageWidget(img.src, img.alt, src, img.width, img.height, m[0], state.readOnly, key, o.onImageClick) }).range(a, b));
+        htmlReplaced.push([a, b]);
+      }
+    }
+    // 4. <br> / <br/>
+    for (const m of text.matchAll(/<br\s*\/?>/gi)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+      decos.push(Decoration.replace({ widget: new BrWidget() }).range(a, b));
+      htmlReplaced.push([a, b]);
+    }
+    // 5. <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
     for (const m of text.matchAll(SPAN_RE)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
-      if (inCode(a) || shows(a, b)) continue;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
       const style = safeStyle(m[2]);
       if (!style) continue;
-      if (!m[3]) { decos.push(Decoration.replace({ widget: new StyledSpanWidget(style) }).range(a, b)); continue; }
+      if (!m[3]) {
+        decos.push(Decoration.replace({ widget: new StyledSpanWidget(style) }).range(a, b));
+        htmlReplaced.push([a, b]);
+        continue;
+      }
       const open = a + m[0].indexOf(">") + 1, close = open + m[3].length;
       decos.push(hidden.range(a, open));
       decos.push(Decoration.mark({ attributes: { style } }).range(open, close));
       decos.push(hidden.range(close, b));
+      htmlReplaced.push([a, open], [close, b]);
+    }
+    // 6. <a href="…">文字</a>：复用链接点击处理与协议校验
+    for (const m of text.matchAll(/<a\b([^>]*)>([^<\n]+?)<\/a\s*>/gi)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+      const anchor = parseSafeAnchorOpen(`<a${m[1]}>`);
+      if (!anchor) continue;
+      const open = a + m[0].indexOf(">") + 1, close = open + m[2].length;
+      decos.push(hidden.range(a, open));
+      decos.push(Decoration.mark({ class: "cm-link", attributes: { "data-href": anchor.href } }).range(open, close));
+      decos.push(hidden.range(close, b));
+      htmlReplaced.push([a, open], [close, b]);
+    }
+    // 7. 纯语义行内标签：<sup><sub><kbd><u><mark><del><ins><small><strong><b><em><i><s><code>
+    for (const m of text.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>([^<\n]+?)<\/\1\s*>/gi)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || inHtmlReplaced(a, b) || shows(a, b)) continue;
+      const tag = m[1].toLowerCase();
+      if (!SAFE_INLINE_TAGS.has(tag)) continue;
+      const open = a + m[0].indexOf(">") + 1, close = open + m[2].length;
+      decos.push(hidden.range(a, open));
+      decos.push(Decoration.mark({ class: `cm-html-${tag}` }).range(open, close));
+      decos.push(hidden.range(close, b));
+      htmlReplaced.push([a, open], [close, b]);
     }
     // ==高亮==
     for (const m of text.matchAll(/(==)(?=\S)([^=\n]+?)(?<=\S)==/g)) {
@@ -605,18 +964,28 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-math-src" }).range(a, b));
       else decos.push(Decoration.replace({ widget: new MathWidget(m[1]) }).range(a, b));
     }
-    // [^脚注] 引用和定义
-    const defs = footnoteDefs(doc.toString());
-    for (const m of text.matchAll(/\[\^([^\]\s]+)\](:)?/g)) {
-      const a = from + (m.index ?? 0), b = a + m[0].length;
-      if (inCode(a)) continue;
-      if (m[2]) {
-        const l = doc.lineAt(a);
-        if (l.from === a) { line(a, "cm-footnote-def"); decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b)); }
-        continue;
+    // [^脚注] 引用和定义（只在可见区出现 [^ 时读取按 Text 缓存的映射）
+    if (text.includes("[^")) {
+      const fnIdx = footnoteIndex(doc);
+      for (const m of text.matchAll(/\[\^([^\]\s]+)\](:)?/g)) {
+        const a = from + (m.index ?? 0), b = a + m[0].length;
+        if (inCode(a)) continue;
+        if (m[2]) {
+          const l = doc.lineAt(a);
+          if (l.from === a) {
+            line(a, "cm-footnote-def");
+            if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b));
+            else {
+              const defEnd = b < l.to && doc.sliceString(b, b + 1) === " " ? b + 1 : b;
+              decos.push(Decoration.replace({ widget: new FootnoteDefWidget(m[1], fnIdx.refs.get(m[1]) ?? null) }).range(a, defEnd));
+            }
+          }
+          continue;
+        }
+        const def = fnIdx.defs.get(m[1]);
+        if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
+        else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], def?.text ?? null, def?.pos ?? null) }).range(a, b));
       }
-      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
-      else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], defs.get(m[1]) ?? null) }).range(a, b));
     }
     // %%行内注释%%：不在编辑时隐藏
     for (const m of text.matchAll(/%%([^\n]*?)%%/g)) {
@@ -639,7 +1008,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (inCode(a) || !parseTaskLine(doc.lineAt(a).text)) continue;
       decos.push(Decoration.mark({ class: "cm-task-recur" }).range(a, b));
     }
-    for (const m of text.matchAll(/(^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
+    for (const m of text.matchAll(/(^|[\s(（，,。：；、！？「『【《])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
       const a = from + (m.index ?? 0) + m[1].length;
       if (inCode(a) || /^\d+$/.test(m[2])) continue;
       // 标题的 # 后面有空格，不会匹配到这里

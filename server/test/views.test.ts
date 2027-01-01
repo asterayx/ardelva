@@ -77,7 +77,8 @@ test('request-scoped readers keep enterprise row/field and source boundaries', a
   const reader = new ScopedReader();
   const rows = reader.view(tableViewSpec(t.id));
   assert.equal(rows.page?.total, 1);
-  assert.doesNotMatch(JSON.stringify(rows), /private|900/);
+  // \b：时间戳（mtime 等）里碰巧连着 900 不算泄漏，单独的金额 900 才算
+  assert.doesNotMatch(JSON.stringify(rows), /private|\b900\b/);
   assert.throws(() => reader.view(tableViewSpec('another-room')), ViewError);
   assert.throws(() => reader.view({ ...tableViewSpec(t.id), query: { kind: 'rows', columns: [t.columns[2].id] } }), ViewError);
   const chart = reader.view({ version: 1, source: { kind: 'table', tableId: t.id }, query: { kind: 'aggregate', groupBy: [{ columnId: name }], metrics: [{ id: 'sum', fn: 'sum', columnId: amount }] }, presentation: { kind: 'chart', chartType: 'bar' } });

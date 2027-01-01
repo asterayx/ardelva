@@ -1,6 +1,8 @@
-import { isDocument, inbox } from "../../../src/notes/documentBrief";
-import { afterImport, recent, autoArchive, useBriefs, briefKey, archive } from "../../lib/documentImports";
+import { isDocument, isInboxDir, importFolder } from "../../../src/notes/documentBrief";
+import { afterImport, recent, autoArchive, useBriefs, briefKey, archive, currentInbox } from "../../lib/documentImports";
+import {DirectoryBack,useDirectoryOrder} from "../Directory";
 import { compareTreeNodes, isReadme } from "../../lib/libraryOrder";
+import { LibraryMatches } from "./LibrarySearch";
 import { Fragment } from "react";
 import { showPersonal } from "../../lib/libraryNavigation";
 import type { ShareMeta, ShareOptions } from "../../../src/shareContent";
@@ -11,7 +13,8 @@ import { accountKey } from "../../lib/account";
 // 重命名、新建文件夹、移动、删除确认、回收站、笔记设置这些对话框由 TreeDialogs（侧栏里一直挂着）统一显示，
 // 笔记页的菜单和命令面板也通过 treeActions 打开同一套。新建页面发给笔记页（useNewPageRequest），那里有模板和类型。
 // 这个文件跟着侧栏一起加载，不要引入编辑器（CodeMirror）等大的模块。
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
@@ -24,12 +27,13 @@ import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useAgentRequest } from "../../lib/agentRequest";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
-import { Modal, toast, errorText, formatSize, useConfirm, useEscape } from "../common";
+import { Modal, toast, errorText, formatTime, formatSize, useConfirm, useEscape } from "../common";
 import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
 import { NoteSettingsModal, useNoteSettings } from "./Templates";
-import { documentsOnly, useSpecialFolders } from "./special";
+import { parseFrontmatterEntries, setFrontmatterEntries, splitFrontmatterBlock } from "../../../src/notes/properties";
+import { documentsOnly, inFolder, useSpecialFolders } from "./special";
 
 export interface TreeNode { name: string; path: string; dir: boolean; note?: NoteMeta; children: TreeNode[] }
 type Target = NoteMeta | string;
@@ -95,7 +99,10 @@ async function importDocs(dir: string, files: File[]) {
   if (importBusy()) return;
   useTreeUI.setState({notice:undefined});
   const root = !dir;
-  if (!dir) dir = `导入资料/${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 6)}`;
+  if (!dir) {
+    const paths = Object.values(useNotes.getState().notes).map((n) => n.path);
+    dir = importFolder(new Date(), (d) => paths.some((p) => p === d || p.startsWith(d + "/")));
+  }
   const results: (ImportResult & { name: string })[] = [];
   const errors: { name: string; error: string }[] = [];
   for (const [i, f] of files.entries()) {
@@ -112,7 +119,7 @@ async function importDocs(dir: string, files: File[]) {
         continue;
       }
       const direct = isDocument(f.name);
-      const r = await NotesAPI.importFile(f, direct && root ? inbox : dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }), direct);
+      const r = await NotesAPI.importFile(f, direct && root ? currentInbox() : dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }), direct);
       if (r.document) {
         useNotes.getState().apply([r.document]);
         afterImport(r.document,root,toast);
@@ -198,9 +205,11 @@ export function TreeDialogs() {
   const ui = useTreeUI();
   const notesMap = useNotes((s) => s.notes);
   const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  const special = useSpecialFolders();
   const [nset] = useNoteSettings();
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
+  const [dialogError, setDialogError] = useState<string | null>(null);
 
   // 删除：先确认
   useEffect(() => {
@@ -257,16 +266,29 @@ export function TreeDialogs() {
   }, [ui.error]);
 
   const dialog = ui.dialog;
-  const close = () => useTreeUI.setState({ dialog: null });
+  useEffect(() => { setDialogError(null); }, [dialog?.kind, dialog?.dir, dialog?.target]);
+  const close = () => { setDialogError(null); useTreeUI.setState({ dialog: null }); };
   const submit = async () => {
     if (!dialog || busy) return;
     const v = dialog.value.trim();
     if (!v) return;
     setBusy(true);
+    setDialogError(null);
     try {
       if (dialog.kind === "folder") {
         const p = normalizePath(dialog.dir ? `${dialog.dir}/${v}` : v);
         if (!p) throw new Error(t("文件夹名不合法"));
+        const low = p.toLowerCase();
+        const exists = notes.some((n) => !n.deleted && (
+          (n.kind === "dir" && n.path.toLowerCase() === low) ||
+          n.path.toLowerCase().startsWith(low + "/")
+        ));
+        if (exists) {
+          const msg = t("「{name}」已经存在", { name: v });
+          setDialogError(msg);
+          fail(new Error(msg));
+          return;
+        }
         await NotesAPI.mkdir(p);
       } else if (dialog.target) {
         const target = dialog.target;
@@ -275,22 +297,51 @@ export function TreeDialogs() {
         const ext = typeof target !== "string" && target.kind === "file" ? (from.match(/\.[^./]+$/)?.[0] ?? "") : "";
         const name = safeFileName(v.replace(/\.md$/i, ""));
         const to = (parentDir(from) ? parentDir(from) + "/" : "") + name + (isMd ? ".md" : ext && !name.toLowerCase().endsWith(ext) ? ext : "");
-        if (to !== from) await NotesAPI.move(typeof target === "string" ? { from: target } : { id: target.id }, to);
+        if (to !== from) {
+          await NotesAPI.move(typeof target === "string" ? { from: target } : { id: target.id }, to);
+          if (isMd && inFolder(from, special.templates)) {
+            const oldBase = baseName(from);
+            const newBase = baseName(to);
+            if (oldBase && newBase && oldBase !== newBase) {
+              try {
+                const latest = await NotesAPI.read(target.id);
+                const content = latest.content ?? "";
+                const fm = splitFrontmatterBlock(content);
+                if (fm) {
+                  const entries = parseFrontmatterEntries(fm.fm);
+                  let updated = false;
+                  const nextEntries = entries.map((entry) => {
+                    if (entry.kind === "prop" && entry.prop.key === "type" && typeof entry.prop.value === "string" && entry.prop.value.trim() === oldBase) {
+                      updated = true;
+                      return { kind: "prop" as const, prop: { ...entry.prop, value: newBase, raw: undefined } };
+                    }
+                    return entry;
+                  });
+                  if (updated) {
+                    const nextContent = setFrontmatterEntries(content, nextEntries);
+                    await NotesAPI.save({ id: latest.note.id, path: latest.note.path, baseRev: latest.note.rev, content: nextContent });
+                  }
+                }
+              } catch { /* 重命名已成功，type 同步失败不阻塞关闭 */ }
+            }
+          }
+        }
       }
       close();
-    } catch (e) { fail(e); } finally { setBusy(false); }
+    } catch (e) { setDialogError(errorText(e)); fail(e); } finally { setBusy(false); }
   };
 
   return <>
     {dialog && (
-      <Modal title={dialog.kind === "folder" ? t("新建文件夹") : t("重命名")} onClose={close} actions={<>
+      <Modal title={dialog.kind === "folder" ? (dialog.dir ? t("新建子文件夹") : t("新建文件夹")) : t("重命名")} onClose={close} actions={<>
         <button className="btn ghost" onClick={close}>{t("取消")}</button>
         <button className="btn primary" disabled={!dialog.value.trim() || busy} onClick={submit}>{dialog.kind === "rename" ? t("保存") : t("新建")}</button>
       </>}>
         {dialog.dir && <p className="page-sub" style={{ margin: "0 0 8px" }}>{t("位置：{path}", { path: dialog.dir })}</p>}
         <input className="input" autoFocus value={dialog.value} placeholder={dialog.kind === "folder" ? t("文件夹名") : t("标题")}
-          onChange={(e) => useTreeUI.setState({ dialog: { ...dialog, value: e.target.value } })}
+          onChange={(e) => { setDialogError(null); useTreeUI.setState({ dialog: { ...dialog, value: e.target.value } }); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
+        {dialogError && <p className="error-text" role="alert" style={{ margin: "8px 0 0" }}>{dialogError}</p>}
         {dialog.kind === "rename" && typeof dialog.target !== "string" && dialog.target?.kind === "md" && <p className="page-sub" style={{ margin: "8px 0 0" }}>{t("其他笔记里指向它的 [[链接]] 会自动更新。")}</p>}
       </Modal>
     )}
@@ -300,38 +351,35 @@ export function TreeDialogs() {
       onMove={(dir) => { const m = ui.moving!; useTreeUI.setState({ moving: null }); void treeActions.move(m, dir); }} />}
     {ui.trash && <TrashModal onClose={() => useTreeUI.setState({ trash: false })} onOpen={(nid) => navigate(`/notes/${nid}`)} />}
     {ui.settings && <NoteSettingsModal onClose={() => useTreeUI.setState({ settings: false })} />}
-    {ui.importing && (
+    {ui.importing && createPortal(
       <div className="float-tip" role="status">
         <Loader2 size={13} className="spin" /> {ui.importing.count > 1 ? `${ui.importing.index + 1}/${ui.importing.count} · ` : ""}
         {ui.importing.pct < 1 ? t("正在上传「{name}」{pct}%", { name: ui.importing.name, pct: Math.round(ui.importing.pct * 100) }) : t("正在导入「{name}」…", { name: ui.importing.name })}
-      </div>
+      </div>,
+      document.body,
     )}
-    {ui.notice && <div role="status" className="float-tip doc-notice">
+    {ui.notice && createPortal(<div role="status" className="float-tip doc-notice">
       <span>{t("已导入 {n} 个文件",{n:ui.notice.count})}</span>
       <button className="float-tip-action" onClick={treeActions.recent}>{t("查看结果")}</button>
       <button className="float-tip-action" onClick={()=>treeActions.importDocs()}>{t("继续导入")}</button>
-    </div>}
+    </div>, document.body)}
     {ui.organizer && <Suspense fallback={null}><DocumentOrganizer onClose={()=>useTreeUI.setState({organizer:false})}/></Suspense>}
     {ui.recent && <RecentDocuments onClose={()=>useTreeUI.setState({recent:false})} />}
     {ui.imported && <ImportResultModal r={ui.imported} onClose={() => useTreeUI.setState({ imported: null })} />}
-    {ui.error && <div className="float-tip error" role="alert" onClick={() => useTreeUI.setState({ error: null })}>{ui.error}</div>}
+    {ui.error && createPortal(<div className="float-tip error" role="alert" onClick={() => useTreeUI.setState({ error: null })}>{ui.error}</div>, document.body)}
     {confirm.node}
   </>;
 }
 
 function FolderAgent({ folder, onClose }: { folder: NoteMeta; onClose: () => void }) {
   const current = useNotes((s) => s.notes[folder.id]);
-  useEffect(() => {
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose]);
-  return <div className="folder-agent-host" role="region" aria-label={t("文件夹助理")}>
+  useEscape(onClose);
+  return createPortal(<div className="folder-agent-host" role="region" aria-label={t("文件夹助理")}>
     {!current || current.deleted ? <div className="folder-agent-scope"><p>{t("工作文件夹已不存在，请重新选择文件夹。")}</p><button className="btn" onClick={onClose}>{t("关闭")}</button></div> :
       <Suspense fallback={<div className="folder-agent-scope"><Loader2 className="spin" size={18} /><button className="btn ghost" onClick={onClose}>{t("关闭")}</button></div>}>
         <FolderAgentPanel key={current.id} subject={{ kind: "folder", id: current.id, path: current.path, title: baseName(current.path) }} selection="" onClose={onClose} />
       </Suspense>}
-  </div>;
+  </div>, document.body);
 }
 
 function RecentDocuments({onClose}:{onClose:()=>void}) {
@@ -344,17 +392,18 @@ function RecentDocuments({onClose}:{onClose:()=>void}) {
     <button className="btn primary" onClick={()=>{onClose();treeActions.importDocs();}}>{t("继续导入")}</button>
   </>}>
     <label><input type="checkbox" checked={enabled} onChange={e=>setEnabled(autoArchive(e.target.checked))}/> {t("自动生成摘要并归档新导入的 PDF 和演示文稿")}</label>
-    <p className="muted">{t("仅匹配已有目录。无法确定时保留在待整理，指定目录优先。")}</p>
+    <p className="muted">{t("仅匹配已有目录。无法确定时保留在「{dir}」，指定目录优先。", { dir: currentInbox() })}</p>
     {!items.length && <p>{t("此设备暂无导入记录")}</p>}
     {items.map(h=>{
       const n=notes[h.id], state=briefs[briefKey(n)];
       const dir=parentDir(n.path);
-      const target=h.movedRev===n.rev ? inbox : dir===inbox ? state?.data?.folder : undefined;
+      const inboxFolder = currentInbox();
+      const target=h.movedRev===n.rev ? inboxFolder : isInboxDir(dir) ? state?.data?.folder : undefined;
       return <div key={h.id} style={{paddingBlock:10,borderTop:"1px solid var(--hairline)",overflowWrap:"anywhere"}}>
         <button className="row-button" onClick={()=>{onClose();useSidebar.getState().setDrawer(false);navigate("/notes/"+n.id);}}>{baseName(n.path)}
           <div className="muted">{dir} {state?.busy?t("正在分析文档…"):state?.error}</div>
         </button>
-        {target && <button className="btn ghost" onClick={()=>void archive(n,target).catch(fail)}>{target===inbox?t("撤销归档"):t("归档至「{dir}」",{dir:target})}</button>}
+        {target && <button className="btn ghost" onClick={()=>void archive(n,target).catch(fail)}>{isInboxDir(target)?t("撤销归档"):t("归档至「{dir}」",{dir:target})}</button>}
         <button className="btn ghost" onClick={()=>{onClose();treeActions.moveTo(n);}}>{t("移动到…")}</button>
       </div>;
     })}
@@ -466,7 +515,7 @@ function useOpenDirs(): [Set<string>, (p: string) => void] {
     return () => window.removeEventListener(OPEN_EVENT, reload);
   }, []);
   return [s, (p) => {
-    const n = new Set(s);
+    const n = readOpen();
     if (n.has(p)) n.delete(p); else n.add(p);
     saveOpen(n);
   }];
@@ -497,6 +546,7 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
   const notes = useMemo(() => documentsOnly(Object.values(notesMap), special), [notesMap, special]);
   const tree = useMemo(() => buildTree(notes), [notes]);
   const filter = query.trim().toLowerCase();
+  const [rootOver, setRootOver] = useState(false);
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
 
   // Only an explicit breadcrumb reveal overrides a manually closed folder.
@@ -506,46 +556,90 @@ export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?
   };
 
   return (
-    <div className="side-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
+    <div
+      className={`side-tree${rootOver ? " drop-root" : ""}`}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("application/x-note")) return;
+        e.preventDefault();
+        setRootOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRootOver(false);
+      }}
+      onDrop={(e) => {
+        setRootOver(false);
+        onDropTo(e, "", notes, treeActions.move);
+      }}
+    >
       {!loaded && !loadError && <div className="side-empty">{t("正在加载…")}</div>}
       {loadError && <div className="side-empty">{loadError}</div>}
-      {loaded && notes.length === 0 && <div className="side-empty">{t("笔记库还是空的。")}</div>}
+      {loaded && !filter && notes.length === 0 && <div className="side-empty">{t("笔记库还是空的。")}</div>}
       {!filter && <NewPageSuggestions onOpen={open} />}
       <TreeView node={tree} depth={0} activeId={activeId} filter={filter} notes={notes} onOpen={open} />
+      {rootOver && <div className="tree-root-drop">{t("松开以移动到根目录")}</div>}
+      {filter && <LibraryMatches query={filter} noNotes={loaded && !loadError && !tree.children.some(c => matches(c, filter))} />}
     </div>
   );
 }
 
-/// 移动端首页另有「未归档」分组展示根目录文件，这里列 README.md 和文件夹。
-/// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
-export function HomeTree({ notes }: { notes: NoteMeta[] }) {
-  const tree = useMemo(() => buildTree(notes), [notes]);
+export function HomeTree({ notes,compact=false }: { notes: NoteMeta[];compact?:boolean }) {
+  const [folder,go]=useState("");
+  const {compare,header}=useDirectoryOrder();
+  const tree = useMemo(() => buildTree(notes.filter(n=>!n.deleted)), [notes]);
+  let current=tree;
+  for (const part of folder.split("/").filter(Boolean)) {
+    const next=current.children.find(c=>c.dir && c.name===part);
+    if (!next) break;
+    current=next;
+  }
+  const order = useCallback((a: TreeNode, b: TreeNode) => compare(
+    { name: a.name, dir: a.dir, mtime: a.note?.mtime ?? 0, size: a.note?.size ?? 0 },
+    { name: b.name, dir: b.dir, mtime: b.note?.mtime ?? 0, size: b.note?.size ?? 0 },
+  ), [compare]);
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
-  const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);
+  const open = useCallback((n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`), []);
   return (
-    <div className="home-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
-      <NewPageSuggestions onOpen={open} />
-      <TreeView node={tree} depth={0} groupLooseFiles filter="" notes={notes} onOpen={open} />
+    <div className="home-tree file-directory" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, current.path, notes, treeActions.move)}>
+      {!current.path && <NewPageSuggestions onOpen={open} />}
+      <DirectoryBack path={current.path} go={go}/>
+      {header()}
+      <TreeView key={current.path} enter={go} order={order} node={current} depth={0} groupLooseFiles={compact&&!current.path} filter="" notes={notes} onOpen={open} />
     </div>
   );
+}
+
+function FileDetails({node}:{node:TreeNode}){
+  if(node.dir && !node.note?.mtime) return null;
+  return <><span className="file-date">{node.note?.mtime?formatTime(node.note.mtime):"—"}</span>
+    <span className="file-size">{node.dir || !node.note?null:formatSize(node.note.size)}</span></>;
 }
 
 export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}){
   const node=useMemo(()=>buildTree(notes),[notes]);
-  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} filter="" onOpen={n=>{
+  const open=useCallback((n:NoteMeta)=>{
     useSidebar.getState().setDrawer(false);
     navigate("/notes/"+n.id);
-  }}/>;
+  },[]);
+  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} filter="" onOpen={open}/>;
 }
 
-type TreeProps = { groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
+type TreeProps = { order?:(a:TreeNode,b:TreeNode)=>number; enter?:(folder:string)=>void; groupLooseFiles?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {
-  const [openSet, toggle] = useOpenDirs();
+  const [openDirs, toggle] = useOpenDirs();
+  return <TreeLevel {...p} openDirs={openDirs} toggle={toggle} />;
+}
+
+type TreeLevelProps = TreeProps & { openDirs: Set<string>; toggle: (p: string) => void };
+
+function TreeLevel(p: TreeLevelProps) {
   const [page, setPage] = useState({ filter: "", limit: TREE_PAGE });
   const limit = p.filter === page.filter ? page.limit : TREE_PAGE;
-  const children = p.filter ? p.node.children.filter(c => matches(c, p.filter))
-    : p.depth===0 && p.groupLooseFiles ? p.node.children.filter(c=>c.dir || isReadme(c.name)) : p.node.children;
+  const children = useMemo(()=>{
+    const items = p.filter ? p.node.children.filter(c => matches(c, p.filter))
+      : p.depth===0 && p.groupLooseFiles ? p.node.children.filter(c=>c.dir || isReadme(c.name)) : p.node.children;
+    return p.order ? items.slice().sort(p.order) : items;
+  },[p.node,p.depth,p.filter,p.groupLooseFiles,p.order]);
   // 只渲染前几批，但筛选仍查全量。深链接和面包屑定位的目标即使在后面也要挂载。
   const active = useNotes(s => p.activeId ? s.notes[p.activeId]?.path.toLowerCase() : undefined);
   const visible = children.slice(0, limit);
@@ -556,14 +650,14 @@ function TreeView(p: TreeProps) {
     }
   }
   return <>
-    {visible.map(c => <TreeRow key={c.path} {...p} node={c} openDirs={openSet} toggle={toggle} />)}
+    {visible.map(c => <TreeRow key={c.path} {...p} node={c} />)}
     {visible.length < children.length && <button className="more-rows" onClick={() => setPage({ filter: p.filter, limit: limit + TREE_PAGE })}>
       {t("显示更多（剩余 {n} 项）", { n: children.length - visible.length })}
     </button>}
   </>;
 }
 
-function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => void }) {
+const TreeRow = memo(function TreeRow(p: TreeLevelProps) {
   const { node, depth } = p;
   // 这一页上有待确认的页面修改建议：名字后面一个小圆点
   const suggested = useSuggestions((s) => (node.note ? s.counts[node.note.id] ?? 0 : 0));
@@ -581,7 +675,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
     el.classList.add("flash");
     const timer = setTimeout(() => el.classList.remove("flash"), 1600);
     return () => clearTimeout(timer);
-  });
+  }, [reveal]);
   const active = !node.dir && node.note!.id === p.activeId;
   // 打开的笔记滚到看得见的地方
   useEffect(() => { if (active) rowRef.current?.scrollIntoView({ block: "nearest" }); }, [active]);
@@ -596,7 +690,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       cancelHold();
       held.current = false;
-      if (e.pointerType === "mouse" || !e.isPrimary || !e.currentTarget.closest(".notes-home") ||
+      if (e.pointerType === "mouse" || !e.isPrimary || !e.currentTarget.closest(".notes-home, .sidebar") ||
           (e.target as Element).closest(".row-menu")) return;
       hold.current = { x: e.clientX, y: e.clientY, timer: window.setTimeout(() => {
         held.current = true;
@@ -616,8 +710,12 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
         e.preventDefault();
       }
     },
+  };
+  // 键盘焦点和读屏放在名字上，不放整行：行里还有「更多」菜单按钮，按钮里不能再套按钮。
+  // 名字上按 Enter 等于点这一行（点击冒泡到行上）。
+  const nameProps = {
     tabIndex: 0, role: "button", "aria-label": node.name,
-    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown: (e: React.KeyboardEvent<HTMLSpanElement>) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -629,22 +727,32 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
     },
   };
   if (node.dir) {
+    const icons = <>
+      <ChevronRight size={13} className="chev" />
+      {node.note?.icon
+        ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
+        : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
+    </>;
     return (
       <div>
-        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...rowEvents} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
+        <div ref={rowRef} data-tree-key={"dir/"+node.path.toLowerCase()} {...rowEvents} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
-          onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+          onDragOver={(e) => { if (!e.dataTransfer.types.includes("application/x-note")) return; e.preventDefault(); e.stopPropagation(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
           onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
-          onClick={() => p.toggle(node.path.toLowerCase())}>
-          <ChevronRight size={13} className="chev" />
-          {node.note?.icon
-            ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
-            : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
-          <span className="name">{node.name}</span>
+          onClick={() => p.enter ? p.enter(node.path) : p.toggle(node.path.toLowerCase())}>
+          {p.enter ? (
+            <button type="button" className="folder-toggle" aria-expanded={isOpen}
+              aria-label={`${isOpen ? t("收起") : t("展开")} ${node.name}`}
+              onClick={e=>{ e.stopPropagation(); p.toggle(node.path.toLowerCase()); }}>
+              {icons}
+            </button>
+          ) : icons}
+          <span className="name" {...nameProps} aria-expanded={p.enter?undefined:isOpen}>{node.name}</span>
+          {p.enter && <FileDetails node={node}/>}
           <RowMenu open={menu} setOpen={setMenu} items={[
             { label: t("新建笔记"), icon: FilePlus, run: () => treeActions.newPage(node.path) },
-            { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder(node.path) },
+            { label: t("新建子文件夹"), icon: FolderPlus, run: () => treeActions.newFolder(node.path) },
             { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs(node.path) },
             { label: t("用 AI 整理"), icon: Sparkles, run: () => void treeActions.organizeFolder(node.path) },
             { label: t("重命名"), icon: Pencil, run: () => treeActions.rename(node.path) },
@@ -656,7 +764,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
         {isOpen && (
           // 左边一条细线把这个文件夹里的内容连起来，一眼看出哪些在里面
           <div className="tree-children" style={{ ["--guide" as string]: `${12 + depth * 14}px` }}>
-            <TreeView {...p} node={node} depth={depth + 1} />
+            <TreeLevel {...p} node={node} depth={depth + 1} />
           </div>
         )}
       </div>
@@ -667,13 +775,14 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
-    <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} aria-current={active?"page":undefined} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
+    <div ref={rowRef} data-tree-key={n.id} {...rowEvents} title={n.path} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
       <span className="chev-space" />
       {n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
-      <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
+      <span className="name" {...nameProps} aria-current={active?"page":undefined}>{n.kind === "md" ? baseName(n.path) : node.name}</span>
+      {p.enter && <FileDetails node={node}/>}
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
         ...(n.kind === "md" ? [
@@ -687,7 +796,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
       ]} />
     </div>
   );
-}
+});
 
 /// 记忆建议新建的页面（关于人、组织、项目的事实，知识库里还没有对应的页面）：放在文件树最上面，新建或忽略
 function NewPageSuggestions({ onOpen }: { onOpen: (noteId: string) => void }) {
@@ -745,7 +854,8 @@ export function RowMenu({ items, label, icon, ...ctl }: {
   const ref = useRef<HTMLDivElement>(null);
   useEscape(() => {
     setOpen(false);
-    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row");
+    // 长按打开的菜单关掉后焦点回到这一行（键盘焦点在行的名字上）
+    const row = ref.current?.closest<HTMLElement>(".notes-home .tree-row")?.querySelector<HTMLElement>(":scope > .name");
     (row ?? ref.current?.querySelector("button"))?.focus({ preventScroll: true });
   }, open);
   useEffect(() => {
@@ -774,7 +884,8 @@ export function RowMenu({ items, label, icon, ...ctl }: {
     }
     const below = bottom - at.bottom - 8, above = at.top - top - 8, need = menu.offsetHeight;
     if (need <= below) setPlace({ up: false });
-    else if (above > below) setPlace({ up: true, max: need > above ? above : undefined });
+    // 居中滚动后上下空间可能相差不到一个像素，舍入误差不应让菜单改为向上弹。
+    else if (above > below + 1) setPlace({ up: true, max: need > above ? above : undefined });
     else setPlace({ up: false, max: below });
   }, [open, items.length]);
   const Icon = icon ?? MoreHorizontal;

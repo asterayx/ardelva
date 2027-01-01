@@ -3,7 +3,7 @@
 .roster-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .roster-fields .field {margin:0;gap:6px}
 .roster-fields :is(.input,.select) {width:100%;height:40px;min-width:0}
-.roster-label {display:flex;justify-content:space-between;align-items:center;font-size:var(--fs-sm);margin:4px 0 -5px}
+.roster-label {display:flex;justify-content:space-between;align-items:center;font-size:var(--fs-sm);margin:4px 0 -6px}
 .roster-label span {font-variant-numeric:tabular-nums;color:var(--action)}
 .roster-list {border:1px solid var(--hairline);border-radius:var(--r-xl);overflow:hidden}
 .roster-list .input {border:0;border-bottom:1px solid var(--hairline);border-radius:0;height:40px;width:100%}
@@ -13,9 +13,9 @@
 .roster-options label+label {border-top:1px solid var(--hairline)}
 .roster-options label:has(:checked),.roster-options label:focus-within {background:var(--action-bg);color:var(--action)}
 .roster-options input {accent-color:var(--action);width:17px;height:17px;flex-shrink:0;margin:0}
-.roster-form small {color:var(--ink-3);line-height:1.55}
+.roster-form small {color:var(--ink-3);line-height:var(--lh-normal)}
 .modal-actions .btn.roster-delete {min-width:0;color:var(--danger);padding-inline:6px}
 .team-table .dt td>button.roster-edit {display:grid;place-items:center;padding:0;color:var(--action)}
-@media(max-width:360px){.roster-fields {grid-template-columns:minmax(0,1fr)}}
+@media(max-width:380px){.roster-fields {grid-template-columns:minmax(0,1fr)}}
 .roster-inherited {display:flex; flex-wrap:wrap; gap:6px; margin-top:6px}
 .roster-inherited .chip {white-space:normal; overflow-wrap:anywhere}

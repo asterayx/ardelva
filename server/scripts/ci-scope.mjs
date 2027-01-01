@@ -22,7 +22,7 @@ const siteOnly = path => path.startsWith('website/') || path==='server/test/prod
 // artifact for one selection can never stand in for a different selection.
 export const allGroups = [
   'core', 'api', 'site', 'embed', 'library', 'enterprise', 'organization',
-  'sharing', 'web', 'session', 'workflows', 'upgrade',
+  'sharing', 'team', 'web', 'session', 'workflows', 'tables', 'upgrade',
 ];
 // These components can use the UI build + login smoke test instead of the
 // self-host/Office core suite. Keep the feature-specific browser tests.
@@ -30,43 +30,60 @@ const focusedWeb = [
   [/^server\/test\/(chat-rows|delivery|device-assistant|demo-test-tokens)\.test\.ts$/, []],
   [/^server\/test\/assistant-retry\.mjs$/, ['workflows']],
   [/^server\/web\/ui\/DemoTokens\.tsx$/, ['session']],
-  [/^server\/web\/ui\/Memory\.tsx$/, ['embed','workflows']],
-  [/^server\/web\/(ui\/(AgentPanel|TableAgent|ComposerInput)\.tsx|lib\/(agentRequest|chatRows)\.ts)$/, ['embed','enterprise','workflows']],
-  [/^server\/web\/lib\/(delivery|outbox)\.ts$/, ['embed','session','workflows']],
+  [/^server\/web\/ui\/Memory\.tsx$/, ['embed','workflows','tables']],
+  [/^server\/web\/(ui\/(AgentPanel|TableAgent|ComposerInput)\.tsx|lib\/(agentRequest|chatRows)\.ts)$/, ['embed','enterprise','workflows','tables']],
+  [/^server\/web\/lib\/(delivery|outbox)\.ts$/, ['embed','session','workflows','tables']],
 ];
 const byPath = [
   // Exercise the PR orchestration with one real matrix cell. Changes to the
   // shared runner, dependencies or deployment workflow still get a full PR.
   [/^\.github\/workflows\/server\.yml$/, []],
   [/^server\/src\/(memory|rag|attach|export|tools)\//, ['api','enterprise','web','upgrade']],
-  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','upgrade']],
-  [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','upgrade']],
-  [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','upgrade']],
+  [/^server\/src\/(org\/(knowledge\w*|answerStream|directory\w*|discussion|example|folderIndex|roster|shardCoordinator|showcase|vocabulary)|tables\/(cells|csv|formula|importPlan|presentation))\.ts$/, ['api','enterprise','organization','sharing','workflows','tables','upgrade']],
+  [/^server\/src\/(notes\/(?!index\.ts$|http\.ts$|manifest\.ts$|merge\.ts$)|views\/)/, ['api','embed','library','enterprise','sharing','web','workflows','tables','upgrade']],
+  [/^server\/src\/(calendar|meetings|mail)\//, ['api','workflows','tables','upgrade']],
   [/^server\/web\/embed\//, ['embed']],
   // The enterprise suite exercises two accounts against the device library.
   // personalSync also handles publishing links and sending meeting inputs.
-  [/^server\/web\/lib\/personalSync\.ts$/, ['embed','library','enterprise','sharing','web','workflows']],
-  [/^server\/web\/lib\/(device\.ts|deviceService\.js|replicaNotes\.ts|sqlitePages\.ts|sqliteBrowser\.js)$/, ['embed','library','enterprise','web','workflows']],
+  [/^server\/web\/lib\/personalSync\.ts$/, ['embed','library','enterprise','sharing','web','workflows','tables']],
+  [/^server\/web\/lib\/(device\.ts|deviceService\.js|replicaNotes\.ts|sqlitePages\.ts|sqliteBrowser\.js)$/, ['embed','library','enterprise','web','workflows','tables']],
   [/^server\/web\/ui\/notes\/(ReplicaStatus|RecoveryDialog)\.tsx$/, ['embed','library','web']],
   [/^server\/web\/(lib\/links\.ts|ui\/(LinkSharing|TableLinks)\.tsx)$/, ['embed','sharing','web']],
   [/^server\/web\/(markdown\/|lib\/tools\.ts$|ui\/(Conversations|Chat|HtmlPreview|BrandLinkHost|AnswerReader)\.tsx$)/, ['embed','web','sharing','enterprise']],
-  [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows']],
-  [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed']],
-  [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','enterprise']],
-  [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','enterprise']],
-  [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','enterprise']],
+  [/^server\/web\/ui\/(notes\/|Notes\.tsx$|PrintNote\.tsx$)/, ['library','embed','web','sharing','workflows','tables']],
+  // 知识库侧栏的文件树、文档附件（document-attachments 在 library 组）
+  [/^server\/web\/ui\/Enterprise\.tsx$/, ['organization','enterprise','sharing','embed','library']],
+  [/^server\/web\/ui\/(Team\w*|Org|Enterprise|MemberTree|RosterEditor)\.tsx$/, ['organization','enterprise','sharing','embed','team']],
+  [/^server\/web\/ui\/(Settings|Sidebar|MobileTabs|MobileMenu)\.tsx$/, ['session','web','embed','workflows','tables','enterprise']],
+  [/^server\/web\/ui\/BrandSettings\.tsx$/, ['web','embed','workflows','tables','enterprise','sharing']], // brand-* 在 sharing 组
+  [/^server\/web\/(ui\/CallService\.tsx|lib\/livekitPaste\.ts)$/, ['organization','embed']],
+  [/^server\/web\/ui\/(\w+Settings|ConfigEditors)\.tsx$/, ['web','embed','workflows','tables','enterprise']],
+  [/^server\/web\/ui\/(Knowledge\w*|Tasks|Plan\w*|Calendar|Voice)\.tsx$/, ['web','embed','workflows','tables','enterprise']],
   [/^server\/test\/(web-matrix|preview-png)\.mjs$/, ['web']],
-  [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test)\.mjs$/, []],
+  [/^server\/test\/(demo-sso|deployment-check|domains|team-company|web-boundaries\.test|offline-cold-start)\.mjs$/, []],
   [/^server\/test\/(enterprise|enterprise-web|rag-web|directory-edit|device-library|local-chat-note|inspiration)\.mjs$/, ['enterprise']],
   [/^server\/test\/(org-example|org-web-e2e)\.mjs$/, ['organization']],
-  [/^server\/test\/(e2e|auth-e2e|org-e2e|links-e2e|link-access|spaces-e2e|team-crm)\.mjs$/, ['api']],
+  [/^server\/src\/(im|rtc)\//, ['api','organization','team','upgrade']],
+  [/^server\/web\/lib\/(im|orgSync|huddle|callAudio)\.ts$/, ['organization','sharing','team']],
+  [/^server\/web\/ui\/Huddle\.tsx$/, ['organization','sharing','team']],
+  [/^server\/test\/(e2e|auth-e2e|org-e2e|im-e2e|links-e2e|link-access|spaces-e2e|team-crm)\.mjs$/, ['api']],
   [/^server\/test\/upgrade\.mjs$/, ['upgrade']],
   [/^server\/test\/web-session\.mjs$/, ['session']],
   [/^server\/test\/library-startup\.mjs$/, ['library','web']],
-  [/^server\/test\/(folder-ui-e2e|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
+  [/^server\/test\/(folder-ui-e2e|first-sync-files-later|large-attachment-remote|local-folder|personal-storage-audit|ssot-recovery|recovery-e2e)\.mjs$/, ['library']],
   [/^server\/test\/web-(meeting|concurrency|workflows)\.mjs$/, ['workflows']],
   [/^server\/test\/(embed-e2e|screens-e2e)\.mjs$/, ['embed']],
   [/^server\/test\/(team-web|links-web)\.mjs$/, ['sharing']],
+  [/^server\/test\/(document-attachments|drop-attachments|note-attachments-web|library-templates|copy-children|document-preview)\.mjs$/, ['library']],
+  [/^server\/test\/(team-document-menu|team-facts-web|brand-default|brand-starter-web|app-sharing-e2e)\.mjs$/, ['sharing']],
+  [/^server\/test\/(im-web-e2e|team-chat-ux-e2e|native-huddle-e2e|call-notes-e2e)\.mjs$/, ['team']],
+  [/^server\/test\/(mobile-navigation|app-settings-e2e|browser-fullscreen|chat-e2e|chat-files-pane-e2e|web-english|web-a11y|android-shell-web)\.mjs$/, ['web']],
+  [/^server\/test\/(demo-review-web|plan-web|plan-mail|web-campaigns|web-vocabulary|mcp-settings-e2e)\.mjs$/, ['workflows']],
+  [/^server\/test\/(web-grid|light-apps-e2e|app-cases-e2e|table-activity-e2e|tables-p[1-6]-e2e|tables-pin-e2e|team-sheet-constraints-web)\.mjs$/, ['tables']],
+  [/^server\/test\/compose-embed\.mjs$/, ['embed']],
+  [/^server\/test\/(fact-clock|rag-index-workerd)\.mjs$/, ['api']],
+  // 截图对比工具只在 .github/workflows/visual.yml 里跑
+  [/^server\/(test\/(web-visual|plan-visual|visual-diff)\.mjs|scripts\/visual-compare\.sh)$/, []],
   [/^server\/test\/[^/]+\.test\.ts$/, []], // npm test includes all these files
   [/^server\/web\/symbol\.svg$/, ['site']],
 ];
@@ -110,7 +127,7 @@ export function groupsFor(mode) {
 
 export function checkScope(paths,commandGroups=null) {
   const groups = new Set(['core']);
-  let webOnly = true, hasFeature = false, ui = false, matched = false, site = false;
+  let webOnly = true, hasFeature = false, ui = false, matched = false, site = false, layout = false;
   for (const path of paths) {
     if (policy(path)) continue;
     if (siteOnly(path)) { site=true; continue; }
@@ -119,7 +136,8 @@ export function checkScope(paths,commandGroups=null) {
       continue;
     }
     if (/^server\/src\/(memory\/(db|routes|http)|rag\/shardState)\.ts$/.test(path)) return 'full';
-    if (presentation(path)) { ui = true; continue; }
+    // 样式改动也跑断言排版的浏览器测试（web：多端渲染、手机导航、全屏；library：文件树缩进、附件）
+    if (presentation(path)) { ui = true; layout ||= /\.css$/.test(path); if (/\/(team|huddle)\w*\.css$/.test(path)) groups.add('team'); continue; }
     const web = focusedWeb.find(([re])=>re.test(path));
     const rule = web ?? byPath.find(([re])=>re.test(path));
     if (rule) {
@@ -145,7 +163,7 @@ export function checkScope(paths,commandGroups=null) {
   }
   if (!matched && !ui && site) return 'site';
   if (!matched && !site) {
-    if (ui) return 'ui';
+    if (ui) return layout ? selected(new Set(['library','web','ui',...(groups.has('team') ? ['team'] : [])])) : 'ui';
     return paths.length && paths.every(p=>policy(p)||documentation(p)) ? 'policy' : 'full';
   }
   if (site) groups.add('site');
@@ -153,6 +171,7 @@ export function checkScope(paths,commandGroups=null) {
     groups.delete('core');
     groups.add('ui');
   } else if (ui) groups.add('sharing'); // retain the UI smoke test for mixed changes
+  if (layout) { groups.add('library'); groups.add('web'); }
   return selected(groups);
 }
 export function releaseScope(paths,{forceFull=false,publish=false,scheduled=false,unknown=false,checkOnly=false}={}) {
@@ -200,6 +219,11 @@ export async function reusable(tree,mode,{request=api,repository=process.env.GIT
   }
   return false;
 }
+// 正式发布：demo → master 的发布 PR 已经对合并后的代码树跑过全部检查。合并后推送到 master、手动发布时，
+// 同一棵树不再重跑（reusable 核对仓库、代码树、工作流和成功的汇总任务）；树不同、记录缺失或过期时照常全测。
+// 每晚的全量检查和其他分支不复用。
+export const releaseReuse=({event,ref,forceFull})=>
+  (event==='push'||event==='workflow_dispatch') && ref==='refs/heads/master' && String(forceFull)!=='true';
 function prMode(base,paths) {
   return checkScope(paths,paths.includes(commands) ? commandDiff(base) : null);
 }
@@ -243,6 +267,13 @@ async function main() {
       plan={mode:event.pull_request.base.ref==='demo'?prMode(base,paths):'full',publish:false};
     } else plan={mode:'full',publish:false};
     reason=process.env.GITHUB_EVENT_NAME==='pull_request'?'PR changed-file classification':'Full verification for '+process.env.GITHUB_EVENT_NAME;
+    plan.reused=false;
+    if(process.env.GH_TOKEN && releaseReuse({event:process.env.GITHUB_EVENT_NAME,ref:process.env.GITHUB_REF,forceFull:process.env.FORCE_FULL})) {
+      try {
+        plan.reused=await reusable(tree,'full');
+        if(plan.reused)reason='Same tree already passed full verification';
+      } catch { reason+='; verification evidence unavailable, running checks'; }
+    }
   } else {
     const scheduled=process.env.GITHUB_EVENT_NAME==='schedule';
     let unknown=false;

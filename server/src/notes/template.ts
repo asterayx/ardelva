@@ -67,10 +67,21 @@ export function noteSettings(s: {
 }
 
 /// 某个时区里此刻的本地时间
+const fmtCache = new Map<string, Intl.DateTimeFormat>();
+function dateTimeFormat(tz: string): Intl.DateTimeFormat {
+  let fmt = fmtCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    if (fmtCache.size >= 64) fmtCache.clear();
+    fmtCache.set(tz, fmt);
+  }
+  return fmt;
+}
+
 export function nowParts(tz: string, now = new Date()): DateParts {
   let p: Record<string, string>;
   try {
-    p = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+    p = dateTimeFormat(tz)
       .formatToParts(now).reduce<Record<string, string>>((o, x) => ((o[x.type] = x.value), o), {});
   } catch {
     return nowParts("UTC", now);
@@ -279,7 +290,7 @@ tags: [会议]
 
 ## 待办
 
-- [ ]
+- [ ] 
 `,
   },
   {
@@ -342,7 +353,7 @@ view: list
 
 ## 没解决的问题
 
-- [ ]
+- [ ] 
 
 \`\`\`tasks
 not done
@@ -392,7 +403,7 @@ tags: [项目]
 
 ## 任务
 
-- [ ]
+- [ ] 
 
 > 其他页面里提到这个项目的待办（写成 - [ ] 某事 [[{{title}}]]）：
 
@@ -475,7 +486,7 @@ tags: [回顾]
 
 ## 下一步
 
-- [ ]
+- [ ] 
 
 ---
 
@@ -580,7 +591,7 @@ tags: [meeting]
 
 ## Action items
 
-- [ ]
+- [ ] 
 `,
   },
   {
@@ -643,7 +654,7 @@ view: list
 
 ## Open issues
 
-- [ ]
+- [ ] 
 
 \`\`\`tasks
 not done
@@ -693,7 +704,7 @@ tags: [project]
 
 ## Tasks
 
-- [ ]
+- [ ] 
 
 > Tasks elsewhere that mention this project (write them as - [ ] something [[{{title}}]]):
 
@@ -776,7 +787,7 @@ tags: [review]
 
 ## Next steps
 
-- [ ]
+- [ ] 
 
 ---
 

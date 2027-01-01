@@ -3,10 +3,10 @@ import {Planner} from "./Planner";
 // 今天：左边是今天和之后 7 天的日程（会议点「记笔记」开始会议记录，「临时会议」不在日历里），右边是已过期、今天、明天的待办和今天完成的；
 // 日历：周 / 日视图（Calendar.tsx）；待办和邮件分别按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总。
 // 待办和日程以前在笔记页侧栏，现在都在这里；笔记里的 ```tasks / ```calendar 查询块照旧。
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUp, CalendarDays, CircleCheck, ChevronRight, ExternalLink, Mail, ListTodo, Loader2, Sparkles, Sun } from "lucide-react";
-import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
+import { GROUP_LABEL, compareTasks, stripInternalTaskTokens, taskGroup, type TaskGroup } from "../../src/notes/todo";
 import { plainTask, useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
 import { TaskRow, TodoPanel, TodoRetry, taskKey, useTaskKeys } from "./notes/Todos";
@@ -99,7 +99,7 @@ function PlanInput() {
   );
 }
 
-/// 今天：左边今天的时间网格（可以把右边的待办拖进去排时间）和之后几天的日程，右边近期待办（参考 Sunsama、Notion Calendar）
+/// 今天：左边今天的时间网格和之后几天的日程，右边近期待办（参考 Sunsama、Notion Calendar）
 function PlanToday() {
   const [, navigate] = useLocation();
   return (
@@ -110,8 +110,11 @@ function PlanToday() {
         <AgendaPanel skipToday />
       </section>
       <section className="plan-col">
-        <h2 className="plan-h">{t("待办")}<Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link></h2>
-        <Planner open={task=>openTask(navigate,task)}/>
+        <div className="plan-todo-head">
+          <h2 className="plan-h">{t("待办")}</h2>
+          <Planner open={task=>openTask(navigate,task)}/>
+          <Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link>
+        </div>
         <SoonTodos onOpen={(task) => openTask(navigate, task)} />
       </section>
     </div>
@@ -142,7 +145,7 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   const section = (k: string, label: string, list: TaskItem[]) => (
     <div key={k} className={`todo-group ${k}`}>
       <div className="todo-group-head"><span>{label}</span><small>{list.length}</small></div>
-      {list.map((task) => <TaskRow key={taskKey(task)} t={task} today={today} onOpen={onOpen} selected={keys.sel === taskKey(task)} onSelect={() => keys.setSel(taskKey(task))} />)}
+      {list.map((task) => <TaskRow key={taskKey(task)} t={task} today={today} onOpen={onOpen} selected={keys.sel === taskKey(task)} onSelect={keys.setSel} onToggle={keys.sel === taskKey(task) ? keys.advance : undefined} />)}
     </div>
   );
   return (
@@ -158,24 +161,36 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
       {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
       {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}
       {groups.size > 0 && later > 0 && <p className="todo-hidden">{t("之后还有 {n} 条", { n: later })}</p>}
-      <p className="todo-keys desktop-only">{t("↑↓ 选择 · X 完成 · T 今天 · M 明天 · 回车打开 · 拖到左边排时间")}</p>
+      <p className="todo-keys desktop-only">{t("↑↓ 选择 · X 完成 · T 今天 · M 明天 · 回车打开")}</p>
     </div>
   );
 }
 
 function PlanTodo({mail}: {mail:boolean}) {
   const [, navigate] = useLocation();
+  const hostRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(() => matchMedia("(min-width: 960px)").matches);
   const [task, select] = useState<TaskItem>();
   useEffect(() => {
-    const media = matchMedia("(min-width: 960px)");
-    const changed = () => setWide(media.matches);
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
+    const el = hostRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      const media = matchMedia("(min-width: 960px)");
+      const changed = () => setWide(media.matches);
+      media.addEventListener("change", changed);
+      return () => media.removeEventListener("change", changed);
+    }
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 0) setWide(w >= 760);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
-  const open = (item: TaskItem) => openTask(navigate, item);
+  const open = useCallback((item: TaskItem) => openTask(navigate, item),[navigate]);
   return (
-    <div className={wide && task ? "plan-split" : "plan-single"}>
+    <div ref={hostRef} className={wide && task ? "plan-split" : "plan-single"}>
       <TodoPanel mail={mail} onSelection={wide ? select : undefined} onOpen={wide ? select : open} />
       {wide && task && <PlanDetail task={task} open={open} />}
     </div>
@@ -218,7 +233,7 @@ function PlanDetail({task, open}: {task: TaskItem; open: (task:TaskItem)=>void})
       {selection && <h2>{selection}</h2>}
       {!note && loaded ? <p className="muted">{t("邮件详情已删除或不可用")}</p>
         : !note || body?.id !== note.id ? <Loader2 className="spin" size={16}/>
-        : body.error ? <p role="alert">{body.error}</p> : <Markdown text={body.text}/>}
+        : body.error ? <p role="alert">{body.error}</p> : <Markdown text={stripInternalTaskTokens(body.text)}/>}
     </div>
     {assistant && note && <AgentPanel key={taskKey(task)+":"+note.id}
       subject={{kind:"note",id:note.id,path:note.path,title:baseName(note.path)}}
