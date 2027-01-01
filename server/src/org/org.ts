@@ -54,11 +54,12 @@ import type { Env, Provider, UserConfig } from "../types";
 import { emptyConfig } from "../types";
 import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from "../configsync";
 import { OrgIdentity, IdentityError } from "./identity";
+import { customServiceNames, communityDefaults, inheritedID, initialModes, updateModes } from "./community";
 import { knowledgeAdmin, reservedName, seedKnowledge } from "./knowledgeOrg";
 import { SecretBox } from "../secure";
 import { randomToken, sha256 } from "../oidc";
 import {
-  canInviteAs, emptyOrgConfig, isAdmin, KNOWLEDGE_ID, KNOWLEDGE_NAME, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
+  canInviteAs, emptyOrgConfig, isAdmin, KNOWLEDGE_ID, KNOWLEDGE_NAME, COMMUNITY_NAME, type CommunityModes, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
   type AuditEntry, type OrgConfig, type OrgGroup, type OrgInfo, type OrgInvite, type OrgInviteLink, type OrgMember,
   type OrgOverlayEntry, type OrgPolicies, type OrgRole, type UsageReport,
 } from "./model";
@@ -208,7 +209,34 @@ export class Org extends DurableObject<Env> {
   private get name() { return this.kv("name") ?? ""; }
   private get isDefault() { return this.kv("isDefault") === "1"; }
 
+  private community?: ReturnType<typeof communityDefaults>;
+
+  private modes(): CommunityModes {
+    return JSON.parse(this.kv("community.modes")!);
+  }
+
+  // The VPS host invokes this after committing a deployment default. A Worker
+  // with new bindings also rebuilds its effective routes on initialization.
+  refreshDefaults() {
+    if (this.id !== KNOWLEDGE_ID) return;
+    const previous=this.kv("community.defaults");
+    const next=communityDefaults(this.env,previous ?? undefined);
+    this.community=next;
+    this.ctx.storage.transactionSync(()=>{
+      if (this.name===KNOWLEDGE_NAME) this.setKV("name",COMMUNITY_NAME);
+      if (!this.kv("community.modes"))
+        this.setKV("community.modes", JSON.stringify(initialModes(this.storedConfig())));
+      if (previous!==next.stamp) {
+        this.setKV("community.defaults",next.stamp);
+        if (previous) this.setKV("configRev",String(Number(this.kv("configRev") ?? 0)+1));
+      }
+      this.index?.configure();
+    });
+    if (this.index) this.ctx.waitUntil(this.scheduleMaintenance());
+  }
+
   private initKnowledge() {
+    if (this.id===KNOWLEDGE_ID) this.refreshDefaults();
     this.index ??= new KnowledgeIndex(this.ctx.storage,
       () => retrievalService(this.asUserConfig(this.config()), "embedding"), k => this.readSecret(k));
   }
@@ -223,8 +251,8 @@ export class Org extends DurableObject<Env> {
     return {
       // 私有化部署的默认组织：默认只能用组织配置的服务（数据只发到组织指定的服务）
       membersOwnProviders: p.membersOwnProviders ?? (this.isDefault ? "off" : "on"),
-      teamPersonalApi: p.teamPersonalApi ?? (this.id === KNOWLEDGE_ID ? "off" : "on"),
-      teamApiPriority: p.teamApiPriority ?? (this.id === KNOWLEDGE_ID ? "organization" : "personal"),
+      teamPersonalApi: this.id === KNOWLEDGE_ID ? "off" : p.teamPersonalApi ?? "on",
+      teamApiPriority: this.id === KNOWLEDGE_ID ? "organization" : p.teamApiPriority ?? "personal",
       invite: p.invite ?? (this.id === KNOWLEDGE_ID ? "admins" : "members"),
       publicLinks: p.publicLinks ?? "off",
     };
@@ -236,7 +264,8 @@ export class Org extends DurableObject<Env> {
   }
 
   private config(managedPersonal = false): OrgConfig {
-    return orgRuntimeConfig(this.env, this.storedConfig(), managedPersonal && this.managesPersonal);
+    const stored=orgRuntimeConfig(this.env, this.storedConfig(), managedPersonal && this.managesPersonal);
+    return this.community ? this.community.resolve(stored,this.modes()) : stored;
   }
 
   // Retain blocked legacy entries for explicit removal and key cleanup.
@@ -279,6 +308,11 @@ export class Org extends DurableObject<Env> {
   // 同一密钥仅合并并发中的解密请求，完成后不缓存明文。
   private decrypting = new Map<string, Promise<string>>();
   private readSecret(key: string) {
+    if (this.community && inheritedID(key.split(".")[1] ?? "")) {
+      const value=this.community.credential(key,this.modes());
+      if (value===undefined) return Promise.reject(new HttpError("组织配置已更新，请刷新后重试",409));
+      return Promise.resolve(value);
+    }
     const existing = this.decrypting.get(key);
     if (existing) return existing;
     const row = this.sql.exec<{ value: string }>("SELECT value FROM secrets WHERE key = ?", key).toArray()[0];
@@ -633,10 +667,10 @@ export class Org extends DurableObject<Env> {
         if (this.id) return this.id === b.orgId && this.name === b.name && this.isDefault === !!b.isDefault
           ? json({ok:true}) : fail("组织已存在", 409);
         if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
-        if (b.orgId === KNOWLEDGE_ID && (b.isDefault || b.name !== KNOWLEDGE_NAME)) return fail("保留组织配置无效",403);
-        if (b.orgId === KNOWLEDGE_ID) this.initKnowledge();
+        if (b.orgId === KNOWLEDGE_ID && (b.isDefault || b.name !== COMMUNITY_NAME)) return fail("保留组织配置无效",403);
         this.setKV("id", b.orgId);
         this.setKV("name", String(b.name ?? "").slice(0, 80));
+        if (b.orgId === KNOWLEDGE_ID) this.initKnowledge();
         this.setKV("created", String(Date.now()));
         if (b.isDefault) this.setKV("isDefault", "1");
         this.setKV("reconciled", String(Date.now()));
@@ -2342,6 +2376,10 @@ export class Org extends DurableObject<Env> {
       const managedPersonal = this.managesPersonal;
       const state = () => ({
         managedPersonal,
+        community: this.community && {
+          modes:this.modes(), names:this.community.names, blocked:this.community.blocked,
+          custom:customServiceNames(orgRuntimeConfig(this.env,this.storedConfig())),
+        },
         internalAI: internalBases(this.env),
         blocked: (["providers","services"] as const).flatMap(coll =>
           this.storedConfig()[coll].filter(x => !orgAllows(this.env,coll,x,managedPersonal)).map(x => coll+"."+x.id)),
@@ -2353,7 +2391,8 @@ export class Org extends DurableObject<Env> {
       if (seg.length === 2 && seg[1] === "models" && m === "POST") {
         needAdmin();
         const { id, baseURL, baseRev } = body<{ id: string; baseURL: string; baseRev: number }>();
-        const p = this.config().providers.find(item => item.id === id);
+        // The catalog editor operates only on administrator-owned providers.
+        const p = orgRuntimeConfig(this.env,this.storedConfig(),managedPersonal).providers.find(item => item.id === id);
         if (!p || p.baseURL !== baseURL || baseRev !== Number(this.kv("configRev") ?? 0))
           return fail("组织配置已更新，请刷新后重试", 409);
         const key = await this.readSecret("provider." + p.id);
@@ -2379,7 +2418,7 @@ export class Org extends DurableObject<Env> {
       }
       if (seg.length === 2 && seg[1] === "ops" && m === "POST") {
         needAdmin();
-        const b = body<{ ops?: ConfigOp[]; secrets?: Record<string, string>; baseRev?: number }>();
+        const b = body<{ ops?: ConfigOp[]; secrets?: Record<string, string>; baseRev?: number; modes?:unknown }>();
         const rev = Number(this.kv("configRev") ?? 0);
         const setup = req.headers.get("x-org-setup") === "1" ? body<any>().setup : null;
         if(setup && (me.role!=="owner" || this.env.ORG_SINGLE !== "on" || rev!==0)) return fail("仅允许所有者首次初始化",403);
@@ -2390,9 +2429,12 @@ export class Org extends DurableObject<Env> {
         if (b.baseRev !== rev) return fail("组织配置已更新，请刷新后重试", 409);
         if (b.ops != null && (!Array.isArray(b.ops) || b.ops.some(o => o?.op === "settings"))) return fail("未知的操作");
         if (b.secrets != null && (typeof b.secrets !== "object" || Array.isArray(b.secrets))) return fail("组织密钥无效");
+        const modes = b.modes!==undefined && this.community ? updateModes(this.modes(),b.modes) : undefined;
+        if (b.modes!==undefined && !modes) return fail("无效请求",400);
         const ops = b.ops ?? [];
         const before = this.storedConfig();
         for (const op of ops) {
+          if (this.community && op?.op==="put" && op.item && (inheritedID(String(op.item.id)) || op.item.serverDefault)) return fail("无效请求",400);
           if (op?.op === "put" && op.item && !orgAllows(this.env, op.coll, op.item,managedPersonal))
             return fail("组织库不允许使用此服务，请检查部署限制和服务类型", 403);
         }
@@ -2431,6 +2473,10 @@ export class Org extends DurableObject<Env> {
             for(const doc of setup.docs) this.spaces.run(actor,"POST",["spaces",common,"create"],{kind:doc.kind,title:doc.title,text:doc.text});
             this.audit(actor,"org.initialize",common);
           }
+          if (modes) {
+            this.setKV("community.modes",JSON.stringify(modes));
+            this.audit(actor,"policy.change",null,JSON.stringify(b.modes));
+          }
           this.setKV("config", JSON.stringify(next));
           for (const k of r.deletedSecrets) this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
           for (const [k, value] of sealed) {
@@ -2451,6 +2497,7 @@ export class Org extends DurableObject<Env> {
       needAdmin();
       const b = body<Partial<OrgPolicies>>();
       const cur = this.policies();
+      if (this.community && (b.teamPersonalApi==="on" || b.teamApiPriority==="personal")) return fail("无效请求",400);
       if ((b.teamPersonalApi !== undefined && !["on","off"].includes(b.teamPersonalApi)) ||
           (b.teamApiPriority !== undefined && !["personal","organization"].includes(b.teamApiPriority)))
         return fail("无效请求",400);

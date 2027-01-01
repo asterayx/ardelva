@@ -212,8 +212,24 @@ try {
   // The work account is verified in a separate popup. A personal token remains
   // the identity used for membership and for the read-only knowledge library.
   await page.goto(dev.base + "/settings#org");
-  await click("Ardelva Knowledge");
+  await click("Ardelva Community");
   await page.getByRole("dialog").getByRole("button",{name:"创建",exact:true}).click();
+  await tab("模型和服务");
+  const sources=page.locator("section").filter({has:page.getByRole("heading",{name:"社区服务来源"})}).last();
+  await sources.getByLabel("对话模型",{exact:true}).waitFor();
+  assert.deepEqual(await sources.locator("select").evaluateAll(xs=>xs.map(x=>x.value)),Array(6).fill("server"));
+  for (const [role,mode] of [["对话模型","custom"],["重排","off"]]) {
+    const saved=page.waitForResponse(r=>r.url().endsWith("/config/ops") && r.request().method()==="POST");
+    await sources.getByLabel(role,{exact:true}).selectOption(mode);
+    assert((await saved).ok());
+    await sources.locator("select:enabled").first().waitFor();
+  }
+  await page.reload();
+  await tab("模型和服务");
+  assert.equal(await sources.getByLabel("对话模型",{exact:true}).inputValue(),"custom");
+  assert.equal(await sources.getByLabel("重排",{exact:true}).inputValue(),"off");
+  assert.equal(await sources.getByLabel("向量化",{exact:true}).inputValue(),"server");
+  await tab("邀请");
   const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
   const google = page.locator("details").filter({has:page.locator("summary",{hasText:"Google Workspace"})});
   await google.locator("summary").click();
@@ -235,7 +251,7 @@ try {
   await member.getByPlaceholder("访问令牌").fill("member-token");
   await member.getByRole("button",{name:"进入",exact:true}).click();
   await member.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
-  assert.equal(await member.getByRole("button",{name:"Ardelva Knowledge"}).count(),0);
+  assert.equal(await member.getByRole("button",{name:"Ardelva Community"}).count(),0);
   await member.goto(invitation);
   const join = member.getByRole("button",{name:"加入",exact:true});
   const prompt=member.getByRole("dialog");
