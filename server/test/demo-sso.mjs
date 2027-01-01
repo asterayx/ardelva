@@ -334,7 +334,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     }
     for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
       [o+"/dashboard","GET"],[o+"/usage","GET"],[o+"/index-status","GET"],
-      [o+"/im/admin/channels","GET"],
+      [o+"/im/admin/channels","GET"],[o+"/contacts","POST"],
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
       [o+"/spaces","POST"],[root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
       ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
@@ -345,12 +345,18 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const membersNow=await owner(o+"/members");
     const visitorRow=membersNow.find(m=>m.userId===me.userId);
     assert.equal(visitorRow?.role,"member","Demo SSO 账号应以标准成员身份加入演示组织");
+    const contacts=await api(o+"/contacts");
+    assert.equal(contacts.status(),200);
+    assert.deepEqual(await contacts.json(),{policy:{directory:"all",directMessages:"allow",calls:"allow"},contacts:[],readOnly:true});
     await p.goto(base+"/team/"+encodeURIComponent(org.id)+"/contacts");
     const ownerId=membersNow.find(m=>m.role==="owner").userId;
     const ownerSeen=(await (await api(o+"/members")).json()).find(m=>m.userId===ownerId);
     const ownerName=ownerSeen.name||ownerSeen.email||ownerId;
     await p.getByPlaceholder("搜索同事、部门或助手").fill(ownerName);
-    await p.getByRole("button",{name:"发消息 "+ownerName,exact:true}).click();
+    await p.locator(".team-contacts .team-person").filter({hasText:ownerName}).first().click();
+    const peer=p.getByRole("dialog",{name:"成员名片"});
+    for(const name of ["语音通话","视频通话"])await peer.getByRole("button",{name,exact:true}).waitFor();
+    await peer.getByRole("button",{name:"发消息",exact:true}).click();
     const imComposer=p.locator(".team-composer textarea");
     await imComposer.waitFor();
     await imComposer.fill("Demo SSO 成员发送的实时消息");

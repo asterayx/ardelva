@@ -44,7 +44,10 @@ function ensureCatalog(db: SqlStorage, spaces: Spaces, actor: string, space: str
     const text = [
       "# " + c.name + " · " + c.zh,
       "## Sources / 来源",
-      ...sources.map((s) => `- [${s.id} · ${s.name}](${s.source_url}) — ${s.license}`),
+      ...sources.map(
+        (s) =>
+          `- [[${directory(c.id)}/${s.id}/README.md|${s.id} · ${s.name}]] · [来源](${s.source_url}) — ${s.license}`,
+      ),
       "各来源安装后请查看对应目录中的 SOURCES、LICENSE 和数据字典。未安装的来源不可用于回答。",
       "## Prompts / 示例任务",
       ...c.prompts.map((p) => "- " + p),

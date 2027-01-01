@@ -333,7 +333,9 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
 
   return (
     <div className="section">
-      {members && <p className="muted">{info.sampleCount ? t("名册（含示例成员）") : t("成员")} · {members.length} / {MAX_MEMBERS}</p>}
+      {!admin && info.policies.directory && info.policies.directory!=="all"
+        ? <Link className="btn sm" href={"/team/"+encodeURIComponent(info.id)+"/contacts"}>{t("名单已隐藏，前往通讯录管理联系申请")}</Link>
+        : members && <p className="muted">{info.sampleCount ? t("名册（含示例成员）") : t("成员")} · {members.length} / {MAX_MEMBERS}</p>}
       <MemberTree members={members} groups={groups} me={me}
         access={admin && info.spacesEnabled !== false ? {
           endpoint: "/o/" + encodeURIComponent(info.id) + "/spaces/directory", saved: load,
@@ -611,7 +613,7 @@ function OrgShares({ info }: { info: OrgInfo }) {
 
 function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInfo) => void }) {
   const [renaming, setRenaming] = useState(false);
-  const { error, act } = useAct();
+  const { error, act, busy } = useAct();
   const locked = info.managedServices !== false && info.policies.membersOwnProviders === "off";
   const allowed = !locked && info.policies.teamPersonalApi !== "off";
   const set = (p: Partial<OrgInfo["policies"]>) => act(async () => onChanged(await Orgs.setPolicies(info.id, p)));
@@ -622,6 +624,36 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           <div className="row-main"><div className="row-title">{t("组织名称")}</div><div className="row-meta"><span>{info.name}</span></div></div>
           {info.id!==KNOWLEDGE_ID && <button className="btn sm" onClick={() => setRenaming(true)}><Pencil size={14} />{t("改名")}</button>}
         </div>
+        <label className="row" style={{alignItems:"center",flexWrap:"wrap"}}>
+          <span className="row-main">
+            <span className="row-title">{t("通讯录可见性")}</span>
+            <span className="row-meta">{t("管理员始终可查看完整通讯录。隐藏名单后，成员仍能看到共同会话的参与者。")}</span>
+          </span>
+          <select aria-label={t("通讯录可见性")} className="select" style={{width:"auto"}} disabled={busy}
+            value={info.policies.directory??"all"} onChange={e=>void set({directory:e.target.value as OrgInfo["policies"]["directory"]})}>
+            <option value="all">{t("全体成员可见")}</option>
+            <option value="lookup">{t("仅精确查找")}</option>
+            <option value="private">{t("仅凭联系码")}</option>
+          </select>
+        </label>
+        {(["directMessages","calls"] as const).map(kind=>{
+          const title=kind==="calls"?t("音视频通话"):t("私聊");
+          return <label key={kind} className="row" style={{alignItems:"center",flexWrap:"wrap"}}>
+            <span className="row-main">
+              <span className="row-title">{title}</span>
+              <span className="row-meta">{kind==="calls"
+                ?t("一对一通话单独授权。群组会议由成员主动加入，禁用后也无法入会。")
+                :t("限制私聊时，邀请成员加入自建群也需要私聊权限。")}</span>
+            </span>
+            <select className="select" aria-label={title} style={{width:"auto"}} disabled={busy}
+              value={info.policies[kind]??"allow"} onChange={e=>void set({[kind]:e.target.value})}>
+              <option value="allow">{t("允许")}</option>
+              <option value="consent">{t("需对方同意")}</option>
+              <option value="off">{t("禁用")}</option>
+            </select>
+          </label>;
+        })}
+        <p className="hint">{t("更改私聊或通话策略会清除该项原有申请和授权，已有消息会保留。")}</p>
         {info.managedServices !== false && <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("成员可以用自己的模型和服务")}</div>

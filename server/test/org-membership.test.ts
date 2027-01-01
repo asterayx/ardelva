@@ -1,3 +1,4 @@
+import { isLoopbackService, localAI, serverEndpoint } from "../src/localModels";
 import { localCatalog } from "../src/org/localCatalog";
 import { communityDefaults, initialModes, updateModes } from "../src/org/community";
 import { teamServices } from "../src/org/teamServices";
@@ -272,13 +273,19 @@ test("local catalog contains configured model names only at approved local desti
   const env={SELFHOSTED:"1",DEFAULT_LLM_BASE_URL:baseURL,LOCAL_CHAT_MODELS:'[{"name":"Local Chat","id":"m1"}]',
     SERVER_EMBEDDING_API_KEY:"do-not-share",SERVER_DEFAULTS:JSON.stringify({
       embedding:{model:"local-vector",dimensions:1024,baseURL},
-      speech:{model:"asr",baseURL},rerank:{model:"rank",baseURL},
+      speech:{model:"asr",baseURL:"http://localhost:8001/v1"},rerank:{model:"rank",baseURL:"http://[::1]:8002/v1"},
       tts:{model:"remote",baseURL:"https://127.example.org/v1"}
     })} as Env;
   const catalog=localCatalog(env)!;
   assert.deepEqual(catalog.chat,[{name:"Local Chat",model:"m1",baseURL}]);
   assert.deepEqual(catalog.services.map(s=>s.model).sort(),["asr","local-vector","rank"]);
   assert.equal(catalog.services.find(s=>s.model==="local-vector")?.dimensions,1024);
+  assert.ok(catalog.services.every(s=>isLoopbackService(s.baseURL)));
+  assert.equal(isLoopbackService("https://127.example.org/v1"),false);
+  const differentPort = "http://127.0.0.2:8001/v1";
+  assert.equal(isLoopbackService(differentPort),true);
+  assert.equal(serverEndpoint(localAI(env),differentPort),false);
+  assert.deepEqual(localCatalog({...env,ORG_INTERNAL_AI_URLS:baseURL})?.services.map(s=>s.model),["local-vector"]);
   assert.doesNotMatch(JSON.stringify(catalog),/do-not-share|remote|headers|keys/i);
   assert.deepEqual(localCatalog({...env,ORG_INTERNAL_AI_URLS:""}),{chat:[],services:[]});
   assert.equal(localCatalog({...env,SELFHOSTED:"0"}),undefined);

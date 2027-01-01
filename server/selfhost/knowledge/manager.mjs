@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const approved = JSON.parse(readFileSync(new URL("./approved.json", import.meta.url)));
+const catalogURL = new URL("./knowledgeCatalog.json", import.meta.url);
+const catalog = JSON.parse(readFileSync(existsSync(catalogURL) ? catalogURL :
+  new URL("../../src/org/knowledgeCatalog.json", import.meta.url)));
+const individual = new Map(catalog.sources.map(s => [s.id, "P" + s.category + ".tar.gz"]));
 const runner = fileURLToPath(new URL("./managed.py", import.meta.url));
 const actions = ["install", "update", "rollback", "verify", "uninstall"];
 const directory = (id, hash) => id + "-" + hash.slice(0, 16);
@@ -87,7 +91,7 @@ export function knowledgeManager(data, url, {
       const remote = /^[\w.-]+\/[\w.-]+$/.test(repository) && existsSync(join(root, ".github-token"));
       const available = (id, hash, latest) => existsSync(join(root, directory(id, hash))) ||
         latest && (remote || existsSync(join(root, "knowledge.tar.gz")) ||
-          id.startsWith("P") && existsSync(join(root, id + ".tar.gz")));
+          existsSync(join(root, individual.get(id))));
       const packs = plan(sources, available);
       const last = jobs.get(org);
       const extension = official ? await import(new URL("./official.mjs", import.meta.url)) : null;

@@ -311,7 +311,8 @@
 .radio.on { background: var(--accent); border-color: var(--accent); }
 .row-button { width: 100%; border: 0; border-top: 1px solid var(--hairline); background: none; text-align: left; cursor: pointer; font: inherit; color: inherit; }
 .row-button:first-child { border-top: 0; }
-.row-button:hover { background: var(--fill-subtle); }
+.row-button:disabled { opacity: 0.45; cursor: default; }
+.row-button:not(:disabled):hover { background: var(--fill-subtle); }
 .builtin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px 12px; }
 .builtin { display: flex; gap: 6px; align-items: center; font-size: var(--fs-md); cursor: pointer; }
 .builtin input { accent-color: var(--accent); }

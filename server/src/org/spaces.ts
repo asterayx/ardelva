@@ -83,6 +83,7 @@ export class Spaces {
     private audit: (actor: string, action: string, id: string) => void,
     private enterprise = false,
     private thinEnabled = false,
+    private hideDirectory:(actor:string)=>boolean = ()=>false,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER,version INTEGER);
       CREATE TABLE IF NOT EXISTS space_categories(space TEXT PRIMARY KEY,category TEXT);
@@ -409,7 +410,10 @@ export class Spaces {
     return selected.map(s=>s.id);
   }
   hidden(actor:string,manager=false,room?:string){
-    return this.enterprise&&!manager ? excluded(this.db,actor,room) : [];
+    const denied=this.enterprise&&!manager ? excluded(this.db,actor,room) : [];
+    if (this.enterprise && this.hideDirectory(actor))
+      denied.push(...this.db.exec<{id:string}>("SELECT id FROM space_items WHERE json_extract(extra,'$.directory') IS NOT NULL AND (?='' OR space=?)",room??"",room??"").toArray().map(r=>r.id));
+    return denied;
   }
   private rank(s: Pick<SpaceRow, "id" | "owner">, uid: string) {
     return folderRank(this.db,s,uid);
@@ -770,6 +774,7 @@ export class Spaces {
       return docs.map(({space,...row})=>({space,item:meta({...row,title:row.title.split("/").at(-1)!})}));
     }
     if (space === "directory") {
+      if(get && this.hideDirectory(actor)) return {admin:false,members:this.members().filter(m=>m.id===actor),groups:[],assignments:[]};
       if (get)
         return {
           admin: orgAdmin,
@@ -936,6 +941,7 @@ export class Spaces {
       check(s.version === b.version, "成员权限已变化，请刷新", 409);
       const sub = short(b.subject, 300),
         user = sub.slice(2);
+      check(sub==="*" || !this.hideDirectory(actor));
       if (sub.startsWith("u:")) {
         check(this.members().some((m) => m.id === user) && user !== s.owner, "成员不可用", 400);
         db.exec("DELETE FROM space_requests WHERE space=? AND actor=?", space, user);
@@ -1004,8 +1010,9 @@ export class Spaces {
       const more = paged && items.length > 100;
       if (more) items.pop();
       if (paged) projectAttachments(db, space, items, denied);
-      const members = admin || manager ? this.members() : [];
-      const people = this.people(s);
+      const privateRoster=this.hideDirectory(actor);
+      const members = (admin || manager) && !privateRoster ? this.members() : [];
+      const people = this.people(s).filter(p=>!privateRoster || p.id===actor);
       const requests = new Set(
         db
           .exec<{ actor: string }>("SELECT actor FROM space_requests WHERE space=?", space)
@@ -1020,8 +1027,9 @@ export class Spaces {
         people,
         items, ...(paged ? { itemCursor, revision, unchanged, more } : {}),
         members: admin || manager ? members : [],
-        groups: admin || manager ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
-        grants: admin || manager ? db.exec("SELECT subject,role FROM space_grants WHERE space=?", space).toArray() : [],
+        groups: (admin || manager) && !privateRoster ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
+        // A space owner still needs to see and revoke organization-wide sharing.
+        grants: admin || manager ? db.exec("SELECT subject,role FROM space_grants WHERE space=? AND (?=0 OR subject='*')", space, privateRoster?1:0).toArray() : [],
         pending: admin || manager ? members.filter((m) => requests.has(m.id)) : [],
         notices: db
           .exec(
@@ -1179,6 +1187,7 @@ export class Spaces {
       .toArray()[0];
     check(row && (!row.deleted || (op === "restore" && editor)), "内容不存在", 404);
     const item = meta(row);
+    check(!item.directory || !this.hideDirectory(actor),"内容不存在",404);
     if (item.kind === "memory") {
       const prior = JSON.parse(row.extra).supersedes;
       if (prior && (!get || (admin && db.exec(
@@ -1196,7 +1205,7 @@ export class Spaces {
       item.filename=documentName(item.title,item.kind);
     }
     if(this.enterprise && op==="documentAccess"){
-      check(!item.home && !item.directory && (admin || manager));
+      check(!item.home && !item.directory && (admin || manager) && !this.hideDirectory(actor));
       if(get)return scope;
       const result=setAccess(db,id,b);
       db.exec("UPDATE space_list_rev SET rev=rev+1 WHERE space=?",space);
@@ -1279,7 +1288,7 @@ export class Spaces {
         const attrs=extensions(id);
         const acl=scope??policy(db,id);
         attrs.access.inherit=acl.inherit;
-        if(admin||manager){
+        if((admin||manager) && !this.hideDirectory(actor)){
           const rules=item.home?db.exec<{subject:string;role:string}>("SELECT subject,role FROM space_grants WHERE space=?",space).toArray():acl.rules;
           if(item.home)attrs.access.inherit=!!this.linkInfo(space)?.inherit;
           for(const [key,prefix] of [["groups","g:"],["users","u:"]] as const)

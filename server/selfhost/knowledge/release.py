@@ -1,6 +1,7 @@
 """Create a checked, versioned offline distribution outside the repository."""
 
-import argparse, json, tarfile
+import argparse, gzip, json, tarfile
+from offline_audit import audit
 from pathlib import Path
 from install import HERE, checked, sha, encode, digest
 
@@ -58,6 +59,42 @@ def describe(paths, approved):
     return packs, hashes
 
 
+def archive(path, entries):
+    # Reproducible across machines, file owners, umasks and build times.
+    def normalize(info):
+        info.uid = info.gid = info.mtime = 0
+        info.uname = info.gname = ""
+        info.mode = 0o700 if info.isdir() else 0o600
+        info.pax_headers = {}
+        return info
+
+    with (
+        path.open("xb") as raw,
+        gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=4, mtime=0) as gz,
+    ):
+        with tarfile.open(fileobj=gz, mode="w|") as tar:
+            for entry in entries:
+                tar.add(entry, arcname=entry.name, filter=normalize)
+    return f"{digest(path)}  {path.name}\n"
+
+
+def distribute(out, packages, packs, hashes, reports):
+    (out / "offline-audit.json").write_text(json.dumps(reports, ensure_ascii=False, indent=2) + "\n")
+    manifest = out / "packs.json"
+    manifest.write_text(json.dumps(packs, ensure_ascii=False, indent=2) + "\n")
+    hashes[manifest.name] = digest(manifest)
+    sums = out / "checksums.sha256"
+    sums.write_text("".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())))
+    full = archive(out / "knowledge.tar.gz", [manifest, sums, *sorted(packages)])
+    (out / "archive.sha256").write_text(full)
+    singles = {}
+    for key, pack in packs.items():
+        paths = sorted(p for p in packages if p.name[:3] in pack["sources"])
+        singles[key] = archive(out / ("P" + key + ".tar.gz"), paths)
+    (out / "individual.sha256").write_text("".join(singles.values()))
+    (out / "personal.sha256").write_text("".join(v for k, v in singles.items() if k >= "08"))
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out", type=Path, help="new output directory")
@@ -65,14 +102,6 @@ if __name__ == "__main__":
     cli.add_argument("--approvals", type=Path, default=HERE / "approved.json")
     args = cli.parse_args()
     packs, hashes = describe(args.packages, json.loads(args.approvals.read_text()))
+    reports = {p.name[:3]: audit(p) for p in sorted(args.packages)}
     args.out.mkdir()
-    manifest = args.out / "packs.json"
-    manifest.write_text(json.dumps(packs, ensure_ascii=False, indent=2) + "\n")
-    hashes[manifest.name] = digest(manifest)
-    sums = args.out / "checksums.sha256"
-    sums.write_text("".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())))
-    archive = args.out / "knowledge.tar.gz"
-    with tarfile.open(archive, "x:gz", compresslevel=4) as tar:
-        for path in [manifest, sums, *sorted(args.packages)]:
-            tar.add(path, arcname=path.name)
-    (args.out / "archive.sha256").write_text(f"{digest(archive)}  {archive.name}\n")
+    distribute(args.out, args.packages, packs, hashes, reports)

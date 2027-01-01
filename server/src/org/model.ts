@@ -26,7 +26,22 @@ export interface TeamPolicy {
   teamApiPriority?: "personal" | "organization";
 }
 
-export interface OrgPolicies extends TeamPolicy {
+export type ContactKind = "directMessages" | "calls";
+export type ContactMode = "allow" | "consent" | "off";
+export type ContactPolicy = {
+  directory: "all" | "lookup" | "private";
+  directMessages: ContactMode;
+  calls: ContactMode;
+};
+export type ContactPerson = {userId:string; name:string};
+export type ContactState = {
+  policy:ContactPolicy;
+  admin?:boolean;
+  readOnly?:boolean;
+  code?:string;
+  contacts:(ContactPerson & {id:string;kind:ContactKind;status:"sent"|"received"|"approved"|"blocked"})[];
+};
+export interface OrgPolicies extends TeamPolicy, Partial<ContactPolicy> {
   /// 成员的私人对话能否用自己配置的模型服务商和外部服务。off：只能用组织配置的（数据只发到组织指定的服务）
   membersOwnProviders: "on" | "off";
   publicLinks?: "on" | "off";
