@@ -113,7 +113,6 @@ export function LibraryNav({
             </button>
           )}
           {org && <Link className="folder-overview" href={overview} title={t("空间概览")} aria-label={t("空间概览")}><ArrowUpRight size={17}/></Link>}
-          <DailyPacks org={org?.id}/>
           <KnowledgeShortcuts org={org?.id} />
         </div>}
         {sidebar && (
@@ -135,6 +134,7 @@ export function LibraryNav({
             )}
           </label>
         )}
+        {sidebar && <DailyPacks org={org?.id}/>}
         {replica && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
         {!filter && <LibraryTabs />}
       </div>
