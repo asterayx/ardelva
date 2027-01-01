@@ -90,7 +90,7 @@ SELFHOST_RUNTIME=miniflare node selfhost/server.mjs
 
 镜像在启动时解析为本地不可变 ID。没有本地镜像、使用远程 Docker 或在 Wrangler 下开启分析表会拒绝启动。无 Python 需求仍可用 SANDBOX=off 生成配置。标准库镜像涵盖四包脚本与时区数据，未包含 pandas、图表、浏览器或文档转换工具。需要文档、图表与数据分析依赖时，用 docker build -t ardelva-knowledge-full:r3 sandbox 构建完整镜像，并将 SELFHOST_SANDBOX_IMAGE 设为该标签。真实服务的模型及地图等供应商另按组织配置。
 
-每个用户、对话分配独立容器，非特权用户、只读根目录、无 Linux capabilities，限 1 CPU、1 GiB 内存和 128 个进程。最多保留 8 个会话，空闲 10 分钟回收，容器最长 1 小时。超时或取消回收本次对话容器，未导出的临时文件随之清空。高并发部署须按镜像、存储驱动和活跃会话测容量。只在信任的独立测试主机运行以下集成测试。
+每个用户、对话分配独立容器，非特权用户、只读根目录、无 Linux capabilities，限 1 CPU、1 GiB 内存和 128 个进程。完整镜像在 VFS 驱动下需要逐容器复制文件，首次启动单独限时 300 秒，Python 执行时限不变。最多保留 8 个会话，空闲 10 分钟回收，容器最长 1 小时。超时或取消回收本次对话容器，未导出的临时文件随之清空。高并发部署须按镜像、存储驱动和活跃会话测容量。只在信任的独立测试主机运行以下集成测试。
 
 ~~~sh
 SELFHOST_SANDBOX_IMAGE=ardelva-knowledge-stdlib:r2 npm run test:knowledge

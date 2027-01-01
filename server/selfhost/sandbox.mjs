@@ -8,6 +8,9 @@ import { Response } from "miniflare";
 const helper = readFileSync(new URL("./sandbox_worker.py", import.meta.url), "utf8");
 const maxBytes = 32 * 1024 * 1024;
 const idleMs = 600_000;
+// VFS copies the full image for each new container. Keep cold starts separate
+// from the execution deadline, which starts only once Python is running.
+const coldStartMs = 300_000;
 
 export function sandboxBinding(image, socket, binary = "docker") {
   if (!/^sha256:[a-f0-9]{64}$/.test(image) || !socket?.startsWith("unix:///"))
@@ -79,7 +82,7 @@ export function sandboxBinding(image, socket, binary = "docker") {
       "--entrypoint=/bin/sleep",
       image,
       "3600",
-    ]);
+    ], undefined, coldStartMs);
     pool.set(key, box);
     return box;
   }
