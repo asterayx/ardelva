@@ -222,7 +222,7 @@ export class Org extends DurableObject<Env> {
     seedKnowledge(this.sql, this.spaces, owner);
     // Preserve the curated guide on deployments without analytical tables.
     // On upgrade, initialize the package catalog inside the same common space.
-    if (this.env.ANALYTICAL_TABLES === "on" && !this.kv("knowledge.space"))
+    if (this.env.ANALYTICS && !this.kv("knowledge.space"))
       this.setKV("knowledge.space", initializeKnowledge(this.sql, this.spaces, owner));
   }
 
