@@ -173,11 +173,37 @@ try {
     id: crypto.randomUUID().toUpperCase(), name:"目录验证", model:"demo", baseURL:"https://gateway.invalid/v1",
     format:"openai", stream:true, maxTokens:1000, extraHeaders:"", authStyle:"bearer", effort:"",
   };
-  await dev.api("POST",configPath + "/ops", { baseRev:saved.rev, ops:[{op:"put",coll:"providers",item:provider}] });
+  // Simulate the deployment catalog only. Persist both providers and the selection on the test server.
+  const local = {...provider,id:crypto.randomUUID().toUpperCase(),name:"本机测试",model:"local-chat"};
+  await dev.api("POST",configPath + "/ops", {baseRev:saved.rev,ops:[
+    {op:"put",coll:"providers",item:provider}, {op:"put",coll:"providers",item:local},
+    {op:"select",providerID:provider.id},
+  ]});
+  const orgState = await dev.api("GET",configPath);
+  orgState.localCatalog = {chat:[{name:local.name,model:local.model,baseURL:local.baseURL}],services:[]};
+  await page.route("**/api"+configPath,route=>route.fulfill({json:orgState}),{times:1});
   await tab("模型和服务");
   await page.locator("h2", { hasText: "模型服务商" }).first().waitFor();
   await page.getByText(/每项能力仅在首选方未配置时使用另一方/).waitFor();
-  await page.locator(".row").filter({hasText:"目录验证"}).getByTitle("编辑").click();
+  const providers = page.locator(".section").filter({has:page.getByRole("heading",{name:"模型服务商",exact:true})}).last();
+  await providers.getByRole("button",{name:"添加",exact:true}).click();
+  const denied = page.getByRole("dialog").locator(".row-button:disabled").first();
+  await denied.getByText("部署策略未允许此服务商").waitFor();
+  const background = await denied.evaluate(el=>getComputedStyle(el).backgroundColor);
+  await denied.hover();
+  assert.equal(await denied.evaluate(el=>getComputedStyle(el).cursor),"default");
+  assert.equal(await denied.evaluate(el=>getComputedStyle(el).backgroundColor),background);
+  await page.keyboard.press("Escape");
+  const localRow = providers.locator(".row",{hasText:local.name});
+  await localRow.getByText("服务器本机",{exact:true}).waitFor();
+  assert.equal(await localRow.getByText("无 API Key").count(),0);
+  // An unlisted model on the same URL still requires its own API key.
+  const customRow = providers.locator(".row",{hasText:provider.name});
+  await customRow.getByTitle("请先为该模型配置 API Key").waitFor();
+  await localRow.getByTitle("设为当前模型").click();
+  await localRow.locator('.radio[aria-pressed="true"]').waitFor();
+  assert.equal((await dev.api("GET",configPath)).config.selectedProviderID,local.id);
+  await customRow.getByTitle("编辑").click();
   const dialog = page.getByRole("dialog");
   await page.route("**/api"+configPath+"/models", route=>route.fulfill({json:{models:["demo","next"]}}));
   await click("从服务器获取模型列表");

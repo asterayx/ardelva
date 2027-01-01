@@ -1,4 +1,4 @@
-import { localAI, type LocalCatalog, type LocalService } from "../localModels";
+import { isLoopbackService, localAI, type LocalCatalog, type LocalService } from "../localModels";
 import { serverDefaults } from "../serverDefaults";
 import type { Env } from "../types";
 import { internalBases } from "./libraryPolicy";
@@ -15,7 +15,7 @@ export function localCatalog(env: Env): LocalCatalog | undefined {
   for (const item of serverDefaults(env)?.services ?? []) {
     const {name,kind,baseURL,model,dimensions,qwenTemplate,language,realtime,voice}=item;
     if (!model || !baseURL || !visible(baseURL)) continue;
-    if (baseURL!==ai?.baseURL && !/^(127(?:\.\d+){3}$|localhost$|\[::1\]$)/.test(new URL(baseURL).hostname)) continue;
+    if (baseURL!==ai?.baseURL && !isLoopbackService(baseURL)) continue;
     services.push({name,kind,baseURL,model,dimensions,qwenTemplate,language,realtime,voice});
   }
   return {chat,services};

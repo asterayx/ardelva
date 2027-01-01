@@ -38,6 +38,15 @@ export function localChat(ai: LocalAI | undefined, provider?: Provider) {
   return ai.chat.find(m => m.id === provider.model || m.aliases?.includes(provider.model));
 }
 
+// Display metadata for configured services only. Never use this for gateway
+// reservation, keyless chat selection or network access decisions.
+export function isLoopbackService(baseURL: string): boolean {
+  try {
+    const url = new URL(baseURL);
+    return /^https?:$/.test(url.protocol) && /^(?:127(?:\.\d+){3}|localhost|\[::1\])$/.test(url.hostname);
+  } catch { return false; }
+}
+
 // Reserve the entire gateway, including alternate OpenAI paths, for the deployment.
 // URL parsing canonicalizes numeric IPv4 forms and default ports.
 export function serverEndpoint(ai: LocalAI | undefined, value: unknown): boolean {

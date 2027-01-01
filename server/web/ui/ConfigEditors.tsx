@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Info, RefreshCw, Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { api, API, APIError, auth, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
-import { localChat, serverEndpoint } from "../../src/localModels";
+import { isLoopbackService, localChat, serverEndpoint } from "../../src/localModels";
 import { DEFAULT_SEARCH_MCP, isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { credentialProviders, linkedCredential } from "../../src/personalConnections";
 import { useStore } from "../lib/store";
@@ -110,6 +110,14 @@ function sharesKey(state: ConfigState, item: Provider | ServiceConfig): boolean 
   return credentialProviders(item, config).some(p => secretKeys.includes("provider." + p.id) || sharesKey(state, p));
 }
 
+// Only the deployment catalog can designate a keyless organization model.
+// Other models on the same gateway still follow normal credential checks.
+function catalogChat(state: ConfigState, p: Provider): boolean {
+  if (p.format !== "openai" || !state.localCatalog) return false;
+  const base = p.baseURL.trim().replace(/\/+$/, "");
+  return state.localCatalog.chat.some(m => m.baseURL === base && m.model === p.model);
+}
+
 function KeyStatus({state, item}: {state: ConfigState; item: Provider | ServiceConfig}) {
   const service = "kind" in item;
   if (item.serverDefault || serverEndpoint(state.localAI, item.baseURL)) return <span className="chip">{t("服务器默认")}</span>;
@@ -118,6 +126,7 @@ function KeyStatus({state, item}: {state: ConfigState; item: Provider | ServiceC
   if (saved) return <span className="chip">{t("已填 Key")}</span>;
   if (sharesKey(state, item)) return <span className="chip">{t("使用共享密钥")}</span>;
   if (item.managedBy) return null;
+  if (!service && catalogChat(state, item)) return <span className="chip">{t("服务器本机")}</span>;
   if (!service) return <span className="chip">{t("无 API Key")}</span>;
   return kindFlags.needsKey(item.kind) ? <span className="chip danger">{t("缺少 API Key")}</span> : null;
 }
@@ -361,7 +370,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
   const selected = config.providers.find(p => p.id === config.selectedProviderID)?.id ?? config.providers[0]?.id;
   const ai = orgId ? undefined : state.localAI;
   const ids = config.providers.map((p) => p.id);
-  const hasProviderKey = (p: Provider) => p.serverDefault || serverEndpoint(ai,p.baseURL) || !!p.managedBy || secretKeys.includes("provider." + p.id) || sharesKey(state, p);
+  const hasProviderKey = (p: Provider) => p.serverDefault || serverEndpoint(ai,p.baseURL) || catalogChat(state, p) || !!p.managedBy || secretKeys.includes("provider." + p.id) || sharesKey(state, p);
 
   return (
     <div className="section">
@@ -640,7 +649,7 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
                 {(s.kind === "appleMaps" || s.kind==="appleTTS") && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
-                {s.serverDefault && serverEndpoint(state.localAI,s.baseURL) && <span className="chip">{t("服务器本机")}</span>}
+                {s.serverDefault && (serverEndpoint(state.localAI,s.baseURL) || isLoopbackService(s.baseURL)) && <span className="chip">{t("服务器本机")}</span>}
                 {(state.localAI || state.deployment) && !s.serverDefault && !s.managedBy && !serverEndpoint(state.localAI, s.baseURL) &&
                   !["localExtract","appleSpeech","appleTTS","appleMaps"].includes(s.kind) && <span className="chip">{t("个人外部 API")}</span>}
                 <ManagedChip by={s.managedBy} />
