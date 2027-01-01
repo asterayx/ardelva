@@ -549,7 +549,7 @@ export function TeamPage({
   }
 
   if (section === "contacts") {
-    return <TeamContactsView orgId={orgId} orgName={curOrg.name} canManage={isAdmin(curOrg.role) && !demoReader} demoReader={demoReader} />;
+    return <TeamContactsView key={orgId+":"+configVersion} orgId={orgId} orgName={curOrg.name} canManage={isAdmin(curOrg.role) && !demoReader} demoReader={demoReader} />;
   }
   if (section === "admin") {
     return <TeamAdminView orgId={orgId} canManage={isAdmin(curOrg.role) && !demoReader} />;
@@ -2081,7 +2081,7 @@ function TeamChatView({ menu, orgId, channelId, demoReader }: {
   /// 从名片打开和这个人的私聊；call：同时呼叫
   const openWith = async (person: { actorId: string }, call?: "direct_audio" | "direct_video") => {
     try {
-      const ch = await openDirectChat(orgId, person.actorId);
+      const ch = await openDirectChat(orgId, person.actorId, !!call);
       setCard(null);
       navigate(chatPath(orgId, ch.id));
       if (!call) return;

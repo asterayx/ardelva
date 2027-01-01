@@ -1,6 +1,7 @@
 // 组织级实时通信中枢（每组织一个 Durable Object）：
 // 统一 WebSocket Hibernation 长连接、在线状态、会话目录与未读汇总、部门群同步、以及跨端离线推送调度。
 // 遵循 D8 隐私铁律：管理员治理接口仅暴露群组元数据，绝不返回 1:1 私聊或非本人群组的聊天正文。
+import { mayContact } from "./communication";
 import { DurableObject, socketPair, upgrade } from "../platform/objects";
 import type { Env } from "../types";
 import { isAdmin, type OrgRole } from "../org/model";
@@ -525,7 +526,7 @@ export class OrgHub extends DurableObject<Env> {
     const meta: SocketMeta = { userId, sessionId, platform, active: true, activeAt: Date.now(), memberEpoch };
     server.serializeAttachment(meta);
 
-    if (!wasOnline) {
+    if (!wasOnline && access.communication?.policy.directory==="all") {
       this.broadcastAll({ type: "presence", userId, online: true }, server);
     }
     return upgrade(pair[0]);
@@ -551,11 +552,13 @@ export class OrgHub extends DurableObject<Env> {
       return;
     }
     if (msg.type === "hello") {
+      const access=await this.verifyOrgMember(this.orgId,meta.userId);
+      if (!access.active) return;
       this.sendToSocket(ws, {
         type: "hello_ack",
         userId: meta.userId,
         sessionId: meta.sessionId,
-        onlineUserIds: this.onlineUserIds(),
+        onlineUserIds: access.communication?.policy.directory==="all" ? this.onlineUserIds() : [],
         totalUnread: this.totalUnreadFor(meta.userId),
         ringing: this.ringingForUser(meta.userId),
       });
@@ -572,7 +575,8 @@ export class OrgHub extends DurableObject<Env> {
     const meta = ws.deserializeAttachment() as SocketMeta | null;
     if (!meta?.userId) return;
     const remaining = this.ctx.getWebSockets(`u:${meta.userId}`).filter(s => s !== ws);
-    if (remaining.length === 0) {
+    if (remaining.length === 0 &&
+        (await this.verifyOrgMember(this.orgId,meta.userId).catch(()=>null))?.communication?.policy.directory==="all") {
       this.broadcastAll({ type: "presence", userId: meta.userId, online: false }, ws);
     }
   }
@@ -979,10 +983,12 @@ export class OrgHub extends DurableObject<Env> {
         : null;
       // R5-P0-03：按组织任期代次（revokedEpoch）精确清理旧任期 WS、旧私密群授权、旧 RTC 与旧助理任务；
       // 即使成员已被恢复为新任期（memberEpoch > revokedEpoch），仍必须清理旧任期全部权限，同时保留新任期新建的连接与授权。
+      let publicPresence = false;
       let curActive = false;
       let curEpoch = 0;
       if (orgId) {
         const cur = await this.verifyOrgMember(orgId, userId);
+        publicPresence = cur.communication?.policy.directory==="all";
         curActive = cur.active;
         curEpoch = cur.memberEpoch ?? cur.members[userId]?.memberEpoch ?? (curActive ? 1 : 0);
       }
@@ -1000,7 +1006,7 @@ export class OrgHub extends DurableObject<Env> {
           closedCount++;
         }
       }
-      if (closedCount > 0 && closedCount >= sockets.length) {
+      if (publicPresence && closedCount > 0 && closedCount >= sockets.length) {
         this.broadcastAll({ type: "presence", userId, online: false });
       }
       if (!curActive || curEpoch <= effectiveRevokedEpoch) {
@@ -1229,7 +1235,7 @@ export class OrgHub extends DurableObject<Env> {
       const { channels, totalUnread } = this.listForUser(caller.userId, access);
       return json({
         channels,
-        onlineUserIds: this.onlineUserIds(),
+        onlineUserIds: access.communication?.policy.directory==="all" ? this.onlineUserIds() : [],
         totalUnread,
         ringing: this.ringingForUser(caller.userId),
       });
@@ -1247,6 +1253,9 @@ export class OrgHub extends DurableObject<Env> {
         let peerActor = "";
         let peerType: ImActorType = "user";
 
+        const target=rawPeerActor || userActor(rawPeerUser);
+        if (!mayContact(access.communication,caller.userId,target,b.forCall===true?"calls":"directMessages"))
+          return fail("组织限制此联系，请在通讯录查看授权",403);
         if (rawPeerActor.startsWith("bot:")) {
           const bid = actorBotId(rawPeerActor)!;
           if (!access.bots?.[bid]?.enabled) return fail("组织助手不存在或未启用", 404);
@@ -1269,6 +1278,8 @@ export class OrgHub extends DurableObject<Env> {
           peerType = "user";
         }
 
+        if (!mayContact(access.communication,caller.userId,peerActor,b.forCall===true?"calls":"directMessages"))
+          return fail("组织限制此联系，请在通讯录查看授权",403);
         const isSelfDm = peerType === "user" && peerActor === meActor;
         const dmKey = dmKeyFor(meActor, peerActor);
         const existing = this.sql.exec<HubChannelRow>("SELECT * FROM hub_channels WHERE dm_key = ?", dmKey).toArray()[0];
@@ -1385,6 +1396,8 @@ export class OrgHub extends DurableObject<Env> {
         if (!name) return fail("请填写群聊名称");
         const rawIds: string[] = Array.isArray(b.memberIds) ? b.memberIds.map(String) : [];
         const rawBotActors: string[] = Array.isArray(b.actorIds) ? [...new Set<string>(b.actorIds.map(String))] : [];
+        if ([...rawIds.map(userActor),...rawBotActors].some(id=>!mayContact(access.communication,caller.userId,id,"directMessages")))
+          return fail("组织限制此联系，请在通讯录查看授权",403);
         const uniqueUsers = [...new Set([caller.userId, ...rawIds])].filter(u => access.members[u]?.status === "active");
         const initMembers: { actorId: string; actorType: ImActorType; role: ImMemberRole; memberEpoch?: number }[] = uniqueUsers.map(u => ({
           actorId: userActor(u),
