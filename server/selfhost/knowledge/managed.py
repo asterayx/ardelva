@@ -169,12 +169,88 @@ def prepare(root, targets, repository):
     return paths, approved
 
 
+def history(root, targets, approved, keep, status):
+    if type(keep) is not int or not 1 <= keep <= 10 or root.is_symlink():
+        sys.exit("conflict")
+    sources = {s["id"]: s for s in status["sources"]}
+    versions = []
+    for target in targets:
+        key, active = target["id"], target["current"]
+        s = sources[key]
+        if (s["mode"] != "bundled" or not s.get("enabled") or s.get("version") != active
+                or active not in approved[key]):
+            sys.exit("conflict")
+        current = approved[key].index(active)
+        retained = 0
+        for idx, version in reversed(list(enumerate(approved[key]))):
+            path = root / (key + "-" + version[:16])
+            if not path.is_symlink() and not path.exists():
+                continue
+            row = dict(source=key, version=version, size=0, reason="protected")
+            versions.append(row)
+            try:
+                if path.is_symlink() or not path.is_dir():
+                    continue
+                actual, meta = checked(path, approved)
+                if actual != version or meta["id"] != key:
+                    continue
+                row["size"] = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+            if idx >= current:
+                row["reason"] = "current" if idx == current else "newer"
+            elif retained < keep:
+                row["reason"] = "rollback"
+                retained += 1
+            else:
+                row["reason"] = "remove"
+    proof = hashlib.sha256(json.dumps([keep, targets, versions], sort_keys=True).encode()).hexdigest()
+    return dict(versions=versions, proof=proof, size=sum(v["size"] for v in versions if v["reason"] == "remove"))
+
+
+def clean_history(root, targets, approved, keep, proof, read_status):
+    report = history(root, targets, approved, keep, read_status())
+    if not proof or proof != report["proof"]:
+        sys.exit("conflict")
+    for row in report["versions"]:
+        if row["reason"] != "remove":
+            continue
+        key, version = row["source"], row["version"]
+        path = root / (key + "-" + version[:16])
+        # Move first, then verify the actual inode being discarded. Never auto-delete
+        # the staging directory if validation or restoration fails.
+        staging = Path(tempfile.mkdtemp(dir=root))
+        moved = staging / path.name
+        path.rename(moved)
+        try:
+            actual, meta = checked(moved, approved)
+            if actual != version or meta["id"] != key:
+                sys.exit("integrity")
+            current = next(t["current"] for t in targets if t["id"] == key)
+            source = next(s for s in read_status()["sources"] if s["id"] == key)
+            if not source.get("enabled") or source.get("version") != current or source["mode"] != "bundled":
+                sys.exit("conflict")
+        except BaseException:
+            moved.rename(path)
+            staging.rmdir()
+            raise
+        shutil.rmtree(moved)
+        staging.rmdir()
+    return report
+
+
 def main(job):
     os.umask(0o077)
     org, action, targets = job["org"], job["action"], job["targets"]
     data = Path(job["data"])
     root = f"o/{org}/knowledge"
     call = partial(api, session=job["headers"])
+    if action in ("history", "cleanup"):
+        args = data / "knowledge", targets, json.loads((HERE / "approved.json").read_text()), job["keep"]
+        report = (history(*args, call(root)) if action == "history" else
+                  clean_history(*args, job["proof"], lambda: call(root)))
+        print(json.dumps(report))
+        return
     if action != "uninstall":
         paths, approved = prepare(data / "knowledge", targets, job["repository"])
     status = call(root)

@@ -727,3 +727,9 @@
 .km-state svg { color: var(--accent); }
 .km details { grid-column: 1 / -1; padding-inline-start: 22px; overflow-wrap: anywhere; }
 .km details p { line-height: var(--lh-normal); }
+.pack-shelf { display: grid; gap: 10px; margin-top: 12px; }
+.pack-shelf section { border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 12px; }
+.pack-shelf section:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); }
+.pack-shelf label, .pack-shelf a { display: inline-flex; gap: 8px; align-items: center; }
+.pack-shelf label { width: 100%; }
+.pack-shelf .team-line { margin-top: 6px; flex-wrap: wrap; }

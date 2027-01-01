@@ -1,3 +1,5 @@
+import { packScope } from "../../src/org/packScope";
+import { DailyPacks } from "./DailyPacks";
 import { downloadRun } from "../lib/appFile";
 import { canMakeApp, openApps } from "../lib/lightApps";
 import { AppWindow } from "lucide-react";
@@ -982,9 +984,9 @@ function ClientCallCard({ convId, p, identity, library }: { library?: string; co
 
 // MARK: 输入框
 
-export const Composer = memo(function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
+export const Composer = memo(function Composer({ daily, draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel, textOnly = false, disabled = false, maxLength }: {
   textOnly?: boolean; disabled?: boolean; maxLength?: number;
-  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"], executionMode?: ChatMessage["executionMode"]) => Promise<void | boolean>; onStop: () => void;
+  daily?: boolean; running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"], executionMode?: ChatMessage["executionMode"]) => Promise<void | boolean>; onStop: () => void;
   draftId?: string;
   starter?: Ref<(prompt: string) => void>;
   placeholder?: string;
@@ -1163,6 +1165,11 @@ export const Composer = memo(function Composer({ draftId, starter, running, onSe
             <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
             {!textOnly && effortChoices && <EffortPicker value={effort} choices={effortChoices} onChange={setEffort} />}
             {!textOnly && <ExecutionModePicker value={executionMode} onChange={setExecutionMode} />}
+            {daily && <DailyPacks disabled={running} select={prefix=>{
+              const current=packScope(text)?.question??text;
+              setText((prefix?prefix+" ":"")+current);
+              requestAnimationFrame(()=>ta.current?.focus());
+            }}/>}
             {bottom}
             <div className="spacer" />
             {!textOnly && <MicButton disabled={disabled} onPreview={setPreview} onText={(s) => { setRecoveredDraft(null); insertText(s); }} onError={setNotice} onState={setVoice} onLevel={setVoiceLevel} />}
