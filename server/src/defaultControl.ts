@@ -1,5 +1,6 @@
 // Node's catalog is shared by all accounts. The web editor never receives a
 // credential, including when loading an unsaved environment default.
+import { localCatalog } from "./org/localCatalog";
 import { SecretBox } from "./secure";
 import { keyNames, roles, serverDefaults, type Role } from "./serverDefaults";
 import { probeDefault } from "./probeDefaults";
@@ -20,6 +21,8 @@ const takesKey = (cfg:Item)=>!!cfg && !["free","localExtract","appleTTS"].includ
 
 export async function defaultControl(env:Env,catalog:Catalog):Promise<NonNullable<Env["DEFAULT_CONTROL"]>> {
   const box=new SecretBox(env.MASTER_KEY,{domain:"deployment-defaults",strict:true});
+  // Keep installation presets available when a web override changes the active route.
+  const installed=localCatalog({...env, ORG_INTERNAL_AI_URLS:undefined});
   const configs=JSON.parse(env.SERVER_DEFAULTS!);
   const current=new Map<Role,Entry>();
   const install=(entry:Entry)=>{
@@ -47,7 +50,7 @@ export async function defaultControl(env:Env,catalog:Catalog):Promise<NonNullabl
     const [role,action,...rest]=path.split("/") as [Role,string,...string[]];
     if (!roles.includes(role) || rest.length) return json({error:"未配置服务"},404);
     const old=current.get(role)!;
-    const view=({config,version,key}:Entry)=>json({config,version,hasKey:!!key});
+    const view=({config,version,key}:Entry)=>json({config,version,hasKey:!!key,installed});
     if (req.method==="GET" && !action) return view(old);
     if (req.method!=="POST" || !["test","save"].includes(action)) return json({error:"无权限"},403);
     if (!req.headers.get("content-type")?.startsWith("application/json")) return invalid();

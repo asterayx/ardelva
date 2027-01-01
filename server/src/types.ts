@@ -49,6 +49,7 @@ export interface Env {
   SERVER_ADMIN?: import("./serverAdmin").ServerAdmin;
   SSO_DOCUMENT?: import("./oidc").Discovery;
   SSO_POST?: boolean;
+  KNOWLEDGE_USAGE?: (org:string,space:string,shared:boolean)=>Promise<unknown>;
   DEFAULT_CONTROL?: (req:Request, path:string)=>Promise<Response>;
   SERVER_DEFAULT_ADMINS?: string;
   SERVER_CHAT_API_KEY?: string;

@@ -61,6 +61,8 @@ export const settings: Record<string, string> = {
   "未加载": "Not loaded",
   "调用别名 {alias}": "API alias {alias}",
   "本机模型由部署管理员统一管理。加载状态来自服务器网关。": "The deployment administrator manages these models. The server gateway reports their status.",
+  "服务商预设": "Provider presets",
+  "选择预设以填入配置": "Select a preset to fill in the form",
   "服务器本机": "Local server",
   "部署策略未允许此服务商": "This provider is restricted by deployment policy",
   "内部接口 {n}": "Internal endpoint {n}",

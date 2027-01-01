@@ -285,7 +285,32 @@ type DefaultDraft = {
   language?:string; voice?:string; dimensions?:number; realtime?:boolean;
   allowPersonal?:boolean; qwenTemplate?:boolean;
 };
-type DefaultRecord = {config:DefaultDraft|null; version:string; hasKey:boolean};
+type DefaultRecord = {config:DefaultDraft|null; version:string; hasKey:boolean; installed?:ConfigState["localCatalog"]};
+
+function defaultPresets(role:Role,installed:DefaultRecord["installed"]) {
+  const choices:{label:string;draft:DefaultDraft}[]=[];
+  const label=(name:string,model:string,local=false)=>
+    (local?t("服务器本机")+" · ":"")+name+(model&&!name.includes(model)?" · "+model:"");
+  if (role==="chat") {
+    for (const {name,model,baseURL} of installed?.chat??[])
+      choices.push({label:label(name,model,true),draft:{format:"openai",name,model,baseURL}});
+    for (const {name,model,baseURL,format} of providerPresets)
+      choices.push({label:label(name,model),draft:{format,name,model:model||undefined,baseURL}});
+  } else {
+    if (role==="search") choices.push({label:"Parallel + Exa (MCP)",draft:{kind:"free"}});
+    const local=installed?.services??[];
+    for (const s of [...local,...servicePresets[role]]) {
+      if (!defaultKinds[role].includes(s.kind)) continue;
+      const draft:DefaultDraft={kind:s.kind,name:s.name,model:s.model||undefined,baseURL:s.baseURL||undefined};
+      if (role==="speech") {draft.language=s.language||undefined;draft.realtime=s.realtime;}
+      if (role==="embedding") draft.dimensions=s.dimensions??undefined;
+      if (role==="embedding"||role==="rerank") draft.qwenTemplate=s.qwenTemplate;
+      if (role==="tts") draft.voice=s.voice||undefined;
+      choices.push({label:label(s.name,s.model,local.includes(s)),draft});
+    }
+  }
+  return choices;
+}
 type Probe = {ok:boolean;ms:number;parallel?:boolean;exa?:boolean;dimensions?:number};
 
 export function DefaultEditor({role}:{role:Role}) {
@@ -316,6 +341,7 @@ function DefaultForm({role,record,close}:{role:Role;record:DefaultRecord;close:(
   const dismiss=useDraftClose(dirty,!!busy,close);
   const touch=()=>{setDirty(true);setError("");setResult("");};
   const set=(patch:DefaultDraft)=>{touch();edit({...form,...patch});};
+  const presets=defaultPresets(role,record.installed);
   const kind=role==="chat" ? undefined : form.kind??defaultKinds[role][0];
   const device=kind==="appleTTS";
   const free=kind==="free";
@@ -365,6 +391,19 @@ function DefaultForm({role,record,close}:{role:Role;record:DefaultRecord;close:(
         <Switch label={t("启用服务器默认项")} checked={enabled} onChange={v=>{touch();enable(v);}}/>
         <p className="hint">{enabled?t("测试只使用当前草稿。保存后所有使用此默认项的账号立即生效。"):t("保存后移除此默认项及其密钥，用户仍可使用个人 API。")}</p>
         {enabled && <>
+          <label className="field"><span>{t("服务商预设")}</span>
+            <select className="select" value="" onChange={e=>{
+              if (!e.target.value) return;
+              const preset=presets[Number(e.target.value)];
+              touch();
+              edit({...preset.draft,allowPersonal:form.allowPersonal});
+              setKey(null);
+              setFile(undefined);
+            }}>
+              <option value="">{t("选择预设以填入配置")}</option>
+              {presets.map((p,i)=><option key={i} value={i}>{p.label}</option>)}
+            </select>
+          </label>
           {role==="chat" ? <label className="field"><span>{t("接口格式")}</span>
             <select className="select" value={form.format??"openai"} onChange={e=>{set({format:e.target.value});setKey(null);}}>
               <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option>

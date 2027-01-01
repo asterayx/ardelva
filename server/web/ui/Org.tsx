@@ -2,7 +2,7 @@ import { acceptInvite, joinCommunity, joinInvite, OrgIdentitySettings } from "./
 import type { Vocabulary } from "../../src/org/vocabulary";
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
-import { KnowledgeManager } from "./KnowledgeManager";
+import { KnowledgeManager, KnowledgeUsage } from "./KnowledgeManager";
 import { Center, EnterpriseSetup, IndexStatus } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -286,7 +286,8 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
           </div>
           {tab === "knowledge" && info.canManageKnowledge && admin && <KnowledgeManager key={id} org={id}/>}
           {tab === "overview" && admin && (info.single ? <Center info={info}/> :
-            <IndexStatus key={info.id} org={info.id} readOnly/>)}
+            <div className="ent-center"><IndexStatus key={info.id} org={info.id} readOnly/></div>)}
+          {tab==="overview" && admin && info.hasKnowledgeUsage && <KnowledgeUsage key={info.id} org={info.id}/>}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
           {tab === "chat" && extra?.node}
