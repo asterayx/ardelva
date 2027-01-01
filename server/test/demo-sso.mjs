@@ -334,7 +334,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     }
     for(const [path,method] of [[o,"PATCH"],[o+"/config","GET"],[o+"/audit","GET"],[o+"/invite-links","GET"],
       [o+"/dashboard","GET"],[o+"/usage","GET"],[o+"/index-status","GET"],
-      [o+"/im/admin/channels","GET"],[o+"/contacts","POST"],
+      [o+"/im/admin/channels","GET"],[o+"/contacts","POST"],[o+"/forum/settings","PUT"],[o+"/forum/topics","POST"],
       [o+"/members/tester","DELETE"],[o+"/dashboard","PUT"],[o+"/reindex","POST"],[o+"/spaces/directory","POST"],
       [o+"/spaces","POST"],[root+"/create","POST"],[root+"/cell/"+dept.id,"POST"],[root+"/review/"+dept.id,"POST"],
       ["/notes/file","PUT"],["/tables","POST"],["/personal/tables","POST"],["/o/o-other/spaces","GET"],
@@ -345,6 +345,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const membersNow=await owner(o+"/members");
     const visitorRow=membersNow.find(m=>m.userId===me.userId);
     assert.equal(visitorRow?.role,"member","Demo SSO 账号应以标准成员身份加入演示组织");
+    const forum=await api(o+"/forum/settings");
+    assert.equal(forum.status(),200);
+    assert.deepEqual(await forum.json(),{enabled:false,admin:false,boards:[],readOnly:true});
     const contacts=await api(o+"/contacts");
     assert.equal(contacts.status(),200);
     assert.deepEqual(await contacts.json(),{policy:{directory:"all",directMessages:"allow",calls:"allow"},contacts:[],readOnly:true});
