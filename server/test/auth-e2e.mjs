@@ -21,6 +21,7 @@ const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "ES384", use: "sig" };
 let currentUser = { sub: "alice01", email: "alice@example.com", name: "Alice" };
 const codes = new Map();
+let redirectToken = false, followedTokenRedirect = false;
 
 function idToken(claims) {
   const h = b64url(JSON.stringify({ alg: "ES384", kid: "k1", typ: "JWT" }));
@@ -48,7 +49,12 @@ const idp = http.createServer((req, res) => {
     res.writeHead(302, { location: `${q.get("redirect_uri")}?code=${code}&state=${encodeURIComponent(q.get("state"))}` });
     return res.end();
   }
+  if (url.pathname === "/oidc/unexpected") followedTokenRedirect = true;
   if (url.pathname === "/oidc/token" && req.method === "POST") {
+    if (redirectToken) {
+      res.writeHead(307, { location: ISSUER + "/unexpected" });
+      return res.end();
+    }
     let body = "";
     req.on("data", (d) => (body += d));
     req.on("end", () => {
@@ -209,6 +215,15 @@ async function main() {
     assert.equal(me.userId, "lt-alice01");
     assert.equal(me.email, "alice@example.com");
     log("web login ok", me.userId);
+
+    // 令牌端点重定向不能转发授权码、PKCE 校验值或客户端密钥。
+    redirectToken = true;
+    try {
+      const denied = new Browser();
+      assert.equal((await denied.login("/auth/login")).status, 400);
+      assert.ok(!denied.jar.ardelva_session);
+      assert.equal(followedTokenRedirect, false);
+    } finally { redirectToken = false; }
 
     // 开放重定向被拦住
     for (const target of ["//other.example", "/\\other.example", "/a/..//other.example", "/\t/other.example"]) {

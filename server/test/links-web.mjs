@@ -180,6 +180,14 @@ try {
     await anon.getByText(/v2/).waitFor();
     // 同一浏览器刷新后：阅读人数保持 1，访问次数增至 2
     assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*2 次访问/s);
+    // 文章里的 Mermaid 图和字体异步加载，可能在 WebKit 按下和松开之间
+    // 移动文末的分享按钮。等待当前快照排版完成后再做真实点击。
+    async function openShareReader(reader) {
+      await reader.goto(url);
+      await reader.locator(".link-mermaid img").evaluate(img => img.decode());
+      await reader.evaluate(async () => { await document.fonts.ready; });
+      await reader.locator(".link-reshare").waitFor();
+    }
     // 手机浏览器点微信图标优先直呼系统分享，且 360px/320px 窄屏下 6 个图标保持单行
     const mobileCtx = await browser.newContext({
       locale: "zh-CN",
@@ -190,8 +198,7 @@ try {
     await mobileReader.addInitScript(() => {
       navigator.share = async (data) => { window.__shared = data; };
     });
-    await mobileReader.goto(url);
-    await mobileReader.locator(".link-reshare").waitFor();
+    await openShareReader(mobileReader);
     for (const width of [360, 320]) {
       await mobileReader.setViewportSize({ width, height: 844 });
       const rows = await mobileReader.evaluate(() => {
@@ -219,7 +226,7 @@ try {
       Object.defineProperty(navigator, "maxTouchPoints", { value: 5, configurable: true });
       navigator.share = async (data) => { window.__ipadShared = data; };
     });
-    await ipadReader.goto(url);
+    await openShareReader(ipadReader);
     await ipadReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
     assert.equal((await ipadReader.evaluate(() => window.__ipadShared))?.url, url);
     assert.equal(await ipadReader.getByRole("dialog").count(), 0);
@@ -239,7 +246,7 @@ try {
       });
       document.execCommand = () => false;
     });
-    await failReader.goto(url);
+    await openShareReader(failReader);
     await failReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
     const failDialog = failReader.getByRole("dialog");
     await failDialog.waitFor();

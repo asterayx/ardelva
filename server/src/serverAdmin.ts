@@ -82,9 +82,10 @@ export async function createServerAdmin(env:Env,db:Catalog) {
   async function discovery(issuer:string) {
     const u=endpoint(issuer);
     if (u.search) throw Error("Invalid issuer");
-    const res=await fetch(issuer+"/.well-known/openid-configuration",{redirect:"error",signal:AbortSignal.timeout(10000)});
+    const res=await fetch(issuer+"/.well-known/openid-configuration",{redirect:"manual",signal:AbortSignal.timeout(10000)});
+    if (!res.ok) throw Error("OIDC discovery failed");
     const d=await res.json<Discovery & {token_endpoint_auth_methods_supported?:string[]}>();
-    if (!res.ok || [d.issuer,d.authorization_endpoint,d.token_endpoint,d.jwks_uri].some(v=>!v || typeof v!=="string" || v.length>4096) || strip(d.issuer)!==issuer) throw Error("Issuer mismatch");
+    if ([d.issuer,d.authorization_endpoint,d.token_endpoint,d.jwks_uri].some(v=>!v || typeof v!=="string" || v.length>4096) || strip(d.issuer)!==issuer) throw Error("Issuer mismatch");
     for (const value of [d.authorization_endpoint,d.token_endpoint,d.jwks_uri]) endpoint(value);
     const document:Discovery={issuer:d.issuer,authorization_endpoint:d.authorization_endpoint,token_endpoint:d.token_endpoint,jwks_uri:d.jwks_uri};
     const methods=d.token_endpoint_auth_methods_supported;
