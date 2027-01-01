@@ -33,7 +33,33 @@ notes.example.com {
 - 在安装目录运行 bash backup.sh /绝对路径/backup.tar.gz。脚本短暂停服，复制单机卷后恢复服务，再压缩。归档含明文密钥和数据，务必加密异地保管。禁止向他人发送。
 - 升级时先备份，保留旧版安装包。将新版解压到原安装目录的上一级，覆盖发布文件，保留 .env、private 和原 Compose 项目名，再在 ardelva 目录运行 bash install.sh。不要用 docker compose down -v 清理实例。
 - 恢复时只使用可信备份。先停止旧服务，解压匹配版本到新目录，执行 export COMPOSE_PROJECT_NAME=ardelva-restored，再运行 bash install.sh --restore /绝对路径/backup.tar.gz。使用和原安装相同的端口。后续操作保持这个项目名。确认登录、笔记和附件正常再切换入口。回滚时用升级前的镜像与同一时间的备份恢复到空卷，勿让旧版直接打开升级后的库。
-- 每个实例只允许一个 Node 进程及本地磁盘。禁止多副本、网络文件系统、挂载 Docker socket 或直接使用旧版 workerd 卷。此版本没有 Python、OCR、依赖沙盒的 PDF 导出及转码。之前的 workerd 安装请继续使用其原有工具。
+- 每个实例只允许一个 Node 进程及本地磁盘。禁止多副本、网络文件系统、向应用挂载 Docker socket 或直接使用旧版 workerd 卷。之前的 workerd 安装请继续使用其原有工具。
+
+## 可选的本机沙箱
+
+基础安装默认关闭沙箱。需要 Python 绘图与数据处理、OCR、附件转换、会议音频切分或笔记 PDF 导出时，再取得**相同版本和架构**的沙箱包及校验文件。先完成上面的主程序安装，在压缩包所在目录执行以下命令。
+
+```bash
+sha256sum -c ardelva-sandbox-vps-v1.2.3-amd64.tar.gz.sha256
+tar -xzf ardelva-sandbox-vps-v1.2.3-amd64.tar.gz
+cd ardelva
+bash enable-sandbox.sh
+docker compose ps
+```
+
+启用会重建应用容器，请避开正在处理的请求。脚本使用 compose.override.yaml，有自定义覆盖文件时需先备份并整合配置。使用启用了 cgroups 和 CPU、内存、进程数限制的 Linux Docker 主机。安装脚本拒绝 cgroup 驱动为 none 的配置。请实际核实宿主机控制器的可用性，预留应用和系统所需的额外内存。建议使用 overlay2，VFS 每次启动任务都会复制大镜像。
+
+只有 broker 可访问 Docker API，应用只挂载本地通信套接字。broker 对对应的 Docker 守护进程拥有完整控制权，建议使用专用主机或专用守护进程。默认使用 /var/run/docker.sock。若使用专用套接字，请在 .env 中配置 SANDBOX_DOCKER_SOCKET 的绝对路径，确保对应的 Docker 已加载 sandbox-images.tar，并且 broker 有访问权限。任务容器禁用外网，使用非 root 用户、只读根文件系统和临时目录。容器与主机共享内核，不提供虚拟机级隔离。
+
+每个 broker 最多保留 4 个工作区，空闲约 10 分钟回收，满额时新请求会返回繁忙。每个任务容器申请 1 CPU、1536 MiB 内存上限和 160 个进程上限。取消正在运行的任务或超时会销毁对应工作区。临时文件不在备份中，请将要保留的结果保存到应用中。
+
+停用时在安装目录执行以下命令，只移动由扩展生成的覆盖文件。已启用扩展的实例升级前先停用，升级或恢复后重新启用对应版本。
+
+```bash
+docker compose down
+mv compose.override.yaml compose.override.yaml.disabled
+docker compose up -d --pull never --wait
+```
 
 ## 开发与发布
 

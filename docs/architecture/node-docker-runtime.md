@@ -6,8 +6,9 @@
 
 - 现有 CF Worker 入口仍导出原对象类。两端直接使用相同的网关和业务类，构建时仅替换 `platform/objects`、`platform/network` 两个模块。Node 24 使用本机 SQLite、文件系统和 WebSocket，镜像不需要 workerd 或 Docker socket。
 - `server.yml` 和 `demo.yml` 不调用 VPS 作业。只有创建形如 `vps-v1.2.3` 的新标签才触发 [vps-release.yml](../../.github/workflows/vps-release.yml)，在 amd64 和 arm64 原生 runner 上分别构建、测试和生成离线包。该流程不需要 CF 凭据，不会推送镜像。原有 `selfhost.yml` 供旧 workerd 版手动回归。
-- 已实现单写锁、对象地址持久化、SQLite 嵌套事务、重启后闹钟恢复、附件替换、密钥核对和停机备份。备份包含明文配置，须由用户加密保管。进程内 waitUntil 不保证跨崩溃重放。单机同步 SQL 仍需按目标负载实测。
-- 不包含存量数据迁移、独立沙盒、多副本或商业服务。下面的镜像签名、故障补扫、监控和长期压测属于后续发布加固。
+- 已实现单写锁、对象地址持久化、SQLite 嵌套事务、重启后闹钟恢复、附件替换、密钥核对和停机备份。备份包含明文配置，须由用户加密保管。进程内 waitUntil 不保证跨崩溃重放。参见[单机基准测试及瓶颈分析](../../server/runtime/node/bench/README.md)。
+- Node 可选安装独立的 Docker 沙箱扩展。主程序经 Unix socket 调用 broker，只有 broker 挂载 Docker socket。CF 仍使用原有 Sandbox Durable Object。
+- 不包含存量数据迁移、多副本或商业服务。下面的镜像签名、故障补扫、监控和长期压测属于后续发布加固。
 
 ## 1. 架构决策
 

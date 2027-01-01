@@ -35,6 +35,12 @@ assert not Path("/config/ardelva.env").exists() and not Path("/data/node-v1").ex
 assert not os.getenv("MASTER_KEY") and not os.getenv("AUTH_TOKENS")
 assert os.statvfs("/").f_flag & os.ST_RDONLY
 assert os.listdir("/sys/class/net")==["lo"]
+if ${process.env.VERIFY_SANDBOX_LIMITS==="1"?"True":"False"}:
+    cg=Path("/sys/fs/cgroup")
+    assert int((cg/"memory.max").read_text())==1536*1024*1024
+    quota,period=map(int,(cg/"cpu.max").read_text().split())
+    assert quota==period and period>0
+    assert int((cg/"pids.max").read_text())==160
 p=Path("input/数据/data.bin")
 Path("output/out").write_bytes(p.read_bytes()[:20])
 Path("output/link").symlink_to("/etc/hosts")

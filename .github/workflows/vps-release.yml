@@ -45,7 +45,7 @@ jobs:
       - run: docker build -t "$ARDELVA_IMAGE" -f runtime/node/Dockerfile .
       - run: bash runtime/node/sandbox/build.sh
       - name: Test real isolated workers, attachments, OCR and print
-        run: SANDBOX_IMAGE="ardelva-sandbox:${ARDELVA_IMAGE#*:}" node runtime/node/test/sandbox.mjs
+        run: VERIFY_SANDBOX_LIMITS=1 SANDBOX_IMAGE="ardelva-sandbox:${ARDELVA_IMAGE#*:}" node runtime/node/test/sandbox.mjs
       - name: Exercise Compose and the packaged web client
         run: |
           if [[ "${{ matrix.arch }}" == amd64 ]]; then

@@ -170,7 +170,7 @@ async function verifySandbox(repeats = 8) {
   assert.ok(tool, "应有工具结果：" + JSON.stringify(c2.messages.map((m) => [m.role, m.text?.slice(0, 200)])));
   assert.ok(!tool.isError, "run_python 出错：" + tool.text);
   assert.match(tool.text, /退出码：0/);
-  const f = tool.files?.find((x) => x.filename === "chart.svg");
+  const f = c2.messages.findLast(m => m.role === "assistant")?.files?.find(x => x.filename === "chart.svg");
   assert.ok(f, "应生成 chart.svg：" + tool.text);
   const svgKey = f.remoteKey;
   const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
