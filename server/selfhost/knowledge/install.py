@@ -86,7 +86,7 @@ def api(path, body=None, *, session=None):
     req = request.Request(url + "/api/" + path, None if body is None else encode(body).encode(), headers)
     for attempt in range(3):
         try:
-            with request.build_opener(LocalOnly()).open(req, timeout=300) as res:
+            with request.build_opener(LocalOnly()).open(req, timeout=1800 if path.endswith("/publish") else 300) as res:
                 return json.load(res)
         except error.HTTPError as e:
             if attempt == 2 or e.code not in (429, 502, 503, 504):
