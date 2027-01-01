@@ -23,7 +23,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 85
     env:
       TZ: Asia/Shanghai
       ARDELVA_TEST_RUNTIME: node
@@ -43,15 +43,19 @@ jobs:
       - run: npm run test:e2e
       - run: npm run test:im
       - run: docker build -t "$ARDELVA_IMAGE" -f runtime/node/Dockerfile .
+      - run: bash runtime/node/sandbox/build.sh
+      - name: Test real isolated workers, attachments, OCR and print
+        run: SANDBOX_IMAGE="ardelva-sandbox:${ARDELVA_IMAGE#*:}" node runtime/node/test/sandbox.mjs
       - name: Exercise Compose and the packaged web client
         run: |
           if [[ "${{ matrix.arch }}" == amd64 ]]; then
             export CHROMIUM_PATH="$(command -v google-chrome)"
             test -x "$CHROMIUM_PATH"
           fi
-          node runtime/node/test/container.mjs
+          TEST_SANDBOX=1 node runtime/node/test/container.mjs
       - run: bash runtime/node/package.sh
       - run: bash runtime/node/test/install.sh dist/release/*.tar.gz
+      - run: bash runtime/node/sandbox/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ardelva-${{ github.ref_name }}-${{ matrix.arch }}

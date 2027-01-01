@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 sha256sum --check --quiet SHA256SUMS
 docker compose version >/dev/null
 image=$(cat image.txt)
+if [[ -e compose.override.yaml ]] && grep -q "ardelva-broker:" compose.override.yaml && ! grep -Fxq "    image: ardelva-broker:${image#ardelva-vps:}" compose.override.yaml; then
+  echo "升级前请停用旧版沙箱，升级后再启用同版扩展" >&2; exit 1
+fi
 [[ "$image" =~ ^ardelva-vps:[a-zA-Z0-9_.-]+-(amd64|arm64)$ ]]
 [[ "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" == "linux/${image##*-}" ]] || {
   echo "请使用与本机 Docker 架构一致的 Linux 安装包" >&2

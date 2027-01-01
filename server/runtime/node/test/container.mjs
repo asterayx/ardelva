@@ -1,6 +1,6 @@
 // Exercise the actual release image with a new volume and a local-only port.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync, copyFileSync, rmSync, chmodSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, copyFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -52,6 +52,12 @@ const version = async()=> {
 };
 try {
   copyFileSync(new URL("../compose.yaml",import.meta.url),join(cwd,"compose.yaml"));
+  if (process.env.TEST_SANDBOX==="1") {
+    const tag=image.replace(/^ardelva-vps:/,"");
+    assert.match(tag,/^[a-zA-Z0-9_.-]+$/);
+    const override=readFileSync(new URL("../sandbox/compose.sandbox.yaml",import.meta.url),"utf8");
+    writeFileSync(join(cwd,"compose.override.yaml"),override.replaceAll("RELEASE_TAG",tag));
+  }
   mkdirSync(join(cwd,"private"),{mode:0o700});
   const cfg=join(cwd,"private/ardelva.env");
   writeFileSync(cfg,["MAX_REQUEST_MB=1","MASTER_KEY="+key,"PUBLIC_URL="+origin,
@@ -94,15 +100,29 @@ try {
   ws.close();
   const note = await put("/api/notes/file",JSON.stringify({path:"sample.md",content:"persist",baseRev:0}));
   assert.equal(note.status,200);
+  if(process.env.TEST_SANDBOX==="1"){
+    compose("exec","-T","app","sh","-c","test ! -e /var/run/docker.sock && test -S /ipc/sandbox.sock");
+    const id=(await note.json()).note.id;
+    const response=await request("/api/notes/pdf-export",{
+      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id})
+    });
+    let job=(await response.json()).job;
+    for(let i=0;i<240 && ["pending","running"].includes(job?.status);i++){
+      await sleep(1000);
+      job=(await (await request("/api/notes/pdf-export?id="+id)).json()).job;
+    }
+    assert.equal(job?.status,"done",JSON.stringify(job));
+    console.log("Compose app to isolated PDF worker passed");
+  }
   const bytes = Uint8Array.from([137,80,78,71,13,10,26,10,0,1,2,3]);
   const uploaded = await put("/api/notes/blob?path=example.png",bytes,"image/png");
   assert.equal(uploaded.status,200);
   const raw="/api/notes/raw?id="+(await uploaded.json()).note.id;
   for (const action of ["restart","recreate"]) {
-    if(action==="restart") compose("restart");
+    if(action==="restart") compose("restart","app");
     else {
       compose("kill","-s","SIGKILL","app");
-      compose("up","-d","--force-recreate","--pull","never");
+      compose("up","-d","--force-recreate","--no-deps","--pull","never","app");
     }
     await ready();
     await version();
@@ -116,6 +136,6 @@ try {
   console.error(compose("logs","--tail","15","app").slice(-1400));
   throw e;
 } finally {
-  compose("down","-v","--timeout","5");
+  compose("down","-v","--timeout","45");
   rmSync(cwd,{recursive:true,force:true});
 }

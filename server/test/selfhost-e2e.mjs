@@ -146,6 +146,151 @@ async function waitUp(s) {
   throw new Error("服务没有启动：\n" + s.output().slice(-3000));
 }
 
+async function configureModel() {
+  // 默认配置 + 换成模拟模型
+  const cfg = (await api("GET", "/api/config")).data;
+  // 私有化部署没配 DEFAULT_LLM_BASE_URL：新账号不带默认模型（不会把对话发到我们的服务）
+  assert.equal(cfg.config.providers.length, 0, "新账号不带默认模型");
+  const pid = uuid();
+  const provider = { id: pid, name: "Mock", format: "openai", baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "mock",
+    maxTokens: 1000, stream: true, extraHeaders: "", anthropicVersion: "", authStyle: "xApiKey", thinkingSummary: false,
+    effort: "", refusalFallback: false, serverWebSearch: false };
+  const put = await api("PUT", "/api/config", {
+    config: { ...cfg.config, providers: [provider], selectedProviderID: pid }, secrets: { [`provider.${pid}`]: "sk-local" },
+  });
+  assert.equal(put.status, 200, JSON.stringify(put.data));
+  return pid;
+}
+
+async function verifySandbox(repeats = 8) {
+  const conv2 = uuid();
+  await api("POST", `/api/conversations/${conv2}/send`, { message: userMsg("帮我画图") });
+  const c2 = await waitRunDone(conv2, 600_000);
+  const tool = c2.messages.find((m) => m.role === "tool");
+  assert.ok(tool, "应有工具结果：" + JSON.stringify(c2.messages.map((m) => [m.role, m.text?.slice(0, 200)])));
+  assert.ok(!tool.isError, "run_python 出错：" + tool.text);
+  assert.match(tool.text, /退出码：0/);
+  const f = tool.files?.find((x) => x.filename === "chart.svg");
+  assert.ok(f, "应生成 chart.svg：" + tool.text);
+  const svgKey = f.remoteKey;
+  const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal(blob.status, 200);
+  assert.match(await blob.text(), /<svg[\s\S]*selfhost/);
+  const sb = (await api("GET", "/api/sandbox-stats?days=1")).data;
+  assert.equal(sb.runs, 1);
+  assert.equal(sb.coldStarts, 1);
+  assert.ok(sb.totalMs > 0);
+  log("sandbox ok:", f.filename, `${sb.totalMs} ms（冷启动等待 ${sb.avgColdStartMs} ms）`);
+
+  // 附件处理：扫描页在沙盒里渲染 + OCR；大图片在沙盒里缩小成 JPEG
+  // 每次上传给 2 分钟：沙盒卡住时尽快失败，而不是等 fetch 默认的 300 秒
+  const attach = async (data, name, type) => {
+    const r = await fetch(`${BASE}/api/attachments?filename=${encodeURIComponent(name)}`, {
+      method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": type }, body: data,
+      signal: AbortSignal.timeout(120_000),
+    });
+    const j = await r.json();
+    assert.equal(r.status, 200, JSON.stringify(j));
+    return j;
+  };
+  const scan = await attach(makePDF(["The first page has a normal text layer in it", ""]), "scan.pdf", "application/pdf");
+  if (scan.summary !== "PDF · 2 页 · 1 页扫描件已 OCR") {
+    console.error("沙盒记录：", JSON.stringify((await api("GET", "/api/sandbox-stats?days=1")).data.recent));
+  }
+  assert.equal(scan.summary, "PDF · 2 页 · 1 页扫描件已 OCR", JSON.stringify(scan));
+  assert.equal(scan.imageKeys?.length, 1);
+  const page = await fetch(`${BASE}/api/blobs/${scan.imageKeys[0].split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  const jpeg = new Uint8Array(await page.arrayBuffer());
+  assert.ok(jpeg[0] === 0xff && jpeg[1] === 0xd8, "扫描页应渲染成 JPEG");
+  const png = makeNoisePNG(1300);
+  assert.ok(png.byteLength > 4_000_000);
+  const big = await attach(png, "big.png", "image/png");
+  assert.equal(big.mimeType, "image/jpeg");
+  assert.equal(big.filename, "big.jpg");
+  const sb2 = (await api("GET", "/api/sandbox-stats?days=1")).data;
+  assert.equal(sb2.recent.filter((r) => r.purpose === "attachment" && r.ok).length, 2, JSON.stringify(sb2.recent));
+  log("attachments in sandbox ok:", scan.summary, "| big png →", big.filename);
+
+  // 连续处理附件：本机容器读回约 1 MB 的结果文件时曾经卡死，之后同一个沙盒的所有调用都跟着挂住
+  //（x86 上连续 3～8 次出现一次，arm64 上第一张大图就出现）
+  const scanPdf = makePDF(["The first page has a normal text layer in it", ""]);
+  const loopStart = Date.now();
+  for (let i = 0; i < repeats; i++) {
+    const a = await attach(scanPdf, `scan-${i}.pdf`, "application/pdf");
+    assert.equal(a.summary, "PDF · 2 页 · 1 页扫描件已 OCR", `第 ${i + 1} 次 PDF：${JSON.stringify(a)}`);
+    const b = await attach(png, `big-${i}.png`, "image/png");
+    assert.equal(b.mimeType, "image/jpeg", `第 ${i + 1} 次大图：${JSON.stringify(b)}`);
+  }
+  log("repeated attachments ok:", `${repeats} × (PDF + 大图) ${Date.now() - loopStart} ms`);
+
+  // 导出 PDF：容器里的 Chromium 打开网页端的排版页（镜像里的 /opt/print-web），A4 分页，图片附件、公式、Mermaid 都排进去
+  const putFile = async (path, body) => {
+    const r = await fetch(`${BASE}/api/notes/blob?path=${encodeURIComponent(path)}`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "image/png" }, body });
+    assert.equal(r.status, 200, await r.text());
+  };
+  await putFile("附件/图.png", makeNoisePNG(40));
+  const md = "# 导出测试\n\n" + Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 段：私有化部署导出 PDF。`).join("\n\n")
+    + "\n\n![[图.png]]\n\n| a | b |\n| - | - |\n| 1 | =A2*2 |\n\n$$E=mc^2$$\n\n```mermaid\ngraph LR\n  A-->B\n```\n";
+  const note = (await api("PUT", "/api/notes/file", { path: "测试/导出.md", baseRev: 0, content: md })).data.note;
+  const t0 = Date.now();
+  // 后台任务：提交马上返回，查到完成后下载；内容没变时再导出直接给同一份
+  const submitted = (await api("POST", "/api/notes/pdf-export", { id: note.id })).data.job;
+  assert.ok(["pending", "running"].includes(submitted.status), JSON.stringify(submitted));
+  let job = submitted;
+  while (job.status === "pending" || job.status === "running") {
+    assert.ok(Date.now() - t0 < 240_000, "导出 PDF 超时");
+    await new Promise((r) => setTimeout(r, 1000));
+    job = (await api("GET", `/api/notes/pdf-export?id=${note.id}`)).data.job;
+  }
+  assert.equal(job.status, "done", JSON.stringify(job));
+  assert.equal(job.stale, false);
+  const again = (await api("POST", "/api/notes/pdf-export", { id: note.id })).data.job;
+  assert.equal(again.id, job.id, "内容没变应复用");
+  const pdf = await fetch(`${BASE}/api/notes/pdf-export/${job.id}/file`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  const bytes = new Uint8Array(await pdf.arrayBuffer());
+  assert.equal(pdf.status, 200, new TextDecoder().decode(bytes.slice(0, 500)));
+  assert.equal(pdf.headers.get("content-type"), "application/pdf");
+  assert.match(pdf.headers.get("content-disposition") ?? "", /filename\*=UTF-8''%E5%AF%BC%E5%87%BA%E6%B5%8B%E8%AF%95\.pdf/);
+  const raw = new TextDecoder("latin1").decode(bytes);
+  assert.ok(raw.startsWith("%PDF"), "应是 PDF");
+  const pages = (raw.match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+  assert.ok(pages >= 2, `应有至少 2 页，实际 ${pages}`);
+  assert.match(raw, /\/MediaBox\s*\[\s*0 0 59[45](\.\d+)? 84[12]/, "A4");
+  assert.match(raw, /\/Subtype\s*\/Image/, "图片附件应排进去");
+  log("note pdf ok:", `${pages} 页，${bytes.byteLength} 字节，${Date.now() - t0} ms`);
+  return svgKey;
+}
+
+// Reuse the same model, public APIs and output checks with the native server.
+export async function verifyNodeSandbox(socket) {
+  assert.ok(socket);
+  const dir = mkdtempSync(join(tmpdir(),"ardelva-native-sandbox-"));
+  const envFile = join(dir,"ardelva.env");
+  writeFileSync(envFile, [
+    "MASTER_KEY="+Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
+    "PUBLIC_URL="+BASE,"AUTH_TOKENS="+JSON.stringify({[TOKEN]:"owner"}),
+    "DEFAULT_SEARCH_MCP=off","ALLOW_PRIVATE_HOSTS=127.0.0.1"
+  ].join("\n"));
+  await new Promise(resolve=>llm.listen(LLM_PORT,"127.0.0.1",resolve));
+  const proc=spawn(process.execPath,["dist/vps/server.mjs"],{
+    env:{...process.env,PORT:String(PORT),HOST:"127.0.0.1",DATA_DIR:dir,ENV_FILE:envFile,SANDBOX_SOCKET:socket},
+    stdio:["ignore","pipe","pipe"]
+  });
+  const stopped=new Promise(resolve=>proc.once("exit",resolve));
+  let output="";
+  for(const stream of [proc.stdout,proc.stderr]) stream.on("data",data=>{output=(output+data).slice(-2000);});
+  try {
+    await waitUp({output:()=>output});
+    await configureModel();
+    await verifySandbox(1);
+  } finally {
+    proc.kill("SIGTERM");
+    await stopped;
+    llm.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+}
+
 // MARK: 测试
 
 async function main() {
@@ -253,18 +398,7 @@ async function main() {
     assert.equal((await fetch(BASE + davURL.pathname, { method: "PROPFIND", headers: { authorization: "Basic " + Buffer.from(davUser + ":wrong").toString("base64") } })).status, 401);
     log("caldav ok");
 
-    // 默认配置 + 换成模拟模型
-    const cfg = (await api("GET", "/api/config")).data;
-    // 私有化部署没配 DEFAULT_LLM_BASE_URL：新账号不带默认模型（不会把对话发到我们的服务）
-    assert.equal(cfg.config.providers.length, 0, "新账号不带默认模型");
-    const pid = uuid();
-    const provider = { id: pid, name: "Mock", format: "openai", baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "mock",
-      maxTokens: 1000, stream: true, extraHeaders: "", anthropicVersion: "", authStyle: "xApiKey", thinkingSummary: false,
-      effort: "", refusalFallback: false, serverWebSearch: false };
-    const put = await api("PUT", "/api/config", {
-      config: { ...cfg.config, providers: [provider], selectedProviderID: pid }, secrets: { [`provider.${pid}`]: "sk-local" },
-    });
-    assert.equal(put.status, 200, JSON.stringify(put.data));
+    const pid = await configureModel();
 
     // WebSocket（经过启动器的转发）
     const ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/ws?token=${TOKEN}`);
@@ -307,105 +441,7 @@ async function main() {
       log("mail ok:", setup.log.map((l) => `${l.subject}→${l.verdict}`).join("，"));
     } finally { imap.close(); }
 
-    // 沙盒：run_python 用 matplotlib 画 SVG，文件存进本地存储，能下载
-    let svgKey = null;
-    if (withSandbox) {
-      const conv2 = uuid();
-      await api("POST", `/api/conversations/${conv2}/send`, { message: userMsg("帮我画图") });
-      const c2 = await waitRunDone(conv2, 600_000);
-      const tool = c2.messages.find((m) => m.role === "tool");
-      assert.ok(tool, "应有工具结果：" + JSON.stringify(c2.messages.map((m) => [m.role, m.text?.slice(0, 200)])));
-      assert.ok(!tool.isError, "run_python 出错：" + tool.text);
-      assert.match(tool.text, /退出码：0/);
-      const f = tool.files?.find((x) => x.filename === "chart.svg");
-      assert.ok(f, "应生成 chart.svg：" + tool.text);
-      svgKey = f.remoteKey;
-      const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
-      assert.equal(blob.status, 200);
-      assert.match(await blob.text(), /<svg[\s\S]*selfhost/);
-      const sb = (await api("GET", "/api/sandbox-stats?days=1")).data;
-      assert.equal(sb.runs, 1);
-      assert.equal(sb.coldStarts, 1);
-      assert.ok(sb.totalMs > 0);
-      log("sandbox ok:", f.filename, `${sb.totalMs} ms（冷启动等待 ${sb.avgColdStartMs} ms）`);
-
-      // 附件处理：扫描页在沙盒里渲染 + OCR；大图片在沙盒里缩小成 JPEG
-      // 每次上传给 2 分钟：沙盒卡住时尽快失败，而不是等 fetch 默认的 300 秒
-      const attach = async (data, name, type) => {
-        const r = await fetch(`${BASE}/api/attachments?filename=${encodeURIComponent(name)}`, {
-          method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": type }, body: data,
-          signal: AbortSignal.timeout(120_000),
-        });
-        const j = await r.json();
-        assert.equal(r.status, 200, JSON.stringify(j));
-        return j;
-      };
-      const scan = await attach(makePDF(["The first page has a normal text layer in it", ""]), "scan.pdf", "application/pdf");
-      if (scan.summary !== "PDF · 2 页 · 1 页扫描件已 OCR") {
-        console.error("沙盒记录：", JSON.stringify((await api("GET", "/api/sandbox-stats?days=1")).data.recent));
-      }
-      assert.equal(scan.summary, "PDF · 2 页 · 1 页扫描件已 OCR", JSON.stringify(scan));
-      assert.equal(scan.imageKeys?.length, 1);
-      const page = await fetch(`${BASE}/api/blobs/${scan.imageKeys[0].split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
-      const jpeg = new Uint8Array(await page.arrayBuffer());
-      assert.ok(jpeg[0] === 0xff && jpeg[1] === 0xd8, "扫描页应渲染成 JPEG");
-      const png = makeNoisePNG(1300);
-      assert.ok(png.byteLength > 4_000_000);
-      const big = await attach(png, "big.png", "image/png");
-      assert.equal(big.mimeType, "image/jpeg");
-      assert.equal(big.filename, "big.jpg");
-      const sb2 = (await api("GET", "/api/sandbox-stats?days=1")).data;
-      assert.equal(sb2.recent.filter((r) => r.purpose === "attachment" && r.ok).length, 2, JSON.stringify(sb2.recent));
-      log("attachments in sandbox ok:", scan.summary, "| big png →", big.filename);
-
-      // 连续处理附件：本机容器读回约 1 MB 的结果文件时曾经卡死，之后同一个沙盒的所有调用都跟着挂住
-      //（x86 上连续 3～8 次出现一次，arm64 上第一张大图就出现）
-      const scanPdf = makePDF(["The first page has a normal text layer in it", ""]);
-      const loopStart = Date.now();
-      for (let i = 0; i < 8; i++) {
-        const a = await attach(scanPdf, `scan-${i}.pdf`, "application/pdf");
-        assert.equal(a.summary, "PDF · 2 页 · 1 页扫描件已 OCR", `第 ${i + 1} 次 PDF：${JSON.stringify(a)}`);
-        const b = await attach(png, `big-${i}.png`, "image/png");
-        assert.equal(b.mimeType, "image/jpeg", `第 ${i + 1} 次大图：${JSON.stringify(b)}`);
-      }
-      log("repeated attachments ok:", `8 × (PDF + 大图) ${Date.now() - loopStart} ms`);
-
-      // 导出 PDF：容器里的 Chromium 打开网页端的排版页（镜像里的 /opt/print-web），A4 分页，图片附件、公式、Mermaid 都排进去
-      const putFile = async (path, body) => {
-        const r = await fetch(`${BASE}/api/notes/blob?path=${encodeURIComponent(path)}`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "image/png" }, body });
-        assert.equal(r.status, 200, await r.text());
-      };
-      await putFile("附件/图.png", makeNoisePNG(40));
-      const md = "# 导出测试\n\n" + Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 段：私有化部署导出 PDF。`).join("\n\n")
-        + "\n\n![[图.png]]\n\n| a | b |\n| - | - |\n| 1 | =A2*2 |\n\n$$E=mc^2$$\n\n```mermaid\ngraph LR\n  A-->B\n```\n";
-      const note = (await api("PUT", "/api/notes/file", { path: "测试/导出.md", baseRev: 0, content: md })).data.note;
-      const t0 = Date.now();
-      // 后台任务：提交马上返回，查到完成后下载；内容没变时再导出直接给同一份
-      const submitted = (await api("POST", "/api/notes/pdf-export", { id: note.id })).data.job;
-      assert.ok(["pending", "running"].includes(submitted.status), JSON.stringify(submitted));
-      let job = submitted;
-      while (job.status === "pending" || job.status === "running") {
-        assert.ok(Date.now() - t0 < 240_000, "导出 PDF 超时");
-        await new Promise((r) => setTimeout(r, 1000));
-        job = (await api("GET", `/api/notes/pdf-export?id=${note.id}`)).data.job;
-      }
-      assert.equal(job.status, "done", JSON.stringify(job));
-      assert.equal(job.stale, false);
-      const again = (await api("POST", "/api/notes/pdf-export", { id: note.id })).data.job;
-      assert.equal(again.id, job.id, "内容没变应复用");
-      const pdf = await fetch(`${BASE}/api/notes/pdf-export/${job.id}/file`, { headers: { authorization: `Bearer ${TOKEN}` } });
-      const bytes = new Uint8Array(await pdf.arrayBuffer());
-      assert.equal(pdf.status, 200, new TextDecoder().decode(bytes.slice(0, 500)));
-      assert.equal(pdf.headers.get("content-type"), "application/pdf");
-      assert.match(pdf.headers.get("content-disposition") ?? "", /filename\*=UTF-8''%E5%AF%BC%E5%87%BA%E6%B5%8B%E8%AF%95\.pdf/);
-      const raw = new TextDecoder("latin1").decode(bytes);
-      assert.ok(raw.startsWith("%PDF"), "应是 PDF");
-      const pages = (raw.match(/\/Type\s*\/Page[^s]/g) ?? []).length;
-      assert.ok(pages >= 2, `应有至少 2 页，实际 ${pages}`);
-      assert.match(raw, /\/MediaBox\s*\[\s*0 0 59[45](\.\d+)? 84[12]/, "A4");
-      assert.match(raw, /\/Subtype\s*\/Image/, "图片附件应排进去");
-      log("note pdf ok:", `${pages} 页，${bytes.byteLength} 字节，${Date.now() - t0} ms`);
-    }
+    const svgKey = withSandbox ? await verifySandbox() : null;
 
     // 无沙盒时在同一份临时数据上双向切换启动器，验证 SQLite、R2 和密钥解密。
     const image = makeNoisePNG(40);
@@ -471,4 +507,4 @@ async function main() {
   }
 }
 
-main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+if (process.argv[1] === import.meta.filename) main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });

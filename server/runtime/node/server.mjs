@@ -17,6 +17,7 @@ import { ImRoom } from "../../src/im/room.ts";
 import { createHost } from "./host.mjs";
 import { accepted, forward } from "./objects.mjs";
 import { installNetwork } from "./network.mjs";
+import { sandboxBinding } from "./sandbox/client.mjs";
 
 process.umask(0o077);
 const data = resolve(process.env.DATA_DIR || "./data");
@@ -29,6 +30,7 @@ const env = {
 };
 for (const note of checkEnv(env)) console.warn(note);
 for (const key of ["SANDBOX","SHARDS","SELFHOST_DNS_GUARD"]) delete env[key];
+if (process.env.SANDBOX_SOCKET) env.SANDBOX = sandboxBinding(process.env.SANDBOX_SOCKET);
 const origin = new URL(env.PUBLIC_URL);
 installNetwork(env);
 const client = resolve(process.env.WEB_DIR || join(import.meta.dirname,"client"));
