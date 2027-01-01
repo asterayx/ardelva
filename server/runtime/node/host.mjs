@@ -159,6 +159,31 @@ function runtime(dir,env,classes,catalog,lock) {
   },30_000);
   return {
     defaults: {
+      status() {
+        return {seconds:Math.floor(process.uptime()),node:process.version,active:live.size};
+      },
+      users(name) {
+        const rows=name ? catalog.prepare("SELECT id,name FROM objects WHERE kind='USER' AND name=?").all(name)
+          : catalog.prepare("SELECT id,name FROM objects WHERE kind='USER' ORDER BY name").all();
+        const users=[];
+        for (const row of rows) {
+          const existing=live.get(row.id)?.db;
+          const db=existing ?? new DatabaseSync(join(dir,row.id+".db"),{readOnly:true});
+          try {
+            // Object creation alone is not evidence of successful authentication.
+            if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv'").get()) continue;
+            const data=Object.fromEntries(db.prepare("SELECT key,value FROM kv WHERE key IN ('account.confirmed','profile')").all().map(v=>[v.key,v.value]));
+            if (!data.profile && data["account.confirmed"]!=="1") continue;
+            const profile=JSON.parse(data.profile || "null");
+            users.push({id:row.name,name:profile?.name,email:profile?.email});
+          } finally { if (!existing) db.close(); }
+        }
+        return users;
+      },
+      disconnect(name) {
+        const row=find.get("USER",name);
+        if (row) for (const socket of live.get(row.id)?.sockets.keys() ?? []) socket.close(1008,"Access changed");
+      },
       read(role) { return catalog.prepare("SELECT v FROM settings WHERE k=?").get("default."+role)?.v; },
       write(role,value) {
         catalog.prepare("INSERT OR REPLACE INTO settings VALUES(?,?)").run("default."+role,value);

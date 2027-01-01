@@ -30,10 +30,6 @@ test("deployment services probe independently and preserve existing personal sel
   const keys = Object.fromEntries(Object.values(paths).map(role=>[role,token()]));
   let broken;
   const gateway=createServer(async(req,res)=>{
-    if (req.url==="/oidc/.well-known/openid-configuration") {
-      const issuer=origin+"/oidc";
-      return res.end(JSON.stringify({issuer,authorization_endpoint:issuer+"/auth",token_endpoint:issuer+"/token",jwks_uri:issuer+"/keys"}));
-    }
     const role=paths[req.url];
     let data="";
     for await(const part of req) data+=part;
@@ -103,16 +99,27 @@ test("deployment services probe independently and preserve existing personal sel
     assert.fail("chat timed out");
   }
   await start(plan);
-  assert.equal((await api(alice,"me")).ssoSetup.enabled,false);
-  assert.equal((await api(bob,"me")).ssoSetup,undefined);
-  const oidc={client:"web",secret:token()};
-  await api(bob,"config/sso",oidc,403);
-  assert.equal((await api(alice,"config/sso",oidc)).ok,true);
-  assert.equal((await api(alice,"health")).login,"oidc");
-  assert.equal((await api(alice,"me")).ssoSetup.enabled,true);
-  const redirect=await fetch(base(port)+"/auth/login",{redirect:"manual"});
-  assert.equal(redirect.status,302);
-  assert.equal(new URL(redirect.headers.get("location")).searchParams.get("redirect_uri"),base(port)+"/auth/callback");
+  assert.equal((await api(alice,"me")).serverAdmin,true);
+  assert.equal((await api(bob,"me")).serverAdmin,undefined);
+  await api(bob,"server",undefined,403);
+  await api(bob,"server/issue",{name:"x"},403);
+  await api(alice,"config/sso",{client:"old",secret:"invalid"},404);
+  const state=await api(alice,"server");
+  await api(alice,"server/block",{version:state.version,id:"alice",blocked:true},400);
+  const issued=await api(alice,"server/issue",{version:state.version,name:"new member"});
+  const member=(await api(issued.token,"me")).userId;
+  assert.ok(!JSON.stringify(await api(alice,"server")).includes(issued.token));
+  await api(issued.token,"server",undefined,403);
+  await api(alice,"server/tokens",{version:state.version,enabled:false},409);
+  const disabled=await api(alice,"server/tokens",{version:issued.version,enabled:false});
+  await api(issued.token,"me",undefined,403);
+  const enabled=await api(alice,"server/tokens",{version:disabled.version,enabled:true});
+  await api(issued.token,"me");
+  const revoked=await api(alice,"server/revoke",{version:enabled.version,id:member});
+  assert.ok(revoked.users.find(x=>x.id===member).revoked);
+  const renewed=await api(alice,"server/renew",{version:revoked.version,id:member});
+  assert.equal((await api(renewed.token,"me")).userId,member);
+  await api(issued.token,"me",undefined,401);
   const snapshot=await api(alice);
   const {config:c}=snapshot;
   assert.equal(snapshot.deployment.canTest,true);
@@ -154,8 +161,7 @@ test("deployment services probe independently and preserve existing personal sel
   assert.deepEqual(calls.findLast(([role])=>role==="chat"),["chat","Bearer "+keys.chat]);
   await stop();
   await start({chat:{...service("new"),allowPersonal:false},search:{kind:"free"}});
-  assert.equal((await api(alice,"health")).login,"oidc");
-  assert.ok(!JSON.stringify(await api(alice,"me")).includes(oidc.secret));
+  await api(issued.token,"me",undefined,401);
   const locked=await api(alice);
   assert.equal(locked.config.providers.length,1);
   assert.equal(locked.config.selectedProviderID,p.id);

@@ -289,7 +289,7 @@ type DefaultDraft = {
 type DefaultRecord = {config:DefaultDraft|null; version:string; hasKey:boolean};
 type Probe = {ok:boolean;ms:number;parallel?:boolean;exa?:boolean;dimensions?:number};
 
-function DefaultEditor({role}:{role:Role}) {
+export function DefaultEditor({role}:{role:Role}) {
   const [record,setRecord]=useState<DefaultRecord>();
   const [busy,setBusy]=useState(false);
   const load=async()=>{
@@ -401,7 +401,7 @@ function DefaultForm({role,record,close}:{role:Role;record:DefaultRecord;close:(
   </Modal>;
 }
 
-function TestDefault({role}: {role: string}) {
+export function TestDefault({role}: {role: string}) {
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
   const [choose,setChoose] = useState(false);
@@ -487,7 +487,7 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!orgId && state.deployment?.canEdit && <DefaultEditor role="chat"/>}{!state.org?.restricted && !state.deployment?.locked.includes("chat") && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai || state.deployment ? t("添加外部 API") : t("添加")}</button>}</div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && !state.deployment?.locked.includes("chat") && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai || state.deployment ? t("添加外部 API") : t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => {
@@ -695,8 +695,6 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
           return !organization || state.managedPersonal || c.id !== "tts" || config.services.some(s => kindCategory[s.kind] === "tts");
         }).map((c) => <button key={c.id} role="tab" aria-selected={cat === c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
-      {!organization && state.deployment?.canEdit && cat!=="maps" && cat!=="rtc" &&
-        <div className="section-head"><DefaultEditor key={cat} role={cat}/></div>}
       {organization && state.managedPersonal && cat === "tts" && <p className="hint">{t("组织提供的朗读服务仅供成员在个人库使用。")}</p>}
       <div className="list">
         {free && <div className="row">

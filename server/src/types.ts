@@ -43,7 +43,9 @@ export interface Env {
   DEFAULT_SEARCH_MCP?: string;
   SERVER_DEFAULTS?: string;
   SERVER_OIDC_ISSUER?: string;
-  SSO_CONTROL?: (req:Request)=>Promise<Response>;
+  SERVER_ADMIN?: import("./serverAdmin").ServerAdmin;
+  SSO_DOCUMENT?: import("./oidc").Discovery;
+  SSO_POST?: boolean;
   DEFAULT_CONTROL?: (req:Request, path:string)=>Promise<Response>;
   SERVER_DEFAULT_ADMINS?: string;
   SERVER_CHAT_API_KEY?: string;

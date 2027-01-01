@@ -31,6 +31,7 @@ let discovery: { at: number; issuer: string; doc: Discovery } | undefined;
 let jwks: { at: number; uri: string; keys: JsonWebKey[] } | undefined;
 
 export async function discover(env: Env): Promise<Discovery> {
+  if (env.SSO_DOCUMENT) return env.SSO_DOCUMENT;
   const issuer = env.OIDC_ISSUER!.replace(/\/+$/, "");
   if (discovery && discovery.issuer === issuer && Date.now() - discovery.at < 3600_000) return discovery.doc;
   const r = await fetch(`${issuer}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) });
@@ -78,13 +79,14 @@ export interface IdClaims { sub: string; email?: string; email_verified?: boolea
 export async function exchangeCode(env: Env, code: string, verifier: string, redirectURI: string): Promise<IdClaims & { nonce?: string }> {
   const d = await discover(env);
   const r = await fetch(d.token_endpoint, {
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
-      authorization: "Basic " + btoa(`${encodeURIComponent(env.OIDC_CLIENT_ID!)}:${encodeURIComponent(env.OIDC_CLIENT_SECRET!)}`),
+      ...(env.SSO_POST ? {} : {authorization: "Basic " + btoa(`${encodeURIComponent(env.OIDC_CLIENT_ID!)}:${encodeURIComponent(env.OIDC_CLIENT_SECRET!)}`)}),
     },
-    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectURI, code_verifier: verifier, client_id: env.OIDC_CLIENT_ID! }),
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectURI, code_verifier: verifier, client_id: env.OIDC_CLIENT_ID!, ...(env.SSO_POST ? {client_secret:env.OIDC_CLIENT_SECRET!} : {}) }),
   });
   const body = await r.json<{ id_token?: string; error?: string; error_description?: string }>().catch(() => ({} as { id_token?: string; error?: string; error_description?: string }));
   if (!r.ok || !body.id_token) throw new Error(`登录失败：${body.error_description ?? body.error ?? r.status}`);

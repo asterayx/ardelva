@@ -302,12 +302,12 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
 
 export type ConversationSummary = Conversation & { preview: string; providerSetup?: boolean; run: RunRecord | null };
 
-export interface Me { ssoSetup?:{issuer:string;enabled:boolean}; demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null; pushConfigured?: boolean }
+export interface Me { serverAdmin?:boolean; demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null; pushConfigured?: boolean }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
 export interface ConfigState { deployment?: {locked:string[];freeSearch:boolean;canTest:boolean;canEdit?:boolean}; localAI?: import("../../src/localModels").LocalAI; managedPersonal?: boolean; internalAI?: string[]; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 /// origin：服务器认的对外地址（私有化部署的 PUBLIC_URL）
-type Health = { demoSSO?: boolean; ok: boolean; login: "oidc" | "token"; origin?: string };
+type Health = { ssoLabel?:string; demoSSO?: boolean; ok: boolean; login: "oidc" | "token"; origin?: string };
 /// 登录页、地址检查都要读，一个页面只请求一次
 let health: Promise<Health> | undefined;
 

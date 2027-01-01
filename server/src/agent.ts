@@ -2351,16 +2351,16 @@ export class UserAgent extends DurableObject<Env> {
       return Response.json(await checkOrigin(this.env, { force: m === "POST" }), { headers: { "cache-control": "private, no-store" } });
     }
 
-    const ssoAdmin=sid==="legacy" && !!this.env.SSO_CONTROL && !this.demoVisitor && this.canProbeDefaults();
-    if (path==="/config/sso" && m==="POST") {
-      if (!ssoAdmin) return fail("无权限",403);
-      return this.env.SSO_CONTROL!(req);
+    const serverAdmin=sid==="legacy" && !!this.env.SERVER_ADMIN && !this.demoVisitor && this.canProbeDefaults();
+    if (path==="/server" || path.startsWith("/server/")) {
+      if (!serverAdmin) return fail("无权限",403);
+      return this.env.SERVER_ADMIN!.handle(req,path.slice(8),this.userId);
     }
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       const pushReady = anyPushConfigured(this.pushConfig());
       return json({ userId: this.userId,
-        ...(ssoAdmin?{ssoSetup:{issuer:this.env.SERVER_OIDC_ISSUER,enabled:!!this.env.OIDC_CLIENT_ID}}:{}),
+        ...(serverAdmin?{serverAdmin:true}:{}),
         ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 
