@@ -1,5 +1,10 @@
 // English for organizations (web/ui/Org.tsx and the org notes in ConfigEditors). Key = the Chinese source string.
 export const org: Record<string, string> = {
+  "在「组织」中加入 Ardelva Community，即可阅读和搜索 Ardelva Knowledge 公共库。": "Join Ardelva Community under Organizations to read and search the Ardelva Knowledge library.",
+  "你也可以建立企业组织，与同事协作。": "You can also create an organization to work with your colleagues.",
+  "退出后将无法访问 Ardelva Knowledge 公共库。你可以在「设置 → 组织」中重新加入社区。": "You’ll lose access to the Ardelva Knowledge library. You can rejoin the community under Settings → Organization.",
+  "加入社区": "Join community",
+  "加入后可只读访问 Ardelva Knowledge 公共库，搜索资料并提问。个人笔记不会自动共享。": "Join to read, search and ask questions in the Ardelva Knowledge library. Your personal notes stay private.",
   "安装": "Install",
   "校验": "Verify",
   "更新知识包": "Update",
@@ -43,7 +48,7 @@ export const org: Record<string, string> = {
   "下方模型和服务仅在选择独立配置时使用。切换来源会保留已保存的配置和密钥。": "The models and services below apply only in Custom mode. Switching sources keeps saved settings and keys.",
   "精选知识库仅供成员阅读，问答使用组织配置的服务。": "Members can read the curated library and ask questions using the organization's services.",
   "加入组织时验证工作账号": "Verify work accounts when joining",
-  "启用后，新成员接受邀请时须通过其中一种验证。已有成员和个人登录不受影响。": "New members must verify with one of the enabled providers when accepting an invitation. This does not affect existing members or personal sign-in.",
+  "启用后，新成员加入时须通过其中一种验证。已有成员和个人登录不受影响。": "New members must verify with one of the enabled providers when joining. This does not affect existing members or personal sign-in.",
   "未配置": "Not configured",
   "回调地址": "Callback URL",
   "Workspace 主域名": "Workspace primary domain",

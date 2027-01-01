@@ -2,7 +2,7 @@
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
 
 import { KNOWLEDGE_ID, COMMUNITY_NAME, KNOWLEDGE_NAME } from "./model";
-import { knowledgeAdmin, reservedName } from "./knowledgeOrg";
+import { communityEnabled, knowledgeAdmin, reservedName } from "./knowledgeOrg";
 import { isDemoVisitor } from "./demoRead";
 import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
@@ -113,7 +113,12 @@ export class Directory extends DurableObject<Env> {
           await this.ensureDefault(u);
           const canInitializeKnowledge = this.env.ORG_SINGLE === "on" && this.knowledgeCreator(u.userId) && this.canStart(u.userId) &&
             !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge' OR (key='founder' AND ?=1)", +(this.env.ORG_SINGLE==="on")).toArray().length;
-          return json({ canInitializeKnowledge, orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId),
+          const orgs = this.orgsOf(u.userId);
+          // Advertise only a provisioned Community. No other organization's
+          // name, membership or identity settings are disclosed here.
+          const communityAvailable = communityEnabled(this.env) && !orgs.some(o => o.id === KNOWLEDGE_ID) &&
+            !!this.sql.exec("SELECT 1 FROM user_orgs WHERE org_id=? AND role='owner' LIMIT 1", KNOWLEDGE_ID).toArray().length;
+          return json({ canInitializeKnowledge, ...(communityAvailable && {communityAvailable}), orgs, invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId),
             canCreateKnowledge: knowledgeAdmin(this.env, u.userId) &&
               !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length &&
               !this.sql.exec("SELECT 1 FROM user_orgs WHERE org_id=?", KNOWLEDGE_ID).toArray().length, spacesEnabled: spacesEnabled(this.env) });
