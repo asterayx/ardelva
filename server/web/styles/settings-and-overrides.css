@@ -554,3 +554,8 @@ fieldset.app-copy { padding:18px; border:1px solid var(--hairline); border-radiu
 }
 .page-find-miss { color: var(--danger); font-size: var(--fs-xs); white-space: nowrap; padding: 0 4px; }
 
+
+.model-overview .row {align-items:center; flex-wrap:wrap}
+.model-overview .row-main {overflow-wrap:anywhere; min-width:8rem}
+.model-overview .row-meta {gap:4px 10px}
+.model-overview .hint {margin:8px 0 20px}

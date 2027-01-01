@@ -54,6 +54,7 @@ export interface Env {
   DEFAULT_LLM_BASE_URL?: string;
   ORG_INTERNAL_AI_URLS?: string;
   DEFAULT_LLM_MODEL?: string;
+  LOCAL_CHAT_MODELS?: string;
   /// 可选：登录会话多少天没用过就失效，默认 90；0 表示不过期
   SESSION_IDLE_DAYS?: string;
   /// 可选：在笔记助理栏里开始的对话多少天没动过就自动放进回收站（可以恢复），默认 7；0 表示不自动清理

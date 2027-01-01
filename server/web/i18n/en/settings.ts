@@ -1,5 +1,18 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "状态未知": "Unknown",
+  "已加载": "Loaded",
+  "未加载": "Not loaded",
+  "服务器本机 · 对话模型": "Chat models on this server",
+  "服务器本机": "On server",
+  "听写与录音转写": "Dictation and audio transcription",
+  "记忆与知识库的语义检索": "Semantic search across memories and knowledge",
+  "按相关性排列检索结果": "Sort search results by relevance",
+  "调用别名 {alias}": "API alias {alias}",
+  "加载状态来自本机网关。选择模型只改变对话配置，不会启动或停止推理服务。": "Status comes from the local gateway. Selecting a chat model does not start or stop inference services.",
+  "无法读取本机网关，请稍后刷新。": "Local gateway unavailable. Refresh to try again.",
+  "当前语音与检索服务": "Active speech and retrieval services",
+  "未配置服务": "No service configured",
   "已有相同记忆，请编辑原条目。": "This memory already exists. Edit the original entry.",
   "编辑原条目": "Edit original entry",
   "记忆已更新，请核对最新内容后再保存。": "This memory changed. Review the latest version before saving.",

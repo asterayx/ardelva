@@ -24,6 +24,7 @@ import { demoRead, demoAIRequest, isDemoVisitor, demoPersonalSync } from "./org/
 import { isDemoProbeUser } from "./demoProbe";
 import { withProbeGateway } from "./probeGateway";
 import { limitedBody } from "./requestLimit";
+import { localAI } from "./localModels";
 import { modelCatalog } from "./llm/catalog";
 import { EFFORT_CHOICES } from "./llm/effort";
 import { managedServices } from "./org/deployment";
@@ -46,7 +47,7 @@ import { activeService } from "./tools/util";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
-import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
+import { defaultProvider, defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
 import { SecretBox } from "./secure";
 import {
@@ -2281,6 +2282,7 @@ export class UserAgent extends DurableObject<Env> {
   private configState() {
     const o = this.store.overlay();
     return {
+      localAI: restricted(o) ? undefined : localAI(this.env),
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
         this.store.personalConfig()[coll].filter(item => orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
@@ -2731,6 +2733,12 @@ export class UserAgent extends DurableObject<Env> {
         const page = await extractPage(target, service, key, req.signal);
         return json({text:page.content.slice(0,500)});
       } catch { return fail("服务测试失败",502); }
+    }
+    if (path === "/config/local-models" && m === "GET") {
+      const ai = localAI(this.env);
+      if (!ai || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      // Deployment endpoint only. Never forward a personal key or user-defined headers.
+      return modelCatalog(defaultProvider(ai.baseURL, ai.chat[0].id), "");
     }
     if (path === "/config/models" && m === "POST") {
       const { id, baseURL } = await req.json<{ id: string; baseURL: string }>();

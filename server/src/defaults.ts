@@ -76,18 +76,22 @@ export function unlimitInklingOutput(providers: Provider[], baseURL: string | un
   return providers.some(hit) ? providers.map((p) => (hit(p) ? { ...p, maxTokens: 0 } : p)) : providers;
 }
 
+export function defaultProvider(baseURL: string, model: string): Provider {
+  return {
+    id: id(), name: model === "inkling-2-small" ? "Inkling 2 Small" : model, format: "openai", baseURL, model,
+    // 0：不发送 max_tokens，输出长度由模型服务决定（默认服务没有固定的输出上限；之前写死 16000，长文档写到一半被截断）
+    maxTokens: 0, stream: true, extraHeaders: "", anthropicVersion: "2026-10-21", authStyle: "xApiKey",
+    thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false,
+  };
+}
+
 export function defaultConfig(searchMCP = true, models: DefaultModels = {}): UserConfig {
   const TG = models.baseURL;
   const basics = [service("本机提取", "localExtract"), service("Apple 地图", "appleMaps"), service("Apple 系统朗读", "appleTTS")];
   const mcpServers = searchMCP ? DEFAULT_SEARCH_MCP.map((s) => ({ ...s })) : [];
   if (!TG) return { ...emptyConfig(), providers: [], selectedProviderID: null, services: basics, mcpServers };
   const model = models.model ?? "inkling-2-small";
-  const provider: Provider = {
-    id: id(), name: model === "inkling-2-small" ? "Inkling 2 Small" : model, format: "openai", baseURL: TG, model,
-    // 0：不发送 max_tokens，输出长度由模型服务决定（默认服务没有固定的输出上限；之前写死 16000，长文档写到一半被截断）
-    maxTokens: 0, stream: true, extraHeaders: "", anthropicVersion: "2026-10-21", authStyle: "xApiKey",
-    thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false,
-  };
+  const provider = defaultProvider(TG, model);
   const services = [
     service("Qwen3-ASR", "openaiTranscription", { baseURL: TG, model: "Qwen3-ASR-1.7B" }),
     ...(searchMCP && hostedModel(TG) ? hostedReaders() : []),

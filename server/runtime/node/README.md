@@ -71,3 +71,16 @@ docker compose up -d --pull never --wait
 在源仓库 server 目录使用 Node 24，运行 npm ci、npm run vps:build 和 npm run vps:test。用 ENV_FILE 和 DATA_DIR 指向配置和独立数据目录，再运行 npm run vps:start。设置 ARDELVA_TEST_RUNTIME=node 后运行 npm run test:e2e 和 npm run test:im 可验证原生服务。不要用测试配置提供真实服务。
 
 只有创建 vps-v主版本.次版本.修订号 形式的数字版本标签才会启动 vps-release.yml。两种架构分别验证原生 API、镜像、离线安装、重装和恢复，产物在 Actions 中下载。交付前确认整个工作流通过。常规 CI 和 CF 部署保持原有入口。
+
+### 本机模型列表
+
+仅在自托管网关无需用户 API Key 时启用。将以下配置写入 private/ardelva.env。地址须能从应用容器访问。模型 ID 应与网关 GET /v1/models 返回的值一致，aliases 用于将已有配置中的别名归到同一个模型。
+
+```dotenv
+DEFAULT_LLM_BASE_URL=http://inference:8000/v1
+ALLOW_PRIVATE_HOSTS=inference
+DEFAULT_LLM_MODEL=chat-a
+LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":"chat-b","name":"Chat B"}]
+```
+
+重建应用容器后，在「设置 → 模型服务商」查看网关报告的加载状态，切换已加载的模型，或打开语音、向量化与重排设置。切换只修改当前账号的选择。此功能不会装载权重或修改推理进程。网关不可用时显示状态未知。组织限制个人配置时隐藏本机列表。
