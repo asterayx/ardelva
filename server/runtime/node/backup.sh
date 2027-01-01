@@ -15,7 +15,8 @@ trap cleanup EXIT
 restart=1
 docker compose stop app
 cp private/ardelva.env "$tmp/ardelva.env"
-docker compose run --rm -T --no-deps --pull never --entrypoint tar app -C /data -cf - node-v1 > "$tmp/state.tar"
+docker compose run --rm -T --no-deps --pull never --entrypoint sh app \
+  -c 'node /app/verify-volume.mjs /data/node-v1 >&2 && exec tar -C /data -cf - node-v1' > "$tmp/state.tar"
 docker compose start app
 restart=0
 tar -tf "$tmp/state.tar" node-v1/catalog.db >/dev/null

@@ -58,6 +58,7 @@ if [[ ! -e "$config" ]]; then
       echo 'SERVER_DEFAULT_ADMINS=owner'
       echo 'SERVER_DEFAULTS={"extract":{"kind":"localExtract"},"tts":{"kind":"appleTTS"}}'
       echo 'PERSONAL_STORAGE=sync'
+      echo 'ANALYTICAL_TABLES=off'
       echo 'ORG_CREATE=allowlist'
       echo 'ORG_CREATORS=owner'
       echo 'ORG_SERVICE_MODE=separate'
@@ -74,7 +75,7 @@ if [[ ! -e "$config" ]]; then
   fi
   if [[ -n "$restore" ]]; then
     if ! tar -xzOf "$restore" state.tar | docker compose run --rm -T --no-deps --pull never \
-      --entrypoint sh app -c 'mkdir /data/.restore && tar -C /data/.restore -xf - && test -s /data/.restore/node-v1/catalog.db && mv /data/.restore/node-v1 /data/node-v1 && rmdir /data/.restore'; then
+      --entrypoint sh app /app/restore-volume.sh; then
       echo "恢复失败。请检查备份，在新的空项目中重试。" >&2
       exit 1
     fi

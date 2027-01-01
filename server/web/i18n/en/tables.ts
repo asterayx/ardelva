@@ -1,5 +1,7 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "导出当前页 CSV": "Export this page as CSV",
+  "只读快照": "Read-only snapshot",
   "移动到指定位置": "Move to position",
   "请先清除排序、筛选和搜索": "Clear sorting, filters and search first",
   "在上方插入行": "Insert row above",

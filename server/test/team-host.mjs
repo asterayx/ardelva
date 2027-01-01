@@ -7,8 +7,9 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startDevServer } from "./embed/host.mjs";
 
-export async function teamHost(port, token, users) {
-  if (process.env.TEAM_HOST !== "selfhost") return startDevServer(port, token, users);
+export async function teamHost(port, token, users, analytics = false) {
+  const vps = process.env.TEAM_HOST === "vps";
+  if (!vps && process.env.TEAM_HOST !== "selfhost") return startDevServer(port, token, users);
   // Keep the production build and Vite fixtures independent when both suites run.
   port += 1000;
   const data = mkdtempSync(join(tmpdir(), "ardelva-team-"));
@@ -17,11 +18,11 @@ export async function teamHost(port, token, users) {
     join(data, "ardelva.env"),
     "MASTER_KEY=" +
       Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64") +
-      "\nPUBLIC_URL=https://agent.example.test\nAUTH_TOKENS=" +
+      "\nPUBLIC_URL=" + (analytics ? base : "https://agent.example.test") + "\nAUTH_TOKENS=" +
       JSON.stringify({ ...users, [token]: "tester" }) +
-      "\nDEFAULT_SEARCH_MCP=off\n",
+      "\nDEFAULT_SEARCH_MCP=off\n" + (analytics ? "ANALYTICAL_TABLES=on\nORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nALLOW_PRIVATE_HOSTS=127.0.0.1\n" : ""),
   );
-  const proc = spawn(process.execPath, [fileURLToPath(new URL("../selfhost/server.mjs", import.meta.url))], {
+  const proc = spawn(process.execPath, [fileURLToPath(new URL(vps ? "../dist/vps/server.mjs" : "../selfhost/server.mjs", import.meta.url))], {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -55,7 +56,7 @@ export async function teamHost(port, token, users) {
     let kb = 0,
       seconds = 0;
     for (const [pid, , rss, time, command] of rows)
-      if (pids.has(pid) && command === "workerd") {
+      if (vps ? pid === String(proc.pid) : pids.has(pid) && command === "workerd") {
         kb += Number(rss);
         seconds += Number(time);
       }
@@ -97,6 +98,8 @@ export async function teamHost(port, token, users) {
       if ((await fetch(base + "/api/health")).ok)
         return {
           base,
+          data,
+          state: join(data, vps ? "node-v1" : "state"),
           api,
           token,
           stop,

@@ -43,6 +43,7 @@ case "${1:-}" in
     npm run check:cloud
     SANDBOX=off npm run selfhost:prepare
     node test/selfhost-origin.mjs
+    npm run test:analytics
     node test/offline-cold-start.mjs
     npm run test:deployment
     TEAM_HOST=selfhost npm run test:company

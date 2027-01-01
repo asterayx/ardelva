@@ -9,13 +9,13 @@ import { emptyConfig, type Env } from "../src/types";
 import type { ToolContext } from "../src/tool";
 import { fakeSql } from "./memory-helpers";
 
-function setup() {
+function setup(audit: (actor:string,action:string,id:string)=>void = () => {}) {
   const db = fakeSql();
   db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
     CREATE TABLE groups(id TEXT PRIMARY KEY);
     CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
   db.exec("INSERT INTO members VALUES('owner','负责人','active'),('dev','研发','active')");
-  const spaces = new Spaces(db, () => {}, true);
+  const spaces = new Spaces(db, audit, true);
   initKnowledge(db);
   db.exec("INSERT INTO spaces VALUES('rd','研发工作区','owner',0,1),('fin','财务工作区','owner',0,1)");
   db.exec("INSERT INTO space_grants VALUES('rd','u:dev','editor')");
@@ -126,4 +126,64 @@ test("演示站的 SSO 访客只读检索演示组织：不查成员资格，带
   assert.deepEqual(asked, ["https://do/internal/demo-company"]);
   assert.deepEqual(calls, [["https://do/internal/member-search",
     { userId: "dev", text: "交付验收", model: { org: null, restricted: false }, demoReader: true }]]);
+});
+
+test("分析表查询沿用企业工具、当前身份和模型策略", async () => {
+  const calls: unknown[] = [];
+  const org = {fetch: async (url:string, init:RequestInit) => {
+    calls.push([url, JSON.parse(String(init.body))]);
+    return Response.json({revision:"abc",matched:42,rows:[{count:"42"}]});
+  }};
+  const env = { ORG_SINGLE:"on", ANALYTICS:{}, ORG:{idFromName:()=>ORG,get:()=>org},
+    DIRECTORY:{idFromName:()=>"",get:()=>({fetch:async()=>Response.json({orgs:[{id:ORG}]})})} } as unknown as Env;
+  const [search] = tool(env);
+  const analytics={space:"sales",tableId:"orders",query:{kind:"aggregate",metrics:[{id:"count",fn:"count"}]}};
+  const text="有多少笔交易？";
+  const result=await search.run!({query:text, analytics:JSON.stringify(analytics)},ctx);
+  assert.equal(JSON.parse(result.text).data.rows[0].count,"42");
+  assert.deepEqual(calls,[["https://do/internal/member-search",{userId:"dev",text,model:{org:null,restricted:false},analytics}]]);
+});
+
+test("分析表发现跨组织汇总，定向查询不探测其他组织", async () => {
+  const ids = ["empty", "east", "west"];
+  const calls: string[] = [];
+  const env = {
+    ORG_SINGLE:"on", ANALYTICS:{},
+    ORG:{idFromName:(id:string)=>id,get:(id:string)=>({fetch:async (_:string, init:RequestInit)=>{
+      calls.push(id);
+      const {analytics} = JSON.parse(String(init.body));
+      return Response.json(analytics.list ? {tables:id==="empty" ? [] : [{id:"orders",space:"sales",title:id}]} : {matched:1});
+    }})},
+    DIRECTORY:{idFromName:()=>"",get:()=>({fetch:async()=>Response.json({orgs:ids.map(id=>({id}))})})},
+  } as unknown as Env;
+  const [search] = tool(env);
+  const run = async (request:object) => JSON.parse((await search.run!({query:"交易",analytics:JSON.stringify(request)},ctx)).text);
+  const result = await run({list:true});
+  assert.deepEqual(result.tables.map((t:{org:string})=>t.org), ["east","west"]);
+  assert.deepEqual(calls.splice(0), ids);
+  assert.equal((await run({org:"west",space:"sales",tableId:"orders",query:{}})).data.matched, 1);
+  assert.deepEqual(calls, ["west"]);
+});
+
+
+test("管理员跨空间读取分析表按请求审计，协作 AI 保留评论门槛", () => {
+  const reads:string[]=[];
+  const {spaces,db} = setup((actor,action,id)=>{
+    if (action==="space.admin.read") reads.push(actor+"/"+id);
+  });
+  const revision="a".repeat(64);
+  const {id}=spaces.run("owner","POST",["spaces","fin","create"],{kind:"table",title:"总额",revision},
+    false,false,true,undefined,false,{revision,signature:"v1",fields:[{id:"amount",name:"Amount",type:"number",access:"read"}]}) as {id:string};
+  for (const op of ["analytics","renderView","page"]) {
+    const audited=new Set<string>();
+    for (const phase of [op,"analytics","analytics"]) {
+      const ref=spaces.run("dev","POST",["spaces","fin",phase,id],{},false,false,true,undefined,false,undefined,audited);
+      assert.equal((ref as {revision:string}).revision,revision);
+    }
+  }
+  assert.deepEqual(reads,Array(3).fill("dev/"+id));
+  db.exec("INSERT INTO space_grants VALUES('fin','u:dev','reader')");
+  assert.throws(()=>spaces.run("dev","POST",["spaces","fin","analytics",id],{},true), {status:403});
+  const reader=spaces.run("dev","POST",["spaces","fin","analytics",id],{}) as {admin:boolean};
+  assert.equal(reader.admin,false);
 });

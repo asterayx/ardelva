@@ -17,6 +17,7 @@ import { Org } from "../../src/org/org.ts";
 import { Directory } from "../../src/org/directory.ts";
 import { OrgHub } from "../../src/im/hub.ts";
 import { ImRoom } from "../../src/im/room.ts";
+import { analyticsBinding } from "../../selfhost/analytics/binding.mjs";
 import { createHost } from "./host.mjs";
 import { accepted, forward } from "./objects.mjs";
 import { installNetwork } from "./network.mjs";
@@ -34,7 +35,7 @@ const env = {
 const plan = serverDefaults(env);
 if (plan) env.DEFAULT_SEARCH_MCP = plan.free ? "on" : "off";
 for (const note of checkEnv(env)) console.warn(note);
-for (const key of ["SANDBOX","SHARDS","SELFHOST_DNS_GUARD"]) delete env[key];
+for (const key of ["ANALYTICS","SANDBOX","SHARDS","SELFHOST_DNS_GUARD"]) delete env[key];
 if (process.env.SANDBOX_SOCKET) env.SANDBOX = sandboxBinding(process.env.SANDBOX_SOCKET);
 const origin = new URL(env.PUBLIC_URL);
 installNetwork(env);
@@ -72,6 +73,12 @@ env.ASSETS = {async fetch(req) {
   }});
 }};
 const host = createHost(data,env,{USER:UserAgent,ORG:Org,DIRECTORY:Directory,ORG_HUB:OrgHub,IM_ROOM:ImRoom});
+// Use the authenticated Org path even in installations without a tools container.
+// A trusted query worker reads the application volume. User Python never sees it.
+const analytics = env.ANALYTICAL_TABLES === "on"
+  ? analyticsBinding(join(data,"node-v1"), { script: join(import.meta.dirname,"analytics","worker.py") })
+  : undefined;
+if (analytics) env.ANALYTICS = { fetch: (url,init) => analytics(new Request(url,init)) };
 delete env.DEFAULT_CONTROL;
 delete env.SERVER_ADMIN;
 delete env.SSO_DOCUMENT;
@@ -165,6 +172,7 @@ let closing=false;
 async function shutdown() {
   if (closing) return;
   closing=true;
+  analytics?.stop();
   setTimeout(()=>process.exit(1),25000).unref();
   for(const socket of ws.clients) socket.close(1001,"Shutting down");
   await new Promise(done=>server.close(done));

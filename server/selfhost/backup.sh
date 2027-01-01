@@ -2,6 +2,7 @@
 # 只在完整快照通过校验后发布。恢复步骤见 selfhost/README.md。
 set -euo pipefail
 umask 077
+script_dir=$(dirname "$(realpath "$0")")
 DATA_DIR="${DATA_DIR:-/var/lib/ardelva}"
 KEEP="${KEEP:-14}"
 [[ "$KEEP" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "KEEP 必须是正整数" >&2; exit 1; }
@@ -28,6 +29,9 @@ fi
 # Reflink when available. Move compression outside the downtime window.
 cp -a --reflink=auto -- "$DATA_DIR/state" "$DATA_DIR/ardelva.env" "$snapshot/"
 if ((running)); then systemctl start ardelva; running=0; fi
+if [[ -d "$snapshot/state/analytics" ]] || grep -Eq '^ANALYTICAL_TABLES=on' "$snapshot/ardelva.env"; then
+  python3 -I "$script_dir/analytics/verify.py" "$snapshot/state"
+fi
 tar -czf "$tmp" -C "$snapshot" state ardelva.env
 tar -tzf "$tmp" state/ ardelva.env >/dev/null
 file="$OUT/ardelva-$(date +%Y%m%d-%H%M%S-%N).tar.gz"
