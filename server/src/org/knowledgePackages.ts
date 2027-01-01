@@ -111,7 +111,10 @@ export async function knowledgeRequest(
 ) {
   verify();
   const db = storage.sql;
-  if (method === "GET" && !segments.length) {
+  // The self-host launcher also preflights writes here, including the gateway's
+  // cookie CSRF, origin, session and organization permission checks.
+  if ((method === "GET" && !segments.length) ||
+      (method === "POST" && segments.length === 1 && segments[0] === "authorize")) {
     const sources = catalog.sources.map(({ id, category, install_mode, terms, notice, source_url }) => ({
       id,
       category,

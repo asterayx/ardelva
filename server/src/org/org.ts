@@ -1645,6 +1645,9 @@ export class Org extends DurableObject<Env> {
   private info(me: MemberRow): OrgInfo {
     return {
       single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("knowledge.space") && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      ...(this.kv("knowledge.space") && this.env.ANALYTICS && spacesEnabled(this.env) && isAdmin(me.role) &&
+        (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env, me.user_id)))
+        ? { canManageKnowledge: true } : {}),
       managedServices: this.managesPersonal, spacesEnabled: spacesEnabled(this.env),
       canConfigureIdentity: isAdmin(me.role) && !this.isDefault && this.env.DEMO_SSO !== "on",
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,

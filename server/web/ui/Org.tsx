@@ -2,6 +2,7 @@ import { acceptInvite, joinInvite, OrgIdentitySettings } from "./OrgIdentity";
 import type { Vocabulary } from "../../src/org/vocabulary";
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
+import { KnowledgeManager } from "./KnowledgeManager";
 import { Center, EnterpriseSetup } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -199,7 +200,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 
 // MARK: 组织管理页
 
-type Tab = "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit" | "chat";
+type Tab = "knowledge" | "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit" | "chat";
 
 /// extra：团队里打开时多一栏「群聊与助手」
 export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extra?: { label: string; node: ReactNode } }) {
@@ -212,6 +213,7 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
   const canInvite = info && canInviteAs(info.role, "member", info.policies.invite);
   const tabs: [Tab, string][] = [
     ...(admin && info?.single ? [["overview", t("管理中心")]] as [Tab,string][] : []),
+    ...(admin && info?.canManageKnowledge ? [["knowledge", t("知识包管理")]] as [Tab,string][] : []),
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(extra ? [["chat", extra.label]] as [Tab, string][] : []),
@@ -269,6 +271,7 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
               </button>
             ))}
           </div>
+          {tab === "knowledge" && info.canManageKnowledge && admin && <KnowledgeManager key={id} org={id}/>}
           {tab === "overview" && admin && <Center info={info}/>}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
