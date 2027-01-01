@@ -130,6 +130,11 @@ def downloader(source):
   const path = "o/" + first[0].id + "/knowledge/manager";
   assert.ok([403,404].includes((await api(path,member)).status));
   const get = async () => (await api(path)).json();
+  const usage="o/"+first[0].id+"/knowledge/usage";
+  assert.ok([403,404].includes((await api(usage,member)).status));
+  const report=await (await api(usage)).json();
+  assert.deepEqual(report.sources,[]);
+  assert.ok(report.cache>=7);
   const before = await get();
   assert.equal(before.packs.length, 11);
   assert.equal(before.job.reason, "archive");
@@ -214,4 +219,39 @@ def downloader(source):
     assert.match(run().stderr, /归档/);
   }
   assert.deepEqual(await orgs(), first);
+});
+
+test("knowledge usage counts active package revisions once, scoped to the organization and space",async t=>{
+  const { DatabaseSync }=await import("node:sqlite");
+  const { Worker }=await import("node:worker_threads");
+  const data=temp(t),org="org",space="space",id="a".repeat(64),hash="b".repeat(64);
+  const root=join(data,"node-v1"),dir=join(root,"analytics",org,space);
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,hash+".sqlite"),Buffer.alloc(56));
+  const catalog=new DatabaseSync(join(root,"catalog.db"));
+  catalog.exec("CREATE TABLE objects(kind,name,id)");
+  catalog.prepare("INSERT INTO objects VALUES('ORG',?,?)").run(org,id);
+  catalog.close();
+  const db=new DatabaseSync(join(root,id+".db"));
+  db.exec(`
+    CREATE TABLE knowledge_assets(source,item,rev,hash,active);
+    CREATE TABLE space_items(id,space,kind);
+    CREATE TABLE space_versions(item,rev,text);
+    CREATE TABLE team_passages(id,rev,vector,dense);
+    INSERT INTO knowledge_assets VALUES ('P10','note',2,NULL,1),('P10','table',1,'${hash}',1),
+      ('P10','other',1,NULL,1),('P10','hidden',1,NULL,0);
+    INSERT INTO space_items VALUES ('note','space','note'),('table','space','table'),
+      ('other','another','note'),('hidden','space','note');
+    INSERT INTO space_versions VALUES ('note',1,'previous'),('note',2,'地理');
+    INSERT INTO team_passages VALUES ('note',1,zeroblob(12),1),('note',2,zeroblob(8),1);
+  `);
+  db.close();
+  // The catalog may be committing a concurrent write as the stats reader starts.
+  const writer=new DatabaseSync(join(root,"catalog.db"));
+  writer.exec("BEGIN EXCLUSIVE");
+  const worker=new Worker(new URL("../knowledge-usage.mjs",import.meta.url),{workerData:{data,org,space,shared:false}});
+  worker.once("online",()=>setTimeout(()=>{writer.exec("ROLLBACK");writer.close();},150));
+  const [report]=await once(worker,"message");
+  assert.equal(report.cache,undefined);
+  assert.deepEqual(report.sources,[{source:"P10",assets:2,documents:6,vectors:8,tables:56}]);
 });

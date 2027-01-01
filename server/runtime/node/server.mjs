@@ -4,6 +4,7 @@ import { createTelemetry } from "./telemetry.mjs";
 import { applyInferenceGateway } from "./options.mjs";
 import { serverDefaults } from "../../src/serverDefaults.ts";
 import http from "node:http";
+import { Worker } from "node:worker_threads";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { openAsBlob, readFileSync, statSync } from "node:fs";
@@ -83,6 +84,27 @@ const analytics = env.ANALYTICAL_TABLES === "on"
   ? analyticsBinding(join(data,"node-v1"), { script: join(import.meta.dirname,"analytics","worker.py") })
   : undefined;
 if (analytics) env.ANALYTICS = { fetch: (url,init) => analytics(new Request(url,init)) };
+// Keep aggregate scans off the request thread and out of the index poll.
+delete env.KNOWLEDGE_USAGE;
+if (analytics) {
+  const reports=new Map();
+  env.KNOWLEDGE_USAGE=(org,space,shared)=>{
+    const key=JSON.stringify([org,space,shared]);
+    if (reports.has(key)) return reports.get(key);
+    const pending=new Promise((resolve,reject)=>{
+      const worker=new Worker(new URL("./knowledge-usage.mjs",import.meta.url),{
+        workerData:{data,org,space,shared},env:{},resourceLimits:{maxOldGenerationSizeMb:64},
+      });
+      const timer=setTimeout(()=>void worker.terminate(),30000);
+      worker.once("message",resolve);
+      worker.once("error",reject);
+      worker.once("exit",()=>{clearTimeout(timer);reject(Error("Usage unavailable"));});
+    });
+    reports.set(key,pending);
+    pending.then(()=>setTimeout(()=>reports.delete(key),60000).unref(),()=>reports.delete(key));
+    return pending;
+  };
+}
 delete env.DEFAULT_CONTROL;
 delete env.SERVER_ADMIN;
 delete env.SSO_DOCUMENT;

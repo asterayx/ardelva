@@ -1703,6 +1703,8 @@ export class Org extends DurableObject<Env> {
   private info(me: MemberRow): OrgInfo {
     return {
       single: this.env.ORG_SINGLE === "on", about:this.kv("about")??"", setupPending:this.env.ORG_SINGLE==="on" && !this.kv("knowledge.space") && !this.kv("configRev") && me.role==="owner", id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      ...(this.env.KNOWLEDGE_USAGE && isAdmin(me.role) && spacesEnabled(this.env) && this.kv("knowledge.space")
+        ? { hasKnowledgeUsage:true } : {}),
       ...(this.index && isAdmin(me.role) ? { hasKnowledgeIndex: true } : {}),
       ...(this.kv("knowledge.space") && this.env.ANALYTICS && spacesEnabled(this.env) && isAdmin(me.role) &&
         (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env, me.user_id)))
@@ -1748,6 +1750,14 @@ export class Org extends DurableObject<Env> {
     if (seg[0] === "knowledge") {
       const space = this.kv("knowledge.space");
       if (!space || !spacesEnabled(this.env)) return fail("组织不存在",404);
+      if (path==="/knowledge/usage" && m==="GET" && this.env.KNOWLEDGE_USAGE && !viewer && !req.headers.has("x-space-ai")) {
+        needAdmin();
+        const shared=knowledgeAdmin(this.env,actor);
+        const report=await this.env.KNOWLEDGE_USAGE(this.id,space,shared);
+        const current=this.member(actor);
+        if (!current || !isAdmin(current.role)) throw new HttpError("需要组织管理员权限",403);
+        return json(report);
+      }
       const verify = () => {
         const current = this.member(actor);
         if (!current || !isAdmin(current.role) || viewer || req.headers.has("x-space-ai") ||

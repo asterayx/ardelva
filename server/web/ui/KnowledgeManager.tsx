@@ -44,6 +44,69 @@ function failure(reason?: string) {
   }
 }
 
+type Usage = {
+  sources:{source:string;assets:number;documents:number;vectors:number;tables:number}[];
+  at:number; cache?:number;
+};
+
+function bytes(n:number) {
+  const unit=n>=2**30?3:n>=2**20?2:n>=1024?1:0;
+  return (n/1024**unit).toLocaleString(undefined,{maximumFractionDigits:2})+" "+["B","KiB","MiB","GiB"][unit];
+}
+
+export function KnowledgeUsage({org}:{org:string}) {
+  const [data,show]=useState<Usage>();
+  const [error,warn]=useState("");
+  const [revision,reload]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const {signal}=controller;
+    warn("");
+    api<Usage>("GET","/o/"+encodeURIComponent(org)+"/knowledge/usage",undefined,{signal,cache:"no-store"})
+      .then(report=>{if(!signal.aborted)show(report);},e=>{if(!signal.aborted)warn(errorText(e));});
+    return ()=>controller.abort();
+  },[org,revision]);
+  const packs=new Map<string,{assets:number;documents:number;vectors:number;tables:number}>();
+  let total=0;
+  for (const s of data?.sources??[]) {
+    const id=catalog.sources.find(x=>x.id===s.source)?.category??s.source;
+    const row=packs.get(id)??{assets:0,documents:0,vectors:0,tables:0};
+    row.assets+=s.assets;
+    row.documents+=s.documents;
+    row.vectors+=s.vectors;
+    row.tables+=s.tables;
+    packs.set(id,row);
+    total+=s.documents+s.vectors+s.tables;
+  }
+  return <section className="ent-index" aria-label={t("知识包空间占用")}>
+    <div className="ent-index-head">
+      <h3>{t("知识包空间占用")}</h3>
+      {data&&<strong>{bytes(total)}</strong>}
+      <button className="btn sm ghost" aria-label={t("刷新空间占用")} onClick={()=>reload(n=>n+1)}><RefreshCw size={15}/></button>
+    </div>
+    {error&&<p role="alert">{error}</p>}
+    {!data&&!error&&<span role="status">{t("加载中…")}</span>}
+    {data&&<>
+      {packs.size===0 && <p className="hint">{t("尚未安装知识包")}</p>}
+      {[...packs].sort(([a],[b])=>a.localeCompare(b)).map(([id,row])=>
+        <div className="row" key={id}>
+          <div className="row-main">
+            <div className="row-title">{title(id) ? `${id} · ${title(id)}` : id}</div>
+            <div className="ent-index-counts">
+              <span>{t("正文")} {bytes(row.documents)}</span>
+              <span>{t("分析表")} {bytes(row.tables)}</span>
+              <span>{t("向量")} {bytes(row.vectors)}</span>
+            </div>
+          </div>
+          <strong>{bytes(row.documents+row.tables+row.vectors)}</strong>
+        </div>)}
+      {data.cache!==undefined&&<div className="ent-index-counts">{t("服务器共享安装缓存（另计）")} <b>{bytes(data.cache)}</b></div>}
+      <small>{t("按已安装版本统计正文、分析表和向量，不含附件、历史版本和数据库开销。数据缓存一分钟。")}</small>
+      <small>{t("最近更新")} {new Date(data.at).toLocaleString()}</small>
+    </>}
+  </section>;
+}
+
 export function KnowledgeManager({ org }: { org: string }) {
   const path = "/o/" + encodeURIComponent(org) + "/knowledge/manager";
   const [data, setData] = useState<Status>();

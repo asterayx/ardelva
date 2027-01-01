@@ -31,7 +31,7 @@ for (const file of Object.keys(metafile.inputs)) {
     throw Error("Unexpected Worker dependency: " + file);
 }
 
-for (const file of ["restore-volume.sh","verify-volume.mjs","dashboard.html"])
+for (const file of ["restore-volume.sh","verify-volume.mjs","dashboard.html","knowledge-usage.mjs"])
   copyFileSync("runtime/node/"+file, "dist/vps/"+file);
 
 // Ship only the private query worker and offline operator scripts. The web
