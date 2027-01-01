@@ -1,4 +1,5 @@
-// 本地空账号，真实的本地服务。任务只建、停、改、删，不调用模型。
+// 本地空账号，真实的本地服务。任务只建、停、改、删，模型能力测试仅连接回环地址的模拟服务。
+import http from "node:http";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { firefox, webkit } from "playwright";
@@ -234,6 +235,34 @@ try {
   await row.locator(".pop-menu").waitFor({ state: "hidden" });
   assert.ok(await row.locator(".row-menu button").first().evaluate(el => el === document.activeElement));
   console.log("✓ 桌面文件树键盘操作和焦点恢复");
+  // Run this against workerd too. Its fetch redirect options differ from Node.
+  const levels = ["none", "low", "xhigh"];
+  const probes = [];
+  const model = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { reasoning_effort: effort } = JSON.parse(raw);
+    probes.push(effort);
+    const ok = levels.includes(effort);
+    res.writeHead(ok ? 200 : 400, { "content-type": "application/json" });
+    res.end(JSON.stringify(ok ? { choices: [{ message: { role: "assistant", content: "OK" } }] }
+      : { error: { message: "unsupported reasoning_effort" } }));
+  });
+  try {
+    await new Promise(resolve => model.listen(0, "127.0.0.1", resolve));
+    const { config } = await dev.api("GET", "/config");
+    const provider = { id: "PROBE", name: "Probe", format: "openai", model: "arbitrary", stream: false,
+      baseURL: "http://127.0.0.1:" + model.address().port + "/v1", extraHeaders: "", effort: "", maxTokens: 2000 };
+    await dev.api("PUT", "/config", { config: { ...config, providers: [provider], selectedProviderID: provider.id },
+      secrets: { "provider.PROBE": "test" } });
+    const results = await Promise.all(Array.from({ length: 5 }, () => dev.api("POST", "/config/effort", {})));
+    for (const result of results) assert.deepEqual(result.levels, levels);
+    await page.goto(dev.base + "/chat");
+    await page.locator('.effort-btn[title^="思考强度"]').first().click();
+    assert.deepEqual(await page.locator(".effort-item b").allTextContents(), ["自动", "不思考", "快速", "超深思考"]);
+    assert.equal(probes.length, 8);
+    console.log("✓ Worker 合并并发探测，网页只显示后端接受的档位");
+  } finally { model.close(); }
   assert.deepEqual(errors, []);
 } catch (e) {
   console.error(await browser?.contexts()[0]?.pages()[0]?.locator("body").innerText({ timeout: 1500 }).catch(() => ""));

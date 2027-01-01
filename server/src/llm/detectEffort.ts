@@ -1,3 +1,4 @@
+import { safeFetch } from "../netguard";
 import type { Provider } from "../protocol";
 import { providerHeaders, rootBase, extractErrorMessage } from "./core";
 import { EFFORT_CHOICES, type EffortChoiceValue } from "./effort";
@@ -39,8 +40,8 @@ async function testLevels(p:Provider,headers:Headers):Promise<Levels> {
   const deadline=AbortSignal.timeout(15000);
   // A failed negative control must name the option. Otherwise a permissive proxy can look like a reasoning model.
   async function one(level:string) {
-    const res=await fetch(endpoint.toString(),{
-      method:"POST",headers,signal:deadline,redirect:"error",
+    const res=await safeFetch(endpoint,{
+      method:"POST",headers,signal:deadline,redirect:"manual",
       body:JSON.stringify({model:p.model,messages:[{role:"user",content:"Reply OK"}],
         max_tokens:1,stream:false,reasoning_effort:level})
     });

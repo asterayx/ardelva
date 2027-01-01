@@ -10,7 +10,7 @@ function mock(levels:string[],mode="normal"){
     calls++;
     const body=JSON.parse(String(init.body));
     assert.equal(body.max_tokens,1);
-    assert.equal(init.redirect,"error");
+    assert.equal(init.redirect,"manual");
     assert.deepEqual(body.messages,[{role:"user",content:"Reply OK"}]);
     if(mode==="overload")return new Response("",{status:429});
     if(mode==="broken")return new Response("not json");
@@ -53,4 +53,11 @@ test("refresh on expiry, retain last good result on temporary failure",async()=>
     dt+=65000;
     mock(["max"]);assert.deepEqual(await detectEffort(p,"k",true),["max"]);
   }finally{Date.now=now;}
+});
+
+test("provider probes respect the same private-host policy as chat", async () => {
+  const count = mock(["low"]);
+  const p = defaultProvider("http://127.0.0.1:12345/v1", "private");
+  assert.equal(await detectEffort(p, "mock", true), undefined);
+  assert.equal(count(), 0);
 });
