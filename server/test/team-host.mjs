@@ -20,7 +20,11 @@ export async function teamHost(port, token, users, analytics = false, {single = 
       Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64") +
       "\nPUBLIC_URL=" + (analytics ? base : "https://agent.example.test") + "\nAUTH_TOKENS=" +
       JSON.stringify({ ...users, [token]: "tester" }) +
-      "\nDEFAULT_SEARCH_MCP=off\n" + (curated ? "SERVER_DEFAULT_ADMINS=tester\n" : "") + (analytics ? `ANALYTICAL_TABLES=on\nORG_SINGLE=${single?"on":"off"}\nORG_SERVICE_MODE=${managed?"managed":"separate"}\nORG_CREATE=allowlist\nORG_CREATORS=tester\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` : ""),
+      "\nDEFAULT_SEARCH_MCP=off\n" +
+      (curated ? "SERVER_DEFAULT_ADMINS=tester\n" : "") +
+      // The VPS defaults allow only "owner", but this fixture provisions "tester".
+      (vps || analytics ? "ORG_CREATE=allowlist\nORG_CREATORS=tester\n" : "") +
+      (analytics ? `ANALYTICAL_TABLES=on\nORG_SINGLE=${single?"on":"off"}\nORG_SERVICE_MODE=${managed?"managed":"separate"}\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` : ""),
   );
   const proc = spawn(process.execPath, [fileURLToPath(new URL(vps ? "../dist/vps/server.mjs" : "../selfhost/server.mjs", import.meta.url))], {
     detached: true,
