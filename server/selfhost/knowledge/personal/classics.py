@@ -7,7 +7,7 @@ from urllib.parse import urljoin
 from zipfile import ZipFile
 from bs4 import BeautifulSoup
 from .P08 import run as yi
-from .P08.editions import scans
+from .P08.editions import TRANSCRIPTIONS, scans, transcription
 
 SA = "CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/"
 KR = (
@@ -143,6 +143,18 @@ def divination(pkg, raw, urls):
         raise ValueError("check edition coverage")
     if len(sections) != 4:
         raise ValueError("check 易學啟蒙通釋 edition")
+    readings = []
+    for code, (title, author, _) in TRANSCRIPTIONS.items():
+        name = code + ".txt"
+        for number, (label, body) in enumerate(transcription(code, (raw / name).read_bytes())):
+            volume = f"{code}-{number}"
+            path = f"Texts/{code}/{volume}.md"
+            index.append((code, title, "shushubook 整理本", volume, label, urls[name]))
+            readings.append(f"- [[{path}|{title} · {label}]]")
+            pkg.note(
+                path,
+                f"# {title} · {label} · 清 · {author}\n\n[整理本来源]({urls[name]})\n\n~~~text\n{body}\n~~~",
+            )
     pkg.note(
         "Editions.md",
         "\n".join(
@@ -157,6 +169,10 @@ def divination(pkg, raw, urls):
                 *[f"- [[Texts/wiki11-{i}-1.md|周易外傳 · 卷{i}]]" for i in range(1, 8)],
                 "- [[Texts/wiki12-0-1.md|周易內傳發例]]",
                 "",
+                "## 清代占筮整理本",
+                "全文按所列电子底本收录，仅转换编码和换行。未与历代刊本逐字校勘。另有维基文库卷前资料。",
+                *readings,
+                "",
                 "## 逐册影印本",
                 "以下链接指向 Internet Archive 馆藏。未收录影像和机器识别文本，页码按 PDF 页序。请在授权范围内查阅。",
                 *[
@@ -165,7 +181,7 @@ def divination(pkg, raw, urls):
                 ],
                 "",
                 "## 版本缺口",
-                "《卜筮正宗》仅有目录和卷前。《易隱》暂无获准分发的全文。未收录独立版《易學啟蒙》。",
+                "未收录独立版《易學啟蒙》。",
             ]
         ),
     )
@@ -218,6 +234,8 @@ def divination(pkg, raw, urls):
     )
     return (
         KR
+        + "\n《易隐》曹九锡、《卜筮正宗》王洪绪辑 · 清代原文按公版收录。电子整理本来自 kentang2017/shushubook，"
+        + "来源见 Provenance.md。仅转换编码、换行并分卷。未见单独的现代整理授权，不将上述 CC 许可延伸至该版本。"
         + "\nFacsimiles · bibliographic data and checksums only. Linked scans are excluded from this license and distribution."
         + "\nChinese Wikisource contributors 維基文庫 (per-volume permanent links in Commentaries), formatting and paragraph extraction · "
         + SA

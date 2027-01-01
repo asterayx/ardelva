@@ -74,12 +74,27 @@ class KnowledgePackage(unittest.TestCase):
         self.assertEqual(sum(b[4] for b in books), 1977)
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)
-            name, *_ = next(assets("texts"))
+            name, *_ = next(assets("scans"))
             (cache / name).write_bytes(b"changed")
             for basis in [" ", "fixture"]:
                 with self.assertRaises(ValueError):
-                    prepare("texts", cache / "review", basis, cache)
+                    prepare("scans", cache / "review", basis, cache)
                 self.assertFalse((cache / "review").exists())
+
+    def test_transcriptions(self):
+        import hashlib
+        from unittest.mock import patch
+        from personal.P08.editions import TRANSCRIPTIONS, transcription
+
+        for key in TRANSCRIPTIONS:
+            with self.assertRaisesRegex(ValueError, "edition changed"):
+                list(transcription(key, b"changed"))
+            sample = "卷首\n卷一\n" + "".join("易隐卷" + n + "\n正文\n" for n in "一二三四五六七八")
+            data = sample.replace("\n", "\r\n").encode("utf-16")
+            with patch.dict(TRANSCRIPTIONS, {key: ("", "", hashlib.sha256(data).hexdigest())}):
+                chunks = list(transcription(key, data))
+                self.assertEqual(len(chunks), 9 if key == "yiyin" else 1)
+                self.assertEqual("".join(body for _, body in chunks), sample)
 
     def test_world_heritage(self):
         from personal.travel import unesco

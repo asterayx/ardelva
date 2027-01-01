@@ -3,16 +3,34 @@
 import argparse
 import hashlib
 import json
+import re
 import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).parent
-REV = "53516cbc9152c10c0b828b42c92abb6f6b211bdb"
-TEXTS = {
-    "占卜/卜筮正宗-清-王洪绪.txt": "0fa474bdb8a340efb6949991e3aeec286af59a065af828ea562f7ed2d921c0c6",
-    "周易/易隐-清-曹九锡.txt": "56e2f6fe31cf012079bf05c7cb9cc582e744d029f2b482950f4787ea96488172",
+# Pins for the electronic editions, independent of package digests.
+TRANSCRIPTIONS = {
+    "bushizhengzong": ("卜筮正宗", "王洪绪辑", "0fa474bdb8a340efb6949991e3aeec286af59a065af828ea562f7ed2d921c0c6"),
+    "yiyin": ("易隐", "曹九锡", "56e2f6fe31cf012079bf05c7cb9cc582e744d029f2b482950f4787ea96488172"),
 }
+
+
+def transcription(code, data):
+    if hashlib.sha256(data).hexdigest() != TRANSCRIPTIONS[code][2]:
+        raise ValueError("edition changed " + code)
+    text = data.decode("utf-16").replace("\r\n", "\n")
+    if code == "bushizhengzong":
+        yield "全文", text
+        return
+    # Match the headings in the body, excluding the table of contents.
+    chapters = list(re.finditer(r"^易隐(卷[一二三四五六七八])$", text, re.M))
+    if [m[1] for m in chapters] != ["卷" + n for n in "一二三四五六七八"]:
+        raise ValueError("易隐 volume coverage")
+    yield "卷首", text[: chapters[0].start()]
+    for i, m in enumerate(chapters):
+        stop = chapters[i + 1].start() if i + 1 < len(chapters) else len(text)
+        yield m[1], text[m.start() : stop]
 
 
 def scans():
@@ -35,16 +53,6 @@ def assets(kind):
     if kind == "scans":
         for code, title, _, volume, _, digest, _, url in scans():
             yield code + ".pdf", f"{title} 第{volume}冊", url, digest
-    elif kind == "texts":
-        from urllib.parse import quote
-
-        for name, digest in TEXTS.items():
-            yield (
-                Path(name).name,
-                Path(name).stem,
-                ("https://raw.githubusercontent.com/kentang2017/shushubook/" + REV + "/" + quote(name)),
-                digest,
-            )
     else:
         raise ValueError(kind)
 
@@ -63,9 +71,6 @@ def prepare(kind, out, basis, cache=None):
                 raise ValueError("edition changed " + name)
             target = folder / name
             target.write_bytes(data)
-            if kind == "texts":
-                target = target.with_suffix(".utf8.txt")
-                target.write_text(data.decode("utf-16"), encoding="utf-8")
             links.append(f"- [{title}]({target.name}) · [来源]({url})")
             records.append(dict(file=name, source=url, sha256=digest))
         (folder / "README.md").write_text("\n".join(links) + "\n")
@@ -77,7 +82,7 @@ def prepare(kind, out, basis, cache=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=["scans", "texts"])
+    parser.add_argument("kind", choices=["scans"])
     parser.add_argument("--out", type=Path)
     parser.add_argument("--basis", help="reference to authorization covering this set and use")
     parser.add_argument("--cache", type=Path)

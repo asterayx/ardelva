@@ -1,6 +1,8 @@
 """Read-only member checks. Only import local, reviewed code. Never execute fetched notes."""
 
+import hashlib
 from decimal import Decimal
+from .P08.editions import TRANSCRIPTIONS
 from .P08.run import calculate as yi
 from .P09.run import calculate as scan
 from .P10.run import calculate as trip
@@ -27,6 +29,18 @@ def scenarios(items, read, query, filters):
             assert read(folder + "references.md")
             assert read(folder + "template.md") == read(f"Templates/{code}/{template}.md")
             assert any("/" + code + "/" in t and t.endswith("/" + table) for t in items)
+    for code, (title, _, expected) in TRANSCRIPTIONS.items():
+        bodies = []
+        for i in range(9 if code == "yiyin" else 1):
+            volume = f"{code}-{i}"
+            entry = one("Commentaries", volume=volume)
+            assert entry["title"] == title and entry["work"] == code
+            doc = read(f"Texts/{code}/{volume}.md")
+            assert entry["url"] in doc and doc.rstrip().endswith("\n~~~")
+            bodies.append(doc.split("~~~text\n", 1)[1].rsplit("\n~~~", 1)[0])
+        # Reconstruct the pinned UTF-16LE file including BOM, tabs and final blank lines.
+        original = ("\ufeff" + "".join(bodies).replace("\n", "\r\n")).encode("utf-16-le")
+        assert hashlib.sha256(original).hexdigest() == expected
     for i, ch in enumerate("一二三四五六七", 1):
         assert "oldid=" in one("Commentaries", volume=f"wiki11-{i}")["url"]
         assert f"《周易外傳》卷{ch}終" in read(f"Texts/wiki11-{i}-1.md")

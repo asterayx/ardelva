@@ -146,7 +146,7 @@
   },
   "P08": {
     "category": "08",
-    "content_hash": "82ae66b52aee7f5bd5c7ca4ee8e6e93471f7e99ab5a628400f72fb34d1280b94",
+    "content_hash": "96d244680f2916f1ef2fe60ce5043c3929756991642538727b9411a4b3714026",
     "dependencies": [
       "analytical-tables",
       "company-skills",
@@ -157,16 +157,16 @@
     "id": "P08",
     "license": "CC BY-SA 4.0 (Kanseki Repository, Wikisource)",
     "name": "I Ching & Divination",
-    "package_bytes": 7300201,
+    "package_bytes": 8010280,
     "redistribution_status": "reviewed",
-    "retrieved_at": "2027-01-01T11:27:55.520419+00:00",
+    "retrieved_at": "2027-01-01T12:15:22.775289+00:00",
     "skills": [
       "Skills/p08-meihua/SKILL.md",
       "Skills/p08-yilin/SKILL.md",
       "Skills/p08-zhouyi/SKILL.md",
       "Skills/p08-najia/SKILL.md"
     ],
-    "source_revision": "82ae66b52aee7f5bd5c7ca4ee8e6e93471f7e99ab5a628400f72fb34d1280b94",
+    "source_revision": "96d244680f2916f1ef2fe60ce5043c3929756991642538727b9411a4b3714026",
     "source_url": "https://www.kanripo.org/"
   },
   "P09": {
