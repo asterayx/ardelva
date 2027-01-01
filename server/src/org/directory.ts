@@ -1,6 +1,8 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
 
+import { KNOWLEDGE_ID, KNOWLEDGE_NAME } from "./model";
+import { knowledgeAdmin, reservedName } from "./knowledgeOrg";
 import { isDemoVisitor } from "./demoRead";
 import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
@@ -67,7 +69,11 @@ export class Directory extends DurableObject<Env> {
     const path = new URL(req.url).pathname;
     const b = await req.json<any>().catch(() => ({}));
     try {
-      switch (path) {
+      // Both public routes use the reserved deployment-admin path in multi-org mode.
+      // Preserve legacy reservations and their original owner on upgrades.
+      const curated = path === "/internal/knowledge" && this.env.ORG_SINGLE !== "on" &&
+        !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length;
+      switch (curated ? "/internal/create-org" : path) {
         // 登录 / 打开组织列表：记下资料，加入默认组织，返回所在组织和待处理的邀请
         case "/internal/demo-company": {
           if (this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length) return json({},404);
@@ -103,14 +109,16 @@ export class Directory extends DurableObject<Env> {
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);
           await this.ensureDefault(u);
-          const canInitializeKnowledge = this.knowledgeCreator(u.userId) && this.canStart(u.userId) &&
+          const canInitializeKnowledge = this.env.ORG_SINGLE === "on" && this.knowledgeCreator(u.userId) && this.canStart(u.userId) &&
             !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge' OR (key='founder' AND ?=1)", +(this.env.ORG_SINGLE==="on")).toArray().length;
-          return json({ ...(canInitializeKnowledge ? { canInitializeKnowledge } : {}), orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId), spacesEnabled: spacesEnabled(this.env) });
+          return json({ canInitializeKnowledge, orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId),
+            canCreateKnowledge: knowledgeAdmin(this.env, u.userId) &&
+              !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length &&
+              !this.sql.exec("SELECT 1 FROM user_orgs WHERE org_id=?", KNOWLEDGE_ID).toArray().length, spacesEnabled: spacesEnabled(this.env) });
         }
         case "/internal/orgs-of":
           return json({ orgs: this.orgsOf(String(b.userId ?? ""), true) });
         case "/internal/knowledge": {
-          // Reserve before any RPC, including in multi-organization deployments.
           const uid = b.user?.userId;
           if (!uid || !this.knowledgeCreator(uid))
             return json({error:"需要指定组织创建者并启用团队空间，关闭访客演示"},403);
@@ -130,10 +138,16 @@ export class Directory extends DurableObject<Env> {
           return json({org:{id:lock.id,name,role:"owner"}});
         }
         case "/internal/create-org": {
-          if (!this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
-          const name = String(b.name ?? "").trim().slice(0, 80);
+          const knowledge = curated || b.knowledge === true;
+          if (knowledge ? !knowledgeAdmin(this.env, b.user?.userId) : !this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
+          const name = knowledge ? KNOWLEDGE_NAME : String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
           const example = b.example === true;
+          if (knowledge && example || !knowledge && reservedName(name)) return json({error:"此名称由部署管理员保留"},403);
+          if (knowledge && this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length)
+            return json({error:"请复用现有知识组织"},409);
+          if (knowledge && this.sql.exec<{id:string;name:string}>("SELECT id,name FROM orgs").toArray()
+              .some(o => o.id !== KNOWLEDGE_ID && reservedName(o.name))) return json({error:"已存在同名组织，请先更名"},409);
           const single = this.env.ORG_SINGLE === "on";
           if (single && example) return json({error:"企业实例只能创建正式组织"},409);
           if (example && !spacesEnabled(this.env)) return json({error:"团队空间已暂停"}, 409);
@@ -145,7 +159,7 @@ export class Directory extends DurableObject<Env> {
           const prior = requestId ? this.sql.exec<{name: string; org_id: string}>(
             "SELECT name, org_id FROM creations WHERE user_id=? AND request_id=?", u.userId, requestId).toArray()[0] : undefined;
           if (prior && prior.name !== signature) return json({error:"无效请求"},409);
-          let id = prior?.org_id ?? randomId("o-");
+          let id = prior?.org_id ?? (knowledge ? KNOWLEDGE_ID : randomId("o-"));
           if (single) {
             const r = this.sql.exec<{value:string}>("SELECT value FROM kv WHERE key='founder'").toArray()[0];
             if (r) {

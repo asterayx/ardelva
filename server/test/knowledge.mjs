@@ -251,11 +251,16 @@ try {
 } finally {
   await occupied.stop();
 }
-const multi = await teamHost(18772, "owner", users, true, { single: false });
+const multi = await teamHost(18772, "owner", users, true, { single: false, curated: true });
 try {
-  const { org: customer } = await multi.api("POST", "/orgs", { name: "Ardelva Knowledge" });
+  await assert.rejects(multi.api("POST", "/orgs", { name: "Ardelva Knowledge" }), /403/);
+  const { org: customer } = await multi.api("POST", "/orgs", { name: "Existing organization" });
   const { org } = await multi.api("POST", "/orgs/knowledge", {});
   assert.notEqual(org.id, customer.id);
+  assert.equal(org.id, "o-ardelvaknowledge0001");
+  assert.equal((await multi.api("POST", "/orgs", { knowledge: true })).org.id, org.id);
+  const catalog = await multi.api("GET", "/o/" + org.id + "/knowledge");
+  assert.equal(catalog.sources.length, 19);
   assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");
   assert.equal((await multi.api("GET", "/o/" + org.id)).policies.teamPersonalApi, "off");
   assert.equal((await multi.api("GET", "/o/" + org.id + "/spaces")).spaces.length, 1);

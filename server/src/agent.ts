@@ -111,7 +111,7 @@ import { publicMessage } from "./limits";
 import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
 import { Membership } from "./org/membership";
-import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
+import { KNOWLEDGE_ID, ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
 import { imRoomStub, orgHubStub } from "./im/stubs";
@@ -210,6 +210,13 @@ export class UserAgent extends DurableObject<Env> {
     // A previously managed account may still have an on-disk overlay.
     if (!managedServices(env) && !isDemoVisitor(env,this.store.getKV("userId") ?? "") && this.store.overlay()) {
       this.store.setOverlay(null);
+      this.store.bumpConfigRev();
+    }
+    // Drop any pre-upgrade personal overlay for the curated library before it can be used.
+    const cached = this.store.overlay();
+    if (cached?.orgs.some(o => o.id === KNOWLEDGE_ID)) {
+      const orgs = cached.orgs.filter(o => o.id !== KNOWLEDGE_ID);
+      this.store.setOverlay(orgs.length ? {orgs} : null);
       this.store.bumpConfigRev();
     }
     this.membership = new Membership(env, this.store, () => this.userId, () => this.caller(), () => this.configChanged());
@@ -675,22 +682,30 @@ export class UserAgent extends DurableObject<Env> {
     if (bytes === null) return fail("内容过长", 413);
     const b = bytes ? await new Response(bytes).json<any>().catch(() => ({})) : {};
     const done = async (r: { org?: OrgSummary }) => {
-      if (r.org && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
+      if (r.org && r.org.id !== KNOWLEDGE_ID && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
     };
     if (seg.length === 1 && m === "GET") {
       const r = await call(directoryStub(this.env), "/internal/me", { user });
       const cached = this.store.overlay()?.orgs ?? [];
-      if (r.orgs.length !== cached.length || r.orgs.some((o: OrgSummary) =>
+      const personal = r.orgs.filter((o: OrgSummary) => o.id !== KNOWLEDGE_ID);
+      if (personal.length !== cached.length || personal.some((o: OrgSummary) =>
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
     if (seg.length === 2 && seg[1] === "knowledge" && m === "POST")
       return done(await call(directoryStub(this.env), "/internal/knowledge", { user }));
-    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example }));
+    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example, knowledge: b.knowledge === true }));
+    if (seg.length === 2 && seg[1] === "identity" && m === "POST") {
+      const [orgId, token, extra] = b.code ? String(b.code).split(".") : [String(b.orgId ?? "")];
+      if (!ORG_ID.test(orgId) || extra !== undefined || (b.code && !token)) return fail("邀请无效",400);
+      return json(await call(orgStub(this.env, orgId), "/internal/identity", {
+        user, token, inviteId: b.inviteId, origin:url.origin, kind:b.kind,
+      }));
+    }
     if (seg.length === 2 && (seg[1] === "accept" || seg[1] === "decline") && m === "POST") {
       if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
-      return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, decline: seg[1] === "decline" }));
+      return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, proof:b.proof, decline: seg[1] === "decline" }));
     }
     // 邀请链接：<组织ID>.<令牌>
     if (seg.length === 2 && (seg[1] === "link" || seg[1] === "join")) {
@@ -699,7 +714,7 @@ export class UserAgent extends DurableObject<Env> {
       const orgId = code.slice(0, i), token = code.slice(i + 1);
       if (i < 0 || !ORG_ID.test(orgId) || !token) return fail("邀请链接无效或已过期", 404);
       if (seg[1] === "link" && m === "GET") return json(await call(orgStub(this.env, orgId), "/internal/link-info", { token, userId: this.userId }));
-      if (seg[1] === "join" && m === "POST") return done(await call(orgStub(this.env, orgId), "/internal/join-link", { user, token }));
+      if (seg[1] === "join" && m === "POST") return done(await call(orgStub(this.env, orgId), "/internal/join-link", { user, token, proof:b.proof }));
     }
     return fail("接口不存在", 404);
   }

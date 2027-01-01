@@ -10,7 +10,7 @@ export type {
   OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
 };
 
-export interface MyOrgs { single?: boolean; orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; canInitializeKnowledge?: boolean; spacesEnabled?: boolean }
+export interface MyOrgs { single?: boolean; orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; canInitializeKnowledge?: boolean; canCreateKnowledge?: boolean; spacesEnabled?: boolean }
 
 export interface OrgAssistantsState {
   bots: OrgBotInfo[];
@@ -25,6 +25,7 @@ const o = (id: string, path = "") => `/o/${encodeURIComponent(id)}${path}`;
 export const Orgs = {
   mine: (signal?: AbortSignal) => api<MyOrgs>("GET", "/orgs", undefined, { signal }),
   knowledge: () => api<{ org: OrgSummary }>("POST", "/orgs/knowledge", {}),
+  createKnowledge: () => api<{org: OrgSummary}>("POST", "/orgs", {knowledge:true}),
   create: async (name: string, example = false) => {
     const key = (example ? "org.example:" : "org.create:") + auth.userId;
     const pending = sessionStorage.getItem(key);
@@ -34,10 +35,10 @@ export const Orgs = {
     sessionStorage.removeItem(key);
     return result;
   },
-  accept: (orgId: string, inviteId: string) => api<{ org: OrgSummary }>("POST", "/orgs/accept", { orgId, inviteId }),
+  accept: (orgId: string, inviteId: string, proof?: unknown) => api<{ org: OrgSummary }>("POST", "/orgs/accept", { orgId, inviteId, proof }),
   decline: (orgId: string, inviteId: string) => api("POST", "/orgs/decline", { orgId, inviteId }),
   linkInfo: (code: string, signal?: AbortSignal) => api<{ orgId: string; orgName: string; role: OrgRole; member: boolean }>("GET", `/orgs/link?code=${encodeURIComponent(code)}`, undefined, { signal }),
-  join: (code: string) => api<{ org: OrgSummary }>("POST", "/orgs/join", { code }),
+  join: (code: string, proof?: unknown) => api<{ org: OrgSummary }>("POST", "/orgs/join", { code, proof }),
 
   info: (id: string, signal?: AbortSignal) => api<OrgInfo>("GET", o(id), undefined, { signal }),
   rename: (id: string, name: string) => api<OrgInfo>("PATCH", o(id), { name }),
