@@ -240,6 +240,7 @@
 "云端账号" = "Cloud account";
 "交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。" = "Let the assistant handle it: turn into its own page, merge into an existing page, or write a blog post. It asks before making changes and leaves → [[link]] after the original item. You can also tap “整理今天” in the assistant to see all suggestions at once.";
 "人际关系" = "Relationships";
+"仅本条消息生效。公共范围按组织策略检索，不自动查找个人笔记。自动匹配根据问题关键词选择已安装的包。" = "For this message only. Shared searches follow organization policy and skip automatic personal note retrieval. Auto-match picks installed packs by keyword.";
 "今天" = "Today";
 "今天 %@" = "Today %@";
 "今天到期" = "Expires today";
@@ -297,6 +298,7 @@
 "你已被移出该通话" = "You've been removed from this call";
 "你正在共享屏幕" = "You are sharing your screen";
 "使用" = "Use";
+"使用所选知识包" = "Use selected packs";
 "使用访问令牌" = "Use an access token";
 "使用这个令牌" = "Use this token";
 "使用高德开放平台的「Web 服务」类型 Key。国内地点更全，坐标为 GCJ-02。" = "Uses a \"Web Service\" key from the Amap Open Platform. Better coverage in mainland China; coordinates are GCJ-02.";
@@ -348,6 +350,7 @@
 "全部" = "All";
 "全部对话" = "All chats";
 "全部对话…" = "All chats…";
+"公共知识包" = "Shared knowledge packs";
 "公司" = "Company";
 "公司全称" = "Full company name";
 "公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
@@ -1098,6 +1101,7 @@
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
 "显示日历里的日程" = "Show calendar events";
 "显示更多（剩余 %lld 项）" = "Show more (%lld remaining)";
+"暂无可访问的知识包，请确认组织成员资格和安装状态。" = "No packs available. Check your organization membership and installed packs.";
 "暂无可访问的空间" = "No spaces available";
 "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";
 "暂时无法读取录音" = "The recording is temporarily unavailable";
@@ -1404,6 +1408,7 @@
 "清空所有记忆" = "Erase all memories";
 "清空资料索引" = "Erase search index";
 "清除" = "Clear";
+"清除范围" = "Clear selection";
 "清零" = "Reset";
 "源码" = "Source";
 "灰字间隔" = "Preview interval";
@@ -1477,6 +1482,7 @@
 "相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。" = "Relevant passages should score clearly higher than unrelated ones. If the scores are all close or all low, try toggling “Use the Qwen3 retrieval instruction template”.";
 "看不懂的条件（已忽略）：" = "Unrecognized conditions (ignored): ";
 "看不懂的条件：%@" = "Unrecognized conditions: %@";
+"知识包" = "Knowledge packs";
 "知识库" = "Knowledge";
 "硅基流动 SenseVoice" = "SiliconFlow SenseVoice";
 "确定" = "OK";
@@ -1583,6 +1589,7 @@
 "腾讯会议" = "VooV Meeting";
 "自动" = "Auto";
 "自动保存" = "Save automatically";
+"自动匹配" = "Auto-match";
 "自动朗读回复" = "Read replies aloud automatically";
 "自动检查" = "Check automatically";
 "自动记忆" = "Automatic memory";
@@ -1692,6 +1699,7 @@
 "请先打开 Ardelva 登录，再存入知识库" = "Open Ardelva and sign in first, then save to the library";
 "请先登录" = "Please sign in first";
 "请先输入内容" = "Enter some text first";
+"请先连接服务器" = "Connect to the server first";
 "请先配置可写的日历" = "Set up a writable calendar first";
 "请在「设置 > 服务」中选择云端语音识别服务。" = "Choose a cloud speech recognition service in Settings > Services.";
 "请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。" = "Sign in in the window that opens. This window closes automatically when you're done.";

@@ -1,3 +1,4 @@
+import { DailyPacks } from "../DailyPacks";
 import {BookDirectory} from "../Directory";
 import { canMakeApp, openApps } from "../../lib/lightApps";
 import { AppWindow } from "lucide-react";
@@ -133,6 +134,7 @@ export function LibraryNav({
             )}
           </label>
         )}
+        {sidebar && <DailyPacks org={org?.id}/>}
         {replica && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
         {!filter && <LibraryTabs />}
       </div>

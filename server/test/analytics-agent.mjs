@@ -6,13 +6,14 @@ import { setTimeout as wait } from "node:timers/promises";
 
 export async function checkAgent(
   dev,
-  { org, space, id, revision, sum, expected, managed = false, skills = [], sandbox = false },
+  { org, space, id, revision, sum, expected, managed = false, skills = [], sandbox = false, packTable },
 ) {
   const prompt = "请检索企业分析表，按全部交易统计行数和交易金额。";
   const uuid = () => crypto.randomUUID().toUpperCase();
   const token = uuid();
   const replies = [];
   let context = "";
+  let scoped=false, firstInput;
   const note = "Sandbox-" + uuid() + ".md";
   // Pass an actual aggregate to a shared script inside the Docker sandbox.
   const extra = () => {
@@ -52,10 +53,11 @@ export async function checkAgent(
     const last = input.messages.at(-1);
     if (last.role === "tool") replies.push(last.content);
     context = JSON.stringify(input.messages);
-    const skill = skills[replies.length - 2];
-    const tool = extra();
+    if(scoped && !firstInput)firstInput=input;
+    const skill = scoped ? undefined : skills[replies.length - 2];
+    const tool = scoped ? undefined : extra();
     const request =
-      [{ list: true }, { org, space, tableId: id, query: sum }][replies.length] ?? skill ?? tool;
+      [{ list: true }, { org, space, tableId: scoped ? packTable : id, query: sum }][replies.length] ?? skill ?? tool;
     const delta = request
       ? {
           tool_calls: [
@@ -194,6 +196,28 @@ export async function checkAgent(
     }
     const audit = await dev.api("GET", "/o/" + org + "/audit");
     assert.equal(audit.filter((a) => a.action === "assistant.knowledge" && a.detail?.includes(id)).length, 2);
+    if(packTable){
+      scoped=true;
+      replies.length=0;
+      const chat="/conversations/"+uuid();
+      await call("POST",chat+"/send",{message:{
+        id:uuid(),role:"user",text:"@易学占筮 周易",toolCalls:[],isError:false,isNote:false,createdAt:Date.now()
+      }});
+      for(let i=0;i<100;++i){
+        await wait(300);
+        const conv=await call("GET",chat);
+        if(!conv.run && conv.messages?.length){
+          assert.equal(replies.length,2,JSON.stringify(conv.messages.map(m=>[m.role,m.text?.slice(0,150)])));
+          break;
+        }
+        assert.ok(i<99);
+      }
+      assert.ok(JSON.stringify(firstInput.messages).includes("知识包检索标记"));
+      assert.deepEqual(firstInput.tools.map(t=>t.function.name),["company_search"]);
+      assert.ok(replies[0].includes(packTable) && !replies[0].includes(id));
+      assert.ok(replies[1].includes(expected.sales) && replies[1].includes(expected.n));
+      console.log("Scoped daily chat, source evidence and table isolation passed");
+    }
   } finally {
     llm.close();
     llm.closeAllConnections();
