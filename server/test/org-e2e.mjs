@@ -659,17 +659,63 @@ async function separateRound() {
   assert.equal((await founder.ok("GET",K+"/audit")).filter(a=>a.action==="member.join" && a.detail==="member · community").length,1);
   assert.equal((await alice.no("GET",K)).status,404);
   assert.equal((await bob.no("GET",K+"/config")).status,403);
+  const roster=await founder.ok("GET",K+"/members");
+  const owner=roster.find(u=>u.role==="owner").userId;
+  const reader=roster.find(u=>u.role==="member").userId;
+  const contacts=K+"/contacts",channels=K+"/im/channels";
+  const dm={kind:"dm",peerUserId:owner};
+  const policy=(await bob.ok("GET",contacts)).policy;
+  assert.deepEqual(policy,{directory:"private",directMessages:"consent",calls:"consent"});
+  assert.deepEqual((await bob.ok("GET",K+"/members")).map(m=>m.userId),[reader]);
+  assert.equal((await bob.no("PUT",K+"/policies",{directory:"all"})).status,403);
+  assert.equal((await founder.no("PUT",K+"/policies",{calls:"oops"})).status,400);
+  assert.equal((await bob.no("POST",contacts,{action:"find",query:owner})).status,404);
+  assert.equal((await bob.no("POST",channels,dm)).status,403);
+  assert.equal((await bob.no("POST",channels,{kind:"group",name:"bypass",memberIds:[owner]})).status,403);
+  assert.deepEqual((await bob.ok("GET",channels)).onlineUserIds,[]);
+  const code=(await founder.ok("POST",contacts,{action:"code"})).code;
+  const request={action:"request",query:code,kind:"directMessages"};
+  const pending=await bob.ok("POST",contacts,request);
+  const consentId=pending.contacts[0].id;
+  assert.equal((await bob.no("POST",contacts,request)).status,409);
+  assert.equal((await bob.no("POST",contacts,{action:"accept",id:consentId})).status,403);
+  await founder.ok("POST",contacts,{action:"accept",id:consentId});
+  const channel=channels+"/"+(await bob.ok("POST",channels,dm)).channel.id;
+  await bob.ok("POST",channel+"/messages",{content:"approved",clientMsgId:"approved-one"});
+  const startCall=()=>bob.no("POST",channel+"/meetings",{kind:"direct_audio"});
+  assert.equal((await startCall()).status,403);
+  const calls=await bob.ok("POST",contacts,{...request,kind:"calls"});
+  const callId=calls.contacts.find(x=>x.kind==="calls").id;
+  await founder.ok("POST",contacts,{action:"accept",id:callId});
+  assert.equal((await startCall()).status,503); // approved, no LiveKit configured
+  await founder.ok("POST",contacts,{action:"revoke",id:consentId});
+  assert.equal((await bob.no("POST",channel+"/messages",{content:"blocked",clientMsgId:"approved-two"})).status,403);
+  assert.equal((await bob.no("POST",contacts,request)).status,409);
+  await founder.ok("POST",contacts,{action:"unblock",id:consentId});
+  const retry=await bob.ok("POST",contacts,request);
+  await founder.ok("POST",contacts,{action:"decline",id:retry.contacts.find(x=>x.kind==="directMessages").id});
+  await founder.ok("PUT",K+"/policies",{directory:"lookup",directMessages:"off"});
+  assert.equal((await bob.ok("POST",contacts,{action:"find",query:owner})).found.userId,owner);
+  assert.equal((await bob.ok("GET",K+"/members")).length,1);
+  assert.equal((await bob.no("POST",channels,dm)).status,403);
+  await bob.ok("POST",channels,{...dm,forCall:true});
+  await founder.ok("PUT",K+"/policies",{directory:"all",directMessages:"allow"});
+  assert.equal((await bob.ok("GET",K+"/members")).length,2);
+  await founder.ok("PUT",K+"/policies",policy);
   await bob.ok("DELETE",K+"/members/me");
   assert.equal((await bob.no("GET",K+"/spaces")).status,404);
   assert.equal((await bob.ok("GET","/orgs")).communityAvailable,true);
   assert.equal((await bob.ok("POST",community,{})).org.role,"member");
+  assert.deepEqual((await bob.ok("GET",contacts)).contacts,[]);
+  assert.equal((await startCall()).status,403);
   const {spaces} = await bob.ok("GET",K+"/spaces");
   assert.equal(spaces.length,1);
   assert.equal(spaces[0].role,"reader");
   assert.equal(spaces[0].category,"common");
   assert.equal(spaces[0].name,"Ardelva Knowledge");
   const path=K+"/spaces/"+spaces[0].id;
-  const {items}=await bob.ok("GET",path);
+  const {items,people}=await bob.ok("GET",path);
+  assert.deepEqual(people.map(p=>p.id),[reader]);
   assert.equal(items.length,1);
   assert.match(JSON.stringify(await bob.ok("GET",path+"/detail/"+items[0].id)),/使用指南/);
   assert.equal((await bob.no("POST",path+"/create",{kind:"note",title:"x"})).status,403);
@@ -697,7 +743,12 @@ async function separateRound() {
   const disabled = await founder.ok("POST",configPath,{baseRev:0,modes:{chat:"off",search:"server"}});
   const repeated = await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"off"}});
   assert.deepEqual(repeated, disabled);
-  assert.deepEqual((await serviceAudit()).map(a=>[a.action,a.detail]), [["policy.change","chat: server → off"]]);
+  assert.deepEqual((await serviceAudit()).map(a=>[a.action,a.detail]), [
+    ["policy.change","chat: server → off"],
+    ["policy.change","directory: all → private；directMessages: allow → consent"],
+    ["policy.change","directory: lookup → all；directMessages: off → allow"],
+    ["policy.change","directory: private → lookup；directMessages: consent → off"],
+  ]);
   assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"server"}})).status,409);
   assert.equal((await bob.no("POST",queryPath,question)).status,409);
   await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"custom"},...setProvider("curated")});

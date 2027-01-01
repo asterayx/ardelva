@@ -251,6 +251,17 @@ try {
   await page.reload();
   await tab("模型和服务");
   await sources.locator(".row",{hasText:"对话模型"}).getByText("已被组织策略停用").waitFor();
+  await tab("设置");
+  const visibility=page.getByLabel("通讯录可见性",{exact:true});
+  assert.equal(await visibility.inputValue(),"private");
+  assert.equal(await page.getByLabel("私聊",{exact:true}).inputValue(),"consent");
+  assert.equal(await page.getByLabel("音视频通话",{exact:true}).inputValue(),"consent");
+  for (const value of ["lookup","private"]) {
+    const saved=page.waitForResponse(r=>r.url().endsWith("/policies") && r.request().method()==="PUT");
+    await visibility.selectOption(value);
+    assert.ok((await saved).ok());
+    await page.locator('select[aria-label="通讯录可见性"]:enabled option[value="'+value+'"]:checked').waitFor({state:"attached"});
+  }
   await tab("邀请");
   const libraryId = new URL(page.url()).pathname.split("/").pop();
   const communityPage = await browser.newPage({locale:"zh-CN", viewport:{width:390,height:844}});
@@ -287,6 +298,22 @@ try {
   await communityPage.getByText(/Ardelva Knowledge 使用指南/).first().click();
   await communityPage.getByText(/这里是组织成员共享的只读知识库/).first().waitFor();
   assert.equal(await communityPage.getByRole("button",{name:"新建空间"}).count(),0);
+  await communityPage.goto(dev.base+"/team/"+libraryId+"/contacts");
+  const requests=communityPage.locator('section[aria-label="联系申请"]');
+  await requests.getByRole("button",{name:"生成联系码"}).click();
+  const query=await requests.getByLabel("我的联系码").inputValue();
+  assert.ok(query);
+  assert.ok(await communityPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  const endpoint="/o/"+libraryId+"/contacts";
+  await dev.api("POST",endpoint,{action:"request",kind:"directMessages",query});
+  await requests.getByRole("button",{name:"刷新联系申请"}).click();
+  await requests.getByRole("button",{name:"同意",exact:true}).click();
+  await requests.getByRole("button",{name:"发消息",exact:true}).waitFor();
+  await requests.getByRole("button",{name:"申请通话"}).waitFor();
+  assert.equal(await requests.getByRole("button",{name:"语音通话"}).count(),0);
+  await requests.getByRole("button",{name:"撤销授权"}).click();
+  await requests.getByRole("button",{name:"允许再次申请"}).waitFor();
+  assert.equal((await dev.api("GET",endpoint)).contacts.length,0);
   await communityPage.goto(dev.base+"/settings#org");
   await communityPage.locator('a[href="/org/'+libraryId+'"]').first().waitFor();
   assert.equal(await joinCommunity.count(),0);

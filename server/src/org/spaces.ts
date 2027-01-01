@@ -83,6 +83,7 @@ export class Spaces {
     private audit: (actor: string, action: string, id: string) => void,
     private enterprise = false,
     private thinEnabled = false,
+    private hideDirectory:(actor:string)=>boolean = ()=>false,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER,version INTEGER);
       CREATE TABLE IF NOT EXISTS space_categories(space TEXT PRIMARY KEY,category TEXT);
@@ -409,7 +410,10 @@ export class Spaces {
     return selected.map(s=>s.id);
   }
   hidden(actor:string,manager=false,room?:string){
-    return this.enterprise&&!manager ? excluded(this.db,actor,room) : [];
+    const denied=this.enterprise&&!manager ? excluded(this.db,actor,room) : [];
+    if (this.enterprise && this.hideDirectory(actor))
+      denied.push(...this.db.exec<{id:string}>("SELECT id FROM space_items WHERE json_extract(extra,'$.directory') IS NOT NULL AND (?='' OR space=?)",room??"",room??"").toArray().map(r=>r.id));
+    return denied;
   }
   private rank(s: Pick<SpaceRow, "id" | "owner">, uid: string) {
     return folderRank(this.db,s,uid);
@@ -770,6 +774,7 @@ export class Spaces {
       return docs.map(({space,...row})=>({space,item:meta({...row,title:row.title.split("/").at(-1)!})}));
     }
     if (space === "directory") {
+      if(get && this.hideDirectory(actor)) return {admin:false,members:this.members().filter(m=>m.id===actor),groups:[],assignments:[]};
       if (get)
         return {
           admin: orgAdmin,
@@ -1004,8 +1009,9 @@ export class Spaces {
       const more = paged && items.length > 100;
       if (more) items.pop();
       if (paged) projectAttachments(db, space, items, denied);
-      const members = admin || manager ? this.members() : [];
-      const people = this.people(s);
+      const privateRoster=this.hideDirectory(actor);
+      const members = (admin || manager) && !privateRoster ? this.members() : [];
+      const people = this.people(s).filter(p=>!privateRoster || p.id===actor);
       const requests = new Set(
         db
           .exec<{ actor: string }>("SELECT actor FROM space_requests WHERE space=?", space)
@@ -1179,6 +1185,7 @@ export class Spaces {
       .toArray()[0];
     check(row && (!row.deleted || (op === "restore" && editor)), "内容不存在", 404);
     const item = meta(row);
+    check(!item.directory || !this.hideDirectory(actor),"内容不存在",404);
     if (item.kind === "memory") {
       const prior = JSON.parse(row.extra).supersedes;
       if (prior && (!get || (admin && db.exec(
