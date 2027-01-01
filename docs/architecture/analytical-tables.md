@@ -15,6 +15,10 @@ flowchart LR
   Org -->|事务发布版本指针| Library[space_items]
 ~~~
 
+## 服务状态
+
+分析查询错误体含 error 和 code。参数或数值错误返回 400，版本冲突返回 409，队列已满返回 429，快照缺失、资源耗尽和绑定失效返回 503，超时返回 504。不要自动重试格式错误的查询。429 可退避重试。503 应检查绑定启用状态、Python、临时磁盘和备份完整性。收到 SIGINT 或 SIGTERM 时，启动器会停止处理排队的查询并终止分析进程组，然后关闭 Miniflare。
+
 ## 部署与发布
 
 在 server 目录执行。需要 Python 3.11+ 和 SQLite 3.37+，使用 Python 标准库。Docker 镜像包含 Python，宿主机安装需自行配置。使用和服务相同的系统账号导入，数据库权限为 0400。为分析任务配置足够的本地临时空间。不要让非管理员写入 state 或 Web 静态目录。将 ardelva.env 的 ANALYTICAL_TABLES 设为 on，使用 SANDBOX=off 构建部署配置。云端、Wrangler 和容器沙盒启动路径不注册此绑定。
@@ -51,13 +55,13 @@ python3 -B selfhost/analytics/synthetic.py "$state" "$org" "$space" 1200000
 
 ## 数据契约
 
-见 selfhost/analytics/retail.json。必需 source、license、count、columns。可选 indexes 为字段 ID 数组的数组，unique 为单列唯一键 ID 数组。最多 40 列，ID 为英文字母起始的短标识，SQL 列始终由服务端编号。日期索引的键可写为 {"columnId":"date","bucket":"month"}，支持 year、month、day。CSV 为 UTF-8，XLSX 读取标准 sheetN.xml，所有页首行须与非派生列名完全一致。只接受值，不执行公式，1904 日期系统、超过 16 MiB 的共享字符串字典和超过 8 GiB 的解压总量会被拒绝。大字典请转 CSV。空单元格按 nullable 处理。
+见 selfhost/analytics/retail.json。必需 source、license、count、columns。可选 indexes 为字段 ID 数组的数组，unique 为单列唯一键 ID 数组。最多 40 列，ID 为英文字母起始的短标识，SQL 列始终由服务端编号。日期索引的键可写为 {"columnId":"date","bucket":"month"}，支持 year、month、day。CSV 为 UTF-8，XLSX 按 workbook.xml 的标签顺序解析工作表关系，只读取工作表内的单元格。单元格没有地址时取下一列。所有页首行须与非派生列名完全一致。XLSX 导入器版本 2 参与 revision，避免重用按文件名排序的旧快照。已有快照不自动改写。如曾导入多页文件，请重新导入并核对行序，确认后用 publishSnapshot 发布。只接受值，不执行公式，1904 日期系统、超过 16 MiB 的共享字符串字典和超过 8 GiB 的解压总量会被拒绝。大字典请转 CSV。空单元格按 nullable 处理。
 
 类型包括 string、boolean、integer、decimal、date 和 datetime。日期时间为无时区 ISO 8601，精度毫秒。数值用有符号 64 位整数，decimal 支持 0 到 12 位小数。精度或 SUM 越界返回错误。查询数值以十进制字符串传输。筛选时超出 JS 安全整数范围的值及高精度小数也要使用字符串。AVG 同时返回 12 位小数展示值和后缀 _ratio 的精确分子分母。图形坐标会转换成 JS Number，精确核算使用查询响应。multiply 可引用两个之前的数值列，结果 scale 等于二者之和。original 保留源单元格字符串。access 为 read 或 hidden，隐藏列仅空间管理员可见，派生列继承限制。只有整表读取权的用户才能访问可见字段，当前可读取的字段也可导出。
 
 ## 查询和视图
 
-analytics 的 rows 复用 view v1 的 columns、filters、filterGroups、match、sorts，附加 search、limit、offset、cursor。默认 50 条，最多 100 条。只支持一个排序字段，再按 rowid 同向排序。连续请求需原样传递查询条件、cursor 和新的 offset。页面使用 after 传递同一游标。随机跳页及上一页用 OFFSET。search 和 contains 使用 SQLite lower 和 instr，ASCII 忽略大小写，非 ASCII 按原文匹配。日期时间筛选使用完整 ISO 时间。空值用 empty 或 not_empty。过滤和投影都依据授权字段映射生成，未知表达式返回错误。
+analytics 的 rows 复用 view v1 的 columns、filters、filterGroups、match、sorts，附加 search、limit、offset、cursor。默认 50 条，最多 100 条。只支持一个排序字段，再按 rowid 同向排序。连续请求需原样传递查询条件、cursor 和新的 offset。页面使用 after 传递同一游标。无筛选且未指定排序的随机跳页和上一页按连续 rowid 直接定位，其他情况用 OFFSET。版本或角色变化会重置翻页、筛选及排序。search 和 contains 使用 SQLite lower 和 instr，ASCII 忽略大小写，非 ASCII 按原文匹配。日期时间筛选使用完整 ISO 时间。空值用 empty 或 not_empty。过滤和投影都依据授权字段映射生成，未知表达式返回错误。
 
 ~~~json
 {
@@ -69,15 +73,15 @@ analytics 的 rows 复用 view v1 的 columns、filters、filterGroups、match�
 }
 ~~~
 
-支持 5 个分组键和 10 个指标。周一为周开始。scores 可按指标在所有组内的升序 percent_rank 计算 1–5 分，相同值同分。按 AVG 排序和排名不支持。join 对象指定 tableId、left、right，在同空间内左连接一张有唯一索引的维表，维表字段加 right. 前缀。两表均按当前成员和字段范围校验。matched 是参与计算的原始行数，total 在聚合时为组数。truncated 标记部分展示。未知函数、任意 SQL 和跨空间连接被拒绝。
+支持 5 个分组键和 10 个指标。周一为周开始。scores 可按指标在所有组内的升序 percent_rank 计算 1–5 分，相同值同分。按 AVG 排序使用 SQLite 自定义排序规则，以整数交叉相乘比较精确分数。scores 不支持 AVG。join 对象指定 tableId、left、right，在同空间内左连接一张有唯一索引的维表，维表字段加 right. 前缀。两表均按当前成员和字段范围校验。matched 是参与计算的原始行数，total 在聚合时为组数。truncated 标记部分展示。未知函数、任意 SQL 和跨空间连接被拒绝。
 
-Markdown 沿用 view v1。使用实际表 ID 和字段 ID。图表支持单分组、多指标、无 seriesColumnId。日期分桶按时间升序，其他按首指标降序选前 N 组。超限显示已展示组数和总组数。静态 Markdown 带表 ID 和 revision。内置网页按现有构建方式打包，分析表需要在线。
+Markdown 沿用 view v1。推荐使用稳定的表 ID 和字段 ID，也支持当前空间的表名。分析明细视图至多 100 行、单列排序，超限返回 QUERY_LIMIT_EXCEEDED 并指明参数。图表支持单分组、多指标、无 seriesColumnId。日期分桶按时间升序，其他按首指标降序选前 N 组。超限显示已展示组数和总组数。静态 Markdown 带表 ID 和 revision。内置网页按现有构建方式打包，分析表需要在线。
 
 ~~~view
 {"version":1,"source":{"kind":"table","tableId":"TABLE"},"query":{"kind":"aggregate","groupBy":[{"columnId":"date","bucket":"month"}],"metrics":[{"id":"sales","fn":"sum","columnId":"revenue"}]},"presentation":{"kind":"chart","chartType":"line","title":"月度交易金额（GBP）"}}
 ~~~
 
-启用 ORG_SINGLE 的企业助理通过 company_search 的 analytics 参数传入 JSON 字符串。先用 {"list":true}，再用 {"space":"SPACE","tableId":"TABLE","query":{"limit":1}} 读字段和来源。每次最多 20 行，输出最多 16000 个字符。工具沿用 enterprise 的外部内容和记忆策略。不得把交易明细整表提交给模型。
+启用 ORG_SINGLE 的企业助理通过 company_search 的 analytics 参数传入 JSON 字符串。先用 {"list":true} 跨组织发现可见表。返回 tables、limit 和 truncated，最多 50 张表。可用 {"org":"ORG","list":true} 指定组织。再用 {"org":"ORG","space":"SPACE","tableId":"TABLE","query":{"limit":1}} 读字段和来源。只读成员可按个人可见范围检索，空间协作 AI 仍要求评论权限。检索在组织审计中记为 assistant.knowledge，管理员读取未加入的空间另记 space.admin.read。每次最多 20 行，输出最多 16000 个字符。工具沿用 enterprise 的外部内容和记忆策略。不得把交易明细整表提交给模型。
 
 页面可导出当前页。完整导出从源码目录使用带 tsx 的命令行客户端，设置 ARDELVA_TOKEN，逐页鉴权、校验并写入临时文件，成功后原子生成目标文件。
 

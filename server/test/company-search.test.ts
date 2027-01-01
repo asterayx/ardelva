@@ -9,13 +9,13 @@ import { emptyConfig, type Env } from "../src/types";
 import type { ToolContext } from "../src/tool";
 import { fakeSql } from "./memory-helpers";
 
-function setup() {
+function setup(audit: (actor:string,action:string,id:string)=>void = () => {}) {
   const db = fakeSql();
   db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,name TEXT,status TEXT);
     CREATE TABLE groups(id TEXT PRIMARY KEY);
     CREATE TABLE group_members(user_id TEXT,group_id TEXT);`);
   db.exec("INSERT INTO members VALUES('owner','负责人','active'),('dev','研发','active')");
-  const spaces = new Spaces(db, () => {}, true);
+  const spaces = new Spaces(db, audit, true);
   initKnowledge(db);
   db.exec("INSERT INTO spaces VALUES('rd','研发工作区','owner',0,1),('fin','财务工作区','owner',0,1)");
   db.exec("INSERT INTO space_grants VALUES('rd','u:dev','editor')");
@@ -163,4 +163,27 @@ test("分析表发现跨组织汇总，定向查询不探测其他组织", async
   assert.deepEqual(calls.splice(0), ids);
   assert.equal((await run({org:"west",space:"sales",tableId:"orders",query:{}})).data.matched, 1);
   assert.deepEqual(calls, ["west"]);
+});
+
+
+test("管理员跨空间读取分析表按请求审计，协作 AI 保留评论门槛", () => {
+  const reads:string[]=[];
+  const {spaces,db} = setup((actor,action,id)=>{
+    if (action==="space.admin.read") reads.push(actor+"/"+id);
+  });
+  const revision="a".repeat(64);
+  const {id}=spaces.run("owner","POST",["spaces","fin","create"],{kind:"table",title:"总额",revision},
+    false,false,true,undefined,false,{revision,signature:"v1",fields:[{id:"amount",name:"Amount",type:"number",access:"read"}]}) as {id:string};
+  for (const op of ["analytics","renderView","page"]) {
+    const audited=new Set<string>();
+    for (const phase of [op,"analytics","analytics"]) {
+      const ref=spaces.run("dev","POST",["spaces","fin",phase,id],{},false,false,true,undefined,false,undefined,audited);
+      assert.equal((ref as {revision:string}).revision,revision);
+    }
+  }
+  assert.deepEqual(reads,Array(3).fill("dev/"+id));
+  db.exec("INSERT INTO space_grants VALUES('fin','u:dev','reader')");
+  assert.throws(()=>spaces.run("dev","POST",["spaces","fin","analytics",id],{},true), {status:403});
+  const reader=spaces.run("dev","POST",["spaces","fin","analytics",id],{}) as {admin:boolean};
+  assert.equal(reader.admin,false);
 });

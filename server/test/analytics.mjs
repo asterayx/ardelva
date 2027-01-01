@@ -272,8 +272,8 @@ try {
       await browser.close();
     }
   }
-  if (process.env.RETAIL_ZIP)
-    await retailAcceptance({
+  if (process.env.RETAIL_ZIP) {
+    const retailId = await retailAcceptance({
       post,
       stage: async (script, ...args) => {
         const result = await promisify(execFile)("python3", [
@@ -286,6 +286,11 @@ try {
         return result.stdout.trim();
       },
     });
+    if (process.env.ANALYTICS_BROWSER) {
+      const { retailBrowser } = await import("./analytics-retail-browser.mjs");
+      await retailBrowser(dev, org.id, space, retailId);
+    }
+  }
   if (count >= 1200000) {
     for (const token of clients) await member("join", { code }, 200, token);
     const bench = async (name, fn, n = 20) => {
