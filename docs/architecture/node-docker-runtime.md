@@ -7,7 +7,7 @@
 - 现有 CF Worker 入口仍导出原对象类。两端直接使用相同的网关和业务类，构建时仅替换 `platform/objects`、`platform/network` 两个模块。Node 24 使用本机 SQLite、文件系统和 WebSocket，镜像不需要 workerd 或 Docker socket。
 - `server.yml` 和 `demo.yml` 不调用 VPS 作业。只有创建形如 `vps-v1.2.3` 的新标签才触发 [vps-release.yml](../../.github/workflows/vps-release.yml)，在 amd64 和 arm64 原生 runner 上分别构建、测试和生成离线包。该流程不需要 CF 凭据，不会推送镜像。原有 `selfhost.yml` 供旧 workerd 版手动回归。
 - 已实现单写锁、对象地址持久化、SQLite 嵌套事务、重启后闹钟恢复、附件替换、密钥核对和停机备份。备份包含明文配置，须由用户加密保管。进程内 waitUntil 不保证跨崩溃重放。参见[单机基准测试及瓶颈分析](../../server/runtime/node/bench/README.md)。
-- Node 可选安装独立的 Docker 沙箱扩展。主程序经 Unix socket 调用 broker，只有 broker 挂载 Docker socket。CF 仍使用原有 Sandbox Durable Object。
+- Node 默认采用应用和常驻工具双容器，按会话分配 Linux UID，串行切换私有工作区。仅动态沙箱扩展的 broker 挂载 Docker socket。CF 仍使用原有 Sandbox Durable Object。
 - 不包含存量数据迁移、多副本或商业服务。下面的镜像签名、故障补扫、监控和长期压测属于后续发布加固。
 
 ## 1. 架构决策
@@ -81,7 +81,7 @@ server/
 | 聊天、IM、语音 | WebSocketPair、101、休眠 API | 升级前执行同一鉴权，网关将原生升级与普通 Response 分开，Node 不构造 status 101 的标准 Response。保存连接标签和元数据，处理撤权、断线、慢客户端、语音二进制帧与恢复游标 |
 | 附件 | R2 FILES | 文件内容与元数据分离，支持流式 put/get、head、delete、前缀 list、Range 和自定义元数据。逻辑键不可直接拼接系统路径。临时文件落盘后原子发布，再提交引用，失败遗留文件可回收 |
 | 邮件与网络 | cloudflare:sockets、Workers fetch | 注入已有邮件连接函数，用 net/tls 实现 IMAP、SMTP、STARTTLS。继承 netguard 与私有化 DNS 防护，检查每次解析、重定向和实际连接地址。验证证书及取消语义 |
-| Python、OCR、PDF | Sandbox DO 和 RPC | 复用 `src/tools/sandbox.ts` 的 SandboxHandle。首版无沙箱时隐藏能力并保留浏览器打印。后续对接受限的独立沙箱服务 |
+| Python、OCR、PDF | Sandbox DO 和 RPC | 复用 `src/tools/sandbox.ts` 的 SandboxHandle。默认由常驻工具容器执行，可选动态沙箱 |
 | 检索分片 | 可选 SHARDS RPC | 首版使用已有非分片路径，核对权限与检索结果。在明确需要时实现受限的分片方法集。不要把暂时不可用的索引解释为数据为空 |
 
 ### 最容易造成数据错误的三个地方
@@ -93,7 +93,7 @@ server/
 ## 4. VPS 镜像与运维
 
 - 发布 `ardelva-vps:vps-v<版本>-<架构>`，同时保留版本固定的旧 workerd 镜像。构建阶段锁依赖，运行阶段只带 Node、产物、必要证书和运行库，移除源码映射。镜像签名与摘要校验，分别验证 amd64、arm64 上的 SQLite 扩展、Wasm 和信号处理。
-- 默认一个非 root 应用容器，桥接网络，端口只在回环地址发布。HTTPS 复用客户现有代理或可选 Caddy。提供反向代理 WebSocket、长连接和上传配置。默认不挂载宿主机 Docker Socket，禁止通过跳过安全检查来复用旧沙箱。后续沙箱服务限制调用接口、镜像、时长、资源、文件和出网。
+- 默认一个非 root 应用容器和一个离线工具容器，应用使用桥接网络，端口只在回环地址发布。HTTPS 复用客户现有代理或可选 Caddy。提供反向代理 WebSocket、长连接和上传配置。默认不挂载宿主机 Docker Socket，禁止通过跳过安全检查来复用旧沙箱。沙箱服务限制调用接口、镜像、时长、资源、文件和出网。
 - 持久化独立目录 `/data/node-v1/`，含实例清单、对象目录、每对象数据库、任务索引及附件。密钥通过受限配置挂载，单独加密备份。应用启动校验格式、迁移版本和主密钥可用性，获取数据目录独占锁，发现旧版目录或缺失已有数据时停止并提示，不能自动创建一个看似成功的空站点。
 - 保留 /api/health，内部就绪检查另验数据库、存储与调度器。SIGTERM 停止接单和领取任务、排空写入、关闭连接，超时依赖持久任务恢复。容器替换前先备份，单写实例采用停机切换。监控事件循环延迟、SQL 忙等待、任务积压、磁盘余量、WebSocket 重连、整组进程内存。
 - 旧的 `selfhost/backup.sh` 依赖 systemd 和 state 目录。新增 Compose 备份流程，先停止写入和后台任务，保存所有库的一致快照、附件清单和密钥恢复资料，核对完整性后在隔离目录试恢复。备份至少保留一份异机副本。

@@ -6,7 +6,7 @@ archive=$(realpath "${1:?missing package}")
 (cd "$(dirname "$archive")" && sha256sum --check "$(basename "$archive").sha256")
 root=$(mktemp -d)
 project="test-$(openssl rand -hex 12)"
-unset ARDELVA_IMAGE
+unset ARDELVA_IMAGE ARDELVA_TOOLS_IMAGE
 export ARDELVA_PORT=$(node -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")
 base="http://127.0.0.1:$ARDELVA_PORT"
 cleanup() {
@@ -26,6 +26,8 @@ extract() {
 }
 extract source
 bash install.sh "$base" > "$root/login"
+[[ "$(docker compose ps --services --status running | sort)" == $'app\ntools' ]]
+docker compose exec -T tools sh -ec 'test -S /ipc/sandbox.sock && test ! -e /var/run/docker.sock'
 token=$(sed -n 's/^首次登录令牌（请保密） //p' "$root/login")
 [[ ${#token} == 64 && $(stat -c %a private) == 700 ]]
 api() { curl --silent --show-error --fail -H "Authorization: Bearer $token" "$@"; }
@@ -38,7 +40,9 @@ if bash install.sh --restore "$root/saved.tar.gz"; then exit 1; fi
 bash install.sh
 cmp private/ardelva.env "$root/original"
 api "$base/api/notes/file?path=restore.md" | grep -q 'backup-check'
-docker compose stop app
+docker compose stop
+# Avoid keeping two uncompressed copies of the large tools image on the runner.
+unlink "$root/source/ardelva/image.tar"
 extract destination
 bash install.sh --restore "$root/saved.tar.gz"
 cmp private/ardelva.env "$root/original"

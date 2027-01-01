@@ -52,7 +52,9 @@ jobs:
             export CHROMIUM_PATH="$(command -v google-chrome)"
             test -x "$CHROMIUM_PATH"
           fi
-          TEST_SANDBOX=1 node runtime/node/test/container.mjs
+          VERIFY_SANDBOX_LIMITS=1 node runtime/node/test/container.mjs
+      - name: Verify opt-in dynamic Compose mode
+        run: TEST_SANDBOX=1 node runtime/node/test/container.mjs
       - run: bash runtime/node/package.sh
       - run: bash runtime/node/test/install.sh dist/release/*.tar.gz
       - run: bash runtime/node/sandbox/package.sh

@@ -1,5 +1,5 @@
 // Exercise the actual release image with a new volume and a local-only port.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, copyFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,8 +21,39 @@ const origin = "http://127.0.0.1:"+port;
 const cwd = mkdtempSync(join(tmpdir(),"ardelva-release-"));
 const project = "test-"+randomBytes(8).toString("hex");
 const compose = (...args)=>execFileSync("docker",["compose","-p",project,...args],{
-  cwd, env:{...process.env,ARDELVA_PORT:String(port)},encoding:"utf8",timeout:70000
+  cwd, env:{...process.env,ARDELVA_TOOLS_IMAGE:image.replace("ardelva-vps:","ardelva-tools:"),ARDELVA_PORT:String(port)},encoding:"utf8",timeout:220000
 });
+// Use a test-only local relay into the app's private socket. No production
+// TCP listener, host bind, socket permission change or Docker API in the app.
+async function testResident() {
+  const path=join(cwd,"test.sock");
+  const id=compose("ps","-q","app").trim();
+  const clients=new Set();
+  const relay=createServer(stream=>{
+    const proc=spawn("docker",["exec","-i",id,"node","-e",`
+      const pipe=require("node:net").connect("/ipc/sandbox.sock");
+      process.stdin.pipe(pipe).pipe(process.stdout);
+      pipe.on("close",()=>process.stdin.destroy());
+    `],{stdio:["pipe","pipe","inherit"]});
+    clients.add(stream);
+    stream.pipe(proc.stdin);
+    proc.stdout.pipe(stream);
+    proc.stdin.on("error",()=>stream.destroy());
+    stream.on("error",()=>stream.destroy());
+    stream.on("close",()=>{clients.delete(stream);proc.stdin.end();});
+  });
+  relay.listen(path);
+  await once(relay,"listening");
+  try {
+    const test=spawn(process.execPath,["runtime/node/test/sandbox.mjs"],{
+      env:{...process.env,TEST_RESIDENT_SOCKET:path},stdio:"inherit"
+    });
+    assert.equal((await once(test,"exit"))[0],0,"resident worker integration");
+  } finally {
+    for(const stream of clients) stream.destroy();
+    relay.close();
+  }
+}
 const key = randomBytes(32).toString("base64");
 const owner = randomBytes(32).toString("base64url");
 const member = randomBytes(32).toString("base64url");
@@ -100,9 +131,14 @@ try {
   ws.close();
   const note = await put("/api/notes/file",JSON.stringify({path:"sample.md",content:"persist",baseRev:0}));
   assert.equal(note.status,200);
-  if(process.env.TEST_SANDBOX==="1"){
+  const id=(await note.json()).note.id;
+  {
+    assert.deepEqual(compose("ps","--services","--status","running").trim().split("\n").sort(),["app","tools"]);
+    if(process.env.TEST_SANDBOX!=="1"){
+      await testResident();
+      compose("exec","-T","tools","sh","-c","test ! -e /var/run/docker.sock && test ! -e /config/ardelva.env && test ! -e /data/node-v1");
+    }
     compose("exec","-T","app","sh","-c","test ! -e /var/run/docker.sock && test -S /ipc/sandbox.sock");
-    const id=(await note.json()).note.id;
     const response=await request("/api/notes/pdf-export",{
       method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id})
     });
@@ -133,7 +169,7 @@ try {
   }
   console.log("Compose, login, isolation, WebSocket, SQLite and attachment recovery passed");
 } catch(e) {
-  console.error(compose("logs","--tail","15","app").slice(-1400));
+  console.error(compose("logs","--tail","15","app","tools").slice(-1400));
   throw e;
 } finally {
   compose("down","-v","--timeout","45");

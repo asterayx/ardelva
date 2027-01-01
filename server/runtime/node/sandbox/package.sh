@@ -11,5 +11,7 @@ sed "s/RELEASE_TAG/$tag/g" runtime/node/sandbox/compose.sandbox.yaml > "$stage/a
 docker image save "ardelva-broker:$tag" "ardelva-sandbox:$tag" > "$stage/ardelva/sandbox-images.tar"
 (cd "$stage/ardelva" && sha256sum sandbox-images.tar compose.sandbox.yaml enable-sandbox.sh > sandbox.sha256)
 file="ardelva-sandbox-$tag.tar.gz"
-tar -C "$stage" -cf - ardelva | gzip -1 > "dist/release/$file"
+compress=(gzip -1)
+if command -v pigz >/dev/null; then compress=(pigz -p 3 -1); fi
+tar -C "$stage" -cf - ardelva | "${compress[@]}" > "dist/release/$file"
 (cd dist/release && sha256sum "$file" > "$file.sha256")

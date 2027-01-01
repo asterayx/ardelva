@@ -13,5 +13,7 @@ cp runtime/node/{README.md,install.sh,backup.sh,compose.yaml} "$stage/ardelva/"
 printf '%s\n' "$ARDELVA_IMAGE" > "$stage/ardelva/image.txt"
 docker image save "$ARDELVA_IMAGE" "ardelva-tools:${ARDELVA_IMAGE#*:}" > "$stage/ardelva/image.tar"
 (cd "$stage/ardelva" && sha256sum image.tar image.txt compose.yaml install.sh backup.sh README.md > SHA256SUMS)
-tar -C "$stage" -czf "dist/release/$name.tar.gz" ardelva
+compress=(gzip -1)
+if command -v pigz >/dev/null; then compress=(pigz -p 3 -1); fi
+tar -C "$stage" -cf - ardelva | "${compress[@]}" > "dist/release/$name.tar.gz"
 (cd dist/release && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
