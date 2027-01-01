@@ -1,3 +1,4 @@
+import { DailyPacks } from "./DailyPacks";
 import { acceptInvite } from "./OrgIdentity";
 import { AttachmentImage } from "./AttachmentImage";
 import { imageType } from "../lib/teamImage";
@@ -589,6 +590,7 @@ function CompanyOverview({org,rooms,open}:{org:string;rooms:SpaceHome["spaces"];
   const tab=useLibraryTab();
   return <div className="notes-home library-nav room-tree">
     <h1 className="page-title">{t("企业知识库")}</h1>
+    <DailyPacks org={org}/>
     <LibraryTabs/>
     <CompanyTree {...{org,rooms,open,tab}}/>
   </div>;

@@ -110,6 +110,7 @@ struct LibraryPicker: View {
     let catalog: LibraryCatalog
     let go: (NotesRoute) -> Void
 
+    @State private var showingPacks = false
     @State private var confirmingLink = false
     private var selection: LibraryMembership.Organization? { catalog.selected(notes.library) }
     private func title(_ org: LibraryMembership.Organization) -> String {
@@ -138,6 +139,7 @@ struct LibraryPicker: View {
                 heading
             } else {
                 Menu {
+                    Button { showingPacks = true } label: { Label("知识包", systemImage: "books.vertical") }
                     Picker("选择知识库", selection: Binding<String>(
                         get: { selection?.id ?? "" },
                         set: { value in
@@ -150,6 +152,7 @@ struct LibraryPicker: View {
                     }
                 } label: { heading }
                 .menuIndicator(.hidden)
+                .sheet(isPresented: $showingPacks) { ReadingPackShelf() }
                 .accessibilityLabel("选择知识库")
                 .accessibilityValue(Text(selection == nil ? name + "，" + status.label : name))
                 .help(selection == nil ? status.label : name)
@@ -702,6 +705,108 @@ struct OrganizationFolders: View {
                 .background(active ? Theme.actionBackground : Color.clear, in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
                 .contentShape(Rectangle())
             }.help(entry.title)
+        }
+    }
+}
+
+// Membership, installed editions and entry IDs are resolved on the server on every presentation.
+struct ReadingPackShelf: View {
+    struct Entry: Decodable, Identifiable {
+        let id: String
+        let source: String
+        let title: String
+    }
+    struct Pack: Decodable, Identifiable {
+        let id: String
+        let zh: String
+        let name: String
+        let example: String
+        let entries: [Entry]
+        var caption: String { Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : name }
+    }
+    struct Library: Decodable {
+        let org: String
+        let space: String
+        let packs: [Pack]
+    }
+    struct Reply: Decodable { let libraries: [Library] }
+
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.dismiss) private var dismiss
+    @State private var reply: Reply?
+    @State private var failure: String?
+    @State private var chosen: Set<String> = []
+    var choose: ((String, [String]) -> Void)? = nil
+
+    private func apply(_ value: String) {
+        let packs = reply?.libraries.flatMap { $0.packs } ?? []
+        let labels = packs.flatMap { [$0.name, $0.zh, "P" + $0.id] }
+        choose?(value, labels + ["personal", "public", "auto", "个人库", "公共库", "自动匹配"])
+        dismiss()
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if choose != nil {
+                    Section {
+                        Button("个人知识库") { apply("@personal") }
+                        if reply?.libraries.isEmpty == false {
+                            Button("公共知识包") { apply("@public") }
+                            Button("自动匹配") { apply("@auto") }
+                        }
+                        Button("清除范围") { apply("") }
+                    } footer: {
+                        Text("仅本条消息生效。公共范围按组织策略检索，不自动查找个人笔记。自动匹配根据问题关键词选择已安装的包。")
+                    }
+                }
+                if let failure {
+                    Text(failure).foregroundStyle(Theme.danger)
+                } else if let reply {
+                    if reply.libraries.isEmpty { Text("暂无可访问的知识包，请确认组织成员资格和安装状态。") }
+                    ForEach(reply.libraries, id: \.org) { library in
+                        ForEach(library.packs) { pack in
+                            Section {
+                                if choose != nil {
+                                    Button {
+                                        if !chosen.insert(pack.caption).inserted { chosen.remove(pack.caption) }
+                                    } label: {
+                                        Label(pack.caption, systemImage: chosen.contains(pack.caption) ? "checkmark.circle.fill" : "circle")
+                                    }
+                                }
+                                ForEach(pack.entries) { entry in
+                                    NavigationLink {
+                                        WebScreenView(path: "/spaces?org=\(library.org)&space=\(library.space)&item=\(entry.id)", title: pack.caption)
+                                    } label: {
+                                        Label(entry.source + " · " + String(localized: "阅读"), systemImage: "book")
+                                    }
+                                }
+                            } header: { Text(pack.id + " · " + pack.caption) }
+                              footer: { if pack.caption == pack.zh { Text(pack.example) } }
+                        }
+                    }
+                } else { ProgressView() }
+            }
+            .navigationTitle("知识包")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                if choose != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("使用所选知识包") { apply(chosen.sorted().map { "@" + $0 }.joined(separator: " ")) }
+                            .disabled(chosen.isEmpty)
+                    }
+                }
+            }
+            .task(id: cloud.api?.token) {
+                reply = nil
+                failure = nil
+                chosen.removeAll()
+                guard let api = cloud.api else { failure = String(localized: "请先连接服务器"); return }
+                do {
+                    let result = try await api.request("GET", "/skills/knowledge", as: Reply.self)
+                    if !Task.isCancelled && cloud.api?.token == api.token { reply = result }
+                } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            }
         }
     }
 }

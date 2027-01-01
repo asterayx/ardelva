@@ -11,6 +11,56 @@ from install import checked, digest, encode, batches
 
 
 class KnowledgePackage(unittest.TestCase):
+    def test_history(self):
+        from managed import history, clean_history
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            approved = {"P08": []}
+            paths = []
+            for n in range(7):
+                folder = root / "stage"
+                folder.mkdir()
+                files = {}
+                for file in ["README.md", "LICENSE", "SOURCES.md", "ATTRIBUTION.md"]:
+                    (folder / file).write_text(str(n))
+                    files[file] = digest(folder / file)
+                manifest = folder / "manifest.yaml"
+                manifest.write_text(encode(dict(id="P08", files=files, tables=[], redistribution_status="reviewed")))
+                h = digest(manifest)
+                approved["P08"].append(h)
+                paths.append(root / ("P08-" + h[:16]))
+                folder.rename(paths[-1])
+            version = approved["P08"][5]
+            targets = [dict(id="P08", current=version)]
+            status = dict(sources=[dict(id="P08", mode="bundled", enabled=1, version=version)])
+            unknown = root / "unknown"
+            unknown.mkdir()
+            paths[4].rename(unknown / "data")
+            paths[4].symlink_to(unknown / "data")
+            (paths[3] / "LICENSE").write_text("changed")
+            args = root, targets, approved
+            preview = history(*args, 1, status)
+            self.assertEqual([v["reason"] for v in preview["versions"]],
+                             ["newer", "current", "protected", "protected", "rollback", "remove", "remove"])
+            self.assertGreater(preview["size"], 0)
+            with self.assertRaises(SystemExit):
+                history(*args, 0, status)
+            with self.assertRaises(SystemExit):
+                clean_history(*args, 2, preview["proof"], lambda: status)
+            replaced = dict(sources=[dict(status["sources"][0], version="changed")])
+            readings = iter([status, replaced])
+            with self.assertRaises(SystemExit):
+                clean_history(*args, 1, preview["proof"], lambda: next(readings))
+            self.assertTrue(all(p.exists() for p in paths))
+            (paths[0] / "README.md").write_text("modified")
+            with self.assertRaises(SystemExit):
+                clean_history(*args, 1, preview["proof"], lambda: status)
+            fresh = history(*args, 1, status)
+            clean_history(*args, 1, fresh["proof"], lambda: status)
+            self.assertEqual([p.exists() for p in paths], [True, False, True, True, True, True, True])
+            self.assertEqual(history(*args, 1, status)["size"], 0)
+            self.assertTrue((unknown / "data" / "LICENSE").is_file())
+
     def test_managed_archives(self):
         from managed import AssetRedirect, extract, prepare
         from urllib.request import Request

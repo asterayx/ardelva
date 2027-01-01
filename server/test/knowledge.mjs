@@ -89,7 +89,12 @@ try {
   assert.ok(!(await get("a", o)).canManageKnowledge);
   await get("a", manager, 403);
   await post("a", manager, {action:"uninstall"}, 403);
+  await post("a", manager, {action:"cleanup"}, 403);
+  await post("owner", manager, {action:"history",selection:[]}, 400);
   const { packs } = await get("owner", manager);
+  await post("owner", manager, {action:"history",selection:[packs[0]],keep:0}, 400);
+  await post("owner", manager, {action:"cleanup",selection:[packs[0]]}, 400);
+  assert.deepEqual((await get("a","/skills/knowledge")).libraries, []);
   assert.equal(packs.length, 11);
   assert.equal(packs.flatMap(p => p.items).length, 17);
   assert.ok(!packs.some(p => p.items.some(s => ["M05","M11"].includes(s.id))));
@@ -183,7 +188,12 @@ try {
     { encoding: "utf8" },
   ).trim();
   const entries = [note("Procedure.md", "采购流程 供应商"), { path: "Orders", revision: table, hash: table }];
+  entries.push(note("README.md","ERPNext"));
   const version = await push(entries);
+  const libraries=(await get("a","/skills/knowledge")).libraries;
+  assert.equal(libraries[0].space,space);
+  assert.deepEqual(libraries[0].packs.map(p=>p.id),["03"]);
+  assert.deepEqual((await get("c","/skills/knowledge")).libraries,[]);
   assert.ok((await post("owner", k + "/index", {})).processed > 0);
   assert.equal((await post("owner", k + "/index", {})).processed, 0);
   const items = async () => (await get("a", p)).items;
@@ -260,6 +270,7 @@ try {
   await post("owner", manager, {action:"uninstall", selection:[fresh]}, 202);
   for (let i = 0; i < 60 && (await get("owner", manager)).job.state === "running"; i++) await sleep(100);
   assert.equal((await get("owner", manager)).job.state, "done");
+  assert.deepEqual((await get("a","/skills/knowledge")).libraries,[]);
   await get("a", detail, 404);
   await push([note("Procedure.md", "采购流程 第二版"), entries[1]], version, 0);
   assert.equal((await get("a", detail)).text, "采购流程 第二版");
@@ -345,6 +356,8 @@ try {
     note(root + "SKILL.md", "---\nname: 测试技能\ndescription: 测试\n---\n读取 scripts/run.py"),
     note(root + "scripts/run.py", "# " + marker + "\ndef calculate(n): return n + 1"),
     note("Templates/P08/test.md", "copy to personal library"),
+    note("README.md","周易 知识包检索标记"),
+    {path:"SampleLedger",revision,hash:revision},
   ]);
   const { hash: part } = await managed.api("POST", route + "/part", { part: 0, payload });
   const version = hash(part);
@@ -358,6 +371,8 @@ try {
   };
   const skill = (await entries()).find((item) => item.title === root + "SKILL.md");
   assert.ok(skill);
+  const ledger=(await entries()).find(i=>i.title.endsWith("/SampleLedger"));
+  assert.ok(ledger);
   const { checkAgent } = await import("./analytics-agent.mjs");
   await checkAgent(managed, {
     org: org.id,
@@ -368,6 +383,7 @@ try {
     expected,
     managed: true,
     skills: [{ id: skill.id, marker }],
+    packTable:ledger.id,
     sandbox: Boolean(process.env.SELFHOST_SANDBOX_IMAGE),
   });
   await managed.api("POST", route + "/disable", { version, previous: version, enabled: 1 });
