@@ -1,0 +1,424 @@
+// Exercise real authentication, Org transactions, retrieval and the analytical binding.
+// External providers are replaced only by a loopback HTTP fixture.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { plan } from "../selfhost/knowledge/manager.mjs";
+import { teamHost } from "./team-host.mjs";
+
+process.env.TEAM_HOST = "selfhost";
+const users = { a: "alice", b: "bob", c: "carol" };
+const dev = await teamHost(18770, "owner", users, true);
+const calls = [];
+const secret = randomUUID();
+const model = createServer(async (req, res) => {
+  let raw = "";
+  for await (const bytes of req) raw += bytes;
+  const data = JSON.parse(raw);
+  calls.push([req.url, req.headers.authorization]);
+  res.setHeader("content-type", "application/json");
+  if (req.url.endsWith("/embeddings"))
+    return res.end(JSON.stringify({ data: data.input.map((_, index) => ({ index, embedding: [1, 0] })) }));
+  if (req.url.endsWith("/rerank"))
+    return res.end(
+      JSON.stringify({ results: data.documents.map((_, index) => ({ index, relevance_score: 1 })) }),
+    );
+  res.end(
+    JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "授权资料" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 15, completion_tokens: 5 },
+    }),
+  );
+});
+const hash = (text) => createHash("sha256").update(text).digest("hex");
+function note(path, text) {
+  return { path, text, hash: hash(text) };
+}
+const call = async (token, method, path, data, status = 200) => {
+  const r = await fetch(dev.base + "/api" + path, {
+    method,
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const body = await r.text();
+  assert.equal(r.status, status, path + " " + body.slice(0, 180));
+  assert.ok(!body.includes(secret));
+  return JSON.parse(body);
+};
+const post = (token, path, data, status) => call(token, "POST", path, data, status);
+const get = (token, path, status) => call(token, "GET", path, undefined, status);
+try {
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+  assert.equal((await get("owner", "/orgs")).canInitializeKnowledge, true);
+  assert.ok(!(await get("a", "/orgs")).canInitializeKnowledge);
+  await post("a", "/orgs/knowledge", {}, 403);
+  const [{ org }, retry] = await Promise.all([1, 2].map(() => post("owner", "/orgs/knowledge", {})));
+  assert.equal(retry.org.id, org.id);
+  assert.equal(org.name, "Ardelva Knowledge");
+  assert.ok(!(await get("a", "/orgs")).communityAvailable);
+  await post("a", "/orgs/community", {}, 404);
+  const o = "/o/" + org.id,
+    k = o + "/knowledge";
+  assert.equal((await get("owner", o)).policies.teamPersonalApi, "off");
+  const { space, sources } = await get("owner", k);
+  assert.equal(sources.length, 19);
+  assert.ok(!(await get("owner", "/orgs")).canInitializeKnowledge);
+  await post("owner", k + "/M05/part", {}, 403);
+  await post("owner", k + "/M04/part", { part: 0, payload: "[" }, 400);
+  await post(
+    "owner",
+    k + "/M04/part",
+    { part: 0, payload: JSON.stringify([{ ...note("x.md", "abc"), text: "tampered" }]) },
+    400,
+  );
+  const p = o + "/spaces/" + space;
+  const q = p + "/knowledge/" + space,
+    question = { text: "采购流程", scope: "current" };
+  const { code } = await post("owner", o + "/invite-links", { role: "member", days: 1, maxUses: 2 });
+  for (const member of ["a", "b"]) await post(member, "/orgs/join", { code });
+  await get("c", p, 404);
+  const room = await get("a", p);
+  assert.equal(room.role, "reader");
+  assert.equal(room.items.filter((i) => i.title.endsWith("/README.md")).length, 11);
+  await get("a", k, 403);
+  const manager = k + "/manager";
+  assert.equal((await get("owner", o)).canManageKnowledge, true);
+  assert.ok(!(await get("a", o)).canManageKnowledge);
+  await get("a", manager, 403);
+  await post("a", manager, {action:"uninstall"}, 403);
+  const { packs } = await get("owner", manager);
+  assert.equal(packs.length, 11);
+  assert.equal(packs.flatMap(p => p.items).length, 17);
+  assert.ok(!packs.some(p => p.items.some(s => ["M05","M11"].includes(s.id))));
+  const {pack,revision} = packs.find(p => p.pack === "08");
+  await post("owner", manager, {action:"install", selection:[{pack,revision}]}, 409);
+  await post("owner", manager, {action:"../install", selection:[{pack,revision}]}, 400);
+  await post("owner", manager, {action:"uninstall", selection:[{pack,revision},{pack,revision}]}, 400);
+  const all = plan(sources, () => true);
+  const latest = all.find(p => p.pack === "08").items[0].latest;
+  const state = [{ id:"P08", category:"08", mode:"bundled", version:latest, enabled:1 }];
+  const active = plan(state, () => true)[0];
+  assert.deepEqual(active.allowed, ["verify","rollback","uninstall"]);
+  assert.deepEqual(plan(state, () => false)[0].allowed, ["uninstall"]);
+  state[0].version = active.items[0].prior;
+  assert.ok(plan(state, () => true)[0].allowed.includes("update"));
+  await post("a", k + "/M04/part", {}, 403);
+  await post("b", k + "/M04/publish", {}, 403);
+  await post("a", o + "/config/ops", { ops: [], baseRev: 0 }, 403);
+  await post("b", p + "/create", { kind: "note", title: "unauthorized" }, 403);
+  assert.deepEqual(
+    sources.filter((s) => s.mode === "external_install").map((s) => s.id),
+    ["M05", "M11"],
+  );
+  for (const id of ["M05", "M11"]) {
+    const root = k + "/" + id,
+      version = hash("test-" + id);
+    const confirmation = { source: id, version, basis: "TEST-ONLY", use: "internal" };
+    const text = "external " + id;
+    const part = { part: 0, payload: JSON.stringify([note("Guide.md", text)]), confirmation };
+    const file = {
+      part: 1,
+      path: "Assets/test.png",
+      payload: Buffer.from(text).toString("base64"),
+      hash: hash(text),
+      confirmation,
+    };
+    await post("owner", root + "/part", { ...part, confirmation: undefined }, 403);
+    await post("owner", root + "/part", { ...part, confirmation: { ...confirmation, source: "M04" } }, 403);
+    await post(
+      "owner",
+      root + "/part",
+      { ...part, payload: JSON.stringify([{ ...note("bad.md", "bad"), object: { id: "untrusted" } }]) },
+      400,
+    );
+    await post("owner", root + "/file", { ...file, hash: hash("invalid") }, 400);
+    await post("owner", root + "/file", { ...file, path: "Assets/../file.png" }, 400);
+    await post("a", root + "/file", file, 403);
+    const upload = async () => [
+      (await post("owner", root + "/part", part)).hash,
+      (await post("owner", root + "/file", file)).hash,
+    ];
+    const publication = { previous: null, enabled: 0, version, confirmation, parts: await upload() };
+    const visible = async () => (await get("a", p)).items.filter((i) => i.title.includes("/" + id + "/"));
+    assert.equal((await visible()).length, 0);
+    await post("owner", root + "/publish", { ...publication, confirmation: undefined }, 403);
+    await post("owner", root + "/publish", { ...publication, version: hash("other") }, 403);
+    await post(
+      "owner",
+      root + "/publish",
+      { ...publication, confirmation: { ...confirmation, basis: "CHANGED" } },
+      409,
+    );
+    await post("a", root + "/publish", publication, 403);
+    assert.equal((await visible()).length, 0);
+    assert.equal((await post("owner", root + "/publish", publication)).assets, 2);
+    const items = await visible();
+    const asset = items.find((i) => i.kind === "file"),
+      guide = items.find((i) => i.kind === "note");
+    assert.equal((await get("a", p + "/file/" + asset.id)).bytes, file.payload);
+    assert.equal((await get("a", p + "/item/" + guide.id)).text, text);
+    await get("c", p + "/file/" + asset.id, 404);
+    await post("a", p + "/delete/" + asset.id, { rev: 1 }, 403);
+    await post("owner", root + "/disable", { version, previous: version, enabled: 1 });
+    await get("a", p + "/file/" + asset.id, 404);
+    await get("a", p + "/item/" + guide.id, 404);
+    await post("owner", root + "/publish", { ...publication, previous: version, parts: await upload() });
+    assert.equal((await get("a", p + "/file/" + asset.id)).bytes, file.payload);
+    await post("owner", root + "/disable", { version, previous: version, enabled: 1 });
+  }
+  const push = async (entries, previous = null, enabled = 0, status = 200) => {
+    const payload = JSON.stringify(entries);
+    const { hash: part } = await post("owner", k + "/M04/part", { part: 0, payload });
+    assert.equal(hash(payload), part);
+    const version = hash(part);
+    await post("owner", k + "/M04/publish", { parts: [part], version, previous, enabled }, status);
+    return version;
+  };
+  const table = execFileSync(
+    "python3",
+    ["-B", "selfhost/analytics/synthetic.py", join(dev.data, "state"), org.id, space, "1000"],
+    { encoding: "utf8" },
+  ).trim();
+  const entries = [note("Procedure.md", "采购流程 供应商"), { path: "Orders", revision: table, hash: table }];
+  const version = await push(entries);
+  assert.ok((await post("owner", k + "/index", {})).processed > 0);
+  assert.equal((await post("owner", k + "/index", {})).processed, 0);
+  const items = async () => (await get("a", p)).items;
+  const doc = (await items()).find((i) => i.title.endsWith("/Procedure.md"));
+  const sheet = (await items()).find((i) => i.title.endsWith("/Orders"));
+  await push(entries, version, 1);
+  await push([note("Procedure.md", "uncommitted"), note("Procedure.md", "duplicate")], version, 1, 409);
+  const detail = p + "/item/" + doc.id;
+  assert.equal((await get("a", detail)).text, entries[0].text);
+  assert.equal((await get("a", detail)).rev, 1);
+  assert.ok((await post("a", p + "/search", { query: "供应商" })).some((i) => i.id === doc.id));
+  for (const op of ["save", "delete"])
+    await post("a", p + "/" + op + "/" + doc.id, { rev: 1, text: "x" }, 403);
+  await post("a", p + "/addRow/" + sheet.id, {}, 403);
+  await post("a", p + "/publishSnapshot/" + sheet.id, { revision: table }, 403);
+  assert.equal(
+    (
+      await post("b", p + "/analytics/" + sheet.id, {
+        kind: "aggregate",
+        metrics: [{ fn: "count", id: "n" }],
+      })
+    ).matched,
+    1000,
+  );
+  await call("a", "PUT", "/notes/file", { path: "report.md", baseRev: 0, content: "个人成果" });
+  const baseURL = "http://127.0.0.1:" + model.address().port + "/v1";
+  const provider = {
+    id: "MODEL",
+    name: "Local",
+    format: "openai",
+    baseURL,
+    model: "mock",
+    maxTokens: 512,
+    stream: false,
+    extraHeaders: "",
+    authStyle: "bearer",
+  };
+  const ops = [
+    { op: "put", coll: "providers", item: provider },
+    { op: "select", providerID: "MODEL" },
+  ];
+  await post("a", "/config/ops", { ops, secrets: { "provider.MODEL": "personal" } });
+  await post("a", q, question, 409);
+  assert.equal(calls.length, 0);
+  await post("owner", o + "/config/ops", {
+    baseRev: 0,
+    ops: [
+      ...ops,
+      ...["openaiEmbedding", "rerankAPI"].map((kind, i) => ({
+        op: "put",
+        coll: "services",
+        item: { kind, id: i ? "RERANK" : "EMBED", name: kind, model: "mock", baseURL, extraHeaders: "" },
+      })),
+    ],
+    secrets: { "provider.MODEL": secret, "service.EMBED": secret, "service.RERANK": secret },
+  });
+  await post("owner", "/orgs/knowledge", {});
+  assert.equal((await get("owner", k)).space, space);
+  for (let i = 0; i < 80; i++) {
+    if (!(await get("owner", o + "/index-status")).pending) break;
+    await sleep(250);
+  }
+  for (const member of ["a", "b"]) {
+    const answer = await post(member, q, question);
+    assert.ok(answer.sources.some((x) => x.id === doc.id));
+    assert.deepEqual(answer.methods, ["全文", "向量", "重排"]);
+    assert.equal(answer.answer, "授权资料");
+  }
+  assert.ok(calls.length >= 6 && calls.every(([, key]) => key === "Bearer " + secret));
+  assert.equal((await get("owner", o + "/usage")).total.runs, 2);
+  const stale = packs.find(p => p.pack === "03");
+  await post("owner", manager, {action:"uninstall", selection:[stale]}, 409);
+  const fresh = (await get("owner", manager)).packs.find(p => p.pack === "03");
+  await post("owner", manager, {action:"uninstall", selection:[fresh]}, 202);
+  for (let i = 0; i < 60 && (await get("owner", manager)).job.state === "running"; i++) await sleep(100);
+  assert.equal((await get("owner", manager)).job.state, "done");
+  await get("a", detail, 404);
+  await push([note("Procedure.md", "采购流程 第二版"), entries[1]], version, 0);
+  assert.equal((await get("a", detail)).text, "采购流程 第二版");
+  await call("owner", "DELETE", o + "/members/alice");
+  await get("a", detail, 404);
+  await post("a", q, question, 403);
+  console.log("knowledge permissions, updates and organization services passed");
+} finally {
+  model.close();
+  model.closeAllConnections();
+  await dev.stop();
+}
+const occupied = await teamHost(18771, "owner", users, true);
+try {
+  const { org } = await occupied.api("POST", "/orgs", { name: "Existing" });
+  await assert.rejects(occupied.api("POST", "/orgs/knowledge", {}), /409/);
+  assert.equal((await occupied.api("GET", "/o/" + org.id)).name, "Existing");
+} finally {
+  await occupied.stop();
+}
+const multi = await teamHost(18772, "owner", users, true, { single: false, curated: true });
+try {
+  await assert.rejects(multi.api("POST", "/orgs", { name: "Ardelva Knowledge" }), /403/);
+  const { org: customer } = await multi.api("POST", "/orgs", { name: "Existing organization" });
+  const { org } = await multi.api("POST", "/orgs/knowledge", {});
+  assert.notEqual(org.id, customer.id);
+  assert.equal(org.id, "o-ardelvaknowledge0001");
+  assert.equal(org.name, "Ardelva Community");
+  assert.equal((await multi.api("POST", "/orgs", { knowledge: true })).org.id, org.id);
+  const catalog = await multi.api("GET", "/o/" + org.id + "/knowledge");
+  assert.equal(catalog.sources.length, 19);
+  const asMember = (path, method = "GET") => fetch(multi.base + "/api" + path, {
+    method, headers: {authorization:"Bearer a","content-type":"application/json"},
+    body: method === "POST" ? "{}" : undefined,
+  });
+  assert.equal((await (await asMember("/orgs")).json()).communityAvailable, true);
+  const joined = await asMember("/orgs/community", "POST");
+  assert.equal(joined.status, 200);
+  assert.deepEqual((await joined.json()).org, {...org,role:"member"});
+  assert.equal((await asMember("/o/"+customer.id)).status, 404);
+  const listing = await (await asMember("/o/"+org.id+"/spaces")).json();
+  assert.equal(listing.spaces[0].role, "reader");
+  assert.equal((await asMember("/o/"+org.id+"/knowledge/index","POST")).status,403);
+  assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");
+  assert.equal((await multi.api("GET", "/o/" + org.id)).policies.teamPersonalApi, "off");
+  assert.equal((await multi.api("GET", "/o/" + org.id + "/spaces")).spaces.length, 1);
+  await assert.rejects(multi.api("GET", "/o/" + customer.id + "/knowledge"), /404/);
+  await multi.api("POST", "/o/" + org.id + "/knowledge/index", {});
+} finally {
+  await multi.stop();
+}
+const managed = await teamHost(18773, "owner", { member: "member" }, true, { managed: true });
+try {
+  const { org } = await managed.api("POST", "/orgs/knowledge", {});
+  const o = "/o/" + org.id;
+  const { space } = await managed.api("GET", o + "/knowledge");
+  const { code } = await managed.api("POST", o + "/invite-links", { role: "member", days: 1, maxUses: 1 });
+  const res = await fetch(managed.base + "/api/orgs/join", {
+    method: "POST",
+    headers: { authorization: "Bearer member", "content-type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  assert.ok(res.ok);
+  const revision = execFileSync(
+    "python3",
+    ["-B", "selfhost/analytics/synthetic.py", join(managed.data, "state"), org.id, space, "1000"],
+    { encoding: "utf8" },
+  ).trim();
+  const base = o + "/spaces/" + space + "/";
+  const { id } = await managed.api("POST", base + "create", { kind: "table", title: "Orders", revision });
+  const sum = {
+    kind: "aggregate",
+    metrics: [
+      { fn: "count", id: "n" },
+      { fn: "sum", columnId: "amount", id: "sales" },
+    ],
+  };
+  const expected = (await managed.api("POST", base + "analytics/" + id, sum)).rows[0];
+  const route = o + "/knowledge/P08";
+  const root = "Skills/p08-test/";
+  const marker = "sample_for_company_skill";
+  const payload = JSON.stringify([
+    note(root + "SKILL.md", "---\nname: 测试技能\ndescription: 测试\n---\n读取 scripts/run.py"),
+    note(root + "scripts/run.py", "# " + marker + "\ndef calculate(n): return n + 1"),
+    note("Templates/P08/test.md", "copy to personal library"),
+  ]);
+  const { hash: part } = await managed.api("POST", route + "/part", { part: 0, payload });
+  const version = hash(part);
+  await managed.api("POST", route + "/publish", { parts: [part], version, previous: null, enabled: 0 });
+  const entries = async () => {
+    const response = await fetch(managed.base + "/api" + o + "/spaces/" + space, {
+      headers: { authorization: "Bearer member" },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).items;
+  };
+  const skill = (await entries()).find((item) => item.title === root + "SKILL.md");
+  assert.ok(skill);
+  const { checkAgent } = await import("./analytics-agent.mjs");
+  await checkAgent(managed, {
+    org: org.id,
+    space,
+    id,
+    revision,
+    sum,
+    expected,
+    managed: true,
+    skills: [{ id: skill.id, marker }],
+    sandbox: Boolean(process.env.SELFHOST_SANDBOX_IMAGE),
+  });
+  await managed.api("POST", route + "/disable", { version, previous: version, enabled: 1 });
+  assert.ok(
+    !(await entries()).some((item) => item.title.startsWith(root) || item.title.startsWith("Templates/P08/")),
+  );
+} finally {
+  await managed.stop();
+}
+
+// Run only on hosts explicitly configured for the local image.
+if (process.env.SELFHOST_SANDBOX_IMAGE) {
+  const { sandboxBinding } = await import("../selfhost/sandbox.mjs");
+  const binary = process.env.WRANGLER_DOCKER_BIN || "docker";
+  const docker = (...args) => execFileSync(binary, args, { encoding: "utf8" }).trim();
+  const host = process.env.DOCKER_HOST || docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
+  const image = docker("--host", host, "image", "inspect", "--format", "{{.Id}}", "--", process.env.SELFHOST_SANDBOX_IMAGE);
+  const sandbox = sandboxBinding(image, host, binary);
+  const call = (key, action, file = "", body = "", seconds = 10) => sandbox(
+    new Request("http://sandbox/" + action, {
+      method: "POST", body,
+      headers: { box: key.repeat(64), run: "job", file: encodeURIComponent(file), seconds: String(seconds) },
+    }),
+  );
+  try {
+    for (const key of ["a", "b"]) assert.equal(await (await call(key, "prepare")).json(), true);
+    assert.equal((await call("a", "read", "/workspace/../etc/passwd")).status, 400);
+    const file = "/workspace/input/例.txt";
+    assert.ok((await call("a", "write", file, "样例")).ok);
+    assert.equal(await (await call("a", "read", file)).text(), "样例");
+    assert.deepEqual(await (await call("b", "list", "/workspace/input")).json(), []);
+    // The full image runs as an unprivileged user even when the build host has umask 0077.
+    const smoke = await call("a", "run", "", [
+      "import os, pathlib",
+      "if os.environ.get('PLAYWRIGHT_BROWSERS_PATH'):",
+      "    import pandas, openpyxl, matplotlib, pymupdf",
+      "    assert pathlib.Path('/opt/print-web/index.html').read_bytes()",
+      "    assert pandas.Series([225, 100]).mul(89).div(100).tolist() == [200.25, 89.0]",
+    ].join("\n"), 60);
+    const report = await smoke.json();
+    assert.equal(report.exitCode, 0, report.stderr);
+    const run = await call("a", "run", "", "import time; time.sleep(5)", 1);
+    assert.equal((await run.json()).timedOut, true);
+    assert.equal((await call("a", "read", file)).status, 410);
+    const pending = call("b", "run", "", "import time; time.sleep(15)");
+    await sleep(500);
+    assert.ok((await call("b", "abort")).ok);
+    assert.equal((await pending).ok, false);
+    assert.equal((await call("b", "list")).status, 410);
+    console.log("Docker session isolation, timeout and cancellation passed");
+  } finally {
+    await sandbox.stop();
+  }
+}

@@ -25,7 +25,7 @@ const { UserAgent } = await import("../src/agent");
 const { Org } = await import("../src/org/org");
 hooks.deregister();
 
-function fixture(mode = "separate", demo = false) {
+function fixture(mode = "separate", demo = false, knowledgeSpace: string | null = null) {
   const user = { userId: "member", email: null, emailVerified: false, name: null };
   const org = "o-" + "a".repeat(20);
   const logo = { hash: "a".repeat(64), mime: "image/svg+xml", name: "logo.svg" };
@@ -63,6 +63,7 @@ function fixture(mode = "separate", demo = false) {
   };
   const company = {
     id:org, env:{DEMO_SSO:"on", ORG_SINGLE:"on"},
+    kv: (key: string) => key === "knowledge.space" ? knowledgeSpace : null,
     publishedBrand:()=>state.publication,
     brandFiles:()=>({handleHTTP:async()=>new Response("organization-logo")}),
     route: (...args: unknown[]) => (Org.prototype as any).route.apply(company,args),
@@ -147,4 +148,10 @@ test("Demo brand reads stay read-only and reject restricted publications and unp
     assert.deepEqual(publication.brand.logo,{});
     assert.equal((await f.request("/brand/logo/"+f.logo.hash)).status,404);
   }
+});
+
+test("Demo reads cannot expose a private knowledge organization's brand", async () => {
+  const f = fixture("separate", true, "private-space");
+  assert.equal((await f.request("/brand")).status, 404);
+  assert.equal((await f.request("/brand/logo/" + f.logo.hash)).status, 404);
 });

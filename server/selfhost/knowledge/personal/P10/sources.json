@@ -1,0 +1,16 @@
+{
+  "cities500.zip": "https://download.geonames.org/export/dump/cities500.zip",
+  "countryInfo.txt": "https://download.geonames.org/export/dump/countryInfo.txt",
+  "timeZones.txt": "https://download.geonames.org/export/dump/timeZones.txt",
+  "admin1CodesASCII.txt": "https://download.geonames.org/export/dump/admin1CodesASCII.txt",
+  "admin2Codes.txt": "https://download.geonames.org/export/dump/admin2Codes.txt",
+  "en.bz2": "https://dumps.wikimedia.org/enwikivoyage/latest/enwikivoyage-latest-pages-articles.xml.bz2",
+  "zh.bz2": "https://dumps.wikimedia.org/zhwikivoyage/latest/zhwikivoyage-latest-pages-articles.xml.bz2",
+  "historic.zip": "https://download.geonames.org/export/dump/alternateNamesV2.zip",
+  "Q9141.json": "https://www.wikidata.org/wiki/Special:EntityData/Q9141.json",
+  "Q243.json": "https://www.wikidata.org/wiki/Special:EntityData/Q243.json",
+  "Q12501.json": "https://www.wikidata.org/wiki/Special:EntityData/Q12501.json",
+  "Q12512.json": "https://www.wikidata.org/wiki/Special:EntityData/Q12512.json",
+  "rights.json": "https://data.unesco.org/api/explore/v2.1/catalog/datasets/whc001",
+  "whc.json": "https://data.unesco.org/api/explore/v2.1/catalog/datasets/whc001/exports/json"
+}

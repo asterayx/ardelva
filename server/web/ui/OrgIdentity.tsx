@@ -21,7 +21,7 @@ export function OrgIdentitySettings({id}:{id:string}) {
   },[path]);
   return <section className="section">
     <h3>{t("加入组织时验证工作账号")}</h3>
-    <p className="hint">{t("启用后，新成员接受邀请时须通过其中一种验证。已有成员和个人登录不受影响。")}</p>
+    <p className="hint">{t("启用后，新成员加入时须通过其中一种验证。已有成员和个人登录不受影响。")}</p>
     {error && <p className="error-text">{error}</p>}
     {settings && (["google","logto"] as const).map(kind =>
       <ProviderForm key={kind} {...{kind,settings,path,setSettings}}/>)}
@@ -69,7 +69,7 @@ function ProviderForm({kind,settings,path,setSettings}:{kind:OrgProvider;setting
   </details>;
 }
 
-type Invite = {orgId:string;inviteId:string} | {code:string};
+type Invite = {orgId:string;inviteId:string} | {code:string} | {community:true};
 type Proof = {state:string;authorizationCode:string};
 async function verify(invite: Invite):Promise<Proof | undefined> {
   const {providers} = await api<{providers:Omit<OrgLogin,"clientId">[]}>("POST","/orgs/identity",invite);
@@ -137,4 +137,5 @@ async function verify(invite: Invite):Promise<Proof | undefined> {
 
 export const acceptInvite = async (orgId:string,inviteId:string) =>
   Orgs.accept(orgId,inviteId,await verify({orgId,inviteId}));
+export const joinCommunity = async () => Orgs.joinCommunity(await verify({community:true}));
 export const joinInvite = async (code:string) => Orgs.join(code,await verify({code}));
