@@ -65,6 +65,25 @@ const generations = new Map<string, number>();
 
 export const defaultSandboxGetter: SandboxGetter = (env, name) => {
   const gen = generations.get(name) ?? 0;
+  if (env.LOCAL_SANDBOX) {
+    const service = env.LOCAL_SANDBOX;
+    const box = env.SANDBOX!.idFromName(name).toString();
+    const call = async (op: string, body?: BodyInit, file = "", run = "", seconds = 60) => {
+      const res = await service.fetch("http://sandbox/" + op, {
+        method: "POST", headers: { box, file: encodeURIComponent(file), run, seconds: String(seconds) }, body,
+      });
+      if (!res.ok) throw new Error("本地代码沙盒操作失败 " + op + " " + res.status);
+      return res;
+    };
+    return {
+      prepare: async () => (await call("prepare")).json<boolean>(),
+      listFiles: async (p) => (await call("list", undefined, p)).json<SandboxEntry[]>(),
+      writeFile: async (p, d) => { await call("write", d, p); },
+      readFile: async (p) => new Uint8Array(await (await call("read", undefined, p)).arrayBuffer()),
+      runPython: async (id, code, seconds) => (await call("run", code, "", id, seconds)).json<RunResult>(),
+      abort: async (id) => { await call("abort", undefined, "", id); },
+    };
+  }
   const stub = env.SANDBOX!.getByName(gen ? `${name}#${gen}` : name);
   // 卡住的那个调用照样失败（已经写进去的文件也在旧容器里），之后再拿这个名字的沙箱就是新的
   const call = async <T>(p: Promise<T>): Promise<T> => {
@@ -100,7 +119,9 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
   return {
     name: "run_python",
     offline: true,
-    description: DESCRIPTION,
+    description: env.LOCAL_SANDBOX
+      ? DESCRIPTION.replace(/- 已安装[^\n]*/, "- 本地镜像仅保证 Python 标准库，使用其他依赖前先检查是否安装。")
+      : DESCRIPTION,
     schema: Schema.object({
       code: Schema.string("要运行的 Python 源代码"),
       files: Schema.array({ type: "string" }, "要复制到 input/ 的附件文件名；不填则复制对话里最近的附件（最多 10 个）"),
@@ -237,7 +258,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
     const baseNote = stat.cold === undefined ? "run_python" : stat.cold ? "冷启动" : "热启动";
     const note = stat.scriptExitCode != null && stat.scriptExitCode !== 0 ? `${baseNote} · 脚本退出码 ${stat.scriptExitCode}` : baseNote;
     currentSink()?.record({
-      ts: stat.start, kind: "sandbox", service: "Cloudflare 沙盒", model: null, method: "RUN", host: "sandbox", path: "/run_python",
+      ts: stat.start, kind: "sandbox", service: ctx.env.LOCAL_SANDBOX ? "Docker 沙盒" : "Cloudflare 沙盒", model: null, method: "RUN", host: "sandbox", path: "/run_python",
       status: stat.status, ok: stat.status === 200, ttfbMs: stat.prepMs, durationMs: Date.now() - stat.start,
       bytesIn: stat.bytesIn, bytesOut: stat.bytesOut, error: stat.error, inputTokens: null, outputTokens: null, cacheReadTokens: null,
       note,
@@ -288,7 +309,7 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
     ctx.signal.throwIfAborted();
 
     // 3. 收集 output/ 里的新文件，存进 R2
-    const after = await box.listFiles(OUTPUT_DIR);
+    const after = result.timedOut ? [] : await box.listFiles(OUTPUT_DIR);
     const forced = forceCollect.get(ctx);
     const changed = after
       .filter((e) => {

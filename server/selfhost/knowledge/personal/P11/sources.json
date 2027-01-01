@@ -1,0 +1,6 @@
+{
+  "taiwan.zip": "https://scidm.nchc.org.tw/dataset/86fc0032-5287-44e0-bafe-c1516ea7905f/resource/2b3894fc-1205-4d0e-b067-684afb214c24/nchcproxy/%E9%A3%9F%E5%93%81%E7%87%9F%E9%A4%8A%E6%88%90%E5%88%86%E8%B3%87%E6%96%99%E9%9B%86",
+  "survey.zip": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_survey_food_csv_2024-10-31.zip",
+  "legacy.zip": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_sr_legacy_food_csv_2018-04.zip",
+  "foundation.zip": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_foundation_food_csv_2026-10-29.zip"
+}

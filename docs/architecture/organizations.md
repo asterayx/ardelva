@@ -175,7 +175,7 @@ user_emails(email PRIMARY KEY, user_id)                                  -- 登�
 
 ```sql
 org(id, name, created, owner_id, version)                 -- 一行；version 在成员关系变化时加一
-members(user_id PRIMARY KEY, email, name, role, joined, status)   -- role: owner/admin/member；status: active/removed
+members(user_id PRIMARY KEY, email, name, role, joined, status)   -- role: owner/admin/member；status: active/removed/sample/left
 groups(id PRIMARY KEY, name)
 group_members(group_id, user_id, PRIMARY KEY(group_id, user_id))
 invites(id PRIMARY KEY, email, role, invited_by, created, expires, accepted)
@@ -224,11 +224,12 @@ links(id PRIMARY KEY, kind, target_kind, target_id, token_hash, org_id, audience
 | 方式 | 说明 | 期 |
 |---|---|---|
 | 按邮箱邀请 | 管理员（或按策略，普通成员）填邮箱和角色。对方用这个邮箱登录后看到邀请，接受后加入 | P1 |
+| Ardelva Community | 仅适用于已创建的固定社区。登录后可在「设置 → 组织」加入，身份固定为普通成员，仍需满足已启用的工作账号验证 | P1 |
 | 邀请链接 | 有效期、次数上限，可随时作废。拿到链接并登录的人直接加入 | P1 |
 | 私有化部署的默认组织 | `DEFAULT_ORG`：所有能登录的人自动成为这个组织的成员 | P1 |
 | 已验证域名 | 验证 `acme.com` 后，用这个域名的邮箱登录的人自动加入，或申请加入 | P4 |
 
-每个组织最多 200 名活跃成员。默认组织在指定所有者首次加入前为其保留一席。满员时返回 HTTP 409。移出成员前需先移交其拥有的团队空间，移出或降级时作废该成员发出的待处理邀请和邀请链接。移出或退出后，普通邀请和自动入组均不能重新激活成员。管理员可在成员列表里恢复为普通成员，原分组不会恢复。
+每个组织最多 200 名活跃成员。默认组织在指定所有者首次加入前为其保留一席。满员时返回 HTTP 409。移出成员前需先移交其拥有的团队空间，移出或降级时作废该成员发出的待处理邀请和邀请链接。移出或退出后，普通邀请和自动入组均不能重新激活成员。唯一例外是主动退出 Ardelva Community 的成员（状态 `left`），可以重新申请加入。被移除或旧版本记录为 `removed` 的账号仍需管理员恢复。管理员可在成员列表里恢复为普通成员，原分组不会恢复。
 
 这些方式都不发邮件：邀请写进 Directory，对方登录后在网页上看到。要发邮件通知，用组织自己配置的 SMTP（以后做，可关闭），不经过我们的服务。
 

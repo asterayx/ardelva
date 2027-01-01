@@ -6,8 +6,11 @@ import { KNOWLEDGE_ID, KNOWLEDGE_NAME } from "./model";
 export const reservedName = (name: string) =>
   ["ardelvacommunity","ardelvaknowledge"].includes(name.normalize("NFKC").replace(/[\s\p{Cf}]+/gu, "").toLowerCase());
 
+export const communityEnabled = (env: Env) =>
+  env.ORG_SINGLE !== "on" && env.DEMO_SSO !== "on" && spacesEnabled(env);
+
 export const knowledgeAdmin = (env: Env, userId: string) =>
-  !!userId && env.ORG_SINGLE !== "on" && env.DEMO_SSO !== "on" && spacesEnabled(env) &&
+  !!userId && communityEnabled(env) &&
   (env.SERVER_DEFAULT_ADMINS ?? "").split(",").some(id => id.trim() === userId);
 
 // Append published entries with permanent keys. Never overwrite local edits or

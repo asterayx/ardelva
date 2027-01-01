@@ -44,6 +44,7 @@ case "${1:-}" in
     SANDBOX=off npm run selfhost:prepare
     node test/selfhost-origin.mjs
     npm run test:analytics
+    npm run test:knowledge
     node test/offline-cold-start.mjs
     npm run test:deployment
     TEAM_HOST=selfhost npm run test:company
