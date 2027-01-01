@@ -317,7 +317,10 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
     void act(async () => { await Orgs.remove(info.id, m.userId); load(); onChanged(); });
   };
   const leave = async () => {
-    if (!await ask(t("退出「{name}」？", { name: info.name }), { body: t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。"), confirm: t("退出组织"), danger: true })) return;
+    const body = info.id === KNOWLEDGE_ID
+      ? t("退出后将无法访问 Ardelva Knowledge 公共库。你可以在「设置 → 组织」中重新加入社区。")
+      : t("退出后将无法使用组织配置的模型和服务。如需重新加入，请联系管理员恢复成员资格。");
+    if (!await ask(t("退出「{name}」？", { name: info.name }), { body, confirm: t("退出组织"), danger: true })) return;
     if (await act(() => Orgs.leave(info.id))) go("/settings#org");
   };
 

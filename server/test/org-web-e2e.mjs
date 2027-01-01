@@ -85,6 +85,9 @@ try {
   assert.equal(await priority.inputValue(),"organization");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await tab("成员");
+  await click("退出组织");
+  await page.getByRole("dialog").getByText(/联系管理员恢复成员资格/).waitFor();
+  await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
   const tree = page.locator(".member-tree");
   await tree.locator(".mt-group").filter({hasText:"研发"}).click();
   await tree.getByText("陈澄 · 示例").click();
@@ -260,6 +263,19 @@ try {
   for (const route of ["/team","/spaces"]) {
     await communityPage.goto(dev.base+route);
     await communityPage.getByText(/在「组织」中加入 Ardelva Community/).waitFor();
+    if (route === "/team") {
+      const card = communityPage.locator(".team-section-card");
+      await card.getByText(/你也可以建立企业组织/).waitFor();
+      const create = card.getByRole("button",{name:"建立企业组织",exact:true});
+      const settings = card.getByRole("link",{name:"前往设置 → 组织",exact:true});
+      assert.doesNotMatch(await create.getAttribute("class"), /primary/);
+      assert.match(await settings.getAttribute("class"), /primary/);
+      for (const width of [1100,320,390]) {
+        await communityPage.setViewportSize({width,height:844});
+        const a = await create.boundingBox(), b = await settings.boundingBox();
+        assert.ok(a && b && (b.x - a.x - a.width >= 7.5 || b.y - a.y - a.height >= 7.5), JSON.stringify({width,a,b}));
+      }
+    }
   }
   await communityPage.getByRole("link",{name:"组织",exact:true}).click();
   await joinCommunity.waitFor();
@@ -274,6 +290,14 @@ try {
   await communityPage.goto(dev.base+"/settings#org");
   await communityPage.locator('a[href="/org/'+libraryId+'"]').first().waitFor();
   assert.equal(await joinCommunity.count(),0);
+  await communityPage.locator('a[href="/org/'+libraryId+'"]').first().click();
+  await communityPage.getByRole("button",{name:"退出组织",exact:true}).click();
+  const leave = communityPage.getByRole("dialog");
+  await leave.getByText(/退出后将无法访问 Ardelva Knowledge.*重新加入社区/).waitFor();
+  assert.equal(await leave.getByText(/联系管理员恢复成员资格/).count(),0);
+  await leave.getByRole("button",{name:"退出组织",exact:true}).click();
+  await joinCommunity.click();
+  await communityPage.waitForURL(dev.base+"/spaces?org="+libraryId);
   await communityPage.close();
   const logto = page.locator("details").filter({has:page.locator("summary",{hasText:"Logto"})});
   const google = page.locator("details").filter({has:page.locator("summary",{hasText:"Google Workspace"})});

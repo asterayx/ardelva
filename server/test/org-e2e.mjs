@@ -641,6 +641,10 @@ async function separateRound() {
   assert.equal((await alice.no("GET",K+"/spaces")).status,404);
   const discovery = await bob.ok("GET","/orgs");
   assert.equal(discovery.communityAvailable,true);
+  for (const invalid of [null, [], "invalid"]) {
+    assert.equal((await bob.no("POST","/orgs/identity",invalid)).status,400);
+    assert.equal((await bob.no("POST",community,invalid)).status,400);
+  }
   assert.ok(!discovery.orgs.some(x=>x.id===org.id));
   assert.ok(!(await founder.ok("GET","/orgs")).communityAvailable);
   assert.equal((await founder.ok("POST",community,{})).org.role,"owner");

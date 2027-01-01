@@ -496,17 +496,21 @@ export function TeamPage({
 
   // D3：无组织用户引导页（创建组织 / 接受邀请）
   if (!mine.orgs.length || !orgId || !curOrg) {
+    const canCreate = mine.canCreate && !demoReader;
     return (
       <div className="team-page">
         <TopBar menu={menu} title={t("团队")} />
         <div className="team-scroll">
           <div className="team-section-card">
             <h2>{t("开始团队协作")}</h2>
-            <p className="hint">{mine.communityAvailable
-              ? t("在「组织」中加入 Ardelva Community，即可阅读和搜索 Ardelva Knowledge 公共库。")
-              : mine.canCreate
-              ? t("加入或创建一个组织，即可在「团队」中与同事进行 1:1 私聊、群组沟通、查看组织通讯录并管理团队权限。")
-              : t("当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。")}</p>
+            <p className="hint">
+              {mine.communityAvailable
+                ? t("在「组织」中加入 Ardelva Community，即可阅读和搜索 Ardelva Knowledge 公共库。")
+                : mine.canCreate
+                ? t("加入或创建一个组织，即可在「团队」中与同事进行 1:1 私聊、群组沟通、查看组织通讯录并管理团队权限。")
+                : t("当前站点未开放自建组织。请通过组织邀请链接加入，或联系管理员开通。")}
+              {mine.communityAvailable && canCreate && <> {t("你也可以建立企业组织，与同事协作。")}</>}
+            </p>
             {mine.invites.length > 0 && (
               <div style={{ margin: "14px 0" }}>
                 <h3>{t("待处理的邀请")}</h3>
@@ -529,12 +533,14 @@ export function TeamPage({
                 ))}
               </div>
             )}
-            {mine.canCreate && !demoReader && (
-              <button className="btn primary" onClick={() => setSetupOpen(true)}>{t("建立企业组织")}</button>
-            )}
-            {(!mine.canCreate || mine.communityAvailable) && (
-              <Link href="/settings#org" className="btn primary">{t("前往设置 → 组织")}</Link>
-            )}
+            <div style={{display:"flex", flexWrap:"wrap", gap:8, marginTop:12}}>
+              {canCreate && (
+                <button className={mine.communityAvailable ? "btn" : "btn primary"} onClick={() => setSetupOpen(true)}>{t("建立企业组织")}</button>
+              )}
+              {(!mine.canCreate || mine.communityAvailable) && (
+                <Link href="/settings#org" className="btn primary">{t("前往设置 → 组织")}</Link>
+              )}
+            </div>
           </div>
         </div>
         {setupOpen && <EnterpriseSetup close={() => setSetupOpen(false)} done={id => { setSetupOpen(false); reloadMine(); navigate(`/team/${encodeURIComponent(id)}`); }} />}

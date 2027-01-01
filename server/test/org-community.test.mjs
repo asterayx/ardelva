@@ -72,8 +72,23 @@ test("Only a provisioned multi-organization Community supports self-join, with t
     } else {
       for(let i=1;i<MAX_MEMBERS;i++)
         store.sql.exec("INSERT INTO members (user_id,role,status,joined) VALUES (?,'member','active',1)","user"+i);
+      await assert.rejects(org.internal("/internal/community-identity",{user,kind:"logto"}), e => e.status===409);
       await assert.rejects(join(), e => e.status===409);
     }
     assert.equal(org.member(user.userId),null);
   }
+});
+
+test("Community membership removed during identity verification stays removed", async t => {
+  const store = storage();
+  t.after(() => store.close());
+  const org = new Org({storage:store,waitUntil(){}}, {});
+  assert.ok((await org.internal("/internal/init",{orgId:KNOWLEDGE_ID,name:COMMUNITY_NAME})).ok);
+  store.sql.exec("INSERT INTO members (user_id,role,status,joined) VALUES ('founder','owner','active',1)");
+  const user = {userId:"me",name:"Member",email:null,emailVerified:false};
+  const pending = org.internal("/internal/join-community",{user});
+  // Simulate another join followed by removal while the first call awaits verify().
+  store.sql.exec("INSERT INTO members (user_id,role,status,joined) VALUES ('me','member','removed',2)");
+  await assert.rejects(pending, e => e.status===403 && /恢复成员资格/.test(e.message));
+  assert.equal(org.member(user.userId),null);
 });

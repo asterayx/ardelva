@@ -539,16 +539,20 @@ export class Org extends DurableObject<Env> {
       this.deleteInvite(i.id, i.email);
   }
 
-  private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
-    const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
-    if (cur?.status === "active") return false;
-    if (cur?.status === "sample") throw new HttpError("成员不存在", 404);
-    if (cur?.status === "removed" && via !== "restore") throw new HttpError("邀请链接无效或已过期", 404);
+  private checkCapacity(role: OrgRole) {
     // The configured owner may sign in after the rest of the organization.
     const reserveOwner = this.isDefault && this.env.DEFAULT_ORG_OWNER && role !== "owner" && this.ownerCount() === 0;
     const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status IN ('active','sample')").one().n;
     if (active >= MAX_MEMBERS - (reserveOwner ? 1 : 0))
       throw new HttpError("组织已满（上限 200 人），请联系管理员", 409);
+  }
+
+  private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
+    const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
+    if (cur?.status === "active") return false;
+    if (cur?.status === "sample") throw new HttpError("成员不存在", 404);
+    if (cur?.status === "removed" && via !== "restore") throw new HttpError("邀请链接无效或已过期", 404);
+    this.checkCapacity(role);
     this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status, member_epoch) VALUES (?, ?, ?, ?, ?, 'active', 1)
       ON CONFLICT(user_id) DO UPDATE SET
         email = excluded.email,
@@ -791,15 +795,24 @@ export class Org extends DurableObject<Env> {
         const preview = path === "/internal/community-identity";
         const joined = (role: OrgRole) => json({org:{id:this.id, name:this.name, role}});
         if (current) return preview ? json({providers:[]}) : joined(current.role);
-        if (this.sql.exec("SELECT 1 FROM members WHERE user_id=? AND status='removed'",u.userId).toArray().length)
-          return fail("已被移出组织，请联系管理员恢复成员资格",403);
+        const checkRemoval = () => {
+          if (this.sql.exec("SELECT 1 FROM members WHERE user_id=? AND status='removed'",u.userId).toArray().length)
+            throw new HttpError("已被移出组织，请联系管理员恢复成员资格",403);
+        };
+        checkRemoval();
         const identity = new OrgIdentity(this.sql, this.env, this.id);
-        if (preview) return json(await identity.start(u.userId, "community", b.origin, b.kind));
+        if (preview) {
+          // Avoid opening an OAuth window when no seat is available. The
+          // membership transaction checks capacity again after verification.
+          this.checkCapacity("member");
+          return json(await identity.start(u.userId, "community", b.origin, b.kind));
+        }
         const proof = await identity.verify(u.userId, "community", b.proof);
         return this.ctx.storage.transactionSync(() => {
           // A concurrent invitation or join may have completed during verification.
           const existing = this.member(u.userId);
           if (existing) return joined(existing.role);
+          checkRemoval();
           identity.bind(u.userId, proof);
           this.addMember(u, "member", "community");
           return joined("member");

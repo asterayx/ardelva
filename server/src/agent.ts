@@ -680,7 +680,9 @@ export class UserAgent extends DurableObject<Env> {
     const user = this.caller();
     const bytes = m === "POST" ? await limitedBody(req, 64 * 1024) : undefined;
     if (bytes === null) return fail("内容过长", 413);
-    const b = bytes ? await new Response(bytes).json<any>().catch(() => seg[1] === "community" ? null : {}) : {};
+    const strict = seg[1] === "community" || seg[1] === "identity";
+    const b = bytes ? await new Response(bytes).json<any>().catch(() => strict ? null : {}) : {};
+    if (strict && (!b || typeof b !== "object" || Array.isArray(b))) return fail("无效请求", 400);
     const done = async (r: { org?: OrgSummary }) => {
       if (r.org && r.org.id !== KNOWLEDGE_ID && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
@@ -695,7 +697,7 @@ export class UserAgent extends DurableObject<Env> {
     }
     if (seg.length === 2 && seg[1] === "community" && m === "POST") {
       // Neither membership target, account nor role can be supplied by the client.
-      if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some(k => k !== "proof"))
+      if (Object.keys(b).some(k => k !== "proof"))
         return fail("无效请求", 400);
       return done(await call(orgStub(this.env, KNOWLEDGE_ID), "/internal/join-community", {user, proof:b.proof}));
     }

@@ -1,6 +1,8 @@
 // English for organizations (web/ui/Org.tsx and the org notes in ConfigEditors). Key = the Chinese source string.
 export const org: Record<string, string> = {
   "在「组织」中加入 Ardelva Community，即可阅读和搜索 Ardelva Knowledge 公共库。": "Join Ardelva Community under Organizations to read and search the Ardelva Knowledge library.",
+  "你也可以建立企业组织，与同事协作。": "You can also create an organization to work with your colleagues.",
+  "退出后将无法访问 Ardelva Knowledge 公共库。你可以在「设置 → 组织」中重新加入社区。": "You’ll lose access to the Ardelva Knowledge library. You can rejoin the community under Settings → Organization.",
   "加入社区": "Join community",
   "加入后可只读访问 Ardelva Knowledge 公共库，搜索资料并提问。个人笔记不会自动共享。": "Join to read, search and ask questions in the Ardelva Knowledge library. Your personal notes stay private.",
   "请选择 Logto 签发地址": "Select a Logto issuer",
