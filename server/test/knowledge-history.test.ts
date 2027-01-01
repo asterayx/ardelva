@@ -51,3 +51,20 @@ test("history page hides revoked, stale, unapproved and unknown dependencies wit
   db.exec("UPDATE space_items SET rev=2 WHERE id='a'");
   assert.deepEqual(visibleTurns(db,refs,allowed,[]),[false,false,false]);
 });
+
+import { packScope, resolvePacks } from "../src/org/packScope";
+import catalog from "../src/org/knowledgeCatalog.json";
+
+test("daily pack selection applies only to deliberate message prefixes and installed packs",()=>{
+  const all=catalog.categories.map(p=>({...p,entries:[],example:""}));
+  const pick=(text:string)=>resolvePacks(packScope(text)!,all).map(p=>p.id);
+  assert.equal(packScope("请联系 @中国古典文学"),undefined);
+  assert.equal(packScope("@P09example"),undefined);
+  assert.deepEqual(pick("@中国古典文学 @P09 @Geography & Travel 杜甫"),["09","10"]);
+  assert.deepEqual(pick("@自动匹配：易隐与卜筮正宗"),["08"]);
+  assert.deepEqual(pick("@auto 营养和食品热量"),["11"]);
+  assert.deepEqual(pick("@个人库 @公共库"),[]);
+  assert.equal(pick("@public search").length,11);
+  assert.throws(()=>pick("@auto hello"));
+  assert.throws(()=>resolvePacks(packScope("@P01 @P09 史记")!,all.slice(1)));
+});
