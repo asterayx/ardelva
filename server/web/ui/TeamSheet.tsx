@@ -175,6 +175,7 @@ function SheetEditor({
   patch,
   loading, draft, setDraft, onDirectorySave,
 }: Props & { onDirectorySave:(created:boolean)=>void; draft?: Draft; setDraft: (next?: Draft) => void; sheet: Sheet; params: PageOptions; patch: (p: Partial<PageOptions>) => void; loading: boolean }) {
+  const readOnlySpace = s.demoReader || s.readOnlyKnowledge;
   const [reasons, reason] = useState<Record<string, string>>({});
   useEffect(() => {
     if (
@@ -505,9 +506,9 @@ function SheetEditor({
           placeholder={t("筛选记录")}
           onChange={(e) => filter(e.target.value)}
         />
-        {layout==="grid" && !s.demoReader && !item.directory && paint.control}
+        {layout==="grid" && !readOnlySpace && !item.directory && paint.control}
         {layout==="grid" && density.control}
-        {(!s.demoReader||!!selectFields.length)&&<button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
+        {(!readOnlySpace||!!selectFields.length)&&<button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
           aria-label={t("表格工具")} title={t("表格工具")} onClick={() => expand(!tools)}>
           <SlidersHorizontal size={16} />
         </button>}
@@ -531,7 +532,7 @@ function SheetEditor({
       </div>
       {paint.dialog}
       <div className="team-line team-tools" data-open={tools}>
-        {!s.demoReader&&<button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
+        {!readOnlySpace&&<button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
           {t("保存个人筛选")}
         </button>}
         {admin && (

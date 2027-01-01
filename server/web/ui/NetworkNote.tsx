@@ -115,6 +115,7 @@ export function NetworkNote({
 
   const standalone = !preview && !change;
   const { showOutline, toggleOutline, outlinePop, setOutlinePop } = useNoteLayout(editor, standalone);
+  const readOnlySpace = s.demoReader || s.readOnlyKnowledge;
   const [headings, structure] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
   const [state, status] = useState<SaveState>("saved");
   const [error, fail] = useState<string | null>(null);
@@ -145,7 +146,7 @@ export function NetworkNote({
   const [presence, setPresence] = useState<{ actor: string; name: string; editing: boolean; at: number }[]>([]);
   const presenceEpoch = useRef(0);
   useEffect(() => {
-    if (!standalone || s.demoReader) { setPresence([]); return; }
+    if (!standalone || readOnlySpace) { setPresence([]); return; }
     let alive = true;
     const ping = (leave = false) => {
       const epoch = nextPresenceEpoch();
@@ -181,7 +182,7 @@ export function NetworkNote({
       document.removeEventListener("visibilitychange", onVis);
       ping(true);
     };
-  }, [standalone, s.demoReader, base, item.id, editing, restoring]);
+  }, [standalone, readOnlySpace, base, item.id, editing, restoring]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -300,7 +301,7 @@ export function NetworkNote({
     else fail(t("找不到文档或无权访问"));
   };
   const openAI = (question = "") => {
-    if(s.demoReader)return;
+    if(readOnlySpace)return;
     const view = editor.current?.view;
     if (!view) return;
     const { from, to } = view.state.selection.main;
@@ -493,7 +494,7 @@ export function NetworkNote({
         onTag={onTag}
         onOpen={open}
         onUpload={upload ?? (async () => null)}
-        onAI={change || s.demoReader ? undefined : (_, q) => openAI(q)}
+        onAI={change || readOnlySpace ? undefined : (_, q) => openAI(q)}
         onState={(st, msg) => {
           status(st);
           fail(msg ?? null);
@@ -573,7 +574,7 @@ export function NetworkNote({
             toggleMode={setEditing && !restoring ? toggleMode : undefined}
             toggleOutline={() => toggleOutline(!assistant && !sidePanel)}
           />
-          {!editing && !s.demoReader && (
+          {!editing && !readOnlySpace && (
             <button
               className={`icon-btn ai-btn ${assistant ? "on" : ""}`}
               title={t("问助理（⌘L）")}

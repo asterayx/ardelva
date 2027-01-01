@@ -121,10 +121,11 @@ export async function verifyIdToken(env: Env, d: Discovery, token: string): Prom
   const key = await crypto.subtle.importKey("jwk", jwk, alg.import, false, ["verify"]);
   const ok = await crypto.subtle.verify(alg.verify, key, unb64url(s), enc.encode(`${h}.${p}`));
   if (!ok) throw new Error("ID Token 签名无效");
-  const c = JSON.parse(dec.decode(unb64url(p))) as IdClaims & { iss: string; aud: string | string[]; exp: number; iat?: number };
+  const c = JSON.parse(dec.decode(unb64url(p))) as IdClaims & { iss: string; aud: string | string[]; azp?: string; exp: number; iat?: number };
   const now = Date.now() / 1000;
   if (c.iss !== d.issuer) throw new Error("ID Token 签发者不匹配");
   const aud = Array.isArray(c.aud) ? c.aud : [c.aud];
+  if (aud.length > 1 && c.azp !== env.OIDC_CLIENT_ID!) throw new Error("ID Token 授权方不匹配");
   if (!aud.includes(env.OIDC_CLIENT_ID!)) throw new Error("ID Token 受众不匹配");
   if (!c.exp || c.exp < now - 60) throw new Error("ID Token 已过期");
   if (typeof c.sub !== "string" || !c.sub.trim()) throw new Error("ID Token 缺少 sub");

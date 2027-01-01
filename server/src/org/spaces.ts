@@ -691,13 +691,19 @@ export class Spaces {
     demoReader = false,
     snapshot?: {revision:string;signature:string;fields:import("./spaceTypes").Field[]},
     auditedReads?: Set<string>,
+    readOnlyKnowledge = false,
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
       db = this.db;
     check(get || method === "POST", "无效请求", 405);
     const now = Date.now();
-    const manager = this.enterprise && orgAdmin;
+    const manager = this.enterprise && orgAdmin && !readOnlyKnowledge;
+    // Unlike demo access, a read-only cap must never reveal an inaccessible room.
+    const roleRank = (direct: number, additional = -1) => {
+      const granted = Math.max(manager ? 0 : -1, direct, additional);
+      return demoReader ? 0 : readOnlyKnowledge ? Math.min(granted, 0) : granted;
+    };
     if (space === "pins" && get) {
       const items = [];
       for (const pin of db.exec<{item:string;space:string}>("SELECT p.item,i.space FROM space_pins p JOIN space_items i ON i.id=p.item WHERE p.user=? AND i.deleted=0 ORDER BY p.created", actor)) {
@@ -814,7 +820,7 @@ export class Spaces {
         .exec<SpaceRow>("SELECT * FROM spaces ORDER BY rowid DESC")
         .toArray()
         .flatMap((s) => {
-          const r = demoReader ? 0 : Math.max(manager ? 0 : -1, this.rank(s, actor));
+          const r = roleRank(this.rank(s, actor));
           return r < 0 || (s.archived && r < 4 && (!manager || demoReader)) ? [] : [{ ...s, category:this.category(s.id), role: roles[r] }];
         });
       return {
@@ -836,7 +842,7 @@ export class Spaces {
       const ftsReady = ftsQuery ? backfillTextSearchStatus(db, "space_items", 256) === "ready" : false;
       const hits: { space: string; name: string; item: Item }[] = [];
       for (const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0 ORDER BY rowid DESC")) {
-        const level = demoReader ? 0 : Math.max(manager ? 0 : -1, this.rank(room, actor));
+        const level = roleRank(this.rank(room, actor));
         if (level < 0) continue;
         for (const item of this.search(room.id, actor, level >= 3, q, 50 - hits.length, manager || demoReader, ftsReady))
           hits.push({ space: room.id, name: room.name, item });
@@ -858,7 +864,7 @@ export class Spaces {
     const inherited=limited?-1:direct;
     const additional=scope && directOps.has(op)?grant(db,id,actor):-1;
     const standalone=inherited<0 && !manager;
-    const rank = demoReader ? 0 : Math.max(manager ? 0 : -1, inherited, additional),
+    const rank = roleRank(inherited, additional),
       admin = rank >= 3,
       editor = rank >= 2;
     if (op === "request" && !get && rank < 0 && !s.archived) {
@@ -1006,7 +1012,7 @@ export class Spaces {
           .map((r) => r.actor),
       );
       return {
-        ...s, category, manager: manager && !demoReader, ...(demoReader?{demoReader:true}:{}),
+        ...s, category, manager: manager && !demoReader, ...(demoReader?{demoReader:true}:{}), ...(readOnlyKnowledge?{readOnlyKnowledge:true}:{}),
         ...(rank === 4 ? this.linkInfo(space) : {}),
         actor,
         role: roles[rank],
