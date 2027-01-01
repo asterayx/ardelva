@@ -19,6 +19,7 @@ export interface Env {
   MAX_REQUEST_MB?: string;
   /// OIDC 登录（Logto 等）：签发者，例如 https://auth.example.com/oidc
   OIDC_ISSUER?: string;
+  ORG_LOGTO_ISSUERS?: string;
   OIDC_CLIENT_ID?: string;
   OIDC_CLIENT_SECRET?: string;
   /// 可选：JSON {"IdP 的 sub": "已有的用户ID"}，把账号接到旧数据上

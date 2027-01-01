@@ -111,7 +111,7 @@ import { publicMessage } from "./limits";
 import { MAX_ATTACHMENT_BYTES } from "./notes/paths";
 import { UsageQueue } from "./org/usage";
 import { Membership } from "./org/membership";
-import { ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
+import { KNOWLEDGE_ID, ORG_ID, type OrgSummary, type OrgOverlayEntry } from "./org/model";
 import { checkOps, configOrgInfo, overlaySecretKeys, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
 import { imRoomStub, orgHubStub } from "./im/stubs";
@@ -210,6 +210,13 @@ export class UserAgent extends DurableObject<Env> {
     // A previously managed account may still have an on-disk overlay.
     if (!managedServices(env) && !isDemoVisitor(env,this.store.getKV("userId") ?? "") && this.store.overlay()) {
       this.store.setOverlay(null);
+      this.store.bumpConfigRev();
+    }
+    // Drop any pre-upgrade personal overlay for the curated library before it can be used.
+    const cached = this.store.overlay();
+    if (cached?.orgs.some(o => o.id === KNOWLEDGE_ID)) {
+      const orgs = cached.orgs.filter(o => o.id !== KNOWLEDGE_ID);
+      this.store.setOverlay(orgs.length ? {orgs} : null);
       this.store.bumpConfigRev();
     }
     this.membership = new Membership(env, this.store, () => this.userId, () => this.caller(), () => this.configChanged());
@@ -675,20 +682,28 @@ export class UserAgent extends DurableObject<Env> {
     if (bytes === null) return fail("内容过长", 413);
     const b = bytes ? await new Response(bytes).json<any>().catch(() => ({})) : {};
     const done = async (r: { org?: OrgSummary }) => {
-      if (r.org && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
+      if (r.org && r.org.id !== KNOWLEDGE_ID && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
     };
     if (seg.length === 1 && m === "GET") {
       const r = await call(directoryStub(this.env), "/internal/me", { user });
       const cached = this.store.overlay()?.orgs ?? [];
-      if (r.orgs.length !== cached.length || r.orgs.some((o: OrgSummary) =>
+      const personal = r.orgs.filter((o: OrgSummary) => o.id !== KNOWLEDGE_ID);
+      if (personal.length !== cached.length || personal.some((o: OrgSummary) =>
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
-    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example }));
+    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example, knowledge: b.knowledge === true }));
+    if (seg.length === 2 && seg[1] === "identity" && m === "POST") {
+      const [orgId, token, extra] = b.code ? String(b.code).split(".") : [String(b.orgId ?? "")];
+      if (!ORG_ID.test(orgId) || extra !== undefined || (b.code && !token)) return fail("邀请无效",400);
+      return json(await call(orgStub(this.env, orgId), "/internal/identity", {
+        user, token, inviteId: b.inviteId, origin:url.origin, kind:b.kind,
+      }));
+    }
     if (seg.length === 2 && (seg[1] === "accept" || seg[1] === "decline") && m === "POST") {
       if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
-      return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, decline: seg[1] === "decline" }));
+      return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, proof:b.proof, decline: seg[1] === "decline" }));
     }
     // 邀请链接：<组织ID>.<令牌>
     if (seg.length === 2 && (seg[1] === "link" || seg[1] === "join")) {
@@ -697,7 +712,7 @@ export class UserAgent extends DurableObject<Env> {
       const orgId = code.slice(0, i), token = code.slice(i + 1);
       if (i < 0 || !ORG_ID.test(orgId) || !token) return fail("邀请链接无效或已过期", 404);
       if (seg[1] === "link" && m === "GET") return json(await call(orgStub(this.env, orgId), "/internal/link-info", { token, userId: this.userId }));
-      if (seg[1] === "join" && m === "POST") return done(await call(orgStub(this.env, orgId), "/internal/join-link", { user, token }));
+      if (seg[1] === "join" && m === "POST") return done(await call(orgStub(this.env, orgId), "/internal/join-link", { user, token, proof:b.proof }));
     }
     return fail("接口不存在", 404);
   }
@@ -895,7 +910,7 @@ export class UserAgent extends DurableObject<Env> {
     }
     const historyRoute = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/knowledge-history$/.exec(url.pathname);
     if (historyRoute && req.method === "GET") {
-      if (this.env.ORG_SINGLE !== "on") return fail("未启用企业检索",404);
+      if (this.env.ORG_SINGLE !== "on" && orgId !== KNOWLEDGE_ID) return fail("未启用企业检索",404);
       const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before) || before < 0) return fail("无效请求");
       const page = new KnowledgeHistory(this.ctx.storage.sql).list(orgId,historyRoute[1],before);
@@ -912,7 +927,7 @@ export class UserAgent extends DurableObject<Env> {
     // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆或工具。
     const ask = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(?:ask|analyze|synthesize|knowledge)\/([0-9a-f-]+)$/.exec(url.pathname);
     const knowledge=url.pathname.includes("/knowledge/");
-    if(ask && knowledge && this.env.ORG_SINGLE!=="on")return fail("未启用企业检索",404);
+    if(ask && knowledge && this.env.ORG_SINGLE!=="on" && orgId!==KNOWLEDGE_ID)return fail("未启用企业检索",404);
     const synthesis = url.pathname.includes("/synthesize/");
     const analysis = synthesis || url.pathname.includes("/analyze/");
     const source = synthesis ? "evidence" : analysis ? "summary" : "context";
@@ -976,7 +991,7 @@ export class UserAgent extends DurableObject<Env> {
       const prior = saved?.context;
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
         return fail("对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。",409);
-      const ticket = !personal && this.env.ORG_SINGLE==="on" ? await call<{day:string}>(stub,"/internal/start-team",{
+      const ticket = !personal && (this.env.ORG_SINGLE==="on" || orgId===KNOWLEDGE_ID) ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:query.scope,rooms:query.rooms} : {}),
       }) : null;

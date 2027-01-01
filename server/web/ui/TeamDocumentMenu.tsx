@@ -19,6 +19,7 @@ type Props={native?:boolean;item:Entry;s:SpaceData;base:string;editor:boolean;ca
 };
 export function TeamDocumentMenu(p:Props){
   const {item,s,base}=p;
+  const readOnlySpace = s.demoReader || s.readOnlyKnowledge;
   const [panel,setPanel]=useState<"rename"|"move"|"icon"|"history"|"share"|"policy">();
   const [snapshot,setSnapshot]=useState<Entry>(item);
   const [value,setValue]=useState("");
@@ -92,7 +93,7 @@ export function TeamDocumentMenu(p:Props){
     {label:t("协作记录"),icon:History,run:p.activity},
     ...(p.canManage?[{label:t("文档访问权限"),icon:Shield,run:p.access}]:[]),
     {label:t("文档属性"),icon:Hash,run:()=>run(async()=>{await fresh();p.details()})},
-    ...(!s.demoReader&&!item.analyticalRevision&&item.kind!=="file"?[{label:t(item.kind==="table"?"导出表格定义（不含记录）":"导出含协作记录的 Markdown"),icon:Download,run:()=>run(async()=>{await fresh();const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+item.id);download(r.content,r.name.split("/").at(-1)!);})}]:[]),
+    ...(!readOnlySpace&&!item.analyticalRevision&&item.kind!=="file"?[{label:t(item.kind==="table"?"导出表格定义（不含记录）":"导出含协作记录的 Markdown"),icon:Download,run:()=>run(async()=>{await fresh();const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+item.id);download(r.content,r.name.split("/").at(-1)!);})}]:[]),
     ...(item.kind==="meeting"&&p.editor?[{label:t("从纪要创建任务"),icon:ListTodo,run:()=>run(async()=>{await fresh();p.createTask()})}]:[]),
     ...(item.kind==="memory"&&(s.role==="admin"||s.role==="owner")?[
       {label:t("记忆设置"),icon:SlidersHorizontal,run:()=>open("policy")},
@@ -101,12 +102,12 @@ export function TeamDocumentMenu(p:Props){
   ];
   const folders=[...new Set(["",...s.items.flatMap(i=>{const a=i.title.split("/");return a.slice(0,-1).map((_,n)=>a.slice(0,n+1).join("/"))})])].sort();
   return <>{node}<DocumentMenu deleteLabel={item.kind==="file"?"删除附件":"删除"} markdown={markdown} busy={busy} pinned={item.pinned}
-    pin={!s.demoReader?()=>run(async()=>{await api("POST",base+"/pin/"+item.id,{pinned:!item.pinned});p.refresh();window.dispatchEvent(new Event("ardelva:team-pins"))}):undefined}
+    pin={!readOnlySpace?()=>run(async()=>{await api("POST",base+"/pin/"+item.id,{pinned:!item.pinned});p.refresh();window.dispatchEvent(new Event("ardelva:team-pins"))}):undefined}
     rename={p.canOrganize?()=>open("rename"):undefined} move={p.canOrganize?()=>open("move"):undefined}
     icon={markdown&&p.editor&&!item.directory?()=>open("icon"):undefined} share={()=>open("share")}
     copy={markdown?()=>run(async()=>{const latest=await fresh();await copyDocument(splitFrontmatter(latest.text)[1].replace(/^\s+/,""),{base,id:item.id})}):undefined}
     history={markdown?()=>open("history"):undefined} properties={markdown&&p.editor?p.properties:undefined}
-    pdf={markdown?[pdfAction(exportPdf,exporting),
+    pdf={markdown&&!s.readOnlyKnowledge?[pdfAction(exportPdf,exporting),
       ...(!p.native?[{label:t("选择品牌并预览 PDF"),icon:SlidersHorizontal,run:()=>run(async()=>{await fresh();previewPdf()})}]:[]),...(pdf?[{label:t("下载 PDF"),icon:Download,run:exportPdf}]:[])]:undefined}
     download={item.kind==="file"?p.download:markdown?()=>run(async()=>{const latest=await fresh();download(latest.text,documentName(latest.title,latest.kind).split("/").at(-1)!)}):undefined}
     extra={extras} remove={p.canDelete?()=>run(async()=>{await fresh();if(await ask(t("移入回收站"),{body:item.title,danger:true}))await p.remove()}):undefined}/>

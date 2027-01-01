@@ -19,6 +19,7 @@ export interface Space {
   category?: "common" | "department";
   manager?: boolean;
   demoReader?: boolean;
+  readOnlyKnowledge?: boolean;
   parent?: string;
   inherit?: number;
   id: string;
