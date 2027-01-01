@@ -9,6 +9,7 @@ export const team: Record<string, string> = {
   "需对方同意": "Require consent",
   "更改私聊或通话策略会清除该项原有申请和授权，已有消息会保留。": "Changing a messaging or call policy clears requests and approvals for that action. Message history is retained.",
   "名单已隐藏，前往通讯录管理联系申请": "Directory hidden. Manage contact requests in Contacts",
+  "请在通讯录中输入对方的联系码发起申请。": "Enter their contact code in Contacts to send a request.",
   "通话已禁用": "Calls disabled",
   "私聊已禁用": "Direct messages disabled",
   "通话申请见通讯录": "Manage call requests in Contacts",

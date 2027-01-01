@@ -36,6 +36,8 @@ export type ContactPolicy = {
 export type ContactPerson = {userId:string; name:string};
 export type ContactState = {
   policy:ContactPolicy;
+  admin?:boolean;
+  readOnly?:boolean;
   code?:string;
   contacts:(ContactPerson & {id:string;kind:ContactKind;status:"sent"|"received"|"approved"|"blocked"})[];
 };

@@ -99,7 +99,7 @@ export function contacts(db:SqlStorage,user:string,admin:boolean,policy:ContactP
     FROM contact_pairs p JOIN members m ON m.user_id=CASE WHEN p.low=? THEN p.high ELSE p.low END
     WHERE (low=? OR high=?) AND (state!='blocked' OR actor=?) AND m.status='active' ORDER BY p.rowid DESC
   `,user,user,user,user).toArray();
-  return {policy,code,found,contacts:rows.map(({id,kind,userId,name,state,actor})=>({
+  return {policy,admin,code,found,contacts:rows.map(({id,kind,userId,name,state,actor})=>({
     id,kind,userId,name,status:state==="pending"?(actor===user?"sent":"received"):state,
   }))};
 }

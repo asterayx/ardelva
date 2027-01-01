@@ -941,6 +941,7 @@ export class Spaces {
       check(s.version === b.version, "成员权限已变化，请刷新", 409);
       const sub = short(b.subject, 300),
         user = sub.slice(2);
+      check(sub==="*" || !this.hideDirectory(actor));
       if (sub.startsWith("u:")) {
         check(this.members().some((m) => m.id === user) && user !== s.owner, "成员不可用", 400);
         db.exec("DELETE FROM space_requests WHERE space=? AND actor=?", space, user);
@@ -1026,8 +1027,9 @@ export class Spaces {
         people,
         items, ...(paged ? { itemCursor, revision, unchanged, more } : {}),
         members: admin || manager ? members : [],
-        groups: admin || manager ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
-        grants: admin || manager ? db.exec("SELECT subject,role FROM space_grants WHERE space=?", space).toArray() : [],
+        groups: (admin || manager) && !privateRoster ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
+        // A space owner still needs to see and revoke organization-wide sharing.
+        grants: admin || manager ? db.exec("SELECT subject,role FROM space_grants WHERE space=? AND (?=0 OR subject='*')", space, privateRoster?1:0).toArray() : [],
         pending: admin || manager ? members.filter((m) => requests.has(m.id)) : [],
         notices: db
           .exec(
@@ -1203,7 +1205,7 @@ export class Spaces {
       item.filename=documentName(item.title,item.kind);
     }
     if(this.enterprise && op==="documentAccess"){
-      check(!item.home && !item.directory && (admin || manager));
+      check(!item.home && !item.directory && (admin || manager) && !this.hideDirectory(actor));
       if(get)return scope;
       const result=setAccess(db,id,b);
       db.exec("UPDATE space_list_rev SET rev=rev+1 WHERE space=?",space);
@@ -1286,7 +1288,7 @@ export class Spaces {
         const attrs=extensions(id);
         const acl=scope??policy(db,id);
         attrs.access.inherit=acl.inherit;
-        if(admin||manager){
+        if((admin||manager) && !this.hideDirectory(actor)){
           const rules=item.home?db.exec<{subject:string;role:string}>("SELECT subject,role FROM space_grants WHERE space=?",space).toArray():acl.rules;
           if(item.home)attrs.access.inherit=!!this.linkInfo(space)?.inherit;
           for(const [key,prefix] of [["groups","g:"],["users","u:"]] as const)

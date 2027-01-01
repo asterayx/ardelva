@@ -25,6 +25,7 @@ function useContacts(org:string) {
     finally {if(n===seq.current)wait(false);}
   }
   useEffect(()=>{
+    set(undefined);
     void load();
     return ()=>{seq.current++;};
   },[path]);
@@ -35,13 +36,21 @@ type Buttons={onChat:()=>void;onCall:(video:boolean)=>void};
 function Actions({state,peer,query,load,busy,onChat,onCall}:Buttons & {
   state:Result;peer:string;query:string;load:(a:Action)=>void;busy:boolean;
 }) {
-  return <>{(["directMessages","calls"] as const).map(kind=>{
+  const needsCode=state.policy.directory==="private" && !state.admin && query===peer &&
+    !state.contacts.some(c=>c.userId===peer && c.status==="approved");
+  const kinds=["directMessages","calls"] as const;
+  const showHint=needsCode && !state.readOnly && kinds.some(k=>state.policy[k]==="consent" &&
+    !state.contacts.some(c=>c.userId===peer && c.kind===k));
+  return <>
+    {showHint && <small>{t("请在通讯录中输入对方的联系码发起申请。")}</small>}
+    {kinds.map(kind=>{
     const mode=state.policy[kind];
     const entry=state.contacts.find(c=>c.userId===peer && c.kind===kind);
     const call=kind==="calls";
     if(mode==="off")return <small key={kind}>{call?t("通话已禁用"):t("私聊已禁用")}</small>;
     if(mode==="consent" && entry?.status!=="approved") {
       if(entry)return <small key={kind}>{call?t("通话申请见通讯录"):t("私聊申请见通讯录")}</small>;
+      if(needsCode || state.readOnly)return null;
       return <button key={kind} disabled={busy} className="btn sm" onClick={()=>load({action:"request",kind,query})}>
         {call?t("申请通话"):t("申请私聊")}</button>;
     }
@@ -68,7 +77,8 @@ export function ContactPanel({org,onChat,onCall}:{
   const [query,change]=useState("");
   const [lookup,setLookup]=useState("");
   if (!state && !error) return null;
-  if (state && state.policy.directory==="all" && state.policy.directMessages==="allow" && state.policy.calls==="allow")return null;
+  if (state && (state.readOnly || (state.policy.directory==="all" && state.policy.directMessages!=="consent" &&
+    state.policy.calls!=="consent" && !state.contacts.length))) return null;
   function actions(p:ContactPerson,q:string) {
     const person={...p,actorId:"u:"+p.userId,detail:"",bot:false,search:p.name};
     return <div className="person-card-actions"><Actions state={state!} peer={p.userId} query={q} load={load} busy={busy}

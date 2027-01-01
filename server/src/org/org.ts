@@ -2058,9 +2058,12 @@ export class Org extends DurableObject<Env> {
 
     const restrictedDirectory=!admin && this.policies().directory!=="all";
     if(path==="/contacts" && (m==="GET" || m==="POST")){
-      if(viewer || req.headers.has("x-space-ai")) return fail("没有操作权限",403);
+      if(isDemoReadHeader || req.headers.has("x-space-ai") || (viewer && m!=="GET")) return fail("没有操作权限",403);
+      const policy=contactPolicy(this.id,this.policies());
+      // SSO demo members may start allowed chats. Never read their contact codes or pairs.
+      if(isDemoMem) return json({policy,contacts:[],readOnly:true});
       if(m==="POST" && !data) return fail("无效请求",400);
-      return json(contacts(this.sql,actor,admin,contactPolicy(this.id,this.policies()),m==="POST"?body<Form>():undefined));
+      return json(contacts(this.sql,actor,admin,policy,m==="POST"?body<Form>():undefined));
     }
 
     // 成员

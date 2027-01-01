@@ -571,6 +571,23 @@ async function separateRound() {
     const space = await alice.ok("POST", O + "/spaces", { name: "room" });
     const path = O + "/spaces/" + space.id;
     await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
+    // A space administrator is not an organization administrator.
+    if (key==="company-a") {
+      const roster=await alice.ok("GET",O+"/members");
+      const peer=roster.find(m=>m.role==="member").userId;
+      await alice.ok("POST",O+"/groups",{name:"Private roster"});
+      await alice.ok("POST",path+"/access",{version:2,subject:"u:"+peer,role:"admin"});
+      assert.ok((await bob.ok("GET",path)).groups.length);
+      await alice.ok("PUT",O+"/policies",{directory:"private"});
+      const restricted=await bob.ok("GET",path);
+      assert.equal(restricted.role,"admin");
+      for (const field of ["members","groups"]) assert.deepEqual(restricted[field],[]);
+      assert.deepEqual(restricted.grants,[{subject:"*",role:"editor"}]);
+      assert.equal((await bob.no("POST",path+"/access",{version:restricted.version,subject:"u:unknown",role:"reader"})).status,403);
+      const full=await alice.ok("GET",path);
+      assert.ok(full.groups.length && full.grants.some(g=>g.subject==="u:"+peer));
+      await alice.ok("PUT",O+"/policies",{directory:"all"});
+    }
     const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
     const ask = path + "/ask/" + chat.id;
     // 审计日志：空间显示空间名；空间里的内容只显示所在空间名，不透露标题

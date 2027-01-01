@@ -212,6 +212,15 @@ try {
   assert.equal((await dev.api("GET", configPath.replace("/config", "/im/rtc-status"))).configured, false);
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
+  // No contact code or request is needed when the roster is public and neither mode requires consent.
+  const orgPath=configPath.replace("/config","");
+  await dev.api("PUT",orgPath+"/policies",{directory:"all",directMessages:"off",calls:"allow"});
+  const readContacts=page.waitForResponse(r=>r.url().endsWith(orgPath+"/contacts") && r.ok());
+  await page.goto(dev.base+orgPath.replace("/o/","/team/")+"/contacts");
+  await readContacts;
+  await page.getByPlaceholder("搜索同事、部门或助手").waitFor();
+  assert.equal(await page.locator('section[aria-label="联系申请"]').count(),0);
+  await dev.api("PUT",orgPath+"/policies",{directMessages:"allow"});
   // The work account is verified in a separate popup. A personal token remains
   // the identity used for membership and for the read-only knowledge library.
   await page.goto(dev.base + "/settings#org");
@@ -311,9 +320,18 @@ try {
   await requests.getByRole("button",{name:"发消息",exact:true}).waitFor();
   await requests.getByRole("button",{name:"申请通话"}).waitFor();
   assert.equal(await requests.getByRole("button",{name:"语音通话"}).count(),0);
+  const contact=(await dev.api("GET",endpoint)).contacts[0];
+  const dmPath="/o/"+libraryId+"/im/channels";
+  const dm=(await dev.api("POST",dmPath,{kind:"dm",peerUserId:contact.userId})).channel;
+  await dev.api("POST",dmPath+"/"+dm.id+"/messages",{content:"名片权限测试",clientMsgId:"contact-card-one"});
   await requests.getByRole("button",{name:"撤销授权"}).click();
   await requests.getByRole("button",{name:"允许再次申请"}).waitFor();
   assert.equal((await dev.api("GET",endpoint)).contacts.length,0);
+  await communityPage.goto(dev.base+"/team/"+libraryId+"/c/"+dm.id);
+  await communityPage.locator(".team-msg-avatar").first().click();
+  const card=communityPage.getByRole("dialog",{name:"成员名片"});
+  await card.getByText("请在通讯录中输入对方的联系码发起申请。").waitFor();
+  assert.equal(await card.getByRole("button",{name:/申请通话|申请私聊/}).count(),0);
   await communityPage.goto(dev.base+"/settings#org");
   await communityPage.locator('a[href="/org/'+libraryId+'"]').first().waitFor();
   assert.equal(await joinCommunity.count(),0);
