@@ -67,7 +67,7 @@ class LocalOnly(request.HTTPRedirectHandler):
         raise ValueError("unexpected redirect")
 
 
-def api(path, body=None):
+def api(path, body=None, *, session=None):
     url = os.environ["ARDELVA_URL"].rstrip("/")
     base = parse.urlsplit(url)
     if (
@@ -81,7 +81,8 @@ def api(path, body=None):
         )
     ):
         raise ValueError("HTTPS required except on loopback")
-    headers = {"Authorization": "Bearer " + os.environ["ARDELVA_TOKEN"], "Content-Type": "application/json"}
+    headers = dict(session) if session is not None else {"Authorization": "Bearer " + os.environ["ARDELVA_TOKEN"]}
+    headers["Content-Type"] = "application/json"
     req = request.Request(url + "/api/" + path, None if body is None else encode(body).encode(), headers)
     for attempt in range(3):
         try:
@@ -108,7 +109,7 @@ def batches(entries):
         yield encode(batch)
 
 
-def install(root, state, org, space, source, path, approved):
+def install(root, state, org, space, source, path, approved, *, api=api):
     version, meta = checked(path, approved)
     if meta["id"] != source["id"]:
         raise ValueError("source mismatch")
@@ -140,7 +141,7 @@ def install(root, state, org, space, source, path, approved):
     )
 
 
-def index(root):
+def index(root, *, api=api):
     count = 0
     while n := api(root + "/index", {})["processed"]:
         count += n

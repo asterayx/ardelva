@@ -711,3 +711,19 @@
 .team-insight-total { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .team-insight-total h2 { margin: 0; }
 
+
+/* Organization knowledge packages */
+.km { margin-top: 18px; }
+.km-head, .km-actions, .km-row label, .km-actions label, .km-state { display: flex; align-items: center; gap: 8px; }
+.km-head { justify-content: space-between; }
+.km-actions { position: sticky; top: 0; z-index: 1; flex-wrap: wrap; margin: 16px 0; padding: 12px; background: var(--card); border: 1px solid var(--hairline); border-radius: var(--radius); }
+.km-actions label { margin-inline-end: auto; font-size: var(--fs-sm); }
+.km h3 { font-size: var(--fs-sm); color: var(--ink-2); margin: 20px 0 8px; }
+.km-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; border-bottom: 1px solid var(--hairline); padding: 12px; }
+.km-row[data-selected=true] { background: var(--accent-soft); }
+.km label, .km summary { cursor: pointer; }
+.km input { accent-color: var(--accent); margin: 0; }
+.km-state, .km details { color: var(--ink-2); font-size: var(--fs-sm); }
+.km-state svg { color: var(--accent); }
+.km details { grid-column: 1 / -1; padding-inline-start: 22px; overflow-wrap: anywhere; }
+.km details p { line-height: var(--lh-normal); }
