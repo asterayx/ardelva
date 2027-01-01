@@ -121,6 +121,14 @@ try {
     // 检查文章底部的阅读人数、访问次数和社媒图标转发（X / LinkedIn / Telegram / 微信）
     await anon.locator(".link-stats").waitFor();
     assert.match(await anon.locator(".link-stats").innerText(), /1 人阅读.*1 次访问/s);
+    // The asynchronous Mermaid image moves the footer during a WebKit tap.
+    // Wait for layout, then exercise the real button and share rejection.
+    const waitForArticle = async reader => {
+      const diagram = reader.locator(".link-mermaid img");
+      await diagram.waitFor();
+      await diagram.evaluate(img => img.decode());
+    };
+    await waitForArticle(anon);
     const reshare = anon.locator(".link-reshare");
     await reshare.waitFor();
     assert.match(await reshare.getByRole("link", { name: "X" }).getAttribute("href"), /^https:\/\/x\.com\/intent\/tweet\?/);
@@ -184,7 +192,7 @@ try {
     // 移动文末的分享按钮。等待当前快照排版完成后再做真实点击。
     async function openShareReader(reader) {
       await reader.goto(url);
-      await reader.locator(".link-mermaid img").evaluate(img => img.decode());
+      await waitForArticle(reader);
       await reader.evaluate(async () => { await document.fonts.ready; });
       await reader.locator(".link-reshare").waitFor();
     }
@@ -239,7 +247,7 @@ try {
     });
     const failReader = await failCtx.newPage();
     await failReader.addInitScript(() => {
-      navigator.share = async () => { throw new Error("NotAllowedError"); };
+      navigator.share = async () => { window.__shareRejected = true; throw new DOMException("Denied", "NotAllowedError"); };
       Object.defineProperty(navigator, "clipboard", {
         value: { writeText: async () => { throw new Error("Permission denied"); } },
         configurable: true,
@@ -248,6 +256,7 @@ try {
     });
     await openShareReader(failReader);
     await failReader.locator(".link-reshare").getByRole("button", { name: "微信" }).click();
+    assert.equal(await failReader.evaluate(() => window.__shareRejected), true);
     const failDialog = failReader.getByRole("dialog");
     await failDialog.waitFor();
     assert.equal(await failDialog.getByLabel("分享地址").inputValue(), url);

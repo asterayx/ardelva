@@ -2,6 +2,7 @@
 # 仅用于管理员确认可信、由 backup.sh 生成的归档。保留原数据供回滚。
 set -euo pipefail
 umask 077
+script_dir=$(dirname "$(realpath "$0")")
 DATA_DIR="${DATA_DIR:-/var/lib/ardelva}"
 [[ $# == 1 && -f "$1" ]] || { echo "用法: restore.sh 快照.tar.gz" >&2; exit 1; }
 cd_archive=$(realpath "$1")
@@ -30,6 +31,9 @@ tar -xzf "$cd_archive" -C "$stage/new" -- state ardelva.env
 [[ -d "$stage/new/state" && -f "$stage/new/ardelva.env" ]]
 [[ -z $(find "$stage/new" -type l -print -quit) ]]
 grep -Eq '^MASTER_KEY=[^[:space:]]+' "$stage/new/ardelva.env"
+if [[ -d "$stage/new/state/analytics" ]] || grep -Eq '^ANALYTICAL_TABLES=on' "$stage/new/ardelva.env"; then
+  python3 -I "$script_dir/analytics/verify.py" "$stage/new/state"
+fi
 if systemctl is-active --quiet ardelva; then
   running=1
   systemctl stop ardelva

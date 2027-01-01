@@ -8,9 +8,19 @@ import { decodeWords, parseAddresses, parseMail, parseParams } from "../src/mail
 import { parseTokens } from "../src/mail/imap";
 import { defaultDue, parseVerdicts, prefilter, replyLink, gmailThreadURL, triageUser } from "../src/mail/triage";
 import { fakeSql } from "./memory-helpers";
-import { fakeConnector, makeMail } from "./imap-fake.mjs";
+import { fakeConnector, makeMail, startImapServer } from "./imap-fake.mjs";
 import { GoogleAuth, type Fetcher } from "../src/google/auth";
 import { gmailToRaw, type GmailMessage } from "../src/mail/gmail";
+
+test("模拟 IMAP 监听失败时将错误交还测试调用方", async () => {
+  const box = { users: {}, messages: [] };
+  const server = await startImapServer(box);
+  try {
+    await assert.rejects(startImapServer(box, server.port), { code: "EADDRINUSE" });
+  } finally {
+    server.close();
+  }
+});
 
 // MARK: 解析
 
