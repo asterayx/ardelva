@@ -296,7 +296,7 @@ try {
   const marker = "sample_for_company_skill";
   const payload = JSON.stringify([
     note(root + "SKILL.md", "---\nname: 测试技能\ndescription: 测试\n---\n读取 scripts/run.py"),
-    note(root + "scripts/run.py", "print('" + marker + "')"),
+    note(root + "scripts/run.py", "# " + marker + "\ndef calculate(n): return n + 1"),
     note("Templates/P08/test.md", "copy to personal library"),
   ]);
   const { hash: part } = await managed.api("POST", route + "/part", { part: 0, payload });
@@ -321,6 +321,7 @@ try {
     expected,
     managed: true,
     skills: [{ id: skill.id, marker }],
+    sandbox: Boolean(process.env.SELFHOST_SANDBOX_IMAGE),
   });
   await managed.api("POST", route + "/disable", { version, previous: version, enabled: 1 });
   assert.ok(
@@ -328,4 +329,39 @@ try {
   );
 } finally {
   await managed.stop();
+}
+
+// Run only on hosts explicitly configured for the local image.
+if (process.env.SELFHOST_SANDBOX_IMAGE) {
+  const { sandboxBinding } = await import("../selfhost/sandbox.mjs");
+  const binary = process.env.WRANGLER_DOCKER_BIN || "docker";
+  const docker = (...args) => execFileSync(binary, args, { encoding: "utf8" }).trim();
+  const host = process.env.DOCKER_HOST || docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
+  const image = docker("--host", host, "image", "inspect", "--format", "{{.Id}}", "--", process.env.SELFHOST_SANDBOX_IMAGE);
+  const sandbox = sandboxBinding(image, host, binary);
+  const call = (key, action, file = "", body = "", seconds = 10) => sandbox(
+    new Request("http://sandbox/" + action, {
+      method: "POST", body,
+      headers: { box: key.repeat(64), run: "job", file: encodeURIComponent(file), seconds: String(seconds) },
+    }),
+  );
+  try {
+    for (const key of ["a", "b"]) assert.equal(await (await call(key, "prepare")).json(), true);
+    assert.equal((await call("a", "read", "/workspace/../etc/passwd")).status, 400);
+    const file = "/workspace/input/例.txt";
+    assert.ok((await call("a", "write", file, "样例")).ok);
+    assert.equal(await (await call("a", "read", file)).text(), "样例");
+    assert.deepEqual(await (await call("b", "list", "/workspace/input")).json(), []);
+    const run = await call("a", "run", "", "import time; time.sleep(5)", 1);
+    assert.equal((await run.json()).timedOut, true);
+    assert.equal((await call("a", "read", file)).status, 410);
+    const pending = call("b", "run", "", "import time; time.sleep(15)");
+    await sleep(500);
+    assert.ok((await call("b", "abort")).ok);
+    assert.equal((await pending).ok, false);
+    assert.equal((await call("b", "list")).status, 410);
+    console.log("Docker session isolation, timeout and cancellation passed");
+  } finally {
+    await sandbox.stop();
+  }
 }

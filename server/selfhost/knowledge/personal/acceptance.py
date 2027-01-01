@@ -27,6 +27,19 @@ def scenarios(items, read, query, filters):
             assert read(folder + "references.md")
             assert read(folder + "template.md") == read(f"Templates/{code}/{template}.md")
             assert any("/" + code + "/" in t and t.endswith("/" + table) for t in items)
+    for i, ch in enumerate("一二三四五六七", 1):
+        assert "oldid=" in one("Commentaries", volume=f"wiki11-{i}")["url"]
+        assert f"《周易外傳》卷{ch}終" in read(f"Texts/wiki11-{i}-1.md")
+    assert "《周易內傳例》終" in read("Texts/wiki12-0-1.md")
+    for i, headings in enumerate([("本圖書第一", "原卦畫第二"), ("明蓍策第三", "考變占第四")], 1):
+        volume = read(f"Texts/KR1a0062/KR1a0062_00{i}-1.md")
+        assert all(h in volume for h in headings)
+    pages = 0
+    for title, count in [("周易內傳", 11), ("卜筮全書", 9)]:
+        books = rows("Facsimiles", title=title)
+        assert sorted(int(b["volume"]) for b in books) == list(range(1, count + 1))
+        pages += sum(int(b["pages"]) for b in books)
+    assert pages == 1977
     # 08. Read a line, verify a full change, cast by numbers, check a dated chart, flag an ambiguous reading.
     assert one("Lines", hexagram=1, position=1)["verse"] == "潛龍勿用。"
     result = yi(dict(mode="zhouyi", lines=[9] * 6))
@@ -64,6 +77,19 @@ def scenarios(items, read, query, filters):
     assert "京都" in one("Guides", lang="zh", title="京都", part=1)["markdown"]
     assert "London" in one("Guides", lang="en", title="London", part=1)["markdown"]
     assert rows("Places of Interest", title="京都", place="京都塔")
+    for category, count in [("Cultural", 991), ("Mixed", 42), ("Natural", 240)]:
+        assert (
+            query(
+                "World Heritage",
+                kind="aggregate",
+                metrics=[dict(id="n", fn="count")],
+                filters=filters(category=category),
+            )["matched"]
+            == count
+        )
+    wall = one("World Heritage", unesco_id="438")
+    assert wall["chinese"] == "长城" and wall["summary_zh"] and int(wall["inscribed"]) == 1987
+    assert one("World Heritage", unesco_id="437")["category"] == "Mixed"
     assert one("Cultural Heritage", entity="Q9141")["unesco_id"] == "252"
     cities = [one("Cities", geo_id=i) for i in [1816670, 1850147]]
     assert rows("Geographic Names", geo_id=1816670, historic=1)

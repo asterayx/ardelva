@@ -7,6 +7,7 @@ from urllib.parse import urljoin
 from zipfile import ZipFile
 from bs4 import BeautifulSoup
 from .P08 import run as yi
+from .P08.editions import scans
 
 SA = "CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/"
 KR = (
@@ -74,7 +75,12 @@ def forest(s, vol):
 
 def divination(pkg, raw, urls):
     index, hexes, lines, special, verses, cases = [], [], [], [], [], []
+    sections = []
     for code, title, edition, vol, juan, s in volumes(raw, urls):
+        if code == "KR1a0062":
+            for match in re.finditer(r"^　+(本圖書第一|原卦畫第二|明蓍策第三|考變占第四)¶", s, re.M):
+                file = f"Texts/{code}/{vol}-{match.start() // 115000 + 1}.md"
+                sections.append(f"- [[{file}|{juan} · {match[1]}]]")
         index.append((code, title, edition, vol, juan, urls[code + ".zip"]))
         for i, body in parts(s, 115000):
             pkg.note(f"Texts/{code}/{vol}-{i}.md", f"# {title} · {vol} · {edition}\n\n~~~text\n{body}\n~~~")
@@ -110,6 +116,12 @@ def divination(pkg, raw, urls):
         for el in article.select(".mw-editsection,style,script"):
             el.decompose()
         body = article.get_text("\n", strip=True)
+        if re.fullmatch(r"wiki11-[1-7]\.html", name):
+            number = "〇一二三四五六七"[int(name[7])]
+            if len(body) < 10000 or f"《周易外傳》卷{number}終" not in body:
+                raise ValueError("missing volume ending " + name)
+        if name == "wiki12-0.html" and "《周易內傳例》終" not in body:
+            raise ValueError("missing appendix ending")
         index.append((name.split("-")[0], title, "維基文庫", name[:-5], title, ref))
         for i, text in parts(body, 115000):
             pkg.note(f"Texts/{name[:-5]}-{i}.md", f"# {title}\n\n[維基文庫貢獻者]({ref}) · {SA}\n\n{text}")
@@ -129,6 +141,41 @@ def divination(pkg, raw, urls):
         4095,
     ):
         raise ValueError("check edition coverage")
+    if len(sections) != 4:
+        raise ValueError("check 易學啟蒙通釋 edition")
+    pkg.note(
+        "Editions.md",
+        "\n".join(
+            [
+                "# 易学古籍核读索引",
+                "",
+                "## 朱熹《易學啟蒙》",
+                "胡方平《易學啟蒙通釋》所载四篇，含注文。按下列篇题在卷内检索。",
+                *sections,
+                "",
+                "## 王夫之",
+                *[f"- [[Texts/wiki11-{i}-1.md|周易外傳 · 卷{i}]]" for i in range(1, 8)],
+                "- [[Texts/wiki12-0-1.md|周易內傳發例]]",
+                "",
+                "## 逐册影印本",
+                "以下链接指向 Internet Archive 馆藏。未收录影像和机器识别文本，页码按 PDF 页序。请在授权范围内查阅。",
+                *[
+                    f"- [{title} · 第{volume}冊]({viewer}) · {author} · {pages} 页"
+                    for _, title, author, volume, pages, _, viewer, _ in scans()
+                ],
+                "",
+                "## 版本缺口",
+                "《卜筮正宗》仅有目录和卷前。《易隱》暂无获准分发的全文。未收录独立版《易學啟蒙》。",
+            ]
+        ),
+    )
+    pkg.table(
+        "Facsimiles",
+        "identifier title author volume:i pages:i sha256 viewer pdf",
+        scans(),
+        unique=["identifier"],
+        indexes=[["title", "volume"]],
+    )
     pkg.table("Commentaries", "work title edition volume juan url", index)
     pkg.table(
         "Trigrams",
@@ -171,6 +218,7 @@ def divination(pkg, raw, urls):
     )
     return (
         KR
+        + "\nFacsimiles · bibliographic data and checksums only. Linked scans are excluded from this license and distribution."
         + "\nChinese Wikisource contributors 維基文庫 (per-volume permanent links in Commentaries), formatting and paragraph extraction · "
         + SA
     )

@@ -4,7 +4,7 @@
 
 **和云端版是同一份代码、同一份构建产物**：`npm run build` 生成的 `dist/` 原样在本机运行，只是运行环境不同。私有化部署不需要改任何代码，也没有单独维护的分支。
 
-私有化无容器模式可选启用[分析型表格](../../docs/architecture/analytical-tables.md)。需要 Python 3.11+，快照与其他数据一起保存在 state 中。
+私有化 Miniflare 模式可选启用[分析型表格](../../docs/architecture/analytical-tables.md)。需要 Python 3.11+，快照与其他数据一起保存在 state 中。
 
 ## 怎么做到的
 
@@ -24,9 +24,9 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 
 `selfhost/server.mjs` 是启动器：在 127.0.0.1 的内部端口运行 Worker，对外端口只转发应用自己的请求。wrangler 本地运行时自带的调试接口（`/cdn-cgi/…`，可以不登录读写所有存储）一律不对外（路径解码、合并斜杠后再判断）。Worker 异常退出时自动重启。
 
-启动器按 `selfhost:prepare` 生成的配置选择运行方式。启用 Docker 时使用 Wrangler。以 `SANDBOX=off` 构建运行配置时，默认由 Miniflare 直接启动 workerd，省去开发代理和文件监听。两种方式都从 `ardelva.env` 读取应用配置，沿用 `DATA_DIR/state/v3` 下的 SQLite 和 R2 数据。HTTP 和 WebSocket 入口均拒绝外部请求传入 `MF-*` 内部控制头。
+启动器按 `selfhost:prepare` 生成的配置选择运行方式。启用 Docker 时默认使用 Wrangler。需要同时使用分析表与 Python 时，启动器设置 SELFHOST_SANDBOX_IMAGE 后可用 Miniflare，详见[组合部署步骤](../../docs/ardelva-knowledge-phase2.md#同时运行-python-和分析表)。以 `SANDBOX=off` 构建运行配置时，默认由 Miniflare 直接启动 workerd，省去开发代理和文件监听。两种方式都从 `ardelva.env` 读取应用配置，沿用 `DATA_DIR/state/v3` 下的 SQLite 和 R2 数据。HTTP 和 WebSocket 入口均拒绝外部请求传入 `MF-*` 内部控制头。
 
-**回退方式**　停止原实例，在启动器的进程环境中设置 `SELFHOST_RUNTIME=wrangler` 后重启。使用 systemd 时，可通过 `systemctl edit ardelva` 在 `[Service]` 下添加 `Environment=SELFHOST_RUNTIME=wrangler`，再执行 `systemctl restart ardelva`。此选项写入 `ardelva.env` 无效。两种方式不能同时打开同一数据目录。升级 Wrangler 或 Miniflare 时应一起核对版本并运行无沙盒的 `test:selfhost`，它会双向切换运行方式，验证历史对话、组织、附件和密钥可用。
+**回退方式**　Wrangler 不支持分析表，需要先关闭 ANALYTICAL_TABLES。停止原实例，在启动器的进程环境中设置 `SELFHOST_RUNTIME=wrangler` 后重启。使用 systemd 时，可通过 `systemctl edit ardelva` 在 `[Service]` 下添加 `Environment=SELFHOST_RUNTIME=wrangler`，再执行 `systemctl restart ardelva`。此选项写入 `ardelva.env` 无效。两种方式不能同时打开同一数据目录。升级 Wrangler 或 Miniflare 时应一起核对版本并运行无沙盒的 `test:selfhost`，它会双向切换运行方式，验证历史对话、组织、附件和密钥可用。
 
 服务器发出的请求（网页读取、HTTP 工具、自定义工具、MCP、模型服务、日历订阅、IMAP 等）默认只能访问公网，访问不了本机和内网地址，防止有人借助理或填写的地址读到本机的调试接口和内网服务（SSRF）。模型、搜索、MCP 部署在内网时，在 `ardelva.env` 的 `ALLOW_PRIVATE_HOSTS` 里列出这些主机（见 `ardelva.env.example`）。这个检查只看地址本身，不做 DNS 解析；条件允许时再在防火墙上限制 Worker 的出站。
 

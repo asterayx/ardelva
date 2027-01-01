@@ -8,3 +8,5 @@
 {"mode":"time","instant":"2025-07-01T09:00:00+08:00","zones":["Europe/London","Asia/Tokyo"]}
 {"mode":"budget","rows":[{"price":"55.50","quantity":3,"currency":"EUR"}]}
 ~~~
+
+世界遗产以 UNESCO World Heritage 表为准。按英文名、中文名、国家代码和入选年份查找，区分文化、自然与混合遗产。跨国遗产只有一个编号。列出标准 criteria、入选年份和原始链接。中译或坐标空缺时保持未知。Cultural Heritage 为独立的 Wikidata 选集，不代表名录全表。名录不等于开放公告，参观前另核时间及通行条件。

@@ -10,5 +10,7 @@
   "Q9141.json": "https://www.wikidata.org/wiki/Special:EntityData/Q9141.json",
   "Q243.json": "https://www.wikidata.org/wiki/Special:EntityData/Q243.json",
   "Q12501.json": "https://www.wikidata.org/wiki/Special:EntityData/Q12501.json",
-  "Q12512.json": "https://www.wikidata.org/wiki/Special:EntityData/Q12512.json"
+  "Q12512.json": "https://www.wikidata.org/wiki/Special:EntityData/Q12512.json",
+  "rights.json": "https://data.unesco.org/api/explore/v2.1/catalog/datasets/whc001",
+  "whc.json": "https://data.unesco.org/api/explore/v2.1/catalog/datasets/whc001/exports/json"
 }

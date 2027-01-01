@@ -5,7 +5,6 @@ from pathlib import Path
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 from tempfile import TemporaryFile
-from .classics import parts
 
 
 def geography(pkg, raw):
@@ -157,6 +156,8 @@ def markdown(source, poi):
 
 
 def guides(pkg, raw, writer):
+    from .classics import parts
+
     for lang in ("zh", "en"):
         with bz2.open(raw / (lang + ".bz2")) as f:
             pages = ET.iterparse(f, events=("start", "end"))
@@ -209,6 +210,56 @@ def guides(pkg, raw, writer):
                     yield lang, title, seq, rev.findtext("{*}timestamp"), i, chunk, url
 
 
+def unesco(raw):
+    """Primary-keyed site list, independent of Wikidata property coverage."""
+    from html import unescape
+    import math
+
+    meta = json.loads((raw / "rights.json").read_text())["metas"]["default"]
+    if (
+        meta["license"] != "CC BY-SA 4.0"
+        or meta["license_url"].rstrip("/") != "https://creativecommons.org/licenses/by-sa/4.0"
+    ):
+        raise ValueError("review UNESCO terms")
+    sites = json.loads((raw / "whc.json").read_text())
+
+    def plain(value):
+        return unescape(re.sub(r"<[^>]+>", "", value or "")).strip()
+
+    seen = set()
+    for row in sites:
+        code = row["id_no"]
+        if not code.isdecimal() or code in seen or row["category"] not in ("Cultural", "Mixed", "Natural"):
+            raise ValueError("invalid or duplicate World Heritage record")
+        seen.add(code)
+        point = row["geo_point_2d"]
+        coords = []
+        for key, limit in (("lat", 90), ("lon", 180)):
+            if point is None:
+                coords.append(None)
+                continue
+            v = point[key]
+            if not math.isfinite(v) or abs(v) > limit:
+                raise ValueError("invalid coordinates")
+            coords.append(format(v, ".7f"))
+        yield (
+            code,
+            plain(row["name_en"]),
+            plain(row["name_zh"]),
+            row["category"],
+            row["date_inscribed"],
+            ", ".join(row["iso_codes"] or []),
+            ", ".join(row["states_names"] or []),
+            row["region"],
+            row["criteria_txt"],
+            *coords,
+            plain(row["short_description_en"]),
+            plain(row["short_description_zh"]),
+            meta["modified"],
+            "https://whc.unesco.org/en/list/" + code + "/",
+        )
+
+
 def convert(pkg, raw):
     with TemporaryFile(mode="w+", newline="") as f:
         pkg.table(
@@ -225,7 +276,15 @@ def convert(pkg, raw):
             indexes=[["title", "lang"], ["place"]],
         )
     pkg.table("Cultural Heritage", "entity name chinese description unesco_id revision:i url", heritage(raw))
+    pkg.table(
+        "World Heritage",
+        "unesco_id name chinese category inscribed:i countries states region criteria latitude:7 longitude:7 summary summary_zh modified url",
+        unesco(raw),
+        unique=["unesco_id"],
+        indexes=[["name"], ["chinese"], ["category", "inscribed"]],
+    )
     return (
         geography(pkg, raw)
+        + "\nUNESCO World Heritage Centre, World Heritage List (WHC001), https://data.unesco.org/explore/dataset/whc001/ · CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ · selected metadata and bilingual summaries, markup stripped and coordinates rounded. No images or endorsement. Adapted fields under the same license."
         + "\nWikivoyage contributors, revision links and attribution in Guides and Places of Interest. Selected articles converted to Markdown, templates simplified, listing extracts. CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ · https://en.wikivoyage.org/wiki/Wikivoyage:Copyleft\nWikidata contributors · CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/ · selected labels, descriptions and P757 identifiers."
     )

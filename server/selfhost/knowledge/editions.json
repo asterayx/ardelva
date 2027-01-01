@@ -146,7 +146,7 @@
   },
   "P08": {
     "category": "08",
-    "content_hash": "ab1f9727e6362eb9ac041dc271806e338d3d823c2ccf45567521b9c686a58c4a",
+    "content_hash": "82ae66b52aee7f5bd5c7ca4ee8e6e93471f7e99ab5a628400f72fb34d1280b94",
     "dependencies": [
       "analytical-tables",
       "company-skills",
@@ -157,16 +157,16 @@
     "id": "P08",
     "license": "CC BY-SA 4.0 (Kanseki Repository, Wikisource)",
     "name": "I Ching & Divination",
-    "package_bytes": 6800788,
+    "package_bytes": 7300201,
     "redistribution_status": "reviewed",
-    "retrieved_at": "2027-01-01T10:51:22.027056+00:00",
+    "retrieved_at": "2027-01-01T11:27:55.520419+00:00",
     "skills": [
       "Skills/p08-meihua/SKILL.md",
       "Skills/p08-yilin/SKILL.md",
       "Skills/p08-zhouyi/SKILL.md",
       "Skills/p08-najia/SKILL.md"
     ],
-    "source_revision": "ab1f9727e6362eb9ac041dc271806e338d3d823c2ccf45567521b9c686a58c4a",
+    "source_revision": "82ae66b52aee7f5bd5c7ca4ee8e6e93471f7e99ab5a628400f72fb34d1280b94",
     "source_url": "https://www.kanripo.org/"
   },
   "P09": {
@@ -199,7 +199,7 @@
   },
   "P10": {
     "category": "10",
-    "content_hash": "7a5a4f1be8aec8ef25857688f52fc9e73c257dd8bdef4b9e18187550aa946e2d",
+    "content_hash": "be5243f9bb3fa03b26cd59f5e393b67c4d372837c76fc0e99b2cb8508318d103",
     "dependencies": [
       "analytical-tables",
       "company-skills",
@@ -208,11 +208,11 @@
     "download": null,
     "format": "mixed",
     "id": "P10",
-    "license": "CC BY-SA 4.0 (Wikivoyage), CC BY 4.0 (GeoNames), CC0 (Wikidata)",
+    "license": "CC BY-SA 4.0 (Wikivoyage, UNESCO WHC001), CC BY 4.0 (GeoNames), CC0 (Wikidata)",
     "name": "Geography & Travel",
-    "package_bytes": 442707797,
+    "package_bytes": 444267573,
     "redistribution_status": "reviewed",
-    "retrieved_at": "2027-01-01T10:54:52.856144+00:00",
+    "retrieved_at": "2027-01-01T11:19:34.599852+00:00",
     "skills": [
       "Skills/p10-heritage/SKILL.md",
       "Skills/p10-culture/SKILL.md",
@@ -222,7 +222,7 @@
       "Skills/p10-budget/SKILL.md",
       "Skills/p10-journal/SKILL.md"
     ],
-    "source_revision": "7a5a4f1be8aec8ef25857688f52fc9e73c257dd8bdef4b9e18187550aa946e2d",
+    "source_revision": "be5243f9bb3fa03b26cd59f5e393b67c4d372837c76fc0e99b2cb8508318d103",
     "source_url": "https://www.wikivoyage.org/"
   },
   "P11": {

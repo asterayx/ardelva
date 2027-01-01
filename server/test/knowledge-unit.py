@@ -66,6 +66,64 @@ class KnowledgePackage(unittest.TestCase):
                 self.assertEqual(Path(name).name, name)
                 self.assertTrue(url.startswith("https://"))
 
+    def test_private_editions(self):
+        from personal.P08.editions import assets, prepare, scans
+
+        books = list(scans())
+        self.assertEqual(len({b[0] for b in books}), 20)
+        self.assertEqual(sum(b[4] for b in books), 1977)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            name, *_ = next(assets("texts"))
+            (cache / name).write_bytes(b"changed")
+            for basis in [" ", "fixture"]:
+                with self.assertRaises(ValueError):
+                    prepare("texts", cache / "review", basis, cache)
+                self.assertFalse((cache / "review").exists())
+
+    def test_world_heritage(self):
+        from personal.travel import unesco
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            meta = dict(
+                license="CC BY-SA 4.0",
+                modified="2026-12-27",
+                license_url="https://creativecommons.org/licenses/by-sa/4.0/",
+            )
+
+            def rights():
+                (path / "rights.json").write_text(json.dumps(dict(metas=dict(default=meta))))
+
+            rights()
+            site = dict(
+                id_no="438",
+                name_en="Wall",
+                name_zh=None,
+                category="Cultural",
+                geo_point_2d=None,
+                date_inscribed=1987,
+                iso_codes=["CN"],
+                states_names=["China"],
+                region="Asia",
+                criteria_txt="(i)",
+                short_description_en="<b>A</b> &amp; B",
+                short_description_zh=None,
+            )
+            data = path / "whc.json"
+            data.write_text(json.dumps([site]))
+            (row,) = unesco(path)
+            self.assertEqual(row[9:12], (None, None, "A & B"))
+            for invalid in [[site, site], [dict(site, geo_point_2d={"lat": -91, "lon": 10})]]:
+                data.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    list(unesco(path))
+            data.write_text(json.dumps([site]))
+            meta["license"] = "changed"
+            rights()
+            with self.assertRaises(ValueError):
+                list(unesco(path))
+
     def test_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
