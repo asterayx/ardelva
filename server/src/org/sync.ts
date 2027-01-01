@@ -1,4 +1,4 @@
-import type { OrgRole } from "./model";
+import { COMMUNITY_NAME, KNOWLEDGE_ID, type OrgRole } from "./model";
 
 export type Change =
   | { kind: "member"; userId: string; role: OrgRole | null }
@@ -41,7 +41,7 @@ export function applyChanges(sql: SqlStorage, orgId: string, changes: Pending[])
         else sql.exec("DELETE FROM invites WHERE email = ? AND org_id = ? AND invite_id = ?", c.email, orgId, c.inviteId);
         break;
       case "name":
-        sql.exec("UPDATE orgs SET name = ? WHERE id = ?", c.name, orgId);
+        sql.exec("UPDATE orgs SET name = ? WHERE id = ?", orgId === KNOWLEDGE_ID ? COMMUNITY_NAME : c.name, orgId);
         break;
     }
     version = row.seq;
