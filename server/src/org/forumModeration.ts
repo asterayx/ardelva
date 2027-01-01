@@ -60,7 +60,7 @@ export class ForumModeration {
     return rows.map(row=>({...row,moderate: !this.readOnly && (this.admin || !!row.moderate)}));
   }
 
-  private requireModerator(board: string) {
+  requireModerator(board: string) {
     check(!this.readOnly && (this.admin || this.db.exec(
       "SELECT 1 FROM forum_moderators WHERE board=? AND author=?",board,this.author).toArray().length),
       "需要该版块的管理权限",403);

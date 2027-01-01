@@ -1,3 +1,4 @@
+import { forumAPI } from "../lib/forum";
 import { copyDocument } from "./notes/documentCopy";
 import { post } from "../embed/bridge";
 import { useState } from "react";
@@ -90,6 +91,13 @@ export function TeamDocumentMenu(p:Props){
   });
   const extras:DocumentAction[]=[
     {label:t("讨论"),icon:MessageSquare,run:p.discussion},
+    ...(s.readOnlyKnowledge && !s.demoReader && !p.native && item.kind==="note" ? [{
+      label:t("在论坛讨论这篇资料"),icon:MessageSquare,run:()=>run(async()=>{
+        const settings=await forumAPI(org).settings(new AbortController().signal);
+        if (!settings.enabled || settings.readOnly || settings.knowledge?.space!==space) throw Error(t("论坛未开启"));
+        location.assign("/team/"+encodeURIComponent(org)+"/forum?article="+encodeURIComponent(item.id));
+      }),
+    }] : []),
     {label:t("协作记录"),icon:History,run:p.activity},
     ...(p.canManage?[{label:t("文档访问权限"),icon:Shield,run:p.access}]:[]),
     {label:t("文档属性"),icon:Hash,run:()=>run(async()=>{await fresh();p.details()})},

@@ -1,5 +1,5 @@
 import { api } from "./api";
-import type { ForumSettings, ForumPage, ForumDetail, ForumAction, ForumNotifications, ForumQueue } from "../../src/org/forumTypes";
+import type { ForumSettings, ForumPage, ForumDetail, ForumAction, ForumNotifications, ForumQueue, ForumFeatures } from "../../src/org/forumTypes";
 
 export type { ForumSettings, ForumPage, ForumDetail, ForumTopic, ForumReply, ForumBoard } from "../../src/org/forumTypes";
 
@@ -42,6 +42,14 @@ export function forumAPI(org: string) {
       api<ForumPage>("GET", path + "/topics" + forumSearch(query,cursor), undefined, {signal}),
     detail: (id: string, cursor: string, signal: AbortSignal) =>
       api<ForumDetail>("GET", topic(id) + forumSearch(undefined,cursor), undefined, {signal}),
+    org,
+    license: ({topic,reply,version}:Target,licensed:boolean) =>
+      api<Changed>("PUT",path+"/topics/"+encodeURIComponent(topic)+"/license",{reply,version,licensed}),
+    nominate: (target:Target,title:string,body:string)=>api<Saved>("POST",path+"/features",{...target,title,body}),
+    features: (board:string,cursor:string,signal:AbortSignal)=>
+      api<ForumFeatures>("GET",path+"/features"+forumSearch({board},cursor),undefined,{signal}),
+    reviewFeature: (id:string,action:"publish"|"reject"|"withdraw",reason:string)=>
+      api<Changed>("PUT",path+"/features/"+encodeURIComponent(id),{action,reason}),
     follow: (id:string, following:boolean) => api<Changed>("PUT",topic(id)+"/follow",{following}),
     report: (target:Target,reason:string) => api<Changed>("POST",path+"/reports",{...target,reason}),
     moderate: (target:Target,action:ForumAction,reason:string) =>
@@ -55,10 +63,10 @@ export function forumAPI(org: string) {
     alerts: (cursor:string,signal:AbortSignal) =>
       api<ForumNotifications>("GET",path+"/notifications"+forumSearch({},cursor),undefined,{signal}),
     read: (id?:string) => api<Changed>("PUT",path+"/notifications",id ? {id} : {all:true}),
-    create: (board: string, title: string, body: string, requestId: string) =>
-      api<Saved>("POST", path + "/topics", {board,title,body,requestId}),
-    reply: (id: string, body: string, requestId: string, quote?: string) =>
-      api<Saved>("POST", topic(id) + "/replies", {body,quote,requestId}),
+    create: (board: string, title: string, body: string, requestId: string, reference?:string) =>
+      api<Saved>("POST", path + "/topics", {board,title,body,requestId,reference}),
+    reply: (id: string, body: string, requestId: string, quote?: string, reference?:string) =>
+      api<Saved>("POST", topic(id) + "/replies", {body,quote,requestId,reference}),
     accept: (id: string, reply: string | null) =>
       api<Changed>("PUT", topic(id) + "/accept", {reply}),
     editTopic: (id: string, version: number, title: string, body: string) =>

@@ -11,8 +11,11 @@ import { seedKnowledge } from "../src/org/knowledgeOrg";
 import { Spaces } from "../src/org/spaces";
 import { fakeSql } from "./memory-helpers";
 import { Membership } from "../src/org/membership";
+import { initKnowledge } from "../src/org/knowledgeIndex";
+import { candidates } from "../src/org/knowledge";
+import { visibleTurns } from "../src/org/historyAccess";
 import { Forum } from "../src/org/forum";
-import type { ForumDetail, ForumPage, ForumSettings, ForumQueue, ForumNotifications } from "../src/org/forumTypes";
+import type { ForumDetail, ForumPage, ForumSettings, ForumQueue, ForumNotifications, ForumFeatures } from "../src/org/forumTypes";
 import { communityRoles, emptyOrgConfig, KNOWLEDGE_ID, type OrgOverlay } from "../src/org/model";
 import { emptyConfig, type Env } from "../src/types";
 
@@ -277,11 +280,13 @@ function forumFixture(org = KNOWLEDGE_ID) {
     INSERT INTO members VALUES('owner-private','owner','active',1),('admin-private','admin','active',1),
       ('alice@example.org','member','active',1),('bob-private','member','active',1),('sample','member','sample',1);`);
   const audit: string[] = [];
+  const config = {space:"",spaces:undefined as Spaces|undefined,publisher:"owner-private"};
   const as = (actor: string, readOnly = false) => <T = {id:string}>(method: string, path: string, body: unknown = {}) => {
     const [route, qs] = path.split("?");
     db.exec("BEGIN");
     try {
-      const out = new Forum(db, org, actor, readOnly, action => audit.push(action))
+      const out = new Forum(db, org, actor, readOnly, action => audit.push(action),config.spaces ?
+        {space:config.space,spaces:config.spaces,enabled:true,publish:actor===config.publisher} : undefined)
         .run(method,route.split("/"),new URLSearchParams(qs),body);
       db.exec("COMMIT");
       return out as T;
@@ -290,7 +295,7 @@ function forumFixture(org = KNOWLEDGE_ID) {
       throw e;
     }
   };
-  return {db,audit,as,owner:as("owner-private"),admin:as("admin-private"),alice:as("alice@example.org"),bob:as("bob-private")};
+  return {db,audit,as,config,owner:as("owner-private"),admin:as("admin-private"),alice:as("alice@example.org"),bob:as("bob-private")};
 }
 const forumTopic = {board:"qa",title:"测试指南",body:"What is SQLite?",requestId:"first-request"};
 
@@ -624,4 +629,164 @@ test("forum notifications are personal, deduplicated, paginated and respect foll
   owner("PUT","settings",{enabled:false});
   assert.throws(notices,{status:404});
   assert.throws(()=>admin("GET","moderation?board=qa"),{status:404});
+});
+
+function forumLibrary() {
+  const f = forumFixture();
+  f.db.exec("ALTER TABLE members ADD COLUMN name TEXT");
+  f.db.exec("CREATE TABLE groups(id TEXT PRIMARY KEY); CREATE TABLE group_members(user_id TEXT,group_id TEXT)");
+  const spaces = new Spaces(f.db,()=>{},true);
+  initKnowledge(f.db);
+  seedKnowledge(f.db,spaces,"owner-private");
+  const space = f.db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").one().space;
+  f.config.space = space;
+  f.config.spaces = spaces;
+  const guide = f.db.exec<{id:string}>("SELECT id FROM space_items WHERE title='Ardelva Knowledge 使用指南'").one().id;
+  const queue = ()=>f.owner<ForumFeatures>("GET","features?board=qa").items;
+  return {...f,spaces,space,guide,queue};
+}
+
+test("forum references use the public space and current document ACL; missing or deleted items never retain cached metadata",()=>{
+  const {alice,admin,owner,db,space,guide} = forumLibrary();
+  assert.deepEqual(alice<ForumSettings>("GET","settings").knowledge,{space,publish:false});
+  assert.equal(admin<ForumSettings>("GET","settings").knowledge?.publish,false);
+  assert.equal(owner<ForumSettings>("GET","settings").knowledge?.publish,true);
+  assert.throws(()=>alice("POST","topics",{...forumTopic,reference:"no-such-item"}),{status:404});
+  const input = {...forumTopic,reference:guide};
+  const {id} = alice("POST","topics",input);
+  assert.deepEqual(alice("POST","topics",input),{id});
+  assert.throws(()=>alice("POST","topics",forumTopic),{status:409});
+  const detail = ()=>alice<ForumDetail>("GET","topics/"+id);
+  assert.equal(detail().topic.reference?.id,guide);
+  assert.equal(detail().topic.reference?.space,space);
+  db.exec("INSERT INTO document_access VALUES(?,1,0)",guide);
+  assert.equal(detail().topic.reference,null);
+  assert.equal(alice<ForumPage>("GET","topics").topics[0].reference,null);
+  assert.equal(JSON.stringify(detail()).includes(guide),false);
+  assert.throws(()=>alice("POST","topics/"+id+"/replies",{body:"link",requestId:"no-permission",reference:guide}),{status:404});
+  db.exec("DELETE FROM document_access WHERE item=?",guide);
+  db.exec("UPDATE space_items SET deleted=1 WHERE id=?",guide);
+  assert.equal(detail().topic.reference,null);
+});
+
+test("curation requires per-author version consent, current reviewer authority and a publisher; publication is atomic and version-stable",()=>{
+  const {alice,bob,admin,owner,queue,db,config,space,spaces,guide} = forumLibrary();
+  const topic = alice("POST","topics",forumTopic).id, path = "topics/"+topic;
+  const permit = {version:1,licensed:true};
+  const input = {topic,version:1,title:"SQLite",body:"edited answer"};
+  const publish = {action:"publish",reason:"approved"};
+  assert.throws(()=>bob("PUT",path+"/license",permit),{status:403});
+  assert.throws(()=>owner("POST","features",input),{status:403});
+  alice("PUT",path+"/license",permit);
+  assert.throws(()=>bob("POST","features",input),{status:403});
+  assert.throws(()=>owner("POST","features",{...input,title:"../guide"}),{status:400});
+  const stale = admin("POST","features",input).id;
+  assert.throws(()=>admin("POST","features",input),{status:409});
+  assert.throws(()=>admin("PUT","features/"+stale,publish),{status:403});
+  assert.throws(()=>bob("GET","features?board=qa"),{status:403});
+  assert.doesNotMatch(JSON.stringify(queue()),/owner-private|alice@example.org|admin-private|proposer|epoch/);
+  const entries = () => db.exec<{id:string;rev:number;deleted:number}>(
+    "SELECT id,rev,deleted FROM space_items WHERE space=? AND title LIKE '社区精选/%'",space).toArray();
+  assert.deepEqual(entries(),[]);
+  alice("PUT",path,{version:1,title:"Revised",body:"a correction"});
+  assert.equal(queue()[0].stale,true);
+  assert.equal(queue()[0].licensed,false);
+  assert.throws(()=>owner("PUT","features/"+stale,publish),{status:409});
+  owner("PUT","features/"+stale,{action:"reject",reason:"obsolete"});
+  assert.throws(()=>alice("PUT",path+"/license",permit),{status:409});
+  alice("PUT",path+"/license",{...permit,version:2});
+  const candidate = admin("POST","features",{...input,version:2}).id;
+  db.exec("UPDATE members SET role='member' WHERE user_id='admin-private'");
+  assert.throws(()=>owner("PUT","features/"+candidate,publish),{status:409});
+  db.exec("UPDATE members SET role='admin' WHERE user_id='admin-private'");
+  config.publisher = "";
+  assert.throws(()=>owner("PUT","features/"+candidate,publish),{status:403});
+  config.publisher = "owner-private";
+  db.exec(`CREATE TRIGGER fail_publication BEFORE UPDATE OF status ON forum_features
+    WHEN NEW.status='published' BEGIN SELECT RAISE(ABORT,'abort publication'); END`);
+  assert.throws(()=>owner("PUT","features/"+candidate,publish),/abort publication/);
+  assert.deepEqual(entries(),[]);
+  db.exec("DROP TRIGGER fail_publication");
+  owner("PUT","features/"+candidate,publish);
+  owner("PUT","features/"+candidate,publish);
+  config.publisher = "admin-private";
+  // Deployment status alone never confers the library owner's space ACL.
+  assert.equal(admin<ForumSettings>("GET","settings").knowledge?.publish,false);
+  assert.throws(()=>admin("PUT","features/"+candidate,{action:"withdraw",reason:"not allowed"}),{status:403});
+  config.publisher = "owner-private";
+  const item = entries()[0].id;
+  assert.deepEqual(entries(),[{id:item,rev:1,deleted:0}]);
+  assert.equal(queue()[0].indexed,false);
+  assert.equal(queue()[0].status,"published");
+  assert.equal(queue()[0].body,input.body);
+  assert.equal(queue()[0].title,input.title);
+  assert.equal(db.exec<{body:string}>("SELECT body FROM forum_features WHERE id=?",candidate).one().body,"");
+  assert.equal(queue()[0].entry?.id,item);
+  assert.equal(alice<ForumDetail>("GET",path).topic.feature?.id,item);
+  assert.ok(db.exec("SELECT 1 FROM team_index_jobs WHERE id=?",item).toArray().length);
+  assert.throws(()=>spaces.run("owner-private","POST",["spaces",space,"save",item],{rev:1,text:"manual edit",forumSource:topic}),{status:403});
+  alice("PUT",path,{version:2,title:"Revised again",body:"second correction"});
+  assert.equal(queue()[0].stale,true);
+  assert.equal(alice<ForumDetail>("GET",path).topic.canRevoke,true);
+  alice("PUT",path+"/license",{...permit,version:3});
+  const newer = admin("POST","features",{...input,version:3,body:"updated answer"}).id;
+  owner("PUT","features/"+newer,publish);
+  assert.deepEqual(entries(),[{id:item,rev:2,deleted:0}]);
+  assert.equal(queue().length,1);
+  assert.match(db.exec<{text:string}>("SELECT text FROM space_versions WHERE item=? AND rev=2",item).one().text,/updated answer/);
+  owner("PUT","features/"+newer,{action:"withdraw",reason:"outdated"});
+  assert.ok(entries()[0].deleted);
+  assert.ok(db.exec("SELECT 1 FROM space_items WHERE id=? AND deleted=0",guide).toArray().length);
+  assert.deepEqual(queue(),[]);
+  assert.throws(()=>spaces.run("owner-private","POST",["spaces",space,"restore",item],{rev:3}),{status:403});
+});
+
+test("takedown and revocation remove authorized answer copies from Spaces, lexical search, vectors and AI history in one commit",()=>{
+  const {alice,bob,owner,admin,spaces,db,queue,space,guide} = forumLibrary();
+  const topic = alice("POST","topics",forumTopic).id, path = "topics/"+topic;
+  const reply = bob("POST",path+"/replies",{body:"source reply",reference:guide,requestId:"forum-answer"}).id;
+  const input = {topic,reply,version:1,title:"MauveOcelot",body:"MauveOcelot field notes"};
+  const permit = {reply,version:1,licensed:true};
+  assert.equal(alice<ForumDetail>("GET",path).replies[0].reference?.id,guide);
+  assert.throws(()=>alice("PUT",path+"/license",permit),{status:403});
+  const publish = () => {
+    bob("PUT",path+"/license",permit);
+    const id = admin("POST","features",input).id;
+    owner("PUT","features/"+id,{action:"publish",reason:"approved"});
+    return queue()[0].entry!.id;
+  };
+  const search = ()=>candidates(db,[space],"MauveOcelot").docs.map(d=>d.id);
+  const history = (item:string)=>visibleTurns(db,[[[item,space,1]]],[space],[])[0];
+  assert.deepEqual(queue(),[]);
+  const item = publish();
+  assert.equal(alice<ForumDetail>("GET",path).replies[0].feature?.id,item);
+  assert.ok(search().includes(item));
+  assert.ok(history(item));
+  db.exec("UPDATE team_index_state SET signature='test'");
+  db.exec("UPDATE team_passages SET signature='test',vector=X'00000000' WHERE id=?",item);
+  db.exec("DELETE FROM team_index_jobs WHERE id=?",item);
+  assert.equal(queue()[0].indexed,true);
+  const verify = (id:string)=>{
+    assert.deepEqual(queue(),[]);
+    assert.equal(history(id),false);
+    assert.ok(!search().includes(id));
+    assert.throws(()=>spaces.run("alice@example.org","GET",["spaces",space,"detail",id],{}),{status:404});
+    assert.equal(db.exec("SELECT 1 FROM team_passages WHERE id=?",id).toArray().length,0);
+    assert.equal(db.exec("SELECT 1 FROM space_items WHERE id=? AND deleted=0",guide).toArray().length,1);
+  };
+  bob("PUT",path+"/license",{...permit,licensed:false});
+  verify(item);
+  const again = publish();
+  assert.notEqual(again,item);
+  assert.ok(search().includes(again));
+  const hide = {topic,action:"hide",reason:"remove the entire thread"};
+  admin("PUT","moderation",hide);
+  verify(again);
+  const caseId = admin<ForumQueue>("GET","moderation?board=qa").cases[0].id;
+  admin("PUT","moderation",{...hide,caseId,action:"restore"});
+  const after = alice<ForumDetail>("GET",path).replies[0];
+  assert.equal(after.licensed,false);
+  assert.equal(after.feature,undefined);
+  assert.throws(()=>admin("POST","features",input),{status:403});
+  verify(again);
 });

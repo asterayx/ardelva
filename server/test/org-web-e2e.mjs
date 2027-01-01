@@ -430,6 +430,10 @@ try {
   await member.getByText("复制全文",{exact:true}).waitFor();
   assert.equal(await member.getByText("导出 PDF",{exact:true}).count(),0);
   assert.equal(await member.getByText("置顶",{exact:true}).count(),0);
+  await member.getByText("在论坛讨论这篇资料",{exact:true}).click();
+  await prompt.getByLabel("关联公共库文档（可选）").waitFor();
+  const guideURL=await prompt.getByLabel("关联公共库文档（可选）").inputValue();
+  assert.equal(new URL(guideURL).searchParams.get("org"),libraryId);
   // Community is on by default. Opening an ordinary organization keeps the
   // forum tab but drops the previous thread, search and access state.
   await member.setViewportSize({width:360,height:780});
@@ -443,6 +447,9 @@ try {
   assert.equal(await forumButton(member,"论坛设置").count(),0);
   const topicTitle = "如何核对区域索引？";
   await prompt.getByLabel("主题标题").fill(topicTitle);
+  await prompt.getByLabel("关联公共库文档（可选）").fill("https://other.invalid/spaces?item=unknown");
+  assert.ok(await forumButton(prompt,"发布主题").isDisabled());
+  await prompt.getByLabel("关联公共库文档（可选）").fill(guideURL);
   await prompt.getByLabel("讨论正文").fill("**举例** ![private](https://tracking.invalid/pixel)");
   await forumButton(prompt,"发布主题").click();
   const posts = p=>p.locator(".team-forum .forum-post");
@@ -450,6 +457,7 @@ try {
   assert.equal(await posts(member).locator("img").count(),0);
   await forumButton(member,"关注主题").click();
   await forumButton(member,"取消关注").waitFor();
+  await posts(member).getByRole("link",{name:/Ardelva Knowledge 使用指南/}).waitFor();
   const threadURL = member.url();
   await page.goto(threadURL);
   await forumButton(page,"回复主题").click();
@@ -496,6 +504,34 @@ try {
   await dialog.getByLabel("原因").fill("继续交流");
   await forumButton(dialog,"确认").click();
   await forumButton(page,"锁定主题").waitFor();
+  // The author authorizes a specific version. Only the deployment owner publishes.
+  await member.reload();
+  await forumButton(posts(member).first(),"授权收录").click();
+  await forumButton(prompt,"授权收录").click();
+  await forumButton(posts(member).first(),"撤销授权").waitFor();
+  await page.reload();
+  await forumButton(posts(page).first(),"提名精选").click();
+  await dialog.getByLabel("精选标题").fill("索引核对指南");
+  await dialog.getByLabel("整理稿").fill("先核对索引任务队列和失败记录。");
+  await forumButton(dialog,"提交审核").click();
+  await dialog.waitFor({state:"hidden"});
+  await page.getByRole("link",{name:"返回讨论"}).click();
+  await forumButton(page,"精选审核").click();
+  await dialog.getByText("索引核对指南",{exact:true}).waitFor();
+  await forumButton(dialog,"发布到知识库").click();
+  const publication=page.getByRole("dialog",{name:"发布到知识库"});
+  await publication.getByLabel("原因").fill("已确认来源和作者授权");
+  await forumButton(publication,"确认").click();
+  await forumButton(dialog,"撤回精选").waitFor();
+  await page.keyboard.press("Escape");
+  await member.reload();
+  const feature=posts(member).first().getByRole("link",{name:/索引核对指南/});
+  await feature.waitFor();
+  assert.equal(await forumButton(member,"精选审核").count(),0);
+  await forumButton(posts(member).first(),"撤销授权").click();
+  await forumButton(prompt,"撤销授权").click();
+  await forumButton(posts(member).first(),"授权收录").waitFor();
+  assert.equal(await feature.count(),0);
   await mobileTabs.getByRole("button",{name:"通讯录"}).click();
   await member.locator(".team-contacts").waitFor();
   const teamSwitch = page.locator(".team-side").getByLabel("选择组织");

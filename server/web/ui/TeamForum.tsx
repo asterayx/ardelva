@@ -11,6 +11,7 @@ import { TeamMarkdown } from "./TeamMarkdown";
 import { TeamTabs, TeamTitle, teamPath, type TeamScope } from "./TeamNavigation";
 import { boardName, useAction, type Scope } from "./forumActions";
 import { ForumInbox, ForumReview, PostActions } from "./ForumModeration";
+import { Features, FeatureActions } from "./ForumFeatures";
 import "./forum.css";
 
 const filters = [
@@ -66,8 +67,17 @@ function ForumAdmin({api,settings,checkAccess,updated,close}: Scope & {
   </>;
 }
 
+function article(link:string,org:string,space:string) {
+  try {
+    const url = new URL(link.trim(),location.origin);
+    if (url.origin!==location.origin || url.pathname!=="/spaces" ||
+        url.searchParams.get("org")!==org || url.searchParams.get("space")!==space) return null;
+    return url.searchParams.get("item") || null;
+  } catch {return null;}
+}
+
 type Draft =
-  | { kind:"new"; board:string }
+  | { kind:"new"; board:string; link?:string }
   | { kind:"reply"; topic:ForumTopic; quote?:ForumReply }
   | { kind:"edit"; topic:ForumTopic; reply?:ForumReply };
 
@@ -82,12 +92,14 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
   const [board,setBoard] = useState(draft.kind === "new"
     ? settings.boards.find(b=>b.id===draft.board)?.id ?? settings.boards[0].id : draft.topic.board);
   const [requestId] = useState(newID);
+  const [link,setLink] = useState(draft.kind==="new" ? draft.link ?? "" : "");
+  const reference = settings.knowledge && link.trim() ? article(link,api.org,settings.knowledge.space) : undefined;
   const {busy,error,run} = useAction(checkAccess);
-  const cancel = useDraftClose(body !== initial || title !== (editing?.topic.title ?? ""),busy,close);
+  const cancel = useDraftClose(!!link.trim() || body !== initial || title !== (editing?.topic.title ?? ""),busy,close);
   const heading = draft.kind === "new" ? t("发起讨论") : editing ? (isTopic ? t("编辑主题") : t("编辑回复")) : t("回复主题");
   const submit = () => {
-    if (draft.kind === "new") void run(()=>api.create(board,title,body,requestId),r=>saved(r.id));
-    else if (draft.kind === "reply") void run(()=>api.reply(draft.topic.id,body,requestId,draft.quote?.id),()=>saved());
+    if (draft.kind === "new") void run(()=>api.create(board,title,body,requestId,reference || undefined),r=>saved(r.id));
+    else if (draft.kind === "reply") void run(()=>api.reply(draft.topic.id,body,requestId,draft.quote?.id,reference || undefined),()=>saved());
     else if (draft.reply) {
       const reply = draft.reply;
       void run(()=>api.editReply(draft.topic.id,reply.id,reply.version,body),()=>saved());
@@ -95,7 +107,7 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
   };
   return <Modal title={heading} onClose={cancel} actions={<>
     <button className="btn ghost" onClick={cancel} disabled={busy}>{t("取消")}</button>
-    <button className="btn primary" disabled={busy || (draft.kind === "new" && settings.boards.some(b=>b.id===board && b.mutedUntil>Date.now())) || !body.trim() || !!isTopic && !title.trim()} onClick={submit}>
+    <button className="btn primary" disabled={busy || reference===null || (draft.kind === "new" && settings.boards.some(b=>b.id===board && b.mutedUntil>Date.now())) || !body.trim() || !!isTopic && !title.trim()} onClick={submit}>
       {editing ? t("保存") : isTopic ? t("发布主题") : t("发布回复")}
     </button>
   </>}>
@@ -111,6 +123,11 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
     <label className="field">{t("讨论正文")}
       <textarea rows={7} className="textarea" value={body} maxLength={8000} onChange={e=>setBody(e.target.value)} disabled={busy} />
     </label>
+    {settings.knowledge && !editing && <label className="field">{t("关联公共库文档（可选）")}
+      <input className="input" placeholder={t("粘贴本组织的公共库文档链接")} value={link} maxLength={2048}
+        disabled={busy} onChange={e=>setLink(e.target.value)}/>
+      {reference===null && <span className="error-text">{t("请使用本组织的公共库文档链接")}</span>}
+    </label>}
     <p className="hint">{t("仅本组织成员可见。支持 Markdown 文本，请勿发布密钥或私人信息。")}</p>
     {editing && editing.topic.accepted && (!editing.reply || editing.topic.accepted === editing.reply.id) &&
       <p className="hint">{t("修改问题或已采纳的回答后，需要重新采纳。")}</p>}
@@ -192,6 +209,7 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
         </button>
         <PostActions {...controls} />
       </div>}
+      <FeatureActions {...controls} orgId={api.org} key={topic.version}/>
       {topic.mine && writable && <button className="btn sm ghost" onClick={()=>edit({kind:"edit",topic})}>{t("编辑主题")}</button>}
     </article>
     <h3>{t("{n} 条回复",{n:topic.replies})}</h3>
@@ -205,6 +223,7 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
         </div>
         {reply.quotePreview && <blockquote className="forum-quote">{reply.quotePreview}</blockquote>}
         <div className="md"><TeamMarkdown forum text={reply.body} /></div>
+        <FeatureActions {...controls} reply={reply} orgId={api.org} key={reply.version}/>
         {!settings.readOnly && <PostActions {...controls} reply={reply} />}
         {writable && <div className="forum-actions">
           <button className="btn sm ghost" onClick={()=>edit({kind:"reply",topic,quote:reply})}><Quote size={14}/>{t("引用回复")}</button>
@@ -222,7 +241,13 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
 function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; topicId?:string; query:ForumQuery}) {
   const {api,settings,checkAccess} = scope;
   const [,navigate] = useLocation();
-  const [draft,setDraft] = useState<Draft | null>(null);
+  const search = useSearch();
+  const [draft,setDraft] = useState<Draft | null>(()=>{
+    const ref=new URLSearchParams(search).get("article");
+    if (topicId || !settings.knowledge || settings.readOnly || !ref || ref.length>128) return null;
+    const link=new URL("/spaces?"+new URLSearchParams({org:orgId,space:settings.knowledge.space,item:ref}),location.origin);
+    return {kind:"new",board:query.board,link:link.href};
+  });
   const [page,setPage] = useState<ForumPage | ForumDetail>();
   const [error,setError] = useState("");
   const [history,setHistory] = useState([""]);
@@ -270,6 +295,7 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
     </div>
     {!topicId && !settings.readOnly && <div className="forum-actions">
       <ForumInbox {...scope} root={root} />
+      <Features {...scope} orgId={orgId} refresh={reload}/>
       {settings.boards.some(b=>b.moderate) && <ForumReview {...scope} refresh={reload}/>}
     </div>}
     {!topicId && <ForumList orgId={orgId} settings={settings} query={query} page={page && "topics" in page ? page : undefined} />}

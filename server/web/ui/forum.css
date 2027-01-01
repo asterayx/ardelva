@@ -38,3 +38,4 @@
   .forum-post { padding: 14px; }
   .team-forum h2 { font-size: var(--fs-2xl); }
 }
+.forum-source { white-space: pre-wrap; overflow-wrap: anywhere; }

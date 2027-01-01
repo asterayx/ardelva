@@ -7,8 +7,8 @@ import type { ForumAction, ForumNotifications, ForumQueue } from "../../src/org/
 import { Modal, errorText, formatTime, toast } from "./common";
 import { boardName, useAction, type Scope } from "./forumActions";
 
-type Task = {label:string; write:(reason:string,minutes:number)=>Promise<unknown>; mute?:boolean; after?:"report"|"hideTopic"};
-function Reason({task,close,done,checkAccess}:{task:Task;close:()=>void;done:()=>void;checkAccess:()=>void}) {
+export type Task = {label:string; write:(reason:string,minutes:number)=>Promise<unknown>; mute?:boolean; after?:"report"|"hideTopic"};
+export function Reason({task,close,done,checkAccess}:{task:Task;close:()=>void;done:()=>void;checkAccess:()=>void}) {
   const {busy,error,run}=useAction(checkAccess);
   const [reason,setReason]=useState("");
   const [minutes,setMinutes]=useState(60);
@@ -54,7 +54,7 @@ export function PostActions({api,topic,reply,board,refresh,checkAccess}:Scope & 
   </div>;
 }
 
-function usePage<T>(fetch:(cursor:string,signal:AbortSignal)=>Promise<T>) {
+export function usePage<T>(fetch:(cursor:string,signal:AbortSignal)=>Promise<T>) {
   const [data,setData]=useState<T>();
   const [error,setError]=useState("");
   const [trail,setTrail]=useState([""]);
