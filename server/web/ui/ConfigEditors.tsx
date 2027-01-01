@@ -302,9 +302,9 @@ function defaultPresets(role:Role,installed:DefaultRecord["installed"]) {
     for (const s of [...local,...servicePresets[role]]) {
       if (!defaultKinds[role].includes(s.kind)) continue;
       const draft:DefaultDraft={kind:s.kind,name:s.name,model:s.model||undefined,baseURL:s.baseURL||undefined};
-      if (role==="speech") {draft.language=s.language||undefined;draft.realtime=s.realtime;}
+      if (role==="speech") {draft.language=s.language||undefined;draft.realtime=s.realtime??undefined;}
       if (role==="embedding") draft.dimensions=s.dimensions??undefined;
-      if (role==="embedding"||role==="rerank") draft.qwenTemplate=s.qwenTemplate;
+      if (role==="embedding"||role==="rerank") draft.qwenTemplate=s.qwenTemplate??undefined;
       if (role==="tts") draft.voice=s.voice||undefined;
       choices.push({label:label(s.name,s.model,local.includes(s)),draft});
     }
