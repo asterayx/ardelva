@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { database, storage, bucket } from "./storage.mjs";
 import { forward } from "./objects.mjs";
 
+import { alarmOptions } from "./options.mjs";
+
 const idleMs = 5 * 60_000;
 
 // One writer for the entire installation. SQLite's process lock is released
@@ -146,10 +148,11 @@ function runtime(dir,env,classes,catalog,lock) {
         .run(retry,retry,id);
     } finally { firing.delete(id); }
   }
+  const { concurrency, interval } = alarmOptions(env);
   const due = catalog.prepare("SELECT id FROM objects WHERE due<=? AND running=0 ORDER BY due LIMIT ?");
   const ticker = setInterval(()=>{
-    for (const {id} of due.all(Date.now(),Math.max(0,8-firing.size))) void deliver(id);
-  },200);
+    for (const {id} of due.all(Date.now(),Math.max(0,concurrency-firing.size))) void deliver(id);
+  },interval);
   const gc = setInterval(()=>{
     for (const [id,entry] of live) {
       if (entry.busy || entry.sockets.size || Date.now()-entry.last<idleMs) continue;

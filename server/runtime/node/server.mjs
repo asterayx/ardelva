@@ -1,5 +1,7 @@
 import { createServerAdmin } from "../../src/serverAdmin.ts";
 import { defaultControl } from "../../src/defaultControl.ts";
+import { createTelemetry } from "./telemetry.mjs";
+import { applyInferenceGateway } from "./options.mjs";
 import { serverDefaults } from "../../src/serverDefaults.ts";
 import http from "node:http";
 import { Readable } from "node:stream";
@@ -26,6 +28,8 @@ import { sandboxBinding } from "./sandbox/client.mjs";
 process.umask(0o077);
 const data = resolve(process.env.DATA_DIR || "./data");
 const config = parseEnv(readFileSync(process.env.ENV_FILE || join(data,"ardelva.env"),"utf8"));
+applyInferenceGateway(config);
+const telemetry = createTelemetry(config);
 const env = {
   DEFAULT_SEARCH_MCP:"off", PERSONAL_STORAGE:"sync", ORG_CREATE:config.DEFAULT_ORG?"off":"allowlist", ORG_CREATORS:"owner",
   ORG_SERVICE_MODE:"separate", ALLOW_PUBLIC_LINKS:"0",
@@ -118,6 +122,8 @@ async function route(req,signal) {
     }));
   }
   const request = forward(url,{method:req.method,headers,body,signal});
+  if (path==="/telemetry" || path.startsWith("/telemetry/"))
+    return telemetry(request,env,gateway);
   if (!/^\/(?:api|auth|l|b)(\/|$)|^\/\.well-known\/caldav$/.test(url.pathname))
     return env.ASSETS.fetch(request);
   try {
