@@ -4,7 +4,7 @@
 import { isDemoVisitor } from "./demoRead";
 import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../platform/objects";
 import type { Env } from "../types";
 import type { OrgRole, OrgSummary, PendingInvite } from "./model";
 import { call, normEmail, orgStub, randomId } from "./stubs";

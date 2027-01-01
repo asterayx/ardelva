@@ -1,0 +1,25 @@
+name: ardelva-node
+services:
+  app:
+    image: ${ARDELVA_IMAGE:?set ARDELVA_IMAGE to the release image}
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    ports:
+      - "127.0.0.1:${ARDELVA_PORT:-8787}:8787"
+    volumes:
+      - data:/data
+      - type: bind
+        source: ./private/ardelva.env
+        target: /config/ardelva.env
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 35s
+volumes:
+  data:

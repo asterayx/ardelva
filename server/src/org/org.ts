@@ -48,7 +48,7 @@ import { SpaceError, type Form } from "./spaceTables";
 // 内部请求（/internal/…）来自 Directory 和 UserAgent。
 import { DirectoryQueue, flushNotifications } from "./sync";
 import { recordUsage } from "./usage";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "../platform/objects";
 import type { Env, Provider, UserConfig } from "../types";
 import { emptyConfig } from "../types";
 import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from "../configsync";

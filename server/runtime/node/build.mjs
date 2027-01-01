@@ -1,0 +1,32 @@
+import { build } from "esbuild";
+import { resolve } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
+
+// Never include stale code or assets from an earlier release.
+rmSync("dist/vps", { recursive: true, force: true });
+
+// Keep the two platform ports explicit. No require hooks or global Web API patches.
+const { metafile } = await build({
+  entryPoints: ["runtime/node/server.mjs"], bundle: true, platform: "node",
+  target: "node24", format: "esm", splitting: true, outdir: "dist/vps",
+  outExtension: { ".js": ".mjs" }, metafile: true, minify: true,
+  banner: { js: 'import {createRequire as makeRequire} from "node:module";const require=makeRequire(import.meta.url);' },
+  plugins: [{
+    name: "node-platform",
+    setup(builder) {
+      builder.onResolve({filter: /\/platform\/(objects|network)$/}, ({path,resolveDir}) => {
+        for (const name of ["objects","network"]) {
+          if (resolve(resolveDir,path) === resolve("src/platform",name))
+            return {path:resolve("runtime/node",name+".mjs")};
+        }
+      });
+      builder.onLoad({filter:/opus\.wasm$/}, ({path}) => ({
+        contents:'export default new WebAssembly.Module(Buffer.from("'+readFileSync(path,"base64")+'","base64"))'
+      }));
+    }
+  }]
+});
+for (const file of Object.keys(metafile.inputs)) {
+  if (/node_modules\/(?:workerd|wrangler|miniflare|@cloudflare)\//.test(file))
+    throw Error("Unexpected Worker dependency: " + file);
+}

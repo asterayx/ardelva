@@ -3,8 +3,7 @@
 // 第二轮：私有化部署的默认组织（DEFAULT_ORG、DEFAULT_ORG_OWNER、ALLOWED_EMAIL_DOMAINS、ORG_CREATE）。
 // 用法：node test/org-e2e.mjs
 import http from "node:http";
-import { spawn } from "node:child_process";
-import { testWorkspace } from "./workspace.mjs";
+import { testWorkspace, spawnTestServer } from "./workspace.mjs";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
@@ -160,7 +159,7 @@ async function startServer(vars) {
     `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1", `ORG_INTERNAL_AI_URLS=http://127.0.0.1:${LLM_PORT}/v1`,
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`, ...vars,
   ].join("\n") + "\n");
-  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const dev = spawnTestServer(cwd, WORKER_PORT);
   const st = { dev, out: "" };
   dev.stdout.on("data", (d) => (st.out += d));
   dev.stderr.on("data", (d) => (st.out += d));

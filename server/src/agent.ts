@@ -34,8 +34,8 @@ import { Sites } from "./sites";
 import { isSiteKind } from "./siteContent";
 import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
-import { DurableObject } from "cloudflare:workers";
-import { connect } from "cloudflare:sockets";
+import { DurableObject, socketPair, upgrade } from "./platform/objects";
+import { connect, speechFetch } from "./platform/network";
 import { assertMailConnectAllowed, assertPublicResolvedHost, configureNetGuard } from "./netguard";
 import { checkOrigin } from "./originCheck";
 
@@ -80,7 +80,7 @@ import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjson
 import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
-import { assertPublicURL, safeFetch } from "./netguard";
+import { assertPublicURL } from "./netguard";
 import { extractPage, readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
@@ -3295,7 +3295,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private acceptSocket(req: Request, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
     const tags = [client, `s:${sid}`];
     if (isTestSession(sid)) {
@@ -3304,14 +3304,14 @@ export class UserAgent extends DurableObject<Env> {
       tags.push("expires:" + expiry);
     }
     this.ctx.acceptWebSocket(pair[1], tags);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   /// 实时语音识别（听写）：浏览器 ⇄ 识别服务的转发，见 speech-stream.ts。连接不休眠（转发期间对象一直在运行），结束就关
   private testSpeech = new Map<WebSocket,string>();
   private acceptSpeechStream(req: Request, url: URL, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
-    const pair = new WebSocketPair();
+    const pair = socketPair();
     const server = pair[1];
     server.accept();
     if (isTestSession(sid)) {
@@ -3332,7 +3332,7 @@ export class UserAgent extends DurableObject<Env> {
         const u = t.url.replace(/^ws/, "http");
         const headers = new Headers(t.headers);
         headers.set("upgrade", "websocket");
-        const resp = await safeFetch(u, { headers, redirect: "manual" });
+        const resp = await speechFetch(u, { headers, redirect: "manual" });
         const ws = resp.webSocket;
         if (!ws) { try { await resp.body?.cancel(); } catch { /* 忽略 */ } return { error: `HTTP ${resp.status}` }; }
         ws.accept();
@@ -3344,7 +3344,7 @@ export class UserAgent extends DurableObject<Env> {
       utteranceBytes: speechMaxUtteranceBytes(this.env.SPEECH_REALTIME_MAX_SEC),
       mode: speechRealtimeMode(this.env.SPEECH_REALTIME_MODE),
     });
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return upgrade(pair[0]);
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {

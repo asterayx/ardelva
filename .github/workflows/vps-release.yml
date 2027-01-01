@@ -1,0 +1,60 @@
+# Only installation releases. Never called by server, demo, or PR workflows.
+name: VPS container release
+on:
+  push:
+    tags: ['vps-v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  release:
+    if: github.event.created && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      TZ: Asia/Shanghai
+      ARDELVA_TEST_RUNTIME: node
+      ARDELVA_IMAGE: ardelva-vps:${{ github.ref_name }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run vps:build
+      - run: npm run vps:test
+      - run: npm run test:e2e
+      - run: npm run test:im
+      - run: docker build -t "$ARDELVA_IMAGE" -f runtime/node/Dockerfile .
+      - name: Exercise Compose and the packaged web client
+        run: |
+          if [[ "${{ matrix.arch }}" == amd64 ]]; then
+            export CHROMIUM_PATH="$(command -v google-chrome)"
+            test -x "$CHROMIUM_PATH"
+          fi
+          node runtime/node/test/container.mjs
+      - run: bash runtime/node/package.sh
+      - run: bash runtime/node/test/install.sh dist/release/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ardelva-${{ github.ref_name }}-${{ matrix.arch }}
+          path: server/dist/release/
+          if-no-files-found: error
+          compression-level: 0

@@ -1,0 +1,6 @@
+**
+!dist/
+dist/*
+!dist/vps/
+!dist/vps/**
+**/*.map
