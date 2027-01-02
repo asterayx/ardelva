@@ -1,3 +1,4 @@
+import { readLoop, type ReadTool } from "./llm/readLoop";
 import type { GatewayTiming } from "./probeGateway";
 import { completeAnswer } from "./llm/ending";
 // 不经过 Agent 循环的单次能力：翻译、快捷问答、语音识别、朗读。
@@ -240,16 +241,16 @@ export async function noteEdit(
   return JSON.stringify({ content: res.content, summary, failed: res.failed });
 }
 
-/// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
+/// 默认单次生成。企业空间可注入经授权的只读查询工具。
 export async function complete(
-  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "none" | "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
+  deps: AssistDeps, req: { system: string; readTool?: ReadTool; localSourcesOnly?:boolean; instruction?: string; user: string; label: string; effort?: "none" | "low" | "medium" | "high"; beforeSend?: () => Promise<void>; directLookup?: () => Promise<void>; providerId?: string;
     noStream?: boolean; responseFormat?: import("./llm/core").ResponseFormat;
     /// 模型的思考过程（有的模型先想再写，期间没有正文）：只用来报进度
     onReasoning?: (text: string) => void },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
-  const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
+  const client = llmClient(req.localSourcesOnly ? {...p,serverWebSearch:false} : p, await deps.secret(`provider.${p.id}`), req.label);
   const fastNoReasoning = req.effort === "none";
   // The existing short-budget retrieval path also runs without a browser session.
   // Keep its low fallback independent of whether the chat picker has been opened.
@@ -262,22 +263,33 @@ export async function complete(
   let started=false;
   const first=new AbortController();
   const timer=direct && p.stream ? setTimeout(()=>first.abort(),8000) : null;
-  const generate=(quick:boolean)=>completeAnswer(client, {
-    beforeSend: req.beforeSend ?? req.directLookup,
-    system: req.system, messages: [userMessage(req.user)], tools: [],
-    noStream: req.noStream,
-    responseFormat: req.responseFormat,
-    signal:quick && direct?AbortSignal.any([signal,first.signal]):signal,
-    effort:quick?"none":configured, thinkingTokenBudget:quick && direct?32:undefined,
-    onDelta: d => {
-      if(d.kind==="reasoning" && d.text) req.onReasoning?.(d.text);
-      if(d.kind==="text" && d.text && !(quick && first.signal.aborted)){
-        started=true;
-        clearTimeout(timer);
-        emit({delta:d.text});
-      }
-    },
-  }, req.instruction);
+  const generate=(quick:boolean)=>{
+    const options:import("./llm/core").CompleteOptions = {
+      beforeSend: req.beforeSend ?? req.directLookup,
+      system: req.system, messages: [userMessage(req.user)], tools: [],
+      noStream: req.noStream,
+      responseFormat: req.responseFormat,
+      signal:quick && direct?AbortSignal.any([signal,first.signal]):signal,
+      effort:quick?"none":configured, thinkingTokenBudget:quick && direct?32:undefined,
+      onDelta: d => {
+        if(d.kind==="reasoning" && d.text) req.onReasoning?.(d.text);
+        if(d.kind==="text" && d.text && !(quick && first.signal.aborted)){
+          started=true;
+          clearTimeout(timer);
+          emit({delta:d.text});
+        }
+      },
+    };
+    if (!req.readTool) return completeAnswer(client,options,req.instruction);
+    const tool=req.readTool;
+    return readLoop(client,p,options,{...tool,read:args=>{
+      // A tool step completed the first inference. Do not retry the whole
+      // conversation when a later model request times out.
+      started=true;
+      clearTimeout(timer);
+      return tool.read(args);
+    }},req.instruction);
+  };
   const r=await generate(tryQuick).finally(()=>clearTimeout(timer)).catch(async error=>{
     // Only the first, uncommitted fast attempt may be repeated. Revalidate
     // document revisions and authorization before sending any material again.

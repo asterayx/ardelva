@@ -687,7 +687,6 @@ export class Runner {
     const detected = provider.format==="openai"
       ? await detectEffort(provider,await this.h.secret("provider."+provider.id),false)
       : undefined;
-    const client = llmClient(provider, "");
     const maxSteps = effectiveMaxSteps(this.config.settings.maxSteps);
     const checkRoute = async (headers: Headers) => {
       const key = await this.h.secret("provider." + provider.id);
@@ -704,6 +703,7 @@ export class Runner {
     const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
     const selection=dailyPackScope(trigger,run.trigger);
     const publicQuery=selection && selection.mode!=="personal"?selection:undefined;
+    const client=llmClient(publicQuery ? {...provider,serverWebSearch:false} : provider, "");
     const deviceInput = this.deviceInputs.get(convId);
     const isUpload = (a: Attachment) => isChatUpload(a, this.h.userId());
     const uploads = new Set(deviceInput ? [] : this.store.conversationAttachments(convId).filter(isUpload).map(a => a.id));
@@ -1312,6 +1312,7 @@ export class Runner {
         text: r?.text ?? "工具调用已取消，未执行。",
         toolCallId: c.id, toolRequestId: r?.requestId, toolName: c.name, isError: r ? r.isError : true,
         createdTable: r?.createdTable,
+        ...(r?.companyEvidence ? {companyEvidence:true} : {}),
         files: !staged && r?.files?.length ? r.files : null,
         ...(r?.attachments?.length ? { attachments: r.attachments } : {}),
       });
@@ -1548,7 +1549,9 @@ export class Runner {
         resolveProvider: () => {
           const liveRun = this.currentRun(convId);
           const locked = liveRun?.modelRoute ? resumeModel(this.config, liveRun.modelRoute) : undefined;
-          const p = restricted(this.store.overlay()) ? (locked ?? this.currentProvider()) : (this.memoryProvider() ?? locked ?? this.currentProvider());
+          // A search authorized against the parent model must never be sent to a
+          // separately configured memory provider during exploration.
+          const p = restricted(this.store.overlay()) || names.has("company_search") ? (locked ?? this.currentProvider()) : (this.memoryProvider() ?? locked ?? this.currentProvider());
           if (!p || !p.model) return null;
           const snap = this.modelRoute(p);
           return {
@@ -2024,6 +2027,7 @@ export function finalOutputs(run: RunRecord, reply: string): OutputFile[] {
 
 /// 工具的输出 → 任务记录里的一条结果
 const toolRecord = (out: ToolOutput): ToolResultRecord => ({
+  ...(out.companyEvidence ? {companyEvidence:true} : {}),
   text: truncate(out.text), isError: !!out.isError, createdTable: out.createdTable, files: out.files ?? null,
   ...(out.attachments?.length ? { attachments: out.attachments } : {}),
 });

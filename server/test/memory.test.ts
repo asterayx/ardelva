@@ -1351,3 +1351,13 @@ test("编辑记忆拒绝与其他有效项重名，删除必须匹配确认时�
   assert.equal(h.svc.getMemory(b.id)?.content,"改到周五");
   assert.equal((await http(h,"DELETE",path+"?updated="+saved.updated)).status,200);
 });
+
+test("知识包预取和间接企业查询均从个人记忆上下文移除",()=>{
+  const personal=[msg("user","@个人库 我的笔记"),msg("assistant","private")];
+  assert.deepEqual(withoutCompanyTurns([
+    msg("user","@中国古典文学 查找诗词",{context:{source:"home",output:"answer"}}),
+    msg("assistant","pack material"),
+    msg("user","查询公司手册"),msg("assistant","indirect",{companyEvidence:true}),
+    ...personal,
+  ]),personal);
+});

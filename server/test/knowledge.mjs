@@ -470,7 +470,7 @@ try {
   const ledger=(await entries()).find(i=>i.title.endsWith("/SampleLedger"));
   assert.ok(ledger);
   const { checkAgent } = await import("./analytics-agent.mjs");
-  await checkAgent(managed, {
+  const previous = await checkAgent(managed, {
     org: org.id,
     space,
     id,
@@ -483,6 +483,16 @@ try {
     sandbox: Boolean(process.env.SELFHOST_SANDBOX_IMAGE),
   });
   await managed.api("POST", route + "/disable", { version, previous: version, enabled: 1 });
+  assert.ok(previous);
+  const headers = { authorization: "Bearer member", "content-type": "application/json" };
+  const history = await fetch(managed.base + "/api" + base + "knowledge-history", { headers });
+  assert.equal(history.status, 200);
+  assert.equal((await history.json()).turns.length, 0);
+  const resume = await fetch(managed.base + "/api" + base + "knowledge/" + space, {
+    method: "POST", headers, body: JSON.stringify({ scope: "current", text: "继续", previous }),
+  });
+  assert.equal(resume.status, 409);
+
   assert.ok(
     !(await entries()).some((item) => item.title.startsWith(root) || item.title.startsWith("Templates/P08/")),
   );

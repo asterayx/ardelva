@@ -6,6 +6,15 @@ import {setTimeout as wait} from "node:timers/promises";
 import {InternalError} from "../../src/org/stubs.ts";
 import {Org,storage} from "./runtime.mjs";
 const hooks=registerHooks({
+  // Match Workers' compiled module import without linking WASI in Node.
+  load(url, context, next) {
+    if (!url.endsWith("/@evan/opus/wasm/opus.wasm")) return next(url, context);
+    return {
+      shortCircuit: true, format: "module",
+      source: `import { readFileSync } from "node:fs";
+        export default new WebAssembly.Module(readFileSync(new URL(import.meta.url)));`,
+    };
+  },
   resolve(specifier,context,next){
     if(specifier==="cloudflare:sockets"||specifier==="cloudflare:workers"){
       return {shortCircuit:true,url:"data:text/javascript,export class DurableObject {} export function connect(){throw Error('no sockets')}"};
@@ -59,6 +68,7 @@ async function trial(mode,stream){
   const agent={
     env:{ORG_SINGLE:"on",DIRECTORY:{},ORG:{idFromName:id=>id,get:id=>{assert.equal(id,tenant);return stub}}},
     userId:"reader",caller:()=>({userId:"reader"}),ctx:{storage:userStore,waitUntil},
+    teamRoutes:UserAgent.prototype.teamRoutes,store:{configRev:()=>1,overlay:()=>null,personalConfig:()=>undefined},
     usageQueue:{enqueueTeam(){}},flushUsage:async()=>{},trError:t=>t
   };
   const request=async(action,payload)=>{

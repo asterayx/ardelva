@@ -51,7 +51,7 @@ for (const u of USERS) {
   const common = sp.find((s) => s.category === "common").id;
   for (const [q, title, space] of CASES) {
     const t0 = Date.now();
-    const r = await api(u, "POST", `/o/${O}/spaces/${common}/knowledge/${common}`, { text: q, scope: "all", rooms: [] });
+    const r = await api(u, "POST", `/o/${O}/spaces/${common}/knowledge/${common}`, { text: q, scope: "current", rooms: [] });
     const ms = Date.now() - t0;
     const src = r.data?.sources ?? [];
     const leak = src.filter((s) => !visible.has(s.room));

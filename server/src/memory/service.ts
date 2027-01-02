@@ -1,3 +1,4 @@
+import { dailyPackScope } from "../org/packScope";
 import { available, PERSONAL_DOCUMENT_VECTORS, vectorParts } from "../rag/budget";
 import { isChatUpload } from "../attach/keys";
 import { lazyService } from "../lazyService";
@@ -201,7 +202,8 @@ export function withoutCompanyTurns(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   let turn: ChatMessage[] = [];
   const flush = () => {
-    if (!turn.some((m) => COMPANY_KNOWLEDGE_TOOLS.has(m.toolName ?? "") || m.toolCalls?.some((c) => COMPANY_KNOWLEDGE_TOOLS.has(c.name)))) out.push(...turn);
+    const scope=turn[0]?.role==="user" ? dailyPackScope(turn[0],"user") : undefined;
+    if ((!scope || scope.mode==="personal") && !turn.some((m) => m.companyEvidence || COMPANY_KNOWLEDGE_TOOLS.has(m.toolName ?? "") || m.toolCalls?.some((c) => COMPANY_KNOWLEDGE_TOOLS.has(c.name)))) out.push(...turn);
     turn = [];
   };
   for (const m of messages) {
