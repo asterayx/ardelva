@@ -5,12 +5,18 @@ export interface ForumSettings {
   admin: boolean;
   readOnly: boolean;
   boards: ForumBoard[];
+  withdrawals?:boolean;
+  knowledge?: { space: string; publish: boolean };
 }
 interface ForumPost {
   id: string;
   body: string;
   author: string; // Organization-local pseudonym. Empty after the membership ends.
   mine: boolean;
+  licensed?: boolean;
+  canRevoke?: boolean;
+  reference?: ForumReference;
+  feature?: ForumReference;
   created: number;
   version: number;
 }
@@ -72,5 +78,27 @@ export interface ForumNotice {
 export interface ForumNotifications {
   items: ForumNotice[];
   unread: number;
+  next: string | null;
+}
+
+/** Unavailable links retain no title, body or document identifier. */
+export type ForumReference = { space: string; id: string; title: string } | null;
+export interface ForumFeature {
+  id: string;
+  topic: string;
+  reply: string | null;
+  version: number;
+  title: string;
+  body: string;
+  source: string;
+  stale: boolean;
+  licensed: boolean;
+  status: "pending" | "published";
+  entry?: ForumReference;
+  indexed: boolean;
+  created: number;
+}
+export interface ForumFeatures {
+  items: ForumFeature[];
   next: string | null;
 }

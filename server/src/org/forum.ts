@@ -2,14 +2,16 @@ import { buildTextQuery, indexTokens, sqlSubstringSuperset } from "../rag/textSe
 import { isAdmin, KNOWLEDGE_ID, type OrgRole } from "./model";
 import { check, short, SpaceError, type Form } from "./spaceError";
 import { randomId } from "./stubs";
+import { ForumKnowledge, type ForumLibrary } from "./forumKnowledge";
 import { ForumModeration, initModeration } from "./forumModeration";
 import type { ForumDetail, ForumPage, ForumReply, ForumSettings, ForumTopic } from "./forumTypes";
 
 const PAGE = 30;
-type Topic = Omit<ForumTopic, "mine" | "pinned" | "locked" | "following"> & {
+type PostFields = "mine" | "licensed" | "canRevoke" | "feature" | "reference";
+type Topic = Omit<ForumTopic, PostFields | "pinned" | "locked" | "following"> & {
   seq: number; pinned: number; locked: number; following: number;
 };
-type Reply = Omit<ForumReply, "mine" | "quotePreview"> & { seq: number; quotePreview: string | null };
+type Reply = Omit<ForumReply, PostFields | "quotePreview"> & { seq: number; quotePreview: string | null };
 type Member = { role: OrgRole; member_epoch: number };
 const titleOf = (input: unknown, max = 120) => {
   const s = short(input, max);
@@ -44,17 +46,26 @@ export class Forum {
   private readonly admin: boolean;
   private author = "";
   private fts = false;
+  private knowledge?: ForumKnowledge;
   constructor(
     private db: SqlStorage,
     private org: string,
     private actor: string,
     private readOnly: boolean,
     private audit: (action: string, target: string, detail: string) => void,
+    private library?: ForumLibrary,
+    private deploymentAdmin = false,
   ) {
     const member = db.exec<Member>("SELECT role,member_epoch FROM members WHERE user_id=? AND status='active'", actor).toArray()[0];
     check(member, "组织不存在", 404);
     this.member = member;
     this.admin = !readOnly && isAdmin(member.role);
+  }
+
+  // Organization administrators can still moderate posts. Managing the
+  // reserved Community itself also requires deployment ownership.
+  private get globalAdmin() {
+    return this.admin && (this.org !== KNOWLEDGE_ID || (this.member.role==="owner" && this.deploymentAdmin));
   }
 
   private value(key: string) {
@@ -100,6 +111,12 @@ export class Forum {
       this.db.exec("INSERT INTO kv(key,value) VALUES('forum.schema',?)", this.fts ? "fts1" : "scan1");
     }
     initModeration(this.db);
+    this.loadIdentity();
+  }
+
+  private loadIdentity() {
+    if (this.library) this.knowledge = new ForumKnowledge(this.db,this.org,this.actor,this.member.member_epoch,
+      this.admin,this.library,this.audit);
     this.author = this.db.exec<{id:string}>("SELECT id FROM forum_authors WHERE uid=? AND epoch=?",
       this.actor, this.member.member_epoch).toArray()[0]?.id ?? "";
   }
@@ -131,11 +148,14 @@ export class Forum {
 
   private settings(enabled: boolean): ForumSettings {
     const boards = enabled ? this.governance.boards() : [];
-    return { enabled, boards, admin: this.admin, readOnly: this.readOnly };
+    const knowledge = enabled ? this.knowledge?.settings() : undefined;
+    if (!enabled && !this.readOnly && this.library && this.value("forum.knowledge")) this.loadIdentity();
+    const withdrawals = !enabled && this.knowledge?.hasWithdrawals(this.author);
+    return { enabled, boards, admin: this.globalAdmin, readOnly: this.readOnly, ...(knowledge ? {knowledge} : {}), ...(withdrawals ? {withdrawals:true} : {}) };
   }
 
   private addBoard(data: Form) {
-    check(this.admin);
+    check(this.globalAdmin);
     const name = titleOf(data.name, 30);
     const boards = this.settings(true).boards;
     check(boards.length < 32, "版块数量已达上限", 409);
@@ -227,7 +247,9 @@ export class Forum {
     const rows = this.db.exec<Topic>(`${topics} WHERE ${where.join(" AND ")}
       ORDER BY p.pinned DESC,p.updated DESC,p.id DESC LIMIT ${PAGE + 1}`, this.author, ...args).toArray();
     const end = rows[PAGE - 1];
-    return {topics: rows.slice(0,PAGE).map(row => this.publicTopic(row)), next: rows.length > PAGE ? end.pinned + ":" + end.updated + ":" + end.id : null};
+    const page = rows.slice(0,PAGE).map(row => this.publicTopic(row));
+    this.knowledge?.decorate(page);
+    return {topics: page, next: rows.length > PAGE ? end.pinned + ":" + end.updated + ":" + end.id : null};
   }
 
   private topic(id: string): Topic {
@@ -253,7 +275,9 @@ export class Forum {
     const replies = rows.slice(0,PAGE).map(({seq, quotePreview, ...r}) => ({
       ...r, mine: !!this.author && r.author === this.author, ...(quotePreview ? {quotePreview} : {}),
     }));
-    return {topic: this.publicTopic(topic), replies, next: rows.length > PAGE ? String(rows[PAGE-1].seq) : null};
+    const current = this.publicTopic(topic);
+    this.knowledge?.decorate([current,...replies]);
+    return {topic: current, replies, next: rows.length > PAGE ? String(rows[PAGE-1].seq) : null};
   }
 
   private postTopic(data: Form) {
@@ -265,12 +289,14 @@ export class Forum {
     if (old) {
       check(!old.hidden, "主题不存在", 404);
       check(old.title === title && old.board === board && old.body === body, "请求编号已使用", 409);
+      this.knowledge?.link(old.id,data.reference,true);
       return {id: old.id};
     }
     this.limit();
     const id = randomId("t-"), now = Date.now();
     const {seq} = this.db.exec<{seq:number}>(`INSERT INTO forum_topics(id,board,title,body,author,created,updated,request_id)
       VALUES(?,?,?,?,?,?,?,?) RETURNING seq`, id,board,title,body,author,now,now,request).one();
+    this.knowledge?.link(id,data.reference,false);
     this.index(seq, false, title + "\n" + body);
     return {id};
   }
@@ -286,12 +312,14 @@ export class Forum {
     if (old) {
       check(!old.hidden, "回复不存在", 404);
       check(old.topic === topic.id && old.quote === quote && old.body === body, "请求编号已使用", 409);
+      this.knowledge?.link(old.id,data.reference,true);
       return {id: old.id};
     }
     this.limit();
     const id = randomId("r-"), now = Date.now();
     const {seq} = this.db.exec<{seq:number}>(`INSERT INTO forum_replies(id,topic,body,author,quote,created,request_id)
       VALUES(?,?,?,?,?,?,?) RETURNING seq`, id,topic.id,body,author,quote,now,request).one();
+    this.knowledge?.link(id,data.reference,false);
     this.index(seq, true, body);
     this.db.exec("UPDATE forum_topics SET updated=? WHERE id=?", now, topic.id);
     return {id};
@@ -346,7 +374,7 @@ export class Forum {
     const setting = section === "settings" && path.length === 1;
     let enabled = (this.value("forum.enabled") ?? (this.org === KNOWLEDGE_ID ? "1" : "0")) === "1";
     if (setting && method === "PUT") {
-      check(this.admin);
+      check(this.globalAdmin);
       check(typeof data.enabled === "boolean", "无效的论坛设置", 400);
       if (enabled !== data.enabled) {
         enabled = data.enabled;
@@ -356,10 +384,42 @@ export class Forum {
     }
     if (enabled) this.init();
     if (setting && (method === "GET" || method === "PUT")) return this.settings(enabled);
+    // Closing discussion must not trap existing grants or published notes.
+    // No general reads, new consent, nominations or publication while closed.
+    if (!enabled && !this.readOnly && this.library && this.value("forum.knowledge")) {
+      const list = method==="GET" && path.length===1 && section==="withdrawals";
+      const revoke = method==="PUT" && path.length===3 && section==="topics" && action==="license" && data.licensed===false;
+      const withdraw = method==="PUT" && path.length===2 && section==="features" && data.action==="withdraw";
+      if (list || revoke || withdraw) {
+        this.init();
+        if (list) return this.knowledge!.withdrawals(this.author,params.get("cursor"));
+        if (revoke) return this.knowledge!.license(id,this.author,data);
+        return this.knowledge!.review(this.governance,id,data);
+      }
+    }
     check(enabled, "论坛未开启", 404);
+    if (method==="POST" && data.reference!=null) check(this.knowledge,"资料不可用",404);
+    if (section==="features" && this.knowledge) {
+      if (path.length===1 && method==="GET") {
+        const board = this.board(params.get("board"));
+        this.governance.requireModerator(board);
+        return this.knowledge.queue(board,params.get("cursor"));
+      }
+      if (path.length===1 && method==="POST") {
+        this.limit();
+        return this.knowledge.nominate(this.governance,data);
+      }
+      if (path.length===2 && method==="PUT") {
+        if (data.action!=="withdraw") this.limit();
+        return this.knowledge.review(this.governance,id,data);
+      }
+    }
     if (path.length === 1) {
       if (section === "boards" && method === "POST") return this.addBoard(data);
-      if (section === "moderators" && method === "PUT") return this.governance.moderator(this.board(data.board), data);
+      if (section === "moderators" && method === "PUT") {
+        check(this.globalAdmin);
+        return this.governance.moderator(this.board(data.board), data);
+      }
       if (section === "mutes" && method === "PUT") return this.governance.mute(this.board(data.board), data);
       if (section === "reports" && method === "POST") {
         this.limit();
@@ -368,7 +428,14 @@ export class Forum {
       }
       if (section === "moderation") {
         if (method === "GET") return this.governance.queue(this.board(params.get("board")), params.get("cursor"));
-        if (method === "PUT") return this.governance.moderate(data);
+        if (method === "PUT") {
+          const result = this.governance.moderate(data);
+          if (data.action==="hide" && !this.knowledge && this.value("forum.knowledge"))
+            check(false,"资料不可用",503);
+          if (data.action==="hide") this.knowledge?.remove(short(data.topic,64),
+            data.reply==null ? undefined : short(data.reply,64));
+          return result;
+        }
       }
       if (section === "notifications") {
         if (method === "GET") return this.governance.notifications(params.get("cursor"));
@@ -382,6 +449,11 @@ export class Forum {
         const topic = this.topic(id);
         if (!action && method === "GET") return this.detail(topic, params.get("cursor"),params.get("reply"));
         if (!action && method === "PUT") return this.edit(topic, undefined, data);
+        if (path.length===3 && action==="license" && method==="PUT" && this.knowledge) {
+          // Never delay a takedown behind the posting rate limit.
+          if (data.licensed!==false) this.limit();
+          return this.knowledge.license(topic.id,this.author,data);
+        }
         if (path.length === 3 && action === "follow" && method === "PUT") {
           this.limit();
           if (data.following===true) this.writer();

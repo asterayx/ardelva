@@ -75,7 +75,7 @@ export class ForumModeration {
     return rows.map(row=>({...row,moderate: !this.readOnly && (this.admin || (!!row.moderate && !row.mutedUntil))}));
   }
 
-  private requireModerator(board: string) {
+  requireModerator(board: string) {
     check(this.boards(board)[0]?.moderate, "需要该版块的管理权限",403);
   }
 
