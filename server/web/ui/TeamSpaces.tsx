@@ -690,11 +690,14 @@ function Room({
   const section = native ? localTab : route.tab;
   const [creating, create] = useState(false);
   const overview = org===KNOWLEDGE_ID && !entry && !creating && (!section || section==="items");
+  const needSearch = !entry && !creating && (!section || section==="items");
+  const roomMeta = rooms?.find((r) => base.endsWith("/" + r.id));
+  const cacheScope = roomMeta ? { role: roomMeta.role, version: roomMeta.version } : undefined;
   const cached = useRef<Page | undefined>(undefined);
   const { data, status, refresh } = useData<Page>(async signal => {
-    const prev = cached.current ?? (overview ? undefined : cachedFolder(base));
+    const prev = cached.current ?? (overview ? undefined : cachedFolder(base, cacheScope));
     try {
-      const page=await readFolder(base,signal,prev,overview);
+      const page=await readFolder(base,signal,prev,overview,undefined,cacheScope,needSearch);
       if(!signal.aborted && !page.unchanged && !page.overview)
         window.dispatchEvent(new CustomEvent("folder-items",{detail:{base,page}}));
       if (!signal.aborted) cached.current = page.overview ? undefined : page;
@@ -703,9 +706,9 @@ function Room({
       if (!signal.aborted) cached.current = undefined;
       throw e;
     }
-  }, overview ? "overview" : "folder");
+  }, [overview ? "overview" : needSearch ? "home" : "folder", roomMeta?.role ?? "", roomMeta?.version ?? ""].join(":"));
   // Do not let editing, document navigation or folder operations use a partial list.
-  const s = !overview && data?.overview ? cachedFolder(base) : data;
+  const s = !overview && data?.overview ? undefined : data;
   const tab = rooms && section === "directory" ? "directory"
     : (s?.demoReader ? ["members"] : ["members","inbox","trash"]).includes(section) ? section : "items";
   const [kind, setKind] = useState("");

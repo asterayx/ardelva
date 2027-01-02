@@ -2057,7 +2057,10 @@ export class Org extends DurableObject<Env> {
           const speech = activeService(this.asUserConfig(this.config()), "speech");
           return spaceJSON({...result, canDictate:!viewer && !readOnlyKnowledge && ((this.policies().teamPersonalApi==="on" && req.headers.has("x-personal-speech")) || speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
         }
-        if (m === "GET" && seg.length === 2 && args.page === true && !(Number(args.start) > 0) && result && typeof result === "object" && "items" in result) {
+        const searchMode = url.searchParams.get("search");
+        const unchanged = !!(result && typeof result === "object" && (result as { unchanged?: boolean }).unchanged);
+        const wantSearch = args.overview === true || searchMode === "1" || (searchMode === "changed" && !unchanged);
+        if (m === "GET" && seg.length === 2 && args.page === true && !(Number(args.start) > 0) && wantSearch && result && typeof result === "object" && "items" in result) {
           const rerank = !!retrievalService(this.asUserConfig(this.config()), "rerank");
           const denied = this.spaces.hidden(actor, admin && !viewer && !readOnlyKnowledge, seg[1]);
           const search = this.index

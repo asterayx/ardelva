@@ -1,24 +1,61 @@
 import type { SpaceData, FolderIndex, SpaceOverview, SpaceSearchStats } from "../../src/org/spaceTypes";
-import { api } from "./api";
+import { api, auth } from "./api";
 import { t } from "./i18n";
 
 export type Page = SpaceData & { overview?: SpaceOverview; search?: SpaceSearchStats; revision:number; itemCursor: string; more: boolean; unchanged: boolean };
+export type FolderCacheScope = { actor?: string; role?: string; version?: number };
 
 const MAX_CACHED_FOLDERS = 16;
-const folderCache = new Map<string, Page>();
+const folderCache = new Map<string, { page: Page; actor: string; role: string; version: number }>();
 
-export function cachedFolder(base: string): Page | undefined {
-  return folderCache.get(base);
+function resolveActor(scope?: FolderCacheScope) {
+  return scope?.actor ?? (auth.userId || undefined);
+}
+
+function matchesScope(
+  entry: { actor: string; role: string; version: number },
+  scope?: FolderCacheScope,
+) {
+  const actor = resolveActor(scope);
+  if (actor && entry.actor !== actor) return false;
+  if (scope?.role && entry.role !== scope.role) return false;
+  if (scope?.version !== undefined && entry.version !== scope.version) return false;
+  return true;
+}
+
+export function cachedFolder(base: string, scope?: FolderCacheScope): Page | undefined {
+  const entry = folderCache.get(base);
+  if (!entry) return undefined;
+  if (!matchesScope(entry, scope)) {
+    const actor = resolveActor(scope);
+    if (actor && entry.actor !== actor) {
+      for (const [key, item] of folderCache) {
+        if (item.actor !== actor) folderCache.delete(key);
+      }
+    } else {
+      folderCache.delete(base);
+    }
+    return undefined;
+  }
+  return entry.page;
 }
 
 export function rememberFolder(base: string, page?: Page) {
   folderCache.delete(base);
   if (!page || page.overview) return;
-  folderCache.set(base, page);
+  for (const [key, entry] of folderCache) {
+    if (entry.actor !== page.actor) folderCache.delete(key);
+  }
+  folderCache.set(base, { page, actor: page.actor, role: page.role, version: page.version });
   while (folderCache.size > MAX_CACHED_FOLDERS) {
     const oldest = folderCache.keys().next().value;
     if (oldest !== undefined) folderCache.delete(oldest);
   }
+}
+
+export function clearFolderCache(base?: string) {
+  if (base) folderCache.delete(base);
+  else folderCache.clear();
 }
 
 export async function readFolder(
@@ -27,16 +64,31 @@ export async function readFolder(
   prev?: Page,
   overview = false,
   onProgress?: (page: Page) => void,
+  scope?: FolderCacheScope,
+  includeSearch = false,
 ) {
   // A preview is never a reusable directory, even when its revision matches.
   let prior = prev?.overview ? undefined : prev;
-  if (!overview && !prior) prior = folderCache.get(base);
-  const read = (query: string) => api<Page>("GET", base + "?page=1&batch=1&" + query, undefined, { signal });
+  if (prior && !matchesScope({ actor: prior.actor, role: prior.role, version: prior.version }, scope)) {
+    prior = undefined;
+  }
+  if (!overview && !prior) prior = cachedFolder(base, scope);
+  const read = (query: string) => api<Page>("GET", base + "?page=1&batch=1" + (query ? "&" + query : ""), undefined, { signal });
 
   try {
-    let page = await read(overview ? "overview=1" : prior ? "since=" + encodeURIComponent(prior.itemCursor) : "");
+    const searchParam = includeSearch
+      ? prior?.search && !prior.search.pending
+        ? "search=changed"
+        : "search=1"
+      : "";
+    const firstQuery = overview
+      ? "overview=1"
+      : [prior ? "since=" + encodeURIComponent(prior.itemCursor) : "", searchParam]
+          .filter(Boolean)
+          .join("&");
+    let page = await read(firstQuery);
     if (page.unchanged && prior && prior.itemCursor === page.itemCursor) {
-      page = { ...page, items: prior.items };
+      page = { ...page, items: prior.items, search: page.search ?? prior.search };
     }
     if (page.more && !signal.aborted) onProgress?.({ ...page, items: [...page.items] });
     // Never combine pages from different permission or content revisions.
@@ -44,7 +96,7 @@ export async function readFolder(
       const next = await read("start=" + page.items.length);
       if (next.itemCursor !== page.itemCursor) {
         if (++retries > 2) throw new Error(t("空间内容已更新，请刷新重试"));
-        page = await read("");
+        page = await read(includeSearch ? "search=1" : "");
       } else {
         page.items.push(...next.items);
         page.more = next.more;

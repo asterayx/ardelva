@@ -143,6 +143,25 @@ function formatSearchMetric(search?: SpaceSearchStats): {
   };
 }
 
+export function normalizeOverview(
+  serverOverview: Partial<SpaceOverview> | undefined,
+  documents: Item[],
+  spaceName: string,
+): SpaceOverview {
+  const derived = deriveOverview(documents, spaceName);
+  if (!serverOverview) return derived;
+  return {
+    notes: typeof serverOverview.notes === "number" ? serverOverview.notes : derived.notes,
+    tables: typeof serverOverview.tables === "number" ? serverOverview.tables : derived.tables,
+    files: typeof serverOverview.files === "number" ? serverOverview.files : derived.files,
+    recent30d: typeof serverOverview.recent30d === "number" ? serverOverview.recent30d : derived.recent30d,
+    updated: serverOverview.updated !== undefined ? serverOverview.updated : derived.updated,
+    topics: Array.isArray(serverOverview.topics) ? serverOverview.topics : derived.topics,
+    ...(serverOverview.home ? { home: serverOverview.home } : {}),
+    recentItems: Array.isArray(serverOverview.recentItems) ? serverOverview.recentItems : derived.recentItems,
+  };
+}
+
 export function SpaceHomeOverview({
   spaceName,
   curated,
@@ -157,7 +176,7 @@ export function SpaceHomeOverview({
 }: {
   spaceName: string;
   curated: boolean;
-  overview?: SpaceOverview;
+  overview?: Partial<SpaceOverview>;
   search?: SpaceSearchStats;
   documents: Item[];
   tagCount: number;
@@ -166,7 +185,7 @@ export function SpaceHomeOverview({
   onOpenItem: (id: string) => void;
   onOpenDirectory: (folder?: string) => void;
 }) {
-  const overview = serverOverview ?? deriveOverview(documents, spaceName);
+  const overview = normalizeOverview(serverOverview, documents, spaceName);
   const totalDocs = overview.notes + overview.tables + overview.files;
   const docParts = [
     overview.notes > 0 ? t("{n} 笔记", { n: overview.notes }) : null,

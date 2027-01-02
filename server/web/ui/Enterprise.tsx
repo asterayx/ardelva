@@ -310,7 +310,7 @@ const visibleRoomItems=(page?:Page)=>page ? page.items.filter(x=>!x.deleted&&!is
 
 export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
   const base="/o/"+org+"/spaces/"+s.id;
-  const [items,list]=useState<Item[]>(()=>visibleRoomItems(cachedFolder(base)));
+  const [items,list]=useState<Item[]>([]);
   const [loading,setLoading]=useState(false);
   const [error,warn]=useState("");
   const children=rooms.filter(r=>r.parent===s.id&&!r.archived).map(room=>({
@@ -325,9 +325,11 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const initiallyOpen=current && (org!==KNOWLEDGE_ID || !!activeId || tab!=="files" || query.get("tab")==="directory");
   const [expanded]=useLibraryFolder(folderKey,initiallyOpen);
   useEffect(()=>{
-    if(!expanded){setLoading(false);return;}
+    if(!expanded){list([]);setLoading(false);warn("");return;}
+    const scope={role:s.role,version:s.version};
     let controller:AbortController|undefined;
-    let previous:Page|undefined=cachedFolder(base);
+    // Keep cursor cache for fast server-side since= validation without flashing unverified titles.
+    let previous:Page|undefined=cachedFolder(base,scope);
     const accept=(page:Page)=>{
       previous=page;
       rememberFolder(base,page);
@@ -335,8 +337,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
       setLoading(false);
       warn("");
     };
-    if(previous)accept(previous);
-    else{list([]);setLoading(true);warn("");}
+    list([]);setLoading(true);warn("");
     const sync=(event:Event)=>{
       const detail=(event as CustomEvent<{base:string;page:Page}>).detail;
       if(detail.base!==base)return;
@@ -347,11 +348,10 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
       if(document.hidden)return;
       controller?.abort();
       const c=controller=new AbortController();
-      if(!previous)setLoading(true);
       try{
         const page=await readFolder(base,c.signal,previous,false,partial=>{
           if(!c.signal.aborted){list(visibleRoomItems(partial));setLoading(false);}
-        });
+        },scope);
         if(!c.signal.aborted)accept(page);
       }catch(e){
         if(c.signal.aborted)return;
@@ -363,7 +363,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
     window.addEventListener("folder-items",sync);
     document.addEventListener("visibilitychange",load);
     return ()=>{controller?.abort();clearInterval(poll);window.removeEventListener("folder-items",sync);document.removeEventListener("visibilitychange",load)};
-  },[base,expanded]);
+  },[base,expanded,s.role,s.version]);
   const link=(name:string,item?:Item)=>{
     const Icon=item?.directory==="departments"?Building2:item?.directory==="people"?Users:item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
     const icon=<><span className="chev-space"/><NoteIcon icon={item?.icon} fallback={Icon} size={15}/><span className="name">{name}</span></>;

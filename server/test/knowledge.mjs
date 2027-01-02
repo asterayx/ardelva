@@ -350,7 +350,16 @@ try {
   assert.equal(preview.overview.recentItems.some(i=>/(^|\/)readme\.md$/i.test(i.title)), false);
   assert.ok(preview.overview.recent30d > 0 && typeof preview.overview.updated === "number");
   assert.ok(preview.search && preview.search.indexed === true && preview.search.eligible > 0);
-  assert.equal((await page("&batch=1&since="+encodeURIComponent(full.itemCursor))).unchanged,true);
+  assert.equal(full.search, undefined);
+  const unchangedNoSearch = await page("&batch=1&since="+encodeURIComponent(full.itemCursor));
+  assert.equal(unchangedNoSearch.unchanged,true);
+  assert.equal(unchangedNoSearch.search, undefined);
+  const unchangedConditional = await page("&batch=1&since="+encodeURIComponent(full.itemCursor)+"&search=changed");
+  assert.equal(unchangedConditional.unchanged,true);
+  assert.equal(unchangedConditional.search, undefined);
+  const unchangedExplicitSearch = await page("&batch=1&since="+encodeURIComponent(full.itemCursor)+"&search=1");
+  assert.equal(unchangedExplicitSearch.unchanged,true);
+  assert.ok(unchangedExplicitSearch.search && unchangedExplicitSearch.search.eligible > 0);
   assert.deepEqual(firstPage.items.concat((await page("&start=100")).items),full.items);
   assert.equal((await asMember("/o/"+org.id+"/knowledge/index","POST")).status,403);
   assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");

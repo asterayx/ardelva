@@ -4,6 +4,7 @@ import { Link, useSearch } from "wouter";
 import { api } from "../lib/api";
 import { lang, t } from "../lib/i18n";
 import { useLibraryFolder } from "../lib/libraryNavigation";
+import { useSidebar } from "../lib/sidebar";
 import { Modal, errorText } from "./common";
 import type { ReadingPack } from "../../src/org/packScope";
 
@@ -246,9 +247,14 @@ export function KnowledgePackSidebar({
 }) {
   const { libraries, error } = usePackLibraries(org, true);
   const [showRaw, setShowRaw] = useLibraryFolder("pack-raw/" + org, false);
+  const locate = useSidebar((s) => s.locate);
   const query = new URLSearchParams(useSearch());
   const currentItem = query.get("item") ?? activeId;
   const lib = libraries?.find((l) => l.org === org);
+
+  useEffect(() => {
+    if (locate && locate.key !== "library" && !showRaw) setShowRaw(true);
+  }, [locate]);
 
   if (error) return <>{fallback}</>;
   if (libraries === undefined) return <p className="hint side-empty" role="status">{t("正在加载…")}</p>;
