@@ -89,7 +89,7 @@ export class CompanySearch {
       name: "company_search", where: "server", sideEffect: false, untrusted: true, exploreDomain: "enterprise",
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；个人笔记用 note_search。",
       schema: Schema.object({
-        ...(this.env.ANALYTICS ? {analytics:Schema.string('分析表精确查询 JSON 字符串。先 {"list":true} 获取 org、space 和 id，再 {"org":"…","space":"…","tableId":"…","query":{"limit":1}} 看 columns 和来源。统计例 {"kind":"aggregate","groupBy":[{"columnId":"country"}],"metrics":[{"id":"sales","fn":"sum","columnId":"amount"}]}。query 支持 view v1 的 rows、filters、filterGroups、sorts、aggregate、多个 groupBy、metrics，limit≤20，单排序，join:{tableId,left,right} 右表唯一键。按字段 id 查询。金额用返回的十进制值。注明 revision、口径、截断。可用 view 代码块生成动态图表。')} : {}),
+        ...(this.env.ANALYTICS ? {analytics:Schema.string('分析表精确查询 JSON 字符串。先 {"list":true} 获取 org、space 和 id，再 {"org":"…","space":"…","tableId":"…","query":{"limit":1}} 看 columns 和来源。统计例 {"kind":"aggregate","groupBy":[{"columnId":"country"}],"metrics":[{"id":"sales","fn":"sum","columnId":"amount"}]}。query 支持 view v1 的 rows、filters、filterGroups、sorts、aggregate、多个 groupBy、metrics，limit≤20，单排序，join:{tableId,left,right} 右表唯一键。按字段 id 查询。filters 元素为 {"column":"字段id","op":"eq","value":"值"}，多选用 in 和数组。求交集时先限定对象，按候选项分组，按对象字段 count_distinct，用 sorts:[{"column":"指标id","desc":true}] 降序，保留覆盖所有对象的组，再查明细。分页用 offset。金额用返回的十进制值。注明 revision、口径、截断。可用 view 代码块生成动态图表。')} : {}),
         query: Schema.string("检索内容，1 至 500 个字，用具体的名词和关键词")}, ["query"]),
       run: async (args, ctx) => {
         const query = (argString(args, "query") ?? "").trim();
