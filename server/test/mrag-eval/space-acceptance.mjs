@@ -5,8 +5,12 @@ import {pathToFileURL} from "node:url";
 export const cases=JSON.parse(readFileSync(new URL("./space-assistant-24.json",import.meta.url)));
 export function grade(turn,result) {
   const {answer="",sources=[],methods=[]}=result;
-  const text=answer.replace(/[,，*\s]/g,"");
-  const missing=turn.checks.filter(pattern=>!new RegExp(pattern).test(text));
+  const normalized=answer.replace(/\*/g,"").replace(/(\d)[,，](?=\d{3}(?!\d))/g,"$1");
+  const text=normalized.replace(/\s/g,"");
+  // Check numeric facts separately. A year like 1987 cannot prove a count of 7.
+  const missing=turn.checks.filter(pattern=>/^\d+(?:\\\.\d+)?$/.test(pattern)
+    ? !new RegExp("(?<![0-9.])"+pattern+"(?![0-9]|\\.[0-9])").test(normalized)
+    : !new RegExp(pattern).test(text));
   if(answer.length>6000)missing.push("review excessive output");
   if(turn.table && (!methods.includes("分析表") || !sources.some(s=>s.snapshot&&s.title.endsWith("/"+turn.table))))
     missing.push("snapshot "+turn.table);

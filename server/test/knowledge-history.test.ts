@@ -244,6 +244,8 @@ test("space regression has 24 original turns, a fresh streaming retry, and proof
   const result={answer:"France 14,330 328,191.8000 Germany 17,624 417,988.5610",
     methods:["分析表"],sources:[{snapshot:{revision:"v"},title:"T01/Transactions"}]};
   assert.deepEqual(grade(i.turns[0],result),[]);
+  assert.deepEqual(grade({checks:["7"]},{answer:"1987 年"}),["7"]);
+  assert.ok(grade(i.turns[0],{...result,answer:result.answer.replace("5610","56109")}).length);
   assert.ok(grade(i.turns[0],{...result,sources:[]}).length);
   assert.ok(grade(i.turns[0],{...result,answer:result.answer.replace("5610","5600")}).length);
 });
