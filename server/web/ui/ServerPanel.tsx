@@ -164,7 +164,15 @@ function Users({data,commit,busy}:{data:State;commit:Command;busy:boolean}){
   </>;
 }
 
-export function ServerPanel({telemetry}:{telemetry?:boolean}){
+export function ServerPanel({telemetry,defaultsOnly}:{telemetry?:boolean;defaultsOnly?:boolean}){
+  if(defaultsOnly) return <section className="section">
+    <div className="section-head"><h2>{t("默认模型与服务")}</h2></div>
+    <Defaults/>
+  </section>;
+  return <Management telemetry={telemetry}/>;
+}
+
+function Management({telemetry}:{telemetry?:boolean}){
   const [data,setData]=useState<State>();
   const [error,fail]=useState("");
   const [busy,setBusy]=useState(false);

@@ -1,6 +1,6 @@
-// Spread the synchronous auth and SQLite work at the start of a burst
-// across event-loop turns. Do not serialize remote AI calls. No body,
-// workspace state or grant is read until this request reaches the front.
+// Spread synchronous knowledge and SQLite work at the start of a burst
+// across event-loop turns. Do not serialize remote AI calls. The host verifies the
+// caller before admission and rechecks access when the wait ends.
 export function knowledgeQueue(limit=256) {
   const waiting=new Set();
   let tick;
