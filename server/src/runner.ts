@@ -1,4 +1,4 @@
-import { packScope, type PackScope } from "./org/packScope";
+import { dailyPackScope, packScope, type PackScope } from "./org/packScope";
 import { complete, type AssistDeps } from "./assist";
 import { prioritizeParallel } from "./tools/parallel";
 import { isChatUpload, uploadKey } from "./attach/keys";
@@ -702,7 +702,7 @@ export class Runner {
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
-    const selection=trigger && !trigger.context && run.trigger==="user"?packScope(trigger.text):undefined;
+    const selection=dailyPackScope(trigger,run.trigger);
     const publicQuery=selection && selection.mode!=="personal"?selection:undefined;
     const deviceInput = this.deviceInputs.get(convId);
     const isUpload = (a: Attachment) => isChatUpload(a, this.h.userId());
@@ -727,7 +727,7 @@ export class Runner {
       const recallStart = block.length;
       if (rs) block += "\n\n" + rs;
       const recallEnd = block.length;
-      if (!deviceInput && trigger.context && this.h.pageContext) {
+      if (!publicQuery && !deviceInput && trigger.context && this.h.pageContext) {
         // A declared window may evict the prior copy of a referenced note.
         const before = provider.contextWindow != null ? [] : this.store.messages(convId).filter((m) => m.id !== trigger.id);
         const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => {
@@ -809,7 +809,9 @@ export class Runner {
         if(evidence && trigger){
           const i=history.findIndex(m=>m.id===trigger.id);
           if(i<0)throw new Error("请新建对话后重新选择知识包");
-          history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+evidence};
+          // A retry of a pre-upgrade home message may still have an old journal block.
+          const base=trigger.context?.source==="home" ? "用户当前本地时间："+this.nowText() : history[i].contextBlock;
+          history[i]={...history[i],contextBlock:(base??"")+"\n"+evidence};
         }
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
@@ -817,7 +819,7 @@ export class Runner {
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
         hasUploads ||= canReadUploads && history.some(m => m.attachments?.some(isUpload));
-        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, visibleTools.some(t => t.name === "table_create"), hasExplore, !!selection),
+        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, visibleTools.some(t => t.name === "table_create"), hasExplore, selection),
           attachments: await this.attachmentCache(history, pageCache, provider, hasUploads) };
       });
       if (compacted) compactedAfterStepIndex = lastStep?.index ?? compactedAfterStepIndex;
@@ -1496,7 +1498,7 @@ export class Runner {
     if (run.localLibraryId && this.store.conversation(convId)?.subject?.kind === "folder") return this.h.extraTools(run);
     if (this.deviceInputs.has(convId)) return [];
     const user=this.store.lastUserMessage?.(convId);
-    const request=user && !user.context && run.trigger==="user"?packScope(user.text):undefined;
+    const request=dailyPackScope(user,run.trigger);
     if(request && request.mode!=="personal")return this.h.companyTools?.(request)??[];
     const cached = !request && this.toolCache.get(convId);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.tools;
@@ -1603,7 +1605,7 @@ export class Runner {
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。
   /// 动态内容在每条用户消息前的 <context> 里
-  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false, hasExplore = false, scoped = false): Promise<string> {
+  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false, hasExplore = false, scoped?:PackScope): Promise<string> {
     const en = this.config.settings.language === "en";
     let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 App 或网页和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -1645,7 +1647,10 @@ export class Runner {
     if (!hasTools) s += en ? "\n\nNo tools are enabled right now." : "\n\n当前没有启用任何工具。";
     s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
-    s += this.h.memory.coreSection();
+    if (!scoped || scoped.mode==="personal") s += this.h.memory.coreSection();
+    else s += en
+      ? "\nThis turn is restricted to the selected public knowledge packs. Use only company_search for evidence. Pack names and analytical tables are not personal notes. Verify counts and comparisons against the available tables."
+      : "\n本轮仅查询选中的公共知识包。包名和包内分析表不属于个人笔记。仅用 company_search 核实资料，统计和比较优先查询可用分析表，不能凭片段或此前个人库的结果断言资料不存在。";
     if(!scoped)s += await this.h.skillsSection?.(convId) ?? "";
     if (canCreateTable) {
       s += en

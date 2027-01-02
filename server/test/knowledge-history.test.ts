@@ -52,7 +52,7 @@ test("history page hides revoked, stale, unapproved and unknown dependencies wit
   assert.deepEqual(visibleTurns(db,refs,allowed,[]),[false,false,false]);
 });
 
-import { packScope, resolvePacks } from "../src/org/packScope";
+import { dailyPackScope, packScope, resolvePacks } from "../src/org/packScope";
 import catalog from "../src/org/knowledgeCatalog.json";
 
 test("daily pack selection applies only to deliberate message prefixes and installed packs",()=>{
@@ -63,10 +63,26 @@ test("daily pack selection applies only to deliberate message prefixes and insta
   assert.deepEqual(pick("@中国古典文学 @P09 @Geography & Travel 杜甫"),["09","10"]);
   assert.deepEqual(pick("@自动匹配：易隐与卜筮正宗"),["08"]);
   assert.deepEqual(pick("@自动匹配 把苏轼的词列出来"),["09"]);
+  assert.deepEqual(pick("@自动匹配 岳飞和苏轼相同的词牌"),["09"]);
   assert.deepEqual(pick("@自动匹配 岳飛的詞有哪些？"),["09"]);
   assert.deepEqual(pick("@auto 营养和食品热量"),["11"]);
   assert.deepEqual(pick("@个人库 @公共库"),[]);
   assert.equal(pick("@public search").length,11);
   assert.throws(()=>pick("@auto hello"));
   assert.throws(()=>resolvePacks(packScope("@P01 @P09 史记")!,all.slice(1)));
+});
+
+test("a home journal reference preserves the pack prefix without changing editor or scheduled prompts",()=>{
+  const text="@中国古典文学 请查询《全宋詞》的 Poems 数据表，分别统计岳飞和苏轼使用的词牌";
+  const note={id:"daily",path:"daily.md"};
+  const home={source:"home",output:"answer",note} as const;
+  assert.deepEqual(dailyPackScope({text,context:home},"user")?.ids,["09"]);
+  assert.deepEqual(dailyPackScope({text,context:{...home,revisions:{daily:3}}},"user")?.ids,["09"]);
+  assert.equal(dailyPackScope({text,context:{...home,revisions:{other:3}}},"user"),undefined);
+  assert.equal(dailyPackScope({text:"@个人库 资料",context:home},"user")?.mode,"personal");
+  assert.equal(dailyPackScope({text:"今天的手帐",context:home},"user"),undefined);
+  assert.equal(dailyPackScope({text,context:{note}},"user"),undefined);
+  assert.equal(dailyPackScope({text,context:{...home,selection:"段落"}},"user"),undefined);
+  assert.equal(dailyPackScope({text,context:{...home,output:"note"}},"user"),undefined);
+  assert.equal(dailyPackScope({text,context:home},"scheduled"),undefined);
 });

@@ -84,10 +84,10 @@ export async function checkAgent(
     res.end("data: [DONE]\n\n");
   });
   await new Promise((resolve) => llm.listen(0, "127.0.0.1", resolve));
-  const call = async (method, path, body) => {
+  const call = async (method, path, body, headers = {}) => {
     const r = await fetch(dev.base + "/api" + path, {
       method,
-      headers: { authorization: "Bearer member", "content-type": "application/json" },
+      headers: { authorization: "Bearer member", "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
     assert.ok(r.ok, r.ok ? "" : await r.text());
@@ -198,24 +198,31 @@ export async function checkAgent(
     assert.equal(audit.filter((a) => a.action === "assistant.knowledge" && a.detail?.includes(id)).length, 2);
     if(packTable){
       scoped=true;
-      replies.length=0;
-      const chat="/conversations/"+uuid();
-      await call("POST",chat+"/send",{message:{
-        id:uuid(),role:"user",text:"@易学占筮 周易",toolCalls:[],isError:false,isNote:false,createdAt:Date.now()
-      }});
-      for(let i=0;i<100;++i){
-        await wait(300);
-        const conv=await call("GET",chat);
-        if(!conv.run && conv.messages?.length){
-          assert.equal(replies.length,2,JSON.stringify(conv.messages.map(m=>[m.role,m.text?.slice(0,150)])));
-          break;
+      // Daily chat automatically attaches today's journal, even to an explicit pack query.
+      const privateMarker="private-journal-"+uuid();
+      const {note:today}=await call("POST","/notes/journal",{text:privateMarker});
+      for(const home of [null,{source:"home",output:"answer",note:{id:today.id,path:today.path}}]){
+        firstInput=undefined;
+        replies.length=0;
+        const chat="/conversations/"+uuid();
+        await call("POST",chat+"/send",{message:{
+          id:uuid(),role:"user",text:"@易学占筮 周易",context:home,toolCalls:[],isError:false,isNote:false,createdAt:Date.now()
+        }},home ? {"x-ardelva-revisions":JSON.stringify({[today.id]:today.rev})} : {});
+        for(let i=0;i<100;++i){
+          await wait(300);
+          const conv=await call("GET",chat);
+          if(!conv.run && conv.messages?.length){
+            assert.equal(replies.length,2,JSON.stringify(conv.messages.map(m=>[m.role,m.text?.slice(0,150)])));
+            break;
+          }
+          assert.ok(i<99);
         }
-        assert.ok(i<99);
+        assert.deepEqual(firstInput.tools.map(t=>t.function.name),["company_search"]);
+        assert.ok(JSON.stringify(firstInput.messages).includes("知识包检索标记"));
+        assert.ok(!JSON.stringify(firstInput.messages).includes(privateMarker));
+        assert.ok(replies[0].includes(packTable) && !replies[0].includes(id));
+        assert.ok(replies[1].includes(expected.sales) && replies[1].includes(expected.n));
       }
-      assert.ok(JSON.stringify(firstInput.messages).includes("知识包检索标记"));
-      assert.deepEqual(firstInput.tools.map(t=>t.function.name),["company_search"]);
-      assert.ok(replies[0].includes(packTable) && !replies[0].includes(id));
-      assert.ok(replies[1].includes(expected.sales) && replies[1].includes(expected.n));
       console.log("Scoped daily chat, source evidence and table isolation passed");
     }
   } finally {
