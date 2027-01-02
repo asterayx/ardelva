@@ -4,7 +4,7 @@ import { Store } from "../src/store";
 import { newMessage } from "../src/types";
 import { statsPeriod } from "../src/calendar/time";
 import { TaskService } from "../src/tasks";
-import { runStats, summarySince } from "../src/runStats";
+import { runStats, statsFrom, STATS_FROM_KEY, summarySince } from "../src/runStats";
 import type { RunLog } from "../src/types";
 import { fakeSql } from "./memory-helpers";
 
@@ -203,6 +203,27 @@ test("运行统计跨过明细上限，保留最早的失败和工具，忽略�
     assert.deepEqual([totals.runs, totals.errors, totals.inputTokens, totals.outputTokens, totals.toolErrors, totals.avgDurationMs],
       [i,1,i,i,1,100]);
   }
+});
+
+test("从现在重新统计只算起点之后的记录，记录不删，清掉起点后恢复全部", () => {
+  const store = new Store(fakeSql());
+  store.init();
+  const now = Date.now();
+  const log = {convId:"C", endedAt:now, firstTokenMs:5, inputTokens:1, outputTokens:1, cacheReadTokens:0, status:"ok", stepDetails:[]} as unknown as RunLog;
+  store.saveRunLog({...log, id:"old", startedAt:now-3600000});
+  store.saveRunLog({...log, id:"new", startedAt:now-1000});
+  assert.equal(statsFrom(store), 0);
+  assert.equal(runStats(store,7,"UTC",statsFrom(store)).totals.runs, 2);
+  store.setKV(STATS_FROM_KEY, String(now-60000));
+  const after = runStats(store,7,"UTC",statsFrom(store));
+  assert.deepEqual([after.from, after.totals.runs], [now-60000, 1]);
+  // 外部调用汇总：起点比周期开头晚时用起点，旧客户端显式传的 since 更早时也一样
+  assert.equal(summarySince(new URLSearchParams({days:"7",period:"1"}),"UTC",statsFrom(store)), now-60000);
+  assert.equal(summarySince(new URLSearchParams({since:"1"}),"UTC",statsFrom(store)), now-60000);
+  store.deleteKV(STATS_FROM_KEY);
+  assert.equal(runStats(store,7,"UTC",statsFrom(store)).totals.runs, 2);
+  store.setKV(STATS_FROM_KEY, "乱写的");
+  assert.equal(statsFrom(store), 0);
 });
 
 test("旧 API 保留显式 since，period 和未传 since 的请求按自然日", t => {

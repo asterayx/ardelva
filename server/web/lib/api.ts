@@ -467,6 +467,7 @@ export const API = {
   clientTiming: (b: { convId: string; platform: string; ackMs: number | null; firstTextMs: number | null }) => api("POST", "/runs/client-timing", b),
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
+  resetStats: (clear = false) => api<{ from: number }>("POST", "/stats/reset", { clear }),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
   apiSummary: (days: number) => api<{ since: number; items: ApiServiceStats[] }>("GET", `/api-calls/summary?days=${days}&period=1`),
   apiCalls: (q: { since?: number; model?: string | null; note?: string | null; kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
@@ -493,6 +494,8 @@ export interface StatsDay {
   cacheReadTokens: number; avgFirstTokenMs: number; avgDurationMs: number;
 }
 export interface Stats {
+  /** 「从现在重新统计」的起点（毫秒），0 或没有是统计全部 */
+  from?: number;
   days: StatsDay[];
   totals: {
     runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number;

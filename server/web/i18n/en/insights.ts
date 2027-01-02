@@ -309,4 +309,8 @@ export const insights: Record<string, string> = {
   "手动添加": "Added manually",
   "手动修改": "Edited manually",
   "手动删除": "Deleted manually",
+  "只统计 {time} 之后的记录。": "Counting records after {time} only.",
+  "恢复统计全部": "Count everything again",
+  "从现在重新统计": "Start counting from now",
+  "之前的记录不删除，随时可以恢复": "Earlier records are kept and can be counted again at any time",
 };
