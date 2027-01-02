@@ -152,6 +152,20 @@ def downloader(source):
     method:"POST", headers: { authorization:"Bearer " + token, "content-type":"application/json", connection:"close" },
     body:JSON.stringify(body),
   });
+  assert.equal(before.credential.configured, false);
+  const credentialFile = join(root, ".github-token");
+  const token = randomBytes(32).toString("hex");
+  writeFileSync(credentialFile, token, { mode: 0o600 });
+  const saved = await get();
+  assert.equal(saved.credential.configured, true);
+  assert.ok(!JSON.stringify(saved).includes(token));
+  const remove = { action:"credential", operation:"remove", revision:saved.credential.revision };
+  assert.ok([403,404].includes((await post(remove,member)).status));
+  assert.equal((await post({...remove,revision:before.credential.revision})).status,409);
+  assert.equal(readFileSync(credentialFile,"utf8"),token);
+  assert.equal((await post(remove)).status,200);
+  assert.equal((await get()).credential.configured,false);
+  assert.equal(readFileSync(archive,"utf8"),"corrupt");
   assert.deepEqual(before.official.map(s => s.id), ["M05","M11"]);
   const request = { action:"prepare", source:"M11", revision:before.official[1].revision, basis:"Test-Only" };
   assert.equal((await post(request)).status, 400);
