@@ -38,6 +38,7 @@ export const kinds: Record<ServiceKind, KindInfo> = {
   appleSpeech: { label: t("Apple 系统识别（免费）"), hint: t("在 iPhone 上实时识别，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。") },
   openaiTranscription: { label: t("OpenAI 兼容转写接口"), hint: t("兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等，录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。") },
   deepgram: { label: "Deepgram", hint: t("录完后上传识别。语言填 zh、en 等，留空自动检测。") },
+  keenable: { label: "Keenable", hint: t("专为 AI 代理设计的独立索引网页搜索，会返回正文片段。密钥可选。") },
   tavily: { label: "Tavily", hint: t("专为 AI 设计的搜索，会附带答案摘要。") },
   brave: { label: "Brave Search", hint: t("独立索引的搜索引擎，有免费额度。") },
   serper: { label: t("Serper（Google 结果）"), hint: t("返回 Google 搜索结果。") },
@@ -61,7 +62,7 @@ export const kinds: Record<ServiceKind, KindInfo> = {
 
 export const kindCategory: Record<ServiceKind, ServiceCategory> = {
   appleSpeech: "speech", openaiTranscription: "speech", deepgram: "speech",
-  parallelSearch: "search", tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
+  parallelSearch: "search", keenable: "search", tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
   parallelExtract: "extract", localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank", appleTTS: "tts", openaiTTS: "tts",
@@ -70,7 +71,7 @@ export const kindCategory: Record<ServiceKind, ServiceCategory> = {
 
 const has = (list: ServiceKind[]) => (k: ServiceKind) => list.includes(k);
 export const kindFlags = {
-  needsKey: (k: ServiceKind) => !["appleSpeech", "openaiTranscription", "searxng", "parallelSearch", "parallelExtract", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
+  needsKey: (k: ServiceKind) => !["appleSpeech", "openaiTranscription", "searxng", "parallelSearch", "keenable", "parallelExtract", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
   acceptsKey: (k: ServiceKind) => !["appleSpeech", "localExtract", "appleMaps", "appleTTS"].includes(k),
   usesBaseURL: has(["openaiTranscription", "searxng", "jinaReader", "firecrawl", "openaiEmbedding", "rerankAPI", "openaiTTS", "livekit"]),
   usesModel: has(["openaiTranscription", "deepgram", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
@@ -92,7 +93,7 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
     svc(t("硅基流动 SenseVoice"), "openaiTranscription", { baseURL: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall" }),
     svc("Deepgram", "deepgram", { model: "nova-3" }),
   ],
-  search: [svc("Parallel.ai Search", "parallelSearch"), svc("Tavily", "tavily"), svc("Brave Search", "brave"), svc("Serper", "serper"), svc("Exa", "exa"), svc("SearXNG", "searxng", { baseURL: "https://" })],
+  search: [svc("Parallel.ai Search", "parallelSearch"), svc("Keenable", "keenable"), svc("Tavily", "tavily"), svc("Brave Search", "brave"), svc("Serper", "serper"), svc("Exa", "exa"), svc("SearXNG", "searxng", { baseURL: "https://" })],
   extract: [
     svc("Parallel.ai Extract", "parallelExtract"),
     svc("Jina Reader", "jinaReader", { baseURL: "https://r.jina.ai" }),

@@ -9,8 +9,8 @@ import { Link, useLocation, useSearch } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
 import { APIError, api, apiResponse, auth, saveBlob } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
-import { canInviteAs, isAdmin, KNOWLEDGE_ID, COMMUNITY_NAME, communityRoles, type CommunityModes, MAX_MEMBERS } from "../../src/org/model";
-import { serviceCategory } from "../../src/protocol";
+import { canInviteAs, isAdmin, KNOWLEDGE_ID, COMMUNITY_NAME, communityRoles, type CommunityModes, type CommunityRole, MAX_MEMBERS } from "../../src/org/model";
+import { serviceCategory, type ServiceCategory } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm, askConfirm } from "./common";
@@ -547,6 +547,15 @@ function ConfigTab({ info }: { info: OrgInfo }) {
     }
   }, [info.id, state, load, setData]);
   const community=state?.community;
+  const [serviceCat, setServiceCat] = useState<ServiceCategory | undefined>(undefined);
+  const defaultCommunityCat = (community
+    ? (["search", "extract", "speech", "embedding", "rerank"] as const).find(r => community.modes[r] === "custom")
+    : undefined) ?? "search";
+  const activeServiceCat = serviceCat ?? defaultCommunityCat;
+  const setCommunityMode = useCallback((role: CommunityRole, mode: CommunityModes[CommunityRole]) => {
+    if (role !== "chat" && mode === "custom") setServiceCat(role);
+    void act(() => apply([], undefined, { [role]: mode }));
+  }, [act, apply]);
   const blocked = new Set(state?.blocked);
   const customBlocked = (role: keyof CommunityModes) => role === "chat"
     ? state?.config.providers.some(p => blocked.has("providers." + p.id))
@@ -569,8 +578,7 @@ function ConfigTab({ info }: { info: OrgInfo }) {
               </span>
               <select className="select" style={{width:"auto",flex:"none"}} aria-label={labels[role]} value={mode} disabled={busy}
                 onChange={e=>{
-                  const choice=e.target.value;
-                  void act(() => apply([], undefined, { [role]: choice }));
+                  setCommunityMode(role, e.target.value as CommunityModes[CommunityRole]);
                 }}>
                 <option value="server">{t("跟随服务器")}</option>
                 <option value="custom">{t("独立配置")}</option>
@@ -584,7 +592,11 @@ function ConfigTab({ info }: { info: OrgInfo }) {
         <p className="hint">{t("下方模型和服务仅在选择独立配置时使用。切换来源会保留已保存的配置和密钥。")}</p>
       </section> : info.id!==KNOWLEDGE_ID && <p className="hint">{info.managedServices === false ? t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>}
       {status}
-      {state && <OrgConfigSections orgId={info.id} state={state} apply={apply} />}
+      {state && <OrgConfigSections orgId={info.id} state={state} apply={apply}
+        serviceCategory={community ? activeServiceCat : undefined}
+        onServiceCategoryChange={community ? setServiceCat : undefined}
+        onCommunityMode={community ? setCommunityMode : undefined}
+        communityBusy={busy} />}
     </>
   );
 }

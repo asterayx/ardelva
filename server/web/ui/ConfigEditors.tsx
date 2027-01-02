@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Info, RefreshCw, Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { api, API, APIError, auth, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
+import type { CommunityModes, CommunityRole } from "../../src/org/model";
 import { isLoopbackService, localChat, serverEndpoint } from "../../src/localModels";
 import { DEFAULT_SEARCH_MCP, isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { credentialProviders, linkedCredential } from "../../src/personalConnections";
@@ -17,6 +18,7 @@ import { CallServiceSection } from "./CallService";
 
 type Op = Record<string, unknown>;
 type Apply = (ops: Op[], secrets?: Record<string, string>) => Promise<void>;
+type CommunityModeSetter = (role: CommunityRole, mode: CommunityModes[CommunityRole]) => void;
 
 function isValidHttpUrl(raw: string, allowTemplate = false): boolean {
   const trimmed = raw.trim();
@@ -81,13 +83,19 @@ export function ConfigSections({ section, initialCategory }: { initialCategory?:
 }
 
 /// 组织配置（组织管理页用）：和个人的一样的编辑方式；「当前」就是组织的默认
-export function OrgConfigSections({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId: string }) {
+export function OrgConfigSections({ state, apply, orgId, serviceCategory, onServiceCategoryChange, onCommunityMode, communityBusy }: {
+  state: ConfigState; apply: Apply; orgId: string;
+  serviceCategory?: ServiceCategory; onServiceCategoryChange?: (c: ServiceCategory) => void;
+  onCommunityMode?: CommunityModeSetter; communityBusy?: boolean;
+}) {
   return (
     <>
       {state.internalAI?.length === 0 && <p className="notice">{t("请由部署管理员配置 ORG_INTERNAL_AI_URLS，指定组织内部接口。")}</p>}
-      <ProvidersSection state={state} apply={apply} orgId={orgId} />
+      <ProvidersSection state={state} apply={apply} orgId={orgId} onCommunityMode={onCommunityMode} communityBusy={communityBusy} />
       <CallServiceSection state={state} apply={apply} orgId={orgId} />
-      <ServicesSection state={state} apply={apply} organization />
+      <ServicesSection state={state} apply={apply} organization
+        category={serviceCategory} onCategoryChange={onServiceCategoryChange}
+        onCommunityMode={onCommunityMode} communityBusy={communityBusy} />
       <ToolsSection state={state} apply={apply} />
       <MCPSection state={state} apply={apply} />
     </>
@@ -519,7 +527,34 @@ function ServerModelInfo({state, provider}: {state: ConfigState; provider: Provi
   </>;
 }
 
-function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId?: string }) {
+function CommunityModeNotice({ role, mode, serverName, blocked, savedCount, disabled, onSwitch }: {
+  role: CommunityRole; mode: "server" | "off"; serverName?: string; blocked?: boolean;
+  savedCount: number; disabled?: boolean; onSwitch?: CommunityModeSetter;
+}) {
+  const serverSummary = blocked ? t("已被组织策略停用") : serverName ?? t("服务器未配置");
+  return (
+    <div className="list">
+      <div className="row" style={{ alignItems: "center" }}>
+        <div className="row-main">
+          <div className="row-title">{mode === "server" ? t("当前跟随服务器：{name}", { name: serverSummary }) : t("当前已在社区中禁用")}</div>
+          <div className="hint">
+            {savedCount > 0
+              ? t("已保留 {n} 项独立配置，改用独立配置后可继续使用。", { n: savedCount })
+              : mode === "server"
+                ? t("如需为本社区单独指定服务和密钥，请改用独立配置。")
+                : t("社区停用此项服务，不会使用成员的个人 API。")}
+          </div>
+        </div>
+        {onSwitch && <button type="button" className="btn sm" disabled={disabled} onClick={() => onSwitch(role, "custom")}>{t("改用独立配置")}</button>}
+      </div>
+    </div>
+  );
+}
+
+function ProvidersSection({ state, apply, orgId, onCommunityMode, communityBusy }: {
+  state: ConfigState; apply: Apply; orgId?: string;
+  onCommunityMode?: CommunityModeSetter; communityBusy?: boolean;
+}) {
   const { config, secretKeys } = state;
   const [editing, setEditing] = useState<Provider | null>(null);
   const [picking, setPicking] = useState(false);
@@ -527,6 +562,9 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
   const { error, act } = useAct();
   const demoLocked = auth.demoReader;
   const demoTitle = demoLocked ? t("演示组织仅供查看") : undefined;
+  const community = orgId ? state.community : undefined;
+  const chatMode = community?.modes.chat;
+  const chatInactive = chatMode === "server" || chatMode === "off";
   const selected = config.providers.find(p => p.id === config.selectedProviderID)?.id ?? config.providers[0]?.id;
   const ai = orgId ? undefined : state.localAI;
   const ids = config.providers.map((p) => p.id);
@@ -534,52 +572,67 @@ function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: 
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && !state.deployment?.locked.includes("chat") && (!orgId || state.internalAI?.length !== 0) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai || state.deployment ? t("添加外部 API") : t("添加")}</button>}</div>
-      <div className="list">
-        {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
-        {config.providers.map((p, i) => {
-          const blockedByManaged = i > 0 && (!!config.providers[i - 1]?.managedBy || !!config.providers[i-1].serverDefault || serverEndpoint(ai, config.providers[i-1].baseURL));
-          const fixed = p.serverDefault || serverEndpoint(ai, p.baseURL);
-          const missingKey = !hasProviderKey(p);
-          return (
-          <div className="row" key={p.id} style={{ alignItems: "center" }}>
-            <button className={`radio${p.id === selected ? " on" : ""}`} aria-pressed={p.id === selected} disabled={demoLocked || state.blocked?.includes("providers."+p.id)}
-              title={demoTitle ?? (missingKey ? t("请先为该模型配置 API Key") : t("设为当前模型"))}
-              aria-label={ai || state.deployment ? t("使用 {name}", {name:p.name}) : t("设为当前模型")}
-              onClick={() => {
-                if (demoLocked) return;
-                if (missingKey) {
-                  toast(t("请先为该模型配置 API Key"));
-                  return;
-                }
-                void act(() => apply([{ op: "select", providerID: p.id }]));
-              }}>{p.id === selected && <Check size={12} strokeWidth={3} />}</button>
-            <div className="row-main">
-              <div className="row-title">{p.name}</div>
-              <div className="row-meta">
-                {(!fixed || (p.serverDefault && !localChat(ai,p) && p.name!==p.model)) && <span className="mono">{p.model || t("未填写模型")}</span>}
-                {(ai || state.deployment) && !fixed && !p.managedBy && <span className="chip">{t("个人外部 API")}</span>}
-                {!fixed && <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>}
-                <ManagedChip by={p.managedBy} />
-                {state.blocked?.includes("providers."+p.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
-                <KeyStatus state={state} item={p} />
-              </div>
-              {p.serverDefault && state.deployment?.canTest && <TestDefault role="chat"/>}
-            </div>
-            {fixed && localChat(ai,p) && !p.managedBy && <ServerModelInfo state={state} provider={p}/>}
-            {!fixed && !p.managedBy && <div className="row-actions">
-              <button className="icon-btn" title={demoTitle ?? (blockedByManaged ? t("不能移到组织模型上方") : t("上移"))} aria-label={t("上移")} disabled={i === 0 || blockedByManaged || demoLocked} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
-              <button className="icon-btn" title={demoTitle ?? t("下移")} aria-label={t("下移")} disabled={i === ids.length - 1 || demoLocked} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
-              <button className="icon-btn" title={demoTitle ?? t("编辑")} aria-label={t("编辑")} disabled={demoLocked} onClick={() => setEditing(p)}><Pencil size={15} /></button>
-              <button className="icon-btn" title={demoTitle ?? t("删除")} aria-label={t("删除")} disabled={demoLocked} onClick={async () => {
-                if (await ask(t("删除「{name}」？", { name: p.name }), { body: t("它的 API Key 也会一起删除，所有设备同步生效。"), confirm: t("删除"), danger: true }))
-                  void act(() => apply([{ op: "delete", coll: "providers", id: p.id }]));
-              }}><Trash2 size={15} /></button>
-            </div>}
-          </div>
-          );
-        })}
+      <div className="section-head">
+        <h2>{t("模型服务商")}</h2>
+        {chatInactive
+          ? <span className="chip">{chatMode === "server" ? t("跟随服务器") : t("禁用")}</span>
+          : !state.org?.restricted && !state.deployment?.locked.includes("chat") && (!orgId || state.internalAI?.length !== 0) &&
+            <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{ai || state.deployment ? t("添加外部 API") : t("添加")}</button>}
       </div>
+      {chatInactive ? (
+        <CommunityModeNotice role="chat" mode={chatMode} serverName={community?.names.chat}
+          blocked={community?.blocked.includes("chat")} savedCount={config.providers.length}
+          disabled={demoLocked || communityBusy} onSwitch={onCommunityMode} />
+      ) : (
+        <>
+          <div className="list">
+            {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
+            {config.providers.map((p, i) => {
+              const blockedByManaged = i > 0 && (!!config.providers[i - 1]?.managedBy || !!config.providers[i-1].serverDefault || serverEndpoint(ai, config.providers[i-1].baseURL));
+              const fixed = p.serverDefault || serverEndpoint(ai, p.baseURL);
+              const missingKey = !hasProviderKey(p);
+              return (
+              <div className="row" key={p.id} style={{ alignItems: "center" }}>
+                <button className={`radio${p.id === selected ? " on" : ""}`} aria-pressed={p.id === selected} disabled={demoLocked || state.blocked?.includes("providers."+p.id)}
+                  title={demoTitle ?? (missingKey ? t("请先为该模型配置 API Key") : t("设为当前模型"))}
+                  aria-label={ai || state.deployment ? t("使用 {name}", {name:p.name}) : t("设为当前模型")}
+                  onClick={() => {
+                    if (demoLocked) return;
+                    if (missingKey) {
+                      toast(t("请先为该模型配置 API Key"));
+                      return;
+                    }
+                    void act(() => apply([{ op: "select", providerID: p.id }]));
+                  }}>{p.id === selected && <Check size={12} strokeWidth={3} />}</button>
+                <div className="row-main">
+                  <div className="row-title">{p.name}</div>
+                  <div className="row-meta">
+                    {(!fixed || (p.serverDefault && !localChat(ai,p) && p.name!==p.model)) && <span className="mono">{p.model || t("未填写模型")}</span>}
+                    {(ai || state.deployment) && !fixed && !p.managedBy && <span className="chip">{t("个人外部 API")}</span>}
+                    {!fixed && <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>}
+                    <ManagedChip by={p.managedBy} />
+                    {state.blocked?.includes("providers."+p.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
+                    <KeyStatus state={state} item={p} />
+                  </div>
+                  {p.serverDefault && state.deployment?.canTest && <TestDefault role="chat"/>}
+                </div>
+                {fixed && localChat(ai,p) && !p.managedBy && <ServerModelInfo state={state} provider={p}/>}
+                {!fixed && !p.managedBy && <div className="row-actions">
+                  <button className="icon-btn" title={demoTitle ?? (blockedByManaged ? t("不能移到组织模型上方") : t("上移"))} aria-label={t("上移")} disabled={i === 0 || blockedByManaged || demoLocked} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
+                  <button className="icon-btn" title={demoTitle ?? t("下移")} aria-label={t("下移")} disabled={i === ids.length - 1 || demoLocked} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
+                  <button className="icon-btn" title={demoTitle ?? t("编辑")} aria-label={t("编辑")} disabled={demoLocked} onClick={() => setEditing(p)}><Pencil size={15} /></button>
+                  <button className="icon-btn" title={demoTitle ?? t("删除")} aria-label={t("删除")} disabled={demoLocked} onClick={async () => {
+                    if (await ask(t("删除「{name}」？", { name: p.name }), { body: t("它的 API Key 也会一起删除，所有设备同步生效。"), confirm: t("删除"), danger: true }))
+                      void act(() => apply([{ op: "delete", coll: "providers", id: p.id }]));
+                  }}><Trash2 size={15} /></button>
+                </div>}
+              </div>
+              );
+            })}
+          </div>
+          {community && config.providers.length > 1 && <p className="hint">{t("勾选的一项为社区当前使用的服务，其余条目仅作备用。")}</p>}
+        </>
+      )}
       {error && <p className="error-text">{error}</p>}
       {!orgId && config.providers.length > 0 && <label className="field">
         <span>{t("整理记忆用的模型")}</span>
@@ -734,27 +787,45 @@ function serviceChoices(cat:ServiceCategory,state:ConfigState) {
   return [...local,...custom,...presets.filter(p=>p.baseURL!=="https://")];
 }
 
-function ServicesSection({ state, apply, organization, initialCategory }: { initialCategory?: ServiceCategory; state: ConfigState; apply: Apply; organization?: boolean }) {
+function ServicesSection({ state, apply, organization, initialCategory, category, onCategoryChange, onCommunityMode, communityBusy }: {
+  initialCategory?: ServiceCategory; category?: ServiceCategory; onCategoryChange?: (c: ServiceCategory) => void;
+  state: ConfigState; apply: Apply; organization?: boolean;
+  onCommunityMode?: CommunityModeSetter; communityBusy?: boolean;
+}) {
   const { config, secretKeys } = state;
-  const [cat, setCat] = useState<ServiceCategory>(initialCategory ?? "search");
+  const [localCat, setLocalCat] = useState<ServiceCategory>(initialCategory ?? "search");
+  const cat = category ?? localCat;
+  const setCat = (next: ServiceCategory) => { setLocalCat(next); onCategoryChange?.(next); };
   const [editing, setEditing] = useState<ServiceConfig | null>(null);
   const [picking, setPicking] = useState(false);
   const { ask, node } = useConfirm();
   const { error, act } = useAct();
   const demoLocked = auth.demoReader;
   const demoTitle = demoLocked ? t("演示组织仅供查看") : undefined;
+  const community = organization ? state.community : undefined;
+  const communityRole = community && cat in community.modes ? cat as CommunityRole : undefined;
+  const communityMode = communityRole ? community?.modes[communityRole] : undefined;
+  const communityInactive = communityMode === "server" || communityMode === "off";
   const list = config.services.filter((s) => kindCategory[s.kind as ServiceKind] === cat);
   const free = cat==="search" && state.deployment?.freeSearch;
   const locked = state.deployment?.locked.includes(cat);
+  const hasAutoPair = !free && cat === "search" && !list.some(s => s.serverDefault)
+    && list.some(s => s.kind === "parallelSearch") && list.some(s => s.kind === "exa");
   const active = list.find(s => s.id === config.activeServiceIDs[cat])?.id ??
-    (cat !== "search" || list[0]?.serverDefault || (free && !usesDefaultSearch(config)) ? list[0]?.id : undefined);
+    (!hasAutoPair && (!free || !usesDefaultSearch(config)) ? list[0]?.id : undefined);
   const searchDefaults = cat === "search" && usesDefaultSearch(config)
     ? config.mcpServers.filter(s => isDefaultSearchMCP(s) && s.enabled)
     : [];
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && !locked && !(organization && ((cat === "tts" && !state.managedPersonal) || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) && <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
+      <div className="section-head">
+        <h2>{t("外部服务")}</h2>
+        {communityInactive
+          ? <span className="chip">{communityMode === "server" ? t("跟随服务器") : t("禁用")}</span>
+          : !state.org?.restricted && !locked && !(organization && ((cat === "tts" && !state.managedPersonal) || (state.internalAI?.length === 0 && ["embedding","rerank"].includes(cat)))) &&
+            <button className="btn sm" disabled={demoLocked} title={demoTitle} onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}
+      </div>
       <div className="tabs" role="tablist" aria-label={t("外部服务")} style={{ flexWrap: "wrap", rowGap: 0 }}>
         {categories.filter(c => {
           // 音视频通话在组织设置里单独一块（CallServiceSection）
@@ -763,70 +834,79 @@ function ServicesSection({ state, apply, organization, initialCategory }: { init
         }).map((c) => <button key={c.id} role="tab" aria-selected={cat === c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
       {organization && state.managedPersonal && cat === "tts" && <p className="hint">{t("组织提供的朗读服务仅供成员在个人库使用。")}</p>}
-      <div className="list">
-        {free && <div className="row">
-          <button className={`radio${!active ? " on" : ""}`} disabled={demoLocked} aria-pressed={!active}
-            aria-label={t("使用服务器默认搜索")} onClick={()=>act(()=>apply([{op:"active",category:"search",serviceID:DEFAULT_SEARCH_MCP[0].id}]))}>
-            {!active && <Check size={12} strokeWidth={3}/>}
-          </button>
-          <div className="row-main">
-            <div className="row-title">Parallel + Exa</div>
-            <div className="row-meta"><span className="chip">{t("服务器默认")}</span>
-              {!config.mcpServers.some(s=>isDefaultSearchMCP(s) && s.enabled) && <span>{t("已关闭")}</span>}
-            </div>
-            <div className="hint">{t("搜索词会发送给外部服务。可在「MCP 服务器」中分别开启或关闭。")}</div>
-            {state.deployment?.canTest && <TestDefault role="search"/>}
-          </div>
-        </div>}
-        {!free && cat === "search" && list.length > 0 && !list.some(s=>s.serverDefault) && <div className="row">
-          <button className={`radio${!active ? " on" : ""}`} disabled={demoLocked} title={demoTitle} aria-label={t("恢复自动选择")}
-            onClick={() => act(() => apply([{ op: "active", category: cat, serviceID: null }]))}>
-            {!active && <Check size={12} strokeWidth={3} />}
-          </button>
-          <span>{t("自动选择（Parallel 优先于 Exa）")}</span>
-        </div>}
-        {!free && list.length === 0 && (searchDefaults.length ? (
-          <div className="row">
-            <div className="row-main">
-              <div className="row-title">{searchDefaults.map(s => s.name).join(" · ")}</div>
-              <div className="hint">{t("可在「MCP 服务器」中管理免费搜索。搜索词会发送给外部服务（{hosts}）。", { hosts: searchDefaults.map((s) => { try { return new URL(s.url).hostname; } catch { return s.url; } }).join("、") })}</div>
-            </div>
-          </div>
-        ) : <div className="empty">{t("这一类还没有配置")}</div>)}
-        {list.map((s) => (
-          <div className="row" key={s.id} style={{ alignItems: "center" }}>
-            <button className={`radio${s.id === active ? " on" : ""}`} disabled={demoLocked || state.blocked?.includes("services."+s.id)} title={demoTitle ?? (s.id === active && cat === "search" && !free && !list.some(x=>x.serverDefault) ? t("恢复自动选择") : t("设为当前使用"))} aria-label={t("设为当前使用")}
-              onClick={async () => {
-                if (demoLocked) return;
-                if ((cat !== "search" || free || list.some(x=>x.serverDefault)) && s.id === active) return;
-                if (!organization && (cat === "embedding" || cat === "rerank") &&
-                  !await ask(t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。"))) return;
-                await act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]));
-              }}>{s.id === active && <Check size={12} strokeWidth={3} />}</button>
-            <div className="row-main">
-              <div className="row-title">{s.name}</div>
-              <div className="row-meta">
-                <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
-                {(s.kind === "appleMaps" || s.kind==="appleTTS") && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
-                {s.model && <span className="mono">{s.model}</span>}
-                {s.serverDefault && (serverEndpoint(state.localAI,s.baseURL) || isLoopbackService(s.baseURL)) && <span className="chip">{t("服务器本机")}</span>}
-                {(state.localAI || state.deployment) && !s.serverDefault && !s.managedBy && !serverEndpoint(state.localAI, s.baseURL) &&
-                  !["localExtract","appleSpeech","appleTTS","appleMaps"].includes(s.kind) && <span className="chip">{t("个人外部 API")}</span>}
-                <ManagedChip by={s.managedBy} />
-                {state.blocked?.includes("services."+s.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
-                <KeyStatus state={state} item={s} />
+      {communityInactive && communityRole ? (
+        <CommunityModeNotice role={communityRole} mode={communityMode} serverName={community?.names[communityRole]}
+          blocked={community?.blocked.includes(communityRole)} savedCount={list.length}
+          disabled={demoLocked || communityBusy} onSwitch={onCommunityMode} />
+      ) : (
+        <>
+          <div className="list">
+            {free && <div className="row">
+              <button className={`radio${!active ? " on" : ""}`} disabled={demoLocked} aria-pressed={!active}
+                aria-label={t("使用服务器默认搜索")} onClick={()=>act(()=>apply([{op:"active",category:"search",serviceID:DEFAULT_SEARCH_MCP[0].id}]))}>
+                {!active && <Check size={12} strokeWidth={3}/>}
+              </button>
+              <div className="row-main">
+                <div className="row-title">Parallel + Exa</div>
+                <div className="row-meta"><span className="chip">{t("服务器默认")}</span>
+                  {!config.mcpServers.some(s=>isDefaultSearchMCP(s) && s.enabled) && <span>{t("已关闭")}</span>}
+                </div>
+                <div className="hint">{t("搜索词会发送给外部服务。可在「MCP 服务器」中分别开启或关闭。")}</div>
+                {state.deployment?.canTest && <TestDefault role="search"/>}
               </div>
-              {s.serverDefault && s.kind!=="appleTTS" && state.deployment?.canTest && <TestDefault role={cat}/>}
-            </div>
-            {!s.managedBy && !s.serverDefault && !serverEndpoint(state.localAI,s.baseURL) && <div className="row-actions">
-              <button className="icon-btn" disabled={demoLocked} title={demoTitle ?? t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
-              <button className="icon-btn" disabled={demoLocked} title={demoTitle ?? t("删除")} aria-label={t("删除")} onClick={async () => {
-                if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
-              }}><Trash2 size={15} /></button>
             </div>}
+            {hasAutoPair && <div className="row">
+              <button className={`radio${!active ? " on" : ""}`} disabled={demoLocked} title={demoTitle} aria-label={t("恢复自动选择")}
+                onClick={() => act(() => apply([{ op: "active", category: cat, serviceID: null }]))}>
+                {!active && <Check size={12} strokeWidth={3} />}
+              </button>
+              <span>{t("自动选择（Parallel 优先于 Exa）")}</span>
+            </div>}
+            {!free && list.length === 0 && (searchDefaults.length ? (
+              <div className="row">
+                <div className="row-main">
+                  <div className="row-title">{searchDefaults.map(s => s.name).join(" · ")}</div>
+                  <div className="hint">{t("可在「MCP 服务器」中管理免费搜索。搜索词会发送给外部服务（{hosts}）。", { hosts: searchDefaults.map((s) => { try { return new URL(s.url).hostname; } catch { return s.url; } }).join("、") })}</div>
+                </div>
+              </div>
+            ) : <div className="empty">{t("这一类还没有配置")}</div>)}
+            {list.map((s) => (
+              <div className="row" key={s.id} style={{ alignItems: "center" }}>
+                <button className={`radio${s.id === active ? " on" : ""}`} disabled={demoLocked || state.blocked?.includes("services."+s.id)} title={demoTitle ?? (s.id === active && hasAutoPair ? t("恢复自动选择") : t("设为当前使用"))} aria-label={t("设为当前使用")}
+                  onClick={async () => {
+                    if (demoLocked) return;
+                    if (!hasAutoPair && s.id === active) return;
+                    if (!organization && (cat === "embedding" || cat === "rerank") &&
+                      !await ask(t("启用检索会向该服务商发送历史记忆、知识库片段和查询，可能产生重建费用。"))) return;
+                    await act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]));
+                  }}>{s.id === active && <Check size={12} strokeWidth={3} />}</button>
+                <div className="row-main">
+                  <div className="row-title">{s.name}</div>
+                  <div className="row-meta">
+                    <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
+                    {(s.kind === "appleMaps" || s.kind==="appleTTS") && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
+                    {s.model && <span className="mono">{s.model}</span>}
+                    {s.serverDefault && (serverEndpoint(state.localAI,s.baseURL) || isLoopbackService(s.baseURL)) && <span className="chip">{t("服务器本机")}</span>}
+                    {(state.localAI || state.deployment) && !s.serverDefault && !s.managedBy && !serverEndpoint(state.localAI, s.baseURL) &&
+                      !["localExtract","appleSpeech","appleTTS","appleMaps"].includes(s.kind) && <span className="chip">{t("个人外部 API")}</span>}
+                    <ManagedChip by={s.managedBy} />
+                    {state.blocked?.includes("services."+s.id) && <span className="chip danger">{t("已被组织策略停用")}</span>}
+                    <KeyStatus state={state} item={s} />
+                  </div>
+                  {s.serverDefault && s.kind!=="appleTTS" && state.deployment?.canTest && <TestDefault role={cat}/>}
+                </div>
+                {!s.managedBy && !s.serverDefault && !serverEndpoint(state.localAI,s.baseURL) && <div className="row-actions">
+                  <button className="icon-btn" disabled={demoLocked} title={demoTitle ?? t("编辑")} aria-label={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
+                  <button className="icon-btn" disabled={demoLocked} title={demoTitle ?? t("删除")} aria-label={t("删除")} onClick={async () => {
+                    if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
+                  }}><Trash2 size={15} /></button>
+                </div>}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+          {community && list.length > 1 && <p className="hint">{t("勾选的一项为社区当前使用的服务，其余条目仅作备用。")}</p>}
+        </>
+      )}
       {error && <p className="error-text">{error}</p>}
       {!organization && !locked && !state.org?.restricted &&
         <PersonalConnections key={cat} state={state} apply={apply} category={cat} />}
