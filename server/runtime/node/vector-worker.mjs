@@ -17,7 +17,7 @@ function drop(index){
 function cancelled(job){
   return Atomics.load(job.cancel,0)!==0 || Date.now()>job.deadline;
 }
-function build(job) {
+function build(job,reuse,jobs) {
   const {file,stamp,signature,query,source}=job;
   const db=new DatabaseSync(file,{readOnly:true,allowExtension:false});
   try {
@@ -32,13 +32,17 @@ function build(job) {
     let n=0, bytes=0, block;
     for(const row of db.prepare(source).iterate(signature,workerData.count,workerData.shard)){
       const i=n%chunkRows;
-      if(!i && cancelled(job))return;
+      if(!i && jobs.every(cancelled))return;
       if(n>=maxRows)return {oversize:true};
       if(!i){
         const capacity=Math.min(chunkRows,maxRows-n);
         bytes+=capacity*rowBytes;
         while(cache.size && used+bytes>workerData.bytes)drop(cache.keys().next().value);
-        block={vectors:new Float32Array(capacity*width),ids:[],rooms:[],rows:[]};
+        // Reuse immutable blocks only after eviction, while this worker
+        // has exclusive ownership. Invalid rows always have rowid zero.
+        const previous=reuse?.[chunks.length]?.vectors;
+        const vectors=previous?.length===capacity*width ? previous : new Float32Array(capacity*width);
+        block={vectors,ids:[],rooms:[],rows:[]};
         chunks.push(block);
       }
       n++;
@@ -54,53 +58,113 @@ function build(job) {
       block.vectors.set(new Float32Array(data.buffer,data.byteOffset,width),i*width);
       block.rows.push(row.rowid);
     }
-    if(!cancelled(job))return {file,bytes,chunks};
+    if(!jobs.every(cancelled))return {file,bytes,chunks};
   } finally { db.close(); }
 }
 
-function search(job) {
-  if(cancelled(job))return null;
+// Min-heap with the worst retained hit first, including deterministic
+// rowid ties. The coordinator orders the final union of all partitions.
+function worse(a,b) {
+  return a.score<b.score || (a.score===b.score && a.rowid>b.rowid);
+}
+function offer(state,rowid,score){
+  const hits=state.hits;
+  if(!Number.isFinite(score)){state.exact=false;return;}
+  if(hits.length<36){
+    let i=hits.length;
+    const hit={score,rowid};
+    while(i>0){
+      const parent=(i-1)>>1;
+      if(!worse(hit,hits[parent]))break;
+      hits[i]=hits[parent];
+      i=parent;
+    }
+    hits[i]=hit;
+    return;
+  }
+  const hit=hits[0];
+  if(score<=hit.score)return;
+  hit.score=score;
+  hit.rowid=rowid;
+  let i=0;
+  while(i*2+1<hits.length){
+    let child=i*2+1;
+    if(child+1<hits.length && worse(hits[child+1],hits[child]))child++;
+    if(!worse(hits[child],hit))break;
+    hits[i]=hits[child];
+    i=child;
+  }
+  hits[i]=hit;
+}
+
+function dot4(vectors,offset,x,y,z,w,states,rowid){
+  let s0=0,s1=0,s2=0,s3=0;
+  for(let j=0;j<x.length;j++){
+    const v=vectors[offset+j];
+    s0+=x[j]*v; s1+=y[j]*v; s2+=z[j]*v; s3+=w[j]*v;
+  }
+  offer(states[0],rowid,s0);
+  offer(states[1],rowid,s1);
+  offer(states[2],rowid,s2);
+  offer(states[3],rowid,s3);
+}
+
+function dot(vectors,offset,x){
+  let score=0;
+  for(let j=0;j<x.length;j++)score+=x[j]*vectors[offset+j];
+  return score;
+}
+
+function search(jobs) {
+  const job=jobs[0];
   const {file,index,query}=job;
   let entry=cache.get(index);
   if(entry){
     cache.delete(index);
   }else{
-    // Retire old generations/models for this organization only.
-    for(const [key,value] of cache)if(value.file===file)drop(key);
-    entry=build(job);
-    if(!entry)return null;
-    if(entry.oversize)return entry;
+    let reuse;
+    for(const [key,value] of cache)if(value.file===file){
+      reuse=value.chunks;
+      drop(key);
+    }
+    entry=build(job,reuse,jobs);
+    if(!entry || entry.oversize)return jobs.map(()=>entry??null);
     if(cache.size>=32)drop(cache.keys().next().value);
     used+=entry.bytes;
+    if(workerData.shard===0 && entry.bytes>workerData.bytes*0.8)
+      console.warn("Vector partition above 80% of cache budget",entry.bytes,workerData.bytes);
   }
   cache.set(index,entry);
   const rooms=new Set(job.rooms),denied=new Set(job.denied);
-  const hits=[];
-  let exact=true;
-  // Return enough hits to replace any overlap with all 24 lexical candidates.
-  const limit=36;
+  const states=jobs.map(()=>({hits:[],exact:true}));
+  const width=query.length;
   for(const {rows,ids,rooms:spaces,vectors} of entry.chunks){
-    if(cancelled(job))return null;
+    const live=[];
+    for(let k=0;k<jobs.length;k++)if(!cancelled(jobs[k]))live.push(k);
+    if(!live.length)break;
+    const [a,b,c,d]=live;
+    const x=jobs[a].query,y=jobs[b]?.query,z=jobs[c]?.query,w=jobs[d]?.query;
     for(let i=0;i<rows.length;i++){
       if(!rooms.has(spaces[i]) || denied.has(ids[i]))continue;
       const rowid=rows[i];
-      if(!rowid){exact=false;continue;}
-      let score=0;
-      const offset=i*query.length;
-      for(let j=0;j<query.length;j++)score+=query[j]*vectors[offset+j];
-      if(!Number.isFinite(score)){exact=false;continue;}
-      if(hits.length===limit && score<=hits[limit-1].score)continue;
-      let pos=hits.length;
-      while(pos>0 && hits[pos-1].score<score)pos--;
-      hits.splice(pos,0,{rowid,score});
-      if(hits.length>limit)hits.pop();
+      if(!rowid){for(const state of states)state.exact=false;continue;}
+      const offset=i*width;
+      if(w)dot4(vectors,offset,x,y,z,w,states,rowid);
+      else{
+        offer(states[a],rowid,dot(vectors,offset,x));
+        if(y)offer(states[b],rowid,dot(vectors,offset,y));
+        if(z)offer(states[c],rowid,dot(vectors,offset,z));
+      }
     }
   }
-  return {hits,exact};
+  return states;
 }
 
-parentPort.on("message",job=>{
-  if(job.drop){drop(job.drop);return;}
-  try { parentPort.postMessage({id:job.id,result:search(job)}); }
-  catch { drop(job.index); parentPort.postMessage({id:job.id,result:null}); }
+parentPort.on("message",message=>{
+  if(message.drop){drop(message.drop);return;}
+  const jobs=message.batch??[message];
+  let results;
+  try { if(!jobs.every(cancelled))results=search(jobs); }
+  catch { drop(jobs[0].index); }
+  jobs.forEach((job,i)=>parentPort.postMessage({id:job.id,result:cancelled(job)?null:results?.[i]??null}));
 });

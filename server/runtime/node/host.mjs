@@ -33,6 +33,10 @@ export function createHost(root, env, classes) {
       CREATE INDEX IF NOT EXISTS alarms ON objects(due) WHERE due IS NOT NULL;
     `);
     const key = createHash("sha256").update(env.MASTER_KEY).digest("hex");
+    // A missing marker denotes the original, compatible layout.
+    catalog.prepare("INSERT OR IGNORE INTO settings VALUES('format','1')").run();
+    if(catalog.prepare("SELECT v FROM settings WHERE k='format'").get()?.v!=="1")
+      throw Error("Unsupported data format. Restore a compatible backup.");
     catalog.prepare("INSERT OR IGNORE INTO settings VALUES('master',?)").run(key);
     if (catalog.prepare("SELECT v FROM settings WHERE k='master'").get().v !== key)
       throw Error("MASTER_KEY mismatch. Restore the original configuration.");
@@ -72,10 +76,21 @@ function runtime(dir,env,classes,catalog,lock) {
     const db = database(join(dir,id+".db"));
     const sockets = new Map();
     const init = [];
-    const entry = {db,sockets,busy:0,last:Date.now()};
+    const entry = {kind,db,sockets,busy:0,last:Date.now()};
     const store=storage(db);
     if(kind==="ORG" && budget>0){
-      store.sql.localVectors=args=>vectors.search(join(dir,id+".db"),args);
+      // Coalesce bursts of index commits. Only a stable snapshot may be
+      // rebuilt after repeated changes. Never serve the previous generation.
+      let lastStamp, changedAt=0, quietUntil=0;
+      store.sql.localVectors=async args=>{
+        const now=performance.now();
+        if(lastStamp!==args.stamp){
+          if(lastStamp && now-changedAt<3000) quietUntil=now+1500;
+          lastStamp=args.stamp;
+          changedAt=now;
+        }
+        return now<quietUntil ? null : vectors.search(join(dir,id+".db"),args);
+      };
     }
     const ctx = {
       id,
@@ -97,7 +112,7 @@ function runtime(dir,env,classes,catalog,lock) {
           const task = Promise.resolve().then(()=>entry.object[method]?.(ws,...args));
           track(entry,task).catch(err=>{report(err);ws.close(1011);});
         };
-        ws.addEventListener("message",e=>event("webSocketMessage",e.data));
+        ws.addEventListener("message",e=>{if(ws.readyState===1)event("webSocketMessage",e.data); });
         ws.addEventListener("close",()=>{ sockets.delete(ws); event("webSocketClose"); });
         ws.addEventListener("error",()=>event("webSocketError",new Error("Socket error")));
       }
@@ -192,7 +207,12 @@ function runtime(dir,env,classes,catalog,lock) {
       },
       disconnect(name) {
         const row=find.get("USER",name);
-        if (row) for (const socket of live.get(row.id)?.sockets.keys() ?? []) socket.close(1008,"Access changed");
+        for (const [id,entry] of live) {
+          if (id!==row?.id && entry.kind!=="ORG_HUB") continue;
+          for (const [socket,tags] of entry.sockets) {
+            if (id===row?.id || tags.includes("u:"+name)) socket.close(1008,"Access changed");
+          }
+        }
       },
       read(role) { return catalog.prepare("SELECT v FROM settings WHERE k=?").get("default."+role)?.v; },
       write(role,value) {

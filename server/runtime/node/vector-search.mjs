@@ -5,7 +5,7 @@ import { availableParallelism } from "node:os";
 // One bounded queue per host. Each search runs on all partitions in parallel.
 // Keep waiting jobs here, not in unbounded worker mailboxes, so cancellation
 // immediately frees the slot and expired work never starts a rebuild.
-export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParallelism()-1))) {
+export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParallelism()))) {
   const threads=new Set(), jobs=new Map(), oversized=new Set();
   let active, idle, stopping, closed=false, sequence=0;
   function finish(job,result){
@@ -28,19 +28,22 @@ export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParalle
     return stopping;
   }
   function receive({id,result}){
-    const job=active;
+    const job=active?.batch.find(item=>item.message.id===id);
     if(!job || job.message.id!==id)return;
     job.parts.push(result);
     if(job.parts.length<count)return;
-    clearTimeout(job.watchdog);
-    active=undefined;
+    if(--active.remaining===0){
+      clearTimeout(active.watchdog);
+      active=undefined;
+    }
     if(job.parts.some(p=>p?.oversize)){
+      if(!oversized.has(job.message.index))console.warn("Vector partition over budget; using partial retrieval");
       // A single oversized partition makes the entire index unusable.
       // Drop all its shards and remember only a bounded negative entry.
       const index=job.message.index;
       if(oversized.size>=32)oversized.delete(oversized.values().next().value);
       oversized.add(index);
-      for(const thread of threads)thread.postMessage({drop:index});
+      try { for(const thread of threads)thread.postMessage({drop:index}); }catch{stop();return;}
       for(const other of jobs.values())if(other.message.index===index)finish(other,null);
     }else if(job.parts.includes(null)){
       finish(job,null);
@@ -66,22 +69,33 @@ export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParalle
   function dispatch(){
     if(active || closed || stopping)return;
     clearTimeout(idle);
-    active=jobs.values().next().value;
-    if(!active){
+    const batch=[];
+    const now=Date.now();
+    for(const job of jobs.values()){
+      if(now>=job.message.deadline){finish(job,null);continue;}
+      // Keep FIFO ordering and isolate rooms and denied IDs. One scan
+      // answers up to four independent queries over the identical scope.
+      if(batch.length && batch[0].scope!==job.scope)break;
+      batch.push(job);
+      if(batch.length===4)break;
+    }
+    if(!batch.length){
       if(threads.size)idle=setTimeout(stop,120000).unref();
       return;
     }
+    active={batch,remaining:batch.length};
     try {
       if(!threads.size)start();
       // Only an unresponsive partition warrants retiring the pool. Normal
       // expiry and abort set the flag; workers still acknowledge the message.
       active.watchdog=setTimeout(stop,16000).unref();
-      for(const thread of threads)thread.postMessage(active.message);
+      const message=batch.length===1 ? batch[0].message : {batch:batch.map(j=>j.message)};
+      for(const thread of threads)thread.postMessage(message);
     }catch{stop();}
   }
   return {
     async search(file,{query,rooms,denied,signature,stamp,source,signal}){
-      if(stopping)await stopping;
+      while(stopping)await stopping;
       signal.throwIfAborted();
       if(closed || !bytes || !query.length || query.length>8192)return null;
       const index=JSON.stringify([file,stamp,signature,query.length]);
@@ -94,7 +108,7 @@ export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParalle
         if(jobs.size>=256)return null;
         const cancel=new Int32Array(new SharedArrayBuffer(4));
         const message={id:++sequence,index,file,rooms,denied,query,stamp,signature,source,cancel,deadline:Date.now()+11000};
-        job={key,message,listeners:new Set(),parts:[]};
+        job={key,scope,message,listeners:new Set(),parts:[]};
         job.timer=setTimeout(()=>finish(job,null),12000).unref();
         jobs.set(key,job);
       }

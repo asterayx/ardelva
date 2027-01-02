@@ -160,6 +160,7 @@ async function route(req,signal) {
 // gateway as the web request. Never relax the Node outbound network guard.
 const managerModule = analytics ? await import(new URL("./knowledge/manager.mjs", import.meta.url)) : null;
 let manage;
+const activeRequests=new Set();
 const server = http.createServer(async(req,res)=>{
   const managerPath = managerModule && /^\/api\/o\/(o-[a-z0-9]{20})\/knowledge\/manager$/.exec(req.url);
   if (managerPath && !Object.keys(req.headers).some(k => k.startsWith("mf-"))) {
@@ -171,7 +172,8 @@ const server = http.createServer(async(req,res)=>{
     return manage(req, res, managerPath[1]);
   }
   const abort = new AbortController();
-  res.once("close",()=>{if (!res.writableFinished) abort.abort();});
+  activeRequests.add(abort);
+  res.once("close",()=>{activeRequests.delete(abort);if (!res.writableFinished) abort.abort();});
   try {
     const result = await route(req,abort.signal);
     res.statusCode=result.status;
@@ -216,7 +218,17 @@ async function shutdown() {
   analytics?.stop();
   setTimeout(()=>process.exit(1),25000).unref();
   for(const socket of ws.clients) socket.close(1001,"Shutting down");
-  await new Promise(done=>server.close(done));
+  const drained=new Promise(done=>server.close(done));
+  server.closeIdleConnections();
+  // Give short writes time to complete. Interrupt long-lived responses
+  // before the hard stop so host.close can checkpoint the databases.
+  const drain=setTimeout(()=>{
+    for(const request of activeRequests)request.abort();
+    server.closeAllConnections();
+    for(const socket of ws.clients)socket.terminate();
+  },5000).unref();
+  await drained;
+  clearTimeout(drain);
   await host.close();
   process.exit(0);
 }

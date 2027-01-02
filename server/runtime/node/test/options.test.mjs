@@ -88,3 +88,10 @@ test("Vector index respects the process memory limit by default and supports opt
   for(const value of ["-1","0.5","4097","", "NaN"])
     assert.throws(()=>vectorCacheBytes({VPS_VECTOR_CACHE_MB:value}),/VECTOR_CACHE/);
 });
+
+test("internal inference gateway preserves fixed speech endpoints",()=>{
+  const speech={kind:"deepgram",model:"nova-3"};
+  const config={INFERENCE_GATEWAY_URL:"http://inference:8000/v1",SERVER_DEFAULTS:JSON.stringify({speech})};
+  applyInferenceGateway(config);
+  assert.deepEqual(JSON.parse(config.SERVER_DEFAULTS).speech,speech);
+});

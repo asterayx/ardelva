@@ -9,6 +9,12 @@ import time
 
 libc = c.CDLL(None, use_errno=True)
 sec = c.CDLL("libseccomp.so.2")
+libc.prctl.argtypes = [c.c_int, c.c_ulong, c.c_ulong, c.c_ulong, c.c_ulong]
+sec.seccomp_init.argtypes = [c.c_uint32]
+sec.seccomp_rule_add.argtypes = [c.c_void_p, c.c_uint32, c.c_int, c.c_uint]
+sec.seccomp_load.argtypes = [c.c_void_p]
+sec.seccomp_release.argtypes = [c.c_void_p]
+sec.seccomp_release.restype = None
 sec.seccomp_init.restype = c.c_void_p
 sec.seccomp_syscall_resolve_name.argtypes = [c.c_char_p]
 # The filesystem and UID split do not cover persistent kernel IPC.

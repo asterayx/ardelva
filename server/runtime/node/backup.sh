@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 target=${1:-ardelva-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz}
 [[ ! -e "$target" ]] || { echo "备份文件已存在" >&2; exit 1; }
 docker compose ps --status running --services | grep -qx app
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "$(dirname "$target")/.ardelva-backup.XXXXXXXX")
 restart=0
 cleanup() {
   if (( restart )); then docker compose start app >&2 || true; fi
@@ -16,7 +16,7 @@ restart=1
 docker compose stop app
 cp private/ardelva.env "$tmp/ardelva.env"
 docker compose run --rm -T --no-deps --pull never --entrypoint sh app \
-  -c 'node /app/verify-volume.mjs /data/node-v1 >&2 && exec tar -C /data -cf - node-v1' > "$tmp/state.tar"
+  -c 'node /app/verify-volume.mjs /data/node-v1 >&2 && exec tar -C /data -cf - node-v1' </dev/null > "$tmp/state.tar"
 docker compose start app
 restart=0
 tar -tf "$tmp/state.tar" node-v1/catalog.db >/dev/null

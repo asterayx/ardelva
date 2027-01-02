@@ -2,6 +2,7 @@
 // as the native host: older Python sqlite3 rejects the Org JSON partial indexes
 // when trusted_schema is off. No caller-supplied SQL or extensions.
 import { DatabaseSync } from "node:sqlite";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2];
@@ -13,6 +14,7 @@ function read(path, verify) {
   const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
   try {
     db.exec("PRAGMA trusted_schema=OFF");
+    if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok") throw Error("Corrupt SQLite snapshot");
     verify(db);
   } finally {
     db.close();
@@ -32,7 +34,6 @@ function verifyOrg(db) {
     read(path, snapshot => {
       const meta = JSON.parse(snapshot.prepare("SELECT data FROM metadata").get().data);
       if (meta.org !== org || meta.space !== row.space || meta.revision !== revision || meta.schemaVersion !== 1
-          || snapshot.prepare("PRAGMA quick_check").get().quick_check !== "ok"
           || snapshot.prepare("SELECT count(*) AS n FROM records").get().n !== meta.count)
         throw Error("Invalid analytics snapshot: " + revision);
     });
@@ -41,9 +42,14 @@ function verifyOrg(db) {
 }
 
 read(join(root, "catalog.db"), db => {
-  for (const { id } of db.prepare("SELECT id FROM objects WHERE kind='ORG'").iterate()) {
+  for (const {file,size} of db.prepare("SELECT file,size FROM blobs").iterate()){
+    if(!/^[a-f0-9]{48}$/.test(file)) throw Error("Invalid attachment identifier");
+    const stat=lstatSync(join(root,"files",file),{throwIfNoEntry:false});
+    if(!stat?.isFile() || stat.size!==size) throw Error("Missing or truncated attachment");
+  }
+  for (const { id,kind } of db.prepare("SELECT id,kind FROM objects").iterate()) {
     if (typeof id !== "string" || !key.test(id)) throw Error("Invalid Org identifier");
-    read(join(root, id + ".db"), verifyOrg);
+    read(join(root, id + ".db"), kind==="ORG" ? verifyOrg : ()=>{});
   }
 });
 console.log("Verified analytics snapshots:", checked.size);

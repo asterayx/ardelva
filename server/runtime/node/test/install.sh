@@ -37,7 +37,13 @@ cp private/ardelva.env "$root/original"
 bash backup.sh "$root/saved.tar.gz"
 [[ $(stat -c %a "$root/saved.tar.gz") == 600 ]]
 if bash install.sh --restore "$root/saved.tar.gz"; then exit 1; fi
+printf 'COMPOSE_PROJECT_NAME=%s\nSANDBOX_DOCKER_SOCKET=/run/dedicated.sock\n' "$COMPOSE_PROJECT_NAME" >> .env
+printf 'services:\n  app:\n    environment:\n      CHECK_OVERRIDE: "yes"\n' > compose.override.yaml
+unset COMPOSE_PROJECT_NAME
 bash install.sh
+grep -Fxq "COMPOSE_PROJECT_NAME=$project-source" .env
+grep -Fxq 'SANDBOX_DOCKER_SOCKET=/run/dedicated.sock' .env
+docker compose exec -T app sh -c 'test "$CHECK_OVERRIDE" = yes'
 cmp private/ardelva.env "$root/original"
 api "$base/api/notes/file?path=restore.md" | grep -q 'backup-check'
 docker compose stop

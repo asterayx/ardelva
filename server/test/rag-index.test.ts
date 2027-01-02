@@ -211,3 +211,21 @@ test("Negative semantic quota cannot replace a lexical hit",()=>{
   const hits=[{vector:.1},{vector:.3},{vector:.9}];
   assert.deepEqual(rerankPool(hits,2,new Map(),-1),hits.slice(0,2));
 });
+
+test("discounted common identifiers no longer outrank better RRF hits below the semantic quota threshold",async t=>{
+  const {db,seed,cfg,model}=fixture();
+  for(let i=0;i<16;i++)seed("brand"+i,"GPT4");
+  seed("target","delivery payment warranty target");
+  db.exec("UPDATE team_passages SET signature=?,vector=?",signatureFor(model),Float32Array.of(.01,.99995).buffer);
+  db.exec("UPDATE team_passages SET vector=? WHERE id='target'",Float32Array.of(.19,.98178).buffer);
+  t.mock.method(EmbeddingClient.prototype,"embedOne",async()=>Float32Array.of(1,0));
+  let seen=false;
+  t.mock.method(RerankClient.prototype,"rerank",async(_q:string,docs:string[])=>{
+    seen=docs.some(d=>d.includes("target"));
+    return docs.map((_,index)=>({index,score:.9}));
+  });
+  const q="GPT4 delivery payment warranty";
+  const batch=candidates(db,["a"],q);
+  await rankPassages(db,batch.docs,q,cfg,async()=>"",()=>{},["a"],[],batch.complete,new AbortController().signal);
+  assert.ok(seen);
+});

@@ -41,7 +41,7 @@ export function applyInferenceGateway(config) {
   catch { throw Error("Invalid SERVER_DEFAULTS JSON"); }
   for (const role of ["chat","speech","embedding","rerank"]) {
     const service = defaults?.[role];
-    if (service && typeof service === "object" && !Array.isArray(service) && !("baseURL" in service))
+    if (service && typeof service === "object" && !Array.isArray(service) && service.kind!=="deepgram" && !("baseURL" in service))
       service.baseURL = url;
   }
   config.SERVER_DEFAULTS = JSON.stringify(defaults);

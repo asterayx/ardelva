@@ -6,6 +6,7 @@ set -euo pipefail
 name="ardelva-${ARDELVA_IMAGE#*:}"
 arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ARDELVA_IMAGE")
 [[ "$arch" == "linux/${ARDELVA_IMAGE##*-}" ]]
+[[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "ardelva-tools:${ARDELVA_IMAGE#*:}")" == "$arch" ]]
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/ardelva" dist/release

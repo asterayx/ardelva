@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /tmp:mode=1777,nosuid,nodev
+      - /tmp:mode=1777,nosuid,nodev,noexec,size=1g
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]

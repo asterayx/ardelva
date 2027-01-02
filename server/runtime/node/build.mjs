@@ -7,7 +7,7 @@ rmSync("dist/vps", { recursive: true, force: true });
 
 // Keep the two platform ports explicit. No require hooks or global Web API patches.
 const { metafile } = await build({
-  entryPoints: ["runtime/node/server.mjs"], bundle: true, platform: "node",
+  entryPoints: ["runtime/node/server.mjs","runtime/node/vector-search.mjs"], bundle: true, platform: "node",
   target: "node24", format: "esm", splitting: true, outdir: "dist/vps",
   outExtension: { ".js": ".mjs" }, metafile: true, minify: true,
   banner: { js: 'import {createRequire as makeRequire} from "node:module";const require=makeRequire(import.meta.url);' },

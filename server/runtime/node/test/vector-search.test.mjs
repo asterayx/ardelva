@@ -54,6 +54,18 @@ test("Node exact partitions match brute force, isolate scopes and invalidate on 
   assert.equal((await run({denied:["d118"]})).exact,true);
 });
 
+test("membership profile updates preserve the index but a role change invalidates it",t=>{
+  const {db,sql}=fixture(t);
+  db.exec("CREATE TABLE members(user_id TEXT, role TEXT, email TEXT, name TEXT); INSERT INTO members VALUES('u','member','a','A')");
+  db.exec("CREATE TRIGGER team_epoch_members_UPDATE AFTER UPDATE ON members BEGIN UPDATE team_generation SET version=version+1; END");
+  initKnowledge(sql);
+  const before=metadataStamp(sql);
+  db.exec("UPDATE members SET email='b',name='B'");
+  assert.equal(metadataStamp(sql),before);
+  db.exec("UPDATE members SET role='admin'");
+  assert.notEqual(metadataStamp(sql),before);
+});
+
 test("Identical requests cancel independently, small budgets and closed pools fall back",async t=>{
   const {run,vectors}=fixture(t);
   const controller=new AbortController();
@@ -84,7 +96,9 @@ test("Real Org ranker reauthorizes local results and rejects changes across the 
     calls++;
     const result=await vectors.search(file,args);
     assert.ok(result?.exact);
-    if(mutate)db.exec("UPDATE space_items SET deleted=1 WHERE id='d117'");
+    if(mutate==="unrelated")db.exec("UPDATE space_items SET title='other' WHERE id='d120'");
+    if(mutate==="index")db.exec("UPDATE team_passages SET vector=vector WHERE id='d1'");
+    if(mutate===true)db.exec("UPDATE space_items SET deleted=1 WHERE id='d117'");
     return result;
   };
   const run=()=>{
@@ -102,11 +116,21 @@ test("Real Org ranker reauthorizes local results and rejects changes across the 
   assert.equal(calls,1);
   assert.equal(first.partial,false);
   assert.equal(first.sources[0].id,"d117");
+  for(mutate of ["unrelated","index"]){
+    const drift=await run();
+    assert.equal(drift.partial,true);
+    assert.ok(drift.sources.length);
+  }
   mutate=true;
   await assert.rejects(run(),{status:409});
   mutate=false;
   assert.equal((await run()).sources[0].id,"d116");
   sql.localVectors=async()=>null;
+  const exec=sql.exec;
+  sql.exec=(query,...args)=>{
+    assert.doesNotMatch(query,/p[.]rowid[<>].*ORDER BY p[.]rowid LIMIT/);
+    return exec(query,...args);
+  };
   const fallback=await run();
   assert.equal(fallback.partial,true);
   assert.ok(fallback.methods.includes("向量") && fallback.sources.length);

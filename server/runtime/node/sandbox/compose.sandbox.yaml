@@ -3,6 +3,7 @@ services:
   tools: !override
     image: ardelva-broker:RELEASE_TAG
     environment:
+      SANDBOX_PROJECT: ${COMPOSE_PROJECT_NAME:?missing Compose project}
       SANDBOX_IMAGE: ardelva-sandbox:RELEASE_TAG
     init: true
     restart: unless-stopped

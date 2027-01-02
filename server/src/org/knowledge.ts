@@ -185,7 +185,16 @@ function localProvider(db:SqlStorage):SemanticProvider|undefined {
       FROM team_passages p CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev
       CROSS JOIN spaces s ON s.id=i.space
       WHERE p.rowid % ? = ? AND p.dense=1 AND s.archived=0 AND ${eligible} AND ${automatic} ORDER BY p.rowid`});
-    check(metadataStamp(db)===stamp,"组织索引或权限已更改，请重新提问",409);
+    // Never hydrate a rowid from another snapshot. Unrelated background
+    // writes can invalidate the cache without invalidating the caller's ACL.
+    if(metadataStamp(db)!==stamp && result){
+      const count=db.exec<{n:number}>(`SELECT count(*) n FROM json_each(?) r
+        CROSS JOIN team_passages p ON p.rowid=json_extract(r.value,'$.rowid')
+        CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+        WHERE ${sharedScope}`,JSON.stringify(result.hits),JSON.stringify(args.rooms),JSON.stringify(args.denied)).one();
+      check(count.n===result.hits.length,"分区候选已失效",409);
+      return null;
+    }
     return result;
   };
 }
@@ -195,14 +204,15 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
     complete:boolean, signal:AbortSignal, vectorLimit=8192, provider?:SemanticProvider) {
   // A complete small scope already fits in the local scan. Avoid building an
   // organization-wide index for it. Explicit shard providers remain intact.
-  if(!complete)provider??=localProvider(db);
+  const local=!complete && !provider ? localProvider(db) : undefined;
+  provider??=local;
   const generation=provider?indexGeneration(db):0;
   let approximate=false;
   let revoked=false;
   const verify=(batch:Passage[])=>{
     signal.throwIfAborted();
     try {
-      if(provider)check(indexGeneration(db)===generation,"组织索引或权限已更改，请重新提问",409);
+      if(provider && !local)check(indexGeneration(db)===generation,"组织索引或权限已更改，请重新提问",409);
       valid(batch);
     } catch(error) { revoked=true; throw error; }
   };
@@ -299,7 +309,10 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
             for(const row of rows) accept(row,row.score);
           }
         }
-        if(provided) {
+        // A busy or rebuilding local pool must not fan out into synchronous
+        // 8192-row scans. Score only the authorized lexical shortlist.
+        if(local && !provided) partial=true;
+        if(provided || local) {
           // Lexical hits need scores even when they missed semantic TopK.
           const refs=docs.filter(d=>!semantic.has(key(d))).map(({id,part})=>[id,part]);
           for(const row of db.exec<Row>(`SELECT p.id,p.part,p.vector FROM json_each(?) r
@@ -378,7 +391,7 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       const priority=(x:typeof ordered[number])=>priorities.get(x)!;
       // Reconsider rare matches even if their original RRF rank was >16.
       // Keep the original list intact for fallback on a reranker outage.
-      const candidates=common.size?[...ordered].sort((a,b)=>priority(b)-priority(a)):ordered;
+      const candidates=common.size?[...ordered].sort((a,b)=>priority(b)-priority(a)||b.score-a.score):ordered;
       const pool=rerankPool(candidates,16,priorities,10);
       let ranks=await early;
       verify(docs);

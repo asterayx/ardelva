@@ -1,3 +1,4 @@
+import WebSocket from "ws";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -67,12 +68,12 @@ test("deployment services probe independently and preserve existing personal sel
     }
   };
   t.after(async()=>{await stop(); rmSync(dir,{recursive:true,force:true});});
-  async function start(plan) {
+  async function start(plan,extra=[]) {
     writeFileSync(join(dir,"ardelva.env"),[
       "MASTER_KEY="+master, "AUTH_TOKENS="+JSON.stringify({[alice]:"alice",[bob]:"bob"}),
       "PUBLIC_URL="+base(port), "ALLOW_PRIVATE_HOSTS=127.0.0.1", "SERVER_DEFAULT_ADMINS=alice", "SERVER_OIDC_ISSUER="+origin+"/oidc",
       "SERVER_DEFAULTS="+JSON.stringify(plan),
-      ...Object.entries(keys).map(([role,key])=>"SERVER_"+role.toUpperCase()+"_API_KEY="+key)
+      ...extra, ...Object.entries(keys).map(([role,key])=>"SERVER_"+role.toUpperCase()+"_API_KEY="+key)
     ].join("\n"),{mode:0o600});
     proc = spawn(process.execPath,["dist/vps/server.mjs"],{
       env:{...process.env,HOST:"127.0.0.1",PORT:String(port),DATA_DIR:dir,ENV_FILE:join(dir,"ardelva.env")}, stdio:"ignore"});
@@ -130,6 +131,8 @@ test("deployment services probe independently and preserve existing personal sel
   const snapshot=await api(alice);
   const {config:c}=snapshot;
   assert.equal(snapshot.deployment.canTest,true);
+  assert.equal(snapshot.deployment.summary.chat.name,snapshot.config.providers.find(p=>p.serverDefault).name);
+  assert.equal((await api(bob)).deployment.summary,undefined);
   assert.equal(c.services.filter(s=>s.serverDefault).length,6);
   for(const key of Object.values(keys)) assert.ok(!JSON.stringify(snapshot).includes(key));
   const check="config/test-default/";
@@ -226,4 +229,31 @@ test("deployment services probe independently and preserve existing personal sel
   assert.equal((await api(alice)).config.selectedProviderID,mine.id);
   assert.equal((await api(alice,edit+"chat")).hasKey,false);
   await api(alice,check+"chat",{},404);
+
+  await stop();
+  await start(plan,["ORG_SERVICE_MODE=managed","DEFAULT_ORG=Restricted","DEFAULT_ORG_OWNER=alice"]);
+  const org=(await api(alice,"orgs")).orgs[0].id;
+  assert.equal((await api(alice)).org.restricted,true);
+  assert.equal((await api(alice)).deployment.canEdit,true);
+  assert.equal((await api(alice,"me")).capabilities.serverAdmin,true);
+  await api(alice,edit+"chat");
+  await api(bob,edit+"chat",undefined,403);
+  await api(renewed.token,"orgs");
+  async function disconnect(action,body){
+    const sockets=await Promise.all(["ws","o/"+org+"/ws"].map(async path=>{
+      const ws=new WebSocket(base(port).replace("http:","ws:")+"/api/"+path,{headers:{authorization:"Bearer "+renewed.token}});
+      await once(ws,"open");
+      return ws;
+    }));
+    try {
+      const closed=sockets.map(ws=>once(ws,"close",{signal:AbortSignal.timeout(4000)}));
+      await api(alice,"server/"+action,{version:(await api(alice,"server")).version,...body});
+      for(const [code] of await Promise.all(closed)) assert.equal(code,1008,action);
+    } finally { for(const ws of sockets)ws.terminate(); }
+  }
+  await disconnect("block",{id:member,blocked:true});
+  await api(alice,"server/block",{version:(await api(alice,"server")).version,id:member,blocked:false});
+  await disconnect("tokens",{enabled:false});
+  await api(alice,"server/tokens",{version:(await api(alice,"server")).version,enabled:true});
+  await disconnect("revoke",{id:member});
 });

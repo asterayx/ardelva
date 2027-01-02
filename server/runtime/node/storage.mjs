@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, renameSync, unlinkSync, readdirSync, openAsBlob, existsSync, openSync, fsyncSync, closeSync } from "node:fs";
+import { mkdirSync, renameSync, unlinkSync, readdirSync, openAsBlob, readFileSync, existsSync, openSync, fsyncSync, closeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -80,7 +80,21 @@ export function bucket(db, dir) {
   }
   const find = db.prepare("SELECT * FROM blobs WHERE key=?");
   const info = row => ({key:row.key,size:row.size,uploaded:new Date(row.time),...JSON.parse(row.meta)});
+  // A native file-backed Blob opens the pathname lazily, even for streams.
+  // Keep a generation alive until its last reader goes away. Startup also
+  // collects any unreferenced generations left behind by a crash.
+  const readers=new Map();
+  const release=file=>{
+    const pin=readers.get(file);
+    if(--pin.count===0){
+      readers.delete(file);
+      if(pin.removed)remove(file);
+    }
+  };
+  const finalized=new FinalizationRegistry(release);
   const remove = file => {
+    const pin=readers.get(file);
+    if(pin){pin.removed=true;return;}
     if (!file) return;
     try { unlinkSync(join(dir,file)); }
     catch (err) { if (err.code !== "ENOENT") console.warn("Blob cleanup deferred"); }
@@ -97,10 +111,27 @@ export function bucket(db, dir) {
     async get(key, {range}={}) {
       const row = find.get(key);
       if (!row) return null;
-      let file = await openAsBlob(join(dir,row.file));
-      if (range) file = file.slice(range.offset,range.offset+range.length);
-      return {...info(row),range, get body(){return file.stream()}, arrayBuffer:()=>file.arrayBuffer(),
-        text:()=>file.text(),json:async()=>JSON.parse(await file.text()),blob:async()=>file};
+      const path=join(dir,row.file);
+      const backed=row.size>256*1024;
+      const pin=readers.get(row.file)??{count:0,removed:false};
+      const retain=target=>{
+        if(backed){readers.set(row.file,pin);pin.count++;finalized.register(target,row.file);}
+        return target;
+      };
+      let file;
+      if(backed){
+        readers.set(row.file,pin);
+        pin.count++;
+        try {
+          const blob=await openAsBlob(path);
+          file=retain(range?blob.slice(range.offset,range.offset+range.length):blob);
+        } finally { release(row.file); }
+      }else{
+        file=new Blob([readFileSync(path)]);
+        if(range)file=file.slice(range.offset,range.offset+range.length);
+      }
+      return {...info(row),range, get body(){return retain(file.stream())}, arrayBuffer:()=>retain(file.arrayBuffer()),
+        text:()=>retain(file.text()),json:async()=>JSON.parse(await retain(file.text())),blob:async()=>file};
     },
     async put(key, value, {httpMetadata={},customMetadata={}}={}) {
       const file = randomBytes(24).toString("hex");

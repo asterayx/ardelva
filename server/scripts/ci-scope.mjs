@@ -12,6 +12,7 @@ const documentation = path => path==='server/demo/README.md' || /^(docs\/|websit
 const native = path => /^(Ardelva\/|ArdelvaTests\/|Extensions\/|Mac\/|swiftpm\/|android\/|windows\/)/.test(path)
   || ['Package.swift','Package.resolved','project.yml'].includes(path);
 const tests = path => path.startsWith('server/test/') || /^server\/demo\/.*\.test\.mjs$/.test(path);
+const vpsOnly = path => path.startsWith('server/runtime/') || path==='.github/workflows/vps-release.yml';
 const policy = path => path==='server/scripts/ci-scope.mjs' || path==='server/test/ci-scope.test.mjs';
 const commands = 'server/scripts/ci-checks.sh';
 const ciOnly = path => policy(path) || path===commands || path==='server/scripts/ci-chromium.mjs'
@@ -126,6 +127,8 @@ export function groupsFor(mode) {
 }
 
 export function checkScope(paths,commandGroups=null) {
+  if(paths.length && paths.every(vpsOnly))return 'policy';
+  paths=paths.filter(p=>!vpsOnly(p));
   const groups = new Set(['core']);
   let webOnly = true, hasFeature = false, ui = false, matched = false, site = false, layout = false;
   for (const path of paths) {
@@ -175,7 +178,7 @@ export function checkScope(paths,commandGroups=null) {
   return selected(groups);
 }
 export function releaseScope(paths,{forceFull=false,publish=false,scheduled=false,unknown=false,checkOnly=false}={}) {
-  const runtime=paths.filter(path=>!documentation(path)&&!native(path)&&!tests(path)&&!ciOnly(path));
+  const runtime=paths.filter(path=>!vpsOnly(path)&&!documentation(path)&&!native(path)&&!tests(path)&&!ciOnly(path));
   const deploy=!scheduled && !checkOnly && (unknown || runtime.length>0 || publish);
   const mode=forceFull||scheduled||unknown ? 'full' : runtime.length ? checkScope(runtime) : 'none';
   return {mode:publish&&mode==='none'?'full':mode,publish:deploy};

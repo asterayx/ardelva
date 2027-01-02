@@ -752,7 +752,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     type Redeem = { code?: string; verifier?: string; name?: string; platform?: string };
     const b = await req.json<Redeem>().catch(() => ({} as Redeem));
     const t = parseToken(b.code ?? "");
-    if (!t || !b.verifier) return Response.json({ error: "兑换码无效" }, { status: 400 });
+    if (!t || !b.verifier || env.SERVER_ADMIN?.blocked(t.userId,false)) return Response.json({ error: "兑换码无效" }, { status: 400 });
     if (b.platform !== undefined && !isAppClient(b.platform)) {
       return Response.json({ error: "不支持的设备平台" }, { status: 400 });
     }
@@ -777,7 +777,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const form = req.method === "POST" ? await req.formData().catch(() => null) : null;
     const code = req.method === "POST" ? String(form?.get("code") ?? "") : url.searchParams.get("code") ?? "";
     const t = parseToken(code);
-    if (!t || (env.DEMO_SSO === "on" && !isDemoVisitor(env, t.userId))) return authError("链接无效");
+    if (!t || env.SERVER_ADMIN?.blocked(t.userId,false) || (env.DEMO_SSO === "on" && !isDemoVisitor(env, t.userId))) return authError("链接无效");
     const cur = parseToken(cookies(req)[COOKIE] ?? "");
     const same = !!cur && cur.userId === t.userId;
     const en = /^en\b/i.test(req.headers.get("accept-language") ?? "");

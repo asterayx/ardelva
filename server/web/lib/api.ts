@@ -307,7 +307,7 @@ export interface Me {
   capabilities?: import("../../src/platform/contract").Capabilities;
   serverAdmin?:boolean; demoOrg?:string; personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null; pushConfigured?: boolean }
 export interface Session { expires?: number; id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
-export interface ConfigState { community?: import("../../src/org/model").CommunityState; deployment?: {locked:string[];freeSearch:boolean;canTest:boolean;canEdit?:boolean}; localAI?: import("../../src/localModels").LocalAI; managedPersonal?: boolean; internalAI?: string[]; localCatalog?: import("../../src/localModels").LocalCatalog; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
+export interface ConfigState { community?: import("../../src/org/model").CommunityState; deployment?: {locked:string[];freeSearch:boolean;canTest:boolean;canEdit?:boolean;summary?:Record<string,{name:string;kind?:string}>}; localAI?: import("../../src/localModels").LocalAI; managedPersonal?: boolean; internalAI?: string[]; localCatalog?: import("../../src/localModels").LocalCatalog; blocked?: string[]; orgImportable?: string[]; config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 /// origin：服务器认的对外地址（私有化部署的 PUBLIC_URL）
 type Health = { ssoLabel?:string; demoSSO?: boolean; ok: boolean; login: "oidc" | "token"; origin?: string };

@@ -72,7 +72,8 @@ test("test/ 下的每个脚本都有工作流跑到，不跑的写明原因", ()
 });
 
 test("每个单元测试文件都在 npm test 里", () => {
-  const command: string = JSON.parse(read("package.json")).scripts.test;
+  const scripts=JSON.parse(read("package.json")).scripts;
+  const command: string = scripts.test+" "+scripts["vps:test"];
   const globs = command.split(/\s+/).filter((w) => /\.test\.(ts|mjs)$/.test(w));
   const pattern = new RegExp("^(" + globs.map((g) => g.replace(/[.]/g, "\\.").replace(/\*/g, "[^/]*")).join("|") + ")$");
   const units: string[] = [];
@@ -84,7 +85,7 @@ test("每个单元测试文件都在 npm test 里", () => {
       else if (/\.test\.(ts|mjs)$/.test(entry.name)) units.push(relative(server, path));
     }
   };
-  for (const dir of ["test", "demo", "src", "web", "scripts", "core"]) if (existsSync(join(server, dir))) walk(join(server, dir));
+  for (const dir of ["test", "demo", "src", "web", "scripts", "core", "runtime"]) if (existsSync(join(server, dir))) walk(join(server, dir));
   assert.ok(units.length > 100, "没找到单元测试文件");
   assert.deepEqual(units.filter((f) => !pattern.test(f)), [], "把这些文件放进 package.json 的 test 脚本能匹配到的位置");
 });

@@ -60,6 +60,32 @@ test("attachments use opaque filenames, recover metadata and survive failed repl
   assert.deepEqual(readdirSync(dir),[]);
 });
 
+test("in-flight attachment reads keep their generation across replace and delete",async t=>{
+  const dir=temp(t),db=database(":memory:");
+  t.after(()=>db.close());
+  const files=bucket(db,dir);
+  for(const value of ["old","a".repeat(400000)]){
+    await files.put("k",value);
+    const before=await files.get("k");
+    await files.put("k","new");
+    const after=await files.get("k");
+    await files.delete("k");
+    assert.equal(await before.text(),value);
+    assert.equal(await after.text(),"new");
+    assert.equal(await files.get("k"),null);
+  }
+});
+
+test("unexpected future volume format fails closed",async t=>{
+  const root=temp(t);
+  const host=createHost(root,{MASTER_KEY:"test-key"},{});
+  await host.close();
+  const db=database(join(root,"node-v1/catalog.db"));
+  db.exec("UPDATE settings SET v='2' WHERE k='format'");
+  db.close();
+  assert.throws(()=>createHost(root,{MASTER_KEY:"test-key"},{}),/Unsupported data format/);
+});
+
 const fresh = ()=>({MASTER_KEY:"test-key"});
 test("single writer, immutable master key, legacy and missing data fail closed",async t=>{
   const root = temp(t);
