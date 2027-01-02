@@ -30,7 +30,7 @@ function fixture(t,bytes=2**20) {
   indexGeneration(sql);
   const source=`SELECT p.rowid,p.id,i.space,CASE WHEN p.signature=? THEN p.vector END vector
     FROM team_passages p JOIN space_items i USING(id) WHERE p.rowid % ? = ? ORDER BY p.rowid`;
-  const run=(options={})=>vectors.search(file,{rooms:["a"],denied:[],query:Float32Array.of(1,0),
+  const run=(options={},pool=vectors)=>pool.search(file,{rooms:["a"],denied:[],query:Float32Array.of(1,0),
     signature:"sig",stamp:metadataStamp(sql),signal:new AbortController().signal,source,...options});
   return {db,run,sql,file,vectors};
 }
@@ -92,6 +92,12 @@ test("Real Org ranker reauthorizes local results and rejects changes across the 
     return rankPassages(sql,batch.docs,"body",{services:[model]},async()=>"",()=>{},
       ["a"],["d119"],false,new AbortController().signal,1);
   };
+  const small=candidates(sql,["b"],"body");
+  assert.ok(small.complete);
+  const local=await rankPassages(sql,small.docs,"body",{services:[model]},async()=>"",()=>{},
+    ["b"],[],small.complete,new AbortController().signal);
+  assert.equal(local.sources[0].id,"d120");
+  assert.equal(calls,0);
   const first=await run();
   assert.equal(calls,1);
   assert.equal(first.partial,false);
@@ -100,4 +106,111 @@ test("Real Org ranker reauthorizes local results and rejects changes across the 
   await assert.rejects(run(),{status:409});
   mutate=false;
   assert.equal((await run()).sources[0].id,"d116");
+  sql.localVectors=async()=>null;
+  const fallback=await run();
+  assert.equal(fallback.partial,true);
+  assert.ok(fallback.methods.includes("向量") && fallback.sources.length);
+});
+
+test("Queue overflow returns null, duplicates share capacity and cancel frees it immediately",async t=>{
+  const {run}=fixture(t);
+  const controller=new AbortController();
+  const first=run({signal:controller.signal});
+  const rest=Array.from({length:255},(_,i)=>run({query:Float32Array.of(i+2,0)}));
+  const extra=run({query:Float32Array.of(300,0)});
+  const duplicate=run({query:Float32Array.of(2,0)});
+  controller.abort();
+  const retry=run(); // Same key, before the cancelled worker replies.
+  await assert.rejects(first,{name:"AbortError"});
+  assert.equal(await extra,null);
+  assert.equal((await retry).exact,true);
+  assert.equal((await duplicate).hits[0].score,238);
+  assert.ok((await Promise.all(rest)).every(r=>r.exact));
+});
+
+test("Expiring a single scan does not stop the partitions or cancel another queued scope",async t=>{
+  const {run}=fixture(t);
+  const timers=[];
+  const schedule=globalThis.setTimeout;
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>{
+    if(ms===12000)timers.push(fn);
+    return schedule(fn,ms,...args);
+  });
+  const expired=run(), other=run({rooms:["b"]});
+  timers[0]();
+  assert.equal(await expired,null);
+  assert.deepEqual((await other).hits,[{rowid:120,score:120}]);
+  assert.equal((await run()).exact,true);
+});
+
+test("Two orgs reuse distinct entries and evict the least recently used index under budget",async t=>{
+  // One 256-row block per shard per org at two dimensions.
+  const a=fixture(t,3*2*256*(8+192)), b=fixture(t), c=fixture(t);
+  b.db.exec("DELETE FROM team_passages WHERE id='d119'");
+  const pool=a.vectors;
+  // Invalid SQL is only reached on cache miss. A warm lookup never reads it.
+  const cached={source:"SELECT FROM invalid"};
+  assert.equal((await a.run()).hits[0].rowid,119);
+  assert.equal((await b.run({},pool)).hits[0].rowid,118);
+  assert.equal((await a.run(cached)).hits[0].rowid,119);
+  assert.equal((await c.run({},pool)).exact,true);
+  assert.equal(await b.run(cached,pool),null);
+  assert.equal((await a.run(cached)).hits[0].rowid,119);
+});
+
+test("One oversized partition discards sibling indices and suppresses repeated rebuilds",async t=>{
+  const {db,run}=fixture(t,3*40*(8+192));
+  // Exactly 40 per shard originally. Only shard 1 exceeds its allowance.
+  db.exec("INSERT INTO team_passages(id,part,rev,signature,vector,dense,text) VALUES('d1',1,1,'sig',zeroblob(8),1,'x')");
+  const {Worker}=await import("node:worker_threads");
+  const send=Worker.prototype.postMessage;
+  let drops=0,requests=0;
+  t.mock.method(Worker.prototype,"postMessage",function(msg,...args){
+    if(msg.drop)drops++;
+    if(msg.index)requests++;
+    return send.call(this,msg,...args);
+  });
+  assert.equal(await run(),null);
+  assert.equal(drops,3);
+  assert.equal(await run({rooms:["b"]}),null);
+  assert.equal(requests,3);
+  db.exec("DELETE FROM team_passages WHERE part=1");
+  assert.equal((await run()).exact,true);
+  assert.equal(requests,6);
+});
+
+test("Last listener abort followed by an immediate identical retry starts a fresh scan",async t=>{
+  const {run}=fixture(t);
+  const a=new AbortController(),b=new AbortController();
+  const first=run({signal:a.signal}),second=run({signal:b.signal});
+  a.abort();
+  b.abort();
+  const retry=run();
+  await Promise.all([assert.rejects(first,{name:"AbortError"}),assert.rejects(second,{name:"AbortError"})]);
+  assert.equal((await retry).exact,true);
+});
+
+test("A replacement pool waits for termination of failed workers",async t=>{
+  const {Worker}=await import("node:worker_threads");
+  const {run}=fixture(t);
+  const send=Worker.prototype.postMessage,terminate=Worker.prototype.terminate;
+  const gate=Promise.withResolvers();
+  let first,posts=0;
+  t.mock.method(Worker.prototype,"postMessage",function(msg,...args){
+    if(msg.index){first??=this;posts++;}
+    return send.call(this,msg,...args);
+  });
+  t.mock.method(Worker.prototype,"terminate",async function(){
+    await terminate.call(this);
+    await gate.promise;
+  });
+  const original=run();
+  first.emit("error",Error("test failure"));
+  const retry=run();
+  await Promise.resolve();
+  const before=posts;
+  gate.resolve();
+  assert.equal(before,3);
+  assert.equal(await original,null);
+  assert.equal((await retry).exact,true);
 });

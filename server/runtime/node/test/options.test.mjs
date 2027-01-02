@@ -77,8 +77,12 @@ test("telemetry checks admin status on every request and isolates the collector"
 
 test("Vector index respects the process memory limit by default and supports opt-out",()=>{
   const mb=1024*1024;
-  assert.equal(vectorCacheBytes({},1024*mb),256*mb);
-  assert.equal(vectorCacheBytes({},8192*mb),640*mb);
+  assert.equal(vectorCacheBytes({},512*mb),0);
+  assert.equal(vectorCacheBytes({},1024*mb),128*mb);
+  assert.equal(vectorCacheBytes({},2048*mb),384*mb);
+  assert.equal(vectorCacheBytes({},8192*mb,2048*mb),384*mb);
+  assert.equal(vectorCacheBytes({},0,2048*mb),384*mb);
+  assert.equal(vectorCacheBytes({},8192*mb,8192*mb),640*mb);
   assert.equal(vectorCacheBytes({VPS_VECTOR_CACHE_MB:"0"}),0);
   assert.equal(vectorCacheBytes({VPS_VECTOR_CACHE_MB:"700"}),700*mb);
   for(const value of ["-1","0.5","4097","", "NaN"])

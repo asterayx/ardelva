@@ -193,7 +193,9 @@ function localProvider(db:SqlStorage):SemanticProvider|undefined {
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
     read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
     complete:boolean, signal:AbortSignal, vectorLimit=8192, provider?:SemanticProvider) {
-  provider??=localProvider(db);
+  // A complete small scope already fits in the local scan. Avoid building an
+  // organization-wide index for it. Explicit shard providers remain intact.
+  if(!complete)provider??=localProvider(db);
   const generation=provider?indexGeneration(db):0;
   let approximate=false;
   let revoked=false;

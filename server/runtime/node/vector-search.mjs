@@ -2,25 +2,54 @@ import { Worker } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 
-// Shard by SQLite rowid. A fixed number of workers and a single total budget
-// per installation, never one copy of the corpus per user or per thread.
+// One bounded queue per host. Each search runs on all partitions in parallel.
+// Keep waiting jobs here, not in unbounded worker mailboxes, so cancellation
+// immediately frees the slot and expired work never starts a rebuild.
 export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParallelism()-1))) {
-  const threads=new Set(), jobs=new Map();
-  let idle,closed=false;
-  function finish(id,result){
-    const job=jobs.get(id);
-    if(!job)return;
-    jobs.delete(id);
+  const threads=new Set(), jobs=new Map(), oversized=new Set();
+  let active, idle, stopping, closed=false, sequence=0;
+  function finish(job,result){
+    if(jobs.get(job.key)!==job)return;
+    jobs.delete(job.key);
     clearTimeout(job.timer);
+    if(!result)Atomics.store(job.message.cancel,0,1);
     for(const listener of job.listeners)listener(result);
-    if(!jobs.size && threads.size)idle=setTimeout(stop,120000).unref();
+    job.listeners.clear();
   }
   function stop(){
+    if(stopping)return stopping;
     clearTimeout(idle);
+    clearTimeout(active?.watchdog);
+    active=undefined;
     const previous=[...threads];
     threads.clear();
-    for(const id of jobs.keys())finish(id,null);
-    return Promise.all(previous.map(thread=>thread.terminate()));
+    for(const job of jobs.values())finish(job,null);
+    stopping=Promise.allSettled(previous.map(thread=>thread.terminate())).finally(()=>{stopping=undefined;});
+    return stopping;
+  }
+  function receive({id,result}){
+    const job=active;
+    if(!job || job.message.id!==id)return;
+    job.parts.push(result);
+    if(job.parts.length<count)return;
+    clearTimeout(job.watchdog);
+    active=undefined;
+    if(job.parts.some(p=>p?.oversize)){
+      // A single oversized partition makes the entire index unusable.
+      // Drop all its shards and remember only a bounded negative entry.
+      const index=job.message.index;
+      if(oversized.size>=32)oversized.delete(oversized.values().next().value);
+      oversized.add(index);
+      for(const thread of threads)thread.postMessage({drop:index});
+      for(const other of jobs.values())if(other.message.index===index)finish(other,null);
+    }else if(job.parts.includes(null)){
+      finish(job,null);
+    }else{
+      const hits=job.parts.flatMap(p=>p.hits)
+        .sort((a,b)=>b.score-a.score || a.rowid-b.rowid).slice(0,36);
+      finish(job,{hits,exact:job.parts.every(p=>p.exact)});
+    }
+    dispatch();
   }
   function start(){
     for(let shard=0;shard<count;shard++){
@@ -28,46 +57,46 @@ export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParalle
         workerData:{bytes:bytes/count,count,shard},env:{},execArgv:[],resourceLimits:{maxOldGenerationSizeMb:192},
       });
       threads.add(thread);
-      thread.on("message",({id,result})=>{
-        const job=jobs.get(id);
-        if(!threads.has(thread) || !job)return;
-        job.parts.push(result);
-        if(job.parts.length<count)return;
-        // Never treat a subset of successful partitions as complete.
-        if(job.parts.includes(null))return finish(id,null);
-        const hits=job.parts.flatMap(p=>p.hits)
-          .sort((a,b)=>b.score-a.score || a.rowid-b.rowid).slice(0,36);
-        finish(id,{hits,exact:job.parts.every(p=>p.exact)});
-      });
+      thread.on("message",message=>{if(threads.has(thread))receive(message);});
       const failed=()=>{if(threads.has(thread))stop();};
       thread.on("error",failed);
       thread.on("exit",failed);
     }
   }
+  function dispatch(){
+    if(active || closed || stopping)return;
+    clearTimeout(idle);
+    active=jobs.values().next().value;
+    if(!active){
+      if(threads.size)idle=setTimeout(stop,120000).unref();
+      return;
+    }
+    try {
+      if(!threads.size)start();
+      // Only an unresponsive partition warrants retiring the pool. Normal
+      // expiry and abort set the flag; workers still acknowledge the message.
+      active.watchdog=setTimeout(stop,16000).unref();
+      for(const thread of threads)thread.postMessage(active.message);
+    }catch{stop();}
+  }
   return {
     async search(file,{query,rooms,denied,signature,stamp,source,signal}){
+      if(stopping)await stopping;
       signal.throwIfAborted();
       if(closed || !bytes || !query.length || query.length>8192)return null;
-      // Only identical in-flight work is shared. Each caller independently
-      // rechecks generation and authorizes the references returned by the Org.
-      const scope=JSON.stringify([file,rooms,denied,signature,stamp]);
+      const index=JSON.stringify([file,stamp,signature,query.length]);
+      if(oversized.has(index))return null;
+      const scope=JSON.stringify([index,rooms,denied]);
       if(scope.length>1024*1024)return null;
-      const id=createHash("sha256").update(scope).update(query).digest("hex");
-      let job=jobs.get(id);
+      const key=createHash("sha256").update(scope).update(query).digest("hex");
+      let job=jobs.get(key);
       if(!job){
-        if(jobs.size>=256)throw Error("Vector queue full");
-        clearTimeout(idle);
+        if(jobs.size>=256)return null;
         const cancel=new Int32Array(new SharedArrayBuffer(4));
-        try {
-          if(!threads.size)start();
-          const msg={id,file,rooms,denied,query,stamp,signature,source,cancel,deadline:Date.now()+11000};
-          for(const thread of threads)thread.postMessage(msg);
-        } catch {
-          await stop();
-          return null;
-        }
-        job={listeners:new Set(),parts:[],cancel,timer:setTimeout(stop,12000)};
-        jobs.set(id,job);
+        const message={id:++sequence,index,file,rooms,denied,query,stamp,signature,source,cancel,deadline:Date.now()+11000};
+        job={key,message,listeners:new Set(),parts:[]};
+        job.timer=setTimeout(()=>finish(job,null),12000).unref();
+        jobs.set(key,job);
       }
       return new Promise((resolve,reject)=>{
         const done=result=>{
@@ -76,11 +105,12 @@ export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParalle
         };
         const abort=()=>{
           job.listeners.delete(done);
-          if(!job.listeners.size)Atomics.store(job.cancel,0,1);
+          if(!job.listeners.size)finish(job,null);
           reject(signal.reason);
         };
         job.listeners.add(done);
         signal.addEventListener("abort",abort,{once:true});
+        dispatch();
       });
     },
     async close(){closed=true;await stop();}
