@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, readdirSync, renameSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { knowledgeQueue } from "../knowledge-queue.mjs";
 import { createHost } from "../host.mjs";
 import { database, storage, bucket } from "../storage.mjs";
 
@@ -12,6 +13,21 @@ function temp(t) {
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   return root;
 }
+
+test("Knowledge requests yield between admissions, reject overflow and free disconnected slots",async()=>{
+  const admit=knowledgeQueue(2),active=new AbortController(),closed=new AbortController();
+  const order=[];
+  const first=admit(active.signal).then(ok=>{assert.ok(ok);order.push("first");});
+  const cancelled=admit(closed.signal);
+  assert.equal(await admit(active.signal),false);
+  closed.abort();
+  await assert.rejects(cancelled,{name:"AbortError"});
+  assert.throws(()=>admit(closed.signal),{name:"AbortError"});
+  const last=admit(active.signal).then(ok=>{assert.ok(ok);order.push("last");});
+  setImmediate(()=>order.push("other I/O"));
+  await Promise.all([first,last]);
+  assert.deepEqual(order,["first","other I/O","last"]);
+});
 
 test("SQLite bindings, result counts, BLOBs, nested savepoints and rollback", t=>{
   const db = database(":memory:");

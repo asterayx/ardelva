@@ -21,6 +21,7 @@ import { Directory } from "../../src/org/directory.ts";
 import { OrgHub } from "../../src/im/hub.ts";
 import { ImRoom } from "../../src/im/room.ts";
 import { analyticsBinding } from "../../selfhost/analytics/binding.mjs";
+import { knowledgeQueue } from "./knowledge-queue.mjs";
 import { createHost } from "./host.mjs";
 import { accepted, forward } from "./objects.mjs";
 import { installNetwork } from "./network.mjs";
@@ -113,6 +114,7 @@ if (plan && env.AUTH_TOKENS && env.SERVER_DEFAULT_ADMINS && env.DEMO_SSO!=="on")
   env.SERVER_ADMIN = await createServerAdmin(env,host.defaults);
 if (plan) env.DEFAULT_CONTROL = await defaultControl(env,host.defaults);
 const ws = new WebSocketServer({noServer:true,maxPayload:8*1024*1024});
+const admitQuestion=knowledgeQueue();
 async function route(req,signal) {
   let url,path;
   try {
@@ -122,6 +124,10 @@ async function route(req,signal) {
   } catch { return new Response(null,{status:400}); }
   if (/^\/(?:internal|cdn-cgi)(?:\/|$)/i.test(path) || Object.keys(req.headers).some(k=>k.startsWith("mf-")))
     return new Response(null,{status:404});
+  if(req.method==="POST" && /^\/api\/o\/[^/]+\/spaces\/[^/]+\/knowledge\/[^/]+\/?$/.test(path)){
+    if(!await admitQuestion(signal))return Response.json({error:"知识问答繁忙，请稍后重试"},{status:503,headers:{"Retry-After":"1"}});
+    signal.throwIfAborted();
+  }
   const headers = buildForwardHeaders(req,origin.host,env);
   for (const k of Object.keys(headers)) {
     if (/^x-(?:user-|session-|demo-|ardelva-session-)/i.test(k)) delete headers[k];
