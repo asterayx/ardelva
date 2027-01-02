@@ -11,7 +11,10 @@ const data = process.env.DATA_DIR || "/data";
 const base = "http://127.0.0.1:" + Number(process.env.PORT || 8787);
 const reasons = {
   download: "下载失败，请检查私有 Release 的读取权限及网络",
-  archive: "归档摘要或格式不正确，请移出损坏的缓存后重试",
+  archive: "归档摘要或格式不正确，请重新获取已审核的安装包",
+  "missing-release": "缺少当前版本的归档，请提供新版独立包、完整包或私有发布源的只读凭据",
+  storage: "数据卷空间或配额不足，请检查可用容量和可用文件数",
+  unpack: "无法读写知识包缓存，请检查数据卷权限和文件类型",
   integrity: "来源文件校验失败，请检查已解包目录",
   conflict: "安装版本已改变，请重新检查",
   publish: "来源发布失败，请检查组织权限、可用空间和版本冲突",
