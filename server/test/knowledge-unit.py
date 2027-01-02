@@ -451,6 +451,27 @@ class KnowledgePackage(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "unpack"):
                 managed.prepare(root, targets, "owner/repo")
 
+    def test_mixed_selection_extracts_full_archive_once(self):
+        import managed
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            full = "knowledge.tar.gz"
+            part = "P01.tar.gz"
+            approved = json.loads((managed.HERE / "approved.json").read_text())
+            targets = [dict(id=k, hash=approved[k][-1]) for k in ("M01", "M03")]
+            folders = {t["id"] + "-" + t["hash"][:16] for t in targets}
+            (root / part).write_bytes(b"part")
+            (root / full).write_bytes(b"full")
+            archives = {name: digest(root / name) for name in (part, full)}
+            with patch.dict(managed.ARCHIVES, archives), patch.object(managed, "download") as download, \
+                    patch.object(managed, "extract") as extract:
+                # The mock produces no manifests. Verification must still reject the selection.
+                with self.assertRaisesRegex(SystemExit, "integrity"):
+                    managed.prepare(root, targets, "owner/repo")
+                extract.assert_called_once_with(root, full, folders)
+                download.assert_not_called()
+
     def test_replace_only_verified_archive(self):
         import managed
         from unittest.mock import patch
