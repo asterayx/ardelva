@@ -172,6 +172,7 @@ export function App() {
   const [place] = useLocation();
   const needsLibrary = !teamEmbed || modeOf(place) !== "team";
   const [state, setState] = useState<AuthState | "offline">("checking");
+  const [ssoLabel,setSsoLabel]=useState<string>();
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
   const [demoOrg,setDemoOrg]=useState("");
@@ -200,7 +201,7 @@ export function App() {
 
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
-    const health = API.health().then((h) => {setMode(h.login);setDemoLogin(!!h.demoSSO)}).catch(() => undefined);
+    const health = API.health().then((h) => {setMode(h.login);setSsoLabel(h.ssoLabel);setDemoLogin(!!h.demoSSO)}).catch(() => undefined);
     let resetting = false;
     const reset = () => {
       if (resetting) return;
@@ -282,7 +283,7 @@ export function App() {
     </div></div>
   );
 
-  if (readingLink) return <Suspense fallback={<div className="empty page-loading">{t("正在载入…")}</div>}><SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} /></Suspense>;
+  if (readingLink) return <Suspense fallback={<div className="empty page-loading">{t("正在载入…")}</div>}><SharedReader signedIn={state === "in"} login={<Login ssoLabel={ssoLabel} mode={mode} initialError={loginFailure} onDone={signedIn} />} /></Suspense>;
   if(state==="out"&&demoLogin&&!new URLSearchParams(location.search).has("login"))return (
     <div className="login"><div className="login-card">
       <img src={symbol} alt=""/><h1>Ardelva</h1>
@@ -293,7 +294,7 @@ export function App() {
       {loginFailure&&<p role="alert">{loginFailure}</p>}
     </div></div>
   );
-  if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
+  if (state === "out") return <Login ssoLabel={ssoLabel} mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={new URLSearchParams(window.location.search).has("org")?print[1]:print[1].toUpperCase()} /></PageBoundary>;
@@ -308,7 +309,7 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string,demo?:string,email?:string|null) => void }) {
+function Login({ mode, onDone, initialError, ssoLabel }: { ssoLabel?:string; initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string,demo?:string,email?:string|null) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(new URLSearchParams(location.search).get("login")==="token");
@@ -352,7 +353,7 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
               try { sessionStorage.setItem("link.return", location.hash); } catch { /* 登录后可重新打开原链接 */ }
             }
             auth.login(location.pathname + location.search);
-          }}>{t("登录 / 注册")}</button>
+          }}>{ssoLabel || t("登录 / 注册")}</button>
           {error && <div role="alert" className="error-text">{error}</div>}
           <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>{t("使用访问令牌")}</button>
         </> : <>

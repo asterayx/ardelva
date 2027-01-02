@@ -45,8 +45,8 @@ export function plan(sources, available) {
   });
 }
 
-function run(input, job) {
-  const child = spawn("python3", ["-IB", runner], {
+function run(input, job, script = runner) {
+  const child = spawn("python3", ["-IB", script], {
     env: { PATH: process.env.PATH, ARDELVA_URL: input.url },
     timeout: input.action === "check-release" ? 45000 : 3600000,
   });
@@ -62,7 +62,7 @@ function run(input, job) {
   child.on("error", () => { job.state = "failed"; });
   return new Promise(resolve => child.on("close", code => {
     job.state = code === 0 ? "done" : "failed";
-    if (code !== 0) job.reason = /^(archive|missing-release|storage|unpack|integrity|conflict|download|publish)$/m.exec(tail)?.[0] ?? "runtime";
+    if (code !== 0) job.reason = /^(archive|missing-release|storage|unpack|integrity|conflict|download|publish|official-download|conversion)$/m.exec(tail)?.[0] ?? "runtime";
     resolve(output);
   }));
 }
@@ -96,7 +96,7 @@ async function probeRelease(input) {
 }
 
 export function knowledgeManager(data, url, {
-  authorize = fetch, repository = process.env.KNOWLEDGE_RELEASE_REPO || "asterayx/ardelva-knowledge",
+  authorize = fetch, state = "state", official = false, repository = process.env.KNOWLEDGE_RELEASE_REPO || "asterayx/ardelva-knowledge",
   probe = probeRelease,
 } = {}) {
   const jobs = new Map();
@@ -130,7 +130,9 @@ export function knowledgeManager(data, url, {
           existsSync(join(root, individual.get(id))));
       const packs = plan(sources, available);
       const last = jobs.get(org);
-      if (!write) return send(200, { packs, job: last, credential: canManageCredentials ? credential : undefined });
+      const extension = official ? await import(new URL("./official.mjs", import.meta.url)) : null;
+      if (!write) return send(200, { packs, job: last,
+        credential: canManageCredentials ? credential : undefined, official: extension?.officialSources(root, org, sources) });
       let raw = "";
       req.setEncoding("utf8");
       for await (const chunk of req) {
@@ -173,6 +175,20 @@ export function knowledgeManager(data, url, {
           checking = false;
         }
       }
+      if (extension && body?.source !== undefined) {
+        // Preview revalidates a single immutable file. It can run while indexing;
+        // all mutations still share the instance-wide writer lock.
+        if (body.action !== "preview" && [...jobs.values()].some(j => j.state === "running"))
+          return send(409, { error: "Package operation busy" });
+        return extension.officialRequest({ root, data, org, sources, body, send, headers,
+          start(script, input) {
+            const job = { action, source: input.source, packs: [], state: "running", started: Date.now() };
+            run({ ...input, url }, job, script);
+            jobs.set(org, job);
+            send(202, { job });
+          },
+        });
+      }
       if (!actions.includes(action) || !Array.isArray(selection) || !selection.length ||
           selection.length > packs.length || new Set(selection.map(s => s?.pack)).size !== selection.length)
         return send(400, {});
@@ -203,14 +219,14 @@ export function knowledgeManager(data, url, {
       if (history) {
         jobs.set(org, job);
         try {
-          const result = await run({ url, org, data, headers, action, targets, keep, proof: body.proof }, job);
+          const result = await run({ url, org, data, state, headers, action, targets, keep, proof: body.proof }, job);
           if (job.state !== "done") return send(409, { error: "Refresh package history and try again" });
           return send(200, { history: JSON.parse(result) });
         } finally {
           if (jobs.get(org) === job) jobs.delete(org);
         }
       }
-      run({ url, org, data, headers, action, targets, repository: remote ? repository : null }, job);
+      run({ url, org, data, state, headers, action, targets, repository: remote ? repository : null }, job);
       jobs.set(org, job);
       send(202, { packs, job });
     } catch {

@@ -3,6 +3,8 @@ import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
 import { BlogPublishPanel } from "./BlogSite";
+import { ServerPanel } from "./ServerPanel";
+import { Server } from "lucide-react";
 import { Activity, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { navigate, useLocationProperty } from "wouter/use-browser-location";
@@ -34,13 +36,14 @@ import { Toggle, TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
-const tabs = [
+const allTabs = [
   ["appearance", t("外观"), Palette], ["account", t("账号"), UserRound],
   ["org", t("组织"), Building2], ["sharing", t("我的分享"), Share2],
   ["calendar", t("日历"), CalendarDays], ["mail", t("邮件"), Mail],
   ["brand", t("品牌"), SwatchBook], ["assistant", t("助理"), Bot],
   ["providers", t("模型服务商"), Boxes], ["services", t("外部服务"), Plug],
   ["tools", t("自定义工具"), Wrench], ["mcp", "MCP", Network],
+  ["server", t("服务器管理"), Server],
 ] as const;
 
 const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
@@ -48,6 +51,10 @@ const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
 type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
 
 export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
+  const [admin,setAdmin]=useState(false);
+  useEffect(()=>{let live=true; API.me().then(me=>{if(live)setAdmin(!!me.serverAdmin);}).catch(()=>{});
+    return ()=>{live=false;};},[]);
+  const tabs=allTabs.filter(([id])=>id!=="server"||admin);
   const rawHash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
     (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
   const hash = rawHash === "shares" ? "sharing" : rawHash;
@@ -60,6 +67,7 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
 
   function content(id: typeof active) {
     switch (id) {
+      case "server": return admin && active===id ? <ServerPanel/> : null;
       case "appearance": return <AppearanceSection />;
       case "account": return active === id ? <AccountSection onLogout={onLogout} /> : null;
       case "org": return <>

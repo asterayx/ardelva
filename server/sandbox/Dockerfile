@@ -20,7 +20,7 @@ RUN --mount=type=secret,id=extra_ca \
 
 FROM sandbox-tools-${TARGETARCH} AS sandbox-tools
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm AS python-base
 
 # 可选：构建机走 TLS 检查代理时，用 --secret id=extra_ca,src=<ca.pem> 传入根证书（正常构建不需要）
 # 中文字体：fonts-noto-cjk（matplotlib 图表里的中文标签）
@@ -52,6 +52,7 @@ RUN --mount=type=secret,id=extra_ca \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /opt/pw-browsers
 
+FROM python-base AS cloudflare
 COPY --from=sandbox-tools /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 RUN mkdir -p /workspace/input /workspace/output
 WORKDIR /workspace

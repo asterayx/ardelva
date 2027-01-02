@@ -60,7 +60,10 @@
     "test:concurrency-web": "node test/web-concurrency.mjs",
     "test:perf-web": "node test/web-performance.mjs",
     "test:perf-scale": "node test/perf-scale.mjs",
-    "test:workflows-web": "node test/web-workflows.mjs"
+    "test:workflows-web": "node test/web-workflows.mjs",
+    "vps:build": "node src/skills/builtin/bundle.mjs && node runtime/node/build.mjs && node runtime/node/web.mjs",
+    "vps:start": "node dist/vps/server.mjs",
+    "vps:test": "node --test runtime/node/test/*.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.0",
@@ -71,6 +74,7 @@
     "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "^6.3.1",
     "axe-core": "^4.14.1",
+    "esbuild": "0.28.2",
     "miniflare": "5.20261201.0-beta",
     "playwright": "^1.63.0",
     "sql.js": "^1.17.0",

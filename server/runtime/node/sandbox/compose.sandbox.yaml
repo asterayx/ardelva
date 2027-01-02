@@ -1,0 +1,29 @@
+# Optional override. The app has a private Unix socket, never the Docker API.
+services:
+  tools: !override
+    image: ardelva-broker:RELEASE_TAG
+    environment:
+      SANDBOX_IMAGE: ardelva-sandbox:RELEASE_TAG
+    init: true
+    restart: unless-stopped
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:nosuid,nodev,size=32m
+    volumes:
+      - ipc:/ipc
+      - type: bind
+        source: ${SANDBOX_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /ipc/sandbox.sock && docker image inspect $$SANDBOX_IMAGE >/dev/null"]
+      interval: 20s
+      timeout: 10s
+      start_period: 30s
+    stop_grace_period: 45s
+volumes:
+  ipc:

@@ -1,4 +1,8 @@
-# Ardelva 云端 Agent（Cloudflare Workers）
+# Ardelva 服务端
+
+单机 Linux 新装可使用 [Node.js + Docker 安装包](runtime/node/README.md)。两种部署共用业务代码，详见[双运行时设计](../docs/architecture/node-docker-runtime.md)。
+
+## Cloudflare Workers
 
 iPhone / iPad / Mac App 是这里的客户端（App 没有本机模式，必须登录一台服务器），agent 循环跑在这里：手机锁屏、切后台、断网都不影响任务，完成后推送通知。日历、提醒事项、定位、剪贴板这些只能在手机上做的操作，会转交给手机执行。
 

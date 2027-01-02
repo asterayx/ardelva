@@ -4,3 +4,7 @@ node_modules
 dist
 selfhost/.env
 selfhost/data
+/data/
+/runtime/node/private/
+/runtime/node/.env
+/runtime/node/ardelva-backup-*.tar.gz

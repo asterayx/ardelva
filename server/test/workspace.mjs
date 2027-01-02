@@ -1,4 +1,5 @@
-import { writeFileSync, rmSync, mkdtempSync, cpSync, symlinkSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync, rmSync, mkdtempSync, cpSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,4 +31,18 @@ export function testWorkspace(vars, { built = false } = {}) {
     rmSync(join(cwd, "dist/client/sw.js"), { force: true });
   }
   return cwd;
+}
+
+// Default stays Vite/workerd. The separate VPS release job opts in explicitly.
+export function spawnTestServer(cwd, port) {
+  const options = {cwd,stdio:["ignore","pipe","pipe"],detached:true};
+  if (process.env.ARDELVA_TEST_RUNTIME !== "node")
+    return spawn("npx",["vite","--port",String(port),"--host","127.0.0.1","--strictPort"],options);
+  const vars = readFileSync(join(cwd,".dev.vars"),"utf8");
+  writeFileSync(join(cwd,"ardelva.env"), [
+    "ALLOW_PRIVATE_HOSTS=127.0.0.1", "ALLOW_PUBLIC_LINKS=1",
+    "PUBLIC_URL=http://127.0.0.1:"+port, vars
+  ].join("\n"));
+  return spawn(process.execPath,[fileURLToPath(new URL("../dist/vps/server.mjs",import.meta.url))],
+    {...options,env:{...process.env,HOST:"127.0.0.1",PORT:String(port),DATA_DIR:cwd,ENV_FILE:join(cwd,"ardelva.env")}});
 }

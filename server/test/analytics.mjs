@@ -5,7 +5,7 @@ import { execFileSync, execFile } from "node:child_process";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
-process.env.TEAM_HOST = "selfhost";
+if (process.env.TEAM_HOST !== "vps") process.env.TEAM_HOST = "selfhost";
 const clients = Array.from({ length: 20 }, (_, i) => "reader" + i);
 const dev = await teamHost(
   Number(process.env.TEST_PORT ?? 18896),
@@ -33,7 +33,7 @@ try {
   };
   await member("join", { code });
   const count = Number(process.env.ROWS ?? 1000);
-  const scope = [join(dev.data, "state"), org.id, space];
+  const scope = [dev.state, org.id, space];
   const stage = (script, ...args) =>
     execFileSync("python3", ["-B", "selfhost/analytics/" + script, ...scope, ...args], {
       encoding: "utf8",

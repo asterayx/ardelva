@@ -191,7 +191,7 @@ export default {
       // origin：服务器认的对外地址（PUBLIC_URL）。网页拿它和地址栏比，对不上时提示改地址或改配置
       // proof：对外地址验证用（originCheck.ts），带 ?probe=<随机数> 时才有
       const proof = await probeProof(env, url.searchParams.get("probe"));
-      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", origin: url.origin, ...(proof ? { proof } : {}),
+      return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token", ...(env.SERVER_ADMIN?.label ? {ssoLabel:env.SERVER_ADMIN.label} : {}), origin: url.origin, ...(proof ? { proof } : {}),
         ...(demo ? {demoSSO:true,revision:env.DEMO_REVISION} : {}), ...(status ? {parallelSearch:status.ready} : {}) });
     }
     // 请求头声明的大小超限：读进内存之前就拒绝
@@ -372,6 +372,8 @@ export default {
     const auth = await authenticate(req, env, url);
     if ("error" in auth) return Response.json({ error: trError(lang, auth.error) }, { status: auth.status });
 
+    if (env.SERVER_ADMIN?.blocked(auth.userId,auth.sessionId===LEGACY_SESSION))
+      return Response.json({error:"无权限"},{status:403});
     // 浏览器在其他标签页切换 cookie 会话后，旧页面不能把写操作投递给新账号。
     const expected = req.headers.get("x-ardelva-user");
     const socketOwner = req.headers.get("upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("expectedUser") : null;
@@ -644,11 +646,17 @@ function returnPath(origin: string, value: string): string {
   } catch { return "/"; }
 }
 
-interface LoginState { state: string; verifier: string; nonce: string; client: "web" | AppClient; returnTo: string; challenge?: string; name?: string }
+interface LoginState { revision?:string; state: string; verifier: string; nonce: string; client: "web" | AppClient; returnTo: string; challenge?: string; name?: string }
 
 async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname;
-
+  const admin=env.SERVER_ADMIN;
+  const revision=admin?.revision;
+  if (admin && path==="/auth/callback" && req.method==="GET" && url.searchParams.get("state")?.startsWith("verify.")) {
+    return admin.callback(url,cookies(req).ardelva_verify);
+  }
+  // Keep the issuer, keys and login policy consistent throughout a request.
+  if (admin && (path==="/auth/login" || path==="/auth/callback")) env={...env};
   // 网页 / iOS / Mac 录音助手 / Windows 发起登录（App 走 PKCE 兑换码）
   if (path === "/auth/login" && req.method === "GET") {
     if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
@@ -663,7 +671,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     }
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
-      state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
+      revision, state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
       // 只允许站内路径，防止开放重定向
       returnTo: returnPath(url.origin, ret),
     };
@@ -693,11 +701,12 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   if (path === "/auth/callback" && req.method === "GET") {
     const st = await openState<LoginState>(env, cookies(req)[STATE_COOKIE]);
     if (url.searchParams.get("error")) return authError(url.searchParams.get("error_description") ?? url.searchParams.get("error")!);
-    if (!st || st.state !== url.searchParams.get("state")) return authError("登录状态已失效，请重新登录。");
+    if (!st || st.revision!==revision || st.state !== url.searchParams.get("state")) return authError("登录状态已失效，请重新登录。");
     const claims = await exchangeCode(env, url.searchParams.get("code") ?? "", st.verifier, `${url.origin}/auth/callback`);
     if (claims.nonce !== st.nonce) return authError("登录校验失败（nonce）。");
-    const userId = env.DEMO_SSO==="on" ? "visit-"+await sha256(claims.sub) : await userIdFor(env, claims.sub);
-    const stub = userStub(env, userId);
+    const userId = env.DEMO_SSO==="on" ? "visit-"+await sha256(claims.sub)
+      : admin ? await admin.identity(claims.sub) : await userIdFor(env, claims.sub);
+    if (admin && (revision!==admin.revision || !admin.allowed(userId))) return authError("当前账号未获准登录。");
     // 邮箱是否可信：IdP 确认过（email_verified），或者部署声明信任 IdP 给的邮箱（OIDC_TRUST_EMAIL=1，Azure AD 等不给这个字段）
     const email = typeof claims.email === "string" ? claims.email.trim() : "";
     const emailVerified = /^[^@\s]+@[^@\s]+$/.test(email) && (claims.email_verified === true || (claims.email_verified === undefined && env.OIDC_TRUST_EMAIL === "1"));
@@ -705,6 +714,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (domains.length && !(emailVerified && domains.includes(email.toLowerCase().split("@")[1]))) {
       return authError(`这个部署只允许以下域名的邮箱登录：${domains.join("、")}`);
     }
+    const stub = userStub(env, userId);
     const profile = { sub: claims.sub, email: email || null, name: claims.name ?? claims.username ?? null, emailVerified };
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 

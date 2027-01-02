@@ -3,8 +3,7 @@
 import { makePDF } from "./fixtures.mjs";
 import zlib from "node:zlib";
 import http from "node:http";
-import { spawn } from "node:child_process";
-import { testWorkspace } from "./workspace.mjs";
+import { testWorkspace, spawnTestServer } from "./workspace.mjs";
 import assert from "node:assert/strict";
 import { WebSocketServer } from "ws";
 
@@ -298,7 +297,7 @@ async function main() {
   const cwd = testWorkspace(`AUTH_TOKENS={"${TOKEN}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let devOut = "";
   const startDev = () => {
-    const p = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const p = spawnTestServer(cwd, WORKER_PORT);
     p.stdout.on("data", (d) => (devOut += d));
     p.stderr.on("data", (d) => (devOut += d));
     return p;
@@ -901,10 +900,15 @@ async function main() {
     // 代码沙盒统计：本地没有启用容器，只有上传 PDF 扫描页时那一次失败的附件处理
     const sb = (await api("GET", "/api/sandbox-stats?days=7")).data;
     assert.equal(sb.days.length, 7);
-    assert.equal(sb.runs, 1);
-    assert.equal(sb.errors, 1);
-    assert.equal(sb.recent[0].purpose, "attachment");
-    assert.equal(sb.recent[0].ok, false);
+    if (process.env.ARDELVA_TEST_RUNTIME === "node") {
+      assert.equal(sb.runs, 0);
+      assert.equal(sb.errors, 0);
+    } else {
+      assert.equal(sb.runs, 1);
+      assert.equal(sb.errors, 1);
+      assert.equal(sb.recent[0].purpose, "attachment");
+      assert.equal(sb.recent[0].ok, false);
+    }
     log("api calls ok:", llm.map((a) => `${a.service}/${a.note ?? ""}:${a.calls}`).join(" "), apis.map((a) => a.kind).join(","));
 
     // 19. 定时任务：REST 创建、立即运行、到点自动运行、模型工具创建
@@ -981,12 +985,17 @@ async function main() {
     const pdfWs = new Client();
     await pdfWs.connect();
     const sub = await api("POST", "/api/notes/pdf-export", { id: pdfNote.id });
-    assert.equal(sub.status, 200, JSON.stringify(sub.data));
-    assert.equal(sub.data.job.status, "pending");
-    const failed = await pdfWs.wait((e) => e.type === "pdf_export" && e.job.id === sub.data.job.id && e.job.status === "error", 60_000);
-    assert.match(failed.job.error, /生成 PDF 失败/);
-    assert.equal((await api("GET", `/api/notes/pdf-export?id=${pdfNote.id}`)).data.job.status, "error");
-    assert.equal((await api("GET", `/api/notes/pdf-export/${sub.data.job.id}/file`)).status, 404);
+    if (process.env.ARDELVA_TEST_RUNTIME === "node") {
+      assert.equal(sub.status, 503);
+      assert.match(sub.data.error, /没有启用沙盒/);
+    } else {
+      assert.equal(sub.status, 200, JSON.stringify(sub.data));
+      assert.equal(sub.data.job.status, "pending");
+      const failed = await pdfWs.wait((e) => e.type === "pdf_export" && e.job.id === sub.data.job.id && e.job.status === "error", 60_000);
+      assert.match(failed.job.error, /生成 PDF 失败/);
+      assert.equal((await api("GET", `/api/notes/pdf-export?id=${pdfNote.id}`)).data.job.status, "error");
+      assert.equal((await api("GET", `/api/notes/pdf-export/${sub.data.job.id}/file`)).status, 404);
+    }
     pdfWs.close();
     log("background pdf export ok (no container → error)");
     // 导入文档：zip（一个文件名是 GBK 编码，中文 Windows 自带压缩打的包）里的 Markdown 和图片，相对链接改成双链
@@ -1017,7 +1026,13 @@ async function main() {
       const bad = await fetch(`${BASE}/api/meetings/${mt.id}/audio?name=a.pdf`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/pdf" }, body: "x" });
       assert.equal(bad.status, 415);
       const m2 = (await api("GET", `/api/meetings/${mt.id}`)).data.meeting;
-      assert.ok(m2.imports.pending + m2.imports.failed.length === 1, JSON.stringify(m2.imports));
+      if (process.env.ARDELVA_TEST_RUNTIME === "node") {
+        // Without ffmpeg the supported small audio file goes directly to transcription.
+        assert.equal(m2.imports.pending + m2.imports.failed.length, 0);
+        assert.equal(m2.chunks.pending + m2.chunks.done + m2.chunks.failed, 1);
+      } else {
+        assert.ok(m2.imports.pending + m2.imports.failed.length === 1, JSON.stringify(m2.imports));
+      }
       log("import audio accepted ok");
     }
     // 品牌：手机端从「品牌规范」页导入走服务器解析（和网页同一套规则），图片附件带上 id

@@ -1,13 +1,11 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { Response } from "miniflare";
 
-const script = fileURLToPath(new URL("./worker.py", import.meta.url));
-const fail = (error) => Response.json({ error });
+const defaultScript = fileURLToPath(new URL("./worker.py", import.meta.url));
 
 // The supervisor has no database connection. Every request gets a fresh
 // address space, file descriptors and rlimits without reimporting Python.
-function supervisor(state, pool) {
+function supervisor(state, pool, { script, Response, fail }) {
   const proc = spawn("python3", ["-B", "-S", script, state], {
     detached: true,
     env: { PATH: process.env.PATH, LANG: "C.UTF-8" },
@@ -78,8 +76,9 @@ function supervisor(state, pool) {
   return worker;
 }
 
-// Miniflare service binding only. No public port or path supplied by clients.
-export function analyticsBinding(state) {
+// The host supplies its Response implementation and a trusted script path.
+export function analyticsBinding(state, { Response = globalThis.Response, script = defaultScript } = {}) {
+  const fail = (error) => Response.json({ error });
   const idle = [];
   const queue = [];
   let active = 0;
@@ -99,7 +98,7 @@ export function analyticsBinding(state) {
       const remaining = 15000 - (Date.now() - start);
       if (remaining <= 0 || request.signal.aborted) return fail("TIMEOUT");
       while (idle.at(-1)?.dead) idle.pop();
-      const worker = idle.pop() ?? supervisor(state, pool);
+      const worker = idle.pop() ?? supervisor(state, pool, { script, Response, fail });
       const response = await worker.run(input, request.signal, remaining);
       if (!worker.dead) idle.push(worker);
       if (Date.now() - start > 1000) console.warn("Slow analytics request (ms)", Date.now() - start);

@@ -349,7 +349,7 @@ def main(job):
             call(root + "/" + key + "/disable", dict(version=source["version"], previous=source["version"],
                                                       enabled=source["enabled"]))
         else:
-            result = install(root + "/" + key, data / "state", org, status["space"], source,
+            result = install(root + "/" + key, data / job.get("state", "state"), org, status["space"], source,
                              paths[key], approved, api=call)
             if result.get("version") != target["hash"]:
                 sys.exit("conflict")

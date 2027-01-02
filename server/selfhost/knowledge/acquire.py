@@ -12,7 +12,8 @@ from bs4 import BeautifulSoup
 from sec import CIKS, extract
 
 HERE = Path(__file__).resolve().parent
-CATALOG = json.loads((HERE / "../../src/org/knowledgeCatalog.json").read_text())
+CATALOG_FILE = HERE / "knowledgeCatalog.json"
+CATALOG = json.loads((CATALOG_FILE if CATALOG_FILE.is_file() else HERE / "../../src/org/knowledgeCatalog.json").read_text())
 SOURCES = {s["id"]: s for s in CATALOG["sources"]}
 EXTERNAL = {id for id, src in SOURCES.items() if src.get("install_mode") == "external_install"}
 

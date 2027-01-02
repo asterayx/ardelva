@@ -4,11 +4,10 @@
 // 部门群自动成员同步、成员移出组织 WS 4003 即刻断开、会话登出即刻拒绝 WS/API。
 // 用法：node test/im-e2e.mjs
 import http from "node:http";
-import { spawn } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
-import { testWorkspace } from "./workspace.mjs";
+import { testWorkspace, spawnTestServer } from "./workspace.mjs";
 
 const IDP_PORT = 18981;
 const LK_PORT = 18982;
@@ -355,9 +354,7 @@ async function startServer() {
     `OIDC_CLIENT_ID=${CLIENT_ID}`,
     `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
   ].join("\n") + "\n");
-  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], {
-    cwd, stdio: ["ignore", "pipe", "pipe"], detached: true,
-  });
+  const dev = spawnTestServer(cwd, WORKER_PORT);
   const st = { dev, out: "" };
   dev.stdout.on("data", (d) => (st.out += d));
   dev.stderr.on("data", (d) => (st.out += d));
