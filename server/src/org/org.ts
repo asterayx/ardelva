@@ -1,3 +1,4 @@
+import { songCiCatalog } from "./songCi";
 import { packLibrary, packFilter } from "./dailyPacks";
 import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
 import { Forum } from "./forum";
@@ -995,6 +996,13 @@ export class Org extends DurableObject<Env> {
             ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
             throw new SpaceError("知识或权限已更改，请重新检索",409);
         };
+        const catalog=songCiCatalog(this.sql,this.kv("knowledge.space"),first.rooms,first.denied,text);
+        if(catalog){
+          const {sources,methods,partial}=catalog;
+          validate(sources);
+          if(!visitor)this.audit(actor,"assistant.knowledge",null,sources.map(d=>d.id).join(","));
+          return spaceJSON({org:this.id,company:this.name,sources,methods,partial});
+        }
         const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,first.rooms,text,first.denied));
         const config=this.asUserConfig(this.config());
         const provider=b.packs===undefined?this.shardProvider(config,actor,first.rooms,first.denied,scope):undefined;
@@ -1943,6 +1951,12 @@ export class Org extends DurableObject<Env> {
           }
           const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
           const denied=this.spaces.hidden(actor,admin);
+          const catalog=songCiCatalog(this.sql,this.kv("knowledge.space"),rooms,denied,b.text);
+          if(catalog){
+            validate([...history,...catalog.sources]);
+            this.audit(actor,"space.knowledge",seg[1],catalog.sources.map(d=>d.id).join(","));
+            return spaceJSON({question:b.text,mode:"catalog",...catalog});
+          }
           const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const config=this.asUserConfig(this.config());
           if (b.personalRerank && this.policies().teamPersonalApi === "on")

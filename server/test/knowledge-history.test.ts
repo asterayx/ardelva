@@ -62,6 +62,8 @@ test("daily pack selection applies only to deliberate message prefixes and insta
   assert.equal(packScope("@P09example"),undefined);
   assert.deepEqual(pick("@中国古典文学 @P09 @Geography & Travel 杜甫"),["09","10"]);
   assert.deepEqual(pick("@自动匹配：易隐与卜筮正宗"),["08"]);
+  assert.deepEqual(pick("@自动匹配 把苏轼的词列出来"),["09"]);
+  assert.deepEqual(pick("@自动匹配 岳飛的詞有哪些？"),["09"]);
   assert.deepEqual(pick("@auto 营养和食品热量"),["11"]);
   assert.deepEqual(pick("@个人库 @公共库"),[]);
   assert.equal(pick("@public search").length,11);

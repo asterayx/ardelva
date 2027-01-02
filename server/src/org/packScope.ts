@@ -1,5 +1,6 @@
 // The prefix travels with the user message, including retries and offline drafts.
 // Never derive a scope from model arguments, a prior turn or a retrieved passage.
+import { ciQuestion } from "./ciQuestion";
 import catalog from "./knowledgeCatalog.json";
 
 
@@ -45,7 +46,7 @@ export function packScope(text:string): PackScope | undefined {
 export function resolvePacks(request:PackScope, installed:ReadingPack[]){
   if(request.mode==="personal")return [];
   const matches=installed.filter(p=>request.mode==="public" || (request.mode==="auto"
-    ? domains[p.id]?.test(request.question) || request.question.includes(p.zh)
+    ? (p.id==="09" && !!ciQuestion(request.question)) || domains[p.id]?.test(request.question) || request.question.includes(p.zh)
     : request.ids.includes(p.id)));
   if(!matches.length || (request.mode==="selected" && matches.length!==request.ids.length))
     throw new Error(request.mode==="auto" ? "没有匹配到已安装的知识包，请指定知识包后重试。" : "所选知识包未安装或不可访问。");
