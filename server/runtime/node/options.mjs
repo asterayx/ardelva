@@ -1,9 +1,13 @@
 import { totalmem } from "node:os";
 
-export function vectorCacheBytes(env, limit=process.constrainedMemory() || totalmem()) {
+export function vectorCacheBytes(env, limit=process.constrainedMemory(), physical=totalmem()) {
   const mib=1024*1024;
   const value=env.VPS_VECTOR_CACHE_MB;
-  if(value==null)return Math.min(640,Math.floor(limit/(4*mib)))*mib;
+  if(value==null){
+    // Leave space for the host, SQLite, thread heaps and transient rebuilds.
+    const available=Math.max(0,Math.min(limit || physical,physical)-512*mib);
+    return Math.min(640,Math.floor(available/(4*mib)))*mib;
+  }
   if(!/^\d+$/.test(value) || Number(value)>4096)throw Error("Invalid VPS_VECTOR_CACHE_MB");
   return Number(value)*mib;
 }
