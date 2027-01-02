@@ -32,7 +32,7 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
     // 语音识别
     case appleSpeech, openaiTranscription, deepgram
     // 网页搜索
-    case parallelSearch, tavily, brave, serper, exa, searxng
+    case parallelSearch, keenable, tavily, brave, serper, exa, searxng
     // 网页提取
     case parallelExtract, localExtract, jinaReader, firecrawl, tavilyExtract
     // 地图与位置
@@ -47,7 +47,7 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
     var category: ServiceCategory {
         switch self {
         case .appleSpeech, .openaiTranscription, .deepgram: return .speech
-        case .parallelSearch, .tavily, .brave, .serper, .exa, .searxng: return .search
+        case .parallelSearch, .keenable, .tavily, .brave, .serper, .exa, .searxng: return .search
         case .parallelExtract, .localExtract, .jinaReader, .firecrawl, .tavilyExtract: return .extract
         case .appleMaps, .amap, .googleMaps: return .maps
         case .openaiEmbedding: return .embedding
@@ -61,6 +61,7 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
         case .appleSpeech: return String(localized: "Apple 系统识别（免费）")
         case .openaiTranscription: return String(localized: "OpenAI 兼容转写接口")
         case .deepgram: return "Deepgram"
+        case .keenable: return "Keenable"
         case .tavily: return "Tavily"
         case .brave: return "Brave Search"
         case .serper: return String(localized: "Serper（Google 结果）")
@@ -82,10 +83,10 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// 免费服务不需要密钥；SearXNG、Jina 的密钥可选
+    /// 免费服务不需要密钥；SearXNG、Jina、Keenable、Parallel 的密钥可选
     var needsKey: Bool {
         // 自建的 OpenAI 兼容服务（转写、向量、重排）可以不要 Key；留空时借用同一主机上的模型服务商的 Key
-        ![.appleSpeech, .openaiTranscription, .searxng, .parallelSearch, .parallelExtract, .localExtract, .jinaReader, .appleMaps, .openaiEmbedding, .rerankAPI, .appleTTS].contains(self)
+        ![.appleSpeech, .openaiTranscription, .searxng, .parallelSearch, .keenable, .parallelExtract, .localExtract, .jinaReader, .appleMaps, .openaiEmbedding, .rerankAPI, .appleTTS].contains(self)
     }
     var acceptsKey: Bool { ![.appleSpeech, .localExtract, .appleMaps, .appleTTS].contains(self) }
     var usesBaseURL: Bool {
@@ -102,6 +103,7 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
         case .appleSpeech: return String(localized: "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。")
         case .openaiTranscription: return String(localized: "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。")
         case .deepgram: return String(localized: "录完后上传识别。语言填 zh、en 等，留空自动检测。")
+        case .keenable: return String(localized: "专为 AI 代理设计的独立索引网页搜索，会返回正文片段。密钥可选。")
         case .tavily: return String(localized: "专为 AI 设计的搜索，会附带答案摘要。")
         case .brave: return String(localized: "独立索引的搜索引擎，有免费额度。")
         case .serper: return String(localized: "返回 Google 搜索结果。")
@@ -167,6 +169,7 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
         case .search:
             return [
                 ServiceConfig(name: "Parallel.ai Search", kind: .parallelSearch),
+                ServiceConfig(name: "Keenable", kind: .keenable),
                 ServiceConfig(name: "Tavily", kind: .tavily),
                 ServiceConfig(name: "Brave Search", kind: .brave),
                 ServiceConfig(name: "Serper", kind: .serper),
