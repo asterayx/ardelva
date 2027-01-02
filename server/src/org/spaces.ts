@@ -24,6 +24,10 @@ import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
 import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item, type SpaceOverview } from "./spaceTypes";
 import { backfillTextSearchStatus, buildTextQuery, initTextSearch, sqlSubstringSuperset, syncSpaceItemTextSearch, textSearchTable } from "../rag/textSearch";
+import catalog from "./knowledgeCatalog.json";
+
+const catalogByFolder = new Map(catalog.categories.map((c) => [(c.id + ". " + c.name).toLowerCase(), c]));
+const sourceCategory = new Map(catalog.sources.map((s) => [s.id, s.category]));
 
 const topicCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 function summarizeMarkdown(text: string, max = 180): string {
@@ -1053,14 +1057,33 @@ export class Spaces {
             GROUP BY name`,
           ...visibility,
         ).toArray();
+        const installedByCategory = new Map<string, number>();
+        if (db.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_assets'").toArray().length) {
+          for (const row of db.exec<{ source: string }>(
+            `SELECT DISTINCT a.source FROM knowledge_assets a
+              JOIN knowledge_releases r ON r.source=a.source AND r.enabled=1
+              JOIN space_items i ON i.id=a.item AND i.rev=a.rev AND i.space=? AND i.deleted=0
+              WHERE a.active=1 AND i.id NOT IN (SELECT value FROM json_each(?))`,
+            ...visibility,
+          ).toArray()) {
+            const cat = sourceCategory.get(row.source);
+            if (cat) installedByCategory.set(cat, (installedByCategory.get(cat) ?? 0) + 1);
+          }
+        }
         const topics = topicRows
           .sort((a, b) => topicCollator.compare(a.name, b.name))
-          .map((row) => ({
-            name: row.name,
-            count: row.count,
-            updated: row.updated,
-            ...(row.readmeId ? { readmeId: row.readmeId } : {}),
-          }));
+          .map((row) => {
+            const cat = catalogByFolder.get(row.name.toLowerCase());
+            const sources = cat ? installedByCategory.get(cat.id) ?? 0 : 0;
+            return {
+              name: row.name,
+              ...(cat ? { zh: cat.zh, example: cat.prompts[0] } : {}),
+              ...(sources > 0 ? { sources } : {}),
+              count: row.count,
+              updated: row.updated,
+              ...(row.readmeId ? { readmeId: row.readmeId } : {}),
+            };
+          });
         const homeCandidates = db.exec<{ id: string; title: string; rev: number }>(
           `SELECT id, title, rev FROM space_items WHERE ${visible} AND kind='note'
             AND (coalesce(json_extract(extra,'$.home'),0)=1 OR lower(title)='readme.md'

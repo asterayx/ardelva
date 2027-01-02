@@ -4,7 +4,7 @@ import catalog from "./knowledgeCatalog.json";
 
 
 export type PackScope = { mode:"personal"|"public"|"auto"|"selected"; ids:string[]; question:string };
-export type ReadingPack = { id:string; name:string; zh:string; example:string; entries:{source:string; id:string; title:string}[] };
+export type ReadingPack = { id:string; name:string; zh:string; example:string; readmeId?:string; entries:{source:string; sourceName?:string; id:string; title:string}[] };
 const domains:Record<string,RegExp> = {
   "01": /企业管理|绩效|招聘|入职|团队管理|管理手册|管理制度|gitlab|onboarding|hiring|management/i,
   "02": /法规|合规|劳动法|劳动合同|法律|著作权|专利法|个人信息保护|民法典|compliance|regulation/i,

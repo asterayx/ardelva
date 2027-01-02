@@ -172,6 +172,9 @@ export interface SpaceData extends Space {
 }
 export interface SpaceTopic {
   name: string;
+  zh?: string;
+  example?: string;
+  sources?: number;
   count: number;
   updated: number;
   readmeId?: string;

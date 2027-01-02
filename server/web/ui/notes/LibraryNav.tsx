@@ -1,4 +1,5 @@
-import { DailyPacks } from "../DailyPacks";
+import { DailyPacks, KnowledgePackSidebar } from "../DailyPacks";
+import { KNOWLEDGE_ID } from "../../../src/org/model";
 import {BookDirectory} from "../Directory";
 import { canMakeApp, openApps } from "../../lib/lightApps";
 import { AppWindow } from "lucide-react";
@@ -134,7 +135,7 @@ export function LibraryNav({
             )}
           </label>
         )}
-        {sidebar && <DailyPacks org={org?.id}/>}
+        {sidebar && org?.id !== KNOWLEDGE_ID && <DailyPacks org={org?.id} hideWhenEmpty/>}
         {replica && <Suspense fallback={null}><ReplicaStatus /></Suspense>}
         {!filter && <LibraryTabs />}
       </div>
@@ -145,7 +146,11 @@ export function LibraryNav({
         </>
       ) : org ? (
         <nav className="ent-nav" aria-label={t("企业知识库")}>
-          <CompanyRooms key={org.id} org={org.id} tab={tab} />
+          {sidebar && org.id === KNOWLEDGE_ID && tab === "files" ? (
+            <KnowledgePackSidebar key={org.id} org={org.id} activeId={activeId} fallback={<CompanyRooms key={org.id} org={org.id} tab={tab} />} />
+          ) : (
+            <CompanyRooms key={org.id} org={org.id} tab={tab} />
+          )}
         </nav>
       ) : (
         <>

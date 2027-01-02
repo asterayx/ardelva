@@ -3,7 +3,7 @@ import {
   ArrowRight, BookOpen, CalendarDays, ChevronRight, Clock, FileText, Folder,
   ListTodo, MessagesSquare, Brain, Paperclip, SearchCheck, Table2,
 } from "lucide-react";
-import { locale, t } from "../lib/i18n";
+import { lang, locale, t } from "../lib/i18n";
 import { formatTime } from "./common";
 import { NoteIcon } from "./notes/NoteIcon";
 import type { Item, SpaceOverview, SpaceSearchStats, SpaceTopic } from "../../src/org/spaceTypes";
@@ -257,18 +257,25 @@ export function SpaceHomeOverview({
           <div className="space-topic-grid">
             {overview.topics.map((topic) => {
               const { code, label } = parseTopicName(topic.name);
+              const primary = lang === "zh" && topic.zh ? topic.zh : label;
+              const secondary = lang === "zh" && topic.zh ? (topic.example ?? label) : undefined;
+              const countLabel = topic.sources
+                ? t("{s} 个来源 · {n} 篇", { s: topic.sources, n: topic.count })
+                : t("{n} 篇", { n: topic.count });
               return (
                 <button
                   type="button"
                   key={topic.name}
                   className="space-topic-card"
+                  title={lang === "zh" && topic.zh ? `${topic.zh} · ${label}` : label}
                   onClick={() => (topic.readmeId ? onOpenItem(topic.readmeId) : onOpenDirectory(topic.name))}
                 >
                   <div className="space-topic-meta">
                     {code ? <span className="space-topic-code">{code}</span> : <Folder size={14} className="space-topic-ico" aria-hidden />}
-                    <span className="space-topic-count">{t("{n} 篇", { n: topic.count })}</span>
+                    <span className="space-topic-count">{countLabel}</span>
                   </div>
-                  <strong className="space-topic-title">{label}</strong>
+                  <strong className="space-topic-title">{primary}</strong>
+                  {secondary && <span className="space-topic-sub">{secondary}</span>}
                 </button>
               );
             })}

@@ -193,6 +193,7 @@ try {
   const libraries=(await get("a","/skills/knowledge")).libraries;
   assert.equal(libraries[0].space,space);
   assert.deepEqual(libraries[0].packs.map(p=>p.id),["03"]);
+  assert.equal(libraries[0].packs[0].entries[0].sourceName,"ERPNext Business Knowledge");
   assert.deepEqual((await get("c","/skills/knowledge")).libraries,[]);
   assert.ok((await post("owner", k + "/index", {})).processed > 0);
   assert.equal((await post("owner", k + "/index", {})).processed, 0);

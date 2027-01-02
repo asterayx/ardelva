@@ -319,6 +319,10 @@
   overflow-wrap:anywhere;
 }
 .space-topic-card:hover .space-topic-title {color:var(--action)}
+.space-topic-sub {
+  font-size:var(--fs-xs);line-height:var(--lh-snug);color:var(--ink-3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 .space-recent-list {
   border:1px solid var(--hairline);border-radius:var(--r-xl);background:var(--card);overflow:hidden;
 }
@@ -546,3 +550,24 @@
 .document-attachments header button {margin-left:auto}
 .attachment-name {flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:none; border:none; color:inherit; font:inherit; text-align:left; padding:6px 0; cursor:pointer}
 .attachment-name:hover {color:var(--accent); text-decoration:underline}
+
+.side-kb .side-packs-btn {margin:0 12px 6px; justify-content:flex-start}
+.pack-nav {display:grid; gap:2px}
+.pack-nav-head {margin-bottom:2px}
+.pack-nav-home {width:100%; padding-inline:6px; text-decoration:none; font-weight:600; color:var(--ink)}
+.pack-nav-home > svg:first-child {flex:none; color:var(--action)}
+.pack-nav-arrow {margin-left:auto; flex:none; color:var(--ink-3)}
+.pack-nav-home:hover .pack-nav-arrow {color:var(--action)}
+.pack-nav-code {
+  flex:none; font-family:var(--mono); font-size:var(--fs-2xs); font-weight:600; line-height:var(--lh-snug);
+  color:var(--action); background:var(--action-bg); padding:0 4px; border-radius:var(--r-xs);
+  font-variant-numeric:tabular-nums;
+}
+.pack-raw-section {margin-top:8px; padding-top:8px; border-top:1px solid var(--hairline)}
+.pack-raw-toggle {
+  appearance:none; border:0; background:none; box-shadow:none; text-align:left; cursor:pointer;
+  width:100%; padding-inline:6px; color:var(--ink-3);
+}
+.pack-raw-toggle:hover {color:var(--ink)}
+.pack-raw-body {margin-top:4px}
+
