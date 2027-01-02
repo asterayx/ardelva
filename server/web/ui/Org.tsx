@@ -233,7 +233,7 @@ export function OrgPage({ id, menu, extra }: { id: string; menu: ReactNode; extr
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
     ...(admin ? [["config", t("模型和服务")], ["vocabulary", t("语音词库")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
-  const requested=new URLSearchParams(useSearch()).get("tab");
+  const requested=new URLSearchParams(useSearch()).get("tab") ?? (!info?.single && id!==KNOWLEDGE_ID && !info?.canManageKnowledge ? "members" : null);
   const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
     ? selection.tab : tabs.find(([key])=>key===requested)?.[0]??tabs[0][0];
 
@@ -685,7 +685,7 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
               </span>
             </label>
           ))}
-          <p className="hint">{t("切换模式不改变资料访问权限。向量化和后台任务始终使用组织配置。")}</p>
+          <p className="hint">{t("切换模式不改变资料访问权限。企业库和知识包的向量化、索引、重排和后台任务始终使用组织配置。")}</p>
         </div>
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">

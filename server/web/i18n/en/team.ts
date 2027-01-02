@@ -158,7 +158,7 @@ export const team: Record<string, string> = {
   "个人库可用个人 API。企业库和知识包只用本组织 API，结果不会转交个人模型汇总。": "Members can use personal APIs for personal libraries. Organization libraries and packs use only this organization’s APIs. Results are never sent to personal models for summarization.",
   "自由选择": "Member choice",
   "企业库和知识包可用成员选择的个人 API，相关资料会发送到该服务商，费用由成员承担。": "Members can use personal APIs for organization libraries and knowledge packs. Relevant data goes to the chosen provider and members pay for usage.",
-  "切换模式不改变资料访问权限。向量化和后台任务始终使用组织配置。": "Access permissions stay the same. Embeddings and background tasks always use organization settings.",
+  "切换模式不改变资料访问权限。企业库和知识包的向量化、索引、重排和后台任务始终使用组织配置。": "Access permissions stay the same. Company libraries and knowledge packs always use organization settings for embeddings, indexing, reranking and background tasks.",
   "使用个人 API 时，相关组织资料会发送到你选择的服务商，费用由你承担。": "Personal APIs send relevant organization data to providers you choose and bill your account.",
   "按成员统计组织模型的调用次数和令牌数，不包含对话内容。": "Calls and tokens for organization models by member. No chat content is included.",
   "未分组": "Ungrouped",

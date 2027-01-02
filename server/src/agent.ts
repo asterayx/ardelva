@@ -7,8 +7,6 @@ import { serviceCategory } from "./protocol";
 import { geocode, isServerMaps, placeLine } from "./tools/maps";
 import { linkedCredential } from "./personalConnections";
 import { teamServices } from "./org/teamServices";
-import { RerankClient } from "./memory/retrieval";
-import { exactHits, identifiers } from "./rag/lexical";
 import { orgAllows, orgRuntimeConfig } from "./org/libraryPolicy";
 import { uploadIndexText } from "./attach/indexText";
 import { CompanySkills } from "./skills/company";
@@ -82,7 +80,7 @@ import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
-import { calibratedRerank, knowledgeEffort, relevantEnough, verbatimIdentifier } from "./org/knowledge";
+import { knowledgeEffort, verbatimIdentifier } from "./org/knowledge";
 import { AssistError, ask, ask as teamPrompt, type StreamEvent, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
 import opusModule from "@evan/opus/wasm/opus.wasm";
 import { opusFactory } from "./opus";
@@ -312,7 +310,7 @@ export class UserAgent extends DurableObject<Env> {
     this.companySearch = new CompanySearch(env,()=>this.caller(),config=>{
       const provider=config.providers.find(p=>p.id===config.selectedProviderID) ?? config.providers[0];
       return {org:provider?.managedBy?.id ?? null,restricted:restricted(this.store.overlay())};
-    },()=>this.demoVisitor,()=>!!this.store.overlay()?.orgs.some(o=>o.knowledge));
+    },()=>this.demoVisitor);
     this.runner = new Runner({
       env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
@@ -332,7 +330,7 @@ export class UserAgent extends DurableObject<Env> {
       deviceCapabilities: (id) => this.sessions.get(id)?.capabilities ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      companyTools: request => request ? this.companySearch.tools(request) : [...this.companySkills.tools(), ...this.companySearch.tools()],
+      companyTools: async request => request ? this.companySearch.tools(request) : [...this.companySkills.tools(), ...await this.companySearch.discover()],
       packAnswer: async (request,signal,delta) => {
         if (!request.question) throw new Error("请在知识包名称后输入问题");
         const {org,space,packs} = await this.companySearch.scope(request);
@@ -952,10 +950,6 @@ export class UserAgent extends DurableObject<Env> {
     }
     const historyRoute = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/knowledge-history$/.exec(url.pathname);
     if (historyRoute && req.method === "GET") {
-      if (this.env.ORG_SINGLE !== "on") {
-        const { entry } = await call(orgStub(this.env,orgId),"/internal/overlay",{userId:this.userId});
-        if (!entry?.knowledge) return fail("未启用企业检索",404);
-      }
       const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before) || before < 0) return fail("无效请求");
       const page = new KnowledgeHistory(this.ctx.storage.sql).list(orgId,historyRoute[1],before);
@@ -988,7 +982,6 @@ export class UserAgent extends DurableObject<Env> {
       const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId, demoReader:this.demoVisitor });
       if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
       headers.set("x-org-config-rev",String(entry.configRev));
-      if (knowledge && this.env.ORG_SINGLE !== "on" && !entry.knowledge) return fail("未启用企业检索",404);
       if(knowledge && (query.scope!=="current" || (query.rooms!==undefined &&
         (!Array.isArray(query.rooms) || query.rooms.length))))return fail("问题或空间无效",400);
       const routes=this.teamRoutes(entry);
@@ -1033,13 +1026,13 @@ export class UserAgent extends DurableObject<Env> {
         },
         readBlob: async () => null, speechHints: () => [], speechFixes: () => [], timeZone: () => "UTC",
       };
-      const scopeKey = knowledge ? JSON.stringify([orgId,ask[1],entry.configRev,personal,provider.id,personal || routes.rerank?.personal ? routes.rev : null,"current",[]]) : "";
+      const scopeKey = knowledge ? JSON.stringify([orgId,ask[1],entry.configRev,personal,provider.id,personal ? routes.rev : null,"current",[]]) : "";
       const history = knowledge && !daily ? new KnowledgeHistory(this.ctx.storage.sql) : undefined;
       const saved = history && typeof query.previous === "string" ? history!.previous(orgId,ask[1],query.previous) : undefined;
       const prior = saved?.context;
       if (knowledge && query.previous && (!prior || prior.scope!==scopeKey))
         return fail("对话已失效，或服务配置、访问范围已变更。请新建对话，旧记录不会发送给新服务。",409);
-      const ticket = !personal && (this.env.ORG_SINGLE==="on" || entry.knowledge) ? await call<{day:string}>(stub,"/internal/start-team",{
+      const ticket = !personal && (this.env.ORG_SINGLE==="on" || entry.knowledge || knowledge) ? await call<{day:string}>(stub,"/internal/start-team",{
         userId:this.userId,model:provider.model,rev:entry.configRev,demoReader:this.demoVisitor,
         ...(knowledge ? {room:ask[1],scope:"current",rooms:[]} : {}),
       }) : null;
@@ -1055,13 +1048,12 @@ export class UserAgent extends DurableObject<Env> {
       let stream: ReturnType<typeof checkedAnswer> | undefined;
       try {
         const requestBody=knowledge?JSON.stringify({text:query.text,packs:daily?.packs,rooms:[],scope:"current",configRev:entry.configRev,
-          personalRerank:routes.rerank?.personal,historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
+          historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
         const input = prepared ?? await stub.fetch(endpoint("retrieve"), { method:"POST",headers,body:requestBody,signal });
         if(!input.ok)return input;
         const preparedPayload = await input.json<{sourceRevisions?:[string, number, number?][];mode?:string;answer?:string;text?:string;question:string;version:number;sources?:EvidencePassage[];methods?:string[];partial?:boolean}>();
         const { sourceRevisions, ...payload } = preparedPayload;
         if (analysis && !(synthesis && payload.mode==="document") && JSON.stringify(payload).length>24000) return fail("请先缩小汇总范围",400);
-        // 界面显示的来源和交给模型的一致：成员自己的重排会改顺序、去掉无关片段，之后再算一次
         const direct = knowledge && payload.mode==="catalog" ? payload.answer : undefined;
         const currentRefs = () => (payload.sources??[]).map(({text,...ref})=>ref);
         const sourceRefs = () => [...new Map([...currentRefs(),...(prior?.sources??[])]
@@ -1084,30 +1076,6 @@ export class UserAgent extends DurableObject<Env> {
           routes.current();
         };
         signal.throwIfAborted();
-        if (knowledge && !direct && routes.rerank?.personal && payload.sources && payload.sources.length>1) {
-          const batch=payload.sources;
-          const service=routes.rerank.item;
-          const key=await routes.secret("service."+service.id,true);
-          try {
-            const question=[query.text,prior?.turns.at(-1)?.question].filter(Boolean).join("\n");
-            const docs=batch.map(d=>d.title+"\n"+d.text);
-            const scores=await new RerankClient(service,key,routes.current).rerank(question,docs,batch.length,
-              AbortSignal.any([signal,AbortSignal.timeout(18000)]),verify);
-            const codes=identifiers(question);
-            const hits=docs.map(text=>exactHits(codes,text));
-            if (scores.length!==batch.length || new Set(scores.map(s=>s.index)).size!==batch.length || scores.some(s=>!batch[s.index] || !Number.isFinite(s.score)))
-              throw Error("重排结果不完整");
-            const calibrated=calibratedRerank(service);
-            payload.sources=scores.sort((a,b)=>hits[b.index]-hits[a.index]||b.score-a.score)
-              .filter(s=>!calibrated || relevantEnough(question,batch[s.index].title,s.score,hits[s.index])).map(s=>batch[s.index]);
-            payload.methods?.push("重排");
-          } catch {
-            payload.partial=true;
-            payload.methods?.push("重排不可用");
-          }
-          await verify();
-          sources=sourceRefs();
-        }
         // Hidden history and directory dependencies are checked separately from citations.
         const citations = currentRefs();
         const readTool=knowledge && !direct && payload.mode!=="history" ?
@@ -1115,7 +1083,7 @@ export class UserAgent extends DurableObject<Env> {
             await verify();
             const response=await stub.fetch(endpoint("retrieve"),{method:"POST",headers,
               signal:stream?.signal??signal,body:JSON.stringify({...args,packs:daily?.packs,scope:"current",configRev:entry.configRev,
-                personalRerank:routes.rerank?.personal,historySources:sources})});
+                historySources:sources})});
             if(response.status===400)return;
             if(!response.ok)throw new AssistError("知识或权限已更改，请重新提问",response.status);
             const extra=await response.json<SpaceEvidence>();

@@ -1278,18 +1278,22 @@ test("企业检索那一轮不进个人对话片段和记忆提取", async () =>
   assert.equal(h.calls.filter((c) => c.system === extractSystem).length, 0);
 
   const turn2 = [...turn1, msg("user", "我下周三请假"), msg("assistant", "好的")];
-  await h.svc.afterTurn("CONV-ORG", turn2);
+  await h.svc.afterTurn("CONV-ORG", turn2, "交付验收");
   assert.equal(snapshot(h).conversationChunks, 1);
   const extraction = h.calls.filter((c) => c.system === extractSystem);
   assert.equal(extraction.length, 1);
   assert.doesNotMatch(extraction[0].user, /SECRET_SIGNOFF|交付验收/);
 
   const h2 = harness();
-  await h2.svc.backfillConversations([{ id: "H", title: "旧对话", messages: turn2 }]);
+  await h2.svc.backfillConversations([{ id: "H", title: "交付验收", messages: turn2 }]);
   assert.equal(snapshot(h2).conversationChunks, 1);
   const hits = await h2.svc.search("SECRET_SIGNOFF", { scope: "conversations" });
   assert.ok(!hits.hits.some((x) => x.chunk?.content.includes("SECRET_SIGNOFF")));
 
+  for (const {svc} of [h,h2]) {
+    const result = await svc.search("我下周三请假", { scope: "conversations" });
+    assert.equal(result.hits[0].chunk?.title, "对话「我下周三请假」");
+  }
   assert.deepEqual(withoutCompanyTurns(turn2).map((m) => m.text), ["我下周三请假", "好的"]);
 });
 

@@ -1255,7 +1255,10 @@ export class MemoryService {
     this.conversationJobs.set(convId, active);
     const valid = () => chunks === this.chunkEpoch && this.conversationJobs.get(convId)?.has(job) === true;
     const msgs = [...messages];
-    const t = title?.trim() || deriveTitle(msgs);
+    // The visible chat title may come from a company question. Keep it
+    // out of personal embeddings and extraction even on a later private turn.
+    const personal = withoutCompanyTurns(msgs);
+    const t = personal.length===msgs.length ? title?.trim() || deriveTitle(msgs) : deriveTitle(personal);
     return this.enqueue(async () => {
       this.ensureLoaded();
       const st = this.settings;
@@ -1465,13 +1468,14 @@ export class MemoryService {
       const all: KnowledgeChunk[] = [];
       for (const conv of convs) {
         const msgs = withoutCompanyTurns(conv.messages);
+        const title = msgs.length===conv.messages.length ? conv.title : deriveTitle(msgs);
         msgs.forEach((m, i) => {
           if (m.role !== "user") return;
           let end = msgs.findIndex((x, j) => j > i && x.role === "user");
           if (end < 0) end = msgs.length;
           const reply = msgs.slice(i + 1, end).filter((x) => x.role === "assistant" && !x.isNote && !x.isError)
             .map((x) => x.text).filter((t) => t).join("\n");
-          const c = this.exchangeChunk(conv.id, conv.title, m, reply);
+          const c = this.exchangeChunk(conv.id, title, m, reply);
           if (c) all.push(c);
         });
       }

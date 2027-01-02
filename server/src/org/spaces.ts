@@ -441,6 +441,25 @@ export class Spaces {
     check(selected.length>0,"请选择可访问的知识空间",400);
     return selected.map(s=>s.id);
   }
+  // A direct document grant never opens its parent space. Include only the
+  // granted IDs in the candidate set, including on every evidence recheck.
+  sharedSearchRooms(actor:string, readable:string[], denied:string[], refs?:string[]) {
+    if (!this.enterprise) return [];
+    const grants=this.db.exec<{space:string;id:string}>(`SELECT DISTINCT i.space,i.id
+      FROM document_grants g JOIN space_items i ON i.id=g.item JOIN spaces s ON s.id=i.space
+      WHERE s.archived=0 AND i.deleted=0 AND i.space NOT IN (SELECT value FROM json_each(?))
+      AND (g.subject=? OR g.subject IN (SELECT 'g:'||group_id FROM team_groups WHERE user_id=?))`,
+      JSON.stringify(readable),"u:"+actor,actor).toArray();
+    const shared=[...new Set(grants.map(g=>g.space))];
+    if (!shared.length) return [];
+    const filter=refs ? "AND id IN (SELECT value FROM json_each(?))" : "";
+    for (const row of this.db.exec<{id:string}>(`SELECT id FROM space_items
+      WHERE space IN (SELECT value FROM json_each(?)) AND deleted=0
+      AND id NOT IN (SELECT value FROM json_each(?)) ${filter}`,
+      JSON.stringify(shared),JSON.stringify(grants.map(g=>g.id)),...(refs ? [JSON.stringify(refs)] : [])))
+      denied.push(row.id);
+    return shared;
+  }
   hidden(actor:string,manager=false,room?:string){
     const denied=this.enterprise&&!manager ? excluded(this.db,actor,room) : [];
     if (this.enterprise && this.hideDirectory(actor))

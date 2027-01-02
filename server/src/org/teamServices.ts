@@ -19,7 +19,7 @@ export function teamServices(entry: TeamPolicy & {config: OrgConfig}, personal?:
   }
   function service(category: ServiceCategory) {
     if (category==="tts") return;
-    for (const {personal,config} of category==="embedding" ? [org] : order) {
+    for (const {personal,config} of (category==="embedding" || category==="rerank") ? [org] : order) {
       const list=config.services.filter(s=>!s.managedBy && serviceCategory[s.kind]===category);
       const selected=list.find(s=>s.id===config.activeServiceIDs?.[category]);
       const item=selected ?? (list[0]?.kind==="exa" && list.find(s=>s.kind==="parallelSearch") || list[0]);

@@ -123,6 +123,8 @@ export class Directory extends DurableObject<Env> {
               !this.sql.exec("SELECT 1 FROM kv WHERE key='knowledge'").toArray().length &&
               !this.sql.exec("SELECT 1 FROM user_orgs WHERE org_id=?", KNOWLEDGE_ID).toArray().length, spacesEnabled: spacesEnabled(this.env) });
         }
+        case "/internal/search-orgs":
+          return json({orgs:this.orgsOf(String(b.userId ?? "")).map(({id})=>({id}))});
         case "/internal/orgs-of":
           return json({ orgs: this.orgsOf(String(b.userId ?? ""), true) });
         case "/internal/knowledge": {

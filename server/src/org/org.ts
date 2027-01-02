@@ -1,5 +1,5 @@
 import { changeApiMode, modelPolicy, readApiMode } from "./apiMode";
-import type { EvidencePassage } from "./spaceAssistant";
+import type { EvidencePassage, SpaceEvidence } from "./spaceAssistant";
 import { readPassage } from "./knowledgeRead";
 import type { SnapshotProof } from "./knowledgeHistoryTypes";
 import { songCiCatalog } from "./songCi";
@@ -84,6 +84,13 @@ const AUDIT_KEEP = 365 * 86400_000;
 const SECRET_KEY = /^(provider|service|tool|mcp)\.[A-Za-z0-9-]+$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type LibraryRoute = {visitor?:MemberRow;signal?:AbortSignal} & (
+  {room:string;verify:boolean;model?:never} | {model:ModelOwner;room?:never;verify?:never}
+);
+type LibraryRequest = {
+  text:string; scope?:string; rooms?:string[]; packs?:string[]; analytics?:Form; readId?:string; offset?:number;
+  sources?:EvidencePassage[]; historySources?:EvidencePassage[]; previousQuestion?:string; configRev?:number;
+};
 type MemberRow = { user_id: string; email: string | null; name: string | null; role: OrgRole; joined: number; status: string };
 type OrgBotRow = {
   id: string;
@@ -201,7 +208,7 @@ export class Org extends DurableObject<Env> {
         }
       }
     }
-    if (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID || this.kv("knowledge.space")) this.initKnowledge();
+    if ((this.id && spacesEnabled(env)) || env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID || this.kv("knowledge.space")) this.initKnowledge();
     if (this.id && (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID)) {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
       if (owner) this.ctx.storage.transactionSync(() => this.ensureLibrary(owner.user_id));
@@ -662,6 +669,148 @@ export class Org extends DurableObject<Env> {
     return provider;
   }
 
+  // Match the space ACL. In a multi-organization deployment, administration
+  // of the organization alone does not grant access to private team spaces.
+  private libraryManager(member: MemberRow) {
+    return this.env.ORG_SINGLE === "on" && isAdmin(member.role) &&
+      (this.id !== KNOWLEDGE_ID || (member.role==="owner" && knowledgeAdmin(this.env,member.user_id)));
+  }
+
+  private tableReader(actor:string, viewer:boolean) {
+    const audited=new Set<string>();
+    const snapshot=(room:string,id:string)=>{
+      const member=this.member(actor);
+      if (!member || viewer || isDemoVisitor(this.env,actor) || !this.env.ANALYTICS)
+        throw new SpaceError("没有操作权限",403);
+      const readOnly=this.id===KNOWLEDGE_ID && !(member.role==="owner" && knowledgeAdmin(this.env,actor));
+      const table=this.spaces.run(actor,"POST",["spaces",room,"analytics",id],{},false,false,
+        this.libraryManager(member),undefined,false,undefined,audited,readOnly);
+      if (!(table instanceof Snapshot)) throw new SpaceError("表格不存在",404);
+      return table;
+    };
+    const matches=(id:string,room:string,rev:number,proof:SnapshotProof)=>{
+      try {
+        const current=snapshot(room,id);
+        return current.revision===proof.revision && current.admin===proof.admin &&
+          !!this.sql.exec("SELECT 1 FROM space_items WHERE id=? AND space=? AND rev=? AND deleted=0",id,room,rev).toArray().length;
+      } catch { return false; }
+    };
+    return {snapshot,matches};
+  }
+
+  // All assistant entry points use this reader. Only trusted code supplies
+  // the model owner, room and pack selection, never a tool argument.
+  private async queryLibrary(actor:string,b:LibraryRequest,route:LibraryRoute) {
+    if (!this.index || !spacesEnabled(this.env)) throw new SpaceError("未启用企业检索",404);
+    const text=typeof b.text==="string" ? b.text.trim() : "";
+    if (!text || text.length>500) throw new SpaceError("问题需要 1 至 500 个字",400);
+    const room=route.room;
+    const viewer=!!route.visitor || isDemoVisitor(this.env,actor);
+    const rev=room ? b.configRev : Number(this.kv("configRev")??0);
+    const scope=(refs?:string[])=>{
+      const member=route.visitor ?? this.member(actor);
+      if (!member || Number(this.kv("configRev")??0)!==rev) throw new SpaceError("成员或配置已变更",403);
+      if (route.model && !companyKnowledgeAllowed(this.id,this.policies(),this.managesPersonal,route.model))
+        throw new SpaceError(POLICY_REFUSED,422);
+      const manager=this.libraryManager(member) || viewer;
+      const rooms=room ? this.spaces.knowledgeRooms(actor,manager,room,"current",[])
+        : this.spaces.readableRooms(actor,manager).map(s=>s.id);
+      const denied=this.spaces.hidden(actor,manager,room);
+      if (b.packs!==undefined) {
+        const space=this.kv("knowledge.space");
+        if (viewer || !space || !rooms.includes(space)) throw new SpaceError("知识包不可用",403);
+        return {rooms:[space],denied:packFilter(this.sql,space,b.packs,denied,refs),shared:[] as string[]};
+      }
+      const shared=!room && !manager ? this.spaces.sharedSearchRooms(actor,rooms,denied,refs) : [];
+      return {rooms:[...rooms,...shared],denied,shared};
+    };
+    const reader=this.tableReader(actor,viewer);
+    const validate=(docs:EvidencePassage[])=>{
+      const now=scope(docs.map(d=>d.id)), blocked=new Set(now.denied);
+      const refs=docs.map(d=>[d.id,d.space,d.rev]);
+      if (docs.some(d=>blocked.has(d.id)||!now.rooms.includes(d.space)||
+          (d.snapshot && !reader.matches(d.id,d.space,d.rev,d.snapshot))) || this.sql.exec(
+        `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
+          SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
+          AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
+          AND deleted=0 AND (kind!='memory' OR ${activeFact})
+        ) LIMIT 1`,JSON.stringify(refs)).toArray().length)
+        throw new SpaceError("知识或权限已更改，请重新提问",409);
+      return now;
+    };
+    if (route.verify) { validate(b.sources??[]); return json({ok:true}); }
+    const history=room ? b.historySources??[] : [];
+    if (history.length) validate(history);
+    const first=scope();
+    const {rooms,denied}=first;
+    const finish=(result:SpaceEvidence & {mode?:string;answer?:string})=>{
+      const now=validate([...history,...result.sources]);
+      const detail=result.mode==="history" ? "history" : result.sources.map(d=>d.id).join(",");
+      if (room || !route.visitor) this.audit(actor,room?"space.knowledge":"assistant.knowledge",room??null,detail);
+      if (room) return spaceJSON({question:text,...result});
+      if (result.data) return spaceJSON(result.data);
+      const sources=result.sources.map(d=>now.shared.includes(d.space) || first.shared.includes(d.space)
+        ? {...d,room:"与我共享",title:d.title.split("/").at(-1)!} : d);
+      return spaceJSON({org:this.id,company:this.name,sources,methods:result.methods,partial:result.partial});
+    };
+    if (history.length && !b.analytics && b.readId===undefined && recallsConversation(text))
+      return finish({mode:"history",sources:[],methods:["对话记录"],partial:false});
+    if (b.readId!==undefined) {
+      if (b.analytics) throw new SpaceError("分析查询无效",400);
+      const page=readPassage(this.sql,rooms,denied,b.readId,b.offset);
+      return finish({sources:page?[page]:[],methods:["原文"],partial:!!page && page.part+6000<page.length});
+    }
+    if (b.analytics) {
+      const a=b.analytics;
+      if (!this.env.ANALYTICS || viewer) throw new SpaceError("分析表未启用",403);
+      if ((a.org!==undefined && a.org!==this.id) || (a.space!==undefined && !rooms.includes(String(a.space))))
+        throw new SpaceError("没有操作权限",403);
+      const refs=new Map<string,EvidencePassage>();
+      const resolve=(space:string,id:string)=>{
+        if (!rooms.includes(space) || denied.includes(id)) throw new SpaceError("没有操作权限",403);
+        const table=reader.snapshot(space,id);
+        const info=this.sql.exec<{rev:number;room:string}>(
+          "SELECT i.rev,s.name room FROM space_items i JOIN spaces s ON i.space=s.id WHERE i.id=? AND i.space=?",id,space).one();
+        refs.set(id,{...info,id,space,title:table.title,part:0,text:"",
+          snapshot:{revision:table.revision,admin:table.admin}});
+        return table;
+      };
+      let data;
+      if (a.list===true) {
+        const rows=this.sql.exec<{id:string;title:string;space:string}>(`SELECT id,title,space FROM space_items
+          WHERE space IN (SELECT value FROM json_each(?)) AND deleted=0 AND kind='table'
+          AND json_extract(extra,'$.analyticalRevision') IS NOT NULL
+          AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY title,id LIMIT 51`,
+          JSON.stringify(a.space===undefined?rooms:[a.space]),JSON.stringify(denied)).toArray();
+        const tables=rows.slice(0,50).map(row=>{
+          resolve(row.space,row.id);
+          return {...row,title:first.shared.includes(row.space)?row.title.split("/").at(-1)!:row.title,org:this.id};
+        });
+        data={tables,truncated:rows.length>50,limit:50};
+      } else {
+        const q=a.query as Form;
+        const space=room ?? a.space;
+        if (typeof space!=="string" || typeof a.tableId!=="string" || !q || typeof q!=="object" ||
+            Array.isArray(q) || Number(q.limit??20)>20) throw new SpaceError("查询超出限制",400);
+        data=await analyze(this.env,this.id,id=>resolve(space,id),a.tableId,"analytics",{...q,limit:q.limit??20},route.signal);
+        if (JSON.stringify(data).length>16000) throw new SpaceError("查询超出限制",400);
+      }
+      return finish({sources:[...refs.values()],data,listing:a.list===true,methods:["分析表"],partial:false});
+    }
+    if (!rooms.length) return finish({sources:[],methods:[],partial:false});
+    const catalog=songCiCatalog(this.sql,this.kv("knowledge.space"),rooms,denied,text);
+    if (catalog) return finish({mode:"catalog",...catalog});
+    const search=room && b.previousQuestion ? text+"\n"+b.previousQuestion : text;
+    const batch=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
+    const config=this.asUserConfig(this.config());
+    const provider=this.shardProvider(config,actor,rooms,denied,scope);
+    const timeout=AbortSignal.timeout(18000);
+    const result=await rankPassages(this.sql,batch.docs,search,config,k=>this.readSecret(k),
+      checked=>validate([...history,...checked]),rooms,denied,batch.complete,
+      route.signal?AbortSignal.any([route.signal,timeout]):timeout,Number(this.env.ORG_VECTOR_LIMIT),provider);
+    return finish({...result,partial:batch.partial||result.partial});
+  }
+
   private demoMember(b: {demoReader?:boolean;userId?:string}): MemberRow | undefined {
     if (this.kv("knowledge.space") || b.demoReader !== true || !isDemoVisitor(this.env, b.userId ?? "")) return undefined;
     const existing = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", b.userId!).toArray()[0];
@@ -714,7 +863,7 @@ export class Org extends DurableObject<Env> {
           if (b.isDefault) this.setKV("isDefault", "1");
           this.setKV("reconciled", String(Date.now()));
         };
-        if (b.orgId === KNOWLEDGE_ID) this.initKnowledge(initialize);
+        if (spacesEnabled(this.env) || b.orgId === KNOWLEDGE_ID) this.initKnowledge(initialize);
         else this.ctx.storage.transactionSync(initialize);
         this.ctx.waitUntil(this.scheduleMaintenance());
         return json({ ok: true });
@@ -941,85 +1090,7 @@ export class Org extends DurableObject<Env> {
         const actor=visitor ? "demo-viewer" : String(b.userId??"");
         const model=b.model as ModelOwner|undefined;
         if(!model || (model.org!==null && typeof model.org!=="string") || typeof model.restricted!=="boolean")return fail("无效请求");
-        const scope=()=>{
-          const member=visitor ?? this.member(actor);
-          if(!member)throw new SpaceError("不是组织成员",403);
-          if(!companyKnowledgeAllowed(this.id,this.policies(),this.managesPersonal,model))throw new SpaceError(POLICY_REFUSED,422);
-          const admin=isAdmin(member.role);
-          const canReadAll=admin || !!visitor || isDemoVisitor(this.env,actor);
-          const rooms=this.spaces.readableRooms(actor,canReadAll).map(s=>s.id);
-          const denied=this.spaces.hidden(actor,canReadAll);
-          if(b.packs===undefined)return {admin,rooms,denied};
-          const space=this.kv("knowledge.space");
-          if(visitor || !space || !rooms.includes(space))throw new SpaceError("知识包不可用",403);
-          return {admin,rooms:[space],denied:packFilter(this.sql,space,b.packs,denied)};
-        };
-        const first=scope();
-        if(b.analytics && this.env.ANALYTICS && !visitor && !isDemoVisitor(this.env,actor)){
-          const a=b.analytics as Form;
-          if(a.list===true){
-            const denied=new Set(first.denied);
-            const tables=[];
-            for(const row of this.sql.exec<{id:string;space:string;title:string}>(
-              "SELECT id,space,title FROM space_items WHERE deleted=0 AND kind='table' AND json_extract(extra,'$.analyticalRevision') IS NOT NULL")){
-              if(!denied.has(row.id) && first.rooms.includes(row.space))tables.push(row);
-              if(tables.length>50)break;
-            }
-            const truncated=tables.length>50;
-            if(truncated)tables.pop();
-            this.audit(actor,"assistant.knowledge",null,tables.map(t=>t.id).join(","));
-            return spaceJSON({tables,limit:50,truncated});
-          }
-          const sources=new Set<string>(), auditedReads=new Set<string>();
-          const resolve=(id:string)=>{
-            const current=scope();
-            if(!current.rooms.includes(String(a.space)) || current.denied.includes(id))throw new SpaceError("没有操作权限",403);
-            // Personal retrieval has the same read rights as opening the page.
-            // Private space questions also use reader permissions.
-            sources.add(id);
-            return this.spaces.run(actor,"POST",["spaces",String(a.space),"analytics",id],{},false,false,current.admin,undefined,false,undefined,auditedReads) as Snapshot;
-          };
-          const query=a.query as Form;
-          if(!query || typeof query!=="object" || Array.isArray(query) || Number(query.limit??20)>20)throw new SpaceError("查询超出限制",400);
-          const result=await analyze(this.env,this.id,resolve,String(a.tableId),"analytics",{...query,limit:query.limit??20});
-          if(JSON.stringify(result).length>16000)throw new SpaceError("查询超出限制",400);
-          this.audit(actor,"assistant.knowledge",null,[...sources].join(","));
-          return spaceJSON(result);
-        }
-        if(!first.rooms.length)return spaceJSON({sources:[],methods:[],partial:false});
-        const validate=(docs:Passage[])=>{
-          const now=scope(), denied=new Set(now.denied);
-          const refs=docs.map(d=>[d.id,d.space,d.rev]);
-          if(docs.some(d=>denied.has(d.id)||!now.rooms.includes(d.space)) || this.sql.exec(
-            `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
-              SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
-              AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
-              AND deleted=0 AND (kind!='memory' OR ${activeFact})
-            ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
-            throw new SpaceError("知识或权限已更改，请重新检索",409);
-        };
-        if(b.readId!==undefined){
-          const page=readPassage(this.sql,first.rooms,first.denied,b.readId,b.offset);
-          const sources=page?[page]:[];
-          validate(sources);
-          if(!visitor)this.audit(actor,"assistant.knowledge",null,page?.id??"");
-          return spaceJSON({org:this.id,company:this.name,sources,methods:["原文"],partial:!!page && page.part+6000<page.length});
-        }
-        const catalog=songCiCatalog(this.sql,this.kv("knowledge.space"),first.rooms,first.denied,text);
-        if(catalog){
-          const {sources,methods,partial}=catalog;
-          validate(sources);
-          if(!visitor)this.audit(actor,"assistant.knowledge",null,sources.map(d=>d.id).join(","));
-          return spaceJSON({org:this.id,company:this.name,sources,methods,partial});
-        }
-        const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,first.rooms,text,first.denied));
-        const config=this.asUserConfig(this.config());
-        const provider=b.packs===undefined?this.shardProvider(config,actor,first.rooms,first.denied,scope):undefined;
-        const result=await rankPassages(this.sql,docs,text,config,k=>this.readSecret(k),validate,
-          first.rooms,first.denied,complete,AbortSignal.timeout(18000),Number(this.env.ORG_VECTOR_LIMIT),provider);
-        validate(result.sources);
-        if (!visitor) this.audit(actor,"assistant.knowledge",null,result.sources.map(d=>d.id).join(","));
-        return spaceJSON({org:this.id,company:this.name,...result,partial:partial||result.partial});
+        return this.queryLibrary(actor,{text,readId:b.readId,offset:b.offset,analytics:b.analytics,packs:b.packs},{visitor,model});
       }
       case "/internal/overlay": {
         if (this.id === KNOWLEDGE_ID && b.managedPersonal === true) return json({entry:null});
@@ -1068,7 +1139,7 @@ export class Org extends DurableObject<Env> {
         if (!member || Number(this.kv("configRev")??0)!==b.rev) return fail("组织权限或配置已更新",403);
         if (b.room) {
           try {
-            const canReadAll = isAdmin(member.role) || !!demo || isDemoVisitor(this.env, String(b.userId ?? ""));
+            const canReadAll = this.libraryManager(member) || !!demo || isDemoVisitor(this.env, String(b.userId ?? ""));
             this.spaces.knowledgeRooms(b.userId, canReadAll, b.room, b.scope, b.rooms);
           } catch(e) {
             if(e instanceof SpaceError) return fail(e.message,e.status);
@@ -1458,7 +1529,7 @@ export class Org extends DurableObject<Env> {
       const member = this.member(uid);
       if (!member) return { rooms: [], denied: [] };
       const admin = isAdmin(member.role);
-      const canReadAll = admin || isDemoVisitor(this.env, uid);
+      const canReadAll = this.libraryManager(member) || isDemoVisitor(this.env, uid);
       const readable = new Set(this.spaces.readableRooms(uid, canReadAll).map((s) => s.id));
       if (!allowed) {
         allowed = readable;
@@ -1588,7 +1659,9 @@ export class Org extends DurableObject<Env> {
       }
     };
 
-    if (this.index) {
+    // Keep ordinary multi-organization IM bots on exact text search. The
+    // assistant index must not broaden matches in a shared channel.
+    if (this.index && (this.env.ORG_SINGLE==="on" || this.id===KNOWLEDGE_ID || this.kv("knowledge.space"))) {
       const { docs, partial, complete } = this.ctx.storage.transactionSync(() =>
         candidates(this.sql, first.rooms, params.query, first.denied),
       );
@@ -1620,7 +1693,7 @@ export class Org extends DurableObject<Env> {
       };
     }
 
-    // 多组织模式未建 team_passages 时直接按交集权限做安全的实时文本检索
+    // 普通多组织群聊机器人按交集权限做实时文本检索
     const rows = this.sql
       .exec<{ id: string; space: string; room: string; rev: number; title: string; text: string }>(
         `SELECT i.id, i.space, s.name AS room, i.rev, i.title, COALESCE(v.text, '') AS text
@@ -1911,7 +1984,7 @@ export class Org extends DurableObject<Env> {
             req.headers.get("x-org-config-rev") !== String(Number(this.kv("configRev") ?? 0))) {
           return fail("组织配置已更新，请刷新后重试",409);
         }
-        const canReadAllSpaces = admin || viewer;
+        const canReadAllSpaces = this.libraryManager(me) || viewer;
         if (seg[2]==="compare-local") {
           if (!ai || m!=="POST" || this.env.ORG_SINGLE!=="on" || this.env.MRAG_COMPARE!=="on")
             return fail("接口不存在",404);
@@ -1921,136 +1994,20 @@ export class Org extends DurableObject<Env> {
           const batch=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,question,this.spaces.hidden(actor,canReadAllSpaces)));
           return spaceJSON({sources:relevantPassages(question,batch.docs),partial:batch.partial});
         }
-        // A private question has the same read rights as opening a table.
-        // The room comes from the authenticated URL, never a model argument.
-        const auditedTables=new Set<string>();
-        const localSnapshot=(id:string)=>{
-          const member=this.member(actor);
-          if(!member || viewer || isDemoVisitor(this.env,actor) || !this.env.ANALYTICS)
-            throw new SpaceError("没有操作权限",403);
-          const allowedAdmin=isAdmin(member.role) && !readOnlyKnowledge;
-          const result=this.spaces.run(actor,"POST",["spaces",seg[1],"analytics",id],{},false,false,
-            allowedAdmin,undefined,false,undefined,auditedTables,readOnlyKnowledge);
-          if(!(result instanceof Snapshot))throw new SpaceError("表格不存在",404);
-          return result;
-        };
-        const matchesTable=(id:string,room:string,rev:number,proof:SnapshotProof)=>{
-          if(room!==seg[1])return false;
-          try {
-            const current=localSnapshot(id);
-            return current.revision===proof.revision && current.admin===proof.admin &&
-              !!this.sql.exec("SELECT 1 FROM space_items WHERE id=? AND space=? AND rev=? AND deleted=0",id,room,rev).toArray().length;
-          }catch{return false;}
-        };
         if (ai && m==="POST" && seg[2]==="history-access" && this.index) {
           const rooms = this.spaces.knowledgeRooms(actor,canReadAllSpaces,seg[1],"current",[]);
           const { dependencies } = body<{dependencies:Parameters<typeof visibleTurns>[1]}>();
           if (!Array.isArray(dependencies) || dependencies.length>100) return fail("无效请求");
-          return json(visibleTurns(this.sql,dependencies,rooms,this.spaces.hidden(actor,canReadAllSpaces),matchesTable));
+          const reader=this.tableReader(actor,viewer);
+          return json(visibleTurns(this.sql,dependencies,rooms,this.spaces.hidden(actor,canReadAllSpaces,seg[1]),
+            (id,room,rev,proof)=>room===seg[1] && reader.matches(id,room,rev,proof)));
         }
-        if (this.index && req.headers.get("x-space-ai")==="1" && m==="POST" &&
-            (seg[2]==="retrieve" || seg[2]==="verify")) {
-          const b=body<{text:string;scope:string;rooms?:string[];packs?:string[];analytics?:Form;readId?:string;offset?:number;sources?:Passage[];personalRerank?:boolean;historySources?:Passage[];previousQuestion?:string;configRev:number}>();
-          if(typeof b.text!=="string"||!b.text.trim()||b.text.length>500)return fail("问题需要 1 至 500 个字");
-          const allowed=()=>{
-            const current=isDemoReadHeader ? me : this.member(actor);
-            if(!current || Number(this.kv("configRev")??0)!==b.configRev)throw new SpaceError("成员或配置已变更",403);
-            // The trusted retrieval API also serves multi-room search. Space chat
-            // pins current at the proxy, including tool requests and verification.
-            return this.spaces.knowledgeRooms(actor,isAdmin(current.role) || viewer,seg[1],b.scope,b.rooms);
-          };
-          const rooms=allowed();
-          const blocked=(refs?:string[])=>{
-            const member=isDemoReadHeader ? me : this.member(actor);
-            if(!member)throw new SpaceError("不是组织成员",403);
-            const hidden=this.spaces.hidden(actor,isAdmin(member.role) || viewer);
-            if(b.packs===undefined)return hidden;
-            if(viewer || b.scope!=="current" || seg[1]!==this.kv("knowledge.space"))
-              throw new SpaceError("知识包不可用",403);
-            return packFilter(this.sql,seg[1],b.packs,hidden,refs);
-          };
-          const validate=(docs:EvidencePassage[])=>{
-            const now=allowed();
-            const denied=new Set(blocked(docs.map(d=>d.id)));
-            const refs=docs.map(d=>[d.id,d.space,d.rev]);
-            if(docs.some(d=>denied.has(d.id)||!now.includes(d.space)||(d.snapshot&&!matchesTable(d.id,d.space,d.rev,d.snapshot))) || this.sql.exec(
-              `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
-                SELECT 1 FROM space_items i WHERE id=json_extract(r.value,'$[0]')
-                AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
-                AND deleted=0 AND (kind!='memory' OR ${activeFact})
-              ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
-              throw new SpaceError("知识或权限已更改，请重新提问",409);
-          };
-          if(seg[2]==="verify"){validate(b.sources??[]);return json({ok:true})}
-          const history=b.historySources??[];
-          validate(history);
-          if(history.length && !b.analytics && b.readId===undefined && recallsConversation(b.text)){
-            this.audit(actor,"space.knowledge",seg[1],"history");
-            return spaceJSON({question:b.text,mode:"history",sources:[],methods:["对话记录"],partial:false});
-          }
-          const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
-          const denied=blocked();
-          if((b.analytics||b.readId!==undefined) && b.scope!=="current")return fail("问题或空间无效",400);
-          if(b.readId!==undefined){
-            const page=readPassage(this.sql,rooms,denied,b.readId,b.offset);
-            const sources=page?[page]:[];
-            validate([...history,...sources]);
-            this.audit(actor,"space.knowledge",seg[1],page?.id??"");
-            return spaceJSON({sources,methods:["原文"],partial:!!page && page.part+6000<page.length});
-          }
-          if(b.analytics){
-            const a=b.analytics;
-            if(!this.env.ANALYTICS || viewer || isDemoVisitor(this.env,actor))return fail("分析表未启用",403);
-            if((a.org!==undefined && a.org!==this.id)||(a.space!==undefined && a.space!==seg[1]))return fail("没有操作权限",403);
-            const refs=new Map<string,EvidencePassage>();
-            const resolve=(id:string)=>{
-              if(denied.includes(id))throw new SpaceError("没有操作权限",403);
-              const table=localSnapshot(id);
-              const info=this.sql.exec<{rev:number;room:string}>(
-                "SELECT i.rev,s.name room FROM space_items i JOIN spaces s ON i.space=s.id WHERE i.id=? AND i.space=?",id,seg[1]).one();
-              refs.set(id,{...info,id,space:seg[1],title:table.title,part:0,text:"",
-                snapshot:{revision:table.revision,admin:table.admin}});
-              return table;
-            };
-            let data;
-            if(a.list===true){
-              const rows=this.sql.exec<{id:string;title:string}>(`SELECT id,title FROM space_items
-                WHERE space=? AND deleted=0 AND kind='table' AND json_extract(extra,'$.analyticalRevision') IS NOT NULL
-                AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY title,id LIMIT 51`,seg[1],JSON.stringify(denied)).toArray();
-              const tables=rows.slice(0,50).map(row=>{
-                resolve(row.id);
-                return {...row,space:seg[1],org:this.id};
-              });
-              data={tables,truncated:rows.length>50};
-            }else{
-              const q=a.query as Form;
-              if(typeof a.tableId!=="string"||!q||typeof q!=="object"||Array.isArray(q)||Number(q.limit??20)>20)
-                return fail("查询超出限制",400);
-              data=await analyze(this.env,this.id,resolve,a.tableId,"analytics",{...q,limit:q.limit??20},req.signal);
-              if(JSON.stringify(data).length>16000)return fail("查询超出限制",400);
-            }
-            const sources=[...refs.values()];
-            validate([...history,...sources]);
-            this.audit(actor,"space.knowledge",seg[1],[...refs.keys()].join(","));
-            return spaceJSON({sources,data,listing:a.list===true,methods:["分析表"],partial:false});
-          }
-          const catalog=songCiCatalog(this.sql,this.kv("knowledge.space"),rooms,denied,b.text);
-          if(catalog){
-            validate([...history,...catalog.sources]);
-            this.audit(actor,"space.knowledge",seg[1],catalog.sources.map(d=>d.id).join(","));
-            return spaceJSON({question:b.text,mode:"catalog",...catalog});
-          }
-          const {docs,partial,complete}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
-          const config=this.asUserConfig(this.config());
-          if (b.personalRerank && this.policies().teamPersonalApi === "on")
-            config.services=config.services.filter(s=>s.kind!=="rerankAPI");
-          const provider=this.shardProvider(config,actor,rooms,denied,()=>({rooms:allowed(),
-            denied:blocked()}));
-          const result=await rankPassages(this.sql,docs,search,config,k=>this.readSecret(k),
-            checked=>validate([...history,...checked]),rooms,denied,
-            complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT),provider);
-          this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
-          return spaceJSON({question:b.text,...result,partial:partial||result.partial});
+        if (ai && m==="POST" && (seg[2]==="retrieve" || seg[2]==="verify")) {
+          const b=body<LibraryRequest>();
+          if (b.scope!=="current" || (b.rooms!==undefined && (!Array.isArray(b.rooms)||b.rooms.length)))
+            return fail("问题或空间无效",400);
+          return await this.queryLibrary(actor,b,{room:seg[1],verify:seg[2]==="verify",
+            visitor:isDemoReadHeader?me:undefined,signal:req.signal});
         }
         const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start"),

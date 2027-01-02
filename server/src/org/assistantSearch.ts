@@ -1,3 +1,4 @@
+import { spacesEnabled } from "./deployment";
 import { resolvePacks, type PackScope, type ReadingPack } from "./packScope";
 // 私人对话里的助理检索企业库（docs/architecture/organizations.md §8.1）。
 // 检索和策略判断都由各组织的 Org 按发起人当前的成员资格、空间授权和组织策略完成；
@@ -52,10 +53,26 @@ export function companySearchSchema(analytics:boolean) {
 
 export class CompanySearch {
   constructor(private env: Env, private user: () => Caller, private model: (config: import("../types").UserConfig) => ModelOwner,
-    private demo: () => boolean, private hasKnowledge: () => boolean = () => false) {}
+    private demo: () => boolean) {}
+
+  // Managed service overlays deliberately exclude independent libraries.
+  // Discover membership without copying providers or authorizing from this hint.
+  async discover(): Promise<AgentToolDef[]> {
+    if (!orgsEnabled(this.env) || !spacesEnabled(this.env)) return [];
+    if (this.env.ORG_SINGLE !== "on" && !this.demo()) {
+      try {
+        const mine=await call<{orgs:{id:string}[]}>(directoryStub(this.env),"/internal/search-orgs",{userId:this.user().userId});
+        if (!mine.orgs.length) return [];
+      } catch {
+        // Directory downtime must not block personal-only conversations.
+        return [];
+      }
+    }
+    return this.tools();
+  }
 
   async library() {
-    if(!orgsEnabled(this.env)||this.demo())return [];
+    if(!orgsEnabled(this.env)||!spacesEnabled(this.env)||this.demo())return [];
     const user=this.user();
     const mine=await call<{orgs:{id:string}[]}>(directoryStub(this.env),"/internal/me",{user});
     const libraries=await Promise.all(mine.orgs.map(async o=>{
@@ -78,7 +95,7 @@ export class CompanySearch {
   }
 
   tools(request?: PackScope): AgentToolDef[] {
-    if (request?.mode==="personal" || !orgsEnabled(this.env) || (!request && this.env.ORG_SINGLE !== "on" && !this.hasKnowledge())) return [];
+    if (request?.mode==="personal" || !orgsEnabled(this.env) || !spacesEnabled(this.env)) return [];
     return [{
       name: "company_search", where: "server", sideEffect: false, untrusted: true, exploreDomain: "enterprise",
       description: "检索用户所在企业的知识库（全员空间、部门空间里的文档、会议纪要、表格和已批准的记忆），只返回用户当前有权查看的片段。问题涉及公司制度、流程、项目资料、客户、同事写的文档时使用；公司和公共知识包的统计、比较优先用 analytics 查询可见表。需要原文时使用 readId。个人笔记用 note_search。",
@@ -90,7 +107,7 @@ export class CompanySearch {
         let analytics: unknown;
         if (raw) {
           try { analytics=JSON.parse(raw); } catch { throw new ToolError("分析查询无效"); }
-          if(!analytics || typeof analytics!=="object" || Array.isArray(analytics) || !this.env.ANALYTICS || this.demo())
+          if(args.readId!==undefined || !analytics || typeof analytics!=="object" || Array.isArray(analytics) || !this.env.ANALYTICS || this.demo())
             throw new ToolError("分析查询无效");
         }
         const user = this.user();
