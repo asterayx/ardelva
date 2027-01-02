@@ -12,7 +12,7 @@ import { expandSpacePath, useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
-import {readFolder,type Page} from "../lib/networkFolder";
+import {cachedFolder,readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
@@ -692,7 +692,7 @@ function Room({
   const overview = org===KNOWLEDGE_ID && !entry && !creating && (!section || section==="items");
   const cached = useRef<Page | undefined>(undefined);
   const { data, status, refresh } = useData<Page>(async signal => {
-    const prev = cached.current;
+    const prev = cached.current ?? (overview ? undefined : cachedFolder(base));
     try {
       const page=await readFolder(base,signal,prev,overview);
       if(!signal.aborted && !page.unchanged && !page.overview)
@@ -705,7 +705,7 @@ function Room({
     }
   }, overview ? "overview" : "folder");
   // Do not let editing, document navigation or folder operations use a partial list.
-  const s = !overview && data?.overview ? undefined : data;
+  const s = !overview && data?.overview ? cachedFolder(base) : data;
   const tab = rooms && section === "directory" ? "directory"
     : (s?.demoReader ? ["members"] : ["members","inbox","trash"]).includes(section) ? section : "items";
   const [kind, setKind] = useState("");

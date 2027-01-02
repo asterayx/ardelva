@@ -5,7 +5,7 @@ import { TeamPins } from "./TeamPins";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useLibraryFolder, useSelectionFor, LibrarySelection, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
-import {readFolder,type Page} from "../lib/networkFolder";
+import {cachedFolder,readFolder,rememberFolder,type Page} from "../lib/networkFolder";
 import { createContext, useContext, useCallback, useEffect, useState } from "react";
 import { RefreshCw, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -306,8 +306,13 @@ const sections={common:"全员空间",department:"部门空间"};
 // The embedded document browser changes files in place, without changing the URL.
 export const LocatedDocument = createContext<string | undefined>(undefined);
 
+const visibleRoomItems=(page?:Page)=>page ? page.items.filter(x=>!x.deleted&&!isResource(x.title)).sort(directoryOrder) : [];
+
 export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
-  const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
+  const base="/o/"+org+"/spaces/"+s.id;
+  const [items,list]=useState<Item[]>(()=>visibleRoomItems(cachedFolder(base)));
+  const [loading,setLoading]=useState(false);
+  const [error,warn]=useState("");
   const children=rooms.filter(r=>r.parent===s.id&&!r.archived).map(room=>({
     name:room.name, node:<RoomTree key={"space/"+room.id} {...{rooms,org,open,tab}} s={room}/>
   }));
@@ -319,16 +324,19 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const folderKey="space/"+org+"/"+s.id;
   const initiallyOpen=current && (org!==KNOWLEDGE_ID || !!activeId || tab!=="files" || query.get("tab")==="directory");
   const [expanded]=useLibraryFolder(folderKey,initiallyOpen);
-  const base="/o/"+org+"/spaces/"+s.id;
   useEffect(()=>{
-    if(!expanded){list([]);warn("");return;}
+    if(!expanded){setLoading(false);return;}
     let controller:AbortController|undefined;
-    let previous:Page|undefined;
+    let previous:Page|undefined=cachedFolder(base);
     const accept=(page:Page)=>{
       previous=page;
-      list(page.items.filter(x=>!x.deleted&&!isResource(x.title)).sort(directoryOrder));
+      rememberFolder(base,page);
+      list(visibleRoomItems(page));
+      setLoading(false);
       warn("");
     };
+    if(previous)accept(previous);
+    else{list([]);setLoading(true);warn("");}
     const sync=(event:Event)=>{
       const detail=(event as CustomEvent<{base:string;page:Page}>).detail;
       if(detail.base!==base)return;
@@ -339,12 +347,15 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
       if(document.hidden)return;
       controller?.abort();
       const c=controller=new AbortController();
+      if(!previous)setLoading(true);
       try{
-        const page=await readFolder(base,c.signal,previous);
+        const page=await readFolder(base,c.signal,previous,false,partial=>{
+          if(!c.signal.aborted){list(visibleRoomItems(partial));setLoading(false);}
+        });
         if(!c.signal.aborted)accept(page);
       }catch(e){
         if(c.signal.aborted)return;
-        previous=undefined;list([]);warn(errorText(e));
+        previous=undefined;list([]);setLoading(false);warn(errorText(e));
       }
     };
     void load();
@@ -372,14 +383,17 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
         {docs.sort(compareFiles).map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
       </TagFolder>):null;
   }
+  const coldLoading = loading && !items.length;
   return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={initiallyOpen}>
-    {tab==="files" && link("README.md",items.find(x=>x.home))}
-    {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
-      .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
-    {(tab==="tags" || error) && children.sort((a,b)=>compareNames(a.name,b.name)).map(c=>c.node)}
-    {error || (tab==="tags"?tags():<FolderItems subspaces={children} activeId={activeId} items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
-    {!error && !children.length && tab!=="files" && !items.some(x=>tab==="tags"?x.tags?.length:x.kind==="table") &&
-      <div className="side-empty">{tab==="tags"?t("暂无标签"):t("还没有表格")}</div>}
+    {coldLoading && !error ? <div className="side-empty" role="status">{t("正在加载…")}</div> : <>
+      {tab==="files" && link("README.md",items.find(x=>x.home))}
+      {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
+        .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
+      {(tab==="tags" || error) && children.sort((a,b)=>compareNames(a.name,b.name)).map(c=>c.node)}
+      {error || (tab==="tags"?tags():<FolderItems subspaces={children} activeId={activeId} items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
+      {!error && !children.length && tab!=="files" && !items.some(x=>tab==="tags"?x.tags?.length:x.kind==="table") &&
+        <div className="side-empty">{tab==="tags"?t("暂无标签"):t("还没有表格")}</div>}
+    </>}
   </LibraryFolder>
 }
 export function TagFolder({id,name,count,children}:{id:string;name:string;count:number;children:React.ReactNode}){

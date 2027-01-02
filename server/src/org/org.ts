@@ -1934,7 +1934,7 @@ export class Org extends DurableObject<Env> {
         const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start"),
              overview:this.id===KNOWLEDGE_ID && url.searchParams.get("overview")==="1",
-             batch:url.searchParams.get("batch")==="1" && this.kv("knowledge.space")===seg[1]}
+             batch:url.searchParams.get("batch")==="1" && (this.id===KNOWLEDGE_ID || this.kv("knowledge.space")===seg[1])}
           : m === "GET" && seg.length === 2 && url.searchParams.get("sizes") === "1"
           ? { sizes: true }
           : m === "GET" && seg[2] === "detail" && url.searchParams.has("commentsBefore")
