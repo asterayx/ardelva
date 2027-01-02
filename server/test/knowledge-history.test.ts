@@ -215,6 +215,9 @@ test("tool retries stop after two redundant queries and only the final answer is
 import {answerSources} from "../src/org/answerSources";
 test("shortlist carries only visible citations and never narrows the revocation set",()=>{
   const refs=Array.from({length:12},(_,i)=>({id:"d"+i,title:"note"+i,rev:1,space:"a",room:"A",part:0}));
+  const titled=[...refs,{...refs[0],id:"ratio",title:"guide/1-1s.md"}];
+  assert.equal(answerSources("讨论 1:1 的频率","",titled,new Set())[0].id,"ratio");
+  assert.equal(answerSources("讨论 11:10 的频率","",titled,new Set())[0].id,"d0");
   const old={...context,sources:refs,turns:[
     {question:"first",answer:"a",round:1,citations:["d0","d1"]},
     {question:"next",answer:"b",round:2,citations:["d2"]}]};
