@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
-import { Check, ChevronLeft, CircleHelp, Star, List, MessageSquare, Plus, Quote, RefreshCw, Settings, User } from "lucide-react";
+import { BookOpen, ChevronDown, Ellipsis, MessagesSquare, Search, Shield, Check, ChevronLeft, CircleHelp, Star, List, MessageSquare, Plus, Quote, RefreshCw, Settings, User } from "lucide-react";
 import { APIError, newID } from "../lib/api";
 import { t } from "../lib/i18n";
 import { forumAPI, forumQuery, forumSearch, type ForumDetail,
   type ForumPage, type ForumQuery, type ForumReply, type ForumSettings, type ForumTopic } from "../lib/forum";
 import { onTeamPageActive, isTeamPageActive } from "../lib/teamEmbed";
-import { Modal, TopBar, errorText, formatTime, toast, useConfirm, useDraftClose } from "./common";
+import { Modal, TopBar, errorText, formatTime, toast, useConfirm, useContextMenu, useDraftClose } from "./common";
 import { TeamMarkdown } from "./TeamMarkdown";
 import { TeamTabs, TeamTitle, teamPath, type TeamScope } from "./TeamNavigation";
 import { boardName, useAction, type Scope } from "./forumActions";
@@ -141,29 +141,60 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
   </Modal>;
 }
 
-function ForumList({orgId,settings,query,page}: {
-  orgId:string; settings:ForumSettings; query:ForumQuery; page?:ForumPage;
+function ForumManagement(props:Scope & {orgId:string; refresh:()=>void}) {
+  const [panel,setPanel] = useState<"features" | "review" | null>(null);
+  const menu = useContextMenu();
+  const close = () => setPanel(null);
+  const actions = [
+    ...(props.settings.knowledge ? [{label:t("精选审核"),icon:BookOpen,run:()=>setPanel("features")}] : []),
+    {label:t("版块管理"),icon:Shield,run:()=>setPanel("review")},
+  ];
+  return <>
+    {actions.map(({label,icon:Icon,run})=><button key={label} className="btn sm ghost team-desktop-only" onClick={run}>
+      <Icon size={15}/>{label}
+    </button>)}
+    <button className="icon-btn mobile-only" title={t("管理论坛")} aria-label={t("管理论坛")} aria-haspopup="menu"
+      aria-expanded={!!menu.node} onClick={e=>menu.open(e.currentTarget,actions)}><Ellipsis size={20}/></button>
+    {menu.node}
+    {panel==="features" && props.settings.knowledge && <Features {...props} close={close}/>}
+    {panel==="review" && <ForumReview {...props} close={close}/>}
+  </>;
+}
+
+function ForumList({orgId,settings,query,page,actions,create,muted}: {
+  orgId:string; settings:ForumSettings; query:ForumQuery; page?:ForumPage; actions:ReactNode; create:ReactNode; muted:number;
 }) {
   const [,navigate] = useLocation();
   const [term,setTerm] = useState(query.q);
   const root = teamPath(orgId,"forum");
   const change = (patch: Partial<ForumQuery>) => navigate(root+forumSearch({...query,...patch}));
+  const filtered = !!(query.q || query.board || query.filter !== "all");
+
   return <>
+    <div className="forum-head">
+      <h2 className="forum-heading">
+        {filters.find(([id])=>id===query.filter)?.[1]}
+        <ChevronDown className="mobile-only" size={17}/>
+        <select className="forum-mobile-filter" aria-label={t("论坛筛选")}
+          value={query.filter} onChange={e=>change({filter:e.target.value as ForumQuery["filter"]})}>
+          {filters.filter(([id])=>!settings.readOnly || (id!=="mine" && id!=="following")).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+        </select>
+      </h2>
+      {actions}
+      {(filtered || !!page?.topics.length) && create}
+    </div>
     <div className="forum-tools">
       <select className="select" aria-label={t("版块")} value={query.board} onChange={e=>change({board:e.target.value})}>
         <option value="">{t("全部版块")}</option>
         {settings.boards.map(b=><option value={b.id} key={b.id}>{boardName(b)}</option>)}
       </select>
-      <select className="select forum-mobile-filter" aria-label={t("论坛筛选")}
-        value={query.filter} onChange={e=>change({filter:e.target.value as ForumQuery["filter"]})}>
-        {filters.filter(([id])=>!settings.readOnly || (id!=="mine" && id!=="following")).map(([id,name])=><option key={id} value={id}>{name}</option>)}
-      </select>
-      <form className="forum-actions" role="search" onSubmit={e=>{e.preventDefault(); change({q:term.trim()});}}>
-        <input className="input" type="search" aria-label={t("搜索讨论")} placeholder={t("搜索讨论")} maxLength={100}
+      <form role="search" onSubmit={e=>{e.preventDefault(); change({q:term.trim()});}}>
+        <button className="icon-btn" aria-label={t("搜索")} title={t("搜索")}><Search size={17}/></button>
+        <input className="input" type="search" enterKeyHint="search" aria-label={t("搜索讨论")} placeholder={t("搜索讨论")} maxLength={100}
           value={term} onChange={e=>{setTerm(e.target.value); if (!e.target.value && query.q) change({q:""});}} />
-        <button className="btn">{t("搜索")}</button>
       </form>
     </div>
+    {!!muted && <p className="hint">{t("本版禁言至 {date}",{date:formatTime(muted)})}</p>}
     {page && (page.topics.length ? <div className="forum-list">
       {page.topics.map(topic=>{
         const board = settings.boards.find(b=>b.id===topic.board);
@@ -181,8 +212,18 @@ function ForumList({orgId,settings,query,page}: {
           <span className="forum-count"><MessageSquare size={15} />{t("{n} 条回复",{n:topic.replies})}</span>
         </Link>;
       })}
-    </div> : <div className="empty">{query.q || query.board || query.filter !== "all"
-      ? t("没有符合条件的讨论") : t("还没有讨论，欢迎发起第一个主题。")}</div>)}
+    </div> : <div className="forum-empty">
+      {filtered ? <>
+        <Search size={32} aria-hidden="true"/>
+        <h3>{t("没有符合条件的讨论")}</h3>
+        <Link className="btn" href={root}>{t("清除筛选")}</Link>
+      </> : <>
+        <div className="forum-illustration" aria-hidden="true"><MessagesSquare size={52} strokeWidth={1.5}/></div>
+        <h3>{t("还没有讨论")}</h3>
+        {create && <p>{t("提出一个问题，或分享你的经验。")}</p>}
+        {create}
+      </>}
+    </div>)}
   </>;
 }
 
@@ -301,20 +342,21 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
     }
   };
   return <>
-    <div className="team-section-head">
-      {topicId ? <Link href={root+forumSearch(query)} className="btn sm ghost"><ChevronLeft size={15}/>{t("返回讨论")}</Link>
-        : <h2>{filters.find(([id])=>id===query.filter)?.[1]}</h2>}
+    {topicId ? <div className="team-section-head">
+      <Link href={root+forumSearch(query)} className="btn sm ghost"><ChevronLeft size={15}/>{t("返回讨论")}</Link>
       {!!muted && <span className="hint">{t("本版禁言至 {date}",{date:formatTime(muted)})}</span>}
-      {!settings.readOnly && !muted && !thread?.topic.locked && (thread ?
-        <button className="btn primary" onClick={()=>setDraft({kind:"reply",topic:thread.topic})}>{t("回复主题")}</button> :
-        !topicId && <button className="btn primary" onClick={()=>setDraft({kind:"new",board:query.board})}><Plus size={16}/>{t("发起讨论")}</button>)}
-    </div>
-    {!topicId && !settings.readOnly && <div className="forum-actions">
-      <ForumInbox {...scope} root={root} />
-      <Features {...scope} orgId={orgId} refresh={reload}/>
-      {settings.boards.some(b=>b.moderate) && <ForumReview {...scope} refresh={reload}/>}
-    </div>}
-    {!topicId && <ForumList orgId={orgId} settings={settings} query={query} page={page && "topics" in page ? page : undefined} />}
+      {!settings.readOnly && !muted && thread && !thread.topic.locked &&
+        <button className="btn primary" onClick={()=>setDraft({kind:"reply",topic:thread.topic})}>{t("回复主题")}</button>}
+    </div> : <ForumList muted={muted} orgId={orgId} settings={settings} query={query} page={page && "topics" in page ? page : undefined}
+      actions={!settings.readOnly && <>
+        <ForumInbox {...scope} root={root} />
+        {settings.boards.some(b=>b.moderate) && <ForumManagement {...scope} orgId={orgId} refresh={reload}/>}
+      </>}
+      create={!settings.readOnly && !muted &&
+        <button className="btn primary" aria-label={t("发起讨论")} title={t("发起讨论")} onClick={()=>setDraft({kind:"new",board:query.board})}>
+          <Plus size={16}/><span>{t("发起讨论")}</span>
+        </button>}
+    />}
     {error ? <p role="alert" className="error-text">{error} <button className="btn sm" onClick={reload}>{t("重试")}</button></p>
       : !page ? <p role="status" className="hint">{t("正在加载…")}</p>
       : thread && <ForumThread {...scope} page={thread} edit={setDraft} refresh={reload} />}

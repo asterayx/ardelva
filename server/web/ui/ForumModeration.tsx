@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
-import { Bell, Shield } from "lucide-react";
+import { Bell } from "lucide-react";
 import { t } from "../lib/i18n";
 import type { ForumBoard, ForumReply, ForumTopic, Target } from "../lib/forum";
 import type { ForumAction, ForumNotifications, ForumQueue } from "../../src/org/forumTypes";
@@ -83,7 +83,7 @@ export function usePage<T>(fetch:(cursor:string,signal:AbortSignal)=>Promise<T>)
 export function ForumInbox(props:Scope & {root:string}) {
   const [open,setOpen]=useState(false);
   return <>
-    <button className="btn sm" onClick={()=>setOpen(true)}><Bell size={14}/>{t("论坛通知")}</button>
+    <button className="icon-btn" aria-label={t("论坛通知")} title={t("论坛通知")} onClick={()=>setOpen(true)}><Bell size={19}/></button>
     {open && <Modal title={t("论坛通知")} closeButton onClose={()=>setOpen(false)}>
       <Inbox {...props}/>
     </Modal>}
@@ -111,18 +111,16 @@ function Inbox({api,checkAccess,root}:Scope & {root:string}) {
   </>;
 }
 
-export function ForumReview(props:Scope & {refresh:()=>void}) {
+export function ForumReview(props:Scope & {refresh:()=>void; close:()=>void}) {
   const boards=props.settings.boards.filter(b=>b.moderate);
-  const [board,setBoard]=useState("");
-  return <>
-    <button className="btn sm" onClick={()=>setBoard(boards[0].id)}><Shield size={14}/>{t("版块管理")}</button>
-    {boards.some(b=>b.id===board) && <Modal title={t("版块管理")} closeButton onClose={()=>setBoard("")}>
-      <select className="select" aria-label={t("版块")} value={board} onChange={e=>setBoard(e.target.value)}>
-        {boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}</option>)}
-      </select>
-      <Queue key={board} board={board} {...props}/>
-    </Modal>}
-  </>;
+  const [board,setBoard]=useState(boards[0]?.id);
+  if (!boards.some(b=>b.id===board)) return null;
+  return <Modal title={t("版块管理")} closeButton onClose={props.close}>
+    <select className="select" aria-label={t("版块")} value={board} onChange={e=>setBoard(e.target.value)}>
+      {boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}</option>)}
+    </select>
+    <Queue key={board} board={board} {...props}/>
+  </Modal>;
 }
 
 function Queue({board,api,checkAccess,refresh,settings}:Scope & {board:string;refresh:()=>void}) {
