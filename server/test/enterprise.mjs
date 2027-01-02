@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { startDevServer } from "./embed/host.mjs";
 import { createServer } from "node:http";
 const modelCalls=[];
-let recorded=[],duringVoice,lastPrompt,truncate=false;
+let recorded=[],duringVoice,lastPrompt,truncate=false,lookups,trace;
 const mock=createServer(async(req,res)=>{
  let raw="";for await(const c of req) raw+=c;
  if(req.url.endsWith("/audio/transcriptions")){
@@ -17,6 +17,12 @@ const mock=createServer(async(req,res)=>{
  if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((text,index)=>({index,embedding:/极光|BACK-907/.test(text)?[0,1]:[1,0]}))}));
  if(req.url.endsWith("/rerank"))return res.end(JSON.stringify({results:b.documents.map((_,index)=>({index,relevance_score:1}))}));
  lastPrompt=b.messages.at(-1).content;
+ if(lookups){
+   trace.push(b);
+   const next=lookups.shift();
+   if(next)return res.end(JSON.stringify({choices:[{finish_reason:"tool_calls",message:{role:"assistant",content:null,
+     tool_calls:[{type:"function",id:"call_"+trace.length,function:{name:"company_search",arguments:JSON.stringify(next)}}]}}]}));
+ }
  res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"基于授权资料"},finish_reason:truncate?"length":"stop"}],usage:{prompt_tokens:15,completion_tokens:5}}));
 });
 await new Promise(resolve=>mock.listen(0,"127.0.0.1",resolve));
@@ -93,12 +99,14 @@ try{
   const center=await get(owner,o+"/dashboard?days=7");
   assert.equal(center.rooms.length,3);
   await get("staff",o+"/dashboard",403);
-  const question={text:"入职和研发",scope:"all"};
+  const question={text:"入职和研发",scope:"current"};
   const q=root+"/"+common.id+"/knowledge/"+common.id;
   const draft=await post("staff",p+"/create",{kind:"memory",title:"草案",text:"不应引用"});
   const doc=await post("staff",p+"/create",{kind:"note",title:"研发文档",text:"研发"});
   await post("lead",q,{...question,scope:"custom",rooms:[room.id]},400);
-  await post("staff",q,{...question,scope:"unknown"},400);
+  for(const scope of ["unknown","common","custom","all"])await post("staff",q,{...question,scope,rooms:[room.id]},400);
+  await post("staff",q,{...question,rooms:[room.id]},400);
+  const local=await post(owner,cp+"/create",{kind:"note",title:"研发情况",text:"入职和研发"});
   await post("staff",q,{...question,text:"   "},400);
   assert.equal((await get(owner,o+"/dashboard")).used,0);
   const waitForIndex=async()=>{
@@ -112,10 +120,11 @@ try{
   await waitForIndex();
   const answer=await post("staff",q,question);
   // Default company documents also participate in retrieval. Assert scope and required sources.
-  assert.ok(answer.sources.every(source=>[common.id,room.id].includes(source.space)));
+  assert.ok(answer.sources.every(source=>source.space===common.id));
   for(const d of directories)assert.ok(answer.sources.some(s=>s.id===d.id));
   assert.ok(!answer.sources.some(s=>s.id===draft.id));
-  assert.ok(answer.sources.some(s=>s.id===doc.id));
+  assert.ok(!answer.sources.some(s=>s.id===doc.id));
+  assert.ok(answer.sources.some(s=>s.id===local.id));
   assert.deepEqual(answer.methods,["全文","向量","重排"]);
   assert.ok(answer.previous);
   const historyPath=root+"/"+common.id+"/knowledge-history";
@@ -155,19 +164,33 @@ try{
   assert.deepEqual(prompt.sources,[]);
   assert.doesNotMatch(lastPrompt,/基于授权资料/);
   await post("lead",q,{...question,previous:answer.previous},409);
-  await post("staff",q,{...question,scope:"current",previous:answer.previous},409);
+  await post("staff",p+"/knowledge/"+room.id,{...question,previous:answer.previous},409);
   const limited=await post("lead",q,question);
   assert.ok(limited.sources.every(source=>source.space===common.id));
   for(const directory of directories)assert.ok(limited.sources.some(source=>source.id===directory.id));
   assert.ok(!limited.sources.some(s=>s.id===doc.id));
+  // This member can read both rooms. IDs from a different readable room,
+  // private memory and caller-supplied scope must never enter this run.
+  trace=[];
+  lookups=[{query:"研发",scope:"all"},{query:"研发",readId:doc.id},{query:"入职",readId:local.id}];
+  const checked=await post("staff",q,question);
+  lookups=undefined;
+  assert.equal(trace.length,4);
+  assert.ok(trace.every(r=>r.tools.length===1&&r.tools[0].function.name==="company_search"));
+  assert.doesNotMatch(JSON.stringify(trace),/SELF-752/);
+  assert.match(trace[1].messages.at(-1).content,/仅可查询当前空间/);
+  assert.deepEqual(JSON.parse(trace[2].messages.at(-1).content).sources,[]);
+  assert.equal(JSON.parse(trace[3].messages.at(-1).content).sources[0].text,"入职和研发");
+  assert.ok(checked.sources.every(source=>source.space===common.id));
   const v=(await get(owner,p)).version;
   await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
+  await post(owner,cp+"/documentAccess/"+local.id,{inherit:false,version:0,rules:[]});
   const redactedHistory = await get("staff",historyPath);
   assert.ok(!redactedHistory.turns.some(t=>t.id===answer.previous || t.session===answer.turn.session));
   assert.ok(!JSON.stringify(redactedHistory).includes(doc.id));
   await post("staff",q,{...question,previous:answer.previous},409);
   await post("staff",q,recall,409);
-  assert.deepEqual((await post("staff",q,question)).sources.map(s=>s.id).sort(),limited.sources.map(s=>s.id).sort());
+  assert.ok(!(await post("staff",q,question)).sources.some(s=>s.id===local.id));
   await post(owner,p+"/create",{kind:"task",title:"过期",text:"检查",due:"2021-01-01"});
   await post(owner,p+"/create",{kind:"task",title:"无期限",text:"检查"});
   assert.equal((await get(owner,o+"/dashboard")).overdue,1);

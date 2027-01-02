@@ -221,6 +221,7 @@ export interface ChatMessage {
   toolCallId?: string | null;
   toolRequestId?: string;
   toolName?: string | null;
+  companyEvidence?: boolean;
   isError: boolean;
   isNote: boolean;
   fromShare?: boolean;
@@ -437,7 +438,7 @@ export interface ToolResultBody { requestId?: string; callId: string; text: stri
 /// POST /conversations/:id/approvals
 export interface ApprovalBody { requestId?: string; callId: string; approved: boolean }
 
-export interface ToolResultRecord { requestId?: string; createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null;
+export interface ToolResultRecord { companyEvidence?:boolean; requestId?: string; createdTable?: ChatMessage["createdTable"]; text: string; isError: boolean; files?: OutputFile[] | null;
   /// 工具读到的图片（fetch_webpage 打开的网上图片），随结果一起发给模型看
   attachments?: Attachment[] | null }
 

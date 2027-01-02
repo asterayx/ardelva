@@ -30,13 +30,13 @@ try{
  await page.getByText("组织运行概览").waitFor();
  await dev.api("POST",o+"/config/ops",{baseRev:(await dev.api("GET",o+"/config")).rev,ops:[{op:"put",coll:"services",item:{id:"VOICE",kind:"openaiTranscription",model:"test-asr",baseURL:"http://127.0.0.1:18998/v1",name:"Test ASR",extraHeaders:""}}]});
  const rooms=(await dev.api("GET",o+"/spaces")).spaces;
- const common=rooms.find(s=>s.category==="common"),department=rooms.find(s=>s.id!==common.id&&!s.archived);
+ const common=rooms.find(s=>s.category==="common");
  const base=o+"/spaces/"+common.id;
  const people=(await dev.api("GET",base)).items.find(i=>i.directory==="people");
- const sourceDoc=await dev.api("POST",o+"/spaces/"+department.id+"/create",{kind:"note",title:"引用资料",text:"# 引用原始版本\n\n核对项目原文"});
- await dev.api("POST",o+"/spaces/"+department.id+"/save/"+sourceDoc.id,{rev:1,text:"# 新版本正文"});
+ const sourceDoc=await dev.api("POST",o+"/spaces/"+common.id+"/create",{kind:"note",title:"引用资料",text:"# 引用原始版本\n\n核对项目原文"});
+ await dev.api("POST",o+"/spaces/"+common.id+"/save/"+sourceDoc.id,{rev:1,text:"# 新版本正文"});
  const otherDoc=await dev.api("POST",base+"/create",{kind:"note",title:"补充资料",text:"# 第二份引用内容"});
- const sources=[{id:sourceDoc.id,space:department.id,room:department.name,title:"引用资料",rev:1,part:0},
+ const sources=[{id:sourceDoc.id,space:common.id,room:common.name,title:"引用资料",rev:1,part:0},
    {id:otherDoc.id,space:common.id,room:common.name,title:"补充资料",rev:1,part:0}];
 
  for(const width of [390,1440]){
@@ -65,7 +65,7 @@ try{
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.getByText("组织运行概览").waitFor();
-   for(const view of [page,e.page])assert.ok(await view.locator(".ent-center .section-head h2").evaluate(h=>h.offsetHeight<50),"center heading must fit a line");
+   for(const view of [page,e.page])assert.ok(await view.locator(".ent-center .section-head h2").filter({hasText:"组织运行概览"}).evaluate(h=>h.offsetHeight<50),"center heading must fit a line");
    for(const view of [page,e.page]){
      const card=view.locator(".ent-index");
      await card.getByText("未配置向量模型").waitFor();
@@ -95,37 +95,16 @@ try{
    await e.page.locator(".room-tabs").getByText("首页",{exact:true}).click();
    assert.equal(await input.inputValue(),"临时草稿");
    await input.fill("");
-   assert.equal(await scope.inputValue(),"current");
-   const scopeChoices=ask.getByRole("group",{name:"选择空间",exact:true});
-   await scope.selectOption("all");
-   assert.equal(await scopeChoices.getByRole("checkbox").count(),rooms.filter(room=>!room.archived).length);
-   assert.equal(await scopeChoices.getByRole("checkbox",{checked:true}).count(),rooms.filter(room=>!room.archived).length);
-   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
-   await scopeChoices.getByRole("checkbox",{name:common.name,exact:true}).uncheck();
-   assert.equal(await scope.inputValue(),"custom");
-   assert.ok(!await scopeChoices.getByRole("checkbox",{name:common.name,exact:true}).isChecked());
-   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
-   await scope.selectOption("all");
-   await scope.selectOption("custom");
-   assert.equal(await scopeChoices.getByRole("checkbox",{checked:true}).count(),rooms.filter(room=>!room.archived).length);
-   await scope.selectOption("common");
-   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
-   await scope.selectOption("current");
-
-   await scope.selectOption("custom");
-   const selected=ask.getByRole("checkbox",{checked:true}).first();
-   assert.equal(await scopeChoices.getByText(common.name,{exact:true}).count(),1);
-   await selected.uncheck();
-   assert.equal(await scopeChoices.getByRole("checkbox",{checked:true}).count(),0);
-   assert.ok(await ask.getByRole("button",{name:"发送"}).isDisabled());
-   await ask.getByRole("checkbox",{name:department.name,exact:true}).check();
+   assert.match(await scope.innerText(),/仅当前空间/);
+   assert.equal(await ask.locator("select").count(),0);
+   assert.equal(await ask.getByText("分开检索个人与组织资料").count(),0);
    await input.fill("项目进度");
    await input.press("Shift+Enter");
    await input.press("Enter");
    await ask.locator(".md strong").filter({hasText:"检索结果"}).waitFor();
    await input.waitFor({state:"visible"});
    await e.page.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
-   assert.deepEqual(asked,{text:"项目进度",scope:"custom",rooms:[department.id]});
+   assert.deepEqual(asked,{text:"项目进度",scope:"current",rooms:[]});
    await input.fill("继续");
    await input.press("Enter");
    await e.page.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
@@ -197,7 +176,7 @@ try{
    await pane.getByRole("button",{name:"关闭预览",exact:true}).click();
    assert.equal(await input.inputValue(),"尚未发送的追问");
 
-   await scope.selectOption("current");
+   await ask.getByRole("button",{name:"新对话",exact:true}).click();
    assert.equal(await ask.locator("details").count(),0);
    assert.equal(await ask.locator(".ent-answer").count(),0);
    await ask.getByRole("button",{name:"新对话",exact:true}).click();

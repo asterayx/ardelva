@@ -86,3 +86,40 @@ test("a home journal reference preserves the pack prefix without changing editor
   assert.equal(dailyPackScope({text,context:{...home,output:"note"}},"user"),undefined);
   assert.equal(dailyPackScope({text,context:home},"scheduled"),undefined);
 });
+
+import { spaceReadTool } from "../src/org/spaceAssistant";
+import { readPassage } from "../src/org/knowledgeRead";
+
+test("space assistant fixes scope outside model arguments and reads only authorized current text", async()=>{
+  const db=fakeSql();
+  db.exec("CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,archived INTEGER)");
+  db.exec("CREATE TABLE space_items(id TEXT PRIMARY KEY,space TEXT,title TEXT,rev INTEGER,deleted INTEGER,kind TEXT,extra TEXT)");
+  db.exec("CREATE TABLE space_versions(item TEXT,rev INTEGER,text TEXT)");
+  db.exec("INSERT INTO spaces VALUES('a','A',0),('b','B',0)");
+  db.exec("INSERT INTO space_items VALUES('d','a','Doc',2,0,'note','{}'),('e','b','Other',1,0,'note','{}')");
+  db.exec("INSERT INTO space_versions VALUES('d',1,'obsolete'),('d',2,?),('e',1,'secret')","文".repeat(6000)+"结尾");
+  assert.equal(readPassage(db,["a"],[],"d",6000)?.text,"结尾");
+  assert.equal(readPassage(db,["a"],["d"],"d"),undefined);
+  assert.equal(readPassage(db,["a"],[],"e"),undefined);
+  const received:unknown[]=[];
+  const tool=spaceReadTool("org","a",true,async body=>{received.push(body);return {sources:[]};});
+  for(const request of [{scope:"all"},{rooms:["b"]},{org:"other"},{analytics:'{"space":"b","list":true}'}])
+    assert.match(await tool.read({query:"query",...request}),/仅可查询当前空间/);
+  assert.equal(received.length,0);
+  await tool.read({query:"query",readId:"d",userId:"admin",configRev:99,historySources:["e"]});
+  assert.deepEqual(received,[{text:"query",readId:"d",offset:undefined,analytics:undefined}]);
+});
+
+test("snapshot history requires a live role and revision proof independent of text index eligibility",()=>{
+  const db=fakeSql();
+  db.exec("CREATE TABLE space_items(id TEXT PRIMARY KEY,space TEXT,title TEXT,rev INTEGER,deleted INTEGER,kind TEXT,extra TEXT)");
+  db.exec("INSERT INTO space_items VALUES('t','a','Ledger',3,0,'table','{}')");
+  const refs=historyDependencies([{...turn("a"),state:"complete",
+    result:{answer:"ok",methods:[],sources:[],partial:false},
+    dependencies:[{space:"a",room:"here",id:"t",rev:3,title:"Ledger",part:0,snapshot:{revision:"abc",admin:true}}]}]);
+  assert.deepEqual(visibleTurns(db,refs,["a"],[]),[false]);
+  assert.deepEqual(visibleTurns(db,refs,["a"],[],(_,__,rev,s)=>rev===3 && s.admin && s.revision==="abc"),[true]);
+  assert.deepEqual(visibleTurns(db,refs,["a"],[],(_,__,rev,s)=>!s.admin),[false]);
+  assert.deepEqual(visibleTurns(db,refs,["a"],["t"],()=>true),[false]);
+  assert.deepEqual(visibleTurns(db,refs,["b"],[],()=>true),[false]);
+});

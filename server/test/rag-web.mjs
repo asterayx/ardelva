@@ -15,12 +15,21 @@ try {
     p.setDefaultTimeout(15000);
     await p.addInitScript(()=>{
       const original=window.fetch;
+      // The synthetic NDJSON handler never writes to the real server. Mirror
+      // its saved turn on refresh until the test simulates loss of access.
+      let saved;
       window.fetch=(url,init)=>{
         if(window.holdHistory && String(url).includes("/knowledge-history"))
           return new Promise(resolve=>{window.resumeHistory=()=>resolve(original(url,init));});
+        if(saved && String(url).includes("/knowledge-history"))
+          return Promise.resolve(Response.json({turns:[saved],before:null}));
         if(!String(url).includes("/knowledge/"))return original(url,init);
         return Promise.resolve(new Response(new ReadableStream({start(controller){
+          let meta;
           window.feed=event=>{
+            if(event?.meta)meta=event.meta;
+            if(event?.done && meta) saved={...meta.turn,scope:"current",rooms:[],state:"complete",
+              question:JSON.parse(init.body).text,result:{...meta,answer:event.text}};
             if(event)controller.enqueue(new TextEncoder().encode(JSON.stringify(event)+"\n"));
             if(!event||event.done)controller.close();
           };
@@ -105,7 +114,10 @@ try {
     await ask.getByText("查看来源（1）",{exact:true}).click();
     await button("《全宋詞》第 107 册 · v1").waitFor();
     await ask.getByText("全文检索 · 向量检索 · 重排 · 仅覆盖部分资料",{exact:true}).waitFor();
+    // The unmocked server has no visible turns. Previously displayed answers
+    // should disappear when the authoritative response excludes them.
     await p.evaluate(()=>window.resumeHistory());
+    await ask.getByText(/老子生朝/).waitFor({state:"detached"});
     await p.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
     assert.deepEqual(errors,[]);
     await p.close();

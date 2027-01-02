@@ -395,7 +395,7 @@ export async function testDemo(base,token,setUser,loginPhone) {
     await shot("sso-room");
     assert.equal(await button("通知").count(),0);
     assert.equal((await api(root+"/knowledge-history")).status(),200);
-    const knowledge=await api(root+"/knowledge/"+common.id,"POST",{text:"演示企业",scope:"all"});
+    const knowledge=await api(root+"/knowledge/"+common.id,"POST",{text:"演示企业",scope:"current"});
     assert.equal(knowledge.status(),200,await knowledge.text());
     assert.ok(!/"error"/.test(await knowledge.text()),await knowledge.text());
     assert.equal((await (await api(root+"/knowledge-history")).json()).turns.length,1);

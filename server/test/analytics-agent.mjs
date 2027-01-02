@@ -224,6 +224,22 @@ export async function checkAgent(
         assert.ok(replies[1].includes(expected.sales) && replies[1].includes(expected.n));
       }
       console.log("Scoped daily chat, source evidence and table isolation passed");
+      // Same model fixture and actual aggregate, this time from the space chat.
+      const room="/o/"+org+"/spaces/"+space;
+      firstInput=undefined;
+      replies.length=0;
+      const answer=await call("POST",room+"/knowledge/"+space,{scope:"current",text:prompt});
+      assert.deepEqual(firstInput.tools.map(t=>t.function.name),["company_search"]);
+      assert.ok(!context.includes(privateMarker));
+      assert.equal(replies.length,2);
+      assert.ok(replies[0].includes(packTable));
+      assert.ok(replies[1].includes(expected.sales)&&replies[1].includes(expected.n));
+      assert.ok(answer.sources.some(s=>s.id===packTable&&s.snapshot?.revision===revision));
+      const history=await call("GET",room+"/knowledge-history");
+      assert.equal(history.turns[0]?.id,answer.previous);
+      assert.ok(!JSON.stringify(history).includes(privateMarker));
+      console.log("Reader queried space snapshot with private, versioned history");
+      return answer.previous;
     }
   } finally {
     llm.close();

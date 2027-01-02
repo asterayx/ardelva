@@ -1,4 +1,3 @@
-import { CompareEvidence } from "./CompareEvidence";
 import { KnowledgeSourcePane, type KnowledgeSource } from "./KnowledgeSourcePane";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpen, History, LockKeyhole, Plus } from "lucide-react";
@@ -11,7 +10,7 @@ import { Modal, errorText } from "./common";
 import type { Space } from "../../src/org/spaceTypes";
 import type { KnowledgeAnswer, KnowledgeTurn } from "../../src/org/knowledgeHistoryTypes";
 
-type Page = {canCompare?:boolean; turns: KnowledgeTurn[]; before: number | null};
+type Page = {turns: KnowledgeTurn[]; before: number | null};
 const message = (id: string, role: "user" | "assistant", text: string, createdAt: number, isError = false): ChatMessage =>
   ({id, role, text, createdAt, isError, isNote: false, toolCalls: []});
 
@@ -32,19 +31,15 @@ function sourceName(source:KnowledgeSource) {
   return "《" + match[1] + "》" + (match[2] ? t("作者索引") + " " + Number(match[3]) : t("第 {n} 册", {n:Number(match[3])}));
 }
 
-export function KnowledgeAsk({base,room,rooms,open,welcome}: {
+export function KnowledgeAsk({base,room,open,welcome}: {
   welcome: ReactNode;
-  base: string; room: Space; rooms: Space[]; open: (id: string,item?: string) => void;
+  base: string; room: Space; open: (id: string,item?: string) => void;
 }) {
   const [source,showSource] = useState<KnowledgeSource>();
   const endpoint = base+"/"+room.id;
-  const [compareFor, setCompareFor] = useState<string>();
-  const [canCompare, setCanCompare] = useState<string>();
   const [archive, setArchive] = useState<KnowledgeTurn[]>([]);
   const [before, setBefore] = useState<number|null>(null);
   const [session, setSession] = useState<string>();
-  const [scope, setScope] = useState("current");
-  const [chosen, setChosen] = useState([room.id]);
   const [history, showHistory] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -55,33 +50,15 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
   const mounted = useRef(true);
   const active = useRef<AbortController|null>(null);
   const turns = archive.filter(turn => turn.session===session).sort((a,b)=>a.created-b.created);
-  const available = rooms.filter(room => !room.archived);
-  const selected = available.filter(room => chosen.includes(room.id)).map(room=>room.id);
-  const scopeRooms = available.filter(candidate => scope === "all" || (scope === "custom"
-    ? chosen.includes(candidate.id)
-    : candidate.id === room.id || (scope === "common" && candidate.category === "common")));
-  const selectable = scope === "all" || scope === "custom";
-  function changeScope(next: string) {
-    if(next === "custom")setChosen(scopeRooms.map(candidate=>candidate.id));
-    newChat();setScope(next);
-  }
-  function toggleRoom(id: string, checked: boolean) {
-    const ids = scopeRooms.map(candidate=>candidate.id);
-    newChat();setScope("custom");setChosen(checked ? [...new Set([...ids,id])] : ids.filter(value=>value!==id));
-  }
-
   const sessions = [...new Set(archive.map(turn=>turn.session))];
   function select(turn: KnowledgeTurn) {
-    showSource(undefined); setSession(turn.session); setScope(turn.scope); setChosen(turn.rooms ?? []); showHistory(false); setError("");
+    showSource(undefined); setSession(turn.session); showHistory(false); setError("");
   }
   useEffect(()=>{
     mounted.current=true;
-    setCompareFor(undefined);
-    setCanCompare(undefined);
     const controller = new AbortController();
     api<Page>("GET",endpoint+"/knowledge-history",undefined,{signal:controller.signal}).then(page=>{
       if(controller.signal.aborted)return;
-      setCanCompare(page.canCompare ? endpoint : undefined);
       setArchive(page.turns); setBefore(page.before);
       // Opening a space always starts on its README. History is opt-in.
     }).catch(e=>{if(!controller.signal.aborted)setError(errorText(e));})
@@ -98,13 +75,13 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
   }
   function newChat() {showSource(undefined); setSession(undefined); showHistory(false); setError("");}
   async function send(text: string) {
-    if(active.current || loading || !text.trim() || (scope==="custom"&&!selected.length))return;
+    if(active.current || loading || !text.trim())return;
     const controller = active.current = new AbortController();
     setGenerating(false); showHistory(false); setBusy(true); setError(""); setDraft({question:text,answer:""});
     let meta: (Omit<KnowledgeAnswer,"answer"> & {turn:{id:string;session:string;created:number}})|undefined;
     try {
       const answer = await ndjson(endpoint+"/knowledge/"+room.id, {
-        text, scope, rooms:scope==="custom"?selected:[], previous:turns.filter(turn=>turn.result).at(-1)?.result?.previous,
+        text, scope:"current", rooms:[], previous:turns.filter(turn=>turn.result).at(-1)?.result?.previous,
       }, {
         signal:controller.signal,
         onPhase:(_,sources)=>{
@@ -117,7 +94,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
       });
       controller.signal.throwIfAborted();
       if(!meta?.turn || !Array.isArray(meta.sources) || !answer.trim())throw Error(t("和服务器的连接中断了"));
-      const turn: KnowledgeTurn = {...meta.turn,question:text,scope,rooms:scope==="custom"?selected:[],state:"complete",
+      const turn: KnowledgeTurn = {...meta.turn,question:text,scope:"current",rooms:[],state:"complete",
         result:{answer,previous:meta.previous,sources:meta.sources,methods:meta.methods,partial:meta.partial}};
       // Replace the draft in the same render, even if history refresh is slow.
       setDraft(undefined);
@@ -133,7 +110,10 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
         if(!mounted.current)return;
         const page = await api<Page>("GET",endpoint+"/knowledge-history");
         if(!mounted.current)return;
-        setArchive(old=>[...page.turns,...old.filter(turn=>!page.turns.some(row=>row.id===turn.id))]);
+        // The server omits turns whose evidence has been withdrawn. Never merge
+        // stale rows back into a refreshed page. Older pages can be loaded again.
+        setArchive(page.turns);
+        setBefore(page.before);
         if(!session && page.turns[0]?.question===text && page.turns[0].result && !controller.signal.aborted)setSession(page.turns[0].session);
       } catch { /* Keep the visible error and allow a retry. */ }
       active.current=null;
@@ -202,26 +182,16 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
             <summary>{sources.length ? t("查看来源（{n}）",{n:sources.length}) : t("检索详情")}</summary>
             {result&&<p className="hint">{[...result.methods.map(methodLabel),...(result.partial?[t("仅覆盖部分资料")]:[])].join(" · ")}</p>}
             <div className="team-line">{sources.map(source=><button className="btn sm" key={source.space+source.id}
-              title={source.title} onClick={()=>showSource(source)}>{sourceName(source)} · v{source.rev}</button>)}
+              title={source.title} onClick={()=>source.snapshot ? open(room.id,source.id) : showSource(source)}>{sourceName(source)} · v{source.rev}</button>)}
               {turn&&result&&sources.length>0&&sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&
                 <button className="btn sm" disabled={busy} onClick={()=>setPublishing(turn)}>{t("保存为当前空间文档")}</button>}
             </div>
           </details>;}}/>}
     {error&&<p role="alert" className="error-text">{error}</p>}
-    <Composer key={session??"new"} textOnly maxLength={500} running={busy} disabled={busy||loading||(scope==="custom"&&!selected.length)}
+    <Composer key={session??"new"} textOnly maxLength={500} running={busy} disabled={busy||loading}
       onSend={send} onStop={()=>active.current?.abort()} autoFocus={false} placeholder={t("问助理，查找企业知识库中的资料…")}
-      top={scope!=="current"&&<div className="agent-chips" role="group" aria-label={t("选择空间")}>
-        {selectable ? available.map(candidate=><label key={candidate.id} className="agent-chip">
-          <input type="checkbox" checked={scopeRooms.some(selected=>selected.id===candidate.id)} disabled={busy}
-            onChange={event=>toggleRoom(candidate.id,event.target.checked)}/>{candidate.name}
-        </label>) : scopeRooms.map(candidate=><span key={candidate.id} className="agent-chip"><BookOpen size={13}/>{candidate.name}</span>)}
-      </div>}
-      bottom={<><select className="agent-chip" value={scope} disabled={busy} aria-label={t("知识范围")} onChange={e=>changeScope(e.target.value)}>
-        <option value="current">{t("仅当前空间")}</option><option value="common">{t("当前空间与全员空间")}</option>
-        <option value="all">{t("所有我能访问的空间")}</option><option value="custom">{t("自选范围")}</option>
-      </select><span className="agent-chip" title={t("仅自己可见")}><LockKeyhole size={12}/>{t("仅自己可见")}</span></>}/>
-    {canCompare===endpoint&&<button className="btn sm ghost" disabled={busy} onClick={()=>setCompareFor(endpoint)}>{t("分开检索个人与组织资料")}</button>}
-    {compareFor===endpoint&&canCompare===endpoint&&<CompareEvidence key={endpoint} endpoint={endpoint} room={room.name} close={()=>setCompareFor(undefined)}/>}
+      bottom={<><span className="agent-chip" aria-label={t("知识范围")} title={room.name}><BookOpen size={13}/>{t("仅当前空间")}</span>
+        <span className="agent-chip"><LockKeyhole size={12}/>{t("仅自己可见")}</span></>}/>
     {publishing&&<Modal title={t("向整个空间发布回答")} onClose={()=>setPublishing(undefined)}
       actions={<button className="btn primary" disabled={busy} onClick={()=>void publish(publishing)}>{t("确认发布")}</button>}>{publishing.result?.answer}</Modal>}
   </AgentFrame>

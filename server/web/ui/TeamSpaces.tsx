@@ -948,7 +948,7 @@ function Room({
               <>
                 {rooms && (tab==="items" || tab==="directory") ? <>
                   <div className="space-start" hidden={tab!=="items"}>
-                    <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                    <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s}
                         welcome={<SpaceHomeOverview
                           spaceName={s.name}
                           curated={org===KNOWLEDGE_ID}

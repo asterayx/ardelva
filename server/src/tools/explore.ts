@@ -1,3 +1,4 @@
+import { appendToolStep } from "../llm/readLoop";
 import { Schema, ToolError, argString, isLocalOnlyToolError, truncate, type AgentToolDef, type ExploreDomain, type ToolContext, type ToolOutput } from "../tool";
 import { newMessage, type ChatMessage, type Provider } from "../types";
 import { llmClient, parseJSONObject, type LLMClient, type LLMToolSpec } from "../llm";
@@ -223,6 +224,7 @@ export async function runExploreSubagent(
 
   let tainted = deps.isParentTainted();
   let subTainted = false;
+  let companyEvidence=false;
   let totalCalls = 0;
   const subKnown = { hosts: new Set<string>(), urls: new Set<string>() };
   const memoryLimiter = createLimiter(MAX_MEMORY_SEARCH_CONCURRENCY);
@@ -271,16 +273,11 @@ export async function runExploreSubagent(
           : `[只读探索简报 · 共执行 ${totalCalls} 次只读查询]\n`;
         return {
           text: truncate(header + summary, SUBAGENT_OUTPUT_CHARS),
-          tainted: subTainted,
+          tainted: subTainted, ...(companyEvidence ? {companyEvidence:true} : {}),
         };
       }
 
-      messages.push(newMessage("assistant", {
-        text: res.text,
-        toolCalls: res.toolCalls,
-        anthropicContent: res.rawAnthropicContent ?? null,
-        sourceFormat: resolved.provider.format,
-      }));
+      appendToolStep(messages, res, resolved.provider.format);
 
       const stepTaintedSnapshot = tainted;
       const results = await Promise.all(res.toolCalls.map(async (call) => {
@@ -321,6 +318,7 @@ export async function runExploreSubagent(
           dedupCache.set(key, pending);
         }
         const out = await pending;
+        if (call.name==="company_search") companyEvidence=true;
         if (!out.isError) recordSearchSources(call.name, out.text, subKnown.hosts, subKnown.urls);
         // External/untrusted error bodies (e.g. malformed upstream JSON) also enter the subagent LLM context,
         // so only deterministic local config/validation errors remain untainted.
@@ -343,7 +341,7 @@ export async function runExploreSubagent(
 
     return {
       text: deps.language === "en" ? "Exploration ended without a summary." : "探索结束但未生成摘要。",
-      tainted: subTainted,
+      tainted: subTainted, ...(companyEvidence ? {companyEvidence:true} : {}),
     };
   } catch (e) {
     if (ctx.signal.aborted) throw e;
@@ -351,7 +349,7 @@ export async function runExploreSubagent(
     return {
       text: `只读探索中断（已完成 ${totalCalls} 次查询）：${msg}`,
       isError: true,
-      tainted: subTainted,
+      tainted: subTainted, ...(companyEvidence ? {companyEvidence:true} : {}),
     };
   } finally {
     clearTimeout(timeoutHandle);
