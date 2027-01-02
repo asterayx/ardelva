@@ -31,7 +31,11 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.equal(r.status,200,path+" "+r.status);
     return r.json();
   };
-  assert.equal((await owner("/me")).personalStorage,"sync");
+  const account = await owner("/me");
+  assert.equal(account.personalStorage,"sync");
+  assert.equal(account.runtime,"workerd");
+  assert.equal(account.capabilities.serverAdmin,false);
+  assert.equal(account.capabilities.telemetry,false);
   const {org}=await owner("/orgs",{name:"云杉科技"});
   const o="/o/"+org.id;
   const providerID=crypto.randomUUID().toUpperCase();

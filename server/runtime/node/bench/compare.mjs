@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { readdirSync,mkdtempSync,writeFileSync,readFileSync,rmSync,appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocket } from "ws";
 import assert from "node:assert/strict";
@@ -70,9 +70,16 @@ async function socket(u) {
   const ws=u.ws=new WebSocket(base.replace("http","ws")+"/api/ws?token="+u.token);
   ws.on("error",()=>{});
   await once(ws,"open",{signal:AbortSignal.timeout(60000)});
-  const ready=once(ws,"message",{signal:AbortSignal.timeout(60000)});
+  const frames=on(ws,"message",{signal:AbortSignal.timeout(60000),close:["close"]});
   ws.send(JSON.stringify({type:"hello",lastSeq:0}));
-  assert.equal(JSON.parse((await ready)[0]).type,"hello_ack");
+  // Background indexing can notify this device before the handshake returns.
+  for await (const [raw] of frames) {
+    const {type}=JSON.parse(raw);
+    if(type==="memory_changed") continue;
+    assert.equal(type,"hello_ack");
+    return;
+  }
+  throw new Error("WebSocket closed before hello_ack");
 }
 async function chat(u) {
   const convId=uuid();

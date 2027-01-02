@@ -99,8 +99,15 @@ test("deployment services probe independently and preserve existing personal sel
     assert.fail("chat timed out");
   }
   await start(plan);
-  assert.equal((await api(alice,"me")).serverAdmin,true);
-  assert.equal((await api(bob,"me")).serverAdmin,undefined);
+  const admin = await api(alice,"me"), memberAccess = await api(bob,"me");
+  assert.equal(admin.runtime,"node");
+  assert.equal(admin.serverAdmin,true);
+  assert.equal(admin.capabilities.serverAdmin,true);
+  assert.equal(admin.capabilities.dynamicSSO,true);
+  assert.equal(admin.capabilities.telemetry,false);
+  assert.equal(memberAccess.serverAdmin,undefined);
+  assert.equal(memberAccess.capabilities.serverAdmin,false);
+  assert.equal(memberAccess.capabilities.dynamicSSO,false);
   await api(bob,"server",undefined,403);
   await api(bob,"server/issue",{name:"x"},403);
   await api(alice,"config/sso",{client:"old",secret:"invalid"},404);

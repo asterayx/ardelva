@@ -3,9 +3,8 @@ import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
 import { BlogPublishPanel } from "./BlogSite";
-import { ServerPanel } from "./ServerPanel";
 import { Server } from "lucide-react";
-import { Activity, useEffect, useState, type ReactNode } from "react";
+import { Activity, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { navigate, useLocationProperty } from "wouter/use-browser-location";
 import { Bot, Boxes, CalendarDays, Mail, Network, Palette, Plug, Share2, SwatchBook, UserRound, Wrench, Building2, ChevronRight, Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
@@ -48,12 +47,13 @@ const allTabs = [
 
 const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
 
-type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
+const ServerPanel = lazy(() => import("./ServerPanel").then(m => ({default:m.ServerPanel})));
 
-export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
-  const [admin,setAdmin]=useState(false);
-  useEffect(()=>{let live=true; API.me().then(me=>{if(live)setAdmin(!!me.serverAdmin);}).catch(()=>{});
-    return ()=>{live=false;};},[]);
+export type SettingsAccess = Pick<NonNullable<Me["capabilities"]>, "serverAdmin" | "telemetry">;
+type SettingsProps = { access?: SettingsAccess; adminOrg?: string; menu: ReactNode; onLogout: () => void };
+
+export function SettingsPage({ menu, onLogout, adminOrg, access }: SettingsProps) {
+  const admin = access?.serverAdmin === true;
   const tabs=allTabs.filter(([id])=>id!=="server"||admin);
   const rawHash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
     (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
@@ -67,7 +67,7 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
 
   function content(id: typeof active) {
     switch (id) {
-      case "server": return admin && active===id ? <ServerPanel/> : null;
+      case "server": return admin && active===id ? <Suspense fallback={null}><ServerPanel telemetry={access?.telemetry}/></Suspense> : null;
       case "appearance": return <AppearanceSection />;
       case "account": return active === id ? <AccountSection onLogout={onLogout} /> : null;
       case "org": return <>

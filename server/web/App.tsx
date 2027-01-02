@@ -5,7 +5,8 @@ import {toast as showPlanReminder} from "./ui/common";
 import { isAdmin } from "../src/org/model";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Link, Redirect, Route, Switch, useLocation } from "wouter";
-import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
+import type { SettingsAccess } from "./ui/Settings";
+import { type Me, API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { orgSync } from "./lib/orgSync";
 import { useImStore } from "./lib/im";
@@ -178,7 +179,10 @@ export function App() {
   const [demoOrg,setDemoOrg]=useState("");
   const [userEmail,setUserEmail]=useState<string|null>(null);
   const [demoLogin,setDemoLogin]=useState(location.hostname==="demo.ardelva.com");
-  function signedIn(userId: string, personalStorage?:string, demo?:string, email?:string|null, pushConfigured?: boolean, name?: string | null) {
+  const [access, setAccess] = useState<SettingsAccess>();
+  function signedIn({userId, personalStorage, demoOrg:demo, email, pushConfigured, name, capabilities, serverAdmin}: Pick<Me,"userId"> & Partial<Me>) {
+    // Do not persist admin capabilities in the offline profile.
+    setAccess(capabilities ?? (serverAdmin ? {serverAdmin:true,telemetry:false} : undefined));
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
@@ -218,7 +222,7 @@ export function App() {
     window.addEventListener("pageshow", resume);
     const token = auth.token;
     setOfflineError(null);
-    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me.userId,me.personalStorage,me.demoOrg,me.email,me.pushConfigured,me.name) : reset()).catch(async e => {
+    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me) : reset()).catch(async e => {
       if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
       const isAuthOut = e instanceof APIError && (e.status === 401 || e.status === 403 || e.status === 409);
@@ -229,7 +233,7 @@ export function App() {
       } else {
         const cached = !readingLink ? auth.offlineProfile() : null;
         if (cached) {
-          signedIn(cached.userId, cached.personalStorage, undefined, cached.email);
+          signedIn({userId:cached.userId, personalStorage:cached.personalStorage, email:cached.email});
         } else {
           setOfflineError(e instanceof Error ? e.message : String(e));
           setState("offline");
@@ -298,7 +302,7 @@ export function App() {
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={new URLSearchParams(window.location.search).has("org")?print[1]:print[1].toUpperCase()} /></PageBoundary>;
-  return <Shell demoOrg={demoOrg} userEmail={userEmail} onLogout={async () => {
+  return <Shell access={access} demoOrg={demoOrg} userEmail={userEmail} onLogout={async () => {
     await finishSession();
     await auth.logout();
     sync.stop();
@@ -309,7 +313,7 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone, initialError, ssoLabel }: { ssoLabel?:string; initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string,demo?:string,email?:string|null) => void }) {
+function Login({ mode, onDone, initialError, ssoLabel }: { ssoLabel?:string; initialError?: string | null; mode: "oidc" | "token"; onDone: (me: Me) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(new URLSearchParams(location.search).get("login")==="token");
@@ -323,7 +327,7 @@ function Login({ mode, onDone, initialError, ssoLabel }: { ssoLabel?:string; ini
     try {
       const me = await auth.exchange(token.trim());
       setToken("");
-      onDone(me.userId,me.personalStorage,me.demoOrg,me.email);
+      onDone(me);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -367,7 +371,7 @@ function Login({ mode, onDone, initialError, ssoLabel }: { ssoLabel?:string; ini
   );
 }
 
-function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promise<void>; demoOrg?: string; userEmail?:string|null }) {
+function Shell({ onLogout, demoOrg, userEmail, access }: { access?: SettingsAccess; onLogout: () => void | Promise<void>; demoOrg?: string; userEmail?:string|null }) {
   // 手机上的主菜单（和 iOS 一样：点左上角图标，页面整体右移露出下面的主菜单）：换页面时收起（放在 store 里，面包屑等地方也能打开它）
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
@@ -547,7 +551,7 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
           <Route path="/tasks"><PageBoundary label={t("定时任务")} resetKey={location}><TasksPage menu={menu} /></PageBoundary></Route>
           <Route path="/stats"><PageBoundary label={t("运行统计")} resetKey={location}><StatsPage menu={menu} /></PageBoundary></Route>
-          <Route path="/settings"><PageBoundary label={t("设置")} resetKey={location}><SettingsPage adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
+          <Route path="/settings"><PageBoundary label={t("设置")} resetKey={location}><SettingsPage access={access} adminOrg={adminOrg} menu={menu} onLogout={onLogout} /></PageBoundary></Route>
           <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")} resetKey={location}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")} resetKey={location}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <PageBoundary label={t("助理")} resetKey={location}><ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} /></PageBoundary>}</Route>

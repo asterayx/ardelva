@@ -39,7 +39,8 @@ import { Sites } from "./sites";
 import { isSiteKind } from "./siteContent";
 import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
-import { DurableObject, socketPair, upgrade } from "./platform/objects";
+import { DurableObject, socketPair, upgrade, runtime } from "./platform/objects";
+import { capabilities } from "./platform/capabilities";
 import { connect, speechFetch } from "./platform/network";
 import { assertMailConnectAllowed, assertPublicResolvedHost, configureNetGuard } from "./netguard";
 import { checkOrigin } from "./originCheck";
@@ -1209,6 +1210,10 @@ export class UserAgent extends DurableObject<Env> {
     const item = list.find(x=>x.id===id);
     if (item?.serverDefault && this.plan) return this.plan.keys[roleOf(item) as Role] ?? "";
     if (item && serverEndpoint(ai,item.baseURL)) return "";
+  }
+
+  private isServerAdmin(sid: string) {
+    return sid === "legacy" && !!this.env.SERVER_ADMIN && !this.demoVisitor && this.canProbeDefaults();
   }
 
   // Called by the single-writer VPS host after committing a deployment change.
@@ -2393,16 +2398,16 @@ export class UserAgent extends DurableObject<Env> {
       return Response.json(await checkOrigin(this.env, { force: m === "POST" }), { headers: { "cache-control": "private, no-store" } });
     }
 
-    const serverAdmin=sid==="legacy" && !!this.env.SERVER_ADMIN && !this.demoVisitor && this.canProbeDefaults();
     if (path==="/server" || path.startsWith("/server/")) {
-      if (!serverAdmin) return fail("无权限",403);
+      if (!this.isServerAdmin(sid)) return fail("无权限",403);
       return this.env.SERVER_ADMIN!.handle(req,path.slice(8),this.userId);
     }
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       const pushReady = anyPushConfigured(this.pushConfig());
-      return json({ userId: this.userId,
-        ...(serverAdmin?{serverAdmin:true}:{}),
+      const access = capabilities(this.env, runtime, this.isServerAdmin(sid));
+      return json({ userId: this.userId, runtime, capabilities: access,
+        ...(access.serverAdmin ? {serverAdmin:true} : {}),
         ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
     }
 

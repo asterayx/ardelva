@@ -163,7 +163,7 @@ function Users({data,commit,busy}:{data:State;commit:Command;busy:boolean}){
   </>;
 }
 
-export function ServerPanel(){
+export function ServerPanel({telemetry}:{telemetry?:boolean}){
   const [data,setData]=useState<State>();
   const [error,fail]=useState("");
   const [busy,setBusy]=useState(false);
@@ -181,6 +181,7 @@ export function ServerPanel(){
   };
   return <section className="section">
     <div className="section-head"><h2>{t("服务器管理")}</h2>
+      {telemetry && <a href="/telemetry/" target="_blank" rel="noopener noreferrer">{t("实时监控")}</a>}
       <button className="icon-btn" title={t("刷新")} aria-label={t("刷新")} disabled={busy} onClick={refresh}><RefreshCw size={16}/></button></div>
     <div className="tabs" style={{flexWrap:"wrap"}}>{[t("默认模型与服务"),t("身份认证"),t("用户与权限"),t("系统状态")].map((label,i)=>
       <button key={label} className={index===i?"on":""} aria-pressed={index===i} onClick={()=>{if(i!==index){select(i);setToken("");}}}>{label}</button>)}</div>

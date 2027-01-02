@@ -222,6 +222,11 @@ async function main() {
     assert.ok(!web.jar.ardelva_oidc, "登录状态 cookie 应清除");
     const me = await (await web.api("GET", "/me")).json();
     assert.equal(me.userId, "lt-alice01");
+    assert.equal(me.runtime, process.env.ARDELVA_TEST_RUNTIME === "node" ? "node" : "workerd");
+    assert.equal(me.capabilities.serverAdmin, false);
+    assert.equal(me.capabilities.telemetry, false);
+    assert.equal(me.capabilities.dynamicSSO, false);
+    assert.equal((await web.api("GET", "/server")).status, 403);
     assert.equal(me.email, "alice@example.com");
     log("web login ok", me.userId);
 

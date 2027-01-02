@@ -1,4 +1,5 @@
 // Node side of src/platform/objects.ts. No mutation of global Request/Response.
+export const runtime = "node";
 export class DurableObject {
   constructor(ctx, env) { this.ctx = ctx; this.env = env; }
 }
