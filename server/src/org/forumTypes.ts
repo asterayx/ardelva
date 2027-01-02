@@ -5,6 +5,7 @@ export interface ForumSettings {
   admin: boolean;
   readOnly: boolean;
   boards: ForumBoard[];
+  withdrawals?:boolean;
   knowledge?: { space: string; publish: boolean };
 }
 interface ForumPost {

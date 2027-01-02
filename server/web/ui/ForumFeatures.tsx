@@ -95,6 +95,8 @@ function Candidates({orgId,board,api,settings,refresh,checkAccess}:FeatureScope 
           {published && <span className="chip">{item.indexed ? t("向量已就绪") : t("向量未就绪")}</span>}
         </div>
         <h4>{item.title}</h4>
+        {item.source && <Link href={"/team/"+encodeURIComponent(orgId)+"/forum/"+item.topic+
+          (item.reply ? "?reply="+encodeURIComponent(item.reply) : "")}>{t("打开原帖")}</Link>}
         <details><summary>{t("查看当前原文")}</summary><p className="forum-source">{item.source}</p></details>
         <p className="forum-source">{item.body}</p>
         <Reference label={t("社区精选")} orgId={orgId} entry={item.entry}/>
@@ -110,5 +112,29 @@ function Candidates({orgId,board,api,settings,refresh,checkAccess}:FeatureScope 
     {pager(data?.next)}
     {task && <Reason task={task} checkAccess={checkAccess} close={()=>setTask(undefined)}
       done={()=>{setTask(undefined);reset();refresh();}}/>}
+  </>;
+}
+
+export function Withdrawals({api,checkAccess}:Pick<Scope,"api"|"checkAccess">) {
+  const [task,setTask]=useState<Task>();
+  const {ask,node}=useConfirm();
+  const {data,pager,reset}=usePage(api.withdrawals);
+  const {busy,error,run}=useAction(checkAccess);
+  return <>
+    {!!data?.items.length && <h3>{t("管理已有授权和精选")}</h3>}
+    {data?.items.map(item=><div className="forum-actions forum-post" key={item.key}>
+      <span>{item.label}</span>
+      {item.feature ? <button className="btn sm" onClick={()=>setTask({
+        label:t("撤回精选"),write:r=>api.reviewFeature(item.key,"withdraw",r)
+      })}>{t("撤回精选")}</button> : <button className="btn sm" disabled={busy} onClick={async()=>{
+        if(await ask(t("撤销授权"),{danger:true,confirm:t("撤销授权"),body:t("撤销本条内容的收录许可并下架相应精选。原帖不会删除。")}))
+          void run(()=>api.license(item,false),reset);
+      }}>{t("撤销授权")}</button>}
+    </div>)}
+    {error && <p role="alert" className="error-text">{error}</p>}
+    {pager(data?.next)}
+    {task && <Reason task={task} checkAccess={checkAccess} close={()=>setTask(undefined)}
+      done={()=>{setTask(undefined);reset();}}/>}
+    {node}
   </>;
 }

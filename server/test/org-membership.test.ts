@@ -286,7 +286,7 @@ function forumFixture(org = KNOWLEDGE_ID) {
     db.exec("BEGIN");
     try {
       const out = new Forum(db, org, actor, readOnly, action => audit.push(action),config.spaces ?
-        {space:config.space,spaces:config.spaces,enabled:true,publish:actor===config.publisher} : undefined)
+        {space:config.space,spaces:config.spaces,enabled:true,publish:actor===config.publisher} : undefined,actor===config.publisher)
         .run(method,route.split("/"),new URLSearchParams(qs),body);
       db.exec("COMMIT");
       return out as T;
@@ -463,7 +463,7 @@ test("forum board moderation is scoped, revocable and tenure-bound; mutes surviv
   assert.equal(board().moderate,false);
   assert.throws(()=>alice("PUT","moderators",moderator),{status:403});
   assert.throws(()=>owner("PUT","moderators",{...moderator,author:"unknown"}),{status:404});
-  admin("PUT","moderators",moderator);
+  owner("PUT","moderators",moderator);
   assert.equal(board().moderate,true);
   assert.deepEqual(alice<ForumQueue>("GET",queue).moderators,[moderator.author]);
   assert.throws(()=>alice("GET","moderation?board=feedback"),{status:403});
@@ -499,14 +499,14 @@ test("forum board moderation is scoped, revocable and tenure-bound; mutes surviv
   t.mock.timers.tick(60_000);
   assert.equal(bob<ForumSettings>("GET","settings").boards[0].mutedUntil,0);
   bob("POST",path+"/replies",{body:"ok",requestId:"expired-test"});
-  admin("PUT","moderators",{...moderator,enabled:false});
+  owner("PUT","moderators",{...moderator,enabled:false});
   assert.throws(()=>act("lock"),{status:403});
-  admin("PUT","moderators",moderator);
+  owner("PUT","moderators",moderator);
   db.exec("UPDATE members SET member_epoch=2 WHERE user_id='alice@example.org'");
   assert.equal(board().moderate,false);
   assert.deepEqual(owner<ForumQueue>("GET",queue).moderators,[]);
   assert.throws(()=>alice("GET",queue),{status:403});
-  assert.throws(()=>admin("PUT","moderators",moderator),{status:404});
+  assert.throws(()=>owner("PUT","moderators",moderator),{status:404});
   assert.ok(audit.includes("forum.moderator.remove"));
   assert.ok(audit.includes("forum.unmute"));
 });
@@ -779,7 +779,7 @@ test("takedown and revocation remove authorized answer copies from Spaces, lexic
   const again = publish();
   assert.notEqual(again,item);
   assert.ok(search().includes(again));
-  const hide = {topic,action:"hide",reason:"remove the entire thread"};
+  const hide = {topic,version:1,action:"hide",reason:"remove the entire thread"};
   admin("PUT","moderation",hide);
   verify(again);
   const caseId = admin<ForumQueue>("GET","moderation?board=qa").cases[0].id;
@@ -789,4 +789,75 @@ test("takedown and revocation remove authorized answer copies from Spaces, lexic
   assert.equal(after.feature,undefined);
   assert.throws(()=>admin("POST","features",input),{status:403});
   verify(again);
+});
+
+test("community global controls require both owner and deployment grant, without changing ordinary governance",()=>{
+  const {owner,admin,config}=forumLibrary();
+  const denied=(actor:typeof admin)=>{
+    assert.equal(actor<ForumSettings>("GET","settings").admin,false);
+    assert.throws(()=>actor("PUT","settings",{enabled:false}),{status:403});
+    assert.throws(()=>actor("POST","boards",{name:"unapproved"}),{status:403});
+    assert.throws(()=>actor("PUT","moderators",{board:"qa",author:"someone",enabled:true}),{status:403});
+  };
+  denied(admin);
+  config.publisher="admin-private";
+  denied(admin); denied(owner);
+  config.publisher="owner-private";
+  assert.ok(owner<ForumSettings>("GET","settings").admin);
+  owner("POST","boards",{name:"Approved"});
+});
+
+test("license and feature writes are bounded and idempotent, takedowns remain available with discussion off",()=>{
+  const {owner,admin,alice,bob,audit,db,queue}=forumLibrary();
+  const topic=alice("POST","topics",forumTopic).id;
+  const path="topics/"+topic+"/license";
+  const grant={version:1,licensed:true};
+  const revoke={...grant,licensed:false};
+  const input={topic,version:1,title:"Reference",body:"Same text"};
+  const publish={action:"publish",reason:"checked"};
+  alice("PUT",path,revoke);
+  alice("PUT",path,grant);
+  alice("PUT",path,grant);
+  assert.equal(audit.filter(a=>a==="forum.license").length,1);
+  assert.ok(!audit.includes("forum.revoke"));
+  const reserved='---\nardelva: {"schemaVersion":1,"id":"fake"}\n---\ntext';
+  assert.throws(()=>admin("POST","features",{...input,body:reserved}),{status:400});
+  const feature=admin("POST","features",input).id;
+  owner("PUT","features/"+feature,publish);
+  owner("PUT","features/"+feature,publish);
+  assert.equal(audit.filter(a=>a==="forum.review.publish").length,1);
+  db.exec("UPDATE forum_limits SET writes=12");
+  assert.throws(()=>alice("PUT",path,grant),{status:429});
+  assert.throws(()=>admin("POST","features",input),{status:429});
+  owner("PUT","settings",{enabled:false});
+  assert.throws(()=>alice("GET","topics"),{status:404});
+  assert.throws(()=>alice("PUT",path,grant),{status:404});
+  assert.throws(()=>owner("PUT","features/"+feature,publish),{status:404});
+  assert.throws(()=>admin("PUT","features/"+feature,{action:"withdraw",reason:"no"}),{status:403});
+  assert.deepEqual(bob("GET","withdrawals"),{items:[],next:null});
+  assert.equal(alice<{items:{key:string}[]}>("GET","withdrawals").items[0].key,topic);
+  assert.equal(owner<{items:{key:string}[]}>("GET","withdrawals").items[0].key,feature);
+  owner("PUT","features/"+feature,{action:"withdraw",reason:"correction"});
+  alice("PUT",path,revoke);
+  alice("PUT",path,revoke);
+  assert.equal(audit.filter(a=>a==="forum.revoke").length,1);
+  assert.deepEqual(alice("GET","withdrawals"),{items:[],next:null});
+  owner("PUT","settings",{enabled:true});
+  assert.deepEqual(queue(),[]);
+});
+
+test("a missing source never prevents reviewing or removing other nominations",()=>{
+  const {owner,admin,alice,db,queue}=forumLibrary();
+  for (const id of ["first","second"]) {
+    const topic=alice("POST","topics",{...forumTopic,requestId:"request-"+id}).id;
+    alice("PUT","topics/"+topic+"/license",{version:1,licensed:true});
+    admin("POST","features",{topic,version:1,title:id,body:"Editorial copy"});
+  }
+  const first=queue()[0];
+  db.exec("UPDATE forum_topics SET hidden=1 WHERE id=?",first.topic);
+  const items=queue();
+  assert.ok(items[0].stale && !items[0].licensed && !items[0].source && !items[0].body);
+  assert.equal(items[1].title,"second");
+  owner("PUT","features/"+first.id,{action:"reject",reason:"source missing"});
+  assert.equal(queue().length,1);
 });

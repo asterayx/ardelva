@@ -11,7 +11,7 @@ import { TeamMarkdown } from "./TeamMarkdown";
 import { TeamTabs, TeamTitle, teamPath, type TeamScope } from "./TeamNavigation";
 import { boardName, useAction, type Scope } from "./forumActions";
 import { ForumInbox, ForumReview, PostActions } from "./ForumModeration";
-import { Features, FeatureActions } from "./ForumFeatures";
+import { Features, FeatureActions, Withdrawals } from "./ForumFeatures";
 import "./forum.css";
 
 const filters = [
@@ -95,7 +95,7 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
   const [link,setLink] = useState(draft.kind==="new" ? draft.link ?? "" : "");
   const reference = settings.knowledge && link.trim() ? article(link,api.org,settings.knowledge.space) : undefined;
   const {busy,error,run} = useAction(checkAccess);
-  const cancel = useDraftClose(!!link.trim() || body !== initial || title !== (editing?.topic.title ?? ""),busy,close);
+  const cancel = useDraftClose(link !== (draft.kind==="new" ? draft.link ?? "" : "") || body !== initial || title !== (editing?.topic.title ?? ""),busy,close);
   const heading = draft.kind === "new" ? t("发起讨论") : editing ? (isTopic ? t("编辑主题") : t("编辑回复")) : t("回复主题");
   const submit = () => {
     if (draft.kind === "new") void run(()=>api.create(board,title,body,requestId,reference || undefined),r=>saved(r.id));
@@ -276,9 +276,14 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
   const next = page?.next;
   const mute = settings.boards.find(b=>b.id===(thread?.topic.board || query.board))?.mutedUntil;
   const muted = mute && mute>Date.now() ? mute : 0;
+  const linked = new URLSearchParams(search).has("article");
+  const closeDraft = () => {
+    setDraft(null);
+    if (linked) navigate(root+forumSearch(query),{replace:true});
+  };
   const saved = (id?:string) => {
     setDraft(null);
-    if (id) navigate(root+"/"+id);
+    if (id) navigate(root+"/"+id,{replace:linked});
     else {
       if (next && draft?.kind === "reply") toast(t("回复已发布，可在最后一页查看。"));
       reload();
@@ -306,7 +311,7 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
       <button className="btn sm" disabled={history.length===1} onClick={()=>setHistory(h=>h.slice(0,-1))}>{t("上一页")}</button>
       <button className="btn sm" disabled={!next} onClick={()=>next && setHistory(h=>[...h,next])}>{t("下一页")}</button>
     </div>}
-    {draft && <PostEditor {...scope} draft={draft} close={()=>setDraft(null)} saved={saved}/>}
+    {draft && <PostEditor {...scope} draft={draft} close={closeDraft} saved={saved}/>}
   </>;
 }
 
@@ -368,6 +373,7 @@ export function TeamForum({menu,orgId,orgName,orgs,topicId,demoReader}: TeamScop
             <h2>{t("此组织尚未开启论坛")}</h2>
             <p className="hint">{t("组织管理员可在论坛设置中开启。消息和通讯录仍可使用。")}</p>
             {settings.admin && <button onClick={()=>setManaging(true)} className="btn">{t("管理论坛")}</button>}
+            {settings.withdrawals && <Withdrawals api={api} checkAccess={checkAccess}/>}
           </section> : topicId && !/^t-[a-z0-9]{20}$/.test(topicId)
             ? <p className="error-text" role="alert">{t("主题不存在")} <Link href={root}>{t("返回讨论")}</Link></p>
             : <ForumContent api={api} orgId={orgId} topicId={topicId} query={query} settings={settings} checkAccess={checkAccess}/>}

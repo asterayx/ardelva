@@ -43,6 +43,9 @@ export function forumAPI(org: string) {
     detail: (id: string, cursor: string, signal: AbortSignal) =>
       api<ForumDetail>("GET", topic(id) + forumSearch(undefined,cursor), undefined, {signal}),
     org,
+    withdrawals:(cursor:string,signal:AbortSignal)=>api<{
+      items:({key:string;label:string} & ({feature:true}|({feature:false}&Target)))[];next:string|null;
+    }>("GET",path+"/withdrawals"+forumSearch({},cursor),undefined,{signal}),
     license: ({topic,reply,version}:Target,licensed:boolean) =>
       api<Changed>("PUT",path+"/topics/"+encodeURIComponent(topic)+"/license",{reply,version,licensed}),
     nominate: (target:Target,title:string,body:string)=>api<Saved>("POST",path+"/features",{...target,title,body}),

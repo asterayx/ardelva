@@ -54,11 +54,18 @@ export class Forum {
     private readOnly: boolean,
     private audit: (action: string, target: string, detail: string) => void,
     private library?: ForumLibrary,
+    private deploymentAdmin = false,
   ) {
     const member = db.exec<Member>("SELECT role,member_epoch FROM members WHERE user_id=? AND status='active'", actor).toArray()[0];
     check(member, "组织不存在", 404);
     this.member = member;
     this.admin = !readOnly && isAdmin(member.role);
+  }
+
+  // Organization administrators can still moderate posts. Managing the
+  // reserved Community itself also requires deployment ownership.
+  private get globalAdmin() {
+    return this.admin && (this.org !== KNOWLEDGE_ID || (this.member.role==="owner" && this.deploymentAdmin));
   }
 
   private value(key: string) {
@@ -137,12 +144,13 @@ export class Forum {
 
   private settings(enabled: boolean): ForumSettings {
     const boards = enabled ? this.governance.boards() : [];
-    const knowledge = this.knowledge?.settings();
-    return { enabled, boards, admin: this.admin, readOnly: this.readOnly, ...(knowledge ? {knowledge} : {}) };
+    const knowledge = enabled ? this.knowledge?.settings() : undefined;
+    const withdrawals = !enabled && !this.readOnly && this.library && this.value("forum.knowledge") ? true : undefined;
+    return { enabled, boards, admin: this.globalAdmin, readOnly: this.readOnly, ...(knowledge ? {knowledge} : {}), ...(withdrawals ? {withdrawals:true} : {}) };
   }
 
   private addBoard(data: Form) {
-    check(this.admin);
+    check(this.globalAdmin);
     const name = titleOf(data.name, 30);
     const boards = this.settings(true).boards;
     check(boards.length < 32, "版块数量已达上限", 409);
@@ -331,7 +339,7 @@ export class Forum {
     const setting = section === "settings" && path.length === 1;
     let enabled = (this.value("forum.enabled") ?? (this.org === KNOWLEDGE_ID ? "1" : "0")) === "1";
     if (setting && method === "PUT") {
-      check(this.admin);
+      check(this.globalAdmin);
       check(typeof data.enabled === "boolean", "无效的论坛设置", 400);
       if (enabled !== data.enabled) {
         enabled = data.enabled;
@@ -341,6 +349,19 @@ export class Forum {
     }
     if (enabled) this.init();
     if (setting && (method === "GET" || method === "PUT")) return this.settings(enabled);
+    // Closing discussion must not trap existing grants or published notes.
+    // No general reads, new consent, nominations or publication while closed.
+    if (!enabled && !this.readOnly && this.library && this.value("forum.knowledge")) {
+      const list = method==="GET" && path.length===1 && section==="withdrawals";
+      const revoke = method==="PUT" && path.length===3 && section==="topics" && action==="license" && data.licensed===false;
+      const withdraw = method==="PUT" && path.length===2 && section==="features" && data.action==="withdraw";
+      if (list || revoke || withdraw) {
+        this.init();
+        if (list) return this.knowledge!.withdrawals(this.author,params.get("cursor"));
+        if (revoke) return this.knowledge!.license(id,this.author,data);
+        return this.knowledge!.review(this.governance,id,data);
+      }
+    }
     check(enabled, "论坛未开启", 404);
     if (method==="POST" && data.reference!=null) check(this.knowledge,"资料不可用",404);
     if (section==="features" && this.knowledge) {
@@ -349,12 +370,21 @@ export class Forum {
         this.governance.requireModerator(board);
         return this.knowledge.queue(board,params.get("cursor"));
       }
-      if (path.length===1 && method==="POST") return this.knowledge.nominate(this.governance,data);
-      if (path.length===2 && method==="PUT") return this.knowledge.review(this.governance,id,data);
+      if (path.length===1 && method==="POST") {
+        this.limit();
+        return this.knowledge.nominate(this.governance,data);
+      }
+      if (path.length===2 && method==="PUT") {
+        if (data.action!=="withdraw") this.limit();
+        return this.knowledge.review(this.governance,id,data);
+      }
     }
     if (path.length === 1) {
       if (section === "boards" && method === "POST") return this.addBoard(data);
-      if (section === "moderators" && method === "PUT") return this.governance.moderator(this.board(data.board), data);
+      if (section === "moderators" && method === "PUT") {
+        check(this.globalAdmin);
+        return this.governance.moderator(this.board(data.board), data);
+      }
       if (section === "mutes" && method === "PUT") return this.governance.mute(this.board(data.board), data);
       if (section === "reports" && method === "POST") {
         this.limit();
@@ -365,6 +395,8 @@ export class Forum {
         if (method === "GET") return this.governance.queue(this.board(params.get("board")), params.get("cursor"));
         if (method === "PUT") {
           const result = this.governance.moderate(data);
+          if (data.action==="hide" && !this.knowledge && this.value("forum.knowledge"))
+            check(false,"资料不可用",503);
           if (data.action==="hide") this.knowledge?.remove(short(data.topic,64),
             data.reply==null ? undefined : short(data.reply,64));
           return result;
@@ -383,7 +415,11 @@ export class Forum {
         if (!action && method === "GET") return this.detail(topic, params.get("cursor"));
         if (!action && method === "PUT") return this.edit(topic, undefined, data);
         if (path.length===3 && action==="license" && method==="PUT" && this.knowledge)
-          return this.knowledge.license(topic.id,this.author,data);
+          {
+            // Never delay a takedown behind the posting rate limit.
+            if (data.licensed!==false) this.limit();
+            return this.knowledge.license(topic.id,this.author,data);
+          }
         if (path.length === 3 && action === "follow" && method === "PUT") {
           this.writer();
           return this.governance.follow(topic.id, data);

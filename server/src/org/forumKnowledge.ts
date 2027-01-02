@@ -1,3 +1,4 @@
+import { splitDocument } from "../library";
 import { isAdmin, type OrgRole } from "./model";
 import { check, short, SpaceError, type Form } from "./spaceError";
 import type { Spaces } from "./spaces";
@@ -134,6 +135,10 @@ export class ForumKnowledge {
     check(author && source.author === author);
     check(typeof data.licensed === "boolean","无效的授权设置",400);
     check(source.version === data.version,"原文已更新，请重新确认",409);
+    const grant = this.db.exec<{version:number}>("SELECT version FROM forum_licenses WHERE post=?",source.post).toArray()[0];
+    if (data.licensed && grant?.version===source.version) return {ok:true};
+    if (!data.licensed && !grant && !this.db.exec(
+      "SELECT 1 FROM forum_features WHERE post=? AND "+active,source.post).toArray().length) return {ok:true};
     if (data.licensed) {
       check(this.visible(),"资料不可用",404);
       this.db.exec("INSERT OR REPLACE INTO forum_licenses(post,version) VALUES(?,?)",source.post,source.version);
@@ -149,6 +154,7 @@ export class ForumKnowledge {
     check(data.version===source.version,"原文已更新，请重新审核",409);
     check(source.author && source.licensed,"需要作者对当前版本的转载授权");
     const title = short(data.title,100), body = short(data.body,8000);
+    check(splitDocument(body).content===body,"整理稿包含保留的文档元数据",400);
     check(!/[\\/\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(title) &&
       !/^\.{1,2}$/.test(title) && !body.includes("\0"),"无效的精选标题或正文",400);
     check(!this.db.exec(`SELECT 1 FROM forum_features WHERE post=? AND
@@ -169,7 +175,9 @@ export class ForumKnowledge {
       SELECT m.role,g.author IS NOT NULL moderator FROM members m
       LEFT JOIN forum_authors a ON a.uid=m.user_id AND a.epoch=m.member_epoch
       LEFT JOIN forum_moderators g ON g.author=a.id AND g.board=?
-      WHERE m.user_id=? AND m.member_epoch=? AND m.status='active'`,f.board,f.proposer,f.epoch).toArray()[0];
+      WHERE m.user_id=? AND m.member_epoch=? AND m.status='active'
+      AND NOT EXISTS (SELECT 1 FROM forum_mutes WHERE board=? AND uid=m.user_id AND until>?)`,
+      f.board,f.proposer,f.epoch,f.board,Date.now()).toArray()[0];
     return !!proposer && (isAdmin(proposer.role) || !!proposer.moderator);
   }
 
@@ -192,7 +200,9 @@ export class ForumKnowledge {
       AND seq>? ORDER BY seq LIMIT ${PAGE+1}`,board,Number(cursor)).toArray();
     const refs = this.references(rows.flatMap(f=>f.entry ? [f.entry] : []));
     const items = rows.slice(0,PAGE).map(f=>{
-      const source = this.source(f.topic,f.reply);
+      let source: Source|undefined;
+      try { source = this.source(f.topic,f.reply); }
+      catch (e) { if (!(e instanceof SpaceError && e.status===404)) throw e; }
       const entry = f.entry ? refs.get(f.entry) ?? null : undefined;
       // Only drafts live here. For a publication the approved revision in
       // Spaces is authoritative; never cache a second copy in the forum.
@@ -205,10 +215,31 @@ export class ForumKnowledge {
         body = text.endsWith(suffix) ? text.slice(0,-suffix.length) : text;
       }
       return {id:f.id,topic:f.topic,reply:f.reply,version:f.version,created:f.created,
-        title,body,source:source.body,
-        stale:!this.current(f,source),licensed:!!source.licensed,status:f.status,entry,indexed:!!entry && this.indexed(f)};
+        title:source ? title : "",body:source ? body : "",source:source?.body ?? "",
+        stale:!source || !this.current(f,source),licensed:!!source?.licensed,status:f.status,entry,indexed:!!entry && this.indexed(f)};
     });
     return {items,next:rows.length>PAGE ? String(rows[PAGE-1].seq) : null};
+  }
+
+  // Only the current author's own grants and currently published entries
+  // available to the publisher. Never return a closed thread or draft.
+  withdrawals(author:string,cursor:string|null) {
+    check(!cursor || /^[a-z0-9-]{1,64}$/.test(cursor),"无效的分页参数",400);
+    const publish = this.canPublish();
+    const rows=this.db.exec<{key:string;topic:string;reply:string|null;version:number;label:string;entry:string|null}>(`
+      SELECT * FROM (
+        SELECT t.id key,t.id topic,NULL reply,t.version,substr(t.title,1,80) label,NULL entry
+        FROM forum_topics t JOIN forum_licenses l ON l.post=t.id WHERE t.author=? AND t.hidden=0
+        UNION ALL SELECT r.id,r.topic,r.id,r.version,substr(r.body,1,80),NULL
+        FROM forum_replies r JOIN forum_topics t ON t.id=r.topic JOIN forum_licenses l ON l.post=r.id
+        WHERE r.author=? AND r.hidden=0 AND t.hidden=0
+        UNION ALL SELECT id,topic,reply,version,'',entry FROM forum_features WHERE ? AND status='published'
+      ) WHERE key>? ORDER BY key LIMIT ${PAGE+1}`,author,author,Number(publish),cursor??"").toArray();
+    const refs=this.references(rows.flatMap(row=>row.entry ? [row.entry] : []));
+    const items=rows.slice(0,PAGE).map(({key,topic,reply,version,label,entry})=>entry
+      ? {key,feature:true as const,label:refs.get(entry)?.title ?? key}
+      : {key,feature:false as const,topic,reply,version,label});
+    return {items,next:rows.length>PAGE ? rows[PAGE-1].key : null};
   }
 
   private write(post: string, action: string, item: string, body: Form) {
@@ -226,6 +257,7 @@ export class ForumKnowledge {
     check(!this.db.exec(`SELECT 1 FROM space_items WHERE space=? AND deleted=0
       AND title=? COLLATE NOCASE AND id<>?`,space,title,old?.entry ?? "").toArray().length,"精选标题已存在",409);
     const text = f.body + this.footer(f);
+    check(splitDocument(text).content===text,"整理稿包含保留的文档元数据",400);
     let item: string, rev: number;
     if (old?.entry && old.revision) {
       const previous = this.db.exec<{rev:number;title:string}>(`SELECT rev,title FROM space_items
@@ -277,7 +309,8 @@ export class ForumKnowledge {
     } else {
       check(this.canPublish(),"需要知识库发布权限");
       if (data.action==="publish") {
-        if (f.status==="pending") this.publish(f);
+        if (f.status==="published") return {ok:true};
+        this.publish(f);
       } else {
         check(data.action==="withdraw","无效的审核操作",400);
         check(f.status==="published","该提名尚未发布",409);

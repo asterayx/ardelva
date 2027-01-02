@@ -437,6 +437,11 @@ try {
   assert.equal(await member.evaluate(()=>window.forumNavigationMarker),true);
   const guideURL=await prompt.getByLabel("关联公共库文档（可选）").inputValue();
   assert.equal(new URL(guideURL).searchParams.get("org"),libraryId);
+  await prompt.getByRole("button",{name:"取消",exact:true}).click();
+  await member.waitForURL(u=>!u.searchParams.has("article"));
+  await member.reload();
+  await member.getByRole("button",{name:"发起讨论",exact:true}).waitFor();
+  assert.equal(await prompt.count(),0);
   // Community is on by default. Opening an ordinary organization keeps the
   // forum tab but drops the previous thread, search and access state.
   await member.setViewportSize({width:360,height:780});
