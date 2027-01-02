@@ -238,9 +238,12 @@ export class Forum {
 
   private detail(topic: Topic, cursor: string | null, focus:string|null): ForumDetail {
     if (!cursor && focus) {
-      const {seq}=this.reply(topic,focus);
+      // A stale notification must not hide a still-visible topic. An absent,
+      // hidden or unrelated focus yields no cursor, just like a first-page read.
       const prior=this.db.exec<{seq:number}>(`SELECT seq FROM forum_replies
-        WHERE topic=? AND hidden=0 AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET ${PAGE}`,topic.id,seq).toArray()[0];
+        WHERE topic=? AND hidden=0 AND seq<=(
+          SELECT seq FROM forum_replies WHERE id=? AND topic=? AND hidden=0
+        ) ORDER BY seq DESC LIMIT 1 OFFSET ${PAGE}`,topic.id,focus,topic.id).toArray()[0];
       if (prior) cursor=String(prior.seq);
     }
     check(!cursor || /^\d{1,15}$/.test(cursor), "无效的分页参数", 400);

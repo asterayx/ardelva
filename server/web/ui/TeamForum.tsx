@@ -296,8 +296,8 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
   </>;
 }
 
-export function TeamForum({menu,orgId,orgName,orgs,topicId,demoReader}: TeamScope & {
-  menu:ReactNode; topicId?:string; demoReader:boolean;
+export function TeamForum({menu,orgId,orgName,orgs,topicId}: TeamScope & {
+  menu:ReactNode; topicId?:string;
 }) {
   const [,navigate] = useLocation();
   const search = useSearch();
@@ -337,7 +337,7 @@ export function TeamForum({menu,orgId,orgName,orgs,topicId,demoReader}: TeamScop
   };
   return <div className="team-page">
     <TopBar menu={menu} title={<TeamTitle section="forum" orgId={orgId} orgName={orgName} orgs={orgs}/>}>
-      {!demoReader && <button className="icon-btn" aria-label={t("刷新论坛")} title={t("刷新论坛")} onClick={reload}><RefreshCw size={16}/></button>}
+      <button className="icon-btn" aria-label={t("刷新论坛")} title={t("刷新论坛")} onClick={reload}><RefreshCw size={16}/></button>
       {settings?.admin && <button className="icon-btn" aria-label={t("论坛设置")} title={t("论坛设置")} onClick={()=>setManaging(true)}>
         <Settings size={17}/>
       </button>}

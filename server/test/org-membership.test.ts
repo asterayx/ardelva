@@ -579,6 +579,7 @@ test("forum reports merge, reviewers cannot decide their own reports or content,
   assert.equal(detail.replies[0].quote,null);
   assert.equal(detail.replies[0].quotePreview,undefined);
   assert.ok(!JSON.stringify(detail).includes(reply));
+  assert.deepEqual(alice("GET",path+"?reply="+reply),detail);
   assert.equal(alice<ForumPage>("GET","topics?q=private-answer").topics.length,0);
   assert.equal(notices().unread,0);
   const result = alice<ForumNotifications>("GET","notifications");
@@ -602,6 +603,7 @@ test("forum reports merge, reviewers cannot decide their own reports or content,
   const hide = {action:"hide",topic,version:1,reason:"needs review"};
   owner("PUT","moderation",hide);
   assert.throws(()=>bob("GET",path),{status:404});
+  assert.throws(()=>bob("GET",path+"?reply="+reply),{status:404});
   assert.throws(()=>alice("POST","topics",forumTopic),{status:404});
   assert.equal(bob<ForumPage>("GET","topics?q=private-answer").topics.length,0);
   assert.deepEqual(notices(),{items:[],unread:0,next:null});
@@ -637,7 +639,9 @@ test("forum notifications are personal, deduplicated, paginated and respect foll
   assert.equal(first.unread,31);
   const target=first.items[0].reply;
   assert.ok(alice<ForumDetail>("GET",path+"?reply="+target).replies.some(r=>r.id===target));
-  assert.throws(()=>alice("GET",path+"?reply=unknown"),{status:404});
+  assert.deepEqual(alice("GET",path+"?reply=unknown"),alice("GET",path));
+  const other = bob("POST","topics",{...forumTopic,requestId:"another-topic"}).id;
+  assert.deepEqual(alice("GET","topics/"+other+"?reply="+target),alice("GET","topics/"+other));
   assert.equal(first.items.length,30);
   assert.ok(first.items.every(n=>n.kind==="following" && !n.read));
   const last = admin<ForumNotifications>("GET","notifications?cursor="+first.next);
@@ -655,7 +659,14 @@ test("forum notifications are personal, deduplicated, paginated and respect foll
   assert.equal(notices().unread,30);
   assert.equal(notices().items[0].read,true);
   admin("PUT","notifications",{all:true});
+  const observer = t.mock.method(db,"exec");
   const archived = notices();
+  const query = observer.mock.calls.find(c=>String(c.arguments[0]).includes("recent AS MATERIALIZED"))!;
+  observer.mock.restore();
+  const [sql,...args] = query.arguments;
+  const plan = db.exec<{detail:string}>("EXPLAIN QUERY PLAN "+sql,...args).toArray().map(r=>r.detail);
+  assert.ok(!plan.some(line=>/^SCAN r\b/.test(line)),plan.join("\n"));
+  assert.ok(plan.filter(line=>line.includes("SEARCH r USING") && line.includes("forum_thread")).length>=2,plan.join("\n"));
   assert.equal(archived.unread,0);
   assert.ok(archived.items.every(n=>n.read));
   const tail = admin<ForumNotifications>("GET","notifications?cursor="+archived.next);
