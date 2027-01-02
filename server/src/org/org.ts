@@ -1768,7 +1768,9 @@ export class Org extends DurableObject<Env> {
         this.spaces.run(actor,"POST",["spaces",space,"stage"],{},false,false,true);
       };
       return json(await knowledgeRequest(this.ctx.storage,this.spaces,this.spaceFiles,space,actor,m,seg.slice(1),body<Form>(),
-        verify, revision => describe(this.env,this.id,space,revision),
+        verify, me.role === "owner" && this.env.DEMO_SSO !== "on" &&
+          (this.id === KNOWLEDGE_ID || this.env.ORG_SINGLE === "on"),
+        revision => describe(this.env,this.id,space,revision),
         (action,id,version)=>this.audit(actor,action,id,version)));
     }
     if (path === "/identity" && this.env.DEMO_SSO !== "on" && !this.isDefault) {
