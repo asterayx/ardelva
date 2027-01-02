@@ -750,6 +750,8 @@ const ACTIONS: Record<string, string> = {
   "space.restore": "恢复", "space.delete": "删除", "space.rename": "重命名或移动", "space.rename_space": "重命名空间",
   "space.columns": "列设置", "space.addField": "新增字段", "space.comment": "讨论",
 
+  "forum.board.create": "创建论坛版块",
+  "forum.enable": "更改论坛开关",
   "org.example": "生成示例组织", "org.create": "建立组织", "org.rename": "组织改名", "member.join": "加入组织", "member.role": "修改角色", "member.remove": "移出成员", "member.leave": "退出组织",
   "member.departments": "调整成员部门", "group.organize": "调整部门层级",
   "group.create": "新建组", "group.rename": "组改名", "group.delete": "删除组", "group.members": "修改组成员",
@@ -775,6 +777,7 @@ const actionLabel = (action: string) =>
 // 检索记的是引用到的资料 ID（可能重复），给人看的是引用了几份；其余详情原样显示
 function auditDetail(r: AuditEntry) {
   if (!r.detail) return "";
+  if (r.action === "forum.enable") return r.detail === "true" ? t("已开启") : t("已停用");
   if (r.action === "assistant.knowledge" || r.action === "space.knowledge") {
     if (r.detail === "history") return t("历史版本");
     return t("引用 {n} 份资料", { n: new Set(r.detail.split(",").filter(Boolean)).size });

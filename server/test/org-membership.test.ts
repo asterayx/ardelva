@@ -11,7 +11,9 @@ import { seedKnowledge } from "../src/org/knowledgeOrg";
 import { Spaces } from "../src/org/spaces";
 import { fakeSql } from "./memory-helpers";
 import { Membership } from "../src/org/membership";
-import { communityRoles, emptyOrgConfig, type OrgOverlay } from "../src/org/model";
+import { Forum } from "../src/org/forum";
+import type { ForumDetail, ForumPage, ForumSettings } from "../src/org/forumTypes";
+import { communityRoles, emptyOrgConfig, KNOWLEDGE_ID, type OrgOverlay } from "../src/org/model";
 import { emptyConfig, type Env } from "../src/types";
 
 function fixture() {
@@ -268,6 +270,164 @@ test("Community retains old custom destinations, without falling through from cu
   assert.deepEqual(updateModes(modes,{search:"off"}),{...modes,search:"off"});
 });
 
+function forumFixture(org = KNOWLEDGE_ID) {
+  const db = fakeSql();
+  db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,role TEXT,status TEXT,member_epoch INTEGER);
+    CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+    INSERT INTO members VALUES('owner-private','owner','active',1),('admin-private','admin','active',1),
+      ('alice@example.org','member','active',1),('bob-private','member','active',1),('sample','member','sample',1);`);
+  const audit: string[] = [];
+  const as = (actor: string, readOnly = false) => <T = {id:string}>(method: string, path: string, body: unknown = {}) => {
+    const [route, qs] = path.split("?");
+    db.exec("BEGIN");
+    try {
+      const out = new Forum(db, org, actor, readOnly, action => audit.push(action))
+        .run(method,route.split("/"),new URLSearchParams(qs),body);
+      db.exec("COMMIT");
+      return out as T;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
+  return {db,audit,as,owner:as("owner-private"),admin:as("admin-private"),alice:as("alice@example.org"),bob:as("bob-private")};
+}
+const forumTopic = {board:"qa",title:"测试指南",body:"What is SQLite?",requestId:"first-request"};
+
+test("forum is opt-in except for the reserved Community, and membership, demo and admin gates apply to every request", () => {
+  const {db,admin,owner,alice,as,audit} = forumFixture("ordinary");
+  assert.deepEqual(alice<ForumSettings>("GET","settings"), {enabled:false,admin:false,readOnly:false,boards:[]});
+  assert.equal(db.exec("SELECT name FROM sqlite_master WHERE name LIKE 'forum_%'").toArray().length,0);
+  assert.throws(()=>alice("GET","topics"), {status:404});
+  assert.throws(()=>alice("PUT","settings",{enabled:true,admin:true}), {status:403});
+  assert.throws(()=>admin("PUT","settings",{enabled:"false"}), {status:400});
+  assert.throws(()=>as("owner-private",true)("PUT","settings",{enabled:true}), {status:403});
+  assert.deepEqual(admin<ForumSettings>("PUT","settings",{enabled:true}).boards.map(b=>b.id),["general","tech","sharing"]);
+  assert.throws(()=>as("sample")("GET","settings"),{status:404});
+  assert.throws(()=>as("stranger")("GET","topics"),{status:404});
+  assert.throws(()=>alice("POST","boards",{name:"new"}), {status:403});
+  const board = owner<ForumSettings>("POST","boards",{name:"New"}).boards.at(-1)!;
+  assert.throws(()=>owner("POST","boards",{name:" new "}), {status:409});
+  assert.throws(()=>alice("POST","topics",forumTopic), {status:404});
+  const {id} = alice("POST","topics",{...forumTopic,board:board.id});
+  assert.equal(as("owner-private",true)<ForumSettings>("GET","settings").admin,false);
+  assert.throws(()=>as("owner-private",true)("POST","topics/"+id+"/replies",{body:"no",requestId:"readonly"}), {status:403});
+  owner("PUT","settings",{enabled:false});
+  assert.throws(()=>owner("GET","topics/"+id), {status:404});
+  assert.throws(()=>alice("POST","topics/"+id+"/replies",{}), {status:404});
+  admin("PUT","settings",{enabled:true});
+  assert.equal(alice<ForumDetail>("GET","topics/"+id).topic.title,forumTopic.title);
+  assert.deepEqual(audit,["forum.enable","forum.board.create","forum.enable","forum.enable"]);
+  const community = forumFixture();
+  assert.deepEqual(community.alice<ForumSettings>("GET","settings").boards.map(b=>b.id),["qa","corrections","feedback"]);
+  assert.throws(()=>community.alice("GET","topics/"+id), {status:404});
+  community.owner("PUT","settings",{enabled:false});
+  assert.equal(community.alice<ForumSettings>("GET","settings").enabled,false);
+});
+
+test("forum uses per-tenure public names and validates reply links, duplicate requests, edits, acceptance and search", () => {
+  const {db,admin,alice,bob} = forumFixture();
+  const {id} = alice("POST","topics",{...forumTopic,author:"bob-private"});
+  assert.deepEqual(alice("POST","topics",forumTopic),{id});
+  assert.throws(()=>alice("POST","topics",{...forumTopic,body:"different"}),{status:409});
+  const topic = "topics/"+id;
+  const other = "topics/"+alice("POST","topics",{...forumTopic,title:"other",board:"feedback",body:"question",requestId:"other-request"}).id;
+  const payload = {body:"完整答复 50%_ABC",requestId:"a-unique-request"};
+  const reply = bob("POST",topic+"/replies",payload);
+  assert.deepEqual(bob("POST",topic+"/replies",payload),reply);
+  assert.throws(()=>bob("POST",other+"/replies",payload),{status:409});
+  const quote = {body:"thank you",quote:reply.id,requestId:"response"};
+  assert.throws(()=>alice("POST",other+"/replies",quote),{status:404});
+  alice("POST",topic+"/replies",quote);
+  const first = alice<ForumDetail>("GET",topic);
+  assert.equal(first.topic.mine,true);
+  assert.equal(first.topic.replies,2);
+  assert.equal(first.replies[0].mine,false);
+  assert.equal(first.replies[1].mine,true);
+  assert.equal(first.replies[1].quotePreview,payload.body);
+  assert.equal(first.replies[1].author,first.topic.author);
+  assert.notEqual(first.replies[0].author,first.topic.author);
+  assert.doesNotMatch(JSON.stringify(first),/alice|example|bob-private|request|member_epoch/);
+  assert.throws(()=>bob("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:1}),{status:403});
+  assert.throws(()=>alice("PUT",other+"/accept",{reply:reply.id}),{status:404});
+  alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:1});
+  const list = (query:string) => alice<ForumPage>("GET","topics?"+query).topics.map(t=>t.id);
+  assert.deepEqual(list("filter=solved"),[id]);
+  assert.deepEqual(list("filter=open"),[other.slice(7)]);
+  assert.deepEqual(list("q=整答"),[id]);
+  assert.deepEqual(list("q=sqlitE"),[id]);
+  assert.deepEqual(list("q=測"),[]);
+  assert.deepEqual(list("q=%25_"),[id]);
+  assert.deepEqual(list("board=feedback&q=指南"),[]);
+  assert.deepEqual(bob<ForumPage>("GET","topics?filter=mine").topics,[]);
+  const edit = topic+"/replies/"+reply.id;
+  const change = {version:1,body:"new response"};
+  assert.throws(()=>admin("PUT",edit,change),{status:403});
+  assert.throws(()=>bob("PUT",other+"/replies/"+reply.id,change),{status:404});
+  bob("PUT",edit,change);
+  assert.throws(()=>bob("PUT",edit,change),{status:409});
+  for (const data of [{reply:reply.id},{reply:reply.id,topicVersion:1},{reply:reply.id,topicVersion:1,replyVersion:1}])
+    assert.throws(()=>alice("PUT",topic+"/accept",data),{status:409});
+  const changed = alice<ForumDetail>("GET",topic);
+  assert.equal(changed.topic.accepted,null);
+  assert.equal(changed.replies[0].version,2);
+  assert.equal(changed.replies[1].quotePreview,change.body);
+  assert.deepEqual(list("q=整答"),[]);
+  assert.deepEqual(list("q=response"),[id]);
+  assert.throws(()=>bob("PUT",topic,{...change,title:"spoof"}),{status:403});
+  alice("PUT",topic,{...change,title:"Another title"});
+  assert.throws(()=>alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:2}),{status:409});
+  alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:2,replyVersion:2});
+  assert.throws(()=>alice("PUT",topic+"/accept",{reply:null,topicVersion:1}),{status:409});
+  alice("PUT",topic+"/accept",{reply:null,topicVersion:2});
+  assert.deepEqual(list("q=测试"),[]);
+  assert.deepEqual(list("q=another"),[id]);
+  db.exec("UPDATE members SET status='left' WHERE user_id='alice@example.org'");
+  assert.throws(()=>alice("GET",topic),{status:404});
+  assert.equal(bob<ForumDetail>("GET",topic).topic.author,"");
+  db.exec("UPDATE members SET status='active',member_epoch=2 WHERE user_id='alice@example.org'");
+  assert.equal(alice<ForumDetail>("GET",topic).topic.mine,false);
+  assert.throws(()=>alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:1}),{status:403});
+  assert.throws(()=>alice("PUT",topic,{...change,version:2,title:"new tenure"}),{status:403});
+  const rejoin = alice("POST","topics",forumTopic);
+  assert.notEqual(alice<ForumDetail>("GET","topics/"+rejoin.id).topic.author,first.topic.author);
+});
+
+test("forum bounds writes and uses stable activity and reply cursors, including same-time posts", t => {
+  t.mock.timers.enable({apis:["Date"],now:1700000000000});
+  const {alice} = forumFixture();
+  assert.throws(()=>alice("POST","topics",{...forumTopic,title:"x".repeat(121)}),{status:400});
+  assert.throws(()=>alice("POST","topics",{...forumTopic,body:" "}),{status:400});
+  assert.throws(()=>alice("POST","topics",{...forumTopic,requestId:1}),{status:400});
+  assert.throws(()=>alice("GET","topics?cursor=bad"),{status:400});
+  const ids = [];
+  for (let i=0;i<32;i++) {
+    const create = () => alice("POST","topics",{...forumTopic,requestId:"request-"+i});
+    if (i && i%12===0) {
+      assert.throws(create,{status:429});
+      t.mock.timers.tick(60_000);
+    }
+    ids.push(create().id);
+  }
+  const first = alice<ForumPage>("GET","topics");
+  assert.equal(first.topics.length,30);
+  const last = alice<ForumPage>("GET","topics?cursor="+first.next);
+  assert.equal(last.next,null);
+  assert.deepEqual(new Set([...first.topics,...last.topics].map(t=>t.id)),new Set(ids));
+  const topic = "topics/"+ids[0];
+  assert.throws(()=>alice("GET",topic+"?cursor=-1"),{status:400});
+  for (let i=0;i<31;i++) {
+    if (i%12===0) t.mock.timers.tick(60_000);
+    alice("POST",topic+"/replies",{requestId:"reply-id-"+i,body:String(i)});
+  }
+  const start = alice<ForumDetail>("GET",topic);
+  assert.equal(start.replies.length,30);
+  const end = alice<ForumDetail>("GET",topic+"?cursor="+start.next);
+  assert.equal(end.next,null);
+  assert.deepEqual(end.replies.map(r=>r.body),["30"]);
+  assert.equal(alice<ForumPage>("GET","topics").topics[0].id,ids[0]);
+});
+
 test("local catalog contains configured model names only at approved local destinations",()=>{
   const baseURL="http://127.0.0.2:8000/v1";
   const env={SELFHOSTED:"1",DEFAULT_LLM_BASE_URL:baseURL,LOCAL_CHAT_MODELS:'[{"name":"Local Chat","id":"m1"}]',
@@ -289,4 +449,12 @@ test("local catalog contains configured model names only at approved local desti
   assert.doesNotMatch(JSON.stringify(catalog),/do-not-share|remote|headers|keys/i);
   assert.deepEqual(localCatalog({...env,ORG_INTERNAL_AI_URLS:""}),{chat:[],services:[]});
   assert.equal(localCatalog({...env,SELFHOSTED:"0"}),undefined);
+});
+
+
+test("forum literal search folds non-ASCII title and reply text",()=>{
+  const {alice,bob}=forumFixture();
+  const {id}=alice("POST","topics",{...forumTopic,title:"ÉTUDE"});
+  bob("POST","topics/"+id+"/replies",{body:"Übung БУКВА",requestId:"unicode-answer"});
+  for(const word of ["étude","ÜBUNG","буква"]) assert.equal(alice<ForumPage>("GET","topics?q="+word).topics[0]?.id,id);
 });
