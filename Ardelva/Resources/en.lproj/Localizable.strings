@@ -211,6 +211,7 @@
 "不用「%@」" = "Don't use \"%@\"";
 "不用跟踪" = "No follow-up needed";
 "不能导入文件夹" = "Folders can't be imported";
+"专为 AI 代理设计的独立索引网页搜索，会返回正文片段。密钥可选。" = "Independent-index web search built for AI agents, returning page snippets. API key optional.";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "丢弃" = "Discard";
 "个人信息" = "Personal info";

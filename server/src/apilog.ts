@@ -59,7 +59,7 @@ export function inferKind(host: string, path: string): ApiKind {
   if (p.endsWith("/rerank") || p.endsWith("/score")) return "rerank";
   if (p.endsWith("/audio/transcriptions")) return "speech";
   if (host.endsWith("push.apple.com")) return "push";
-  if (/tavily|search\.brave|serper|exa\.ai/.test(host)) return p.includes("extract") ? "extract" : "search";
+  if (/tavily|search\.brave|serper|exa\.ai|keenable\.ai/.test(host)) return p.includes("extract") || p.includes("fetch") ? "extract" : "search";
   if (/r\.jina\.ai|firecrawl/.test(host)) return "extract";
   if (/amap\.com|maps\.googleapis|places\.googleapis/.test(host)) return "maps";
   return "other";
@@ -80,7 +80,7 @@ function bodySize(body: BodyInit | null | undefined): number {
 function route(path: string, kind?: string): string {
   // Internal sandbox labels drive usage statistics. Never keep a caller's dynamic prefix.
   if (kind === "sandbox") return path === "/attachment" || path === "/run_python" ? path : "/";
-  const match = /\/(chat\/completions|messages|completions|responses|embeddings|rerank|audio\/transcriptions|audio\/speech|search|extract|mcp)\/?$/i.exec(path);
+  const match = /\/(chat\/completions|messages|completions|responses|embeddings|rerank|audio\/transcriptions|audio\/speech|search(?:\/public)?|extract|mcp)\/?$/i.exec(path);
   return match ? "/" + match[1].toLowerCase() : "/";
 }
 
