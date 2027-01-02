@@ -1030,11 +1030,13 @@ export class UserAgent extends DurableObject<Env> {
           personalRerank:routes.rerank?.personal,historySources:prior?.sources,previousQuestion:prior?.turns.at(-1)?.question}):body;
         const input = prepared ?? await stub.fetch(endpoint("retrieve"), { method:"POST",headers,body:requestBody,signal });
         if(!input.ok)return input;
-        const preparedPayload = await input.json<{sourceRevisions?:[string, number, number?][];mode?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
+        const preparedPayload = await input.json<{sourceRevisions?:[string, number, number?][];mode?:string;answer?:string;text?:string;question:string;version:number;sources?:import("./org/knowledge").Passage[];methods?:string[];partial?:boolean}>();
         const { sourceRevisions, ...payload } = preparedPayload;
         if (analysis && !(synthesis && payload.mode==="document") && JSON.stringify(payload).length>24000) return fail("请先缩小汇总范围",400);
         // 界面显示的来源和交给模型的一致：成员自己的重排会改顺序、去掉无关片段，之后再算一次
-        const sourceRefs = () => [...new Map([...(payload.sources??[]).map(({text,...ref})=>ref),...(prior?.sources??[])]
+        const direct = knowledge && payload.mode==="catalog" ? payload.answer : undefined;
+        const currentRefs = () => (payload.sources??[]).map(({text,...ref})=>ref);
+        const sourceRefs = () => [...new Map([...currentRefs(),...(prior?.sources??[])]
           .map(s=>[s.id,s])).values()];
         let sources = sourceRefs();
         const verify = async () => {
@@ -1054,7 +1056,7 @@ export class UserAgent extends DurableObject<Env> {
           routes.current();
         };
         signal.throwIfAborted();
-        if (knowledge && routes.rerank?.personal && payload.sources && payload.sources.length>1) {
+        if (knowledge && !direct && routes.rerank?.personal && payload.sources && payload.sources.length>1) {
           const batch=payload.sources;
           const service=routes.rerank.item;
           const key=await routes.secret("service."+service.id,true);
@@ -1078,11 +1080,13 @@ export class UserAgent extends DurableObject<Env> {
           await verify();
           sources=sourceRefs();
         }
+        // A fresh author lookup cites only this catalog. Keep the history ACL checks above.
+        const citations = direct ? currentRefs() : sources;
         if (emit) {
           // 企业知识问答：开始生成前再核对一次权限，先把来源（只有标题和位置，不含正文）发给界面，
           // 用户可以边等答案边打开原文。最后的 meta 里是同一份来源。
           if (knowledge) await verify();
-          emit(knowledge ? {phase:"generating",sources} : {phase:"generating"});
+          emit(knowledge ? {phase:"generating",sources:citations} : {phase:"generating"});
           stream=checkedAnswer(signal,verify,delta=>emit({delta}));
         }
         const writing = synthesis && payload.mode==="writing" ? await new Response(body).json<{
@@ -1092,7 +1096,10 @@ export class UserAgent extends DurableObject<Env> {
           !Array.isArray(writing.attachments)||writing.attachments.length>1||
           writing.attachments.some(a=>a?.kind!=="image"||typeof a.fileKey!=="string"||!a.fileKey.startsWith("u/"+this.userId+"/"))))
           return fail("写作内容或附件无效");
-        answer = await withApiSink(personal ? this.apiLog : { record: c => {
+        if (direct) {
+          answer = direct;
+          stream?.push(answer);
+        } else answer = await withApiSink(personal ? this.apiLog : { record: c => {
           if (c.kind !== "llm" || !c.ok) return;
           this.usageQueue.enqueueTeam(orgId, c.inputTokens ?? 0, c.outputTokens ?? 0);
           this.ctx.waitUntil(this.flushUsage());
@@ -1117,7 +1124,7 @@ export class UserAgent extends DurableObject<Env> {
           const previous=historyTurn!.id;
           const turns=[...(prior?.turns??[]),{round:(prior?.turns.at(-1)?.round??0)+1,question:payload.question,answer:answer.slice(0,4000)}];
           const context = sources.length<=80 ? {scope:scopeKey,sources,turns:turns.slice(-12)} : undefined;
-          const result = {answer,previous:context ? previous : undefined,sources,methods:payload.methods ?? [],partial:!!payload.partial};
+          const result = {answer,previous:context ? previous : undefined,sources:citations,methods:payload.methods ?? [],partial:!!payload.partial};
           historyTurn!.state="complete";
           historyTurn!.result=result;
           history!.finish(previous,historyTurn!,context);

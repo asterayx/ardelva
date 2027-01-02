@@ -413,6 +413,7 @@ export const team: Record<string, string> = {
   "部门空间": "Department spaces",
   "文档用途": "Document type",
   // 企业问答的检索方式
+  "作者索引": "Author index",
   "全文检索": "Full-text search",
   "向量检索": "Vector search",
   "向量检索不可用": "Vector search unavailable",
