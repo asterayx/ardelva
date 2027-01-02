@@ -1,0 +1,76 @@
+# PRs exercise isolated test instances. Only new version tags produce artifacts.
+name: VPS container release
+on:
+  pull_request:
+    branches: [demo]
+    paths:
+      - 'server/src/**'
+      - 'server/web/**'
+      - 'server/runtime/**'
+      - 'server/sandbox/**'
+      - 'server/package*.json'
+      - '.github/workflows/vps-release.yml'
+  push:
+    tags: ['vps-v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  release:
+    if: github.event_name == 'pull_request' || (github.event.created && !github.event.deleted)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 85
+    env:
+      TZ: Asia/Shanghai
+      ARDELVA_TEST_RUNTIME: node
+      ARDELVA_IMAGE: ardelva-vps:${{ github.event_name == 'pull_request' && github.sha || github.ref_name }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run vps:build
+      - run: npm run vps:test
+      - run: npm run test:e2e
+      - run: npm run test:im
+      - run: docker build -t "$ARDELVA_IMAGE" -f runtime/node/Dockerfile .
+      - run: bash runtime/node/sandbox/build.sh
+      - name: Test real isolated workers, attachments, OCR and print
+        run: VERIFY_SANDBOX_LIMITS=1 SANDBOX_IMAGE="ardelva-sandbox:${ARDELVA_IMAGE#*:}" node runtime/node/test/sandbox.mjs
+      - name: Exercise Compose and the packaged web client
+        run: |
+          if [[ "${{ matrix.arch }}" == amd64 ]]; then
+            export CHROMIUM_PATH="$(command -v google-chrome)"
+            test -x "$CHROMIUM_PATH"
+          fi
+          VERIFY_SANDBOX_LIMITS=1 node runtime/node/test/container.mjs
+      - name: Verify opt-in dynamic Compose mode
+        run: TEST_SANDBOX=1 node runtime/node/test/container.mjs
+      - run: bash runtime/node/package.sh
+      - run: bash runtime/node/test/install.sh dist/release/*.tar.gz
+      - run: bash runtime/node/sandbox/package.sh
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: ardelva-${{ github.ref_name }}-${{ matrix.arch }}
+          path: server/dist/release/
+          if-no-files-found: error
+          compression-level: 0

@@ -1,4 +1,5 @@
 // The Node build selects its local implementation of this port at bundle time.
+export const runtime = "workerd";
 export { DurableObject } from "cloudflare:workers";
 export function socketPair() { return new WebSocketPair(); }
 export function upgrade(client: WebSocket) {

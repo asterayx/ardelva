@@ -15,6 +15,13 @@ export class Store {
   /// defaultSearchMCP：是否预置免费搜索 MCP（env.DEFAULT_SEARCH_MCP，默认开启）
   constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels; localAI?: LocalAI; plan?: Plan } = {}) {}
 
+  replacePlan(plan:Plan) {
+    this.opts.plan=plan;
+    this.configCache=undefined;
+    this.mergedCache=undefined;
+    this.personalConfig();
+  }
+
   private get searchMCP() { return this.opts.plan?.free ?? (this.opts.defaultSearchMCP !== false); }
 
   init() {

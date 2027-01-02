@@ -1,13 +1,13 @@
 # 企业知识库的分析型表格
 
-本功能默认关闭。首期支持 Linux 私有化、Miniflare 和只读快照。保留个人库和协作表的原有路径与上限。分析数据仍对应一个空间里的 `kind=table` 文档。已有成员、空间、文档授权以及企业模型策略继续由 Org 判定。
+本功能默认关闭。Linux 私有化支持原生 VPS Node 24 和 Miniflare 两个入口，均使用只读快照。保留个人库和协作表的原有路径与上限。分析数据仍对应一个空间里的 `kind=table` 文档。已有成员、空间、文档授权以及企业模型策略继续由 Org 判定。
 
 ~~~mermaid
 flowchart LR
   UI[TeamSheet / Markdown view] --> Org
   Agent[company_search] --> Org
   Org -->|协作表| TeamEngine
-  Org -->|授权后的版本和结构化请求| Binding[Miniflare service binding]
+  Org -->|授权后的版本和结构化请求| Binding[Node 或 Miniflare 内部绑定]
   Binding -->|并发上限 4| Worker[只读子进程]
   Worker --> SQLite[(版本化 SQLite)]
   CLI[管理员 CSV / XLSX] --> Stage[临时库和索引]
@@ -17,9 +17,13 @@ flowchart LR
 
 ## 服务状态
 
-分析查询错误体含 error 和 code。参数或数值错误返回 400，版本冲突返回 409，队列已满返回 429，快照缺失、资源耗尽和绑定失效返回 503，超时返回 504。不要自动重试格式错误的查询。429 可退避重试。503 应检查绑定启用状态、Python、临时磁盘和备份完整性。收到 SIGINT 或 SIGTERM 时，启动器会停止处理排队的查询并终止分析进程组，然后关闭 Miniflare。
+分析查询错误体含 error 和 code。参数或数值错误返回 400，版本冲突返回 409，队列已满返回 429，快照缺失、资源耗尽和绑定失效返回 503，超时返回 504。不要自动重试格式错误的查询。429 可退避重试。503 应检查绑定启用状态、Python、临时磁盘和备份完整性。收到 SIGINT 或 SIGTERM 时，启动器会停止处理排队的查询并终止分析进程组，然后关闭宿主运行时。
 
-## 部署与发布
+## 原生 VPS 部署
+
+按 [VPS 应用安装与导入](../../server/runtime/node/README.md) 启用。原生进程直接通过 Org 绑定使用分析进程池，不需要 Miniflare，也不依赖用户代码沙盒。数据根目录为 `DATA_DIR/node-v1`，容器中是 `/data/node-v1`。构建时将固定的 Python 文件放在 `dist/vps/analytics`，静态站点只服务 `dist/vps/client`。备份及恢复通过 catalog.db 的 ORG 条目找到组织数据库并检查引用。两种入口不共享数据卷。
+
+## Miniflare 部署与发布
 
 在 server 目录执行。需要 Python 3.11+ 和 SQLite 3.37+，使用 Python 标准库。Docker 镜像包含 Python，宿主机安装需自行配置。使用和服务相同的系统账号导入，数据库权限为 0400。为分析任务配置足够的本地临时空间。不要让非管理员写入 state 或 Web 静态目录。将 ardelva.env 的 ANALYTICAL_TABLES 设为 on，使用 Miniflare。下面的示例关闭 Python，同时运行两者请按[本地沙盒配置](../ardelva-knowledge-phase2.md#同时运行-python-和分析表)操作。云端和 Wrangler 不注册此绑定。
 
@@ -91,6 +95,8 @@ node --import tsx selfhost/analytics/export.mjs https://example.org "$org" "$spa
 
 ## 隔离、恢复与升级
 
-Miniflare 内部绑定无公网监听。Node 排队最多 20 个请求，4 个预加载解释器，各自为每次请求 fork。只读连接，进程退出即释放，查询间无结果缓存。墙钟预算 15 秒含排队，子进程 CPU 12 秒，地址空间 256 MiB，单个临时文件限制 512 MiB，响应最多 1 MiB。不是总临时盘配额，生产需用独立卷或系统配额。慢请求只记录耗时。取消信号到达绑定后终止进程组。导入在独立 CLI 执行，建议低优先级运行。并行任务仍共享 CPU 和磁盘。
+原生 Node 和 Miniflare 的分析绑定均无公网监听。Node 排队最多 20 个请求，4 个预加载解释器，各自为每次请求 fork。只读连接，进程退出即释放，查询间无结果缓存。墙钟预算 15 秒含排队，子进程 CPU 12 秒，地址空间 256 MiB，单个临时文件限制 512 MiB，响应最多 1 MiB。不是总临时盘配额，生产需用独立卷或系统配额。慢请求只记录耗时。取消信号到达绑定后终止进程组。导入在独立 CLI 执行，建议低优先级运行。并行任务仍共享 CPU 和磁盘。
 
-backup.sh 和 restore.sh 包含整个 state，并在已启用分析时用 analytics/verify.py 核对 Org 引用、数据库 quick_check、版本和行数。宿主机备份程序也需 Python。升级先备份，在隔离目录恢复演练后再替换。版本 1 使用独立文件，不修改旧协作表 schema。遇到不支持的数据库格式应保留原文件，从带哈希的输入重新构建。恢复时不可只恢复 Durable Objects。备份和离线数据的访问控制与服务器数据相同。
+VPS 在停服后使用应用镜像里的 verify-volume.mjs 以只读方式检查快照。该脚本使用 Node 自带 SQLite，与写入组织库的版本一致。缺失组织数据库、快照文件、版本或行数不匹配都会阻止归档或恢复。恢复先解压到数据卷内临时目录，校验成功后才将整个目录移到 node-v1。升级使用原数据卷和密钥。
+
+Miniflare 的 backup.sh 和 restore.sh 包含整个 state，并在已启用分析时用 analytics/verify.py 核对 Org 引用、数据库 quick_check、版本和行数。宿主机备份程序也需 Python。升级先备份，在隔离目录恢复演练后再替换。版本 1 使用独立文件，不修改旧协作表 schema。遇到不支持的数据库格式应保留原文件，从带哈希的输入重新构建。恢复时不可只恢复 Durable Objects。备份和离线数据的访问控制与服务器数据相同。

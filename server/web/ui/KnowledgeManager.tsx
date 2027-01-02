@@ -5,6 +5,7 @@ import catalog from "../../src/org/knowledgeCatalog.json";
 import { api } from "../lib/api";
 import { lang, t } from "../lib/i18n";
 import { askConfirm, errorText, formatTime, formatSize } from "./common";
+import { OfficialKnowledge, officialLabel, type OfficialAction, type OfficialSource } from "./OfficialKnowledge";
 
 const actions = ["install", "verify", "update", "rollback", "uninstall"] as const;
 type Action = typeof actions[number];
@@ -20,9 +21,12 @@ type Preview = {proof:string; size:number; versions:{
 type Status = {
   credential?: Credential;
   packs: Pack[];
-  job?: { action: Action|"history"|"cleanup"; packs: string[]; state: "running" | "done" | "failed"; reason?: string; started: number };
+  official?: OfficialSource[];
+  job?: { action: Action | OfficialAction | "history" | "cleanup"; source?: string; packs: string[]; state: "running" | "done" | "failed"; reason?: string; started: number };
 };
-function label(action: Action|"history"|"cleanup") {
+function label(action: Action | OfficialAction | "history" | "cleanup") {
+  if (action === "prepare" || action === "publish" || action === "disable" || action === "discard")
+    return officialLabel(action);
   if(action==="history" || action==="cleanup")return t("历史版本清理");
   return { install: t("安装"), verify: t("校验"), update: t("更新知识包"), rollback: t("回滚"), uninstall: t("卸载") }[action];
 }
@@ -32,6 +36,8 @@ function title(id: string) {
 }
 function failure(reason?: string) {
   switch (reason) {
+    case "official-download": return t("官网获取失败，请检查网络、来源地址和图文格式。");
+    case "conversion": return t("图文转换或完整性检查失败，请核对官网版本及转换工具。");
     case "download": return t("下载失败，请检查私有仓库、只读凭据和网络连接。");
     case "missing-release": return t("缺少当前版本的知识包。请配置下载凭据或在服务器的 knowledge 目录放入新版独立包或完整包。");
     case "storage": return t("知识包存储空间或配额不足。请检查数据卷的剩余容量和可用文件数。");
@@ -41,6 +47,69 @@ function failure(reason?: string) {
     case "conflict": return t("已安装版本发生变化，请刷新后重试。");
     default: return t("操作中断，请检查会话、磁盘空间和来源状态。已完成的来源会保留。");
   }
+}
+
+type Usage = {
+  sources:{source:string;assets:number;documents:number;vectors:number;tables:number}[];
+  at:number; cache?:number;
+};
+
+function bytes(n:number) {
+  const unit=n>=2**30?3:n>=2**20?2:n>=1024?1:0;
+  return (n/1024**unit).toLocaleString(undefined,{maximumFractionDigits:2})+" "+["B","KiB","MiB","GiB"][unit];
+}
+
+export function KnowledgeUsage({org}:{org:string}) {
+  const [data,show]=useState<Usage>();
+  const [error,warn]=useState("");
+  const [revision,reload]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const {signal}=controller;
+    warn("");
+    api<Usage>("GET","/o/"+encodeURIComponent(org)+"/knowledge/usage",undefined,{signal,cache:"no-store"})
+      .then(report=>{if(!signal.aborted)show(report);},e=>{if(!signal.aborted)warn(errorText(e));});
+    return ()=>controller.abort();
+  },[org,revision]);
+  const packs=new Map<string,{assets:number;documents:number;vectors:number;tables:number}>();
+  let total=0;
+  for (const s of data?.sources??[]) {
+    const id=catalog.sources.find(x=>x.id===s.source)?.category??s.source;
+    const row=packs.get(id)??{assets:0,documents:0,vectors:0,tables:0};
+    row.assets+=s.assets;
+    row.documents+=s.documents;
+    row.vectors+=s.vectors;
+    row.tables+=s.tables;
+    packs.set(id,row);
+    total+=s.documents+s.vectors+s.tables;
+  }
+  return <section className="ent-index" aria-label={t("知识包空间占用")}>
+    <div className="ent-index-head">
+      <h3>{t("知识包空间占用")}</h3>
+      {data&&<strong>{bytes(total)}</strong>}
+      <button className="btn sm ghost" aria-label={t("刷新空间占用")} onClick={()=>reload(n=>n+1)}><RefreshCw size={15}/></button>
+    </div>
+    {error&&<p role="alert">{error}</p>}
+    {!data&&!error&&<span role="status">{t("加载中…")}</span>}
+    {data&&<>
+      {packs.size===0 && <p className="hint">{t("尚未安装知识包")}</p>}
+      {[...packs].sort(([a],[b])=>a.localeCompare(b)).map(([id,row])=>
+        <div className="row" key={id}>
+          <div className="row-main">
+            <div className="row-title">{title(id) ? `${id} · ${title(id)}` : id}</div>
+            <div className="ent-index-counts">
+              <span>{t("正文")} {bytes(row.documents)}</span>
+              <span>{t("分析表")} {bytes(row.tables)}</span>
+              <span>{t("向量")} {bytes(row.vectors)}</span>
+            </div>
+          </div>
+          <strong>{bytes(row.documents+row.tables+row.vectors)}</strong>
+        </div>)}
+      {data.cache!==undefined&&<div className="ent-index-counts">{t("服务器共享安装缓存（另计）")} <b>{bytes(data.cache)}</b></div>}
+      <small>{t("按已安装版本统计正文、分析表和向量，不含附件、历史版本和数据库开销。数据缓存一分钟。")}</small>
+      <small>{t("最近更新")} {new Date(data.at).toLocaleString()}</small>
+    </>}
+  </section>;
 }
 
 export function KnowledgeManager({ org }: { org: string }) {
@@ -133,18 +202,35 @@ export function KnowledgeManager({ org }: { org: string }) {
     } finally { setBusy(false); }
   };
 
+  const runOfficial = async (action: OfficialAction, body: Record<string, unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await api("POST", path, { action, ...body });
+      await load();
+    } catch (e) {
+      await load();
+      setError(errorText(e));
+    } finally { setBusy(false); }
+  };
   return <section className="km" aria-label={t("知识包管理")}>
     <div className="km-head">
-      <strong>{t("离线知识包")}</strong>
+      <strong>{t("知识包管理")}</strong>
       <button className="btn ghost sm" disabled={busy} onClick={() => void load()}><RefreshCw size={14}/>{t("刷新")}</button>
     </div>
-    <p className="hint">{t("校验检查已装版本的离线文件，未安装时检查可用版本。NASA 与 Azure 单独授权和维护。")}</p>
-    {job && <p role="status" className={job.state === "failed" ? "error-text" : "hint"}>
-      {formatTime(job.started)} · {label(job.action)} {job.packs.join(", ")} · {running ? t("处理中…") :
-        job.state === "done" ? t("已完成") : failure(job.reason)}
-    </p>}
-    {error && <p role="alert" className="error-text">{error}</p>}
     {!data && !error && <p role="status">{t("正在载入…")}</p>}
+      {job && <p role="status" className={job.state === "failed" ? "error-text" : "hint"}>
+        {formatTime(job.started)} · {label(job.action)} {job.source || job.packs.join(", ")} · {running ? t("处理中…") :
+          job.state === "done" ? t("已完成") : failure(job.reason)}
+      </p>}
+    {error && <p role="alert" className="error-text">{error}</p>}
+    {!!data?.official?.length && <>
+      <h3>{t("官网图文扩展")} · 07 {title("07")}</h3>
+      <p className="hint">{t("独立于离线包。下载后仅管理员可审阅，确认安装后成员才能访问。")}</p>
+      {data.official.map(item => <OfficialKnowledge key={org + item.revision} item={item} path={path} locked={locked} run={runOfficial}/>)}
+    </>}
+    <h3>{t("离线知识包")}</h3>
+    <p className="hint">{t("校验检查已装版本的离线文件，未安装时检查可用版本。NASA 与 Azure 单独授权和维护。")}</p>
     {data?.credential && <KnowledgeCredentials value={data.credential} path={path} locked={locked}
       setBusy={setBusy} reload={load}/>}
     {data && <>

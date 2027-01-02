@@ -3,7 +3,8 @@ import { chatPreviewEnabled, chatPreviewKey } from "../lib/voice";
 import { DemoTokens } from "./DemoTokens";
 import { SharePanel } from "./LinkSharing";
 import { BlogPublishPanel } from "./BlogSite";
-import { Activity, useEffect, useState, type ReactNode } from "react";
+import { Server } from "lucide-react";
+import { Activity, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { navigate, useLocationProperty } from "wouter/use-browser-location";
 import { Bot, Boxes, CalendarDays, Mail, Network, Palette, Plug, Share2, SwatchBook, UserRound, Wrench, Building2, ChevronRight, Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
@@ -34,20 +35,26 @@ import { Toggle, TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
-const tabs = [
+const allTabs = [
   ["appearance", t("外观"), Palette], ["account", t("账号"), UserRound],
   ["org", t("组织"), Building2], ["sharing", t("我的分享"), Share2],
   ["calendar", t("日历"), CalendarDays], ["mail", t("邮件"), Mail],
   ["brand", t("品牌"), SwatchBook], ["assistant", t("助理"), Bot],
   ["providers", t("模型服务商"), Boxes], ["services", t("外部服务"), Plug],
   ["tools", t("自定义工具"), Wrench], ["mcp", "MCP", Network],
+  ["server", t("服务器管理"), Server],
 ] as const;
 
 const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
 
-type SettingsProps = { adminOrg?: string; menu: ReactNode; onLogout: () => void };
+const ServerPanel = lazy(() => import("./ServerPanel").then(m => ({default:m.ServerPanel})));
 
-export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
+export type SettingsAccess = Pick<NonNullable<Me["capabilities"]>, "serverAdmin" | "telemetry">;
+type SettingsProps = { access?: SettingsAccess; adminOrg?: string; menu: ReactNode; onLogout: () => void };
+
+export function SettingsPage({ menu, onLogout, adminOrg, access }: SettingsProps) {
+  const admin = access?.serverAdmin === true;
+  const tabs=allTabs.filter(([id])=>id!=="server"||admin);
   const rawHash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
     (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
   const hash = rawHash === "shares" ? "sharing" : rawHash;
@@ -60,6 +67,7 @@ export function SettingsPage({ menu, onLogout, adminOrg }: SettingsProps) {
 
   function content(id: typeof active) {
     switch (id) {
+      case "server": return admin && active===id ? <Suspense fallback={null}><ServerPanel telemetry={access?.telemetry}/></Suspense> : null;
       case "appearance": return <AppearanceSection />;
       case "account": return active === id ? <AccountSection onLogout={onLogout} /> : null;
       case "org": return <>

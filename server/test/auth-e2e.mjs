@@ -1,8 +1,7 @@
 // 登录与按用户同步的端到端测试：本地 wrangler dev + 模拟的 OIDC 身份服务器（行为与 Logto 一致：ES384 签名的 ID Token）
 // 用法：node test/auth-e2e.mjs
 import http from "node:http";
-import { spawn } from "node:child_process";
-import { testWorkspace } from "./workspace.mjs";
+import { testWorkspace, spawnTestServer } from "./workspace.mjs";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
@@ -171,13 +170,14 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: "http://1
 async function main() {
   await new Promise((r) => idp.listen(IDP_PORT, r));
   const cwd = testWorkspace([
+    ...(process.env.ARDELVA_TEST_RUNTIME === "node" ? ["DEFAULT_LLM_BASE_URL=https://models.example.test/v1"] : []),
     `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
     ...(demo?["ORG_INTERNAL_AI_URLS=http://127.0.0.1:18953/v1","DEMO_SSO=on","DEMO_PERSONAL_SYNC_DOMAINS=ardelva.com","ALLOW_PUBLIC_LINKS=1","ALLOW_PRIVATE_HOSTS=127.0.0.1","ORG_SINGLE=on","ORG_SERVICE_MODE=separate","ORG_CREATE=allowlist","ORG_CREATORS=tester","PERSONAL_STORAGE=sync"]:[]),
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");
   let out = "";
-  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const dev = spawnTestServer(cwd, WORKER_PORT);
   dev.stdout.on("data", (d) => (out += d));
   dev.stderr.on("data", (d) => (out += d));
   try {
@@ -222,6 +222,11 @@ async function main() {
     assert.ok(!web.jar.ardelva_oidc, "登录状态 cookie 应清除");
     const me = await (await web.api("GET", "/me")).json();
     assert.equal(me.userId, "lt-alice01");
+    assert.equal(me.runtime, process.env.ARDELVA_TEST_RUNTIME === "node" ? "node" : "workerd");
+    assert.equal(me.capabilities.serverAdmin, false);
+    assert.equal(me.capabilities.telemetry, false);
+    assert.equal(me.capabilities.dynamicSSO, false);
+    assert.equal((await web.api("GET", "/server")).status, 403);
     assert.equal(me.email, "alice@example.com");
     log("web login ok", me.userId);
 

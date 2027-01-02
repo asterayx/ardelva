@@ -1,4 +1,4 @@
-import { testWorkspace } from "../workspace.mjs";
+import { testWorkspace, spawnTestServer } from "../workspace.mjs";
 // 测试用的「假 App」：顶替 iOS / Mac App 里装内置网页的那一层（Ardelva/Design/Markdown/WebEmbed.swift）。
 // - 从构建产物目录（Ardelva/Resources/WebEmbed）提供网页文件，和 App 的 ardelva-embed:// 一样只有本机文件
 // - 网页 → App 的消息（webkit.messageHandlers.ardelva.postMessage）记在 messages 里
@@ -154,7 +154,7 @@ export async function startDevServer(port, token = "embed-test-token", extraUser
   if (built && !existsSync(join(SERVER_DIR, "dist/client/index.html"))) throw new Error("TEST_SERVER=built 需要先 npm run build");
   const cwd = testWorkspace(settings + `AUTH_TOKENS=${JSON.stringify({ ...extraUsers, [token]: "tester" })}\nMASTER_KEY=local-master-key\nDEFAULT_LLM_BASE_URL=\nDEFAULT_SEARCH_MCP=${defaultSearch ? "on" : "off"}\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`, { built });
   let out = "";
-  const p = spawn("npx", ["vite", ...(built ? ["preview"] : []), "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const p = process.env.ARDELVA_TEST_RUNTIME === "node" ? spawnTestServer(cwd,port) : spawn("npx", ["vite", ...(built ? ["preview"] : []), "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, env:{...process.env,ARDELVA_TEST_NO_INSPECTOR:"1"}, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
   const base = `http://127.0.0.1:${port}`;
