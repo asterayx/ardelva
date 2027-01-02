@@ -40,8 +40,8 @@ export function forumAPI(org: string) {
     addBoard: (name: string) => api<ForumSettings>("POST", path + "/boards", {name}),
     list: (query: ForumQuery, cursor: string, signal: AbortSignal) =>
       api<ForumPage>("GET", path + "/topics" + forumSearch(query,cursor), undefined, {signal}),
-    detail: (id: string, cursor: string, signal: AbortSignal) =>
-      api<ForumDetail>("GET", topic(id) + forumSearch(undefined,cursor), undefined, {signal}),
+    detail: (id: string, cursor: string, signal: AbortSignal, focus:string|null) =>
+      api<ForumDetail>("GET", topic(id) + (focus && !cursor ? "?reply="+encodeURIComponent(focus) : forumSearch(undefined,cursor)), undefined, {signal}),
     org,
     withdrawals:(cursor:string,signal:AbortSignal)=>api<{
       items:({key:string;label:string} & ({feature:true}|({feature:false}&Target)))[];next:string|null;
@@ -70,8 +70,8 @@ export function forumAPI(org: string) {
       api<Saved>("POST", path + "/topics", {board,title,body,requestId,reference}),
     reply: (id: string, body: string, requestId: string, quote?: string, reference?:string) =>
       api<Saved>("POST", topic(id) + "/replies", {body,quote,requestId,reference}),
-    accept: (id: string, reply: string | null) =>
-      api<Changed>("PUT", topic(id) + "/accept", {reply}),
+    accept: (id: string, topicVersion:number, reply: string | null, replyVersion:number) =>
+      api<Changed>("PUT", topic(id) + "/accept", {reply,topicVersion,replyVersion}),
     editTopic: (id: string, version: number, title: string, body: string) =>
       api<Changed>("PUT", topic(id), {title,body,version}),
     editReply: (id: string, reply: string, version: number, body: string) =>

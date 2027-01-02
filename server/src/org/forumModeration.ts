@@ -11,10 +11,26 @@ type Target = {
   hidden: number; version: number; caseId: string|null;
 };
 type Notice = Omit<ForumNotice,"read"> & { seen:number };
-type Case = Omit<ForumCase,"hidden"|"canReview"> & { hidden:number; canReview:number; seq:number };
+type Case = Omit<ForumCase,"hidden"|"canReview"|"reasons"> & { hidden:number; canReview:number; seq:number; reasons:string };
 
 export function initModeration(db: SqlStorage) {
-  if (db.exec("SELECT 1 FROM kv WHERE key='forum.moderation'").toArray().length) return;
+  const current = db.exec<{value:string}>("SELECT value FROM kv WHERE key='forum.moderation'").toArray()[0]?.value;
+  if (current === "2") return;
+  if (current) {
+    db.exec("ALTER TABLE forum_reports ADD COLUMN reason TEXT");
+    // A v1 case kept only the first reason, overwritten on hide. Preserve
+    // that one reason where available without inventing additional ones.
+    db.exec(`UPDATE forum_reports SET reason=(SELECT reason FROM forum_cases c WHERE c.id=case_id AND c.hidden=0)
+      WHERE rowid IN (SELECT MIN(rowid) FROM forum_reports GROUP BY case_id)`);
+  } else createModeration(db);
+  db.exec(`CREATE INDEX forum_inbox ON forum_replies(created,id) WHERE hidden=0;
+    CREATE INDEX forum_review_inbox ON forum_reviews(recipient,created,id);
+    CREATE INDEX forum_quote_seq ON forum_replies(quote,seq) WHERE hidden=0;
+    CREATE INDEX forum_active_mutes ON forum_mutes(board,until);`);
+  db.exec("INSERT OR REPLACE INTO kv(key,value) VALUES('forum.moderation','2')");
+}
+
+function createModeration(db: SqlStorage) {
   // Migrated together with the marker in the caller's synchronous transaction.
   db.exec("ALTER TABLE forum_topics ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
   db.exec("ALTER TABLE forum_topics ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
@@ -29,14 +45,13 @@ export function initModeration(db: SqlStorage) {
     CREATE TABLE forum_cases(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,board TEXT,topic TEXT,
       reply TEXT,post TEXT UNIQUE,hidden INTEGER,reason TEXT,created INTEGER);
     CREATE INDEX forum_pending ON forum_cases(board,seq);
-    CREATE TABLE forum_reports(case_id TEXT, reporter TEXT, PRIMARY KEY(case_id,reporter));
+    CREATE TABLE forum_reports(case_id TEXT, reporter TEXT, reason TEXT, PRIMARY KEY(case_id,reporter));
     CREATE TABLE forum_reviews(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,recipient TEXT,
       topic TEXT,reply TEXT,created INTEGER);
     CREATE INDEX forum_reviews_recipient ON forum_reviews(recipient,seq);
     CREATE TABLE forum_follows(author TEXT, topic TEXT, since INTEGER, PRIMARY KEY(author,topic));
     CREATE TABLE forum_reads(author TEXT, notice TEXT, PRIMARY KEY(author,notice));
     CREATE TABLE forum_seen(author TEXT PRIMARY KEY, replies INTEGER, reviews INTEGER);`);
-  db.exec("INSERT INTO kv(key,value) VALUES('forum.moderation','1')");
 }
 
 // The caller supplies the organization-local, tenure-bound public author ID.
@@ -51,19 +66,18 @@ export class ForumModeration {
     private audit: (action: string, target: string, detail: string) => void,
   ) {}
 
-  boards(): ForumBoard[] {
+  boards(board?: string): ForumBoard[] {
     const rows = this.db.exec<{id:string;name:string;moderate:number;mutedUntil:number}>(`
       SELECT b.id,b.name,m.author IS NOT NULL AS moderate,COALESCE(s.until,0) AS mutedUntil
       FROM forum_boards b LEFT JOIN forum_moderators m ON m.board=b.id AND m.author=?
-      LEFT JOIN forum_mutes s ON s.board=b.id AND s.uid=? AND s.until>? ORDER BY b.rowid`,
-      this.author,this.actor,Date.now()).toArray();
-    return rows.map(row=>({...row,moderate: !this.readOnly && (this.admin || !!row.moderate)}));
+      LEFT JOIN forum_mutes s ON s.board=b.id AND s.uid=? AND s.until>?
+      ${board == null ? "" : "WHERE b.id=?"} ORDER BY b.rowid`,
+      this.author,this.actor,Date.now(),...(board == null ? [] : [board])).toArray();
+    return rows.map(row=>({...row,moderate: !this.readOnly && (this.admin || (!!row.moderate && !row.mutedUntil))}));
   }
 
   requireModerator(board: string) {
-    check(!this.readOnly && (this.admin || this.db.exec(
-      "SELECT 1 FROM forum_moderators WHERE board=? AND author=?",board,this.author).toArray().length),
-      "需要该版块的管理权限",403);
+    check(this.boards(board)[0]?.moderate, "需要该版块的管理权限",403);
   }
 
   requirePosting(board: string, locked = 0) {
@@ -84,11 +98,11 @@ export class ForumModeration {
     check(this.admin);
     const author = short(data.author, 10);
     check(typeof data.enabled === "boolean", "无效的版主设置",400);
-    if (data.enabled) {
-      check(!isAdmin(this.member(author).role),"组织管理员已有版块管理权限",409);
-      this.db.exec("INSERT OR IGNORE INTO forum_moderators(board,author) VALUES(?,?)",board,author);
-    } else this.db.exec("DELETE FROM forum_moderators WHERE board=? AND author=?",board,author);
-    this.audit(data.enabled ? "forum.moderator.add" : "forum.moderator.remove",board,author);
+    if (data.enabled) check(!isAdmin(this.member(author).role),"组织管理员已有版块管理权限",409);
+    const changed = this.db.exec(data.enabled
+      ? "INSERT OR IGNORE INTO forum_moderators(board,author) VALUES(?,?) RETURNING 1"
+      : "DELETE FROM forum_moderators WHERE board=? AND author=? RETURNING 1",board,author).toArray().length;
+    if (changed) this.audit(data.enabled ? "forum.moderator.add" : "forum.moderator.remove",board,author);
     return {ok:true};
   }
 
@@ -97,17 +111,27 @@ export class ForumModeration {
     const author = short(data.author,10), minutes = data.minutes, reason = reasonOf(data);
     check(typeof minutes === "number" && Number.isInteger(minutes) && minutes >= 0 && minutes <= 43200, "禁言时长无效",400);
     if (minutes === 0) {
-      check(!this.db.exec("SELECT 1 FROM forum_mutes WHERE board=? AND author=? AND uid=?",
-        board,author,this.actor).toArray().length);
-      this.db.exec("DELETE FROM forum_mutes WHERE board=? AND author=?",board,author);
+      // A moderator may use the code recorded on the sanction or the
+      // current active membership's public code. Do not link them in output.
+      const mute = this.db.exec<{uid:string}>(`SELECT s.uid FROM forum_mutes s
+        WHERE s.board=? AND s.until>? AND (s.author=? OR s.uid=(
+          SELECT a.uid FROM forum_authors a JOIN members m ON m.user_id=a.uid
+          WHERE a.id=? AND m.member_epoch=a.epoch AND m.status='active'))`,
+        board,Date.now(),author,author).toArray()[0];
+      check(mute,"没有有效的禁言记录",404);
+      check(mute.uid!==this.actor);
+      this.db.exec("DELETE FROM forum_mutes WHERE board=? AND uid=?",board,mute.uid);
     } else {
       const target = this.member(author);
       check(this.actor !== target.uid && !isAdmin(target.role));
       if (!this.admin) check(!this.db.exec("SELECT 1 FROM forum_moderators WHERE board=? AND author=?",
         board,author).toArray().length);
       // Unlike positive grants, a sanction survives leaving and rejoining.
-      this.db.exec("INSERT OR REPLACE INTO forum_mutes(board,uid,author,until) VALUES(?,?,?,?)",
-        board,target.uid,author,Date.now()+minutes*60_000);
+      const changed = this.db.exec(`INSERT INTO forum_mutes(board,uid,author,until) VALUES(?,?,?,?)
+        ON CONFLICT(board,uid) DO UPDATE SET author=excluded.author,until=excluded.until
+        WHERE forum_mutes.until<>excluded.until RETURNING 1`,
+        board,target.uid,author,Date.now()+minutes*60_000).toArray().length;
+      if (!changed) return {ok:true};
     }
     this.audit(minutes ? "forum.mute" : "forum.unmute",board,author+" · "+minutes+" · "+reason);
     return {ok:true};
@@ -128,12 +152,15 @@ export class ForumModeration {
   report(data: Form) {
     const target = this.target(data), reason = reasonOf(data);
     check(!target.hidden,"主题或回复不存在",404);
+    if (data.version!=null) check(target.version===data.version,"内容已更新，请刷新后重试",409);
     check(!this.db.exec("SELECT 1 FROM forum_authors WHERE id=? AND uid=?",target.author,this.actor).toArray().length);
     const id = target.caseId ?? randomId("case-");
     if (!target.caseId)
       this.db.exec(`INSERT INTO forum_cases(id,board,topic,reply,post,hidden,reason,created) VALUES(?,?,?,?,?,0,?,?)`,
         id,target.board,target.topic,target.reply,target.reply ?? target.topic,reason,Date.now());
-    this.db.exec("INSERT OR IGNORE INTO forum_reports(case_id,reporter) VALUES(?,?)",id,this.author);
+    const added = this.db.exec(`INSERT OR IGNORE INTO forum_reports(case_id,reporter,reason)
+      VALUES(?,?,?) RETURNING 1`,id,this.author,reason).toArray().length;
+    if (added) this.audit("forum.report",id,target.board);
     return {ok:true};
   }
 
@@ -148,6 +175,8 @@ export class ForumModeration {
       SELECT author,until FROM forum_mutes WHERE board=? AND until>? ORDER BY until`,board,Date.now()).toArray();
     const rows = this.db.exec<Case>(`
       SELECT c.seq,c.id,c.topic,c.reply,t.title,c.reason,c.created,c.hidden,
+        (SELECT COUNT(*) FROM forum_reports f WHERE f.case_id=c.id) reportCount,
+        (SELECT json_group_array(f.reason) FROM forum_reports f WHERE f.case_id=c.id AND f.reason IS NOT NULL) reasons,
         COALESCE(r.body,t.body) body,COALESCE(r.version,t.version) version,
         CASE WHEN m.user_id IS NULL THEN '' ELSE a.id END author,
         a.uid<>? AND NOT EXISTS(SELECT 1 FROM forum_reports f JOIN forum_authors x ON x.id=f.reporter
@@ -158,7 +187,9 @@ export class ForumModeration {
       LEFT JOIN members m ON m.user_id=a.uid AND m.member_epoch=a.epoch AND m.status='active'
       WHERE c.board=? AND c.seq>? AND (c.reply IS NULL OR (r.id IS NOT NULL AND t.hidden=0))
       ORDER BY c.seq LIMIT ${PAGE + 1}`,this.actor,this.actor,board,Number(cursor)).toArray();
-    const cases = rows.slice(0,PAGE).map(({seq,hidden,canReview,...row})=>({...row,hidden:!!hidden,canReview:!!canReview}));
+    const cases = rows.slice(0,PAGE).map(({seq,hidden,canReview,reasons,...row})=>({
+      ...row,hidden:!!hidden,canReview:!!canReview,reasons:JSON.parse(reasons) as string[],
+    }));
     return {moderators,mutes,cases,next:rows.length>PAGE ? String(rows[PAGE-1].seq) : null};
   }
 
@@ -167,7 +198,8 @@ export class ForumModeration {
     this.requireModerator(target.board);
     const {topic,reply,caseId} = target, post = reply ?? topic, action = data.action, reason = reasonOf(data);
     if (data.caseId != null) check(caseId === data.caseId,"审核项已更新，请刷新后重试",409);
-    if (data.version != null) check(target.version === data.version,"内容已更新，请刷新后重试",409);
+    check(Number.isSafeInteger(data.version),"需要内容版本号",400);
+    check(target.version === data.version,"内容已更新，请刷新后重试",409);
     const topicAction = action === "lock" || action === "unlock" || action === "pin" || action === "unpin";
     if (!topicAction || caseId) {
       // Compare account identities internally, so a new membership cannot
@@ -178,9 +210,11 @@ export class ForumModeration {
     }
     if (topicAction) {
       check(!reply && !target.hidden, "请选择可见主题",400);
-      if (action === "lock" || action === "unlock")
-        this.db.exec("UPDATE forum_topics SET locked=? WHERE id=?",Number(action==="lock"),topic);
-      else this.db.exec("UPDATE forum_topics SET pinned=? WHERE id=?",Number(action==="pin"),topic);
+      const field = action==="lock" || action==="unlock" ? "locked" : "pinned";
+      const value = Number(action==="lock" || action==="pin");
+      const changed = this.db.exec(`UPDATE forum_topics SET ${field}=? WHERE id=? AND ${field}<>? RETURNING 1`,
+        value,topic,value).toArray().length;
+      if (!changed) return {ok:true};
     } else {
       if (action === "hide") {
         check(!target.hidden,"内容已隐藏",409);
@@ -188,8 +222,12 @@ export class ForumModeration {
           this.db.exec("UPDATE forum_replies SET hidden=1 WHERE id=?",reply);
           this.db.exec("UPDATE forum_topics SET accepted=NULL WHERE id=? AND accepted=?",topic,reply);
         } else this.db.exec("UPDATE forum_topics SET hidden=1 WHERE id=?",topic);
-        if (caseId) this.db.exec("UPDATE forum_cases SET hidden=1,reason=?,created=? WHERE id=?",reason,Date.now(),caseId);
-        else this.db.exec(`INSERT INTO forum_cases(id,board,topic,reply,post,hidden,reason,created) VALUES(?,?,?,?,?,1,?,?)`,
+        if (caseId) {
+          this.db.exec("UPDATE forum_cases SET hidden=1,reason=?,created=? WHERE id=?",reason,Date.now(),caseId);
+          // A takedown acknowledgement must not lead back to hidden content.
+          this.db.exec(`INSERT INTO forum_reviews(id,recipient,created)
+            SELECT 'v-'||lower(hex(randomblob(16))),reporter,? FROM forum_reports WHERE case_id=?`,Date.now(),caseId);
+        } else this.db.exec(`INSERT INTO forum_cases(id,board,topic,reply,post,hidden,reason,created) VALUES(?,?,?,?,?,1,?,?)`,
           randomId("case-"),target.board,topic,reply,post,reason,Date.now());
       } else {
         check(action === "dismiss" || action === "restore","无效的审核操作",400);
@@ -223,11 +261,30 @@ export class ForumModeration {
     const key = cursor && /^(\d{1,15}):([rv]-[a-z0-9]{20,32})$/.exec(cursor);
     check(!cursor || key,"无效的分页参数",400);
     if (!this.author) return {items:[],unread:0,next:null};
-    const rows = this.db.exec<Notice>(notices + ` SELECT * FROM notices
-      ${key ? "WHERE (created,id)<(?,?)" : ""} ORDER BY created DESC,id DESC LIMIT ${PAGE + 1}`,
-      this.author,...(key ? [Number(key[1]),key[2]] : [])).toArray();
-    const unread = this.db.exec<{n:number}>(notices+" SELECT COUNT(*) n FROM notices WHERE seen=0",this.author).one().n;
-    const items = rows.slice(0,PAGE).map(({seen,...row})=>({...row,read:!!seen}));
+    const since = this.db.exec<{replies:number;reviews:number}>(
+      "SELECT replies,reviews FROM forum_seen WHERE author=?",this.author).toArray()[0];
+    const cutoff = key ? [Number(key[1]),key[2]] : [];
+    const history: string[] = [];
+    if (since?.replies) history.push(oldPage(replyNotices("r.seq<=v.replies","INDEXED BY forum_inbox"),"r",!!key));
+    if (since?.reviews) history.push(oldPage(reviewNotices("z.seq<=v.reviews","INDEXED BY forum_review_inbox"),"z",!!key));
+    // Materialize only the tail above the last mark-all-read watermarks.
+    // Page and count share that result. Older rows contribute at most one
+    // indexed page per source, and are never visited to compute the count.
+    const result = this.db.exec<Notice & {unread:number}>(`${viewer}, ${incoming},
+      recent AS MATERIALIZED (
+        ${replyNotices("r.id IN (SELECT id FROM incoming)")}
+        UNION ALL ${reviewNotices("z.seq>(SELECT reviews FROM viewer)")}
+      ), page AS (
+        SELECT * FROM recent ${key ? "WHERE (created,id)<(?,?)" : ""}
+        ${history.map(q=>"UNION ALL "+q).join(" ")}
+        ORDER BY created DESC,id DESC LIMIT ${PAGE+1}
+      )
+      SELECT count.unread,page.* FROM (SELECT COUNT(*) unread FROM recent WHERE seen=0) count
+        LEFT JOIN page ON 1 ORDER BY page.created DESC,page.id DESC`,
+      this.author,since?.replies ?? 0,since?.reviews ?? 0,...cutoff,...history.flatMap(()=>cutoff)).toArray();
+    const unread = result[0].unread;
+    const rows = result[0].id ? result : [];
+    const items = rows.slice(0,PAGE).map(({seen,unread,...row})=>({...row,read:!!seen}));
     const last = rows[PAGE-1];
     return {items,unread,next:rows.length > PAGE ? last.created+":"+last.id : null};
   }
@@ -241,36 +298,51 @@ export class ForumModeration {
       }
     } else {
       const id = short(data.id,64);
-      check(this.author && this.db.exec(notices+" SELECT 1 FROM notices WHERE id=?",this.author,id).toArray().length,
-        "通知不存在",404);
+      const one = id.startsWith("r-") ? replyNotices("r.id=?") : reviewNotices("z.id=?");
+      check(this.author && this.db.exec(viewer+" "+one,this.author,0,0,id).toArray().length, "通知不存在",404);
       this.db.exec("INSERT OR IGNORE INTO forum_reads(author,notice) VALUES(?,?)",this.author,id);
     }
     return {ok:true};
   }
 }
 
-// Derive notifications from visible posts at read time. This avoids both
-// per-follower writes and stale content after a hide, unfollow or rejoin.
-// UNION de-duplicates a quote that also qualifies as a reply or a follow.
-const notices = `WITH viewer AS (SELECT ? AS me), incoming(id) AS (
-    SELECT r.id FROM viewer v JOIN forum_topics t ON t.author=v.me
-      JOIN forum_replies r ON r.topic=t.id WHERE t.hidden=0
-    UNION SELECT r.id FROM viewer v JOIN forum_replies q ON q.author=v.me
-      JOIN forum_replies r ON r.quote=q.id AND r.topic=q.topic WHERE q.hidden=0
-    UNION SELECT r.id FROM viewer v JOIN forum_follows f ON f.author=v.me
-      JOIN forum_replies r ON r.topic=f.topic AND r.seq>f.since
-  ), notices AS (
-    SELECT r.id,t.id topic,t.title,r.id reply,r.created,
-      CASE WHEN q.author=v.me THEN 'quote' WHEN t.author=v.me THEN 'reply' ELSE 'following' END kind,
-      (r.seq<=COALESCE(s.replies,0) OR x.notice IS NOT NULL) seen
-    FROM incoming i JOIN forum_replies r ON r.id=i.id JOIN forum_topics t ON t.id=r.topic CROSS JOIN viewer v
+// Select only the current membership's posts, visible quotes and subscriptions.
+// The IN lookup de-duplicates replies that qualify through several paths.
+const viewer = "WITH viewer AS (SELECT ? me,? replies,? reviews)";
+const incoming = `incoming(id) AS (
+  SELECT r.id FROM viewer v CROSS JOIN forum_topics t INDEXED BY forum_mine ON t.author=v.me
+    CROSS JOIN forum_replies r INDEXED BY forum_thread ON r.topic=t.id AND r.seq>v.replies WHERE t.hidden=0 AND r.hidden=0
+  UNION ALL SELECT r.id FROM viewer v CROSS JOIN forum_replies q INDEXED BY forum_answers ON q.author=v.me
+    CROSS JOIN forum_replies r INDEXED BY forum_quote_seq ON r.quote=q.id AND r.topic=q.topic AND r.seq>v.replies WHERE q.hidden=0 AND r.hidden=0
+  UNION ALL SELECT r.id FROM viewer v JOIN forum_follows f ON f.author=v.me
+    JOIN forum_replies r ON r.topic=f.topic AND r.seq>MAX(f.since,v.replies) WHERE r.hidden=0
+)`;
+
+// Use the same current-visibility check for recent, archived and individual
+// notifications. A notice ID alone never grants access to its subject.
+function replyNotices(filter: string, index = "") {
+  return `SELECT r.id,t.id topic,t.title,r.id reply,r.created,
+    CASE WHEN q.author=v.me THEN 'quote' WHEN t.author=v.me THEN 'reply' ELSE 'following' END kind,
+    (r.seq<=v.replies OR x.notice IS NOT NULL) seen
+    FROM forum_replies r ${index} CROSS JOIN forum_topics t ON t.id=r.topic CROSS JOIN viewer v
     LEFT JOIN forum_replies q ON q.id=r.quote AND q.topic=r.topic AND q.hidden=0
-    LEFT JOIN forum_reads x ON x.author=v.me AND x.notice=r.id LEFT JOIN forum_seen s ON s.author=v.me
-    WHERE t.hidden=0 AND r.hidden=0 AND r.author<>v.me
-    UNION ALL SELECT z.id,z.topic,t.title,z.reply,z.created,'review',
-      (z.seq<=COALESCE(s.reviews,0) OR x.notice IS NOT NULL)
-    FROM viewer v JOIN forum_reviews z ON z.recipient=v.me JOIN forum_topics t ON t.id=z.topic
-    LEFT JOIN forum_reads x ON x.author=v.me AND x.notice=z.id LEFT JOIN forum_seen s ON s.author=v.me
-    WHERE t.hidden=0 AND (z.reply IS NULL OR EXISTS (
-      SELECT 1 FROM forum_replies r WHERE r.id=z.reply AND r.topic=z.topic AND r.hidden=0))
-  )`;
+    LEFT JOIN forum_reads x ON x.author=v.me AND x.notice=r.id
+    WHERE ${filter} AND t.hidden=0 AND r.hidden=0 AND r.author<>v.me
+      AND (t.author=v.me OR q.author=v.me OR EXISTS (
+        SELECT 1 FROM forum_follows f WHERE f.author=v.me AND f.topic=t.id AND f.since<r.seq))`;
+}
+
+function reviewNotices(filter: string, index = "") {
+  return `SELECT z.id,z.topic,t.title,z.reply,z.created,CASE WHEN z.topic IS NULL THEN 'hidden' ELSE 'review' END kind,
+    (z.seq<=v.reviews OR x.notice IS NOT NULL) seen
+    FROM forum_reviews z ${index} CROSS JOIN viewer v LEFT JOIN forum_topics t ON t.id=z.topic
+    LEFT JOIN forum_reads x ON x.author=v.me AND x.notice=z.id
+    WHERE z.recipient=(SELECT me FROM viewer) AND ${filter} AND (z.topic IS NULL OR (t.hidden=0 AND (z.reply IS NULL OR EXISTS (
+      SELECT 1 FROM forum_replies r WHERE r.id=z.reply AND r.topic=z.topic AND r.hidden=0))))`;
+}
+
+function oldPage(query: string, source: string, cursor: boolean) {
+  const order = `${source}.created DESC,${source}.id DESC`;
+  const cut = cursor ? `AND (${source}.created,${source}.id)<(?,?)` : "";
+  return `SELECT * FROM (${query} ${cut} ORDER BY ${order} LIMIT ${PAGE+1})`;
+}

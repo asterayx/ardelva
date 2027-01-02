@@ -80,24 +80,34 @@ export function usePage<T>(fetch:(cursor:string,signal:AbortSignal)=>Promise<T>)
   return {data,reset,pager};
 }
 
-export function ForumInbox({api,checkAccess,root}:Scope & {root:string}) {
+export function ForumInbox(props:Scope & {root:string}) {
   const [open,setOpen]=useState(false);
+  return <>
+    <button className="btn sm" onClick={()=>setOpen(true)}><Bell size={14}/>{t("论坛通知")}</button>
+    {open && <Modal title={t("论坛通知")} closeButton onClose={()=>setOpen(false)}>
+      <Inbox {...props}/>
+    </Modal>}
+  </>;
+}
+
+function Inbox({api,checkAccess,root}:Scope & {root:string}) {
   const [,navigate]=useLocation();
   const {data,reset,pager}=usePage<ForumNotifications>(api.alerts);
   const {run,busy,error}=useAction(checkAccess);
-  const labels={reply:t("收到回复"),quote:t("引用了你的回复"),following:t("关注的主题有新回复"),review:t("审核结果")};
+  const labels={reply:t("收到回复"),quote:t("引用了你的回复"),following:t("关注的主题有新回复"),
+    review:t("审核结果"),hidden:t("已举报内容已隐藏")};
   return <>
-    <button className="btn sm" onClick={()=>setOpen(true)}><Bell size={14}/>{t("论坛通知")}{!!data?.unread && " · "+data.unread}</button>
-    {open && <Modal title={t("论坛通知")} closeButton onClose={()=>{setOpen(false);reset();}}>
-      {error && <p className="error-text" role="alert">{error}</p>}
-      {!!data?.unread && <button className="btn sm" disabled={busy} onClick={()=>void run(()=>api.read(),reset)}>{t("全部已读")}</button>}
-      {data && !data.items.length && <p className="hint">{t("暂无通知")}</p>}
-      {data?.items.map(n=><button className="forum-row" key={n.id} disabled={busy}
-        onClick={()=>void run(()=>api.read(n.id),()=>navigate(root+"/"+n.topic))}>
+    {error && <p className="error-text" role="alert">{error}</p>}
+    {!!data?.unread && <button className="btn sm" aria-label={t("全部已读")} disabled={busy} onClick={()=>void run(()=>api.read(),reset)}>{t("全部已读")} · {data.unread}</button>}
+    {data && !data.items.length && <p className="hint">{t("暂无通知")}</p>}
+    {data?.items.map(n=>{
+      const go=()=> n.topic ? navigate(root+"/"+encodeURIComponent(n.topic)+(n.reply ? "?reply="+encodeURIComponent(n.reply) : "")) : reset();
+      return <button className="forum-row" key={n.id} disabled={busy || (!n.topic && n.read)}
+        onClick={()=>n.read ? go() : void run(()=>api.read(n.id),go)}>
         <span className="forum-row-main"><span className="forum-meta">{!n.read && "● "}{labels[n.kind]} · {formatTime(n.created)}</span>{n.title}</span>
-      </button>)}
-      {pager(data?.next)}
-    </Modal>}
+      </button>;
+    })}
+    {pager(data?.next)}
   </>;
 }
 
@@ -132,9 +142,13 @@ function Queue({board,api,checkAccess,refresh,settings}:Scope & {board:string;re
       const action=(label:string,key:ForumAction)=><button className="btn sm" onClick={()=>
         setTask({label,write:r=>api.moderate(target,key,r)})}>{label}</button>;
       return <section key={c.id} className="team-section-card forum-post">
-        <span className="forum-meta">{c.hidden ? t("已隐藏") : t("待审核")} · {formatTime(c.created)} · {c.author}</span>
+        <span className="forum-meta">{c.hidden ? t("已隐藏") : t("待审核")} · {formatTime(c.created)} · {c.author ? t("成员 {code}",{code:c.author}) : t("已退出成员")}</span>
         <strong>{c.title}</strong><p>{c.body}</p>
-        <p className="hint">{t("原因")} · {c.reason}</p>
+        {c.hidden && <p className="hint">{t("原因")} · {c.reason}</p>}
+        {!!c.reportCount && <details open={!c.hidden}>
+          <summary>{t("{n} 条举报",{n:c.reportCount})}</summary>
+          {c.reasons.map((reason,i)=><p key={i} className="hint">{reason}</p>)}
+        </details>}
         {c.canReview ? <div className="forum-actions">
           {c.hidden ? action(t("恢复显示"),"restore") : <>
             {action(t("隐藏内容"),"hide")}{action(t("驳回举报"),"dismiss")}
@@ -147,7 +161,7 @@ function Queue({board,api,checkAccess,refresh,settings}:Scope & {board:string;re
       <h4>{t("版主")}</h4>
       {data.moderators.map(a=><p key={a}>{a} {settings.admin && <button disabled={busy} className="btn sm"
         onClick={()=>grant(a,false)}>{t("移除版主")}</button>}</p>)}
-      {settings.admin && <form className="forum-actions" onSubmit={e=>{e.preventDefault();grant(code.trim(),true);}}>
+      {settings.admin && <form className="forum-actions" onSubmit={e=>{e.preventDefault();if(!busy && code.trim()) grant(code.trim(),true);}}>
         <input className="input" aria-label={t("成员代号")} placeholder={t("成员代号")} value={code}
           maxLength={10} onChange={e=>setCode(e.target.value)}/>
         <button className="btn sm" disabled={busy || !code.trim()}>{t("添加版主")}</button>

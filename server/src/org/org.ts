@@ -1754,7 +1754,7 @@ export class Org extends DurableObject<Env> {
         publish: admin && !viewer && (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env,actor))),
       } : undefined;
       return json(this.ctx.storage.transactionSync(() =>
-        new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(actor, action, id, detail),library,knowledgeAdmin(this.env,actor))
+        new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(action==="forum.report" ? "system" : actor, action, id, detail),library,knowledgeAdmin(this.env,actor))
           .run(m, seg.slice(1), url.searchParams, data)));
     }
     if (seg[0] === "knowledge") {

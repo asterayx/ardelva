@@ -750,6 +750,7 @@ const ACTIONS: Record<string, string> = {
   "space.restore": "恢复", "space.delete": "删除", "space.rename": "重命名或移动", "space.rename_space": "重命名空间",
   "space.columns": "列设置", "space.addField": "新增字段", "space.comment": "讨论",
 
+  "forum.report": "举报论坛内容",
   "forum.board.create": "创建论坛版块",
   "forum.enable": "更改论坛开关",
   "forum.moderator.add": "任命论坛版主",
