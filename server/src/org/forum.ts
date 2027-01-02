@@ -1,4 +1,4 @@
-import { buildTextQuery, indexTokens } from "../rag/textSearch";
+import { buildTextQuery, indexTokens, sqlSubstringSuperset } from "../rag/textSearch";
 import { isAdmin, KNOWLEDGE_ID, type OrgRole } from "./model";
 import { check, short, SpaceError, type Form } from "./spaceError";
 import { randomId } from "./stubs";
@@ -192,18 +192,37 @@ export class Forum {
       // FTS reduces candidates only. Recheck the authoritative title, body and
       // replies for literal matches, including punctuation and LIKE wildcards.
       const match = this.fts && buildTextQuery([q]);
-      const candidates = (reply: boolean) => {
-        if (!match) return "";
-        args.push(match.all);
-        return `seq IN (SELECT rowid/2 FROM forum_fts WHERE forum_fts MATCH ? AND rowid%2=${Number(reply)}) AND `;
-      };
-      const first = candidates(false);
-      args.push(q,q);
-      const rest = candidates(true);
-      args.push(q);
-      where.push(`p.id IN (
-        SELECT id FROM forum_topics WHERE hidden=0 AND ${first}(instr(lower(title),lower(?)) OR instr(lower(body),lower(?)))
-        UNION SELECT topic FROM forum_replies WHERE hidden=0 AND ${rest}instr(lower(body),lower(?)))`);
+      const needle = q.toLowerCase();
+      if (!sqlSubstringSuperset(["title"],needle) || /[ik\u0307]/.test(needle)) {
+        // SQLite lower() is ASCII-only. Keep FTS as a candidate filter and
+        // stream Unicode comparisons without materializing entire post bodies.
+        const hits = new Set<string>();
+        for (const reply of [false,true]) {
+          const fields = reply ? "topic id,'' title" : "id,title";
+          const table = reply ? "forum_replies" : "forum_topics";
+          const filter = match ? " AND seq IN (SELECT rowid/2 FROM forum_fts WHERE forum_fts MATCH ? AND rowid%2="+Number(reply)+")" : "";
+          const superset = sqlSubstringSuperset(reply ? ["body"] : ["title","body"],needle);
+          for (const row of this.db.exec<{id:string;title:string;body:string}>(
+            "SELECT "+fields+",body FROM "+table+" WHERE hidden=0 AND "+(superset?.clause ?? "1")+filter,
+            ...superset?.args ?? [], ...(match ? [match.all] : [])))
+            if (row.title.toLowerCase().includes(needle) || row.body.toLowerCase().includes(needle)) hits.add(row.id);
+        }
+        where.push("p.id IN (SELECT value FROM json_each(?))");
+        args.push(JSON.stringify([...hits]));
+      } else {
+        const candidates = (reply: boolean) => {
+          if (!match) return "";
+          args.push(match.all);
+          return `seq IN (SELECT rowid/2 FROM forum_fts WHERE forum_fts MATCH ? AND rowid%2=${Number(reply)}) AND `;
+        };
+        const first = candidates(false);
+        args.push(q,q);
+        const rest = candidates(true);
+        args.push(q);
+        where.push(`p.id IN (
+          SELECT id FROM forum_topics WHERE hidden=0 AND ${first}(instr(lower(title),lower(?)) OR instr(lower(body),lower(?)))
+          UNION SELECT topic FROM forum_replies WHERE hidden=0 AND ${rest}instr(lower(body),lower(?)))`);
+      }
     }
     const rows = this.db.exec<Topic>(`${topics} WHERE ${where.join(" AND ")}
       ORDER BY p.pinned DESC,p.updated DESC,p.id DESC LIMIT ${PAGE + 1}`, this.author, ...args).toArray();
@@ -286,7 +305,9 @@ export class Forum {
     this.governance.requirePosting(topic.board, topic.locked);
     check(this.author && topic.author === this.author);
     const id = data.reply === null ? null : short(data.reply, 64);
-    if (id) this.reply(topic, id);
+    const answer = id ? this.reply(topic, id) : null;
+    check(topic.version === data.topicVersion && (!answer || answer.version === data.replyVersion),
+      "内容已更新，请刷新后重试", 409);
     if (id !== topic.accepted) {
       this.limit();
       this.db.exec("UPDATE forum_topics SET accepted=? WHERE id=?", id, topic.id);

@@ -59,8 +59,8 @@ export function forumAPI(org: string) {
       api<Saved>("POST", path + "/topics", {board,title,body,requestId}),
     reply: (id: string, body: string, requestId: string, quote?: string) =>
       api<Saved>("POST", topic(id) + "/replies", {body,quote,requestId}),
-    accept: (id: string, reply: string | null) =>
-      api<Changed>("PUT", topic(id) + "/accept", {reply}),
+    accept: (id: string, topicVersion:number, reply: string | null, replyVersion:number) =>
+      api<Changed>("PUT", topic(id) + "/accept", {reply,topicVersion,replyVersion}),
     editTopic: (id: string, version: number, title: string, body: string) =>
       api<Changed>("PUT", topic(id), {title,body,version}),
     editReply: (id: string, reply: string, version: number, body: string) =>

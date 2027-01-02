@@ -338,7 +338,7 @@ export function TeamSidebar({ mine, demoReader = false }: { mine: MyOrgs | null 
 
       {orgId && <TeamTabs orgId={orgId} section={onForum ? "forum" : onContacts ? "contacts" : onAdmin ? "admin" : "messages"} />}
 
-      {onForum && orgId ? <ForumShortcuts orgId={orgId} /> : <TeamFinder orgId={orgId} demoReader={demoReader} activeCh={activeChId}>
+      {onForum && orgId ? <ForumShortcuts orgId={orgId} readOnly={demoReader || auth.demoReader} /> : <TeamFinder orgId={orgId} demoReader={demoReader} activeCh={activeChId}>
         <div className="team-side-sections">
           {pinnedChannels.length > 0 && (
             <div className="team-side-sec">

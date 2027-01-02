@@ -348,6 +348,17 @@ export async function testDemo(base,token,setUser,loginPhone) {
     const forum=await api(o+"/forum/settings");
     assert.equal(forum.status(),200);
     assert.deepEqual(await forum.json(),{enabled:false,admin:false,boards:[],readOnly:true});
+    await owner(o+"/forum/settings",{enabled:true},"PUT");
+    const sample=await owner(o+"/forum/topics",{board:"general",title:"演示论坛指南",body:"这是一篇只读帖子",requestId:"demo-forum-topic"});
+    await owner(o+"/forum/topics/"+sample.id+"/replies",{body:"这是一条只读回复",requestId:"demo-forum-reply"});
+    await p.goto(base+"/team/"+org.id+"/forum");
+    await p.locator(".forum-row").getByText("演示论坛指南").waitFor();
+    assert.equal(await p.getByRole("button",{name:/发起讨论|论坛设置|版块管理|论坛通知|精选审核/}).count(),0);
+    await p.locator(".forum-row").getByText("演示论坛指南").click();
+    await p.getByText("这是一条只读回复",{exact:true}).waitFor();
+    assert.equal(await p.locator(".team-forum button").count(),0);
+    assert.equal((await api(o+"/forum/topics","POST",{})).status(),403);
+    await owner(o+"/forum/settings",{enabled:false},"PUT");
     const contacts=await api(o+"/contacts");
     assert.equal(contacts.status(),200);
     assert.deepEqual(await contacts.json(),{policy:{directory:"all",directMessages:"allow",calls:"allow"},contacts:[],readOnly:true});

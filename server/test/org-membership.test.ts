@@ -348,9 +348,9 @@ test("forum uses per-tenure public names and validates reply links, duplicate re
   assert.equal(first.replies[1].author,first.topic.author);
   assert.notEqual(first.replies[0].author,first.topic.author);
   assert.doesNotMatch(JSON.stringify(first),/alice|example|bob-private|request|member_epoch/);
-  assert.throws(()=>bob("PUT",topic+"/accept",{reply:reply.id}),{status:403});
+  assert.throws(()=>bob("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:1}),{status:403});
   assert.throws(()=>alice("PUT",other+"/accept",{reply:reply.id}),{status:404});
-  alice("PUT",topic+"/accept",{reply:reply.id});
+  alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:1});
   const list = (query:string) => alice<ForumPage>("GET","topics?"+query).topics.map(t=>t.id);
   assert.deepEqual(list("filter=solved"),[id]);
   assert.deepEqual(list("filter=open"),[other.slice(7)]);
@@ -366,6 +366,8 @@ test("forum uses per-tenure public names and validates reply links, duplicate re
   assert.throws(()=>bob("PUT",other+"/replies/"+reply.id,change),{status:404});
   bob("PUT",edit,change);
   assert.throws(()=>bob("PUT",edit,change),{status:409});
+  for (const data of [{reply:reply.id},{reply:reply.id,topicVersion:1},{reply:reply.id,topicVersion:1,replyVersion:1}])
+    assert.throws(()=>alice("PUT",topic+"/accept",data),{status:409});
   const changed = alice<ForumDetail>("GET",topic);
   assert.equal(changed.topic.accepted,null);
   assert.equal(changed.replies[0].version,2);
@@ -374,6 +376,10 @@ test("forum uses per-tenure public names and validates reply links, duplicate re
   assert.deepEqual(list("q=response"),[id]);
   assert.throws(()=>bob("PUT",topic,{...change,title:"spoof"}),{status:403});
   alice("PUT",topic,{...change,title:"Another title"});
+  assert.throws(()=>alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:2}),{status:409});
+  alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:2,replyVersion:2});
+  assert.throws(()=>alice("PUT",topic+"/accept",{reply:null,topicVersion:1}),{status:409});
+  alice("PUT",topic+"/accept",{reply:null,topicVersion:2});
   assert.deepEqual(list("q=测试"),[]);
   assert.deepEqual(list("q=another"),[id]);
   db.exec("UPDATE members SET status='left' WHERE user_id='alice@example.org'");
@@ -381,7 +387,7 @@ test("forum uses per-tenure public names and validates reply links, duplicate re
   assert.equal(bob<ForumDetail>("GET",topic).topic.author,"");
   db.exec("UPDATE members SET status='active',member_epoch=2 WHERE user_id='alice@example.org'");
   assert.equal(alice<ForumDetail>("GET",topic).topic.mine,false);
-  assert.throws(()=>alice("PUT",topic+"/accept",{reply:reply.id}),{status:403});
+  assert.throws(()=>alice("PUT",topic+"/accept",{reply:reply.id,topicVersion:1,replyVersion:1}),{status:403});
   assert.throws(()=>alice("PUT",topic,{...change,version:2,title:"new tenure"}),{status:403});
   const rejoin = alice("POST","topics",forumTopic);
   assert.notEqual(alice<ForumDetail>("GET","topics/"+rejoin.id).topic.author,first.topic.author);
@@ -673,4 +679,11 @@ test("forum notifications are personal, deduplicated, paginated and respect foll
   owner("PUT","settings",{enabled:false});
   assert.throws(notices,{status:404});
   assert.throws(()=>admin("GET","moderation?board=qa"),{status:404});
+});
+
+test("forum literal search folds non-ASCII title and reply text",()=>{
+  const {alice,bob}=forumFixture();
+  const {id}=alice("POST","topics",{...forumTopic,title:"ÉTUDE"});
+  bob("POST","topics/"+id+"/replies",{body:"Übung БУКВА",requestId:"unicode-answer"});
+  for(const word of ["étude","ÜBUNG","буква"]) assert.equal(alice<ForumPage>("GET","topics?q="+word).topics[0]?.id,id);
 });

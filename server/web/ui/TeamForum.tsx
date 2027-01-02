@@ -22,10 +22,10 @@ function author(post: ForumTopic | ForumReply) {
   return post.mine ? t("我") : post.author ? t("成员 {code}", {code:post.author}) : t("已退出成员");
 }
 
-export function ForumShortcuts({orgId}: {orgId:string}) {
+export function ForumShortcuts({orgId,readOnly}: {orgId:string;readOnly:boolean}) {
   const {filter} = forumQuery(useSearch());
   return <nav className="forum-shortcuts" aria-label={t("论坛筛选")}>
-    {filters.map(([key,label,Icon]) => <Link className={"nav-item" + (filter === key ? " active" : "")}
+    {filters.filter(([id])=>!readOnly || (id!=="mine" && id!=="following")).map(([key,label,Icon]) => <Link className={"nav-item" + (filter === key ? " active" : "")}
       key={key} href={teamPath(orgId,"forum")+forumSearch({filter:key})}><Icon size={16} />{label}</Link>)}
   </nav>;
 }
@@ -80,12 +80,15 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
   const [title,setTitle] = useState(editing?.topic.title ?? "");
   const [body,setBody] = useState(initial);
   const [board,setBoard] = useState(draft.kind === "new"
-    ? settings.boards.find(b=>b.id===draft.board)?.id ?? settings.boards[0].id : draft.topic.board);
-  const [requestId] = useState(newID);
+    ? settings.boards.find(b=>b.id===draft.board)?.id ?? settings.boards[0]?.id ?? "" : draft.topic.board);
+  const [requestId,renew] = useState(newID);
+  const [duplicate,setDuplicate] = useState(false);
   const {busy,error,run} = useAction(checkAccess);
   const cancel = useDraftClose(body !== initial || title !== (editing?.topic.title ?? ""),busy,close);
   const heading = draft.kind === "new" ? t("发起讨论") : editing ? (isTopic ? t("编辑主题") : t("编辑回复")) : t("回复主题");
   const submit = () => {
+    if (draft.kind === "new" && !board) return;
+    setDuplicate(false);
     if (draft.kind === "new") void run(()=>api.create(board,title,body,requestId),r=>saved(r.id));
     else if (draft.kind === "reply") void run(()=>api.reply(draft.topic.id,body,requestId,draft.quote?.id),()=>saved());
     else if (draft.reply) {
@@ -93,12 +96,15 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
       void run(()=>api.editReply(draft.topic.id,reply.id,reply.version,body),()=>saved());
     } else void run(()=>api.editTopic(draft.topic.id,draft.topic.version,title,body),()=>saved());
   };
+  const conflict = !editing && !duplicate && error === t("请求编号已使用");
   return <Modal title={heading} onClose={cancel} actions={<>
     <button className="btn ghost" onClick={cancel} disabled={busy}>{t("取消")}</button>
-    <button className="btn primary" disabled={busy || (draft.kind === "new" && settings.boards.some(b=>b.id===board && b.mutedUntil>Date.now())) || !body.trim() || !!isTopic && !title.trim()} onClick={submit}>
+    {conflict ? <button className="btn" onClick={()=>{renew(newID());setDuplicate(true);}}>{t("改为新帖提交")}</button> :
+    <button className="btn primary" disabled={busy || (draft.kind==="new" && (!board || settings.boards.some(b=>b.id===board && b.mutedUntil>Date.now()))) || !body.trim() || !!isTopic && !title.trim()} onClick={submit}>
       {editing ? t("保存") : isTopic ? t("发布主题") : t("发布回复")}
-    </button>
+    </button>}
   </>}>
+    {conflict && <p role="alert">{t("上次提交可能已成功。请先核对论坛内容，避免重复发布。")}</p>}
     {draft.kind === "new" && <label className="field">{t("版块")}
       <select className="select" value={board} onChange={e=>setBoard(e.target.value)} disabled={busy}>
         {settings.boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}{b.mutedUntil>Date.now() ? t("（禁言中）") : ""}</option>)}
@@ -114,7 +120,7 @@ function PostEditor({api,settings,checkAccess,draft,close,saved}: Scope & {
     <p className="hint">{t("仅本组织成员可见。支持 Markdown 文本，请勿发布密钥或私人信息。")}</p>
     {editing && editing.topic.accepted && (!editing.reply || editing.topic.accepted === editing.reply.id) &&
       <p className="hint">{t("修改问题或已采纳的回答后，需要重新采纳。")}</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {!duplicate && !conflict && error && <p className="error-text" role="alert">{error}</p>}
   </Modal>;
 }
 
@@ -133,7 +139,7 @@ function ForumList({orgId,settings,query,page}: {
       </select>
       <select className="select forum-mobile-filter" aria-label={t("论坛筛选")}
         value={query.filter} onChange={e=>change({filter:e.target.value as ForumQuery["filter"]})}>
-        {filters.map(([id,name])=><option key={id} value={id}>{name}</option>)}
+        {filters.filter(([id])=>!settings.readOnly || (id!=="mine" && id!=="following")).map(([id,name])=><option key={id} value={id}>{name}</option>)}
       </select>
       <form className="forum-actions" role="search" onSubmit={e=>{e.preventDefault(); change({q:term.trim()});}}>
         <input className="input" type="search" aria-label={t("搜索讨论")} placeholder={t("搜索讨论")} maxLength={100}
@@ -210,7 +216,7 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
           <button className="btn sm ghost" onClick={()=>edit({kind:"reply",topic,quote:reply})}><Quote size={14}/>{t("引用回复")}</button>
           {reply.mine && <button className="btn sm ghost" onClick={()=>edit({kind:"edit",topic,reply})}>{t("编辑回复")}</button>}
           {topic.mine && <button className="btn sm" disabled={busy}
-            onClick={()=>void run(()=>api.accept(topic.id,accepted ? null : reply.id),refresh)}>
+            onClick={()=>void run(()=>api.accept(topic.id,topic.version,accepted ? null : reply.id,reply.version),refresh)}>
             {accepted ? t("取消采纳") : t("采纳回答")}
           </button>}
         </div>}
@@ -304,7 +310,6 @@ export function TeamForum({menu,orgId,orgName,orgs,topicId,demoReader}: TeamScop
   const request = useRef<AbortController | null>(null);
   const root = teamPath(orgId,"forum");
   const checkAccess = useCallback(()=>{
-    if (demoReader) return;
     request.current?.abort();
     const controller = request.current = new AbortController();
     setError("");
@@ -318,7 +323,7 @@ export function TeamForum({menu,orgId,orgName,orgs,topicId,demoReader}: TeamScop
       setManaging(false);
       setError(t(errorText(e)));
     });
-  },[api,demoReader]);
+  },[api]);
   useEffect(()=>{
     checkAccess();
     const unsubscribe = onTeamPageActive(()=>{if (isTeamPageActive()) checkAccess();});
@@ -340,8 +345,7 @@ export function TeamForum({menu,orgId,orgName,orgs,topicId,demoReader}: TeamScop
     <TeamTabs mobile section="forum" orgId={orgId}/>
     <div className="team-scroll" key={topicId+":"+search+":"+revision}>
       <div className="team-forum">
-        {demoReader ? <p className="empty">{t("演示组织仅供查看")}</p>
-          : error ? <p className="error-text" role="alert">{error} <button className="btn sm" onClick={reload}>{t("重试")}</button></p>
+        {error ? <p className="error-text" role="alert">{error} <button className="btn sm" onClick={reload}>{t("重试")}</button></p>
           : !settings ? <p role="status" className="hint">{t("正在加载…")}</p>
           : !settings.enabled ? <section className="team-section-card forum-closed">
             <MessageSquare size={28} />

@@ -88,6 +88,8 @@ export const forum: Record<string,string> = {
   "版块名称重复": "This board name is already taken",
   "版块数量已达上限": "Board limit reached",
   "组织不存在": "Organization not found",
+  "改为新帖提交": "Prepare as a new post",
+  "上次提交可能已成功。请先核对论坛内容，避免重复发布。": "Your last post may have been saved. Check the forum before submitting a new post.",
   "请求编号已使用": "Request ID already used",
   "我的关注": "Following",
   "已置顶": "Pinned",
