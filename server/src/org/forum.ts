@@ -111,6 +111,10 @@ export class Forum {
       this.db.exec("INSERT INTO kv(key,value) VALUES('forum.schema',?)", this.fts ? "fts1" : "scan1");
     }
     initModeration(this.db);
+    this.loadIdentity();
+  }
+
+  private loadIdentity() {
     if (this.library) this.knowledge = new ForumKnowledge(this.db,this.org,this.actor,this.member.member_epoch,
       this.admin,this.library,this.audit);
     this.author = this.db.exec<{id:string}>("SELECT id FROM forum_authors WHERE uid=? AND epoch=?",
@@ -145,7 +149,8 @@ export class Forum {
   private settings(enabled: boolean): ForumSettings {
     const boards = enabled ? this.governance.boards() : [];
     const knowledge = enabled ? this.knowledge?.settings() : undefined;
-    const withdrawals = !enabled && !this.readOnly && this.library && this.value("forum.knowledge") ? true : undefined;
+    if (!enabled && !this.readOnly && this.library && this.value("forum.knowledge")) this.loadIdentity();
+    const withdrawals = !enabled && this.knowledge?.hasWithdrawals(this.author);
     return { enabled, boards, admin: this.globalAdmin, readOnly: this.readOnly, ...(knowledge ? {knowledge} : {}), ...(withdrawals ? {withdrawals:true} : {}) };
   }
 
@@ -255,9 +260,12 @@ export class Forum {
 
   private detail(topic: Topic, cursor: string | null, focus:string|null): ForumDetail {
     if (!cursor && focus) {
-      const {seq}=this.reply(topic,focus);
+      // A stale notification must not hide a still-visible topic. An absent,
+      // hidden or unrelated focus yields no cursor, just like a first-page read.
       const prior=this.db.exec<{seq:number}>(`SELECT seq FROM forum_replies
-        WHERE topic=? AND hidden=0 AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET ${PAGE}`,topic.id,seq).toArray()[0];
+        WHERE topic=? AND hidden=0 AND seq<=(
+          SELECT seq FROM forum_replies WHERE id=? AND topic=? AND hidden=0
+        ) ORDER BY seq DESC LIMIT 1 OFFSET ${PAGE}`,topic.id,focus,topic.id).toArray()[0];
       if (prior) cursor=String(prior.seq);
     }
     check(!cursor || /^\d{1,15}$/.test(cursor), "无效的分页参数", 400);

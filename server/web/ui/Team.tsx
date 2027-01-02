@@ -555,7 +555,7 @@ export function TeamPage({
       <div className="empty"><p role="alert">{t("无法访问此组织的论坛")}</p><Link href="/team">{t("返回团队")}</Link></div>
     </div>;
     return <TeamForum key={orgId + ":" + configVersion} menu={menu} orgId={orgId} orgName={curOrg.name}
-      orgs={mine.orgs} topicId={topicId} demoReader={demoReader || auth.demoReader} />;
+      orgs={mine.orgs} topicId={topicId} />;
   }
   if (section === "contacts") {
     return <TeamContactsView key={orgId+":"+configVersion} orgId={orgId} orgName={curOrg.name} canManage={isAdmin(curOrg.role) && !demoReader} demoReader={demoReader} />;

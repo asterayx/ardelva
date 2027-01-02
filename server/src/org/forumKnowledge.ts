@@ -221,6 +221,14 @@ export class ForumKnowledge {
     return {items,next:rows.length>PAGE ? String(rows[PAGE-1].seq) : null};
   }
 
+  hasWithdrawals(author:string) {
+    if (author && this.db.exec(`SELECT 1 FROM forum_topics t JOIN forum_licenses l ON l.post=t.id
+      WHERE t.author=? AND t.hidden=0
+      UNION ALL SELECT 1 FROM forum_replies r JOIN forum_topics t ON t.id=r.topic JOIN forum_licenses l ON l.post=r.id
+      WHERE r.author=? AND r.hidden=0 AND t.hidden=0 LIMIT 1`,author,author).toArray().length) return true;
+    return this.canPublish() && !!this.db.exec("SELECT 1 FROM forum_features WHERE status='published' LIMIT 1").toArray().length;
+  }
+
   // Only the current author's own grants and currently published entries
   // available to the publisher. Never return a closed thread or draft.
   withdrawals(author:string,cursor:string|null) {
@@ -301,7 +309,9 @@ export class ForumKnowledge {
     const f = this.db.exec<Candidate>(`SELECT * FROM forum_features WHERE id=? AND ${active}`,id).toArray()[0];
     check(f,"该提名已处理",409);
     moderation.requireModerator(f.board);
-    check(this.visible(),"资料不可用",404);
+    // Removal still requires the publisher role and space ACL below, even
+    // when general knowledge browsing has been switched off.
+    if (data.action!=="withdraw") check(this.visible(),"资料不可用",404);
     const reason = short(data.reason,300);
     if (data.action==="reject") {
       check(f.status==="pending","只能退回待审提名",409);

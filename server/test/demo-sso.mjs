@@ -356,6 +356,9 @@ export async function testDemo(base,token,setUser,loginPhone) {
     assert.equal(await p.getByRole("button",{name:/发起讨论|论坛设置|版块管理|论坛通知|精选审核/}).count(),0);
     await p.locator(".forum-row").getByText("演示论坛指南").click();
     await p.getByText("这是一条只读回复",{exact:true}).waitFor();
+    await owner(o+"/forum/topics/"+sample.id+"/replies",{body:"刷新后的只读回复",requestId:"demo-forum-refresh"});
+    await p.getByRole("button",{name:"刷新论坛",exact:true}).click();
+    await p.getByText("刷新后的只读回复",{exact:true}).waitFor();
     assert.equal(await p.locator(".team-forum button").count(),0);
     assert.equal((await api(o+"/forum/topics","POST",{})).status(),403);
     await owner(o+"/forum/settings",{enabled:false},"PUT");

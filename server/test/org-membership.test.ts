@@ -281,13 +281,13 @@ function forumFixture(org = KNOWLEDGE_ID) {
     INSERT INTO members VALUES('owner-private','owner','active',1),('admin-private','admin','active',1),
       ('alice@example.org','member','active',1),('bob-private','member','active',1),('sample','member','sample',1);`);
   const audit: string[] = [];
-  const config = {space:"",spaces:undefined as Spaces|undefined,publisher:"owner-private"};
+  const config = {space:"",spaces:undefined as Spaces|undefined,enabled:true,publisher:"owner-private"};
   const as = (actor: string, readOnly = false) => <T = {id:string}>(method: string, path: string, body: unknown = {}) => {
     const [route, qs] = path.split("?");
     db.exec("BEGIN");
     try {
       const out = new Forum(db, org, actor, readOnly, action => audit.push(action),config.spaces ?
-        {space:config.space,spaces:config.spaces,enabled:true,publish:actor===config.publisher} : undefined,actor===config.publisher)
+        {space:config.space,spaces:config.spaces,enabled:config.enabled,publish:actor===config.publisher} : undefined,actor===config.publisher)
         .run(method,route.split("/"),new URLSearchParams(qs),body);
       db.exec("COMMIT");
       return out as T;
@@ -585,6 +585,7 @@ test("forum reports merge, reviewers cannot decide their own reports or content,
   assert.equal(detail.replies[0].quote,null);
   assert.equal(detail.replies[0].quotePreview,undefined);
   assert.ok(!JSON.stringify(detail).includes(reply));
+  assert.deepEqual(alice("GET",path+"?reply="+reply),detail);
   assert.equal(alice<ForumPage>("GET","topics?q=private-answer").topics.length,0);
   assert.equal(notices().unread,0);
   const result = alice<ForumNotifications>("GET","notifications");
@@ -608,6 +609,7 @@ test("forum reports merge, reviewers cannot decide their own reports or content,
   const hide = {action:"hide",topic,version:1,reason:"needs review"};
   owner("PUT","moderation",hide);
   assert.throws(()=>bob("GET",path),{status:404});
+  assert.throws(()=>bob("GET",path+"?reply="+reply),{status:404});
   assert.throws(()=>alice("POST","topics",forumTopic),{status:404});
   assert.equal(bob<ForumPage>("GET","topics?q=private-answer").topics.length,0);
   assert.deepEqual(notices(),{items:[],unread:0,next:null});
@@ -643,7 +645,9 @@ test("forum notifications are personal, deduplicated, paginated and respect foll
   assert.equal(first.unread,31);
   const target=first.items[0].reply;
   assert.ok(alice<ForumDetail>("GET",path+"?reply="+target).replies.some(r=>r.id===target));
-  assert.throws(()=>alice("GET",path+"?reply=unknown"),{status:404});
+  assert.deepEqual(alice("GET",path+"?reply=unknown"),alice("GET",path));
+  const other = bob("POST","topics",{...forumTopic,requestId:"another-topic"}).id;
+  assert.deepEqual(alice("GET","topics/"+other+"?reply="+target),alice("GET","topics/"+other));
   assert.equal(first.items.length,30);
   assert.ok(first.items.every(n=>n.kind==="following" && !n.read));
   const last = admin<ForumNotifications>("GET","notifications?cursor="+first.next);
@@ -661,7 +665,14 @@ test("forum notifications are personal, deduplicated, paginated and respect foll
   assert.equal(notices().unread,30);
   assert.equal(notices().items[0].read,true);
   admin("PUT","notifications",{all:true});
+  const observer = t.mock.method(db,"exec");
   const archived = notices();
+  const query = observer.mock.calls.find(c=>String(c.arguments[0]).includes("recent AS MATERIALIZED"))!;
+  observer.mock.restore();
+  const [sql,...args] = query.arguments;
+  const plan = db.exec<{detail:string}>("EXPLAIN QUERY PLAN "+sql,...args).toArray().map(r=>r.detail);
+  assert.ok(!plan.some(line=>/^SCAN r\b/.test(line)),plan.join("\n"));
+  assert.ok(plan.filter(line=>line.includes("SEARCH r USING") && line.includes("forum_thread")).length>=2,plan.join("\n"));
   assert.equal(archived.unread,0);
   assert.ok(archived.items.every(n=>n.read));
   const tail = admin<ForumNotifications>("GET","notifications?cursor="+archived.next);
@@ -883,7 +894,7 @@ test("community global controls require both owner and deployment grant, without
 });
 
 test("license and feature writes are bounded and idempotent, takedowns remain available with discussion off",()=>{
-  const {owner,admin,alice,bob,audit,db,queue}=forumLibrary();
+  const {owner,admin,alice,bob,audit,db,queue,config,as}=forumLibrary();
   const topic=alice("POST","topics",forumTopic).id;
   const path="topics/"+topic+"/license";
   const grant={version:1,licensed:true};
@@ -909,11 +920,23 @@ test("license and feature writes are bounded and idempotent, takedowns remain av
   assert.throws(()=>alice("PUT",path,grant),{status:404});
   assert.throws(()=>owner("PUT","features/"+feature,publish),{status:404});
   assert.throws(()=>admin("PUT","features/"+feature,{action:"withdraw",reason:"no"}),{status:403});
+  config.enabled=false;
+  const available=(call:typeof alice)=>call<ForumSettings>("GET","settings").withdrawals;
+  assert.equal(available(bob),undefined);
+  assert.equal(available(admin),undefined);
+  assert.equal(available(as("alice@example.org",true)),undefined);
+  assert.equal(available(alice),true);
+  assert.equal(available(owner),true);
+  assert.throws(()=>admin("PUT","features/"+feature,{action:"withdraw",reason:"no"}),{status:403});
   assert.deepEqual(bob("GET","withdrawals"),{items:[],next:null});
   assert.equal(alice<{items:{key:string}[]}>("GET","withdrawals").items[0].key,topic);
   assert.equal(owner<{items:{key:string}[]}>("GET","withdrawals").items[0].key,feature);
   owner("PUT","features/"+feature,{action:"withdraw",reason:"correction"});
+  assert.equal(available(owner),undefined);
+  assert.equal(available(alice),true);
   alice("PUT",path,revoke);
+  assert.equal(available(alice),undefined);
+  config.enabled=true;
   alice("PUT",path,revoke);
   assert.equal(audit.filter(a=>a==="forum.revoke").length,1);
   assert.deepEqual(alice("GET","withdrawals"),{items:[],next:null});

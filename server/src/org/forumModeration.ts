@@ -23,8 +23,7 @@ export function initModeration(db: SqlStorage) {
     db.exec(`UPDATE forum_reports SET reason=(SELECT reason FROM forum_cases c WHERE c.id=case_id AND c.hidden=0)
       WHERE rowid IN (SELECT MIN(rowid) FROM forum_reports GROUP BY case_id)`);
   } else createModeration(db);
-  db.exec(`CREATE INDEX forum_inbox ON forum_replies(created,id) WHERE hidden=0;
-    CREATE INDEX forum_review_inbox ON forum_reviews(recipient,created,id);
+  db.exec(`CREATE INDEX forum_review_inbox ON forum_reviews(recipient,created,id);
     CREATE INDEX forum_quote_seq ON forum_replies(quote,seq) WHERE hidden=0;
     CREATE INDEX forum_active_mutes ON forum_mutes(board,until);`);
   db.exec("INSERT OR REPLACE INTO kv(key,value) VALUES('forum.moderation','2')");
@@ -265,14 +264,14 @@ export class ForumModeration {
       "SELECT replies,reviews FROM forum_seen WHERE author=?",this.author).toArray()[0];
     const cutoff = key ? [Number(key[1]),key[2]] : [];
     const history: string[] = [];
-    if (since?.replies) history.push(oldPage(replyNotices("r.seq<=v.replies","INDEXED BY forum_inbox"),"r",!!key));
+    if (since?.replies) history.push(oldPage(replyNotices(incoming(true)),"r",!!key));
     if (since?.reviews) history.push(oldPage(reviewNotices("z.seq<=v.reviews","INDEXED BY forum_review_inbox"),"z",!!key));
     // Materialize only the tail above the last mark-all-read watermarks.
     // Page and count share that result. Older rows contribute at most one
     // indexed page per source, and are never visited to compute the count.
-    const result = this.db.exec<Notice & {unread:number}>(`${viewer}, ${incoming},
+    const result = this.db.exec<Notice & {unread:number}>(`${viewer},
       recent AS MATERIALIZED (
-        ${replyNotices("r.id IN (SELECT id FROM incoming)")}
+        ${replyNotices(incoming(false))}
         UNION ALL ${reviewNotices("z.seq>(SELECT reviews FROM viewer)")}
       ), page AS (
         SELECT * FROM recent ${key ? "WHERE (created,id)<(?,?)" : ""}
@@ -309,22 +308,29 @@ export class ForumModeration {
 // Select only the current membership's posts, visible quotes and subscriptions.
 // The IN lookup de-duplicates replies that qualify through several paths.
 const viewer = "WITH viewer AS (SELECT ? me,? replies,? reviews)";
-const incoming = `incoming(id) AS (
-  SELECT r.id FROM viewer v CROSS JOIN forum_topics t INDEXED BY forum_mine ON t.author=v.me
-    CROSS JOIN forum_replies r INDEXED BY forum_thread ON r.topic=t.id AND r.seq>v.replies WHERE t.hidden=0 AND r.hidden=0
-  UNION ALL SELECT r.id FROM viewer v CROSS JOIN forum_replies q INDEXED BY forum_answers ON q.author=v.me
-    CROSS JOIN forum_replies r INDEXED BY forum_quote_seq ON r.quote=q.id AND r.topic=q.topic AND r.seq>v.replies WHERE q.hidden=0 AND r.hidden=0
-  UNION ALL SELECT r.id FROM viewer v JOIN forum_follows f ON f.author=v.me
-    JOIN forum_replies r ON r.topic=f.topic AND r.seq>MAX(f.since,v.replies) WHERE r.hidden=0
-)`;
+// Start from the viewer for both sides of the watermark. Otherwise a
+// member with few notifications has to scan the entire organization's inbox.
+// IN de-duplicates matching paths and looks up the reply by integer primary key.
+function incoming(archived: boolean) {
+  const range = archived ? "r.seq<=v.replies" : "r.seq>v.replies";
+  const followed = archived ? "r.seq>f.since AND r.seq<=v.replies" : "r.seq>MAX(f.since,v.replies)";
+  return `r.seq IN (
+    SELECT r.seq FROM viewer v CROSS JOIN forum_topics t INDEXED BY forum_mine ON t.author=v.me
+      CROSS JOIN forum_replies r INDEXED BY forum_thread ON r.topic=t.id AND ${range} WHERE t.hidden=0 AND r.hidden=0
+    UNION ALL SELECT r.seq FROM viewer v CROSS JOIN forum_replies q INDEXED BY forum_answers ON q.author=v.me
+      CROSS JOIN forum_replies r INDEXED BY forum_quote_seq ON r.quote=q.id AND r.topic=q.topic AND ${range} WHERE q.hidden=0 AND r.hidden=0
+    UNION ALL SELECT r.seq FROM viewer v CROSS JOIN forum_follows f ON f.author=v.me
+      CROSS JOIN forum_replies r INDEXED BY forum_thread ON r.topic=f.topic AND ${followed} WHERE r.hidden=0
+  )`;
+}
 
 // Use the same current-visibility check for recent, archived and individual
 // notifications. A notice ID alone never grants access to its subject.
-function replyNotices(filter: string, index = "") {
+function replyNotices(filter: string) {
   return `SELECT r.id,t.id topic,t.title,r.id reply,r.created,
     CASE WHEN q.author=v.me THEN 'quote' WHEN t.author=v.me THEN 'reply' ELSE 'following' END kind,
     (r.seq<=v.replies OR x.notice IS NOT NULL) seen
-    FROM forum_replies r ${index} CROSS JOIN forum_topics t ON t.id=r.topic CROSS JOIN viewer v
+    FROM forum_replies r CROSS JOIN forum_topics t ON t.id=r.topic CROSS JOIN viewer v
     LEFT JOIN forum_replies q ON q.id=r.quote AND q.topic=r.topic AND q.hidden=0
     LEFT JOIN forum_reads x ON x.author=v.me AND x.notice=r.id
     WHERE ${filter} AND t.hidden=0 AND r.hidden=0 AND r.author<>v.me

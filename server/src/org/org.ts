@@ -1751,7 +1751,7 @@ export class Org extends DurableObject<Env> {
         this.sql.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space : undefined);
       const library = space && this.index ? {
         space, spaces: this.spaces, enabled: spacesEnabled(this.env) && !req.headers.has("x-space-ai"),
-        publish: admin && !viewer && (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env,actor))),
+        publish: admin && !viewer && !req.headers.has("x-space-ai") && (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env,actor))),
       } : undefined;
       return json(this.ctx.storage.transactionSync(() =>
         new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(action==="forum.report" ? "system" : actor, action, id, detail),library,knowledgeAdmin(this.env,actor))
