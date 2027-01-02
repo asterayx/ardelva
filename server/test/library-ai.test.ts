@@ -113,7 +113,7 @@ test("team capabilities resolve independently, preserving owner even on ID colli
   const routes=teamServices(entry,personal);
   assert.equal(routes.llm?.item.model,"personal");
   assert.equal(routes.speech?.personal,false);
-  assert.equal(routes.rerank?.personal,true);
+  assert.equal(routes.rerank?.personal,false);
   assert.equal(routes.service("embedding")?.personal,false);
   assert.equal(routes.service("tts"),undefined);
   org.providers.push({...org.providers[0],id:"OTHER",model:"org-selected"});
@@ -126,6 +126,7 @@ test("team capabilities resolve independently, preserving owner even on ID colli
   assert.equal(teamServices(entry,personal).llm?.personal,true);
   assert.equal(teamServices({...entry,teamPersonalApi:"off"},personal).llm,undefined);
   org.services=[];
+  assert.equal(teamServices(entry,personal).rerank,undefined);
   assert.equal(teamServices(entry,personal).service("embedding"),undefined);
   assert.equal(teamServices(entry).llm,undefined);
 });

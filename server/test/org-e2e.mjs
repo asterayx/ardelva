@@ -61,6 +61,7 @@ const idp = http.createServer((req, res) => {
 // MARK: 模拟模型：记下收到的 Key
 
 const llmAuth = [];
+let dailySearch;
 const probes = [];
 let pauseReply;
 const llm = http.createServer((req, res) => {
@@ -86,6 +87,17 @@ const llm = http.createServer((req, res) => {
     if (!j.stream) {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{\"operations\": []}" }, finish_reason: "stop" }] }));
+    }
+    if (dailySearch && j.messages?.some(m=>m.content?.includes?.("MULTI-PROBE"))) {
+      dailySearch.push(j);
+      if (dailySearch.length===1) {
+        res.writeHead(200,{"content-type":"text/event-stream"});
+        const delta={tool_calls:[{index:0,id:"multi",type:"function",function:{
+          name:"company_search",arguments:JSON.stringify({query:"MULTI-PROBE"})}}]};
+        for (const choice of [{delta},{delta:{},finish_reason:"tool_calls"}])
+          res.write("data: "+JSON.stringify({choices:[choice]})+"\n\n");
+        return res.end("data: [DONE]\n\n");
+      }
     }
     await pauseReply;
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -466,7 +478,7 @@ async function cloudRound() {
   assert.equal((await alice.no("POST",K+"/reindex",{retry:true})).status,403);
   assert.equal((await tester.ok("POST",K+"/reindex",{retry:true})).ok,true);
   assert.equal((await tester.ok("POST",K+"/reindex",{})).ok,true);
-  assert.equal((await alice.no("POST",O+"/reindex",{})).status,404);
+  assert.ok((await alice.ok("POST",O+"/reindex",{})).ok);
   const room=(await alice.ok("GET",K+"/spaces")).spaces[0].id;
   const path=K+"/spaces/"+room;
   assert.equal((await tester.no("POST",path+"/rename",{version:1,name:"changed"})).status,403);
@@ -611,6 +623,7 @@ async function separateRound() {
     assert.equal((await alice.no("POST", O + "/config/models", { ...params, baseRev: -1 })).status, 409);
     assert.deepEqual((await alice.ok("POST", O + "/config/models", params)).models, ["alpha", "beta"]);
     await checkPersonal();
+    await alice.ok("POST",path+"/create",{kind:"note",title:"MULTI-PROBE",text:"VISIBLE-"+key});
     rooms.push({ O, ask, key });
   }
   assert.deepEqual(probes, ["Bearer personal", "Bearer company-a", "Bearer company-b"]);
@@ -627,10 +640,25 @@ async function separateRound() {
   // Preset presence and isolation were checked above. This credential check
   // must only reach our mock model, even when the public MCPs are offline.
   await bob.ok("POST", "/config/ops", { ops: [{ op: "settings", patch: { disabledBuiltins: ["search"] } }] });
+  await alice.ok("PUT", rooms[0].O+"/policies",{apiMode:"free"});
+  const hidden=await alice.ok("POST",rooms[0].O+"/spaces",{name:"private"});
+  await alice.ok("POST",rooms[0].O+"/spaces/"+hidden.id+"/create",{kind:"note",title:"MULTI-PROBE hidden",text:"HIDDEN-PROBE"});
+  const staffOnly=await bob.ok("POST",rooms[0].O+"/spaces",{name:"staff-only"});
+  assert.equal((await alice.no("POST",rooms[0].O+"/spaces/"+staffOnly.id+"/knowledge/"+staffOnly.id,
+    {text:"MULTI-PROBE",scope:"current"})).status,404);
+  dailySearch=[];
+  llmAuth.length=0;
   const conv = uuid();
   await bob.ok("POST", "/conversations", { id: conv });
-  await bob.ok("POST", "/conversations/" + conv + "/send", { message: { id: uuid(), role: "user", text: "个人", createdAt: Date.now() } });
-  await waitFor("personal key", () => llmAuth.includes("Bearer personal"));
+  await bob.ok("POST", "/conversations/" + conv + "/send", { message: { id: uuid(), role: "user", text: "个人 MULTI-PROBE", createdAt: Date.now() } });
+  await waitFor("multi-org personal search", () => dailySearch.length>=2);
+  assert.ok(llmAuth.includes("Bearer personal"));
+  assert.ok(dailySearch[0].tools.some(t=>t.function.name==="company_search"));
+  const content=dailySearch[1].messages.at(-1).content;
+  assert.match(content,/VISIBLE-company-a/);
+  assert.doesNotMatch(content,/HIDDEN-PROBE|VISIBLE-company-b/);
+  dailySearch=undefined;
+  await bob.ok("POST",rooms[0].O+"/spaces/"+staffOnly.id+"/access",{version:1,subject:"u:lt-alice",role:"owner"});
   for (const { O, ask } of rooms) {
     assert.equal((await alice.ok("GET", O + "/usage")).total.runs, 1);
     await bob.ok("DELETE", O + "/members/me");

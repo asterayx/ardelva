@@ -115,7 +115,7 @@ export interface RunHost {
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(run: RunRecord): AgentToolDef[];
-  companyTools?(request?:PackScope): AgentToolDef[];
+  companyTools?(request?:PackScope): Promise<AgentToolDef[]>;
   packAnswer?(request:PackScope,signal:AbortSignal,delta:(text:string)=>void):Promise<{answer:string;model:string}>;
   prepareSandbox?(convId:string,box:SandboxHandle): Promise<void>;
   scopeApproval?(convId: string, tool: AgentToolDef, args: Record<string, unknown>): string | null;
@@ -1545,7 +1545,7 @@ export class Runner {
     const list: AgentToolDef[] = [...serverTools(cfg, this.h.env)];
     if (!disabled.has("memory")) list.push(...this.h.memory.tools());
     if (!disabled.has("tasks")) list.push(...this.h.extraTools(run));
-    list.push(...(this.h.companyTools?.(request) ?? []));
+    list.push(...(await this.h.companyTools?.(request) ?? []));
     const names = new Set(list.map((t) => t.name));
     for (const spec of cfg.clientTools ?? []) {
       if (names.has(spec.name)) continue;

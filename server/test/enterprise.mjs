@@ -11,11 +11,21 @@ const mock=createServer(async(req,res)=>{
    res.setHeader("content-type","application/json");
    return res.end(JSON.stringify({text:"青兰与 MAIL AI，蓝图"}));
  }
- modelCalls.push([req.url,req.headers.authorization]);
+ modelCalls.push([req.url,req.headers.authorization,raw]);
  const b=JSON.parse(raw);
  res.setHeader("content-type","application/json");
  if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((text,index)=>({index,embedding:/极光|BACK-907/.test(text)?[0,1]:[1,0]}))}));
  if(req.url.endsWith("/rerank"))return res.end(JSON.stringify({results:b.documents.map((_,index)=>({index,relevance_score:1}))}));
+ if(lookups && b.stream && req.headers.authorization==="Bearer staff-inference") {
+   res.setHeader("content-type","text/event-stream");
+   trace.push(b);
+   const args=lookups.shift();
+   const delta=args ? {tool_calls:[{index:0,type:"function",id:"q"+trace.length,
+     function:{name:"company_search",arguments:JSON.stringify(args)}}]} : {content:"done"};
+   for (const choice of [{delta},{delta:{},finish_reason:args?"tool_calls":"stop"}])
+     res.write("data: "+JSON.stringify({choices:[choice]})+"\n\n");
+   return res.end("data: [DONE]\n\n");
+ }
  lastPrompt=b.messages.at(-1).content;
  if(lookups){
    trace.push(b);
@@ -49,8 +59,8 @@ try{
   await post(owner,"/config/ops",{ops:[
     {op:"put",coll:"providers",item:{id:"MODEL",name:"model",format:"openai",baseURL,model:"mock",maxTokens:512,stream:false,extraHeaders:"",authStyle:"bearer"}},
     ...["openaiEmbedding","rerankAPI"].map((kind,i)=>({op:"put",coll:"services",item:{kind,id:services[i+1],name:kind,model:"mock",baseURL,extraHeaders:""}}))
-  ]});
-  const setup={groups:["产品","研发"],about:"company",services:["providers:MODEL","services:EMBED","services:RERANK"],docs:[{title:"入职",kind:"note",text:"流程"}]};
+  ],secrets:{"service.EMBED":"team-embedding","service.RERANK":"team-rerank"}});
+  const setup={copyKeys:true,groups:["产品","研发"],about:"company",services:["providers:MODEL","services:EMBED","services:RERANK"],docs:[{title:"入职",kind:"note",text:"流程"}]};
   await post(owner,o+"/initialize",setup);
   await post(owner,o+"/initialize",setup,403);
   const {code}=await post(owner,o+"/invite-links",{role:"member",maxUses:2,days:1});
@@ -261,12 +271,50 @@ try{
   }
   const summary=await get(owner,o+"/dashboard");
   assert.ok(summary.kinds.every(x=>["markdown","attachment","table"].includes(x.kind)));
+  // A document-only grant must not expand to the containing room or
+  // expose sibling titles. Recheck the same IDs after withdrawal.
+  const adjacent=await post(owner,p+"/create",{kind:"note",title:"隣接資料",text:"研发 SECRET-SIBLING"});
+  const serviceOps=["openaiEmbedding","rerankAPI"].map((kind,i)=>({
+    op:"put",coll:"services",item:{kind,id:i?"RERANK":"EMBED",name:kind,model:"mock",baseURL,extraHeaders:""}
+  }));
+  await post("staff","/config/ops",{ops:[
+    {op:"put",coll:"providers",item:{id:"STAFF",name:"personal",format:"openai",model:"mock",baseURL,stream:true,authStyle:"bearer"}},
+    {op:"select",providerID:"STAFF"}, ...serviceOps
+  ],secrets:{"provider.STAFF":"staff-inference","service.EMBED":"staff-embed","service.RERANK":"staff-rerank"}});
+  const personalRead=async()=>{
+    const path="/conversations/"+crypto.randomUUID().toUpperCase();
+    trace=[];
+    lookups=[{query:"研发"},{query:"研发",readId:doc.id},{query:"研发",readId:adjacent.id}];
+    modelCalls.length=0;
+    await post("staff",path+"/send",{message:{id:crypto.randomUUID().toUpperCase(),role:"user",text:"查找企业资料研发",toolCalls:[],createdAt:Date.now()}});
+    for(let i=0;i<120;i++){
+      await new Promise(r=>setTimeout(r,200));
+      const chat=await get("staff",path);
+      if(!chat.run && chat.messages?.length)break;
+    }
+    lookups=undefined;
+    assert.ok(trace[0]?.tools.some(t=>t.function.name==="company_search"));
+    assert.equal(trace.length,4);
+    const results=trace.slice(1).map(r=>r.messages.at(-1).content);
+    assert.doesNotMatch(results.join(""),/SECRET-SIBLING/);
+    assert.ok(modelCalls.some(([url,key])=>url.endsWith("/embeddings") && key==="Bearer team-embedding"));
+    assert.ok(modelCalls.some(([url,key])=>url.endsWith("/rerank") && key==="Bearer team-rerank"));
+    const personalRetrieval=modelCalls.filter(([,key])=>key==="Bearer staff-rerank" || key==="Bearer staff-embed");
+    for (const [,key,raw] of personalRetrieval) {
+      const body=JSON.parse(raw);
+      assert.doesNotMatch(raw,/研发文档|SECRET-SIBLING|入职和研发/);
+      if(key==="Bearer staff-rerank")assert.notEqual(body.query,"研发");
+    }
+    return results;
+  };
   const acl=p+"/documentAccess/"+doc.id;
   await post(owner,acl,{inherit:true,version:0,rules:[{subject:"u:staff",role:"reviewer"}]});
   await get("staff",p,404);
   await get("staff",p+"/index",404);
   assert.equal((await get("staff",p+"/detail/"+doc.id)).documentRole,"reviewer");
   assert.equal((await get("staff",root+"/shared"))[0].item.id,doc.id);
+  const allowedResults=await personalRead();
+  assert.match(allowedResults[1],/与我共享.*研发文档/);
   await get("staff",p+"/detail/"+draft.id,404);
   await post("staff",p+"/save/"+doc.id,{rev:1,text:"denied"},403);
   await post("staff",p+"/review/"+doc.id,{rev:1,text:"请补充",action:"change"});
@@ -277,6 +325,9 @@ try{
   await post("staff",p+"/comment/"+doc.id,{text:"仅评论"});
   await post("staff",p+"/review/"+doc.id,{rev:1,text:"无权审阅",action:"agree"},403);
   await post(owner,acl,{inherit:true,version:2,rules:[]});
+  const revokedResults=await personalRead();
+  assert.doesNotMatch(revokedResults.join(""),/研发文档/);
+  await post("staff","/config/ops",{ops:[{op:"delete",coll:"providers",id:"STAFF"},...serviceOps.map(({item})=>({op:"delete",coll:"services",id:item.id}))]});
   await get("staff",p+"/detail/"+doc.id,404);
   const restricted=await post(owner,homePath+"/create",{title:"保密资料",kind:"note",text:"#机密/财务\n- [ ] 检查私有数据"});
   const index=await get("staff",homePath+"/index");
@@ -401,10 +452,11 @@ try{
   modelCalls.length=0;
   const personalAnswer=await post(owner,q,question);
   assert.ok(personalAnswer.methods.includes("重排"));
-  assert.ok(modelCalls.some(([url,key])=>url.endsWith("/rerank") && key==="Bearer my-rerank"));
+  assert.ok(modelCalls.some(([url,key])=>url.endsWith("/rerank") && key==="Bearer team-rerank"));
   assert.ok(modelCalls.some(([url,key])=>url.endsWith("/chat/completions") && key==="Bearer my-model"));
   assert.ok(modelCalls.some(([url])=>url.endsWith("/embeddings")));
-  assert.ok(!modelCalls.some(([,key])=>key==="Bearer my-embed"));
+  assert.ok(modelCalls.some(([url,key])=>url.endsWith("/embeddings") && key==="Bearer team-embedding"));
+  assert.ok(!modelCalls.some(([,key])=>key==="Bearer my-embed" || key==="Bearer my-rerank"));
   assert.equal((await get(owner,o+"/dashboard")).used,usageBefore);
   await policy({apiMode:"separate"});
   await post(owner,q,{...question,previous:personalAnswer.previous},409);

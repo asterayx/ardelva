@@ -81,7 +81,7 @@ function tool(env: Partial<Env>, demo = false, model = { org: null as string | n
 }
 const ctx = { config: emptyConfig() } as unknown as ToolContext;
 
-test("工具只在企业版提供，标为外部内容；策略拒绝时如实说明", async () => {
+test("工具按组织成员身份提供，标为外部内容；策略拒绝时如实说明", async () => {
   const calls: unknown[] = [];
   let reply: Response | (() => Response) = Response.json({});
   const org = { fetch: async (url: string, init: RequestInit) => {
@@ -92,7 +92,13 @@ test("工具只在企业版提供，标为外部内容；策略拒绝时如实�
   const directory = { fetch: async () => Response.json({ orgs }) };
   const env = { ORG_SINGLE: "on", ORG: { idFromName: (n: string) => n, get: () => org },
     DIRECTORY: { idFromName: (n: string) => n, get: () => directory } } as unknown as Env;
-  assert.deepEqual(tool({ ...env, ORG_SINGLE: undefined }), []);
+  const multi = new CompanySearch({...env,ORG_SINGLE:undefined}, () => ({userId:"dev",name:null,email:null,emailVerified:false}),
+    ()=>({org:null,restricted:false}),()=>false);
+  assert.deepEqual((await multi.discover()).map(t=>t.name),["company_search"]);
+  orgs=[];
+  assert.deepEqual(await multi.discover(),[]);
+  orgs=[{id:ORG}];
+  assert.deepEqual(tool({...env,TEAM_SPACES:"off"}),[]);
   const [t] = tool(env);
   assert.equal(t.name, "company_search");
   assert.equal(t.untrusted, true);

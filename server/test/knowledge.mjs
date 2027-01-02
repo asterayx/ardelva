@@ -24,7 +24,7 @@ const model = createServer(async (req, res) => {
   let raw = "";
   for await (const bytes of req) raw += bytes;
   const data = JSON.parse(raw);
-  calls.push([req.url, req.headers.authorization]);
+  calls.push([req.url, req.headers.authorization, data.input ?? data.documents]);
   res.setHeader("content-type", "application/json");
   if (req.url.endsWith("/embeddings"))
     return res.end(JSON.stringify({ data: data.input.map((_, index) => ({ index, embedding: [1, 0] })) }));
@@ -325,6 +325,23 @@ try {
   assert.doesNotMatch(JSON.stringify(completions.at(-1).data.messages),/授权资料|采购流程/);
   assert.equal((await get("owner",o+"/usage")).total.runs,3);
   console.log("Daily scoped turn isolated org routing, quota and history passed");
+  await post("a","/config/ops",{ops:["openaiEmbedding","rerankAPI"].map((kind,i)=>({
+    op:"put",coll:"services",item:{kind,id:i?"RERANK":"EMBED",name:kind,model:"mock",baseURL,extraHeaders:""}
+  })),secrets:{"service.EMBED":"private-embed","service.RERANK":"private-rerank"}});
+  await policy("owner","free");
+  for (const run of [()=>post("a",q,question),()=>sendDaily("@企业运营 "+queryMarker)]) {
+    calls.length=0;
+    await run();
+    assert.equal(completions.at(-1).key,"Bearer personal");
+    for(const api of ["/embeddings","/rerank"])
+      assert.ok(calls.some(([url,key])=>url.endsWith(api) && key==="Bearer "+secret),api);
+    for (const [,key,body] of calls) {
+      if (key==="Bearer private-embed") assert.doesNotMatch(JSON.stringify(body),/采购流程|供应商|授权资料|企业运营/);
+      assert.notEqual(key,"Bearer private-rerank");
+    }
+  }
+  await policy("owner","separate");
+  console.log("Personal inference shares only the organization's embedding and reranker");
   // Use R4's byline and concordance format. A mention is not a byline, and
   // works sharing a tune must survive both ranking and model output limits.
   const ci = "诗词曲赋/全宋詞/";
