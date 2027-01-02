@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import runpy
 import tempfile
 from unittest.mock import patch
@@ -58,7 +59,59 @@ def exercise():
         updated.update(False)
         assert Deployment(project).before["Id"] == updated.before["Id"]
         assert len(list(Path(".ardelva-updates").glob("*/snapshot.ok"))) == 2
+        root = Path(".ardelva-updates")
+        first, = root.glob("*/success.json")
+        legacy = first.parent
+        first.unlink()  # Same layout as the original updater.
+        failed, = [p for p in root.iterdir() if p != legacy]
+        _, old_tag = (legacy / "versions.txt").read_text().splitlines()[0].split()
+        env = Deployment.update.__globals__
+
+        def exists(path):
+            return subprocess.call(["docker", "exec", source.container, "test", "-e",
+                                    "/data/.demo-" + path]) == 0
+
+        def tagged(tag):
+            return subprocess.call(["docker", "image", "inspect", tag],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+
+        def upgrade(instance, digit, keep=1):
+            with patch.dict(env, latest=lambda: digit * 40):
+                instance.update(False, keep)
+                next_app = Deployment(project)
+                assert next_app.old == digit * 40
+                return next_app
+
+        second = upgrade(updated, "2", keep=2)
+        second.cleanup(1, preview=True)
+        assert legacy.exists() and exists(legacy.name + "/node-v1/catalog.db") and tagged(old_tag)
+        second_tag = second.ref
+        middle, = root.glob("*/success.json")
+        previous = middle.parent
+        rollback = (previous / "versions.txt").read_text().split()[1]
+        third = upgrade(second, "3")
+        assert not legacy.exists() and not previous.exists()
+        assert not exists(legacy.name) and not exists(previous.name)
+        assert not tagged(old_tag) and not tagged(rollback) and not tagged(updated.ref)
+        assert tagged(source.ref) and tagged(second_tag) and tagged(third.ref)
+        retained, = root.glob("*/success.json")
+        assert exists(retained.parent.name + "/node-v1/catalog.db")
+        assert tagged((retained.parent / "versions.txt").read_text().split()[1])
+
+        # Cleanup errors never trigger a deployment rollback. Standalone cleanup
+        # needs no remote version and does not replace the running container.
+        with patch.object(Deployment, "cleanup", side_effect=RuntimeError("injected cleanup failure")):
+            fourth = upgrade(third, "4")
+        assert retained.exists() and tagged(second_tag)
+        fourth.cleanup(1)
+        fourth.cleanup(1)
+        assert not retained.exists() and not tagged(second_tag)
+        assert tagged(third.ref) and tagged(fourth.ref)
+        assert len(list(root.glob("*/success.json"))) == 1
+        assert failed.exists() and exists(failed.name + "/failed/failed-probe")
+        assert Deployment(project).before["Id"] == fourth.before["Id"]
         assert output(*source.compose(), "ps", "-q", "tools") == tools
+        print("Verified rollback retention, legacy cleanup, preview and failure isolation")
 
 
 exercise()
