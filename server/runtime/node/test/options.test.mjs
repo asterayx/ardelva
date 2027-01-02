@@ -5,7 +5,7 @@ import {once} from "node:events";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {alarmOptions,applyInferenceGateway} from "../options.mjs";
+import {alarmOptions,applyInferenceGateway,vectorCacheBytes} from "../options.mjs";
 import {createTelemetry} from "../telemetry.mjs";
 
 test("alarm limits retain the defaults and reject invalid settings",()=>{
@@ -73,4 +73,14 @@ test("telemetry checks admin status on every request and isolates the collector"
   admin=false;
   assert.equal((await get("history")).status,403);
   assert.equal(calls,4);
+});
+
+test("Vector index respects the process memory limit by default and supports opt-out",()=>{
+  const mb=1024*1024;
+  assert.equal(vectorCacheBytes({},1024*mb),256*mb);
+  assert.equal(vectorCacheBytes({},8192*mb),640*mb);
+  assert.equal(vectorCacheBytes({VPS_VECTOR_CACHE_MB:"0"}),0);
+  assert.equal(vectorCacheBytes({VPS_VECTOR_CACHE_MB:"700"}),700*mb);
+  for(const value of ["-1","0.5","4097","", "NaN"])
+    assert.throws(()=>vectorCacheBytes({VPS_VECTOR_CACHE_MB:value}),/VECTOR_CACHE/);
 });

@@ -1,3 +1,13 @@
+import { totalmem } from "node:os";
+
+export function vectorCacheBytes(env, limit=process.constrainedMemory() || totalmem()) {
+  const mib=1024*1024;
+  const value=env.VPS_VECTOR_CACHE_MB;
+  if(value==null)return Math.min(640,Math.floor(limit/(4*mib)))*mib;
+  if(!/^\d+$/.test(value) || Number(value)>4096)throw Error("Invalid VPS_VECTOR_CACHE_MB");
+  return Number(value)*mib;
+}
+
 // Operator settings are read once from the private VPS configuration.
 export function alarmOptions(env) {
   function integer(key, fallback, min, max) {
