@@ -17,8 +17,10 @@ const stateDirectory = process.env.TEAM_HOST === "vps" ? "node-v1" : "state";
 const users = { a: "alice", b: "bob", c: "carol" };
 const dev = await teamHost(18770, "owner", users, true);
 const calls = [];
+const completions = [];
 const secret = randomUUID();
 const model = createServer(async (req, res) => {
+  req.setEncoding("utf8");
   let raw = "";
   for await (const bytes of req) raw += bytes;
   const data = JSON.parse(raw);
@@ -30,9 +32,10 @@ const model = createServer(async (req, res) => {
     return res.end(
       JSON.stringify({ results: data.documents.map((_, index) => ({ index, relevance_score: 1 })) }),
     );
+  completions.push({key:req.headers.authorization, data});
   res.end(
     JSON.stringify({
-      choices: [{ message: { role: "assistant", content: "授权资料" }, finish_reason: "stop" }],
+      choices: [{ message: { role: "assistant", content: req.headers.authorization === "Bearer personal" ? "个人答复" : "授权资料" }, finish_reason: "stop" }],
       usage: { prompt_tokens: 15, completion_tokens: 5 },
     }),
   );
@@ -248,6 +251,21 @@ try {
     { op: "select", providerID: "MODEL" },
   ];
   await post("a", "/config/ops", { ops, secrets: { "provider.MODEL": "personal" } });
+  const daily = "/conversations/" + randomUUID().toUpperCase();
+  const sendDaily = async (text) => {
+    await post("a", daily+"/send", {message:{
+      id:randomUUID().toUpperCase(),role:"user",text,toolCalls:[],createdAt:Date.now(),isError:false,isNote:false,
+    }});
+    for(let i=0;i<100;i++){
+      await sleep(250);
+      const chat = await get("a",daily);
+      if(!chat.run && chat.messages?.length) return chat.messages.at(-1);
+    }
+    assert.fail("Daily turn timed out");
+  };
+  // The user's personal provider has the very same ID as the org provider.
+  // Missing org credentials/model must never enable a personal fallback.
+  assert.match((await sendDaily("@企业运营 采购流程")).text,/没有可用的模型/);
   await post("a", q, question, 409);
   assert.equal(calls.length, 0);
   await post("owner", o + "/config/ops", {
@@ -276,6 +294,24 @@ try {
   }
   assert.ok(calls.length >= 6 && calls.every(([, key]) => key === "Bearer " + secret));
   assert.equal((await get("owner", o + "/usage")).total.runs, 2);
+  const spaceHistory = () => get("a",p+"/knowledge-history").then(r=>r.turns.length);
+  const before = await spaceHistory();
+  const privateText = "private-" + randomUUID();
+  assert.equal((await sendDaily(privateText)).text, "个人答复");
+  const queryMarker = "采购流程 供应商";
+  const reply = await sendDaily("@企业运营 " + queryMarker);
+  assert.equal(reply.text,"授权资料");
+  const orgRequest = completions.at(-1);
+  assert.equal(orgRequest.key,"Bearer "+secret);
+  assert.deepEqual(orgRequest.data.tools.map(t=>t.function.name),["company_search"]);
+  assert.ok(!JSON.stringify(orgRequest.data).includes(privateText));
+  assert.ok(JSON.stringify(orgRequest.data).includes(sheet.id));
+  assert.equal(await spaceHistory(), before);
+  assert.equal((await sendDaily("个人问题")).text,"个人答复");
+  assert.equal(completions.at(-1).key,"Bearer personal");
+  assert.doesNotMatch(JSON.stringify(completions.at(-1).data.messages),/授权资料|采购流程/);
+  assert.equal((await get("owner",o+"/usage")).total.runs,3);
+  console.log("Daily scoped turn isolated org routing, quota and history passed");
   // Use R4's byline and concordance format. A mention is not a byline, and
   // works sharing a tune must survive both ranking and model output limits.
   const ci = "诗词曲赋/全宋詞/";
@@ -283,6 +319,7 @@ try {
   const work = (author, opening, n) => "## 满江红\n\n全宋詞 · 宋 · " + author +
     " · 原序 " + n + " · ci.song.0.json\n\n" + opening + "，下句。\n\n";
   const poems = [
+    note("README.md","中国古典文学"),
     note(ci + "索引-001.md", "- 岳飞　" + ref(1) + "\n- 苏轼　" + ref(2) + "、" + ref(3) +
       "\n- 李清照　" + ref(3) + "、" + ref(4)),
     note(ci + "0001.md", work("岳飞", "怒发冲冠", 1) + work("岳飞", "遥望中原", 2)),
@@ -293,6 +330,17 @@ try {
   const {hash:ciPart} = await post("owner", ciRoot + "/part", {part:0, payload:JSON.stringify(poems)});
   const ciVersion = hash(ciPart);
   await post("owner", ciRoot + "/publish", {parts:[ciPart], version:ciVersion, previous:null, enabled:0});
+  const compare = await sendDaily("@中国古典文学 把岳飞 苏轼和王安石写过的相同词牌找到 再把词全文列出来");
+  assert.equal(compare.text,"授权资料");
+  const comparison = completions.at(-1);
+  assert.equal(comparison.key,"Bearer "+secret);
+  const prompt = JSON.stringify(comparison.data.messages);
+  assert.match(prompt,/王安石/);
+  assert.doesNotMatch(prompt,/采购流程|个人问题/);
+  assert.ok(!prompt.includes(sheet.id));
+  const direct = await sendDaily("@中国古典文学 岳飞的《满江红》全文");
+  assert.match(direct.text,/怒发冲冠[\s\S]+遥望中原/);
+  assert.equal(completions.at(-1),comparison);
   const askCi = text => post("a", q, {text, scope:"current"});
   const yue = await askCi("把岳飞的所有词都列出来");
   assert.deepEqual(yue.methods, ["作者索引"]);

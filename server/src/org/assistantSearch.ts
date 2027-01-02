@@ -74,21 +74,7 @@ export class CompanySearch {
     const packs=resolvePacks(request,libraries.flatMap(l=>l.packs));
     const matching=libraries.filter(l=>l.packs.some(p=>packs.includes(p)));
     if(matching.length!==1)throw new ToolError("请在单个组织内选择知识包");
-    return {org:matching[0].org,packs:packs.map(p=>p.id),names:packs.map(p=>p.zh)};
-  }
-
-  async evidence(request:PackScope,config:import("../types").UserConfig){
-    if(!request.question)throw new ToolError("请在知识包名称后输入问题");
-    const chosen=await this.scope(request);
-    const query=request.question.slice(0,500);
-    const actor=this.user().userId;
-    const input={userId:actor,text:query,model:this.model(config),packs:chosen.packs};
-    const stub=orgStub(this.env,chosen.org);
-    const result=await call<Result>(stub,"/internal/member-search",input);
-    const tables=this.env.ANALYTICS?await call<{tables:{title:string;space:string;id:string}[]}>(stub,
-      "/internal/member-search",{...input,analytics:{list:true}}):null;
-    return "本轮只检索这些公共知识包："+chosen.names.join("、")+"。只依据可核对资料回答，附上来源链接。表格问题使用 company_search 精确查询。"+
-      (tables?.tables.length?"可用分析表："+JSON.stringify({org:chosen.org,tables:tables.tables}):"")+"\n"+formatCompanyResults([result]);
+    return {org:matching[0].org,space:matching[0].space,packs:packs.map(p=>p.id),names:packs.map(p=>p.zh)};
   }
 
   tools(request?: PackScope): AgentToolDef[] {

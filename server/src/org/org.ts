@@ -1952,7 +1952,7 @@ export class Org extends DurableObject<Env> {
         }
         if (this.index && req.headers.get("x-space-ai")==="1" && m==="POST" &&
             (seg[2]==="retrieve" || seg[2]==="verify")) {
-          const b=body<{text:string;scope:string;rooms?:string[];analytics?:Form;readId?:string;offset?:number;sources?:Passage[];personalRerank?:boolean;historySources?:Passage[];previousQuestion?:string;configRev:number}>();
+          const b=body<{text:string;scope:string;rooms?:string[];packs?:string[];analytics?:Form;readId?:string;offset?:number;sources?:Passage[];personalRerank?:boolean;historySources?:Passage[];previousQuestion?:string;configRev:number}>();
           if(typeof b.text!=="string"||!b.text.trim()||b.text.length>500)return fail("问题需要 1 至 500 个字");
           const allowed=()=>{
             const current=isDemoReadHeader ? me : this.member(actor);
@@ -1962,10 +1962,18 @@ export class Org extends DurableObject<Env> {
             return this.spaces.knowledgeRooms(actor,isAdmin(current.role) || viewer,seg[1],b.scope,b.rooms);
           };
           const rooms=allowed();
+          const blocked=(refs?:string[])=>{
+            const member=isDemoReadHeader ? me : this.member(actor);
+            if(!member)throw new SpaceError("不是组织成员",403);
+            const hidden=this.spaces.hidden(actor,isAdmin(member.role) || viewer);
+            if(b.packs===undefined)return hidden;
+            if(viewer || b.scope!=="current" || seg[1]!==this.kv("knowledge.space"))
+              throw new SpaceError("知识包不可用",403);
+            return packFilter(this.sql,seg[1],b.packs,hidden,refs);
+          };
           const validate=(docs:EvidencePassage[])=>{
             const now=allowed();
-            const current = isDemoReadHeader ? me : this.member(actor)!;
-            const denied=new Set(this.spaces.hidden(actor,isAdmin(current.role) || viewer));
+            const denied=new Set(blocked(docs.map(d=>d.id)));
             const refs=docs.map(d=>[d.id,d.space,d.rev]);
             if(docs.some(d=>denied.has(d.id)||!now.includes(d.space)||(d.snapshot&&!matchesTable(d.id,d.space,d.rev,d.snapshot))) || this.sql.exec(
               `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
@@ -1983,7 +1991,7 @@ export class Org extends DurableObject<Env> {
             return spaceJSON({question:b.text,mode:"history",sources:[],methods:["对话记录"],partial:false});
           }
           const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
-          const denied=this.spaces.hidden(actor,admin);
+          const denied=blocked();
           if((b.analytics||b.readId!==undefined) && b.scope!=="current")return fail("问题或空间无效",400);
           if(b.readId!==undefined){
             const page=readPassage(this.sql,rooms,denied,b.readId,b.offset);
@@ -2039,7 +2047,7 @@ export class Org extends DurableObject<Env> {
           if (b.personalRerank && this.policies().teamPersonalApi === "on")
             config.services=config.services.filter(s=>s.kind!=="rerankAPI");
           const provider=this.shardProvider(config,actor,rooms,denied,()=>({rooms:allowed(),
-            denied:this.spaces.hidden(actor,isAdmin((viewer ? me : this.member(actor)!).role))}));
+            denied:blocked()}));
           const result=await rankPassages(this.sql,docs,search,config,k=>this.readSecret(k),
             checked=>validate([...history,...checked]),rooms,denied,
             complete,AbortSignal.any([req.signal,AbortSignal.timeout(18000)]),Number(this.env.ORG_VECTOR_LIMIT),provider);

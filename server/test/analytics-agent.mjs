@@ -41,6 +41,7 @@ export async function checkAgent(
 
   const llm = createServer(async (req, res) => {
     if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
+    req.setEncoding("utf8");
     let buf = "";
     for await (const chunk of req) buf += chunk;
     const input = JSON.parse(buf);
