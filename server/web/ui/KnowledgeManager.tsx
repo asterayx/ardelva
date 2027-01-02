@@ -37,6 +37,9 @@ function failure(reason?: string) {
     case "official-download": return t("官网获取失败，请检查网络、来源地址和图文格式。");
     case "conversion": return t("图文转换或完整性检查失败，请核对官网版本及转换工具。");
     case "download": return t("下载失败，请检查私有仓库、只读凭据和网络连接。");
+    case "missing-release": return t("缺少当前版本的知识包。请在服务器的 knowledge 目录放入新版独立包或完整包，或配置私有发布源。");
+    case "storage": return t("知识包存储空间或配额不足。请检查数据卷的剩余容量和可用文件数。");
+    case "unpack": return t("无法读写知识包缓存。请检查数据卷的目录权限和文件类型。");
     case "archive": return t("归档损坏或摘要不符，请重新获取安装包。");
     case "integrity": return t("文件校验未通过，请检查来源目录及审核清单。");
     case "conflict": return t("已安装版本发生变化，请刷新后重试。");

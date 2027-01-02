@@ -372,19 +372,64 @@ class KnowledgePackage(unittest.TestCase):
             self.assertIn("b.md|下一篇", notes["a.md"])
             self.assertIn("a.md|上一篇", notes["b.md"])
 
-    def test_legacy_archive(self):
-        from managed import cached, PREVIOUS
+    def test_archive_recovery(self):
+        import errno
+        import managed
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = "P01.tar.gz"
+            full = "knowledge.tar.gz"
+            approved = json.loads((managed.HERE / "approved.json").read_text())
+            targets = [dict(id=k, hash=approved[k][-1]) for k in ("M01", "M02")]
+            folders = {t["id"] + "-" + t["hash"][:16] for t in targets}
+            (root / full).write_bytes(b"R3")
+            with patch.dict(managed.PREVIOUS, {full: digest(root / full)}):
+                with self.assertRaisesRegex(SystemExit, "missing-release"):
+                    managed.prepare(root, targets, None)
+                self.assertEqual((root / full).read_bytes(), b"R3")
+                (root / name).write_bytes(b"truncated")
+                with self.assertRaisesRegex(SystemExit, "archive"):
+                    managed.prepare(root, targets, None)
+                with patch.object(managed, "download", side_effect=TimeoutError()) as download:
+                    with self.assertRaisesRegex(SystemExit, "download"):
+                        managed.prepare(root, targets, "owner/repo")
+                    download.assert_called_once_with("owner/repo", root, name)
+                self.assertEqual((root / name).read_bytes(), b"truncated")
+                self.assertEqual((root / full).read_bytes(), b"R3")
+            (root / full).write_bytes(b"valid full")
+            with patch.dict(managed.ARCHIVES, {full: digest(root / full)}), \
+                    patch.object(managed, "download") as download, \
+                    patch.object(managed, "extract", side_effect=OSError(errno.ENOSPC, "full")) as extract:
+                with self.assertRaisesRegex(SystemExit, "storage"):
+                    managed.prepare(root, targets, "owner/repo")
+                extract.assert_called_once_with(root, full, folders)
+                download.assert_not_called()
+            (root / name).unlink()
+            (root / name).symlink_to(root / full)
+            with self.assertRaisesRegex(SystemExit, "unpack"):
+                managed.prepare(root, targets, "owner/repo")
+
+    def test_replace_only_verified_archive(self):
+        import managed
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             name = "P09.tar.gz"
             (root / name).write_bytes(b"R3")
-            with patch.dict(PREVIOUS, {name: digest(root / name)}):
-                self.assertFalse(cached(root, name, None))
-                self.assertTrue((root / name).exists())
-                self.assertFalse(cached(root, name, "owner/repo"))
-                self.assertEqual((root / ("r3-" + name)).read_bytes(), b"R3")
-                self.assertFalse((root / name).exists())
+            (root / ("r3-" + name)).write_bytes(b"existing")
+            incoming = root / "download"
+            incoming.write_bytes(b"bad download")
+            with self.assertRaisesRegex(SystemExit, "archive"):
+                managed.cache_download(incoming, root, name)
+            self.assertEqual((root / name).read_bytes(), b"R3")
+            self.assertFalse(list(root.glob("retained-*")))
+            incoming.write_bytes(b"R4")
+            with patch.dict(managed.ARCHIVES, {name: digest(incoming)}):
+                managed.cache_download(incoming, root, name)
+                self.assertEqual(managed.cached(root, name), "current")
+            self.assertEqual((root / ("r3-" + name)).read_bytes(), b"existing")
+            self.assertEqual([p.read_bytes() for p in root.glob("retained-*/" + name)], [b"R3"])
 
     def test_batches(self):
         items = [{"path": str(i), "text": "资料" * 1000} for i in range(211)]

@@ -62,7 +62,7 @@ function run(input, job, script = runner) {
   child.on("error", () => { job.state = "failed"; });
   return new Promise(resolve => child.on("close", code => {
     job.state = code === 0 ? "done" : "failed";
-    if (code !== 0) job.reason = /^(archive|integrity|conflict|download|publish|official-download|conversion)$/m.exec(tail)?.[0] ?? "runtime";
+    if (code !== 0) job.reason = /^(archive|missing-release|storage|unpack|integrity|conflict|download|publish|official-download|conversion)$/m.exec(tail)?.[0] ?? "runtime";
     resolve(output);
   }));
 }
