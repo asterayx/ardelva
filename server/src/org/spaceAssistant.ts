@@ -28,9 +28,12 @@ export function spaceReadTool(org:string,room:string,analytics:boolean,
       // The daily pack prompt preloads its table directory. Its first explicit
       // model lookup still has to execute with the caller's current permissions.
       if(!origin)failures++;
-      const text=typeof args.query==="string"?args.query.trim():"";
-      if(!text || text.length>500)return "检索内容需要 1 至 500 个字";
       const a=typeof args.analytics==="string"?parseJSONObject(args.analytics):isForm(args.analytics)?args.analytics:undefined;
+      // A structured table request already describes the lookup. Its label
+      // never becomes a keyword search or a replacement for filters.
+      const text=(typeof args.query==="string"?args.query.trim():"") ||
+        (a && (args.query==null || typeof args.query==="string")?"分析表查询":"");
+      if(!text || text.length>500)return "检索内容需要 1 至 500 个字";
       if(args.analytics!==undefined && (!analytics||!a||args.readId!==undefined))return "分析查询无效";
       if([args,a].some(v=>v && ((v.org!==undefined && v.org!==org) || (v.space!==undefined && v.space!==room) ||
           v.scope!==undefined || v.rooms!==undefined)))return "仅可查询当前空间";

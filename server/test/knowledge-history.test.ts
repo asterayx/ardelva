@@ -152,6 +152,27 @@ test("aggregate shorthand preserves dimensions, row count, decimals and negative
 
 import {readLoop,checkedToolText} from "../src/llm/readLoop";
 import type {Provider} from "../src/types";
+test("an incomplete tool plan is not an answer and structured queries need no extra keywords",async()=>{
+  const sent:string[]=[];
+  let calls=0,reads=0;
+  const tool=spaceReadTool("o","s",true,async args=>{
+    assert.deepEqual(args.analytics,{list:true});
+    reads++;
+    return {sources:[],data:{tables:[]}};
+  });
+  const invalid=spaceReadTool("o","s",true,async()=>assert.fail());
+  assert.match(await invalid.read({query:""}),/检索内容/);
+  assert.match(await invalid.read({analytics:{list:true,space:"other"}}),/当前空间/);
+  assert.equal(invalid.stalled?.(),true);
+  const result=await readLoop({complete:async opts=>{
+    calls++;
+    if(calls===2)assert.equal(opts.toolChoice,undefined);
+    return {text:calls===1?"I need to include a non-empty query.":"ok",reasoning:"",
+      toolCalls:calls===2?[{id:"call",name:tool.name,arguments:'{"analytics":{"list":true}}'}]:[]};
+  }},{format:"openai"} as Provider,{system:"",messages:[],tools:[],onDelta:d=>sent.push(d.text)},tool);
+  assert.deepEqual([calls,reads,result.text,sent],[3,1,"ok",["ok"]]);
+});
+
 test("a runaway terminal draft gets one checked retry without additional tool reads",async()=>{
   for(const recover of [true,false]){
     let calls=0,checks=0;
