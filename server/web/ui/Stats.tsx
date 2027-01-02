@@ -102,6 +102,15 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
     return () => { current = false; };
   }, [period, days]);
 
+  // 从现在重新统计：起点存在服务器上，记录本身不删，随时可以恢复成统计全部
+  const [resetting, setResetting] = useState(false);
+  const resetFrom = (clear: boolean) => {
+    setResetting(true);
+    API.resetStats(clear).then(() => setPeriod(periodFor(days)))
+      .catch(e => setFailed(old => [...old, errorText(e)]))
+      .finally(() => setResetting(false));
+  };
+
   const tot = stats?.totals;
   const max = Math.max(1, ...(stats?.days.map((d) => d.runs) ?? [1]));
 
@@ -116,6 +125,11 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               {[7, 30].map((d) => <button key={d} aria-pressed={days === d} className={days === d ? "on" : ""} onClick={() => setPeriod(periodFor(d))}>{t("{n} 天", { n: d })}</button>)}
             </div>
           </div>
+          {stats && (stats.from
+            ? <p className="hint" style={{ marginTop: 0 }}>{t("只统计 {time} 之后的记录。", { time: formatTime(stats.from) })}{" "}
+                <button className="btn ghost sm" disabled={resetting} onClick={() => resetFrom(true)}>{t("恢复统计全部")}</button>{" "}
+                <button className="btn ghost sm" disabled={resetting} onClick={() => resetFrom(false)}>{t("从现在重新统计")}</button></p>
+            : <p className="hint" style={{ marginTop: 0 }}><button className="btn ghost sm" disabled={resetting} title={t("之前的记录不删除，随时可以恢复")} onClick={() => resetFrom(false)}>{t("从现在重新统计")}</button></p>)}
           {loading && !tot && <p role="status">{t("正在加载…")}</p>}
           {failed.length > 0 && <div role="alert" className="error-text">{failed.join(" · ")}
             <button className="btn sm" onClick={() => setPeriod(periodFor(days))}>{t("重试")}</button></div>}
