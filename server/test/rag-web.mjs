@@ -16,6 +16,8 @@ try {
     await p.addInitScript(()=>{
       const original=window.fetch;
       window.fetch=(url,init)=>{
+        if(window.holdHistory && String(url).includes("/knowledge-history"))
+          return new Promise(resolve=>{window.resumeHistory=()=>resolve(original(url,init));});
         if(!String(url).includes("/knowledge/"))return original(url,init);
         return Promise.resolve(new Response(new ReadableStream({start(controller){
           window.feed=event=>{
@@ -91,14 +93,20 @@ try {
     await ask.getByText("查看来源（1）",{exact:true}).waitFor();
     assert.equal((await ask.innerText()).includes("0107.md"),false);
     await feed({meta:{sources,methods:["全文","向量","重排"],partial:true,turn:{id:"two",session:"s2",created:2}}});
+    await p.evaluate(()=>{window.holdHistory=true;});
     await feed({done:true,text});
+    await p.waitForFunction(()=>!!window.resumeHistory);
     await ask.locator(".ent-sources .hint").waitFor({state:"attached"});
+    assert.equal(await ask.locator(".ent-sources").count(),1);
+    assert.equal(await ask.getByText(/老子生朝/).count(),1);
     const visible=await ask.innerText();
     assert.doesNotMatch(visible,/全文检索|仅覆盖部分资料|检索不完整|\.md|\.json/);
     assert.match(visible,/满江红》【⑥】\s*\n\s*老子生朝/);
     await ask.getByText("查看来源（1）",{exact:true}).click();
     await button("《全宋詞》第 107 册 · v1").waitFor();
     await ask.getByText("全文检索 · 向量检索 · 重排 · 仅覆盖部分资料",{exact:true}).waitFor();
+    await p.evaluate(()=>window.resumeHistory());
+    await p.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
     assert.deepEqual(errors,[]);
     await p.close();
     console.log(width,"stream, reading, completion, stop and disconnect OK");
