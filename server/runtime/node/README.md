@@ -94,6 +94,22 @@ bash install.sh --knowledge-only M11 --authorize-official M11 "${AZURE_REF:?}"
 - 恢复时只使用可信备份。先停止旧服务，解压匹配版本到新目录，执行 export COMPOSE_PROJECT_NAME=ardelva-restored，再运行 bash install.sh --restore /绝对路径/backup.tar.gz。使用和原安装相同的端口。后续操作保持这个项目名。确认登录、笔记和附件正常再切换入口。回滚时用升级前的镜像与同一时间的备份恢复到空卷，勿让旧版直接打开升级后的库。
 - 每个实例只允许一个 Node 进程及本地磁盘。禁止多副本、网络文件系统、向应用挂载 Docker socket 或直接使用旧版 workerd 卷。之前的 workerd 安装请继续使用其原有工具。
 
+### 从 demo 更新现有应用
+
+在部署目录用拥有 Docker 权限的部署账号运行。准备 Python 3.9+、Git、curl、Docker 和 Compose v2。主机需要能访问 GitHub、npm、Docker Hub 和应用镜像的系统及 Python 软件源。构建在临时目录和容器内完成，无需在主机安装 Node.js。首次下载时将下面的 `REV` 设为已审阅的脚本提交。这个提交只固定更新工具，每次运行仍获取最新 demo。
+
+```bash
+curl -qfsS "https://raw.githubusercontent.com/asterayx/ardelva/${REV:?}/server/runtime/node/update-demo.py" -o update-demo.py
+python3 -I update-demo.py my-project --check
+python3 -I update-demo.py my-project
+```
+
+把 `my-project` 换成现有 Compose 项目名。可用 `docker compose ls` 查询。更新只适用于标准的 `项目名-app-1`、`private/ardelva.env` 和 Node 数据卷。脚本会保留原来的项目名、端口、数据卷、配置、tools 容器和已安装知识包。支持用 `.env` 指定应用镜像，也支持单个标准 Compose 文件加仅指定应用镜像的覆盖文件。其他自定义布局需先检查。使用独立的测试实例，正式版升级仍按上面的离线安装流程进行。
+
+- `--check` 核对目录、服务、目标提交、镜像配置和快照空间，不执行构建或切换。更新命令检查 GitHub demo 分支最新提交的 demo 工作流，拒绝未成功的提交。构建前检查版本祖先关系，切换前复核分支和实例。已在目标版本时不重启。
+- 保持 SSH 连接，在维护窗口更新，避免并发写入。构建时原服务继续运行。停服期间校验数据库、附件和分析表，复制数据并仅重建 app。新容器启动前核对挂载，启动后检查健康状态和版本。切换失败时自动尝试恢复配置、数据和旧镜像。中断或回退报错时先检查容器状态和备份，不要反复执行。
+- 每次更新需要额外的构建空间和至少一份完整 `node-v1` 的容量。部署目录的 `.ardelva-updates/<批次>/` 存放配置和镜像记录，卷内 `/data/.demo-<批次>/node-v1` 存放已校验的快照。回退后原快照已归位，新版本运行期间的写入留在同一批次的 `failed` 目录，需单独核对。快照、配置和旧镜像由管理员在确认可恢复后清理。备份含敏感数据，同盘快照无法防止磁盘损坏，请另存加密的异地备份。
+
 ## 企业知识库分析表（可选）
 
 默认关闭。需要时在 `private/ardelva.env` 设置 `ANALYTICAL_TABLES=on`，按上文重建应用容器。开启后管理员可把 CSV、XLSX 导入为企业空间中的只读表格，使用表格分页、筛选、排序、查询和 Markdown 动态视图。已启用企业助理的实例可用 company_search 查询授权数据。协作表的编辑和容量限制不变。分析表没有逐行授权，不适合含行级访问限制的业务。
