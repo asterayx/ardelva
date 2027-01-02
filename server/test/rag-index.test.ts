@@ -7,7 +7,7 @@ import { defaultConfig } from "../src/defaults";
 import { candidates, rankPassages } from "../src/org/knowledge";
 import { KnowledgeIndex, materialize, signatureFor } from "../src/org/knowledgeIndex";
 import { backfillPostings, initPostings, lookup } from "../src/rag/postings";
-import { exactHits, identifiers } from "../src/rag/lexical";
+import { exactHits, identifiers, rerankPool } from "../src/rag/lexical";
 
 function fixture(){
   const db=fakeSql();
@@ -141,4 +141,73 @@ test("Approval date survives reconfiguration, revoked or expired facts never rea
   await index.run();
   assert.equal(calls,1);
   assert.equal(candidates(db,["a"],"定价").docs[0].id,"fact");
+});
+
+test("Translated answers reach the team reranker without displacing exact identifiers or changing fallback",async t=>{
+  const {db,seed,cfg,model}=fixture();
+  const question="采购配置 供应商 收货";
+  for(let i=0;i<24;i++)seed("d"+i,question+" Brand42 37signals");
+  for(let i=0;i<12;i++)seed("v"+i,"Buying Settings #"+i+"!");
+  seed("exact","37signals 编号 AX-987");
+  seed("private","Private document");
+  db.exec("UPDATE team_passages SET signature=?,vector=?",signatureFor(model),Float32Array.of(.25,.968).buffer);
+  for(let i=0;i<12;i++){
+    const x=.99-i*.02;
+    db.exec("UPDATE team_passages SET vector=? WHERE id=?",Float32Array.of(x,Math.sqrt(1-x*x)).buffer,"v"+i);
+  }
+  db.exec("UPDATE team_passages SET vector=? WHERE id='private'",Float32Array.of(1,0).buffer);
+  t.mock.method(EmbeddingClient.prototype,"embedOne",async()=>Float32Array.of(1,0));
+  let sent:string[]=[],offline=false;
+  t.mock.method(RerankClient.prototype,"rerank",async(_q:string,docs:string[])=>{
+    sent=docs;
+    if(offline)throw Error("offline");
+    return docs.map((text,index)=>({index,score:text.includes("#9!")?1:.8}));
+  });
+  const run=async(q:string)=>{
+    const batch=candidates(db,["a"],q,["private"]);
+    return rankPassages(db,batch.docs,q,cfg,async()=>"",()=>{},["a"],["private"],false,new AbortController().signal);
+  };
+  const result=await run(question);
+  assert.equal(sent.length,16);
+  assert.ok(sent.every(s=>!s.includes("Private document")));
+  for(let i=0;i<10;i++)assert.ok(sent.some(s=>s.includes("#"+i+"!")));
+  assert.equal(result.sources[0].id,"v9");
+  assert.equal((await run(question+" AX-987")).sources[0].id,"exact");
+  assert.equal((await run(question+" Brand42")).sources[0].id,"v9");
+  assert.ok(sent.filter(s=>s.includes("Brand42")).length>=6);
+  assert.ok((await run("Brand42")).sources.every(d=>d.text.includes("Brand42")));
+  const mixed="37signals 的 1:1s 指南建议经理与新员工多久谈一次？";
+  assert.deepEqual(identifiers(mixed),["37signals","1s"]);
+  assert.equal((await run(mixed)).sources[0].id,"v9");
+  assert.equal((await run("37signals 的 AX-987 付款节点")).sources[0].id,"exact");
+  assert.ok(sent.some(s=>s.includes("#9!")));
+  offline=true;
+  const failed=await run(question);
+  assert.ok(failed.partial && failed.methods.includes("重排不可用"));
+  cfg.services=[model];
+  assert.deepEqual(failed.sources,(await run(question)).sources);
+});
+
+test("A repeated contract title keeps exact priority and low-score protection",async t=>{
+  const {db,seed,cfg,model}=fixture();
+  seed("other","AX-988 付款节点和违约金");
+  db.exec("UPDATE team_passages SET signature=?,vector=?",signatureFor(model),Float32Array.of(1,0).buffer);
+  t.mock.method(EmbeddingClient.prototype,"embedOne",async()=>Float32Array.of(1,0));
+  Object.assign(activeService(cfg,"rerank")!,{model:"Qwen3-Reranker-4B",qwenTemplate:true});
+  t.mock.method(RerankClient.prototype,"rerank",async(_q:string,docs:string[])=>
+    docs.map((text,index)=>({index,score:text.includes("AX-988")?1:.001})));
+  for(const [code,documents] of [["AX-987",1],["AX987",1],["AX-987",8],["12345678",16]] as const){
+    const passages=Array.from({length:16},(_,i)=>({space:"a",room:"A",id:"contract"+(i%documents),
+      rev:1,title:code+" 采购合同.md",part:i,text:"付款条款"}));
+    const result=await rankPassages(db,passages,code+" 的付款节点和违约金条款是什么？",
+      cfg,async()=>"",()=>{},["a"],[],false,new AbortController().signal);
+    assert.ok(result.methods.includes("重排"));
+    assert.equal(result.sources[0]?.title,code+" 采购合同.md");
+    assert.ok(result.sources.every(d=>d.id!=="other"));
+  }
+});
+
+test("Negative semantic quota cannot replace a lexical hit",()=>{
+  const hits=[{vector:.1},{vector:.3},{vector:.9}];
+  assert.deepEqual(rerankPool(hits,2,new Map(),-1),hits.slice(0,2));
 });

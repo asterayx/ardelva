@@ -32,12 +32,12 @@ export function rrf(...ranks: (number | undefined)[]): number {
 // RRF can give all slots to weak two-channel matches. Keep a small semantic
 // quota for the reranker without increasing the number of documents sent.
 export function rerankPool<T extends { vector: number }>(
-  ordered: T[], size: number, exact: ReadonlyMap<T, number>,
+  ordered: T[], size: number, exact: ReadonlyMap<T, number>, quota = Math.floor(size / 4),
 ): T[] {
   const pool = ordered.slice(0, size);
   if (ordered.length <= size) return pool;
   const semantic = new Set(ordered.filter(h => h.vector > 0.2)
-    .sort((a,b) => b.vector - a.vector).slice(0, Math.floor(size / 4)));
+    .sort((a,b) => b.vector - a.vector).slice(0, Math.max(0, Math.min(size, quota))));
   const selected = new Set(pool);
   let slot = pool.length - 1;
   for (const h of semantic) {
