@@ -1,5 +1,6 @@
 // The prefix travels with the user message, including retries and offline drafts.
 // Never derive a scope from model arguments, a prior turn or a retrieved passage.
+import type { ChatMessage } from "../protocol";
 import { ciQuestion } from "./ciQuestion";
 import catalog from "./knowledgeCatalog.json";
 
@@ -15,7 +16,7 @@ const domains:Record<string,RegExp> = {
   "06": /全球市场|世界银行|国内生产总值|人均收入|通胀|\b(gdp|wdi|world bank|inflation)\b/i,
   "07": /代码审查|系统工程|软件工程|工程统计|产品研发|架构设计|敏捷开发|azure|nasa|nist|code review|engineering/i,
   "08": /易学|卦|占筮|易经|周易|易隐|易隱|纳甲|六爻|卜筮|易林|i ching|hexagram/i,
-  "09": /古典文学|诗|詩|宋词|宋詞|唐代|李白|杜甫|史记|史記|论语|論語|孟子|楚辞|资治通鉴|poetry|confucius/i,
+  "09": /古典文学|诗|詩|宋词|宋詞|词牌|詞牌|唐代|李白|杜甫|史记|史記|论语|論語|孟子|楚辞|资治通鉴|poetry|confucius/i,
   "10": /地理|旅行|旅游|行程|遗产|景点|时区|经纬度|heritage|unesco|itinerary|travel/i,
   "11": /食品|食物|营养|膳食|蛋白质|热量|千卡|维生素|碳水|usda|nutrition|protein|calories/i,
 };
@@ -41,6 +42,19 @@ export function packScope(text:string): PackScope | undefined {
     ids.add(match.id);
   }
   if(ids.size)return {mode:"selected",ids:[...ids],question};
+}
+
+// Daily chat can carry an automatic journal reference. It is still a daily
+// question, unlike an explicit request about an editor selection or a table.
+export function dailyPackScope(message: Pick<ChatMessage,"text"|"context"> | null | undefined, trigger:string | undefined) {
+  if (trigger !== "user" || !message) return;
+  const c=message.context;
+  if (c && (c.source!=="home" || (c.output && c.output!=="answer") || c.local || c.folder || c.table ||
+    c.anchor || c.selection || c.files?.length || c.chats)) return;
+  // Web sync pins the automatic journal via x-ardelva-revisions. The normal
+  // version checks still apply. Any other pinned source is an editor request.
+  if (c?.revisions && Object.keys(c.revisions).some(id => id !== c.note?.id)) return;
+  return packScope(message.text);
 }
 
 export function resolvePacks(request:PackScope, installed:ReadingPack[]){
