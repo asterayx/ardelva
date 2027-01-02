@@ -23,8 +23,10 @@ export function installNetwork(env) {
   configureNetGuard(env,host=>new Promise((resolve,reject)=>{
     guardedLookup(host,{all:true},(err,rows)=>err?reject(err):resolve(rows.map(r=>r.address)));
   }));
-  const dial = buildConnector({lookup:guardedLookup});
-  setGlobalDispatcher(new Agent({connect(options,cb){
+  // Offer HTTP/2 in the TLS handshake: APNs accepts nothing else, and
+  // undici only offers HTTP/1.1 unless both the connector and the Agent ask.
+  const dial = buildConnector({lookup:guardedLookup,allowH2:true});
+  setGlobalDispatcher(new Agent({allowH2:true,connect(options,cb){
     try { assertPublicHost(options.hostname); }
     catch (err) { cb(err); return; }
     return dial(options,cb);
