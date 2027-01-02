@@ -28,6 +28,14 @@ notes.example.com {
 
 检查 docker compose ps 及 /api/health。若使用以上独占入口，且已确保代理覆盖客户端地址头，可在 private/ardelva.env 中设置 TRUST_PROXY=1 以便按真实 IP 限流。默认按直连对端限流，Docker 网桥可能将用户合并为一个来源。不要允许公网直连后端。修改配置时先 chmod 600 private/ardelva.env，编辑后 chmod 444 private/ardelva.env，再执行 docker compose up -d --force-recreate --pull never --wait。PUBLIC_URL 必须与访问地址完全匹配。保留原 MASTER_KEY。
 
+## 在管理中心维护下载凭据
+
+部署完成后，进入「团队 → 管理 → 知识包管理 → 下载凭据」。知识组织所有者可使用 HTTPS 或 localhost 配置凭据。Ardelva Community 还要求部署管理员身份。安装时已保存的令牌可直接测试，无需重新输入。下载源由服务器配置，管理中心不会修改仓库。
+
+- 「测试连接」核对 11 个独立包的发布摘要并抽测归档下载。编辑状态下测试新值，不保存。
+- 「验证并保存」通过后立即生效，失败时继续使用原凭据。「移除凭据」仅移除该实例的下载令牌，已安装资料和离线缓存会保留。
+- 使用「全选待安装」可跳过已安装的包。安装完成会释放已完成项目的选择状态，后续可重新选择进行维护。
+
 ## 选择预装知识包
 
 在终端交互式全新安装时，向导展示 11 个知识包。输入逗号分隔的编号，例如 `08,10`，也可输入 `work`（01 至 07）、`life`（08 至 11）或 `all`。直接回车、`--knowledge none` 或无终端且未指定选项时跳过。未选择时不下载、不创建知识组织。
