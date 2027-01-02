@@ -171,9 +171,29 @@ const inRowOrder = `FROM team_passages p CROSS JOIN space_items i ON i.id=p.id A
 export type SemanticProvider=(args:{query:Float32Array;rooms:string[];denied:string[];signature:string;
   signal:AbortSignal;generation:number})=>Promise<{hits:{rowid:number;score:number}[];exact:boolean}|null>;
 
+// The Node storage adapter binds the database path. The worker sees only
+// vectors and IDs and returns row references for the usual Org ACL recheck.
+type LocalVectors=(args:Parameters<SemanticProvider>[0] & {stamp:string;source:string})=>ReturnType<SemanticProvider>;
+function localProvider(db:SqlStorage):SemanticProvider|undefined {
+  const search=(db as SqlStorage & {localVectors?:LocalVectors}).localVectors;
+  if(!search)return;
+  return async args=>{
+    const stamp=metadataStamp(db);
+    if(!stamp)return null;
+    const result=await search({...args,stamp,source:`SELECT p.rowid,i.id,i.space,
+      CASE WHEN p.signature=? THEN p.vector END vector
+      FROM team_passages p CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev
+      CROSS JOIN spaces s ON s.id=i.space
+      WHERE p.rowid % ? = ? AND p.dense=1 AND s.archived=0 AND ${eligible} AND ${automatic} ORDER BY p.rowid`});
+    check(metadataStamp(db)===stamp,"组织索引或权限已更改，请重新提问",409);
+    return result;
+  };
+}
+
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
     read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
     complete:boolean, signal:AbortSignal, vectorLimit=8192, provider?:SemanticProvider) {
+  provider??=localProvider(db);
   const generation=provider?indexGeneration(db):0;
   let approximate=false;
   let revoked=false;

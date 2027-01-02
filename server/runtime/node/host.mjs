@@ -3,9 +3,10 @@ import { mkdirSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { database, storage, bucket } from "./storage.mjs";
+import { vectorSearch } from "./vector-search.mjs";
 import { forward } from "./objects.mjs";
 
-import { alarmOptions } from "./options.mjs";
+import { alarmOptions, vectorCacheBytes } from "./options.mjs";
 
 const idleMs = 5 * 60_000;
 
@@ -45,6 +46,8 @@ export function createHost(root, env, classes) {
 }
 
 function runtime(dir,env,classes,catalog,lock) {
+  const budget=vectorCacheBytes(env);
+  const vectors=vectorSearch(budget);
   const live = new Map();
   const tasks = new Set();
   const firing = new Set();
@@ -70,10 +73,14 @@ function runtime(dir,env,classes,catalog,lock) {
     const sockets = new Map();
     const init = [];
     const entry = {db,sockets,busy:0,last:Date.now()};
+    const store=storage(db);
+    if(kind==="ORG" && budget>0){
+      store.sql.localVectors=args=>vectors.search(join(dir,id+".db"),args);
+    }
     const ctx = {
       id,
       storage: {
-        ...storage(db),
+        ...store,
         async getAlarm() { return get.get(id).due; },
         async setAlarm(at) {
           if (!Number.isSafeInteger(+at)) throw Error("Invalid alarm");
@@ -204,6 +211,7 @@ function runtime(dir,env,classes,catalog,lock) {
         await Promise.allSettled([...tasks]);
         await new Promise(resolve=>setImmediate(resolve));
       }
+      await vectors.close();
       for (const entry of live.values()) entry.db.close();
       catalog.close();
       lock.close();
