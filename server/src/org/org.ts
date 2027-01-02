@@ -208,7 +208,7 @@ export class Org extends DurableObject<Env> {
         }
       }
     }
-    if (spacesEnabled(env) || env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID || this.kv("knowledge.space")) this.initKnowledge();
+    if ((this.id && spacesEnabled(env)) || env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID || this.kv("knowledge.space")) this.initKnowledge();
     if (this.id && (env.ORG_SINGLE === "on" || this.id === KNOWLEDGE_ID)) {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
       if (owner) this.ctx.storage.transactionSync(() => this.ensureLibrary(owner.user_id));
