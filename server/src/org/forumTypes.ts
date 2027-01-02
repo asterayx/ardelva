@@ -47,6 +47,8 @@ export interface ForumCase {
   author: string;
   body: string;
   reason: string;
+  reportCount: number;
+  reasons: string[];
   created: number;
   hidden: boolean;
   canReview: boolean;
@@ -60,10 +62,10 @@ export interface ForumQueue {
 }
 export interface ForumNotice {
   id: string;
-  topic: string;
-  title: string;
+  topic: string | null;
+  title: string | null;
   reply: string | null;
-  kind: "reply" | "quote" | "following" | "review";
+  kind: "reply" | "quote" | "following" | "review" | "hidden";
   read: boolean;
   created: number;
 }

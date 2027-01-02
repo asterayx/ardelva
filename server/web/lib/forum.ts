@@ -40,8 +40,8 @@ export function forumAPI(org: string) {
     addBoard: (name: string) => api<ForumSettings>("POST", path + "/boards", {name}),
     list: (query: ForumQuery, cursor: string, signal: AbortSignal) =>
       api<ForumPage>("GET", path + "/topics" + forumSearch(query,cursor), undefined, {signal}),
-    detail: (id: string, cursor: string, signal: AbortSignal) =>
-      api<ForumDetail>("GET", topic(id) + forumSearch(undefined,cursor), undefined, {signal}),
+    detail: (id: string, cursor: string, signal: AbortSignal, focus:string|null) =>
+      api<ForumDetail>("GET", topic(id) + (focus && !cursor ? "?reply="+encodeURIComponent(focus) : forumSearch(undefined,cursor)), undefined, {signal}),
     follow: (id:string, following:boolean) => api<Changed>("PUT",topic(id)+"/follow",{following}),
     report: (target:Target,reason:string) => api<Changed>("POST",path+"/reports",{...target,reason}),
     moderate: (target:Target,action:ForumAction,reason:string) =>

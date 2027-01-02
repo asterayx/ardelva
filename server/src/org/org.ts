@@ -1748,7 +1748,7 @@ export class Org extends DurableObject<Env> {
     }
     if (seg[0] === "forum") {
       return json(this.ctx.storage.transactionSync(() =>
-        new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(actor, action, id, detail))
+        new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(action==="forum.report" ? "system" : actor, action, id, detail))
           .run(m, seg.slice(1), url.searchParams, data)));
     }
     if (seg[0] === "knowledge") {

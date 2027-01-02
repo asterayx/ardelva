@@ -217,7 +217,13 @@ export class Forum {
     return topic;
   }
 
-  private detail(topic: Topic, cursor: string | null): ForumDetail {
+  private detail(topic: Topic, cursor: string | null, focus:string|null): ForumDetail {
+    if (!cursor && focus) {
+      const {seq}=this.reply(topic,focus);
+      const prior=this.db.exec<{seq:number}>(`SELECT seq FROM forum_replies
+        WHERE topic=? AND hidden=0 AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET ${PAGE}`,topic.id,seq).toArray()[0];
+      if (prior) cursor=String(prior.seq);
+    }
     check(!cursor || /^\d{1,15}$/.test(cursor), "无效的分页参数", 400);
     const rows = this.db.exec<Reply>(`SELECT ${postFields},q.id AS quote,substr(q.body,1,120) quotePreview
       FROM forum_replies p ${authors} LEFT JOIN forum_replies q ON q.id=p.quote AND q.topic=p.topic AND q.hidden=0
@@ -350,10 +356,12 @@ export class Forum {
       if (!id && method === "POST") return this.postTopic(data);
       if (id) {
         const topic = this.topic(id);
-        if (!action && method === "GET") return this.detail(topic, params.get("cursor"));
+        if (!action && method === "GET") return this.detail(topic, params.get("cursor"),params.get("reply"));
         if (!action && method === "PUT") return this.edit(topic, undefined, data);
         if (path.length === 3 && action === "follow" && method === "PUT") {
-          this.writer();
+          this.limit();
+          if (data.following===true) this.writer();
+          if (!this.author && data.following===false) return {ok:true};
           return this.governance.follow(topic.id, data);
         }
         if (path.length === 3 && action === "accept" && method === "PUT") return this.accept(topic, data);

@@ -198,7 +198,7 @@ function ForumThread({api,settings,checkAccess,page,edit,refresh}: Scope & {
     {error && <p role="alert" className="error-text">{error}</p>}
     {replies.map(reply=>{
       const accepted = topic.accepted === reply.id;
-      return <article className="team-section-card forum-post" key={reply.id}>
+      return <article className="team-section-card forum-post" key={reply.id} id={"forum-"+reply.id} tabIndex={-1}>
         <div className="forum-meta">
           {meta(reply)}
           {accepted && <span className="forum-accepted"><Check size={14}/>{t("已采纳")}</span>}
@@ -228,6 +228,11 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
   const [history,setHistory] = useState([""]);
   const [revision,refresh] = useState(0);
   const cursor = history[history.length-1];
+  const focus = new URLSearchParams(useSearch()).get("reply");
+  useEffect(()=>{
+    if (page && "topic" in page && !cursor && focus)
+      document.getElementById("forum-"+focus)?.focus();
+  },[page,cursor,focus]);
   const root = teamPath(orgId,"forum");
 
   useEffect(()=>{
@@ -235,7 +240,7 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
     const {signal} = controller;
     setError("");
     setPage(undefined);
-    const request = topicId ? api.detail(topicId,cursor,signal) : api.list(query,cursor,signal);
+    const request = topicId ? api.detail(topicId,cursor,signal,focus) : api.list(query,cursor,signal);
     request.then(result=>{
       if (!signal.aborted) setPage(result);
     }).catch(e=>{
@@ -244,7 +249,7 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
       if (e instanceof APIError && [403,404].includes(e.status)) checkAccess();
     });
     return () => controller.abort();
-  },[api,topicId,query,cursor,revision,checkAccess]);
+  },[api,topicId,query,cursor,revision,checkAccess,focus]);
 
   const reload = () => refresh(x=>x+1);
   const thread = page && "topic" in page ? page : undefined;
@@ -276,6 +281,7 @@ function ForumContent({orgId,topicId,query,...scope}: Scope & {orgId:string; top
     {error ? <p role="alert" className="error-text">{error} <button className="btn sm" onClick={reload}>{t("重试")}</button></p>
       : !page ? <p role="status" className="hint">{t("正在加载…")}</p>
       : thread && <ForumThread {...scope} page={thread} edit={setDraft} refresh={reload} />}
+    {topicId && focus && <Link href={root+"/"+topicId+forumSearch(query)}>{t("从第一条回复开始")}</Link>}
     {(history.length>1 || next) && <div className="forum-actions">
       <button className="btn sm" disabled={history.length===1} onClick={()=>setHistory(h=>h.slice(0,-1))}>{t("上一页")}</button>
       <button className="btn sm" disabled={!next} onClick={()=>next && setHistory(h=>[...h,next])}>{t("下一页")}</button>
