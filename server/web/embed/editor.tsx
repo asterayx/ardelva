@@ -19,7 +19,7 @@ import { useAgentRequest } from "../lib/agentRequest";
 import { MarkdownHost } from "../markdown/Markdown";
 import type { ListKind } from "../../src/notes/lists";
 import { applyLook, post, type Look } from "./bridge";
-import { apiReply, installFetchShim } from "./apiBridge";
+import { apiReply, cancelPending, installFetchShim } from "./apiBridge";
 import { readingSelect } from "../ui/notes/readingSelect";
 import { tableHost, useTablesVersion } from "../lib/tables";
 import { Dictation } from "../ui/notes/dictation";
@@ -33,8 +33,11 @@ installFetchShim();
 tableHost.open = (href) => post("nav", { href });
 
 type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: string };
+type Layer = Open & { attempt: number };
+let nextAttempt = 0;
 
 let setOpen: (o: Open) => void = () => undefined;
+let setClose: () => void = () => undefined;
 let setReadOnly: (b: boolean) => void = () => undefined;
 let setJump: (sub: string) => void = () => undefined;
 let setBar: (b: boolean) => void = () => undefined;
@@ -49,7 +52,7 @@ function dictating(on: boolean, busy = false) {
 const handles = new Map<string, EditorHandle>();
 let shownId: string | null = null;
 const current = (): EditorHandle | null => (shownId ? handles.get(shownId) ?? null : null);
-let pending: Open | null = null;
+let pending: Layer | null = null;
 
 const host = {
   alwaysWrapCode: true,
@@ -81,8 +84,8 @@ function watch(view: EditorView) {
 
 function App() {
   // shown：正在显示的一篇；next：换篇时新的一篇先在下面一层隐藏着读内容、排版，好了（handle）再换下旧的——不会先白一下
-  const [shown, setShown] = useState<Open | null>(pending);
-  const [next, setNext] = useState<Open | null>(null);
+  const [shown, setShown] = useState<Layer | null>(pending);
+  const [next, setNext] = useState<Layer | null>(null);
   const [readOnly, setRO] = useState(!!pending?.readOnly);
   const [jump, setJ] = useState<{ sub: string; n: number } | undefined>(pending?.jump ? { sub: pending.jump, n: 1 } : undefined);
   const shownRef = useRef(shown);
@@ -93,12 +96,42 @@ function App() {
     setRO(!!o.readOnly);
     setJ(o.jump ? { sub: o.jump, n: 1 } : undefined);
     const cur = shownRef.current;
-    if (!cur || cur.note.id === o.note.id) {
-      setShown(o);
+    if (!cur) {
+      const layer: Layer = { ...o, attempt: ++nextAttempt };
+      shownRef.current = layer;
+      nextRef.current = null;
+      setShown(layer);
       setNext(null);
-      // 正在显示的同一篇：编辑器已经好了，不会再走 handle，直接告诉 App（App 打开笔记时先把网页藏起来等这一句）
-      if (cur && handles.has(o.note.id)) post("loaded");
-    } else setNext(o);
+    } else if (cur.note.id === o.note.id) {
+      if (handles.has(o.note.id)) {
+        // 正在显示的同一篇：编辑器已经好了，不会再走 handle，直接告诉 App（App 打开笔记时先把网页藏起来等这一句）
+        const layer: Layer = { ...o, attempt: cur.attempt };
+        shownRef.current = layer;
+        nextRef.current = null;
+        setShown(layer);
+        setNext(null);
+        post("loaded");
+      } else {
+        // 同一篇上次未加载完成或加载出错（例如之前超时）：递增 attempt 重新挂载并重新读取正文
+        const layer: Layer = { ...o, attempt: ++nextAttempt };
+        shownRef.current = layer;
+        nextRef.current = null;
+        setShown(layer);
+        setNext(null);
+      }
+    } else {
+      const layer: Layer = { ...o, attempt: ++nextAttempt };
+      nextRef.current = layer;
+      setNext(layer);
+    }
+  };
+  setClose = () => {
+    shownRef.current = null;
+    nextRef.current = null;
+    handles.clear();
+    setShown(null);
+    setNext(null);
+    setJ(undefined);
   };
   setReadOnly = setRO;
   const [bar, setB] = useState(barPending);
@@ -114,10 +147,11 @@ function App() {
     return () => clearTimeout(t);
   }, [next]);
 
-  function promote(o: Open) {
+  function promote(o: Layer) {
     if (nextRef.current !== o) return;
     if (!o.jump) window.scrollTo(0, 0);
     nextRef.current = null;
+    shownRef.current = o;
     setShown(o);
     setNext(null);
   }
@@ -154,7 +188,7 @@ function App() {
         const hidden = layers.length > 1 && o === next;
         const active = o === target;
         return (
-          <div key={o.note.id} style={hidden ? { position: "absolute", top: 0, left: 0, right: 0, visibility: "hidden", pointerEvents: "none" } : undefined}>
+          <div key={`${o.note.id}#${o.attempt}`} style={hidden ? { position: "absolute", top: 0, left: 0, right: 0, visibility: "hidden", pointerEvents: "none" } : undefined}>
             <NoteEditor
               note={o.note}
               hidden={hidden}
@@ -330,7 +364,8 @@ else mount();
 
 Object.assign(window, {
   ardelva: {
-    open: (o: Open) => { setNotes(o.notes); pending = o; setOpen(o); },
+    open: (o: Open) => { setNotes(o.notes); pending = { ...o, attempt: ++nextAttempt }; setOpen(o); },
+    close: () => { dictation?.cancel(); pending = null; setClose(); cancelPending(); },
     notes: (list: NoteMeta[]) => setNotes(list),
     readOnly: (b: boolean) => setReadOnly(b),
     /// 顶上显示编辑栏（Mac）
