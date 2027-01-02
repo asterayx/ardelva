@@ -11,7 +11,8 @@ import { seedKnowledge } from "../src/org/knowledgeOrg";
 import { Spaces } from "../src/org/spaces";
 import { fakeSql } from "./memory-helpers";
 import { Membership } from "../src/org/membership";
-import { initKnowledge } from "../src/org/knowledgeIndex";
+import { indexGeneration, initKnowledge } from "../src/org/knowledgeIndex";
+import { ShardCoordinator } from "../src/org/shardCoordinator";
 import { candidates } from "../src/org/knowledge";
 import { visibleTurns } from "../src/org/historyAccess";
 import { Forum } from "../src/org/forum";
@@ -796,7 +797,7 @@ test("curation requires per-author version consent, current reviewer authority a
   assert.throws(()=>spaces.run("owner-private","POST",["spaces",space,"restore",item],{rev:3}),{status:403});
 });
 
-test("takedown and revocation remove authorized answer copies from Spaces, lexical search, vectors and AI history in one commit",()=>{
+test("takedown and revocation remove authorized answer copies from Spaces, lexical search, vectors and AI history in one commit",async()=>{
   const {alice,bob,owner,admin,spaces,db,queue,space,guide} = forumLibrary();
   const topic = alice("POST","topics",forumTopic).id, path = "topics/"+topic;
   const reply = bob("POST",path+"/replies",{body:"source reply",reference:guide,requestId:"forum-answer"}).id;
@@ -829,8 +830,27 @@ test("takedown and revocation remove authorized answer copies from Spaces, lexic
     assert.equal(db.exec("SELECT 1 FROM team_passages WHERE id=?",id).toArray().length,0);
     assert.equal(db.exec("SELECT 1 FROM space_items WHERE id=? AND deleted=0",guide).toArray().length,1);
   };
+  // Exercise the real generation guard and page builder with a local shard sink.
+  const pages: string[][] = [];
+  const stub = {
+    progress:()=>({ready:false,after:0,count:0}),
+    append:(_stamp:unknown,_after:number,rows:{id:string}[],done:boolean)=>{
+      pages.push(rows.map(row=>row.id));
+      return {ready:done,count:rows.length};
+    },
+  };
+  const ns = {getByName:()=>stub} as unknown as ConstructorParameters<typeof ShardCoordinator>[1];
+  const coordinator = new ShardCoordinator(db,ns,"community");
+  db.exec("UPDATE team_passages SET signature='test',vector=zeroblob(4096),dense=1");
+  const previous = indexGeneration(db);
+  assert.equal(await coordinator.advance(space,"test",previous),true);
+  assert.ok(pages[0].includes(item));
   bob("PUT",path+"/license",{...permit,licensed:false});
   verify(item);
+  await assert.rejects(coordinator.advance(space,"test",previous),{status:409});
+  assert.equal(await coordinator.advance(space,"test",indexGeneration(db)),true);
+  assert.equal(pages.length,2);
+  assert.ok(!pages[1].includes(item));
   const again = publish();
   assert.notEqual(again,item);
   assert.ok(search().includes(again));
