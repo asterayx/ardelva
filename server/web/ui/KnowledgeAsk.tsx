@@ -119,6 +119,8 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
       if(!meta?.turn || !Array.isArray(meta.sources) || !answer.trim())throw Error(t("和服务器的连接中断了"));
       const turn: KnowledgeTurn = {...meta.turn,question:text,scope,rooms:scope==="custom"?selected:[],state:"complete",
         result:{answer,previous:meta.previous,sources:meta.sources,methods:meta.methods,partial:meta.partial}};
+      // Replace the draft in the same render, even if history refresh is slow.
+      setDraft(undefined);
       setArchive(old=>[turn,...old.filter(row=>row.id!==turn.id)]); setSession(turn.session);
     } catch(e) {
       if(!controller.signal.aborted)setError(errorText(e));
