@@ -1,1 +1,1 @@
-import{d as e,r as t,s as n}from"./apiBridge.js";Object.assign(window,{ardelva:{apiReply:t,async sync(t){try{let r=await n(`/tables/_sync`,{method:`GET`},t);e(`finished`,{ok:r?.ok===!0})}catch{e(`finished`,{ok:!1})}}}}),e(`ready`);
+import{c as e,f as t,r as n}from"./apiBridge.js";Object.assign(window,{ardelva:{apiReply:n,async sync(n){try{let r=await e(`/tables/_sync`,{method:`GET`},n);t(`finished`,{ok:r?.ok===!0})}catch{t(`finished`,{ok:!1})}}}}),t(`ready`);

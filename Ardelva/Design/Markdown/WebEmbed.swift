@@ -257,6 +257,11 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if ready { webView.evaluateJavaScript(js, completionHandler: nil) }
     }
 
+    /// 清除不再需要重放的 sticky 调用（例如放回池里时清掉旧笔记，避免空闲重载后在无宿主时重放）
+    func clearSticky(_ keys: String...) {
+        sticky.removeAll { keys.contains($0.key) }
+    }
+
     /// 调用并取返回值（例如点按是否点到了按钮）
     func evaluate(_ fn: String, _ args: Any..., done: @escaping (Any?) -> Void) {
         guard ready else { done(nil); return }
@@ -284,7 +289,12 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return
         }
-        onMessage?(type, body)
+        if let onMessage {
+            onMessage(type, body)
+        } else if type == "api", let id = body["id"] as? Int {
+            // 网页已离开宿主（例如在复用池里）时不再让请求干等 60 秒超时
+            call("apiReply", id, 503, #"{"error":"page detached"}"#)
+        }
     }
 
     // 只加载内置网页（和它里面的预览外壳页）；别的地址交给系统打开

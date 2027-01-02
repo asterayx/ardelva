@@ -30,7 +30,7 @@ struct ChatHistory {
     mutating func update<M: Identifiable>(_ current: ChatViewport, from old: ChatViewport?,
                                          messages: [M]) -> Bool where M.ID == UUID {
         guard !messages.isEmpty else { return false }
-        if current.height <= current.visibleHeight {
+        if !current.overflows {
             following = true
             return false
         }
@@ -41,6 +41,12 @@ struct ChatHistory {
             pause(in: messages)
         }
         return false
+    }
+
+    /// 只有内容已经超出一屏且正在跟随底部时才需要主动滚到底部；
+    /// 新对话或折叠思考步骤不足一屏时调用 scrollTo(.bottom) 会触发 iOS ScrollView 顶栏安全区偏移跳动。
+    func shouldScrollToBottom(in viewport: ChatViewport?) -> Bool {
+        following && viewport?.overflows == true
     }
 
     mutating func pause<M: Identifiable>(in messages: [M]) where M.ID == UUID {
@@ -61,6 +67,8 @@ struct ChatViewport: Equatable {
     let height: CGFloat
     let visibleHeight: CGFloat
     let nearBottom: Bool
+
+    var overflows: Bool { height > visibleHeight }
 
     init(height: CGFloat, visibleHeight: CGFloat, bottom: CGFloat) {
         self.height = height

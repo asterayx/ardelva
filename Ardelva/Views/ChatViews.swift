@@ -205,7 +205,12 @@ struct ChatView: View {
             if pending.isEmpty, let files = ChatDrafts.shared.attachments[conversationID] { pending = files }
             focusNewConversation()
         }
-        .onChange(of: conversationID) { speech.cancel(); focusNewConversation() }
+        .onChange(of: conversationID) {
+            speech.cancel()
+            viewport = nil
+            history.latest()
+            focusNewConversation()
+        }
         .onChange(of: input) { ChatDrafts.shared.text[conversationID] = input.isEmpty ? nil : input }
         .onDisappear {
             ChatDrafts.shared.attachments[conversationID] = pending.isEmpty ? nil : pending
@@ -291,15 +296,20 @@ struct ChatView: View {
                 proxy.scrollTo(id, anchor: .top)
                 restoreTop = nil
             }
-            .onChange(of: messages.last?.id, initial: true) {
-                if messages.isEmpty { history.latest() }
-                else if history.following { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: messages.last?.id, initial: true) { oldId, newId in
+                if newId == nil {
+                    history.latest()
+                } else if oldId != nil, history.shouldScrollToBottom(in: viewport) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
             .overlay(alignment: .bottomTrailing) {
                 if !history.following {
                     Button {
                         history.latest()
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                        if history.shouldScrollToBottom(in: viewport) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
                     } label: {
                         CircleIcon(systemName: "arrow.down", size: 36)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
