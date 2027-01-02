@@ -364,7 +364,7 @@ try{
   assert.equal(recorded.pop().key,"Bearer personal");
   await policy({teamPersonalApi:"off"});
   await speech(owner,409);
-  await policy({teamPersonalApi:"on"});
+  await policy({apiMode:"free"});
   await post(owner,o+"/config/ops",{baseRev:(await get(owner,o+"/config")).rev,ops:[mic],secrets:{"service.SPEECH":"org-only"}});
   await speech("staff",404);
   await post("staff",homePath+"/tidy/"+home.id,{text:"只读"},403);
@@ -406,7 +406,7 @@ try{
   assert.ok(modelCalls.some(([url])=>url.endsWith("/embeddings")));
   assert.ok(!modelCalls.some(([,key])=>key==="Bearer my-embed"));
   assert.equal((await get(owner,o+"/dashboard")).used,usageBefore);
-  await policy({teamApiPriority:"organization"});
+  await policy({apiMode:"separate"});
   await post(owner,q,{...question,previous:personalAnswer.previous},409);
   modelCalls.length=0;
   await post(owner,q,question);
@@ -417,7 +417,7 @@ try{
   await policy({teamPersonalApi:"off",teamApiPriority:"personal"});
   await speech(owner,200);
   assert.equal(recorded.at(-1).key,"Bearer org-only");
-  await policy({teamPersonalApi:"on"});
+  await policy({apiMode:"free"});
   console.log("org voice, vocabulary, direct grant, revocation and endpoint isolation OK");
   const [g1,g2]=await get(owner,o+"/groups");
   await post(owner,root+"/directory",{group:g2.id,parent:g1.id});

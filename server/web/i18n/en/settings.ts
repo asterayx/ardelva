@@ -111,7 +111,7 @@ export const settings: Record<string, string> = {
   "当前已在社区中禁用": "Disabled in the community",
   "已保留 {n} 项独立配置，改用独立配置后可继续使用。": "{n} custom {n:entry:entries} kept. Switch to Custom to resume using them.",
   "如需为本社区单独指定服务和密钥，请改用独立配置。": "Switch to Custom to configure a separate service and API key for this community.",
-  "社区停用此项服务，不会使用成员的个人 API。": "This service is disabled in the community and will not use members' personal APIs.",
+  "社区不提供此项服务。": "The community does not provide this service.",
   "改用独立配置": "Use custom",
   "勾选的一项为社区当前使用的服务，其余条目仅作备用。": "The selected entry is active for the community; others are kept as backups.",
   "个人库快速连接": "Quick setup for personal library",

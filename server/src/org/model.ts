@@ -22,6 +22,7 @@ export function canInviteAs(actor: OrgRole, target: OrgRole, policy: OrgPolicies
 
 /// 组织策略
 export interface TeamPolicy {
+  apiMode?: import("./apiMode").ApiMode;
   teamPersonalApi?: "on" | "off";
   teamApiPriority?: "personal" | "organization";
 }

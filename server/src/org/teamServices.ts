@@ -2,13 +2,17 @@ import { emptyConfig, serviceCategory, type UserConfig, type ServiceCategory } f
 import type { OrgConfig, TeamPolicy } from "./model";
 
 // Keep each selection with its credential scope. IDs need only be unique within a scope.
-export function teamServices(entry: TeamPolicy & {config: OrgConfig}, personal?: UserConfig) {
+export function teamServices(entry: TeamPolicy & {config: OrgConfig}, personal?: UserConfig, selectedOrgProvider?: string) {
   const org = { personal:false, config:entry.config };
-  const own = personal && entry.teamPersonalApi === "on" ? { personal:true, config:personal } : undefined;
-  const order = !own ? [org] : entry.teamApiPriority === "organization" ? [org,own] : [own,org];
+  const own = personal && !selectedOrgProvider && entry.teamPersonalApi === "on" ? { personal:true, config:personal } : undefined;
+  const order = own ? [own,org] : [org];
   function model() {
     for (const {personal, config} of order) {
       const providers = config.providers.filter(p=>p.model && !p.managedBy);
+      if (selectedOrgProvider) {
+        const item = providers.find(p=>p.id.toUpperCase()===selectedOrgProvider.toUpperCase());
+        return item && {personal:false,item};
+      }
       const item = providers.find(p=>p.id===config.selectedProviderID) ?? providers[0];
       if (item) return {personal,item};
     }

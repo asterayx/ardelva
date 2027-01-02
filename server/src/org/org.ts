@@ -1,3 +1,4 @@
+import { changeApiMode, modelPolicy, readApiMode } from "./apiMode";
 import type { EvidencePassage } from "./spaceAssistant";
 import { readPassage } from "./knowledgeRead";
 import type { SnapshotProof } from "./knowledgeHistoryTypes";
@@ -280,14 +281,12 @@ export class Org extends DurableObject<Env> {
       this.setKV("knowledge.space", initializeKnowledge(this.sql, this.spaces, owner));
   }
 
-  private policies(): OrgPolicies {
+  private policies(): OrgPolicies & ReturnType<typeof modelPolicy> {
     const p = JSON.parse(this.kv("policies") ?? "{}") as Partial<OrgPolicies>;
     return {
       // 私有化部署的默认组织：默认只能用组织配置的服务（数据只发到组织指定的服务）
       ...contactPolicy(this.id,p),
-      membersOwnProviders: p.membersOwnProviders ?? (this.isDefault ? "off" : "on"),
-      teamPersonalApi: this.id === KNOWLEDGE_ID ? "off" : p.teamPersonalApi ?? "on",
-      teamApiPriority: this.id === KNOWLEDGE_ID ? "organization" : p.teamApiPriority ?? "personal",
+      ...modelPolicy(readApiMode(p, this.managesPersonal, this.isDefault, !!this.kv("knowledge.space"))),
       invite: p.invite ?? (this.id === KNOWLEDGE_ID ? "admins" : "members"),
       publicLinks: p.publicLinks ?? "off",
     };
@@ -732,7 +731,7 @@ export class Org extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => {
           this.addMember(b.user, role, b.via ?? "create");
           if (role === "owner" && b.knowledge === true) {
-            this.setKV("policies",JSON.stringify({teamPersonalApi:"off",teamApiPriority:"organization",invite:"admins"}));
+            this.setKV("policies",JSON.stringify({apiMode:"free",invite:"admins"}));
             const space = initializeKnowledge(this.sql,this.spaces,b.user.userId);
             this.setKV("knowledge.space",space);
           } else if(role === "owner") this.ensureLibrary(b.user.userId);
@@ -1031,8 +1030,7 @@ export class Org extends DurableObject<Env> {
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
           ...(this.id === KNOWLEDGE_ID || this.kv("knowledge.space") ? {knowledge:true} : {}),
-          teamPersonalApi: demo || (this.managesPersonal && policy.membersOwnProviders === "off") ? "off" : policy.teamPersonalApi,
-          teamApiPriority: policy.teamApiPriority,
+          ...modelPolicy(demo ? "separate" : policy.apiMode),
           ownProviders: demo ? true : policy.membersOwnProviders === "on", invitePolicy: demo ? "admins" : policy.invite,
           config: demo ? {...this.config(),mcpServers:[],customTools:[]} : this.config(b.managedPersonal === true), configRev: Number(this.kv("configRev") ?? 0),
           secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
@@ -2771,10 +2769,8 @@ export class Org extends DurableObject<Env> {
       needAdmin();
       const b = body<Partial<OrgPolicies>>();
       const cur = this.policies();
-      if (this.community && (b.teamPersonalApi==="on" || b.teamApiPriority==="personal")) return fail("无效请求",400);
-      if ((b.teamPersonalApi !== undefined && !["on","off"].includes(b.teamPersonalApi)) ||
-          (b.teamApiPriority !== undefined && !["personal","organization"].includes(b.teamApiPriority)))
-        return fail("无效请求",400);
+      const mode = changeApiMode(cur.apiMode, b, this.managesPersonal);
+      if (!mode) return fail("无效请求",400);
       if ((b.directory!==undefined && !["all","lookup","private"].includes(b.directory)) ||
           [b.directMessages,b.calls].some(v=>v!==undefined && !["allow","consent","off"].includes(v)))
         return fail("无效请求",400);
@@ -2782,22 +2778,20 @@ export class Org extends DurableObject<Env> {
         directory:b.directory??cur.directory,
         directMessages:b.directMessages??cur.directMessages,
         calls:b.calls??cur.calls,
-        teamPersonalApi: b.teamPersonalApi ?? cur.teamPersonalApi,
-        teamApiPriority: b.teamApiPriority ?? cur.teamApiPriority,
-        membersOwnProviders: b.membersOwnProviders === "off" || b.membersOwnProviders === "on" ? b.membersOwnProviders : cur.membersOwnProviders,
+        ...modelPolicy(mode),
         publicLinks: b.publicLinks === "on" || b.publicLinks === "off" ? b.publicLinks : cur.publicLinks,
         invite: b.invite === "admins" || b.invite === "members" ? b.invite : cur.invite,
       };
       this.ctx.storage.transactionSync(() => {
-        this.setKV("policies", JSON.stringify(next));
+        const {teamPersonalApi, teamApiPriority, membersOwnProviders, ...stored} = next;
+        this.setKV("policies", JSON.stringify(stored));
         for (const kind of ["directMessages","calls"] as const)
           if (next[kind]!==cur[kind]) this.sql.exec("DELETE FROM contact_pairs WHERE kind=?",kind);
         if (next.directory!==cur.directory)
           this.sql.exec("UPDATE space_list_rev SET rev=rev+1");
-        if (next.teamPersonalApi !== cur.teamPersonalApi || next.teamApiPriority !== cur.teamApiPriority ||
-            (this.managesPersonal && next.membersOwnProviders !== cur.membersOwnProviders))
+        if (next.apiMode !== cur.apiMode)
           this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
-        const changes = (Object.keys(next) as (keyof OrgPolicies)[]).filter((k) => next[k] !== cur[k]).map((k) => `${k}: ${cur[k]} → ${next[k]}`);
+        const changes = (Object.keys(stored) as (keyof OrgPolicies)[]).filter((k) => next[k] !== cur[k]).map((k) => `${k}: ${cur[k]} → ${next[k]}`);
         if (changes.length) {
           this.audit(actor, "policy.change", null, changes.join("；"));
           this.notifyAll();

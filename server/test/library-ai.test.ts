@@ -116,10 +116,14 @@ test("team capabilities resolve independently, preserving owner even on ID colli
   assert.equal(routes.rerank?.personal,true);
   assert.equal(routes.service("embedding")?.personal,false);
   assert.equal(routes.service("tts"),undefined);
-  const first={...entry,teamApiPriority:"organization" as const};
-  assert.equal(teamServices(first,personal).llm?.personal,false);
+  org.providers.push({...org.providers[0],id:"OTHER",model:"org-selected"});
+  const selected=teamServices(entry,personal,"OTHER");
+  assert.equal(selected.llm?.personal,false);
+  assert.equal(selected.llm?.item.model,"org-selected");
+  assert.equal(selected.rerank?.personal,false);
+  assert.equal(teamServices(entry,personal,"MISSING").llm,undefined);
   org.providers=[];
-  assert.equal(teamServices(first,personal).llm?.personal,true);
+  assert.equal(teamServices(entry,personal).llm?.personal,true);
   assert.equal(teamServices({...entry,teamPersonalApi:"off"},personal).llm,undefined);
   org.services=[];
   assert.equal(teamServices(entry,personal).service("embedding"),undefined);
@@ -157,4 +161,23 @@ test("a personal rerank retry rechecks organization access before sending", asyn
   }),/revoked/);
   assert.equal(checks,2);
   assert.equal(sent,1);
+});
+
+import { changeApiMode, modelPolicy, readApiMode } from "../src/org/apiMode";
+test("API mode upgrades old policies without opening restricted data",()=>{
+  const seed = {teamPersonalApi:"off",teamApiPriority:"organization",invite:"admins"} as const;
+  assert.equal(readApiMode(seed,false,false,true),"free");
+  assert.equal(readApiMode({...seed,publicLinks:"off"},false,false,true),"separate");
+  assert.equal(readApiMode(seed,false,false,false),"separate");
+  assert.equal(readApiMode({teamApiPriority:"organization"},true,false,false),"separate");
+  assert.equal(readApiMode({},true,true,false),"managed");
+  assert.equal(readApiMode({membersOwnProviders:"off",teamPersonalApi:"on"},true,false,false),"managed");
+  assert.equal(changeApiMode("managed",{membersOwnProviders:"on"},true),"separate");
+  assert.equal(changeApiMode("managed",{teamPersonalApi:"on"},true),"managed");
+  assert.equal(changeApiMode("free",{apiMode:"managed"},false),undefined);
+  assert.equal(changeApiMode("free",{apiMode:"separate",teamPersonalApi:"on"},true),undefined);
+  for (const mode of ["managed","separate","free"] as const) {
+    assert.equal(changeApiMode(mode,{invite:"members"},true),mode);
+    assert.equal(readApiMode(modelPolicy(mode),true,false,false),mode);
+  }
 });

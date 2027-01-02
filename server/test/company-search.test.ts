@@ -62,6 +62,7 @@ test("企业资料只交给组织允许的模型", () => {
   assert.equal(companyKnowledgeAllowed(ORG, { membersOwnProviders: "off" }, true, own), false, "托管模式下只能用组织配置");
   assert.equal(companyKnowledgeAllowed(ORG, { membersOwnProviders: "off" }, false, own), true, "独立模式下这条策略不管个人助理的模型");
   assert.equal(companyKnowledgeAllowed(ORG, on, false, { org: null, restricted: true }), false, "有组织要求只用组织配置");
+  assert.equal(companyKnowledgeAllowed(ORG, on, false, { org: "o-bbbbbbbbbbbbbbbbbbbb", restricted: false }), false);
   assert.equal(companyKnowledgeAllowed(ORG, off, false, { org: "o-bbbbbbbbbbbbbbbbbbbb", restricted: false }), false, "别的组织的模型算外部模型");
 });
 

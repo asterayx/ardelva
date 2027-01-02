@@ -69,7 +69,7 @@ try {
   await post("a", "/orgs/community", {}, 404);
   const o = "/o/" + org.id,
     k = o + "/knowledge";
-  assert.equal((await get("owner", o)).policies.teamPersonalApi, "off");
+  assert.equal((await get("owner", o)).policies.apiMode, "free");
   const { space, sources } = await get("owner", k);
   assert.equal(sources.length, 19);
   assert.ok(!(await get("owner", "/orgs")).canInitializeKnowledge);
@@ -264,12 +264,24 @@ try {
     assert.fail("Daily turn timed out");
   };
   // The user's personal provider has the very same ID as the org provider.
+  const policy = (token, apiMode, status) => call(token, "PUT", o+"/policies", {apiMode}, status);
+  await policy("a", "separate", 403);
+  await policy("owner", "managed", 400);
+  const freeAnswer = await post("a", q, question);
+  assert.equal(freeAnswer.answer, "个人答复");
+  assert.ok(freeAnswer.sources.some(x=>x.id===doc.id));
+  assert.equal((await sendDaily("@企业运营 采购流程")).text,"个人答复");
+  assert.ok(JSON.stringify(completions.at(-1).data).includes(sheet.id));
+  assert.ok(calls.length >= 2 && calls.every(([,key])=>key==="Bearer personal"));
+  assert.equal((await get("owner",o+"/usage")).total.runs,0);
+  assert.equal((await policy("owner","separate")).policies.apiMode,"separate");
+  calls.length = 0;
   // Missing org credentials/model must never enable a personal fallback.
   assert.match((await sendDaily("@企业运营 采购流程")).text,/没有可用的模型/);
   await post("a", q, question, 409);
   assert.equal(calls.length, 0);
   await post("owner", o + "/config/ops", {
-    baseRev: 0,
+    baseRev: (await get("owner",o+"/config")).rev,
     ops: [
       ...ops,
       ...["openaiEmbedding", "rerankAPI"].map((kind, i) => ({
@@ -294,6 +306,7 @@ try {
   }
   assert.ok(calls.length >= 6 && calls.every(([, key]) => key === "Bearer " + secret));
   assert.equal((await get("owner", o + "/usage")).total.runs, 2);
+  await post("a",q,{...question,previous:freeAnswer.previous},409);
   const spaceHistory = () => get("a",p+"/knowledge-history").then(r=>r.turns.length);
   const before = await spaceHistory();
   const privateText = "private-" + randomUUID();
@@ -459,7 +472,7 @@ try {
   assert.deepEqual(firstPage.items.concat((await page("&start=100")).items),full.items);
   assert.equal((await asMember("/o/"+org.id+"/knowledge/index","POST")).status,403);
   assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");
-  assert.equal((await multi.api("GET", "/o/" + org.id)).policies.teamPersonalApi, "off");
+  assert.equal((await multi.api("GET", "/o/" + org.id)).policies.apiMode, "free");
   assert.equal((await multi.api("GET", "/o/" + org.id + "/spaces")).spaces.length, 1);
   await assert.rejects(multi.api("GET", "/o/" + customer.id + "/knowledge"), /404/);
   await multi.api("POST", "/o/" + org.id + "/knowledge/index", {});
