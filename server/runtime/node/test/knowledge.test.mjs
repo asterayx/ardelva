@@ -138,6 +138,15 @@ def downloader(source):
   const before = await get();
   assert.equal(before.packs.length, 11);
   assert.equal(before.job.reason, "archive");
+  // A non-regular path must never be accepted as a downloadable cache entry.
+  rmSync(archive);
+  mkdirSync(archive);
+  const blocked = run();
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /权限和文件类型/);
+  assert.equal((await get()).job.reason, "unpack");
+  rmSync(archive, { recursive: true });
+  writeFileSync(archive, "corrupt");
   assert.ok(before.packs.every(p => p.items.every(s => !s.current)));
   const post = (body, token = owner) => fetch("http://127.0.0.1:" + env.PORT + "/api/" + path, {
     method:"POST", headers: { authorization:"Bearer " + token, "content-type":"application/json", connection:"close" },
