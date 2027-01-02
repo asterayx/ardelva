@@ -130,6 +130,7 @@ export function splitForTranslation(text: string): string[] {
 export type StreamEvent =
   | { meta: unknown }
   | { phase: "generating"; sources?: unknown[] }
+  | { lookup: "tables"|"analytics"|"document"|"search"|"correct" }
   | { delta: string }
   | { progress: [number, number] }
   | { done: true; text: string }
@@ -288,7 +289,7 @@ export async function complete(
       started=true;
       clearTimeout(timer);
       return tool.read(args);
-    }},req.instruction);
+    }},req.instruction,()=>clearTimeout(timer));
   };
   const r=await generate(tryQuick).finally(()=>clearTimeout(timer)).catch(async error=>{
     // Only the first, uncommitted fast attempt may be repeated. Revalidate

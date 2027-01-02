@@ -149,3 +149,24 @@ test("aggregate shorthand preserves dimensions, row count, decimals and negative
   assert.match(await tool.read({query:"x",analytics:{space:"other",tableId:"table",query}}),/仅可查询当前空间/);
   assert.equal(received.length,1);
 });
+
+import {readLoop,checkedToolText} from "../src/llm/readLoop";
+import type {Provider} from "../src/types";
+test("tool retries stop after two redundant queries and only the final answer is published",async()=>{
+  let attempts=0, queries=0;
+  const sent:string[]=[];
+  const tool=spaceReadTool("org","room",true,async()=>{queries++;return {sources:[],data:{rows:[]}}});
+  const result=await readLoop({complete:async opts=>{
+    attempts++;
+    opts.onDelta?.({kind:"text",text:"draft"});
+    assert.equal(opts.toolChoice,attempts===4?"none":undefined);
+    return {text:attempts===4?"<think>draft</think>answer":"draft",reasoning:"",
+      toolCalls:attempts===4?[]:[{id:"call"+attempts,name:tool.name,
+        arguments:JSON.stringify({query:"new wording "+attempts,analytics:'{"list":true}'})}]};
+  }},{format:"openai"} as Provider,{system:"",messages:[],tools:[],onDelta:d=>sent.push(d.text)},tool);
+  assert.deepEqual([attempts,queries,result.text],[4,1,"answer"]);
+  assert.deepEqual(sent,["answer"]);
+  assert.throws(()=>checkedToolText("I need to retry the tool call. ".repeat(100)));
+  assert.throws(()=>checkedToolText("<think>not closed"));
+  assert.equal(checkedToolText("2000 年的 count(*) 为 15"),"2000 年的 count(*) 为 15");
+});

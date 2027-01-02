@@ -44,7 +44,7 @@ export function KnowledgeAsk({base,room,open,welcome}: {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [generating,setGenerating] = useState(false);
+  const [progress,setProgress] = useState("");
   const [draft, setDraft] = useState<{question:string; answer:string; sources?:KnowledgeSource[]}>();
   const [publishing, setPublishing] = useState<KnowledgeTurn>();
   const mounted = useRef(true);
@@ -77,16 +77,21 @@ export function KnowledgeAsk({base,room,open,welcome}: {
   async function send(text: string) {
     if(active.current || loading || !text.trim())return;
     const controller = active.current = new AbortController();
-    setGenerating(false); showHistory(false); setBusy(true); setError(""); setDraft({question:text,answer:""});
+    setProgress(""); showHistory(false); setBusy(true); setError(""); setDraft({question:text,answer:""});
     let meta: (Omit<KnowledgeAnswer,"answer"> & {turn:{id:string;session:string;created:number}})|undefined;
     try {
       const answer = await ndjson(endpoint+"/knowledge/"+room.id, {
         text, scope:"current", rooms:[], previous:turns.filter(turn=>turn.result).at(-1)?.result?.previous,
       }, {
         signal:controller.signal,
+        onLookup:step=>{
+          if(controller.signal.aborted)return;
+          setProgress({tables:t("正在查找分析表…"),analytics:t("正在查询分析表…"),document:t("正在读取原文…"),
+            search:t("正在补查资料…"),correct:t("正在核对查询条件…")}[step]);
+        },
         onPhase:(_,sources)=>{
           if(controller.signal.aborted)return;
-          setGenerating(true);
+          setProgress(t("正在生成回答…"));
           if(sources)setDraft(old=>old&&({...old,sources:sources as KnowledgeSource[]}));
         },
         onMeta:value=>{meta=value as typeof meta;},
@@ -135,7 +140,7 @@ export function KnowledgeAsk({base,room,open,welcome}: {
     message(turn.id,"assistant",readingText(turn.result?.answer ?? t("本轮未完成，可重新提问"),turn.result?.sources),turn.created,!turn.result),
   ]);
   if(draft)messages.push(message("pending-question","user",draft.question,Date.now()),
-    message("pending-answer","assistant",readingText(draft.answer,draft.sources)||(generating?t("正在生成回答…"):t("查找资料中…")),Date.now()));
+    message("pending-answer","assistant",readingText(draft.answer,draft.sources)||(progress||t("查找资料中…")),Date.now()));
   const title = turns[0]?.question ?? t("AI 助理");
   const recent = sessions.slice(0, 3).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
   return <div className={"knowledge-workspace"+(source?" with-source":"")}><AgentFrame embedded title={<>

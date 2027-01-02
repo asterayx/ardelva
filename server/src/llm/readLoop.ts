@@ -3,6 +3,7 @@ import {parseJSONObject, type CompleteOptions, type LLMClient, type LLMResult, t
 import {completeAnswer} from "./ending";
 
 export interface ReadTool extends LLMToolSpec {
+  stalled?:()=>boolean;
   read(args:Record<string,unknown>):Promise<string>;
 }
 
@@ -14,16 +15,33 @@ export function appendToolStep(messages:ChatMessage[], res:LLMResult, format:Pro
   }));
 }
 
+// A response can contain prose *before* a tool call. Publish only the terminal
+// answer, never intermediate prose, private tags or a runaway tool transcript.
+export function checkedToolText(raw:string) {
+  const text=raw.replace(/<think>[\s\S]*?<\/think>/gi,"").trim();
+  if(!text || /<\/?(?:think|tool_call|analysis)>/i.test(text) ||
+    (text.length>1200 && (text.match(/\b(?:I (?:need to|should|can still|will try)|I'll (?:call|try|use)|tool call|Use tools)\b/gi)?.length??0)>=6))
+    throw new Error("模型未能生成有效回答，请缩小查询范围后重试");
+  return text;
+}
+
 export async function readLoop(client:LLMClient, provider:Provider, opts:CompleteOptions,
-  tool:ReadTool, instruction?:string):Promise<LLMResult>{
+  tool:ReadTool, instruction?:string, onDraft?:()=>void):Promise<LLMResult>{
   const messages=[...opts.messages];
   const {name,description,schema}=tool;
   let remaining=12;
   for(let step=0; ;step++){
-    const final=step>=7 || remaining===0;
+    const final=step>=7 || remaining===0 || tool.stalled?.();
     const result=await completeAnswer(client,{...opts,messages,tools:[{name,description,schema}],
+      onDelta:d=>{if(d.kind==="reasoning")opts.onDelta?.(d);else if(d.text)onDraft?.();},
       toolChoice:final?"none":undefined},instruction);
-    if(!result.toolCalls.length || result.notice)return result;
+    opts.signal?.throwIfAborted();
+    if(result.notice)return result;
+    if(!result.toolCalls.length){
+      const text=checkedToolText(result.text);
+      opts.onDelta?.({kind:"text",text});
+      return {...result,text};
+    }
     if(final || result.toolCalls.length>remaining)throw new Error("查询超出限制");
     appendToolStep(messages,result,provider.format);
     for(const call of result.toolCalls){

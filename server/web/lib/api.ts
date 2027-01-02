@@ -259,6 +259,7 @@ export function upload<T = unknown>(path: string, file: Blob, onProgress?: (load
 
 export interface StreamHandlers {
   /// sources：企业知识问答在开始生成时先给出来源（答案写完前就能打开原文）
+  onLookup?: (step:"tables"|"analytics"|"document"|"search"|"correct")=>void;
   onPhase?: (phase:"generating", sources?: unknown[])=>void;
   onMeta?: (metadata:unknown)=>void;
   onDelta?: (text: string) => void;
@@ -287,9 +288,10 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
       if (!line) continue;
-      let e: { phase?:string; sources?:unknown[]; meta?:unknown; delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
+      let e: { lookup?:string; phase?:string; sources?:unknown[]; meta?:unknown; delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
       try { e = JSON.parse(line); } catch { continue; }
       if (typeof e.delta === "string") h.onDelta?.(e.delta);
+      else if (e.lookup==="tables"||e.lookup==="analytics"||e.lookup==="document"||e.lookup==="search"||e.lookup==="correct")h.onLookup?.(e.lookup);
       else if (e.phase==="generating") h.onPhase?.(e.phase, Array.isArray(e.sources) ? e.sources : undefined);
       else if (e.meta) h.onMeta?.(e.meta);
       else if (e.progress) h.onProgress?.(e.progress[0], e.progress[1]);
