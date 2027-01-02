@@ -152,6 +152,26 @@ test("aggregate shorthand preserves dimensions, row count, decimals and negative
 
 import {readLoop,checkedToolText} from "../src/llm/readLoop";
 import type {Provider} from "../src/types";
+test("a runaway terminal draft gets one checked retry without additional tool reads",async()=>{
+  for(const recover of [true,false]){
+    let calls=0,checks=0;
+    const sent:string[]=[];
+    const task=readLoop({complete:async opts=>{
+      await opts.beforeSend?.();
+      calls++;
+      assert.equal(opts.messages.length,0);
+      assert.equal(opts.toolChoice,calls===2?"none":undefined);
+      const text=recover && calls===2?"verified":"draft"+". ".repeat(12000);
+      opts.onDelta?.({kind:"text",text});
+      return {text,reasoning:"",toolCalls:[]};
+    }},{format:"openai"} as Provider,{system:"",messages:[],tools:[],beforeSend:async()=>{checks++;},
+      onDelta:d=>sent.push(d.text)},spaceReadTool("o","s",true,async()=>assert.fail()));
+    if(recover)assert.equal((await task).text,"verified");
+    else await assert.rejects(task,/有效回答/);
+    assert.deepEqual([calls,checks,sent],[2,2,recover?["verified"]:[]]);
+  }
+});
+
 test("tool retries stop after two redundant queries and only the final answer is published",async()=>{
   let attempts=0, queries=0;
   const sent:string[]=[];

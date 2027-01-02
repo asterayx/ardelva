@@ -41,7 +41,8 @@ export function spaceReadTool(org:string,room:string,analytics:boolean,
       if(!origin)seen.add(fingerprint);
       // No model-provided identity, policy, source versions or room selection.
       const result=await retrieve({text,readId:args.readId,offset:args.offset,analytics:plan});
-      if(!result)return plan?"分析查询未执行。核对字段类型、筛选值和查询限制，保留原口径。"+aggregateHelp:"查询参数无效，请核对字段及查询限制";
+      if(!result)return plan?"分析查询未执行。核对字段类型、筛选值和查询限制，保留原口径。"+aggregateHelp+
+        '交集示例（请换成实际字段） {"filters":[{"column":"person","op":"in","value":["A","B"]}],"groupBy":["item"],"metrics":[{"fn":"count_distinct","columnId":"person","id":"people"}],"sorts":[{"column":"people","desc":true}]}。不可用 having。':"查询参数无效，请核对字段及查询限制";
       failures=0;
       if(result.data!==undefined)return JSON.stringify(result.data);
       const {sources,partial}=result;
