@@ -61,6 +61,47 @@ class KnowledgePackage(unittest.TestCase):
             self.assertEqual(history(*args, 1, status)["size"], 0)
             self.assertTrue((unknown / "data" / "LICENSE").is_file())
 
+    def test_connection_and_credential_boundary(self):
+        import io
+        import managed
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            token = root / ".github-token"
+            token.write_text("previous")
+            assets = {name: dict(digest="sha256:" + managed.ARCHIVES[name], size=i, id=i)
+                      for i, name in enumerate(sorted(set(managed.INDIVIDUAL.values())))}
+            def check(value=""):
+                return managed.check_release(root, "org/repo", value)
+            with patch.object(managed, "release_assets", return_value=assets) as inventory, \
+                    patch.object(managed, "open_asset", return_value=io.BytesIO(b"\x1f\x8b")) as sample:
+                self.assertEqual(check(), dict(code="ok", tag=managed.TAG, count=11))
+                inventory.assert_called_once_with("org/repo", "previous")
+                sample.assert_called_once_with("org/repo", "previous", assets["P01.tar.gz"], probe=True)
+                sample.return_value = io.BytesIO(b"<html>")
+                self.assertEqual(check("new"), {"code": "asset"})
+                assets["P01.tar.gz"]["digest"] = "changed"
+                self.assertEqual(check("new"), {"code": "inventory"})
+                self.assertEqual(sample.call_count, 2)
+                for status, code in [(401, "access"), (403, "access"), (404, "access"),
+                                     (429, "limited"), (500, "network")]:
+                    inventory.side_effect = HTTPError("https://example.org/secret", status, "secret", {}, None)
+                    self.assertEqual(check("new"), {"code": code})
+            self.assertEqual(token.read_text(), "previous")
+            other = root / "other"
+            token.rename(other)
+            token.symlink_to(other)
+            with self.assertRaises(ValueError):
+                managed.saved_token(root)
+            req = Request("https://api.github.com/", headers={"Authorization":"Bearer new", "Range":"bytes=0-1"})
+            hop = managed.AssetRedirect().redirect_request(req, None, 302, "", {},
+                                                          "https://release-assets.githubusercontent.com/example")
+            self.assertFalse(hop.has_header("Authorization"))
+            self.assertEqual(hop.get_header("Range"), "bytes=0-1")
+
     def test_managed_archives(self):
         from managed import AssetRedirect, extract, prepare
         from urllib.request import Request
