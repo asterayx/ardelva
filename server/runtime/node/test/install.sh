@@ -2,6 +2,7 @@
 # Use unique Compose projects, never a customer's data volume.
 set -euo pipefail
 umask 077
+update_test=$(realpath "$(dirname "$0")/update-demo.py")
 archive=$(realpath "${1:?missing package}")
 (cd "$(dirname "$archive")" && sha256sum --check "$(basename "$archive").sha256")
 root=$(mktemp -d)
@@ -34,6 +35,8 @@ api() { curl --silent --show-error --fail -H "Authorization: Bearer $token" "$@"
 api -X PUT -H 'Content-Type: application/json' -d '{"path":"restore.md","content":"backup-check","baseRev":0}' \
   "$base/api/notes/file" >/dev/null
 cp private/ardelva.env "$root/original"
+python3 -B "$update_test"
+api "$base/api/notes/file?path=restore.md" | grep -q "backup-check"
 bash backup.sh "$root/saved.tar.gz"
 [[ $(stat -c %a "$root/saved.tar.gz") == 600 ]]
 if bash install.sh --restore "$root/saved.tar.gz"; then exit 1; fi
