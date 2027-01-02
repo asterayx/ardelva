@@ -63,6 +63,8 @@ struct WebNoteEditor: UIViewRepresentable {
         let c = context.coordinator
         EmbedSchemeHandler.shared.fileResolver = EmbedSchemeHandler.resolver(notes)
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
+        // 池里拿出的备用网页可能在后台被系统冻结或回收：显示时检查存活，无回应自动重载
+        c.page.checkAlive()
         #if targetEnvironment(macCatalyst)
         // Mac 没有屏幕键盘，键盘上方那一排出不来：编辑栏（含听写）由网页画在顶上
         c.page.call("bar", true, sticky: "bar")
@@ -142,6 +144,8 @@ struct WebNoteEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        // 先清掉 sticky 里的 open/notes，防止等待 saveNow 期间网页重载重放旧笔记
+        coordinator.page.clearSticky("open", "notes")
         // 等网页存完再放回池里给下一篇用
         coordinator.leave { [coordinator] in
             coordinator.page.onMessage = nil
@@ -203,6 +207,7 @@ struct WebNoteEditor: UIViewRepresentable {
         var picked: (text: String, range: NSRange)?
 
         private var tablesObserver: NSObjectProtocol?
+        private var activeObserver: NSObjectProtocol?
 
         init(_ parent: WebNoteEditor) {
             self.parent = parent
@@ -212,10 +217,18 @@ struct WebNoteEditor: UIViewRepresentable {
                 let id = n.object as? String
                 Task { @MainActor in self?.page.call("tablesChanged", id.map { $0 as Any } ?? NSNull()) }
             }
+            // App 回到前台时看看编辑器网页进程是否被系统冻结或回收
+            activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.page.webView.window != nil else { return }
+                    self.page.checkAlive()
+                }
+            }
         }
 
         deinit {
             if let tablesObserver { NotificationCenter.default.removeObserver(tablesObserver) }
+            if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         }
 
         // MARK: 笔记清单（网页里的 NoteMeta）
@@ -715,6 +728,9 @@ enum EditorPool {
     private(set) static var started = false
 
     static func give(_ p: EmbedPage) {
+        p.onMessage = nil
+        p.clearSticky("open", "notes")
+        p.call("close")
         p.webView.removeFromSuperview()
         p.webView.scrollView.setContentOffset(.zero, animated: false)
         guard idle.count < 2 else { return }
