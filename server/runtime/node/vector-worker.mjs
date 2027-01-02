@@ -1,11 +1,16 @@
 // Disposable, read-only indices per partition. No text, credentials or grants in
 // the cache. SQLite remains authoritative, including across a rollback.
+import kernel from "./vector-kernel.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 
 // Access order in the Map is LRU. Each partition charges full allocated
 // blocks (including tail capacity), with an allowance for IDs and metadata.
-const cache=new Map(), chunkRows=256;
+const cache=new Map();
+const {memory,dot8}=new WebAssembly.Instance(new WebAssembly.Module(kernel)).exports;
+const queries=new Float64Array(memory.buffer,0,8192*8);
+const scores=new Float64Array(memory.buffer,queries.byteLength,8);
+const scratch=new Float32Array(memory.buffer,queries.byteLength+scores.byteLength,262144);
 let used=0;
 function drop(index){
   const entry=cache.get(index);
@@ -26,6 +31,7 @@ function build(job,reuse,jobs) {
       JOIN team_metadata_epoch USING(singleton) WHERE singleton=1`).get();
     if(epoch?.stamp!==stamp)return;
     const width=query.length;
+    const chunkRows=Math.min(256,Math.floor(scratch.length/width));
     const chunks=[], rooms=new Map();
     const rowBytes=4*width+192;
     const maxRows=Math.min(250000,Math.floor(workerData.bytes/rowBytes));
@@ -97,18 +103,6 @@ function offer(state,rowid,score){
   hits[i]=hit;
 }
 
-function dot4(vectors,offset,x,y,z,w,states,rowid){
-  let s0=0,s1=0,s2=0,s3=0;
-  for(let j=0;j<x.length;j++){
-    const v=vectors[offset+j];
-    s0+=x[j]*v; s1+=y[j]*v; s2+=z[j]*v; s3+=w[j]*v;
-  }
-  offer(states[0],rowid,s0);
-  offer(states[1],rowid,s1);
-  offer(states[2],rowid,s2);
-  offer(states[3],rowid,s3);
-}
-
 function dot(vectors,offset,x){
   let score=0;
   for(let j=0;j<x.length;j++)score+=x[j]*vectors[offset+j];
@@ -138,22 +132,29 @@ function search(jobs) {
   const rooms=new Set(job.rooms),denied=new Set(job.denied);
   const states=jobs.map(()=>({hits:[],exact:true}));
   const width=query.length;
+  const batched=jobs.length>=3;
+  if(batched){
+    for(let j=0;j<jobs.length;j++){
+      const q=jobs[j].query;
+      for(let i=0;i<width;i++)queries[i*8+j]=q[i];
+    }
+  }
   for(const {rows,ids,rooms:spaces,vectors} of entry.chunks){
     const live=[];
     for(let k=0;k<jobs.length;k++)if(!cancelled(jobs[k]))live.push(k);
     if(!live.length)break;
-    const [a,b,c,d]=live;
-    const x=jobs[a].query,y=jobs[b]?.query,z=jobs[c]?.query,w=jobs[d]?.query;
+    if(batched)scratch.set(vectors);
     for(let i=0;i<rows.length;i++){
       if(!rooms.has(spaces[i]) || denied.has(ids[i]))continue;
       const rowid=rows[i];
       if(!rowid){for(const state of states)state.exact=false;continue;}
       const offset=i*width;
-      if(w)dot4(vectors,offset,x,y,z,w,states,rowid);
-      else{
-        offer(states[a],rowid,dot(vectors,offset,x));
-        if(y)offer(states[b],rowid,dot(vectors,offset,y));
-        if(z)offer(states[c],rowid,dot(vectors,offset,z));
+      if(batched){
+        const start=scratch.byteOffset+offset*4;
+        dot8(start,start+width*4);
+        for(const k of live)offer(states[k],rowid,scores[k]);
+      }else{
+        for(const k of live)offer(states[k],rowid,dot(vectors,offset,jobs[k].query));
       }
     }
   }
@@ -166,5 +167,12 @@ parentPort.on("message",message=>{
   let results;
   try { if(!jobs.every(cancelled))results=search(jobs); }
   catch { drop(jobs[0].index); }
+  finally {
+    if(jobs.length>=3){
+      queries.fill(0,0,jobs[0].query.length*8);
+      scores.fill(0);
+      scratch.fill(0);
+    }
+  }
   jobs.forEach((job,i)=>parentPort.postMessage({id:job.id,result:cancelled(job)?null:results?.[i]??null}));
 });

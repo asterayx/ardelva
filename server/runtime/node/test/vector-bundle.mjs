@@ -19,12 +19,12 @@ try{
   const insert=db.prepare("INSERT INTO vectors VALUES(?,?,'current',?)");
   for(let n=1;n<=66;n++)insert.run("item-"+n,n===66?"private":"open",Float32Array.of(n,1));
   const source="SELECT rowid,id,space,vector FROM vectors WHERE signature=? AND rowid % ? = ? ORDER BY rowid";
-  const results=await Promise.all([1,-1,2,-2,3,-3].map(x=>pool.search(file,{
+  const results=await Promise.all([1,-1,2,-2,3,-3,4,-4,5].map(x=>pool.search(file,{
     query:Float32Array.of(x,1),rooms:["open"],denied:["item-65"],source,
     signal:new AbortController().signal,signature:"current",stamp:"test:1"
   })));
   assert.ok(results.every(r=>r?.exact&&r.hits.length===36));
-  assert.deepEqual(results.map(r=>r.hits[0].rowid),[64,1,64,1,64,1]);
+  assert.deepEqual(results.map(r=>r.hits[0].rowid),[64,1,64,1,64,1,64,1,64]);
 }finally{
   await pool.close();
   db.close();

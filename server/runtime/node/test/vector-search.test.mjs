@@ -54,6 +54,29 @@ test("Node exact partitions match brute force, isolate scopes and invalidate on 
   assert.equal((await run({denied:["d118"]})).exact,true);
 });
 
+test("Batched SIMD matches scalar doubles for 8 full and 3 tail lanes, ties, ACL and maximum width",async t=>{
+  const {db,run}=fixture(t,8*2**20);
+  const update=db.prepare("UPDATE team_passages SET vector=? WHERE rowid=?");
+  for(const width of [7,1024,8192]){
+    const rows=Array.from({length:120},(_,i)=>{
+      const v=Float32Array.from({length:width},(_,k)=>Math.sin((i%47+1)*(k+1)));
+      update.run(v,i+1);
+      return v;
+    });
+    const queries=Array.from({length:12},(_,n)=>Float32Array.from({length:width},(_,k)=>Math.cos((n+1)*(k+1))));
+    // First dispatch runs immediately, leaving a complete batch and a short tail.
+    const results=await Promise.all(queries.map(query=>run({query,denied:["d11"]})));
+    for(const [i,q] of queries.entries()){
+      const expected=rows.map((v,j)=>{
+        let score=0;
+        for(let k=0;k<width;k++)score+=v[k]*q[k];
+        return {rowid:j+1,score};
+      }).filter(r=>r.rowid!==120 && r.rowid!==11).sort((a,b)=>b.score-a.score || a.rowid-b.rowid).slice(0,36);
+      assert.deepEqual(results[i],{exact:true,hits:expected});
+    }
+  }
+});
+
 test("membership profile updates preserve the index but a role change invalidates it",t=>{
   const {db,sql}=fixture(t);
   db.exec("CREATE TABLE members(user_id TEXT, role TEXT, email TEXT, name TEXT); INSERT INTO members VALUES('u','member','a','A')");
@@ -229,6 +252,7 @@ test("A replacement pool waits for termination of failed workers",async t=>{
     await gate.promise;
   });
   const original=run();
+  const waiting=Array.from({length:255},(_,i)=>run({query:Float32Array.of(i+2,1)}));
   first.emit("error",Error("test failure"));
   const retry=run();
   await Promise.resolve();
@@ -236,5 +260,6 @@ test("A replacement pool waits for termination of failed workers",async t=>{
   gate.resolve();
   assert.equal(before,3);
   assert.equal(await original,null);
+  assert.ok((await Promise.all(waiting)).every(r=>r===null));
   assert.equal((await retry).exact,true);
 });

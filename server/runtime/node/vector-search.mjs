@@ -74,10 +74,10 @@ export function vectorSearch(bytes, count=Math.max(1,Math.min(3,availableParalle
     for(const job of jobs.values()){
       if(now>=job.message.deadline){finish(job,null);continue;}
       // Keep FIFO ordering and isolate rooms and denied IDs. One scan
-      // answers up to four independent queries over the identical scope.
+      // answers up to eight independent queries over the identical scope.
       if(batch.length && batch[0].scope!==job.scope)break;
       batch.push(job);
-      if(batch.length===4)break;
+      if(batch.length===8)break;
     }
     if(!batch.length){
       if(threads.size)idle=setTimeout(stop,120000).unref();

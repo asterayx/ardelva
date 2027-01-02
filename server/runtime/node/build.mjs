@@ -1,6 +1,7 @@
+import kernel from "./vector-kernel.mjs";
 import { build } from "esbuild";
 import { resolve } from "node:path";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 // Never include stale code or assets from an earlier release.
 rmSync("dist/vps", { recursive: true, force: true });
@@ -31,6 +32,8 @@ for (const file of Object.keys(metafile.inputs)) {
     throw Error("Unexpected Worker dependency: " + file);
 }
 
+writeFileSync("dist/vps/vector-kernel.mjs",
+  'export default Buffer.from("'+Buffer.from(kernel).toString("base64")+'","base64");\n');
 for (const file of ["restore-volume.sh","verify-volume.mjs","dashboard.html","knowledge-usage.mjs","vector-worker.mjs"])
   copyFileSync("runtime/node/"+file, "dist/vps/"+file);
 
