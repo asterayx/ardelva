@@ -1,8 +1,8 @@
 // Only the self-host launcher can stage analytical snapshots. The Worker remains
 // authoritative for permissions, current versions and every organizational write.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,7 +48,7 @@ export function plan(sources, available) {
 function run(input, job, script = runner) {
   const child = spawn("python3", ["-IB", script], {
     env: { PATH: process.env.PATH, ARDELVA_URL: input.url },
-    timeout: 3600000,
+    timeout: input.action === "check-release" ? 45000 : 3600000,
   });
   // Never put a user's cookie or token in argv, the job record, or logs.
   child.stdin.on("error", () => {});
@@ -67,11 +67,42 @@ function run(input, job, script = runner) {
   }));
 }
 
+function credentialStatus(root, repository) {
+  const folder = lstatSync(root, { throwIfNoEntry: false });
+  if (folder && !folder.isDirectory()) return { blocked: true };
+  const file = lstatSync(join(root, ".github-token"), { bigint: true, throwIfNoEntry: false });
+  if (file && !file.isFile()) return { blocked: true };
+  // A revision identifies a filesystem generation, never a token or token hash.
+  const revision = createHash("sha256").update(JSON.stringify([repository, file?.ino, file?.ctimeNs],
+    (_, v) => typeof v === "bigint" ? v.toString() : v)).digest("hex");
+  return { configured: !!file && file.size > 0n, revision, repository };
+}
+
+function saveCredential(root, token) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const tmp = join(root, randomUUID());
+  try {
+    writeFileSync(tmp, token, { flag: "wx", mode: 0o600 });
+    renameSync(tmp, join(root, ".github-token"));
+  } finally {
+    if (existsSync(tmp)) unlinkSync(tmp);
+  }
+}
+
+async function probeRelease(input) {
+  const job = {};
+  const output = await run({ ...input, action: "check-release" }, job);
+  return job.state === "done" ? JSON.parse(output) : { code: "network" };
+}
+
 export function knowledgeManager(data, url, {
-  authorize = fetch, state = "state", official = false, repository = process.env.KNOWLEDGE_RELEASE_REPO || "",
+  authorize = fetch, state = "state", official = false, repository = process.env.KNOWLEDGE_RELEASE_REPO || "asterayx/ardelva-knowledge",
+  probe = probeRelease,
 } = {}) {
   const jobs = new Map();
   const root = join(data, "knowledge");
+  const validRepo = /^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(repository);
+  let checking = false;
   return async (req, res, org) => {
     const send = (code, body) => {
       res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store",
@@ -85,29 +116,65 @@ export function knowledgeManager(data, url, {
       for (const key of ["authorization", "cookie", "origin", "x-ardelva", "x-ardelva-user", "x-ardelva-lang"]) {
         if (req.headers[key]) headers[key] = req.headers[key];
       }
-      const auth = await authorize(url + "/api/o/" + org + "/knowledge" + (write ? "/authorize" : ""), {
+      const authenticate = () => authorize(url + "/api/o/" + org + "/knowledge" + (write ? "/authorize" : ""), {
         method: req.method, headers: { ...headers, "content-type": "application/json" },
         body: write ? "{}" : undefined, redirect: "error", signal: AbortSignal.timeout(300000),
       });
+      const auth = await authenticate();
       if (!auth.ok) return send(auth.status, { error: "Knowledge access denied" });
-      const { sources } = await auth.json();
-      const remote = /^[\w.-]+\/[\w.-]+$/.test(repository) && existsSync(join(root, ".github-token"));
+      const { sources, canManageCredentials } = await auth.json();
+      const credential = validRepo ? credentialStatus(root, repository) : { blocked: true };
+      const remote = !!credential.configured;
       const available = (id, hash, latest) => existsSync(join(root, directory(id, hash))) ||
         latest && (remote || existsSync(join(root, "knowledge.tar.gz")) ||
           existsSync(join(root, individual.get(id))));
       const packs = plan(sources, available);
       const last = jobs.get(org);
       const extension = official ? await import(new URL("./official.mjs", import.meta.url)) : null;
-      if (!write) return send(200, { packs, job: last, official: extension?.officialSources(root, org, sources) });
+      if (!write) return send(200, { packs, job: last,
+        credential: canManageCredentials ? credential : undefined, official: extension?.officialSources(root, org, sources) });
       let raw = "";
       req.setEncoding("utf8");
       for await (const chunk of req) {
         raw += chunk;
-        if (raw.length > 4096) return send(413, {});
+        if (raw.length > 8192) return send(413, {});
       }
       let body;
       try { body = JSON.parse(raw); } catch { return send(400, {}); }
       const { action, selection } = body ?? {};
+      if (checking) return send(409, { code: "busy" });
+      if (action === "credential") {
+        if (!canManageCredentials) return send(403, {});
+        if (!validRepo || credential.blocked) return send(409, { code: "location" });
+        const { operation, token = "", revision } = body;
+        if (!["test", "save", "remove"].includes(operation) ||
+            Object.keys(body).some(key => !["action","operation","token","revision"].includes(key)) ||
+            typeof token !== "string" || (token && !/^[A-Za-z0-9_.=-]{1,4096}$/.test(token)) ||
+            (operation === "save" && !token) || (operation === "remove" && token) ||
+            (!token && !credential.configured)) return send(400, { code: "input" });
+        if ([...jobs.values()].some(j => j.state === "running")) return send(409, { code: "busy" });
+        const unchanged = () => typeof revision === "string" && credentialStatus(root, repository).revision === revision;
+        if (!unchanged()) return send(409, { code: "stale" });
+        checking = true;
+        try {
+          const result = operation === "remove" ? { code: "ok" } : await probe({ url, data, repository, token });
+          if (result.code !== "ok") return send(422, { code: result.code });
+          if (operation !== "test") {
+            // Network I/O may outlive a session or a concurrent CLI rotation.
+            const fresh = await authenticate();
+            if (!fresh.ok || !(await fresh.json()).canManageCredentials) return send(403, {});
+            if (!unchanged()) return send(409, { code: "stale" });
+            if (operation === "remove") unlinkSync(join(root, ".github-token"));
+            else saveCredential(root, token);
+            if (last?.state === "failed" && ["missing-release","download"].includes(last.reason)) jobs.delete(org);
+          }
+          return send(200, { tag: result.tag, count: result.count, credential: credentialStatus(root, repository) });
+        } catch {
+          return send(503, { code: "location" });
+        } finally {
+          checking = false;
+        }
+      }
       if (extension && body?.source !== undefined) {
         // Preview revalidates a single immutable file. It can run while indexing;
         // all mutations still share the instance-wide writer lock.

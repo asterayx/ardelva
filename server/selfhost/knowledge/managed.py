@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 from functools import partial
 from pathlib import Path
-from urllib import parse, request
+from urllib import error, parse, request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from install import HERE, LocalOnly, api, checked, digest, index, install
@@ -85,22 +85,67 @@ class AssetRedirect(request.HTTPRedirectHandler):
         ):
             raise ValueError("unexpected asset host")
         # Never forward GitHub authorization to signed download URLs.
-        return request.Request(newurl)
+        headers = {"Range": req.get_header("Range")} if req.has_header("Range") else {}
+        return request.Request(newurl, headers=headers)
+
+
+def saved_token(root):
+    # Credentials are instance-wide. Never follow a link into other app data.
+    path = root / ".github-token"
+    if root.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ValueError("invalid credential path")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as f:
+        return f.read(4097).strip()
+
+
+def release_assets(repository, token):
+    base = f"https://api.github.com/repos/{repository}/releases"
+    req = request.Request(base + "/tags/" + TAG, headers={"Authorization": "Bearer " + token})
+    with request.build_opener(LocalOnly()).open(req, timeout=20) as response:
+        assets = json.load(response)["assets"]
+    return {a["name"]: a for a in assets if a["state"] == "uploaded"}
+
+
+def open_asset(repository, token, asset, probe=False):
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/octet-stream"}
+    if probe:
+        headers["Range"] = "bytes=0-1"
+    base = f"https://api.github.com/repos/{repository}/releases/assets/"
+    req = request.Request(base + str(int(asset["id"])), headers=headers)
+    return request.build_opener(AssetRedirect()).open(req, timeout=15 if probe else 120)
+
+
+def check_release(root, repository, candidate):
+    # Never include exception text, a signed URL or a response body in results.
+    try:
+        token = candidate or saved_token(root)
+        assets = release_assets(repository, token)
+        names = set(INDIVIDUAL.values())
+        if any(assets.get(name, {}).get("digest") != "sha256:" + ARCHIVES[name] for name in names):
+            return {"code": "inventory"}
+        sample = min((assets[name] for name in names), key=lambda a: a["size"])
+        with open_asset(repository, token, sample, probe=True) as response:
+            if response.read(2) != b"\x1f\x8b":
+                return {"code": "asset"}
+        return {"code": "ok", "tag": TAG, "count": len(names)}
+    except error.HTTPError as exc:
+        if exc.code == 429 or exc.headers.get("X-RateLimit-Remaining") == "0":
+            return {"code": "limited"}
+        if exc.code in (401, 403, 404):
+            return {"code": "access"}
+    except (KeyError, ValueError, TypeError):
+        return {"code": "inventory"}
+    except Exception:
+        pass
+    return {"code": "network"}
 
 
 def download(repository, root, name):
-    base = f"https://api.github.com/repos/{repository}/releases"
-    token = (root / ".github-token").read_text().strip()
-    headers = {"Authorization": "Bearer " + token}
-    req = request.Request(base + "/tags/" + TAG, headers=headers)
-    with request.build_opener(LocalOnly()).open(req, timeout=30) as response:
-        assets = json.load(response)["assets"]
-    asset = next(a for a in assets if a["name"] == name and a["state"] == "uploaded")
-    headers["Accept"] = "application/octet-stream"
-    req = request.Request(base + "/assets/" + str(int(asset["id"])), headers=headers)
+    token = saved_token(root)
+    asset = release_assets(repository, token)[name]
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / name
-        with request.build_opener(AssetRedirect()).open(req, timeout=120) as response, path.open("wb") as f:
+        with open_asset(repository, token, asset) as response, path.open("wb") as f:
             while block := response.read(1 << 20):
                 if f.tell() + len(block) > 768 << 20:
                     raise ValueError("archive too large")
@@ -274,6 +319,9 @@ def clean_history(root, targets, approved, keep, proof, read_status):
 
 def main(job):
     os.umask(0o077)
+    if job["action"] == "check-release":
+        print(json.dumps(check_release(Path(job["data"]) / "knowledge", job["repository"], job["token"])))
+        return
     org, action, targets = job["org"], job["action"], job["targets"]
     data = Path(job["data"])
     root = f"o/{org}/knowledge"

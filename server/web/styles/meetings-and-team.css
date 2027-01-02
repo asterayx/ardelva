@@ -714,6 +714,15 @@
 
 /* Organization knowledge packages */
 .km { margin-top: 18px; }
+.km-credential { border: 1px solid var(--hairline); border-radius: var(--radius); padding: 12px; margin: 12px 0; }
+.km-credential-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.km-credential-info { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.km-credential-info strong { display: inline-flex; gap: 8px; align-items: center; margin-inline-end: 8px; }
+.km-credential-bar .input { flex: 1 1 240px; min-width: 0; }
+.km-credential p { overflow-wrap: anywhere; margin-bottom: 0; }
+.km-credential p + .km-credential-bar { margin-top: 12px; }
+.km-row[data-installed=true][data-selected=false] label { color: var(--ink-2); }
+.km-row[data-installed=true][data-selected=false] input:not(:focus-visible) { opacity: .65; }
 .km-head, .km-actions, .km-row label, .km-actions label, .km-state { display: flex; align-items: center; gap: 8px; }
 .km-head { justify-content: space-between; }
 .km-actions { position: sticky; top: 0; z-index: 1; flex-wrap: wrap; margin: 16px 0; padding: 12px; background: var(--card); border: 1px solid var(--hairline); border-radius: var(--radius); }
