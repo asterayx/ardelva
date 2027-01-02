@@ -675,13 +675,13 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           <h3>{t("模型使用模式")}</h3>
           {modes.map(([mode,title,hint]) => (
             <label key={mode} className="row" style={{alignItems:"center"}}>
-              <input type="radio" name="apiMode" value={mode} aria-label={title}
+              <input type="radio" name="apiMode" value={mode} aria-label={title} style={{accentColor:"var(--action)",flex:"none"}}
                 checked={info.policies.apiMode===mode}
                 disabled={busy || !info.policies.apiMode || (mode==="managed" && !info.managedServices)}
                 onChange={()=>void set({apiMode:mode})}/>
               <span className="row-main">
                 <span className="row-title">{title}</span>
-                <span className="hint">{hint}</span>
+                <span className="hint" style={{display:"block"}}>{hint}</span>
               </span>
             </label>
           ))}
