@@ -228,7 +228,7 @@ export function SpaceHomeOverview({
         <div className="space-home-intro">
           <div className="space-home-intro-copy">
             <span className="space-home-badge">{t("只读共享")}</span>
-            <p>{overview.home?.summary || t("精选知识库仅供成员阅读，问答使用组织配置的服务。")}</p>
+            <p>{overview.home?.summary || t("精选知识库仅供成员阅读和提问。模型使用模式由组织管理员设置。")}</p>
           </div>
           {overview.home && (
             <button type="button" className="btn sm ghost space-home-intro-link" onClick={() => onOpenItem(overview.home!.id)}>

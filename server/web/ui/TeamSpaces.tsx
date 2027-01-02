@@ -234,9 +234,8 @@ export function TeamSpaces({ menu, native = false, demoReader }: { menu: ReactNo
           </header>}
           {status}
           {failure}
-          {policy && policy.id===org && policy.policies.teamPersonalApi==="on" &&
-            (policy.managedServices===false || policy.policies.membersOwnProviders==="on") &&
-            <p className="hint">{policy.policies.teamApiPriority==="organization"?t("组织优先"):t("个人优先")} · {t("使用个人 API 时，相关组织资料会发送到你选择的服务商，费用由你承担。")}</p>}
+          {policy && policy.id===org && policy.policies.apiMode==="free" &&
+            <p className="hint">{t("自由选择")} · {t("使用个人 API 时，相关组织资料会发送到你选择的服务商，费用由你承担。")}</p>}
           {data && !paused && data.invites.map((i) => (
             <section className="team-card team-line" key={i.inviteId}>
               <strong>{i.orgName} · {t("邀请你加入")}</strong>
@@ -344,7 +343,7 @@ function Library({ org, base, native,enterprise,directory,demoReader }: {demoRea
       {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
         {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
       </details>}
-      {org===KNOWLEDGE_ID && <p className="hint">{t("精选知识库仅供成员阅读，问答使用组织配置的服务。")}</p>}
+      {org===KNOWLEDGE_ID && <p className="hint">{t("精选知识库仅供成员阅读和提问。模型使用模式由组织管理员设置。")}</p>}
       {!demoReader && org!==KNOWLEDGE_ID && (
         <div className="team-line">
           <button type="button" className="btn sm primary" onClick={() => setSpaceModal("create")}>

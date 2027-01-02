@@ -68,21 +68,27 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-mobile.png"});
   await tab("设置");
-  const priority=page.getByLabel("组织库 API 优先级");
-  const allow=page.locator(".switch").filter({has:page.getByLabel("允许组织库使用个人 API")});
-  assert.equal(await priority.inputValue(),"personal");
+  const modes=page.getByRole("radiogroup",{name:"模型使用模式"});
+  const choice=name=>modes.getByRole("radio",{name,exact:true});
+  const verifyFree=async()=>{
+    await modes.locator('input[value="free"]:checked:enabled').waitFor();
+    assert.equal(await modes.getByRole("radio").count(),3);
+    assert.ok(await choice("企业完全管控").isDisabled());
+  };
+  await verifyFree();
+  if(process.env.ORG_CAPTURE) await modes.screenshot({path:process.env.ORG_CAPTURE+"-modes.png"});
   const change=async act=>{
     const response=page.waitForResponse(r=>r.url().endsWith("/policies")&&r.request().method()==="PUT");
     await act();
     assert.ok((await response).ok());
   };
-  await change(()=>priority.selectOption("organization"));
-  await page.locator('select[aria-label="组织库 API 优先级"] option[value="organization"]:checked').waitFor({state:"attached"});
-  await change(()=>allow.click());
-  await page.locator('select[aria-label="组织库 API 优先级"]:disabled').waitFor();
-  await change(()=>allow.click());
-  await page.locator('select[aria-label="组织库 API 优先级"]:enabled').waitFor();
-  assert.equal(await priority.inputValue(),"organization");
+  await change(()=>choice("公私分离").click());
+  await modes.locator('input[value="separate"]:checked:enabled').waitFor();
+  await page.reload();
+  await tab("设置");
+  await modes.locator('input[value="separate"]:checked:enabled').waitFor();
+  await change(()=>choice("自由选择").click());
+  await verifyFree();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await tab("成员");
   await click("退出组织");
@@ -184,7 +190,7 @@ try {
   await page.route("**/api"+configPath,route=>route.fulfill({json:orgState}),{times:1});
   await tab("模型和服务");
   await page.locator("h2", { hasText: "模型服务商" }).first().waitFor();
-  await page.getByText(/每项能力仅在首选方未配置时使用另一方/).waitFor();
+  await page.getByText(/模型使用模式在「设置」中选择/).waitFor();
   const providers = page.locator(".section").filter({has:page.getByRole("heading",{name:"模型服务商",exact:true})}).last();
   await providers.getByRole("button",{name:"添加",exact:true}).click();
   const denied = page.getByRole("dialog").locator(".row-button:disabled").first();
@@ -291,6 +297,11 @@ try {
   await tab("模型和服务");
   await sources.locator(".row",{hasText:"对话模型"}).getByText("已被组织策略停用").waitFor();
   await tab("设置");
+  await verifyFree();
+  await change(()=>choice("公私分离").click());
+  await modes.locator('input[value="separate"]:checked:enabled').waitFor();
+  await change(()=>choice("自由选择").click());
+  await verifyFree();
   const visibility=page.getByLabel("通讯录可见性",{exact:true});
   assert.equal(await visibility.inputValue(),"private");
   assert.equal(await page.getByLabel("私聊",{exact:true}).inputValue(),"consent");

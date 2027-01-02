@@ -355,7 +355,9 @@ async function cloudRound() {
   // 策略：只能用组织配置的服务
   await bob.ok("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(uuid(), "Bob 自己的") }] });
   assert.equal((await bob.no("PUT", `${O}/policies`, { membersOwnProviders: "off" })).status, 403);
-  r = await alice.ok("PUT", `${O}/policies`, { membersOwnProviders: "off" });
+  r = await alice.ok("PUT", `${O}/policies`, { apiMode: "managed" });
+  assert.equal(r.policies.apiMode, "managed");
+  assert.equal(r.policies.teamPersonalApi, "off");
   assert.equal(r.policies.membersOwnProviders, "off");
   bc = await waitFor("成员只剩组织的模型", async () => {
     const c = await bob.ok("GET", "/config");
@@ -451,7 +453,8 @@ async function cloudRound() {
   await tester.ok("POST",K+"/config/ops",{baseRev:0,modes:{chat:"custom",embedding:"off",rerank:"off"},ops:[
     {op:"put",coll:"providers",item:provider(curatedId,"library-only")},
     {op:"select",providerID:curatedId}],secrets:{[key]:"library-key"}});
-  await tester.ok("PUT",K+"/policies",{membersOwnProviders:"off"});
+  assert.equal((await tester.no("PUT",K+"/policies",{apiMode:"managed"})).status,400);
+  await tester.ok("PUT",K+"/policies",{apiMode:"separate"});
   const before = await alice.ok("GET","/config");
   const invite = await tester.ok("POST",K+"/invite-links",{role:"member"});
   await alice.ok("POST","/orgs/join",{code:invite.code});
@@ -599,14 +602,10 @@ async function separateRound() {
     }
     await bob.ok("POST",ask,{text:"personal by default"});
     assert.equal(llmAuth.pop(),"Bearer personal");
-    await alice.ok("PUT", O+"/policies",{teamApiPriority:"organization"});
-    await bob.ok("POST",ask,{text:"organization not configured"});
-    assert.equal(llmAuth.pop(),"Bearer personal");
-    await alice.ok("PUT", O+"/policies",{teamPersonalApi:"off"});
+    await alice.ok("PUT", O+"/policies",{apiMode:"separate"});
     assert.equal((await bob.no("POST", ask, { text: "no fallback" })).status, 409);
     assert.equal(llmAuth.length, 0);
     await alice.ok("POST", O + "/config/ops", { baseRev: (await alice.ok("GET",O+"/config")).rev, ...setProvider(key) });
-    if(key==="company-a") await alice.ok("PUT",O+"/policies",{teamPersonalApi:"on"});
     const params = { ...query, baseRev: (await alice.ok("GET",O+"/config")).rev };
     assert.equal((await bob.no("POST", O + "/config/models", params)).status, 403);
     assert.equal((await alice.no("POST", O + "/config/models", { ...params, baseRev: -1 })).status, 409);
@@ -744,7 +743,7 @@ async function separateRound() {
   assert.equal(Object.keys(cfg.community.modes).length,6);
   assert.ok(Object.values(cfg.community.modes).every(v=>v==="server"));
   assert.equal(cfg.config.providers.length,0);
-  assert.equal((await founder.no("PUT",K+"/policies",{teamPersonalApi:"on"})).status,400);
+  assert.equal((await founder.ok("GET",K)).policies.apiMode,"free");
   assert.equal((await alice.no("POST",rooms[0].O+"/config/ops",{baseRev:(await alice.ok("GET",rooms[0].O+"/config")).rev,modes:{chat:"server"}})).status,400);
   assert.equal(cfg.community.names.chat,"Community-test");
   assert(!JSON.stringify(cfg).includes("deployment-test-key"));
@@ -753,30 +752,35 @@ async function separateRound() {
   assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"personal"}})).status,400);
   llmAuth.length=0;
   await bob.ok("POST",queryPath,question);
+  assert.deepEqual(llmAuth,["Bearer personal"]);
+  await founder.ok("PUT",K+"/policies",{apiMode:"separate"});
+  llmAuth.length=0;
+  await bob.ok("POST",queryPath,question);
   assert.deepEqual(llmAuth,["Bearer deployment-test-key"]);
   const serviceAudit = async () => (await founder.ok("GET",K+"/audit?limit=100"))
     .filter(a => ["policy.change","config.change"].includes(a.action));
-  const disabled = await founder.ok("POST",configPath,{baseRev:0,modes:{chat:"off",search:"server"}});
-  const repeated = await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"off"}});
+  const disabled = await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"off",search:"server"}});
+  const repeated = await founder.ok("POST",configPath,{baseRev:2,modes:{chat:"off"}});
   assert.deepEqual(repeated, disabled);
   assert.deepEqual((await serviceAudit()).map(a=>[a.action,a.detail]), [
     ["policy.change","chat: server → off"],
+    ["policy.change","apiMode: free → separate"],
     ["policy.change","directory: all → private；directMessages: allow → consent"],
     ["policy.change","directory: lookup → all；directMessages: off → allow"],
     ["policy.change","directory: private → lookup；directMessages: consent → off"],
   ]);
-  assert.equal((await founder.no("POST",configPath,{baseRev:0,modes:{chat:"server"}})).status,409);
+  assert.equal((await founder.no("POST",configPath,{baseRev:1,modes:{chat:"server"}})).status,409);
   assert.equal((await bob.no("POST",queryPath,question)).status,409);
-  await founder.ok("POST",configPath,{baseRev:1,modes:{chat:"custom"},...setProvider("curated")});
+  await founder.ok("POST",configPath,{baseRev:2,modes:{chat:"custom"},...setProvider("curated")});
   const audit = await serviceAudit();
   assert.equal(audit.filter(a=>a.action==="config.change").length,1);
   assert.ok(audit.some(a=>a.action==="policy.change" && a.detail==="chat: off → custom"));
   llmAuth.length=0;
   const answer=await bob.ok("POST",queryPath,question);
   assert.deepEqual(llmAuth,["Bearer curated"],JSON.stringify(answer));
-  await founder.ok("POST",configPath,{baseRev:2,modes:{chat:"server"}});
+  await founder.ok("POST",configPath,{baseRev:3,modes:{chat:"server"}});
   await bob.ok("POST",queryPath,question);
-  await founder.ok("POST",configPath,{baseRev:3,modes:{chat:"custom"}});
+  await founder.ok("POST",configPath,{baseRev:4,modes:{chat:"custom"}});
   await bob.ok("POST",queryPath,question);
   assert.deepEqual(llmAuth,["Bearer curated","Bearer deployment-test-key","Bearer curated"]);
   await checkPersonal();

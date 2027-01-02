@@ -752,12 +752,20 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private teamRoutes(entry: OrgOverlayEntry) {
-    const personal = !this.demoVisitor && entry.teamPersonalApi==="on" && !restricted(this.store.overlay())
+    const overlay = this.store.overlay();
+    const view = !this.demoVisitor && overlay?.orgs.length ? this.store.config() : undefined;
+    const selected = view?.providers.find(p=>p.id===view.selectedProviderID);
+    // Managed IDs may be remapped to avoid a collision with a personal key.
+    // A different organization's provider is never a personal credential.
+    const source = overlay?.orgs.find(o=>o.id===entry.id);
+    const chosen = selected?.managedBy?.id===entry.id
+      ? source?.sourceKeys?.["provider."+selected.id]?.slice("provider.".length) ?? selected.id : undefined;
+    const personal = !this.demoVisitor && entry.teamPersonalApi==="on" && !restricted(overlay) && !selected?.managedBy
       ? this.store.personalConfig() : undefined;
-    const routes = teamServices(entry,personal && {...personal,...orgRuntimeConfig(this.env,personal)});
+    const routes = teamServices(entry,personal && {...personal,...orgRuntimeConfig(this.env,personal)},chosen);
     const rev = this.store.configRev();
     const current = () => {
-      if (personal && (rev!==this.store.configRev() || restricted(this.store.overlay())))
+      if (rev!==this.store.configRev() || (personal && restricted(this.store.overlay())))
         throw new AssistError("组织配置已更新，请刷新后重试",409);
     };
     const secret = async (key:string, own:boolean) => {

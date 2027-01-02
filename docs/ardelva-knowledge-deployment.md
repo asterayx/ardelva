@@ -41,7 +41,7 @@ ORG=$(python3 -B "$K/install.py" init | python3 -c 'import json,sys; print(json.
 python3 -B "$K/install.py" status --org "$ORG"
 ```
 
-网页管理中心沿用成员邀请、角色、移除、服务配置与用量页面。仅使用组织 API 为初始策略。按需要配置组织的 LLM、Embedding、Rerank 等，并使用现有连接检查。未配置组织模型时仍可本地阅读、搜索和统计。需要个人 Agent 使用组织托管模型时，只有在部署管理员明确选择后才配置 ORG_SERVICE_MODE=managed 并选择该组织的模型。此项作用于部署，评估其他组织影响。勿为图方便关闭出站检查。
+网页管理中心沿用成员邀请、角色、移除、服务配置与用量页面。默认采用自由选择，允许个人 API 处理获授权的资料。需要仅用本组织 API 时，在「设置 → 模型使用模式」选择公私分离。按需要配置组织的 LLM、Embedding、Rerank 等，并使用现有连接检查。未配置组织模型时仍可本地阅读、搜索和统计。需要个人 Agent 使用组织托管模型时，只有在部署管理员明确选择后才配置 ORG_SERVICE_MODE=managed 并选择该组织的模型。此项作用于部署，评估其他组织影响。勿为图方便关闭出站检查。
 
 ## 管理中心的下载凭据
 

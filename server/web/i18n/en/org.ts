@@ -157,12 +157,13 @@ export const org: Record<string, string> = {
   "对话模型": "Chat model",
   "服务器未配置": "Not configured on the server",
   "请在下方添加独立配置": "Set up a service below",
-  "每项选择立即保存，仅在社区内生效。未配置或禁用时不会使用成员的个人 API。": "Each selection is saved immediately and applies only to the community. Missing or disabled services never use a member’s personal API.",
+  "模型使用模式在「设置」中选择。调用失败不会自动切换服务商。": "Choose model access in Settings. Failed requests never switch providers automatically.",
+  "这里设置社区提供的服务。成员能否使用个人 API 由「设置」中的模型使用模式决定。": "This section configures community services. Model access in Settings determines whether members can use personal APIs.",
   "跟随服务器": "Use server default",
   "独立配置": "Custom",
   "禁用": "Disabled",
   "下方模型和服务仅在选择独立配置时使用。切换来源会保留已保存的配置和密钥。": "The models and services below apply only in Custom mode. Switching sources keeps saved settings and keys.",
-  "精选知识库仅供成员阅读，问答使用组织配置的服务。": "Members can read the curated library and ask questions using the organization's services.",
+  "精选知识库仅供成员阅读和提问。模型使用模式由组织管理员设置。": "Members can read the curated library and ask questions. Organization administrators set model access.",
   "加入组织时验证工作账号": "Verify work accounts when joining",
   "启用后，新成员加入时须通过其中一种验证。已有成员和个人登录不受影响。": "New members must verify with one of the enabled providers when joining. This does not affect existing members or personal sign-in.",
   "未配置": "Not configured",
@@ -308,9 +309,6 @@ export const org: Record<string, string> = {
   "作废": "Revoke",
   "这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。":
     "Model providers, services, tools and MCP servers set up here appear in every member's settings. Members can use them but can't change them or see the keys. The checked ones are the organization's defaults.",
-  "成员可以用自己的模型和服务": "Members can use their own models and services",
-  "关闭后，成员的私人对话只能用组织配置的模型、外部服务、工具和 MCP，数据只发到组织指定的服务。成员自己添加的会保留，重新打开后恢复。":
-    "When off, members' private chats can only use the organization's models, services, tools and MCP servers, so data goes only to services the organization chose. Members' own entries are kept and come back when you turn this on again.",
   "普通成员可以邀请别人": "Members can invite others",
   "打开时，成员可以按邮箱邀请普通成员；邀请管理员、生成邀请链接始终只有管理员能做。":
     "When on, members can invite other members by email. Inviting admins and creating invite links are always admin-only.",

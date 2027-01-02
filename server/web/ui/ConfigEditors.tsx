@@ -542,7 +542,7 @@ function CommunityModeNotice({ role, mode, serverName, blocked, savedCount, disa
               ? t("已保留 {n} 项独立配置，改用独立配置后可继续使用。", { n: savedCount })
               : mode === "server"
                 ? t("如需为本社区单独指定服务和密钥，请改用独立配置。")
-                : t("社区停用此项服务，不会使用成员的个人 API。")}
+                : t("社区不提供此项服务。")}
           </div>
         </div>
         {onSwitch && <button type="button" className="btn sm" disabled={disabled} onClick={() => onSwitch(role, "custom")}>{t("改用独立配置")}</button>}

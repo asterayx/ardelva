@@ -565,7 +565,7 @@ function ConfigTab({ info }: { info: OrgInfo }) {
     <>
       {community ? <section className="section">
         <h3>{t("社区服务来源")}</h3>
-        <p className="hint">{t("每项选择立即保存，仅在社区内生效。未配置或禁用时不会使用成员的个人 API。")}</p>
+        <p className="hint">{t("这里设置社区提供的服务。成员能否使用个人 API 由「设置」中的模型使用模式决定。")}</p>
         <div className="list">
           {communityRoles.map(role=>{
             const mode=community.modes[role];
@@ -590,7 +590,7 @@ function ConfigTab({ info }: { info: OrgInfo }) {
         {error && <p className="error-text" role="alert">{error}</p>}
         <h3>{t("独立配置")}</h3>
         <p className="hint">{t("下方模型和服务仅在选择独立配置时使用。切换来源会保留已保存的配置和密钥。")}</p>
-      </section> : info.id!==KNOWLEDGE_ID && <p className="hint">{info.managedServices === false ? t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>}
+      </section> : info.id!==KNOWLEDGE_ID && <p className="hint">{info.managedServices === false ? t("模型使用模式在「设置」中选择。调用失败不会自动切换服务商。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>}
       {status}
       {state && <OrgConfigSections orgId={info.id} state={state} apply={apply}
         serviceCategory={community ? activeServiceCat : undefined}
@@ -626,8 +626,13 @@ function OrgShares({ info }: { info: OrgInfo }) {
 function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInfo) => void }) {
   const [renaming, setRenaming] = useState(false);
   const { error, act, busy } = useAct();
-  const locked = info.managedServices !== false && info.policies.membersOwnProviders === "off";
-  const allowed = !locked && info.policies.teamPersonalApi !== "off";
+  const modes = [
+    ["managed", t("企业完全管控"), info.managedServices
+      ? t("个人库、企业库和知识包都只用组织配置的模型和服务。成员的个人配置将保留。")
+      : t("当前组织无权管理成员的个人配置，无法启用此模式。")],
+    ["separate", t("公私分离"), t("个人库可用个人 API。企业库和知识包只用本组织 API，结果不会转交个人模型汇总。")],
+    ["free", t("自由选择"), t("企业库和知识包可用成员选择的个人 API，相关资料会发送到该服务商，费用由成员承担。")],
+  ] as const;
   const set = (p: Partial<OrgInfo["policies"]>) => act(async () => onChanged(await Orgs.setPolicies(info.id, p)));
   return (
     <div className="section">
@@ -666,35 +671,22 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           </label>;
         })}
         <p className="hint">{t("更改私聊或通话策略会清除该项原有申请和授权，已有消息会保留。")}</p>
-        {info.managedServices !== false && <div className="row" style={{ alignItems: "center" }}>
-          <div className="row-main">
-            <div className="row-title">{t("成员可以用自己的模型和服务")}</div>
-            <div className="hint">{t("关闭后，成员的私人对话只能用组织配置的模型、外部服务、工具和 MCP，数据只发到组织指定的服务。成员自己添加的会保留，重新打开后恢复。")}</div>
-          </div>
-          <Toggle checked={info.policies.membersOwnProviders === "on"} onChange={(v) => set({ membersOwnProviders: v ? "on" : "off" })} />
-        </div>}
-        {info.id!==KNOWLEDGE_ID && <>
-        <div className="row" style={{ alignItems: "center" }}>
-          <div className="row-main">
-            <div className="row-title">{t("允许组织库使用个人 API")}</div>
-            <div className="hint">{t("使用个人 API 时，组织资料可能发送到成员选择的服务商，费用由成员承担。关闭后仅使用组织 API。")}</div>
-          </div>
-          <Toggle label={t("允许组织库使用个人 API")} disabled={locked} checked={allowed}
-            onChange={v=>set({teamPersonalApi:v?"on":"off"})}/>
+        <div role="radiogroup" aria-label={t("模型使用模式")}>
+          <h3>{t("模型使用模式")}</h3>
+          {modes.map(([mode,title,hint]) => (
+            <label key={mode} className="row" style={{alignItems:"center"}}>
+              <input type="radio" name="apiMode" value={mode} aria-label={title}
+                checked={info.policies.apiMode===mode}
+                disabled={busy || !info.policies.apiMode || (mode==="managed" && !info.managedServices)}
+                onChange={()=>void set({apiMode:mode})}/>
+              <span className="row-main">
+                <span className="row-title">{title}</span>
+                <span className="hint">{hint}</span>
+              </span>
+            </label>
+          ))}
+          <p className="hint">{t("切换模式不改变资料访问权限。向量化和后台任务始终使用组织配置。")}</p>
         </div>
-        <div className="row" style={{ alignItems: "center" }}>
-          <div className="row-main">
-            <div className="row-title">{t("组织库 API 优先级")}</div>
-            <div className="hint">{t("每项能力仅在首选方未配置时使用另一方，调用失败不会自动切换。向量化和后台任务始终使用组织配置。")}</div>
-          </div>
-          <select className="select" style={{ width: "auto", flex: "none" }} aria-label={t("组织库 API 优先级")} disabled={!allowed}
-            value={allowed ? info.policies.teamApiPriority ?? "personal" : "organization"}
-            onChange={e=>set({teamApiPriority:e.target.value==="personal"?"personal":"organization"})}>
-            <option value="personal">{t("个人优先")}</option>
-            <option value="organization">{t("组织优先")}</option>
-          </select>
-        </div>
-        </>}
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("普通成员可以邀请别人")}</div>

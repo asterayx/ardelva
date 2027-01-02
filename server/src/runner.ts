@@ -1,3 +1,4 @@
+import { withoutCompanyTurns } from "./memory/service";
 import { dailyPackScope, packScope, type PackScope } from "./org/packScope";
 import { complete, type AssistDeps } from "./assist";
 import { prioritizeParallel } from "./tools/parallel";
@@ -70,12 +71,6 @@ export function filterVisibleTools(
 export function normalizeExecutionMode(mode: unknown): ExecutionMode | undefined {
   if (typeof mode !== "string" || mode === "default") return undefined;
   return (EXECUTION_MODES as readonly string[]).includes(mode) ? (mode as ExecutionMode) : undefined;
-}
-
-function isolatedPackMessage(m: ChatMessage) {
-  if (m.role === "assistant") return !!m.companyEvidence;
-  const scope = m.role === "user" && m.origin !== "scheduled" && dailyPackScope(m,"user");
-  return scope && scope.mode !== "personal";
 }
 
 export function resumeModel(config: UserConfig, route: string): Provider | undefined {
@@ -1755,7 +1750,7 @@ Time zone: ${this.timeZone()}`;
 
   /// 检索用的查询：用户最新一句（含附件名）加上助理上一句的开头
   private recallQuery(convId: string): string {
-    const msgs = this.store.messages(convId).filter((m) => !isolatedPackMessage(m) && !m.isNote && (m.role === "user" || m.role === "assistant") && (m.text || m.attachments?.length));
+    const msgs = withoutCompanyTurns(this.store.messages(convId)).filter((m) => !m.isNote && (m.role === "user" || m.role === "assistant") && (m.text || m.attachments?.length));
     let lastUserIdx = -1;
     for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user") { lastUserIdx = i; break; }
     if (lastUserIdx < 0) return "";
@@ -1779,9 +1774,13 @@ Time zone: ${this.timeZone()}`;
   ): Promise<{ history: ChatMessage[]; compacted: boolean }> {
     const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
-    // Pack answers remain visible in the app but cannot cross into the
-    // next personal model request or its compaction provider.
-    let rows = this.store.indexedMessages(convId, sum.upto).filter(r=>!isolatedPackMessage(r.message));
+    // Keep tool results for their active turn only. A later personal model,
+    // title generator or compaction provider must not inherit company evidence.
+    let rows = this.store.indexedMessages(convId, sum.upto);
+    const active = rows.findIndex(r=>r.message.id===triggerId);
+    const past = active < 0 ? rows : rows.slice(0,active);
+    const allowed = new Set(withoutCompanyTurns(past.map(r=>r.message)));
+    rows = rows.filter((r,i)=>(active>=0 && i>=active) || allowed.has(r.message));
     let history = prepare(rows.map((r) => r.message));
     const systemTokens = 1500
       + estimateTextTokens(sum.text ?? "")

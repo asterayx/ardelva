@@ -21,7 +21,7 @@ export const POLICY_REFUSED = "企业策略不允许把企业资料交给当前�
 export function companyKnowledgeAllowed(orgId: string, policy: Pick<OrgPolicies, "membersOwnProviders"> & {teamPersonalApi?: "on" | "off"},
     managed: boolean, model: ModelOwner) {
   if (model.org === orgId) return true;
-  if (model.restricted) return false;
+  if (model.org !== null || model.restricted) return false;
   if (managed && policy.membersOwnProviders === "off") return false;
   return (policy.teamPersonalApi ?? "on") === "on";
 }
