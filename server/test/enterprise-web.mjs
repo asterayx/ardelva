@@ -182,7 +182,7 @@ try{
    assert.equal(await pane.getByText("引用原始版本",{exact:true}).count(),0);
    await pane.getByRole("button",{name:"关闭预览",exact:true}).click();
    assert.equal(await ask.getByRole("button",{name:/补充资料 · v1/}).count(),0);
-   await ask.locator(".ent-sources summary").last().click();
+   await ask.locator(".ent-sources summary").first().click();
    await ask.getByRole("button",{name:/补充资料 · v1/}).last().click();
    await pane.getByText("第二份引用内容",{exact:true}).waitFor();
    await pane.getByRole("button",{name:"关闭预览",exact:true}).press("Escape");
