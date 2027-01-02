@@ -65,19 +65,16 @@ export function FeatureActions({topic,reply,orgId,api,settings,refresh,checkAcce
   </>;
 }
 
-export function Features(props:FeatureScope) {
+export function Features(props:FeatureScope & {close:()=>void}) {
   const boards=props.settings.boards.filter(b=>b.moderate);
-  const [board,setBoard]=useState("");
-  if (!props.settings.knowledge || !boards.length) return null;
-  return <>
-    <button className="btn sm" onClick={()=>setBoard(boards[0].id)}><BookOpen size={14}/>{t("精选审核")}</button>
-    {boards.some(b=>b.id===board) && <Modal title={t("精选审核")} onClose={()=>setBoard("")} closeButton>
-      <select className="select" aria-label={t("版块")} value={board} onChange={e=>setBoard(e.target.value)}>
-        {boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}</option>)}
-      </select>
-      <Candidates key={board} board={board} {...props}/>
-    </Modal>}
-  </>;
+  const [board,setBoard]=useState(boards[0]?.id);
+  if (!boards.some(b=>b.id===board)) return null;
+  return <Modal title={t("精选审核")} onClose={props.close} closeButton>
+    <select className="select" aria-label={t("版块")} value={board} onChange={e=>setBoard(e.target.value)}>
+      {boards.map(b=><option key={b.id} value={b.id}>{boardName(b)}</option>)}
+    </select>
+    <Candidates key={board} board={board} {...props}/>
+  </Modal>;
 }
 
 function Candidates({orgId,board,api,settings,refresh,checkAccess}:FeatureScope & {board:string}) {
