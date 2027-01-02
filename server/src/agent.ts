@@ -1150,7 +1150,7 @@ export class UserAgent extends DurableObject<Env> {
           writing.attachments.some(a=>a?.kind!=="image"||typeof a.fileKey!=="string"||!a.fileKey.startsWith("u/"+this.userId+"/"))))
           return fail("写作内容或附件无效");
         const tables = daily && readTool && this.env.ANALYTICS
-          ? await readTool.read({query:query.text,analytics:'{"list":true}'}) : undefined;
+          ? await readTool.read({query:query.text,analytics:'{"list":true}'},"prefetch") : undefined;
         if (direct) {
           answer = direct;
           stream?.push(answer);

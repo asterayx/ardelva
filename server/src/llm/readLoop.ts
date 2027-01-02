@@ -4,7 +4,7 @@ import {completeAnswer} from "./ending";
 
 export interface ReadTool extends LLMToolSpec {
   stalled?:()=>boolean;
-  read(args:Record<string,unknown>):Promise<string>;
+  read(args:Record<string,unknown>, origin?:"prefetch"):Promise<string>;
 }
 
 // The tool exchange stays in memory. Only the checked answer and its revision
