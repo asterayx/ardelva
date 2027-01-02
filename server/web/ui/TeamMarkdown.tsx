@@ -37,6 +37,7 @@ const components: Components = {
   },
 };
 
-export const TeamMarkdown = memo(function TeamMarkdown({ text }: { text: string }) {
-  return <ReactMarkdown remarkPlugins={REMARK} components={components}>{text}</ReactMarkdown>;
+export const TeamMarkdown = memo(function TeamMarkdown({ text, forum = false }: { text: string; forum?: boolean }) {
+  // Public posts cannot make the reader's device fetch third-party images.
+  return <ReactMarkdown skipHtml={forum} disallowedElements={forum ? ["img"] : undefined} remarkPlugins={REMARK} components={components}>{text}</ReactMarkdown>;
 });

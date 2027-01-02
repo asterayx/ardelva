@@ -10,6 +10,7 @@ import { useHuddleStore } from "../lib/huddle";
 import { ImAPI, useImStore, type ImChannelSummary } from "../lib/im";
 import { AssistantInboxAPI, Orgs, type AssistantInboxItem, type MemberAssistantInfo, type OrgAssistantsState, type OrgGroup, type OrgMember } from "../lib/orgs";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast } from "./common";
+import { TeamTabs } from "./TeamNavigation";
 import { MemberDetails, directoryTree, type Branch } from "./MemberTree";
 import { PersonCard, PersonRow, matchPeople, openDirectChat, teamPeople, type TeamPerson } from "./TeamPeople";
 
@@ -163,6 +164,7 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
           <FolderOpen size={15} /><span>{t("企业资料库")}</span>
         </button>
       </TopBar>
+      {!here && <TeamTabs mobile section="contacts" orgId={orgId} />}
       <div className="team-scroll team-contacts" ref={scroll}>
         {!demoReader && !here && <ContactPanel key={orgId} org={orgId} onChat={chat} onCall={call}/>}
         <label className="side-filter team-finder">

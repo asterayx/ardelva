@@ -1,0 +1,41 @@
+.forum-shortcuts { display: grid; gap: 4px; }
+.team-forum { width: min(100%, 860px); margin: 0 auto; min-width: 0; }
+.team-forum h2 { margin: 0; color: var(--ink); font-size: var(--fs-3xl); line-height: var(--lh-tight); }
+.team-forum h3 { margin: 0 0 12px; font-size: var(--fs-lg); }
+.forum-closed { display: grid; justify-items: center; gap: 14px; text-align: center; padding-block: 48px; }
+.forum-closed svg { color: var(--action); }
+.forum-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 16px; }
+.forum-tools .select { width: min(40%, 220px); }
+.forum-mobile-filter { display: none; }
+.forum-tools form { margin-left: auto; flex: 0 1 360px; }
+.forum-list { background: var(--card); border: 1px solid var(--hairline); border-radius: var(--r-xl); overflow: hidden; margin-bottom: 16px; }
+.forum-row { display: flex; gap: 12px; align-items: center; padding: 18px; color: var(--ink); }
+.forum-row + .forum-row { border-top: 1px solid var(--hairline); }
+.forum-row:hover { background: var(--fill-subtle); text-decoration: none; color: var(--action); }
+.forum-row:focus-visible { outline-offset: -2px; }
+.forum-row-main { flex: 1; min-width: 0; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.forum-row-main strong { font-size: var(--fs-xl); line-height: var(--lh-snug); }
+.forum-count, .forum-accepted, .forum-meta, .forum-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.forum-actions > .input { flex: 1; min-width: 0; }
+.forum-count, .forum-meta { font-size: var(--fs-sm); color: var(--ink-3); }
+.forum-meta .chip { white-space: normal; overflow-wrap: anywhere; }
+.forum-accepted { color: var(--ok); font-weight: 600; gap: 4px; }
+.forum-post { overflow-wrap: anywhere; min-width: 0; }
+.forum-post h2, .forum-post .md { margin: 14px 0; }
+.forum-post .md { overflow-x: auto; }
+.forum-post .md pre { max-width: 100%; }
+.forum-quote {
+  margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--action);
+  background: var(--fill-subtle); color: var(--ink-2); font-size: var(--fs-sm); overflow-wrap: anywhere;
+}
+@media (max-width: 820px) {
+  .forum-tools .select { display: block; width: auto; flex: 1 1 40%; }
+  .forum-tools form { flex-basis: 100%; }
+  .forum-row { padding: 14px; gap: 8px; }
+  .forum-count { flex-direction: column; font-size: var(--fs-xs); gap: 4px; }
+  .forum-post { padding: 14px; }
+  .team-forum h2 { font-size: var(--fs-2xl); }
+}
+.forum-source { white-space: pre-wrap; overflow-wrap: anywhere; }
