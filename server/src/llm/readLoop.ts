@@ -32,7 +32,7 @@ export async function readLoop(client:LLMClient, provider:Provider, opts:Complet
   const {name,description,schema}=tool;
   let remaining=12, repairing=false, allowLookup=false;
   for(let step=0; ;step++){
-    const final=(repairing && !allowLookup) || step>=7 || remaining===0 || tool.stalled?.();
+    const final:boolean=(repairing && !allowLookup) || step>=7 || remaining===0 || !!tool.stalled?.();
     const result=await completeAnswer(client,{...opts,messages,
       system:allowLookup?opts.system+"\n如需继续查询，请直接调用工具。分析表请求的外层 query 是查询说明，analytics 是完整的查询 JSON 字符串。不要输出计划。":
         repairing?opts.system+"\n只依据已核实的证据简短回答。依据不足时请明确说明，不输出推理过程、工具调用或重复符号。":opts.system,
