@@ -43,7 +43,8 @@ export function demoReadAllowed(method: string, path: string) {
 /** 演示站 SSO 账号作为组织标准成员 + 只读知识库允许访问的 Org 路径（管理与知识库写操作一律拒绝） */
 export function demoMemberAllowed(method: string, path: string) {
   if (method === "GET") {
-    return ["", "/", "/groups", "/members", "/brand", "/assistants",
+    if (/^\/forum\/(?:settings|topics(?:\/t-[a-z0-9]{20})?)$/.test(path)) return true;
+    return ["", "/", "/groups", "/members", "/brand", "/assistants", "/contacts",
       "/spaces", "/spaces/shared", "/spaces/names", "/spaces/templates"].includes(path)
       || /^\/brand\/logo\/[0-9a-f]{64}$/.test(path)
       || /^\/spaces\/[0-9a-f-]+(?:\/index|\/(?:detail|file)\/[0-9a-f-]+|\/version\/[0-9a-f-]+\/[0-9]+)?$/.test(path);

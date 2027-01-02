@@ -2,8 +2,13 @@
 .team-side { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 12px; }
 .team-side-head { display: flex; align-items: center; gap: 6px; padding: 2px 2px 4px; }
 .team-org-select { flex: 1; min-width: 0; height: var(--compact-h); font-size: var(--fs-sm); font-weight: 600; }
-.team-side-tabs { display: grid; grid-template-columns: repeat(3, 1fr); margin: 2px 0 4px; }
-.team-side-tabs.two { grid-template-columns: repeat(2, 1fr); }
+.segmented.team-side-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 2px 0 4px; }
+.segmented.team-side-tabs > button { padding-inline: 2px; min-width: 0; font-size: var(--fs-xs); }
+.segmented.team-small-tabs { display: none; }
+@media (max-width: 820px) {
+  .segmented.team-small-tabs { display: grid; margin: 2px 14px 6px; flex: none; }
+  .segmented.team-small-tabs > button { font-size: var(--fs-md); min-height: 36px; }
+}
 
 /* 侧栏分组（置顶 / 群组 / 私聊） */
 .team-side-sections { display: flex; flex-direction: column; gap: 8px; }

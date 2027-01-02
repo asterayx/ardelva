@@ -6,7 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { plan } from "../selfhost/knowledge/manager.mjs";
+import { knowledgeManager, plan } from "../selfhost/knowledge/manager.mjs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { launchBrowser } from "./embed/host.mjs";
 import { teamHost } from "./team-host.mjs";
 
 process.env.TEAM_HOST = "selfhost";
@@ -89,7 +92,19 @@ try {
   assert.ok(!(await get("a", o)).canManageKnowledge);
   await get("a", manager, 403);
   await post("a", manager, {action:"uninstall"}, 403);
-  const { packs } = await get("owner", manager);
+  await post("a", manager, {action:"cleanup"}, 403);
+  await post("owner", manager, {action:"history",selection:[]}, 400);
+  const { packs, credential } = await get("owner", manager);
+  assert.equal(credential.configured, false);
+  const testOnly = { action:"credential", operation:"test", revision:credential.revision };
+  await post("a", manager, {...testOnly, token:secret}, 403);
+  await post("owner", manager, testOnly, 400);
+  await post("owner", manager, {...testOnly, repository:"other/repo",token:secret}, 400);
+  await post("owner", manager, {...testOnly, token:"bad token"}, 400);
+  await post("owner", manager, {...testOnly, token:secret, revision:"stale"}, 409);
+  await post("owner", manager, {action:"history",selection:[packs[0]],keep:0}, 400);
+  await post("owner", manager, {action:"cleanup",selection:[packs[0]]}, 400);
+  assert.deepEqual((await get("a","/skills/knowledge")).libraries, []);
   assert.equal(packs.length, 11);
   assert.equal(packs.flatMap(p => p.items).length, 17);
   assert.ok(!packs.some(p => p.items.some(s => ["M05","M11"].includes(s.id))));
@@ -183,7 +198,12 @@ try {
     { encoding: "utf8" },
   ).trim();
   const entries = [note("Procedure.md", "采购流程 供应商"), { path: "Orders", revision: table, hash: table }];
+  entries.push(note("README.md","ERPNext"));
   const version = await push(entries);
+  const libraries=(await get("a","/skills/knowledge")).libraries;
+  assert.equal(libraries[0].space,space);
+  assert.deepEqual(libraries[0].packs.map(p=>p.id),["03"]);
+  assert.deepEqual((await get("c","/skills/knowledge")).libraries,[]);
   assert.ok((await post("owner", k + "/index", {})).processed > 0);
   assert.equal((await post("owner", k + "/index", {})).processed, 0);
   const items = async () => (await get("a", p)).items;
@@ -260,6 +280,7 @@ try {
   await post("owner", manager, {action:"uninstall", selection:[fresh]}, 202);
   for (let i = 0; i < 60 && (await get("owner", manager)).job.state === "running"; i++) await sleep(100);
   assert.equal((await get("owner", manager)).job.state, "done");
+  assert.deepEqual((await get("a","/skills/knowledge")).libraries,[]);
   await get("a", detail, 404);
   await push([note("Procedure.md", "采购流程 第二版"), entries[1]], version, 0);
   assert.equal((await get("a", detail)).text, "采购流程 第二版");
@@ -291,6 +312,8 @@ try {
   assert.equal((await multi.api("POST", "/orgs", { knowledge: true })).org.id, org.id);
   const catalog = await multi.api("GET", "/o/" + org.id + "/knowledge");
   assert.equal(catalog.sources.length, 19);
+  assert.equal(catalog.canManageCredentials, true);
+  await checkManagerSelection(multi, org.id);
   const asMember = (path, method = "GET") => fetch(multi.base + "/api" + path, {
     method, headers: {authorization:"Bearer a","content-type":"application/json"},
     body: method === "POST" ? "{}" : undefined,
@@ -302,6 +325,27 @@ try {
   assert.equal((await asMember("/o/"+customer.id)).status, 404);
   const listing = await (await asMember("/o/"+org.id+"/spaces")).json();
   assert.equal(listing.spaces[0].role, "reader");
+  const source = "/o/"+org.id+"/knowledge/M04";
+  const payload = JSON.stringify(Array.from({length:100},(_,i)=>note("Guide-"+i+".md","body-"+i)));
+  const {hash:part}=await multi.api("POST",source+"/part",{part:0,payload});
+  await multi.api("POST",source+"/publish",{parts:[part],version:hash(part),previous:null,enabled:0});
+  const folder="/o/"+org.id+"/spaces/"+listing.spaces[0].id+"?page=1";
+  const page=async suffix=>(await asMember(folder+suffix)).json();
+  const firstPage=await page("");
+  assert.equal(firstPage.items.length,100);
+  assert.equal(firstPage.more,true);
+  const preview=await page("&batch=1&overview=1");
+  assert.equal(preview.items.length,8);
+  assert.equal(preview.more,false);
+  const full=await page("&batch=1&since="+encodeURIComponent(preview.itemCursor));
+  assert.equal(full.unchanged,false);
+  assert.equal(full.more,false);
+  assert.ok(full.items.length>100);
+  const visible=full.items.filter(i=>!i.deleted&&!/^(技能|模板)\//.test(i.title));
+  assert.deepEqual(preview.items.map(i=>i.id),visible.slice(0,8).map(i=>i.id));
+  assert.equal(preview.overview.notes+preview.overview.tables+preview.overview.files,visible.length);
+  assert.equal((await page("&batch=1&since="+encodeURIComponent(full.itemCursor))).unchanged,true);
+  assert.deepEqual(firstPage.items.concat((await page("&start=100")).items),full.items);
   assert.equal((await asMember("/o/"+org.id+"/knowledge/index","POST")).status,403);
   assert.equal((await multi.api("GET", "/o/" + customer.id)).policies.teamPersonalApi, "on");
   assert.equal((await multi.api("GET", "/o/" + org.id)).policies.teamPersonalApi, "off");
@@ -345,6 +389,8 @@ try {
     note(root + "SKILL.md", "---\nname: 测试技能\ndescription: 测试\n---\n读取 scripts/run.py"),
     note(root + "scripts/run.py", "# " + marker + "\ndef calculate(n): return n + 1"),
     note("Templates/P08/test.md", "copy to personal library"),
+    note("README.md","周易 知识包检索标记"),
+    {path:"SampleLedger",revision,hash:revision},
   ]);
   const { hash: part } = await managed.api("POST", route + "/part", { part: 0, payload });
   const version = hash(part);
@@ -358,6 +404,8 @@ try {
   };
   const skill = (await entries()).find((item) => item.title === root + "SKILL.md");
   assert.ok(skill);
+  const ledger=(await entries()).find(i=>i.title.endsWith("/SampleLedger"));
+  assert.ok(ledger);
   const { checkAgent } = await import("./analytics-agent.mjs");
   await checkAgent(managed, {
     org: org.id,
@@ -368,6 +416,7 @@ try {
     expected,
     managed: true,
     skills: [{ id: skill.id, marker }],
+    packTable:ledger.id,
     sandbox: Boolean(process.env.SELFHOST_SANDBOX_IMAGE),
   });
   await managed.api("POST", route + "/disable", { version, previous: version, enabled: 1 });
@@ -420,5 +469,141 @@ if (process.env.SELFHOST_SANDBOX_IMAGE) {
     console.log("Docker session isolation, timeout and cancellation passed");
   } finally {
     await sandbox.stop();
+  }
+}
+
+// Exercise the launcher independently of the network and of any real deployment secrets.
+{
+  const data = mkdtempSync(join(tmpdir(), "knowledge-credentials-"));
+  const file = join(data, "knowledge", ".github-token");
+  const candidate = randomUUID(), replacement = randomUUID();
+  let owner = true, probeCount = 0, onProbe;
+  const manage = knowledgeManager(data, "http://127.0.0.1", {
+    repository:"org/repo",
+    async authorize(url, options) {
+      if (options.method === "POST") assert.equal(options.body, "{}");
+      return Response.json({canManageCredentials:owner,sources:[{id:"P08",mode:"bundled",category:"08"}]});
+    },
+    async probe({repository,token}) {
+      assert.equal(repository, "org/repo");
+      probeCount++;
+      await onProbe?.();
+      return token === "bad" ? {code:"access"} : {code:"ok",count:11,tag:"test"};
+    },
+  });
+  const server = createServer((req,res)=>manage(req,res,"test"));
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  try {
+    const call = async (body, status=200) => {
+      const res = await fetch("http://127.0.0.1:"+server.address().port, body && {
+        method:"POST", body:JSON.stringify({action:"credential",...body}),
+      });
+      assert.equal(res.status,status);
+      assert.equal(res.headers.get("cache-control"),"no-store");
+      const raw = await res.text();
+      assert.ok(!raw.includes(candidate) && !raw.includes(replacement));
+      return JSON.parse(raw);
+    };
+    const initial = (await call()).credential;
+    const save = {operation:"save",revision:initial.revision,token:candidate};
+    owner=false;
+    assert.equal((await call()).credential,undefined);
+    await call(save,403);
+    owner=true;
+    await call({...save,repository:"override/repo"},400);
+    assert.equal(probeCount,0);
+    await call({...save,operation:"test"});
+    assert.ok(!existsSync(file));
+    onProbe = async () => { await call(save,409); owner=false; };
+    await call(save,403);
+    assert.ok(!existsSync(file));
+    owner=true;
+    onProbe=undefined;
+    const saved=(await call(save)).credential;
+    assert.equal(statSync(file).mode & 0o777,0o600);
+    assert.equal(readFileSync(file,"utf8"),candidate);
+    assert.ok((await call()).packs[0].allowed.includes("install"));
+    await call({operation:"test",revision:saved.revision});
+    await call({...save,token:"bad",revision:saved.revision},422);
+    assert.equal(readFileSync(file,"utf8"),candidate);
+    const rotated=(await call({...save,token:replacement,revision:saved.revision})).credential;
+    assert.equal(readFileSync(file,"utf8"),replacement);
+    await call({operation:"remove",revision:saved.revision},409);
+    const archive=join(data,"knowledge","P01.tar.gz");
+    writeFileSync(archive,"offline");
+    await call({operation:"remove",revision:rotated.revision});
+    assert.equal((await call()).credential.configured,false);
+    assert.ok(!(await call()).packs[0].allowed.includes("install"));
+    assert.ok(!existsSync(file));
+    assert.equal(readFileSync(archive,"utf8"),"offline");
+    console.log("Release credential access, validation, rotation, conflict and removal passed");
+  } finally {
+    server.close();
+    rmSync(data,{recursive:true,force:true});
+  }
+}
+
+// Drive the shipped client. Simulate the release transport and asynchronous
+// completion so CI never needs a private token or the production corpus.
+async function checkManagerSelection(host, org) {
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ locale: "zh-CN", viewport: {width:390, height:850} });
+    const path = "/o/" + org + "/knowledge/manager";
+    const status = await host.api("GET", path);
+    const button = name => page.getByRole("button", { name, exact:true });
+    await page.route("**/api" + path, route => {
+      if (route.request().method() === "GET") {
+        if (status.job) status.job.state = "done";
+        return route.fulfill({ json:status });
+      }
+      const body = route.request().postDataJSON();
+      if (body.action === "credential" && body.operation === "save") {
+        status.credential.configured = true;
+        for (const pack of status.packs) {
+          pack.allowed = ["install","verify"];
+          for (const item of pack.items) item.ready = true;
+        }
+        return route.fulfill({ json:{ tag:"test", count:11 } });
+      }
+      if (body.action === "install") {
+        const packs = body.selection.map(s => s.pack);
+        status.job = { action:"install", state:"running", started:Date.now(), packs };
+        for (const pack of status.packs.filter(p => packs.includes(p.pack))) {
+          pack.allowed = ["verify","uninstall"];
+          for (const item of pack.items) item.current = item.latest;
+        }
+        return route.fulfill({ status:202, json:{ job:status.job, packs:status.packs } });
+      }
+      return route.abort();
+    });
+    await page.goto(host.base+"/chat");
+    const login = page.getByPlaceholder("访问令牌");
+    await login.fill(host.token);
+    await button("进入").click();
+    await login.waitFor({state:"hidden"});
+    await page.goto(host.base+"/org/"+org+"?tab=knowledge");
+    await button("配置凭据").click();
+    const token = page.getByPlaceholder("GitHub 只读令牌");
+    assert.equal(await token.getAttribute("type"), "password");
+    await token.fill(randomUUID());
+    await button("验证并保存").click();
+    await page.getByText(/凭据已验证并保存/).waitFor();
+    const boxes = page.locator(".km-row input");
+    await boxes.nth(0).check();
+    await button("安装").click();
+    await button("安装").last().click();
+    await page.locator(".km-row[data-installed=true][data-selected=false]").waitFor();
+    assert.equal(await boxes.nth(0).isChecked(), false);
+    await boxes.nth(1).check();
+    assert.ok(await button("安装").isEnabled());
+    await boxes.nth(0).check();
+    assert.ok(await button("安装 · 1").isEnabled());
+    await page.getByRole("button",{name:/全选待安装/}).click();
+    assert.equal(await page.locator(".km-row input:checked").count(),10);
+    assert.equal(await boxes.nth(0).isChecked(),false);
+    assert.ok(await page.locator(".km").evaluate(el => el.scrollWidth <= el.clientWidth+2));
+  } finally {
+    await browser.close();
   }
 }

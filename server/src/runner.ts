@@ -1,3 +1,4 @@
+import { packScope, type PackScope } from "./org/packScope";
 import { complete, type AssistDeps } from "./assist";
 import { prioritizeParallel } from "./tools/parallel";
 import { isChatUpload, uploadKey } from "./attach/keys";
@@ -113,7 +114,8 @@ export interface RunHost {
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(run: RunRecord): AgentToolDef[];
-  companyTools?(): AgentToolDef[];
+  companyTools?(request?:PackScope): AgentToolDef[];
+  packEvidence?(request:PackScope,config:UserConfig):Promise<string>;
   prepareSandbox?(convId:string,box:SandboxHandle): Promise<void>;
   scopeApproval?(convId: string, tool: AgentToolDef, args: Record<string, unknown>): string | null;
   /// 系统提示里的技能列表（没有技能时为空）
@@ -200,6 +202,8 @@ export class Runner {
     const incomingMode = normalizeExecutionMode(user.executionMode);
     const existing = this.store.run(convId);
     if (existing) {
+      if(packScope(user.text) || packScope(this.store.lastUserMessage(convId)?.text??""))
+        return {error:"请等待当前知识范围的回答结束",code:"conversation_busy"};
       if (incomingMode !== normalizeExecutionMode(existing.executionMode)) {
         return { error: this.t("当前任务正在其他模式下运行，请等任务结束或先停止后再切换模式"), code: "conversation_busy" };
       }
@@ -698,6 +702,8 @@ export class Runner {
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
+    const selection=trigger && !trigger.context && run.trigger==="user"?packScope(trigger.text):undefined;
+    const publicQuery=selection && selection.mode!=="personal"?selection:undefined;
     const deviceInput = this.deviceInputs.get(convId);
     const isUpload = (a: Attachment) => isChatUpload(a, this.h.userId());
     const uploads = new Set(deviceInput ? [] : this.store.conversationAttachments(convId).filter(isUpload).map(a => a.id));
@@ -710,7 +716,7 @@ export class Runner {
     }
     if (trigger && trigger.contextBlock == null) await span("准备", async () => {
       this.setStatus(run!, "回忆中…");
-      const [recall] = deviceInput ? [] : await Promise.all([
+      const [recall] = deviceInput || publicQuery ? [] : await Promise.all([
         span("召回记忆", () => this.h.memory.recall(convId, this.recallQuery(convId)),
           (r) => `${r.memories.length} 条记忆，${r.chunks.length} 段资料${r.degraded ? `；${r.degraded}` : ""}`).catch(() => undefined),
         span("加载工具", () => this.tools(convId, run!), (t) => `${t.length} 个`),
@@ -754,7 +760,7 @@ export class Runner {
     });
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
-    if (trigger?.context?.table?.untrustedReply && !run.tainted) {
+    if ((publicQuery || trigger?.context?.table?.untrustedReply) && !run.tainted) {
       run.tainted = true;
       this.store.saveRun(run);
     }
@@ -793,17 +799,25 @@ export class Runner {
       stepNo += 1;
       const lastStep = runLog?.stepDetails?.at(-1);
       const lastActualInput = lastStep && lastStep.index > compactedAfterStepIndex && lastStep.inputTokens > 0 ? lastStep.inputTokens : null;
-      const toolSchemaTokens = estimateTextTokens(JSON.stringify(hasUploads ? specs : withoutUploads));
+      // Reauthorize on every model step. Do not persist raw snippets in a reusable context block.
+      const evidence=publicQuery && this.h.packEvidence ?
+        await span("检索知识包",()=>this.h.packEvidence!(publicQuery,this.config)) : "";
+      const toolSchemaTokens = estimateTextTokens(JSON.stringify(hasUploads ? specs : withoutUploads))+estimateTextTokens(evidence);
       const { history, system, attachments, compacted } = await span(`第 ${stepNo} 步：组装请求`, async () => {
         const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput, toolSchemaTokens);
         const history = ctxRes.history;
+        if(evidence && trigger){
+          const i=history.findIndex(m=>m.id===trigger.id);
+          if(i<0)throw new Error("请新建对话后重新选择知识包");
+          history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+evidence};
+        }
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
           history[i]={...history[i],contextBlock:(history[i].contextBlock??"")+"\n"+deviceInput};
         }
         hasUploads ||= canReadUploads && history.some(m => m.attachments?.some(isUpload));
-        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, visibleTools.some(t => t.name === "table_create"), hasExplore),
+        return { history, compacted: ctxRes.compacted, system: await this.systemPrompt(convId, hasUploads || withoutUploads.length > 0, hasUploads, visibleTools.some(t => t.name === "table_create"), hasExplore, !!selection),
           attachments: await this.attachmentCache(history, pageCache, provider, hasUploads) };
       });
       if (compacted) compactedAfterStepIndex = lastStep?.index ?? compactedAfterStepIndex;
@@ -1481,7 +1495,10 @@ export class Runner {
   private async tools(convId: string, run: RunRecord): Promise<AgentToolDef[]> {
     if (run.localLibraryId && this.store.conversation(convId)?.subject?.kind === "folder") return this.h.extraTools(run);
     if (this.deviceInputs.has(convId)) return [];
-    const cached = this.toolCache.get(convId);
+    const user=this.store.lastUserMessage?.(convId);
+    const request=user && !user.context && run.trigger==="user"?packScope(user.text):undefined;
+    if(request && request.mode!=="personal")return this.h.companyTools?.(request)??[];
+    const cached = !request && this.toolCache.get(convId);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.tools;
     const sessions = this.mcpSessions;
     const cfg = this.config;
@@ -1489,7 +1506,7 @@ export class Runner {
     const list: AgentToolDef[] = [...serverTools(cfg, this.h.env)];
     if (!disabled.has("memory")) list.push(...this.h.memory.tools());
     if (!disabled.has("tasks")) list.push(...this.h.extraTools(run));
-    list.push(...(this.h.companyTools?.() ?? []));
+    list.push(...(this.h.companyTools?.(request) ?? []));
     const names = new Set(list.map((t) => t.name));
     for (const spec of cfg.clientTools ?? []) {
       if (names.has(spec.name)) continue;
@@ -1570,7 +1587,7 @@ export class Runner {
       list.push(askUserQuestionTool);
       names.add(ASK_USER_QUESTION_TOOL);
     }
-    this.toolCache.set(convId, { tools: list, at: Date.now() });
+    if(!request)this.toolCache.set(convId, { tools: list, at: Date.now() });
     return list;
   }
 
@@ -1586,7 +1603,7 @@ export class Runner {
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。
   /// 动态内容在每条用户消息前的 <context> 里
-  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false, hasExplore = false): Promise<string> {
+  private async systemPrompt(convId: string, hasTools: boolean, hasUploads = false, canCreateTable = false, hasExplore = false, scoped = false): Promise<string> {
     const en = this.config.settings.language === "en";
     let s = en ? this.systemPromptEN() : `你是 Ardelva，用户的个人助理 agent，运行在云端，用户通过 App 或网页和你对话。你帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -1629,7 +1646,7 @@ export class Runner {
     s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
     s += this.h.memory.coreSection();
-    s += await this.h.skillsSection?.(convId) ?? "";
+    if(!scoped)s += await this.h.skillsSection?.(convId) ?? "";
     if (canCreateTable) {
       s += en
         ? "\n\nWhen asked to create a table, including from search results, use table_create with columns and rows in the personal library. The chat displays a link automatically on success. To link a table in your reply, write [table name](/tables/<table id>); never [[table name]] (that is a note link) or any other address. Only generate or export Excel/CSV files if explicitly requested. Respect requests for inline Markdown tables."

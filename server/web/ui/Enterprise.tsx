@@ -1,3 +1,4 @@
+import { KNOWLEDGE_ID } from "../../src/org/model";
 import { compareNames, isReadme } from "../lib/libraryOrder";
 import { OriginStatus } from "./OriginStatus";
 import { TeamPins } from "./TeamPins";
@@ -95,7 +96,7 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
   </Modal>
 }
 
-function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initial:CenterReport["index"]}){
+export function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initial?:CenterReport["index"]}){
   const [status,setStatus]=useState(initial);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -116,10 +117,10 @@ function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initia
     }
     const wake=()=>{if(!document.hidden)reload(n=>n+1);};
     document.addEventListener("visibilitychange",wake);
-    if(revision)void refresh();
+    if(revision || !initial)void refresh();
     else timer=window.setTimeout(refresh,initial.pending?2500:30000);
     return ()=>{active=false;clearTimeout(timer);document.removeEventListener("visibilitychange",wake);};
-  },[base,revision,initial.pending]);
+  },[base,revision,initial?.pending]);
   async function rebuild(retry:boolean){
     if(!retry&&!await askConfirm(t("在后台重新计算全部文档向量？原文会保留，重建期间仍可使用全文检索。")))return;
     setBusy(true);
@@ -129,6 +130,10 @@ function IndexStatus({org,initial,readOnly}:{readOnly?:boolean;org:string;initia
     }catch(e){setError(errorText(e));}
     finally{setBusy(false);}
   }
+  if(!status)return <section className="ent-index" aria-label={t("知识索引")}>
+    <h3>{t("知识索引")}</h3>
+    {error ? <><p role="alert">{error}</p><button className="btn sm" onClick={()=>reload(n=>n+1)}>{t("刷新索引状态")}</button></> : <p role="status">{t("加载中…")}</p>}
+  </section>;
   const {model,total,ready,pending,failed,updated,lexical}=status;
   const percent=total?Math.floor(100*ready/total):0;
   const state=!model?"未配置向量模型":!total?"暂无可索引文档":pending?"后台索引中":failed?"部分索引失败":"索引已就绪";
@@ -312,7 +317,8 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
   const located = useContext(LocatedDocument);
   const activeId = located ?? (current ? query.get("item") ?? undefined : undefined);
   const folderKey="space/"+org+"/"+s.id;
-  const [expanded]=useLibraryFolder(folderKey,current);
+  const initiallyOpen=current && (org!==KNOWLEDGE_ID || !!activeId || tab!=="files" || query.get("tab")==="directory");
+  const [expanded]=useLibraryFolder(folderKey,initiallyOpen);
   const base="/o/"+org+"/spaces/"+s.id;
   useEffect(()=>{
     if(!expanded){list([]);warn("");return;}
@@ -366,7 +372,7 @@ export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Sp
         {docs.sort(compareFiles).map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
       </TagFolder>):null;
   }
-  return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
+  return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={initiallyOpen}>
     {tab==="files" && link("README.md",items.find(x=>x.home))}
     {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
       .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}

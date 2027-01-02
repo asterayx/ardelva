@@ -1,3 +1,4 @@
+import { DailyPacks } from "./DailyPacks";
 import { acceptInvite } from "./OrgIdentity";
 import { AttachmentImage } from "./AttachmentImage";
 import { imageType } from "../lib/teamImage";
@@ -589,6 +590,7 @@ function CompanyOverview({org,rooms,open}:{org:string;rooms:SpaceHome["spaces"];
   const tab=useLibraryTab();
   return <div className="notes-home library-nav room-tree">
     <h1 className="page-title">{t("企业知识库")}</h1>
+    <DailyPacks org={org}/>
     <LibraryTabs/>
     <CompanyTree {...{org,rooms,open,tab}}/>
   </div>;
@@ -674,20 +676,6 @@ function Room({
   back: () => void;
   native: boolean;
 }) {
-  const cached = useRef<Page | undefined>(undefined);
-  const { data: s, status, refresh } = useData<Page>(async signal => {
-    const prev = cached.current;
-    try {
-      const page=await readFolder(base,signal,prev);
-      if(!signal.aborted && !page.unchanged)
-        window.dispatchEvent(new CustomEvent("folder-items",{detail:{base,page}}));
-      if (!signal.aborted) cached.current = page;
-      return page;
-    } catch (e) {
-      if (!signal.aborted) cached.current = undefined;
-      throw e;
-    }
-  });
   const route = useSpaceRoute(native);
   const [localEntry, open] = useState(initial);
   const [target, locate] = useState<string>();
@@ -699,6 +687,24 @@ function Room({
   const [folder, chooseFolder] = useState("");
   const [localTab, setTab] = useState("items");
   const section = native ? localTab : route.tab;
+  const [creating, create] = useState(false);
+  const overview = org===KNOWLEDGE_ID && !entry && !creating && (!section || section==="items");
+  const cached = useRef<Page | undefined>(undefined);
+  const { data, status, refresh } = useData<Page>(async signal => {
+    const prev = cached.current;
+    try {
+      const page=await readFolder(base,signal,prev,overview);
+      if(!signal.aborted && !page.unchanged && !page.overview)
+        window.dispatchEvent(new CustomEvent("folder-items",{detail:{base,page}}));
+      if (!signal.aborted) cached.current = page.overview ? undefined : page;
+      return page;
+    } catch (e) {
+      if (!signal.aborted) cached.current = undefined;
+      throw e;
+    }
+  }, overview ? "overview" : "folder");
+  // Do not let editing, document navigation or folder operations use a partial list.
+  const s = !overview && data?.overview ? undefined : data;
   const tab = rooms && section === "directory" ? "directory"
     : (s?.demoReader ? ["members"] : ["members","inbox","trash"]).includes(section) ? section : "items";
   const [kind, setKind] = useState("");
@@ -707,7 +713,6 @@ function Room({
   useEffect(() => {
     setFound(undefined);
   }, [s?.version, s?.role]);
-  const [creating, create] = useState(false);
   const [renamingSpace, setRenamingSpace] = useState(false);
   const [counter, reload] = useState(0);
   const { run, busy, failure } = useAction();
@@ -854,7 +859,7 @@ function Room({
           <RefreshCw size={15} />
         </button>
       </div>
-      {status}
+      {status ?? (!s && data?.overview && <p role="status">{t("正在加载…")}</p>)}
       {failure}
       {s && (
           <>
@@ -949,7 +954,7 @@ function Room({
                             </button>)}
                         </section> : home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
                           <p className="hint">{t("空间首页尚未填写。")}</p>}
-                        documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
+                        totals={s.overview} documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
                         open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                   </div>
                   {tab==="directory" && <div className="notes-home library-nav room-tree">

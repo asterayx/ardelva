@@ -44,7 +44,10 @@ function ensureCatalog(db: SqlStorage, spaces: Spaces, actor: string, space: str
     const text = [
       "# " + c.name + " · " + c.zh,
       "## Sources / 来源",
-      ...sources.map((s) => `- [${s.id} · ${s.name}](${s.source_url}) — ${s.license}`),
+      ...sources.map(
+        (s) =>
+          `- [[${directory(c.id)}/${s.id}/README.md|${s.id} · ${s.name}]] · [来源](${s.source_url}) — ${s.license}`,
+      ),
       "各来源安装后请查看对应目录中的 SOURCES、LICENSE 和数据字典。未安装的来源不可用于回答。",
       "## Prompts / 示例任务",
       ...c.prompts.map((p) => "- " + p),
@@ -106,6 +109,7 @@ export async function knowledgeRequest(
   segments: string[],
   data: Form,
   verify: () => void,
+  canManageCredentials: boolean,
   describeSnapshot: (revision: string) => Promise<Snapshot>,
   audit: (action: string, id: string, version: string) => void,
 ) {
@@ -128,7 +132,7 @@ export async function knowledgeRequest(
         .exec("SELECT part,hash FROM knowledge_parts WHERE source=? AND actor=? ORDER BY part", id, actor)
         .toArray(),
     }));
-    return { space, sources };
+    return { space, sources, canManageCredentials };
   }
   if (method === "POST" && segments.length === 1 && segments[0] === "index") {
     // With no embedding provider the normal query path lazily covers only 25

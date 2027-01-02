@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useSearch } from "wouter";
 import { Building2, ChevronLeft, ChevronRight, FolderOpen, Inbox, MessageSquare, MessagesSquare, Search, Sparkles, X } from "lucide-react";
+import { ContactPanel } from "./ContactPanel";
 import { auth } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useHuddleStore } from "../lib/huddle";
 import { ImAPI, useImStore, type ImChannelSummary } from "../lib/im";
 import { AssistantInboxAPI, Orgs, type AssistantInboxItem, type MemberAssistantInfo, type OrgAssistantsState, type OrgGroup, type OrgMember } from "../lib/orgs";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast } from "./common";
+import { TeamTabs } from "./TeamNavigation";
 import { MemberDetails, directoryTree, type Branch } from "./MemberTree";
 import { PersonCard, PersonRow, matchPeople, openDirectChat, teamPeople, type TeamPerson } from "./TeamPeople";
 
@@ -109,7 +111,7 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
     finally { setBusy(false); }
   };
   const chat = (p: TeamPerson) => void run(() => openDirectChat(orgId, p.actorId));
-  const call = (p: TeamPerson, video: boolean) => void run(() => openDirectChat(orgId, p.actorId), async ch => {
+  const call = (p: TeamPerson, video: boolean) => void run(() => openDirectChat(orgId, p.actorId, true), async ch => {
     const h = useHuddleStore.getState();
     if (ch.activeMeetingId) await h.joinCall(orgId, ch.id, ch.name, ch.activeMeetingId, video);
     else await h.startCall(orgId, ch.id, ch.name, video ? "direct_video" : "direct_audio");
@@ -162,7 +164,9 @@ export function TeamContactsView({ orgId, orgName, canManage, demoReader }: {
           <FolderOpen size={15} /><span>{t("企业资料库")}</span>
         </button>
       </TopBar>
+      {!here && <TeamTabs mobile section="contacts" orgId={orgId} />}
       <div className="team-scroll team-contacts" ref={scroll}>
+        {!demoReader && !here && <ContactPanel key={orgId} org={orgId} onChat={chat} onCall={call}/>}
         <label className="side-filter team-finder">
           <Search size={15} />
           <input type="text" value={query} onChange={e => setQuery(e.target.value)} placeholder={t("搜索同事、部门或助手")} aria-label={t("搜索同事、部门或助手")}

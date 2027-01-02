@@ -45,8 +45,8 @@ const base = (orgId: string, path = "") => `/o/${encodeURIComponent(orgId)}/im${
 export const ImAPI = {
   channels: (orgId: string, signal?: AbortSignal) =>
     api<ImChannelListResponse>("GET", base(orgId, "/channels"), undefined, { signal }),
-  createDm: (orgId: string, peerUserId: string) =>
-    api<{ channel: ImChannelSummary; existed: boolean }>("POST", base(orgId, "/channels"), { kind: "dm", peerUserId }),
+  createDm: (orgId: string, peerUserId: string, forCall=false) =>
+    api<{ channel: ImChannelSummary; existed: boolean }>("POST", base(orgId, "/channels"), { kind: "dm", peerUserId, forCall }),
   createActorDm: (orgId: string, peerActorId: string) =>
     api<{ channel: ImChannelSummary; existed: boolean }>("POST", base(orgId, "/channels"), { kind: "dm", peerActorId }),
   createGroup: (orgId: string, name: string, memberIds: string[], actorIds?: string[]) =>
