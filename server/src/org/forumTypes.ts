@@ -1,5 +1,5 @@
 // Public forum records never contain the account ID, membership epoch or contact data.
-export interface ForumBoard { id: string; name: string }
+export interface ForumBoard { id: string; name: string; moderate: boolean; mutedUntil: number }
 export interface ForumSettings {
   enabled: boolean;
   admin: boolean;
@@ -20,6 +20,9 @@ export interface ForumTopic extends ForumPost {
   updated: number;
   replies: number;
   accepted: string | null;
+  locked: boolean;
+  pinned: boolean;
+  following: boolean;
 }
 export interface ForumReply extends ForumPost {
   quote: string | null;
@@ -32,5 +35,42 @@ export interface ForumPage {
 export interface ForumDetail {
   topic: ForumTopic;
   replies: ForumReply[];
+  next: string | null;
+}
+
+export type ForumAction = "lock" | "unlock" | "pin" | "unpin" | "hide" | "restore" | "dismiss";
+export interface ForumCase {
+  id: string;
+  topic: string;
+  reply: string | null;
+  title: string;
+  author: string;
+  body: string;
+  reason: string;
+  reportCount: number;
+  reasons: string[];
+  created: number;
+  hidden: boolean;
+  canReview: boolean;
+  version: number;
+}
+export interface ForumQueue {
+  moderators: string[];
+  mutes: {author: string; until: number}[];
+  cases: ForumCase[];
+  next: string | null;
+}
+export interface ForumNotice {
+  id: string;
+  topic: string | null;
+  title: string | null;
+  reply: string | null;
+  kind: "reply" | "quote" | "following" | "review" | "hidden";
+  read: boolean;
+  created: number;
+}
+export interface ForumNotifications {
+  items: ForumNotice[];
+  unread: number;
   next: string | null;
 }
