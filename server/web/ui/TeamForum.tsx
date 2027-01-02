@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useLocation, useSearch } from "wouter";
 import { BookOpen, ChevronDown, Ellipsis, MessagesSquare, Search, Shield, Check, ChevronLeft, CircleHelp, Star, List, MessageSquare, Plus, Quote, RefreshCw, Settings, User } from "lucide-react";
 import { APIError, newID } from "../lib/api";
-import { t } from "../lib/i18n";
+import { lang, t } from "../lib/i18n";
 import { forumAPI, forumQuery, forumSearch, type ForumDetail,
   type ForumPage, type ForumQuery, type ForumReply, type ForumSettings, type ForumTopic } from "../lib/forum";
 import { onTeamPageActive, isTeamPageActive } from "../lib/teamEmbed";
@@ -190,7 +190,7 @@ function ForumList({orgId,settings,query,page,actions,create,muted}: {
       </select>
       <form role="search" onSubmit={e=>{e.preventDefault(); change({q:term.trim()});}}>
         <button className="icon-btn" aria-label={t("搜索")} title={t("搜索")}><Search size={17}/></button>
-        <input className="input" type="search" enterKeyHint="search" aria-label={t("搜索讨论")} placeholder={t("搜索讨论")} maxLength={100}
+        <input className="input" type="search" enterKeyHint="search" aria-label={t("搜索讨论")} placeholder={lang==="en" ? t("搜索") : t("搜索讨论")} maxLength={100}
           value={term} onChange={e=>{setTerm(e.target.value); if (!e.target.value && query.q) change({q:""});}} />
       </form>
     </div>
