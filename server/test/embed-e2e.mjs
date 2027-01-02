@@ -388,6 +388,63 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   await e.close();
 });
 
+await test("编辑器：同篇超时报错后重开能恢复，放回池里调用 close 会卸载并取消挂起请求", async () => {
+  const path = "日记/2027-01-01.md";
+  const v = vault({ [path]: "# 2027-01-01\n\n今天写下的内容\n" });
+  let dropFileRead = true;
+  let readCount = 0;
+  const e = await openEmbed(browser, server.origin, "editor", {
+    api: (method, raw, body, base64) => {
+      if (method === "GET" && raw.startsWith("/notes/file?")) {
+        readCount++;
+        if (dropFileRead) return new Promise(() => {});
+      }
+      return v.api(method, raw, body, base64);
+    },
+  });
+  try {
+    await e.page.clock.install();
+    // 1. 模拟宿主未回答导致超时出现 "App did not answer"
+    await e.call("open", { note: noteMeta(path), notes: v.metas() });
+    await e.wait("api", (m) => m.method === "GET" && m.path.startsWith("/notes/file?"));
+    await e.page.clock.fastForward(61_000);
+    await e.page.locator(".empty").getByText("App did not answer", { exact: true }).waitFor();
+    assert.equal(readCount, 1);
+
+    // 2. 再次打开同一篇笔记：不能卡在旧的 loadError，应重新挂载并成功加载
+    dropFileRead = false;
+    const fromReload = e.messages.length;
+    await e.call("open", { note: noteMeta(path), notes: v.metas() });
+    await e.wait("loaded", () => true, { from: fromReload });
+    await e.page.waitForSelector(".cm-content");
+    assert.equal(await e.page.locator(".empty").count(), 0);
+    assert.equal(readCount, 2);
+    assert.equal(await e.call("cmd", "text"), v.files[path]);
+
+    // 3. 归还池时调用 close()：卸载编辑器；即使之前有挂起请求，也不会在池里 60 秒后弹出超时错误
+    await e.call("close");
+    await waitFor(async () => (await e.page.locator(".cm-content").count()) === 0, "close 后编辑器应卸载");
+    dropFileRead = true;
+    const fromHanging = e.messages.length;
+    await e.call("open", { note: noteMeta(path), notes: v.metas() });
+    await e.wait("api", (m) => m.method === "GET" && m.path.startsWith("/notes/file?"), { from: fromHanging });
+    await e.call("close");
+    await e.page.clock.fastForward(61_000);
+    assert.equal(await e.page.locator(".empty").count(), 0);
+
+    // 4. 再次从池里取出打开同一篇：正常加载
+    dropFileRead = false;
+    const fromReopen = e.messages.length;
+    await e.call("open", { note: noteMeta(path), notes: v.metas() });
+    await e.wait("loaded", () => true, { from: fromReopen });
+    await e.page.waitForSelector(".cm-content");
+    assert.equal(await e.call("cmd", "text"), v.files[path]);
+    assert.deepEqual(e.errors, []);
+  } finally {
+    await e.close();
+  }
+});
+
 const sound = Buffer.from(new Int16Array(1600).fill(5300).buffer).toString("base64");
 const silence = Buffer.alloc(3200).toString("base64");
 

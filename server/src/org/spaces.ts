@@ -80,7 +80,7 @@ function parseExtra(extra: string | null | undefined): Record<string, unknown> {
 }
 function meta({ extra, ...row }: ItemRow): Item {
   // Listing a new item must not reveal the ID of a now-restricted predecessor.
-  const {supersedes: _, attachmentSource: _owner, ...metadata} = parseExtra(extra);
+  const {supersedes: _, attachmentSource: _owner, forumSource: _source, ...metadata} = parseExtra(extra);
   return { ...row, ...metadata, format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
@@ -729,6 +729,9 @@ export class Spaces {
     snapshot?: {revision:string;signature:string;fields:import("./spaceTypes").Field[]},
     auditedReads?: Set<string>,
     readOnlyKnowledge = false,
+    // Internal argument, never taken from Form. Only the forum publication
+    // transaction may modify a managed note or process an author takedown.
+    forumSource?: string,
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
@@ -902,7 +905,10 @@ export class Spaces {
     const inherited=limited?-1:direct;
     const additional=scope && directOps.has(op)?grant(db,id,actor):-1;
     const standalone=inherited<0 && !manager;
-    const rank = roleRank(inherited, additional),
+    const takedown = !!forumSource && !get && op === "delete" && !!id && !!db.exec(
+      "SELECT 1 FROM space_items WHERE id=? AND space=? AND kind='note' AND json_extract(extra,'$.forumSource')=?",
+      id,space,forumSource).toArray().length;
+    const rank = takedown ? 3 : roleRank(inherited, additional),
       admin = rank >= 3,
       editor = rank >= 2;
     if (op === "request" && !get && rank < 0 && !s.archived) {
@@ -910,7 +916,7 @@ export class Spaces {
       return { ok: true };
     }
     check(rank >= 0 && (!s.archived || admin || manager), "空间不存在或无权访问", 404);
-    if (op !== "archive") check(!s.archived, "空间已归档", 403);
+    if (op !== "archive" && !takedown) check(!s.archived, "空间已归档", 403);
     if (op === "parent" && !get) {
       check(category !== "common");
       check(rank === 4 && b.version === s.version);
@@ -1281,6 +1287,7 @@ export class Spaces {
       if (kind === "task") text = taskDocument(text, { title, assignee: String(b.assignee ?? actor), due: String(b.due ?? ""), done: b.done === true }, this.members());
       const extra = kind === "task" ? this.task(s, actor, key, taskMetadata(text, this.members(), String(b.assignee ?? actor))) : kind === "memory" ? { approved: false, ...factProposal(db,space,key,b,{},admin) } : {};
       if(snapshot)Object.assign(extra,{analyticalRevision:snapshot.revision});
+      if(forumSource)Object.assign(extra,{forumSource});
       if (kind === "file" && b.attachmentSource !== undefined) Object.assign(extra, {attachmentSource:short(b.attachmentSource)});
       if(kind === "task") Object.assign(extra, { taskMarkdown: true });
       if(formatOf(kind)==="markdown")Object.assign(extra,{tags:parseTags(text),icon:parseIconProp(text)});
@@ -1306,6 +1313,9 @@ export class Spaces {
       .exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE id=? AND space=?`, id, space)
       .toArray()[0];
     check(row && (!row.deleted || (op === "restore" && editor)), "内容不存在", 404);
+    const managed = parseExtra(row.extra).forumSource;
+    if (!get && (managed || forumSource) && ["save","delete","restore","rename","documentAccess"].includes(op))
+      check(managed && managed===forumSource && op!=="restore","请在论坛精选中管理这篇笔记",403);
     const item = meta(row);
     check(!item.directory || !this.hideDirectory(actor),"内容不存在",404);
     if (item.kind === "memory") {

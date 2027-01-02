@@ -5,7 +5,8 @@ import { isTablePurge } from "../lib/tableCommands";
 import { post } from "./bridge";
 
 type Reply = { status: number; body: string; base64?: boolean } | { status: number; stream: ReadableStream<Uint8Array> };
-const waiting = new Map<number, (r: Reply) => void>();
+type Waiting = { resolve: (r: Reply) => void; cancel: () => void };
+const waiting = new Map<number, Waiting>();
 /// 正在流式收的请求
 const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
 let seq = 0;
@@ -23,10 +24,16 @@ async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
   const id=++seq;
   return new Promise<T>((resolve,reject)=>{
     const timer=setTimeout(()=>{waiting.delete(id);reject(Error("本地表格读取超时"))},TIMEOUT);
-    waiting.set(id,r=>{
-      clearTimeout(timer);
-      if(r.status!==200||!("body" in r))return reject(Error("本地表格已更新或不可用，请重新打开"));
-      try{resolve(JSON.parse(r.body))}catch(e){reject(e)}
+    waiting.set(id,{
+      resolve:r=>{
+        clearTimeout(timer);
+        if(r.status!==200||!("body" in r))return reject(Error("本地表格已更新或不可用，请重新打开"));
+        try{resolve(JSON.parse(r.body))}catch(e){reject(e)}
+      },
+      cancel:()=>{
+        clearTimeout(timer);
+        reject(new DOMException("Aborted","AbortError"));
+      },
     });
     post("library",{id,...data});
   });
@@ -200,7 +207,10 @@ export function installFetchShim() {
         if (c) { streams.delete(id); try { c.error(reason); } catch { /* 已经结束 */ } }
         if (stream) post("apiCancel", { id });
       }, { once: true });
-      waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
+      waiting.set(id, {
+        resolve: (reply) => { clearTimeout(timer); resolve(reply); },
+        cancel: () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); },
+      });
       post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType, ...(speechContext ? { speechContext } : {}), stream });
     });
     if (inApp() && r.status >= 200 && r.status < 300 && isTablePurge(method, url.pathname.slice(4)+url.search)) {
@@ -214,11 +224,23 @@ export function installFetchShim() {
   };
 }
 
+/// 网页放回复用池时取消尚未收到回复的桥接请求，避免空转 60 秒超时
+export function cancelPending() {
+  const entries = [...waiting.entries()];
+  waiting.clear();
+  for (const [, entry] of entries) entry.cancel();
+  const activeStreams = [...streams.entries()];
+  streams.clear();
+  for (const [, c] of activeStreams) {
+    try { c.error(new DOMException("Aborted", "AbortError")); } catch { /* 已经结束 */ }
+  }
+}
+
 /// App 回答了第 id 个请求
 export function apiReply(id: number, status: number, body: string, base64 = false) {
   const done = waiting.get(id);
   waiting.delete(id);
-  done?.({ status, body, base64 });
+  done?.resolve({ status, body, base64 });
 }
 
 const encoder = new TextEncoder();
@@ -228,7 +250,7 @@ export function apiStart(id: number, status: number) {
   const done = waiting.get(id);
   if (!done) return;
   waiting.delete(id);
-  done({ status, stream: new ReadableStream<Uint8Array>({ start: (c) => { streams.set(id, c); } }) });
+  done.resolve({ status, stream: new ReadableStream<Uint8Array>({ start: (c) => { streams.set(id, c); } }) });
 }
 
 /// 流式：收到一段

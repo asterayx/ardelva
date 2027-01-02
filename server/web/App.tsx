@@ -525,9 +525,10 @@ function Shell({ onLogout, demoOrg, userEmail }: { onLogout: () => void | Promis
           <Route path={/^\/team(?:\/|$)/}>{() => {
             const parts = location.split("/").filter(Boolean);
             const orgId = parts[1] ? decodeURIComponent(parts[1]) : undefined;
-            const section = parts[2] === "contacts" ? "contacts" : parts[2] === "admin" ? "admin" : undefined;
+            const section = parts[2] === "contacts" || parts[2] === "forum" || parts[2] === "admin" ? parts[2] : undefined;
+            const topicId = section === "forum" && parts[3] ? parts.slice(3).join("/") : undefined;
             const channelId = parts[2] === "c" && parts[3] ? decodeURIComponent(parts[3]) : undefined;
-            return <PageBoundary label={t("团队")} resetKey="team"><TeamPage menu={menu} orgId={orgId} channelId={channelId} section={section} /></PageBoundary>;
+            return <PageBoundary label={t("团队")} resetKey="team"><TeamPage menu={menu} orgId={orgId} channelId={channelId} topicId={topicId} section={section} /></PageBoundary>;
           }}</Route>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("资料")} resetKey={location}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/spaces"><PageBoundary label={t("团队空间")} resetKey={location}><TeamSpaces menu={menu} demoReader={!!demoOrg}/></PageBoundary></Route>

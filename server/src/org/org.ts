@@ -1,5 +1,6 @@
 import { packLibrary, packFilter } from "./dailyPacks";
 import { initializeKnowledge, knowledgeRequest } from "./knowledgePackages";
+import { Forum } from "./forum";
 import {Snapshot,analyze,describe} from "./analytics";
 import { localCatalog } from "./localCatalog";
 import { internalBases, orgAllows, orgRuntimeConfig } from "./libraryPolicy";
@@ -1745,6 +1746,17 @@ export class Org extends DurableObject<Env> {
     if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard","index-status"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
       this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql, this.demoPeople));
     }
+    if (seg[0] === "forum") {
+      const space = this.kv("knowledge.space") ?? (this.id === KNOWLEDGE_ID ?
+        this.sql.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space : undefined);
+      const library = space && this.index ? {
+        space, spaces: this.spaces, enabled: spacesEnabled(this.env) && !req.headers.has("x-space-ai"),
+        publish: admin && !viewer && !req.headers.has("x-space-ai") && (this.id !== KNOWLEDGE_ID || (me.role === "owner" && knowledgeAdmin(this.env,actor))),
+      } : undefined;
+      return json(this.ctx.storage.transactionSync(() =>
+        new Forum(this.sql, this.id, actor, viewer, (action, id, detail) => this.audit(action==="forum.report" ? "system" : actor, action, id, detail),library,knowledgeAdmin(this.env,actor))
+          .run(m, seg.slice(1), url.searchParams, data)));
+    }
     if (seg[0] === "knowledge") {
       const space = this.kv("knowledge.space");
       if (!space || !spacesEnabled(this.env)) return fail("组织不存在",404);
@@ -1756,7 +1768,9 @@ export class Org extends DurableObject<Env> {
         this.spaces.run(actor,"POST",["spaces",space,"stage"],{},false,false,true);
       };
       return json(await knowledgeRequest(this.ctx.storage,this.spaces,this.spaceFiles,space,actor,m,seg.slice(1),body<Form>(),
-        verify, revision => describe(this.env,this.id,space,revision),
+        verify, me.role === "owner" && this.env.DEMO_SSO !== "on" &&
+          (this.id === KNOWLEDGE_ID || this.env.ORG_SINGLE === "on"),
+        revision => describe(this.env,this.id,space,revision),
         (action,id,version)=>this.audit(actor,action,id,version)));
     }
     if (path === "/identity" && this.env.DEMO_SSO !== "on" && !this.isDefault) {
