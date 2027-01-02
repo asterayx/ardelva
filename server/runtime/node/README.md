@@ -204,6 +204,7 @@ LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":
 3. 点击「测试登录」并在新窗口完成登录。测试有效期十分钟，不生成应用会话或新账号。回到原页面，点击「保存并启用 SSO」。新登录立即使用此设置。未通过验证的配置不能启用。原有会话继续有效，按需在用户列表中暂停账号访问。
 4. 进入「用户与权限」创建独立普通账号和令牌。生成的令牌仅展示一次，服务器保存摘要。可单独吊销和补发，或关闭普通令牌登录。环境文件中的固定令牌由部署者维护。安装管理员令牌始终保留，紧急登录使用 `/?login=token`。遗失后在宿主机私有配置文件中为原管理员重新生成高强度 AUTH_TOKENS 凭据并重建 app，保留原 MASTER_KEY。
 5. 「系统状态」显示运行环境、运行时长、账号数量与 SSO 状态。刷新即可重新读取。
+6. 「连接与推送」保存连接 Gmail 和 Google 日历用的 Google 应用（Client ID、Client Secret，回调地址为 `https://你的域名/auth/google/callback`），以及 iPhone 推送的 APNs 密钥（Key ID、Team ID、Bundle ID、.p8 文件内容）。Google Cloud 一侧的步骤见 [docs/google-workspace.md](../../../docs/google-workspace.md)。保存后立即生效，无需重建容器。在此页面保存的一组配置优先于环境文件中的 `GOOGLE_*` 或 `APNS_*`，移除后恢复使用环境文件。更换 Google 应用后，已连接的账号需要重新连接。Android 推送的 `FCM_*` 仍在环境文件中配置。
 
 网页配置加密保存在部署数据库，重启后恢复。旧版 OIDC 环境配置及上一版已保存的 SSO 账号继续使用原身份映射。其他签发者按 issuer 和 sub 区分，切换后不会按邮箱合并，切回原签发者可使用原账号。SERVER_OIDC_ISSUER 仅提供初始建议地址。修改网页设置无需重建容器。身份服务端点变更时请重新测试并启用。
 

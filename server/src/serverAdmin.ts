@@ -2,6 +2,7 @@ import type { Env } from "./types";
 import { SecretBox } from "./secure";
 import { exchangeCode, randomToken, sha256, userIdFor, type Discovery } from "./oidc";
 import { assertPublicURL } from "./netguard";
+import { createApnsJwt } from "./push";
 
 type User = {id:string; name?:string; email?:string};
 type Catalog = {
@@ -15,8 +16,10 @@ type Login = {
   issuer:string; client:string; secret:string; provider:string; label:string;
   domains:string; register:boolean; document?:Discovery; post?:boolean;
 };
+type Google = {client:string; secret:string};
+type Apns = {keyId:string; teamId:string; topic:string; voipTopic:string; key:string};
 type Settings = {
-  version:string; revision:string; legacyIssuer?:string; login?:Login; enabled:boolean;
+  version:string; revision:string; legacyIssuer?:string; login?:Login; enabled:boolean; google?:Google; apns?:Apns;
   tokens:{id:string;name:string;digest:string}[]; blocked:string[]; tokensEnabled:boolean;
 };
 type Draft = {owner:string; version:string; login:Login; binding:string; nonce:string; verifier:string;
@@ -43,6 +46,9 @@ export async function createServerAdmin(env:Env,db:Catalog) {
   const callback=origin+"/auth/callback";
   const testing=origin.startsWith("http://127.0.0.1:");
   const drafts=new Map<string,Draft>();
+  // Values from the environment file stay in effect until the same group is saved here.
+  const fileGoogle={client:env.GOOGLE_CLIENT_ID,secret:env.GOOGLE_CLIENT_SECRET};
+  const fileApns={keyId:env.APNS_KEY_ID,teamId:env.APNS_TEAM_ID,topic:env.APNS_TOPIC,voipTopic:env.APNS_VOIP_TOPIC,key:env.APNS_KEY};
   const stored=db.read("admin");
   let settings:Settings;
   if (stored) {
@@ -70,6 +76,14 @@ export async function createServerAdmin(env:Env,db:Catalog) {
     env.SSO_DOCUMENT=active?.document;
     env.SSO_POST=active?.post;
     env.ALLOWED_EMAIL_DOMAINS=active?.domains;
+    const google=s.google??fileGoogle, apns=s.apns??fileApns;
+    env.GOOGLE_CLIENT_ID=google.client;
+    env.GOOGLE_CLIENT_SECRET=google.secret;
+    env.APNS_KEY_ID=apns.keyId;
+    env.APNS_TEAM_ID=apns.teamId;
+    env.APNS_TOPIC=apns.topic;
+    env.APNS_VOIP_TOPIC=apns.voipTopic||undefined;
+    env.APNS_KEY=apns.key;
     env.AUTH_TOKEN_DIGESTS=JSON.stringify({...originalDigests,...Object.fromEntries(s.tokens.filter(t=>t.digest).map(t=>[t.digest,t.id]))});
   }
   apply(settings);
@@ -100,7 +114,11 @@ export async function createServerAdmin(env:Env,db:Catalog) {
     const users=new Map(db.users().map(u=>[u.id,u]));
     for (const id of fixed) if (!users.has(id)) users.set(id,{id});
     for (const token of tokens) users.set(token.id,{id:token.id,name:token.name});
+    const source=(saved:unknown,ready:boolean)=>saved?"web":ready?"file":"";
     return {version,enabled,tokensEnabled,callback,hasKey:!!secret,
+      google:{source:source(settings.google,!!(fileGoogle.client&&fileGoogle.secret)),client:env.GOOGLE_CLIENT_ID||"",callback:origin+"/auth/google/callback"},
+      apns:{source:source(settings.apns,!!(fileApns.key&&fileApns.keyId&&fileApns.teamId&&fileApns.topic)),
+        keyId:env.APNS_KEY_ID||"",teamId:env.APNS_TEAM_ID||"",topic:env.APNS_TOPIC||"",voipTopic:env.APNS_VOIP_TOPIC||""},
       provider:login?provider:{provider:env.SERVER_OIDC_ISSUER?"Logto":"OIDC",issuer:env.SERVER_OIDC_ISSUER||"",label:"SSO",client:"",domains:defaultDomains,register:true},
       users:[...users.values()].map(u=>({...u,admin:admins.includes(u.id),blocked:blocked.includes(u.id),
         source:fixed.includes(u.id)?"fixed":tokens.some(t=>t.id===u.id)?"token":"sso",
@@ -190,6 +208,27 @@ export async function createServerAdmin(env:Env,db:Catalog) {
         next.blocked=base.blocked.filter(id=>id!==b.id);
         if (b.blocked) { next.blocked.push(b.id); disconnect=[b.id]; }
         break;
+      case "google": {
+        if (b.remove===true) { if (!base.google) return bad(); delete next.google; break; }
+        const client=clean(b.client);
+        const secret=clean(b.secret,4096) || (base.google?.client===client ? base.google.secret : "");
+        if (!client || !secret || (b.secret && !clean(b.secret,4096))) return bad();
+        next.google={client,secret};
+        break;
+      }
+      case "apns": {
+        if (b.remove===true) { if (!base.apns) return bad(); delete next.apns; break; }
+        const keyId=clean(b.keyId,20),teamId=clean(b.teamId,20),topic=clean(b.topic,255),voipTopic=clean(b.voipTopic,255);
+        const pasted=typeof b.key==="string" && b.key.length<=8192 ? b.key.trim() : "";
+        const key=pasted || base.apns?.key || "";
+        const name=/^[A-Za-z0-9][A-Za-z0-9.-]*$/;
+        if (![keyId,teamId].every(v=>/^[A-Z0-9]{10}$/.test(v)) || !name.test(topic) || (b.voipTopic && !name.test(voipTopic)) ||
+            !key || (b.key && !pasted)) return bad();
+        try { await createApnsJwt(key,keyId,teamId,true); }
+        catch { return reply({error:"APNs 密钥无效，请粘贴完整的 .p8 文件内容。"},400); }
+        next.apns={keyId,teamId,topic,voipTopic,key};
+        break;
+      }
       default: return bad();
     }
     const sealed=await box.seal(JSON.stringify(next));
