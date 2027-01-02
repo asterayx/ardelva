@@ -1,8 +1,8 @@
-import type { SpaceData, FolderIndex } from "../../src/org/spaceTypes";
+import type { SpaceData, FolderIndex, SpaceOverview, SpaceSearchStats } from "../../src/org/spaceTypes";
 import { api } from "./api";
 import { t } from "./i18n";
 
-export type Page = SpaceData & { overview?: {notes:number;tables:number;files:number}; revision:number; itemCursor: string; more: boolean; unchanged: boolean };
+export type Page = SpaceData & { overview?: SpaceOverview; search?: SpaceSearchStats; revision:number; itemCursor: string; more: boolean; unchanged: boolean };
 export async function readFolder(base: string, signal: AbortSignal, prev?: Page, overview = false) {
   // A preview is never a reusable directory, even when its revision matches.
   if(prev?.overview)prev=undefined;

@@ -19,6 +19,7 @@ import { useStore } from "../lib/store";
 import { CompanyTree, FolderItems, isResource, LocatedDocument, RoomTree } from "./Enterprise";
 import { KNOWLEDGE_ID } from "../../src/org/model";
 import { KnowledgeAsk } from "./KnowledgeAsk";
+import { SpaceHomeOverview } from "./SpaceHomeOverview";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
@@ -945,16 +946,24 @@ function Room({
                 {rooms && (tab==="items" || tab==="directory") ? <>
                   <div className="space-start" hidden={tab!=="items"}>
                     <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
-                        welcome={org===KNOWLEDGE_ID ? <section className="section">
-                          <h3>{t("近期精选")}</h3>
-                          <p className="hint">{t("精选知识库仅供成员阅读，问答使用组织配置的服务。")}</p>
-                          {s.items.filter(i=>!i.deleted&&!isResource(i.title)).slice(0,8).map(i=>
-                            <button type="button" key={i.id} className="team-row" onClick={()=>go(i.id)}>
-                              <strong>{i.title}</strong><ChevronRight size={14}/>
-                            </button>)}
-                        </section> : home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> :
-                          <p className="hint">{t("空间首页尚未填写。")}</p>}
-                        totals={s.overview} documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
+                        welcome={<SpaceHomeOverview
+                          spaceName={s.name}
+                          curated={org===KNOWLEDGE_ID}
+                          overview={s.overview}
+                          search={s.search}
+                          documents={s.items.filter(item=>!item.deleted&&!isResource(item.title))}
+                          tagCount={tags.length}
+                          subspaceCount={rooms.filter(r=>r.parent===s.id&&!r.archived).length}
+                          readme={org!==KNOWLEDGE_ID && home ? <Homepage {...{s,go,base}} key={home.id} item={home}/> : undefined}
+                          onOpenItem={go}
+                          onOpenDirectory={dirName=>{
+                            if(dirName)expandSpacePath(org,[s.id],[dirName],"files");
+                            route.go(route.org,route.space,"","directory");
+                            setTab("directory");
+                            setQuery("");
+                            setFound(undefined);
+                          }}
+                        />}
                         open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                   </div>
                   {tab==="directory" && <div className="notes-home library-nav room-tree">

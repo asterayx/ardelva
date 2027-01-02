@@ -1,14 +1,14 @@
 import { CompareEvidence } from "./CompareEvidence";
 import { KnowledgeSourcePane, type KnowledgeSource } from "./KnowledgeSourcePane";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, FileText, History, LockKeyhole, Paperclip, Plus, Table2 } from "lucide-react";
+import { BookOpen, History, LockKeyhole, Plus } from "lucide-react";
 import { api, ndjson, type ChatMessage } from "../lib/api";
 import { t } from "../lib/i18n";
 import { MarkdownHost } from "../markdown/Markdown";
 import { AgentFrame } from "./AgentFrame";
 import { Composer, MessageList } from "./Chat";
 import { Modal, errorText } from "./common";
-import type { Item, Space } from "../../src/org/spaceTypes";
+import type { Space } from "../../src/org/spaceTypes";
 import type { KnowledgeAnswer, KnowledgeTurn } from "../../src/org/knowledgeHistoryTypes";
 
 type Page = {canCompare?:boolean; turns: KnowledgeTurn[]; before: number | null};
@@ -19,9 +19,8 @@ const message = (id: string, role: "user" | "assistant", text: string, createdAt
 const METHODS: Record<string, string> = { 全文: "全文检索", 向量: "向量检索", 向量不可用: "向量检索不可用" };
 const methodLabel = (m: string) => t(METHODS[m] ?? m);
 
-export function KnowledgeAsk({base,room,rooms,open,welcome,documents,totals}: {
-  totals?: {notes:number;tables:number;files:number};
-  welcome: ReactNode; documents: Item[];
+export function KnowledgeAsk({base,room,rooms,open,welcome}: {
+  welcome: ReactNode;
   base: string; room: Space; rooms: Space[]; open: (id: string,item?: string) => void;
 }) {
   const [source,showSource] = useState<KnowledgeSource>();
@@ -143,12 +142,7 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents,totals}: {
   if(draft)messages.push(message("pending-question","user",draft.question,Date.now()),
     message("pending-answer","assistant",draft.answer||(generating?t("正在生成回答…"):t("查找资料中…")),Date.now()));
   const title = turns[0]?.question ?? t("AI 助理");
-  const recent = sessions.slice(0, 6).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
-  const counts = [
-    {name:t("笔记"), icon:FileText, value:totals?.notes ?? documents.filter(item=>item.kind!=="table"&&item.kind!=="file").length},
-    {name:t("表格"), icon:Table2, value:totals?.tables ?? documents.filter(item=>item.kind==="table").length},
-    {name:t("附件"), icon:Paperclip, value:totals?.files ?? documents.filter(item=>item.kind==="file").length},
-  ];
+  const recent = sessions.slice(0, 3).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
   return <div className={"knowledge-workspace"+(source?" with-source":"")}><AgentFrame embedded title={<>
     <button className="agent-title" disabled={busy} onClick={()=>showHistory(!history)} title={t("最近对话")}>
       <span>{title}</span><small>{sessions.length}<History size={12}/></small>
@@ -164,7 +158,22 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents,totals}: {
       {before!==null&&<button disabled={loading} onClick={()=>void earlier()}>{t("查看更早的消息")}</button>}
     </div>}
     {session&&before!==null&&!history&&<button className="btn sm ghost" disabled={loading||busy} onClick={()=>void earlier()}>{t("查看更早的消息")}</button>}
-    {messages.length===0 ? <div className="space-welcome">{welcome}</div> : <MessageList messages={messages} run={null} loading={loading} onImage={()=>{}}
+    {messages.length===0 ? <div className="space-welcome">
+      {welcome}
+      {recent.length>0 && <section className="space-recent-chats" aria-label={t("最近对话")}>
+        <div className="space-recent-chats-head">
+          <History size={14} aria-hidden/>
+          <span>{t("继续上次对话")}</span>
+        </div>
+        <div className="space-recent-chats-list">
+          {recent.map(turn=><button type="button" key={turn.session} className="space-recent-chat" disabled={busy}
+            onClick={()=>select(turn)}>
+            <span>{turn.question}</span>
+            <small>{new Date(turn.created).toLocaleDateString()}</small>
+          </button>)}
+        </div>
+      </section>}
+    </div> : <MessageList messages={messages} run={null} loading={loading} onImage={()=>{}}
         wrapMessage={(message,content)=><MarkdownHost.Provider value={{image:alt=><span>{alt}</span>,view:source=><pre>{source}</pre>,openNote:title=>{
           const sources=(turns.find(turn=>turn.id===message.id)?.result?.sources??[]).filter(source=>source.title===title);
           const unique=[...new Map(sources.map(source=>[source.space+source.id,source])).values()];
@@ -201,19 +210,6 @@ export function KnowledgeAsk({base,room,rooms,open,welcome,documents,totals}: {
     {publishing&&<Modal title={t("向整个空间发布回答")} onClose={()=>setPublishing(undefined)}
       actions={<button className="btn primary" disabled={busy} onClick={()=>void publish(publishing)}>{t("确认发布")}</button>}>{publishing.result?.answer}</Modal>}
   </AgentFrame>
-    {source ? <KnowledgeSourcePane key={source.space+":"+source.id+":"+source.rev} base={base} source={source} close={()=>showSource(undefined)} open={open}/> :
-      <aside className="space-context" aria-label={t("空间概览")}>
-        <h3>{t("空间概览")}</h3>
-        <dl>{counts.map(({name,icon:Icon,value})=><div key={name}>
-          <dt><Icon size={15}/>{name}</dt><dd>{value}</dd>
-        </div>)}</dl>
-        <h3>{t("最近对话")}</h3>
-        {!recent.length&&!loading&&<p className="hint">{t("还没有对话")}</p>}
-        {recent.map(turn=><button key={turn.session} disabled={busy}
-          aria-pressed={turn.session===session} onClick={()=>select(turn)}>
-          <span>{turn.question}</span>
-          <small>{new Date(turn.created).toLocaleDateString()}</small>
-        </button>)}
-      </aside>}
+    {source && <KnowledgeSourcePane key={source.space+":"+source.id+":"+source.rev} base={base} source={source} close={()=>showSource(undefined)} open={open}/>}
   </div>;
 }

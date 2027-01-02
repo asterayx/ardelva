@@ -5,6 +5,7 @@ import { check } from "./spaceError";
 import { activeFact } from "./factPolicy";
 import type { ServiceConfig } from "../types";
 import type { KnowledgeIndexStatus } from "./model";
+import type { SpaceSearchStats } from "./spaceTypes";
 
 const includeFacts = (predicate: string) => `i.deleted=0 AND i.title NOT LIKE '模板/%' AND i.title NOT LIKE '技能/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='table' AND json_extract(i.extra,'$.directory') IN ('people','departments')) OR (i.kind='memory' AND ${predicate}))`;
 export const eligible=includeFacts(activeFact);
@@ -165,6 +166,38 @@ export class KnowledgeIndex {
       model:cfg?.model??null,running:this.running};
   }
 
+  spaceStatus(space: string, denied: string[], rerank: boolean): SpaceSearchStats {
+    const cfg = this.service();
+    const deniedJson = JSON.stringify(denied);
+    const { total, failed, pending, lexical } = this.db.exec<{ total: number; failed: number; pending: number; lexical: number }>(`
+      WITH docs AS (SELECT ${automatic} AND NOT EXISTS (
+        SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev AND p.part=0 AND p.dense=0
+      ) AS shared, j.due FROM space_items i
+        JOIN spaces s ON s.id=i.space LEFT JOIN team_index_jobs j ON j.id=i.id
+        WHERE i.space=? AND s.archived=0 AND ${eligible} AND i.id NOT IN (SELECT value FROM json_each(?)))
+      SELECT count(*) FILTER(WHERE shared) total, count(*) FILTER(WHERE NOT shared) lexical,
+        count(*) FILTER(WHERE shared AND due<0) failed, count(*) FILTER(WHERE shared AND due>=0) pending FROM docs`,
+      space, deniedJson).one();
+    const { passages } = this.db.exec<{ passages: number }>(`
+      SELECT count(*) passages FROM team_passages p
+        JOIN space_items i ON i.id=p.id AND i.rev=p.rev
+        JOIN spaces s ON s.id=i.space
+        WHERE i.space=? AND s.archived=0 AND ${eligible} AND i.id NOT IN (SELECT value FROM json_each(?))`,
+      space, deniedJson).one();
+    return {
+      eligible: total + lexical,
+      ready: cfg ? Math.max(0, total - pending - failed) : 0,
+      pending: cfg ? pending : total,
+      failed,
+      lexical,
+      passages,
+      vectorModel: !!cfg,
+      rerank,
+      indexed: true,
+      running: this.running,
+    };
+  }
+
   private take(signature:string) {
     const pieces:Piece[]=[];
     const jobs=this.db.exec<{id:string;attempts:number}>(`SELECT id,attempts FROM team_index_jobs
@@ -251,6 +284,24 @@ export class KnowledgeIndex {
       });
     }finally{this.running=false;}
   }
+}
+
+export function liveSpaceSearchStats(db: SqlStorage, space: string, denied: string[], rerank: boolean): SpaceSearchStats {
+  const { eligible: count } = db.exec<{ eligible: number }>(`
+    SELECT count(*) eligible FROM space_items i JOIN spaces s ON s.id=i.space
+    WHERE i.space=? AND s.archived=0 AND ${eligible} AND i.id NOT IN (SELECT value FROM json_each(?))`,
+    space, JSON.stringify(denied)).one();
+  return {
+    eligible: count,
+    ready: 0,
+    pending: 0,
+    failed: 0,
+    lexical: count,
+    passages: 0,
+    vectorModel: false,
+    rerank,
+    indexed: false,
+  };
 }
 
 // Derived index generations are local to the Org. Treat 0 as unversioned

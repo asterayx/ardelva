@@ -80,7 +80,8 @@ try{
    await input.waitFor();
    await ask.locator(".ent-home").waitFor();
    assert.equal(await e.page.locator(".room-tree").count(),0);
-   assert.equal(await e.page.locator(".space-context").isVisible(),width===1440);
+   assert.equal(await e.page.locator(".space-context").count(),0);
+   assert.equal(await e.page.locator(".space-kpi").count(),4);
    assert.ok((await input.boundingBox()).y<900);
    if(width===390){
      await e.page.setViewportSize({width:320,height:680});
@@ -163,7 +164,7 @@ try{
      const dashboardURL=page.url();
      await page.route("**/api"+base+"/knowledge-history",route=>route.fulfill({json:{turns:[...savedTurns].reverse(),before:null}}));
      await page.goto(dev.base+"/spaces?org="+org.id+"&space="+common.id);
-     await page.locator(".space-context button").filter({hasText:"项目进度"}).click();
+     await page.locator(".space-recent-chat").filter({hasText:"项目进度"}).click();
      await page.locator(".agent-main").getByRole("link",{name:"引用资料",exact:true}).first().click();
      const preview=page.getByRole("complementary",{name:"引用文件",exact:true});
      await preview.getByText("引用原始版本",{exact:true}).waitFor();

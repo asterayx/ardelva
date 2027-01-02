@@ -332,6 +332,11 @@ try {
   const visible=full.items.filter(i=>!i.deleted&&!/^(技能|模板)\//.test(i.title));
   assert.deepEqual(preview.items.map(i=>i.id),visible.slice(0,8).map(i=>i.id));
   assert.equal(preview.overview.notes+preview.overview.tables+preview.overview.files,visible.length);
+  assert.ok(Array.isArray(preview.overview.topics) && preview.overview.topics.length >= 1);
+  assert.ok(Array.isArray(preview.overview.recentItems) && preview.overview.recentItems.length > 0);
+  assert.equal(preview.overview.recentItems.some(i=>/(^|\/)readme\.md$/i.test(i.title)), false);
+  assert.ok(preview.overview.recent30d > 0 && typeof preview.overview.updated === "number");
+  assert.ok(preview.search && preview.search.indexed === true && preview.search.eligible > 0);
   assert.equal((await page("&batch=1&since="+encodeURIComponent(full.itemCursor))).unchanged,true);
   assert.deepEqual(firstPage.items.concat((await page("&start=100")).items),full.items);
   assert.equal((await asMember("/o/"+org.id+"/knowledge/index","POST")).status,403);
