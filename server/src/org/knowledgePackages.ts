@@ -109,6 +109,7 @@ export async function knowledgeRequest(
   segments: string[],
   data: Form,
   verify: () => void,
+  canManageCredentials: boolean,
   describeSnapshot: (revision: string) => Promise<Snapshot>,
   audit: (action: string, id: string, version: string) => void,
 ) {
@@ -131,7 +132,7 @@ export async function knowledgeRequest(
         .exec("SELECT part,hash FROM knowledge_parts WHERE source=? AND actor=? ORDER BY part", id, actor)
         .toArray(),
     }));
-    return { space, sources };
+    return { space, sources, canManageCredentials };
   }
   if (method === "POST" && segments.length === 1 && segments[0] === "index") {
     // With no embedding provider the normal query path lazily covers only 25
