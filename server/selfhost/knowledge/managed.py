@@ -1,4 +1,5 @@
 """Run a single, server-planned operation. Session headers arrive over a private pipe."""
+import errno
 import hashlib
 import json
 import os
@@ -43,22 +44,37 @@ if not catalog.exists():
 INDIVIDUAL = {s["id"]: "P" + s["category"] + ".tar.gz" for s in json.loads(catalog.read_text())["sources"]}
 
 
-def cached(root, name, repository):
+def cached(root, name):
+    # Discovery must not move archives. A failed download or a usable full
+    # bundle should leave every existing cache entry in place.
     path = root / name
-    if path.is_symlink():
-        raise ValueError("symlink")
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        sys.exit("unpack")
     if not path.exists():
-        return False
-    if name in PREVIOUS and digest(path) == PREVIOUS[name]:
-        # A verified old archive must not mask a current full or individual
-        # archive. Preserve the old file when downloading its replacement.
-        if repository:
-            saved = root / ("r3-" + name)
-            if saved.exists() or saved.is_symlink():
-                raise ValueError("legacy archive conflict")
-            path.rename(saved)
-        return False
-    return True
+        return "missing"
+    actual = digest(path)
+    if actual == ARCHIVES[name]:
+        return "current"
+    if actual == PREVIOUS.get(name) or name == "knowledge.tar.gz" and actual in {
+        "2e8b022acd8b9e5f6080ef9c81c469714d781f65c1825523ef57cb5cbd9a6316",  # R1
+        "c70b543bd6dcf2dd0d0be70b6a7b8204e40519fa4e6b53b74a90d0bad8d14130",  # R2
+    }:
+        return "legacy"
+    return "invalid"
+
+
+def cache_download(path, root, name):
+    if digest(path) != ARCHIVES[name]:
+        sys.exit("archive")
+    dest = root / name
+    if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+        sys.exit("unpack")
+    if dest.exists():
+        # Same volume. Keep the old bytes even if a previous upgrade already
+        # made a backup. Only switch the active name after verification.
+        saved = Path(tempfile.mkdtemp(prefix="retained-", dir=root))
+        os.link(dest, saved / name, follow_symlinks=False)
+    path.replace(dest)
 
 
 class AssetRedirect(request.HTTPRedirectHandler):
@@ -89,10 +105,7 @@ def download(repository, root, name):
                 if f.tell() + len(block) > 768 << 20:
                     raise ValueError("archive too large")
                 f.write(block)
-        with path.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != ARCHIVES[name]:
-                raise ValueError("untrusted download")
-        path.rename(root / name)
+        cache_download(path, root, name)
 
 
 def extract(root, name, folders):
@@ -119,6 +132,15 @@ def extract(root, name, folders):
 
 
 def prepare(root, targets, repository):
+    try:
+        return stage_archives(root, targets, repository)
+    except OSError as error:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            sys.exit("storage")
+        sys.exit("unpack")
+
+
+def stage_archives(root, targets, repository):
     root.mkdir(mode=0o700, exist_ok=True)
     approved = json.loads((HERE / "approved.json").read_text())
     pending = {}
@@ -127,11 +149,8 @@ def prepare(root, targets, repository):
 
     def available(name):
         if name not in status:
-            try:
-                status[name] = cached(root, name, repository)
-            except Exception:
-                sys.exit("archive")
-        return status[name]
+            status[name] = cached(root, name)
+        return status[name] == "current"
 
     for target in targets:
         source, version = target["id"], target["hash"]
@@ -145,13 +164,23 @@ def prepare(root, targets, repository):
                 name = "knowledge.tar.gz"
             pending.setdefault(name, set()).add(folder)
     for name, folders in pending.items():
-        if not available(name) and repository:
+        if not available(name):
+            if not repository:
+                if "invalid" in (status[name], status.get("knowledge.tar.gz")):
+                    sys.exit("archive")
+                sys.exit("missing-release")
             try:
                 download(repository, root, name)
+            except OSError as error:
+                if error.errno in (errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EROFS):
+                    raise
+                sys.exit("download")
             except Exception:
                 sys.exit("download")
         try:
             extract(root, name, folders)
+        except OSError:
+            raise
         except Exception:
             sys.exit("archive")
     # Verify every selected source before publishing the first one.
