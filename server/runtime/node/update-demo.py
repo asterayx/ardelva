@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Update only the app of an existing local Ardelva Compose deployment."""
 import argparse
+from dataclasses import dataclass
 import fcntl
 import json
 import os
@@ -122,6 +123,98 @@ def image_change(files, old, new, image):
     return path, None, override(new)
 
 
+# Only the updater's private batch directories, never /data/node-v1 or failed writes.
+BATCH = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9_]{8}")
+SNAPSHOTS = r"""
+const fs = require("node:fs");
+const dir = name => "/data/.demo-" + name;
+const stat = path => fs.lstatSync(path, {throwIfNoEntry:false});
+function valid(name) {
+  if (!/^[0-9]{8}-[0-9]{6}-[a-z0-9_]{8}$/.test(name)) return false;
+  const root = dir(name), db = root + "/node-v1";
+  return stat(root)?.isDirectory() && fs.readdirSync(root).length === 1 &&
+    stat(db)?.isDirectory() && stat(db + "/catalog.db")?.isFile();
+}
+const name = process.argv[1];
+if (!name) {
+  console.log(JSON.stringify(fs.readdirSync("/data").filter(n => n.startsWith(".demo-"))
+    .map(n => n.slice(6)).filter(valid)));
+} else {
+  if (!valid(name)) throw Error("Snapshot changed");
+  fs.rmSync(dir(name) + "/node-v1", {recursive:true});
+  fs.rmdirSync(dir(name));
+}
+"""
+
+
+@dataclass
+class Backup:
+    path: Path
+    old: str
+    new: str
+    rollback: str
+    image: str
+    metadata: dict
+
+
+def read_backup(folder, project, data):
+    # v1 wrote versions.txt and snapshot.ok before switching. Its snapshot
+    # is eligible only if still present and linked to the installed release.
+    if not BATCH.fullmatch(folder.name) or not folder.is_dir() or folder.is_symlink():
+        return
+    if folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+        return
+    files = {f.name for f in folder.iterdir()}
+    if not {"snapshot.ok", "versions.txt", "ardelva.env"} <= files:
+        return
+    if any(f.is_symlink() or not f.is_file() for f in folder.iterdir()):
+        return
+    versions = (folder / "versions.txt").read_text()
+    match = re.fullmatch(r"([0-9a-f]{40}) (\S+)\n([0-9a-f]{40}) (\S+)\n", versions)
+    if not match:
+        return
+    old, rollback, new, tag = match.groups()
+    if (rollback != f"ardelva-rollback:{project}-{folder.name}" or
+            tag != f"ardelva-demo:{project}-{new}" or old == new):
+        return
+    meta = {}
+    if "success.json" in files:
+        meta = json.loads((folder / "success.json").read_text())
+        if (meta["data"] != data or meta["versions"] != versions or
+                set(meta["files"]) | {"versions.txt", "snapshot.ok", "success.json"} != files):
+            return
+    elif any(not re.fullmatch(r"(docker-)?compose(\.override)?\.ya?ml", name)
+             for name in files - {"snapshot.ok", "versions.txt", "ardelva.env", ".env"}):
+        return
+    return Backup(folder, old, new, rollback, tag, meta)
+
+
+def rollback_chain(records, current):
+    # Follow actual upgrades, independent of clock changes. Ambiguous history
+    # or a fork never authorizes deletion of an unrelated branch.
+    chain = []
+    seen = set()
+    while True:
+        matches = [r for r in records if r.new == current]
+        if not matches:
+            return chain
+        require(len(matches) == 1 and current not in seen, "升级记录冲突，已停止清理")
+        seen.add(current)
+        chain.append(matches[0])
+        current = matches[0].old
+
+
+def remove_tag(tag, expected):
+    require(image_id(tag) == expected, "旧镜像标签已变化，停止清理")
+    # Docker can untag an in-use image if it has other tags. Protect even
+    # stopped containers and never force removal or prune unrelated images.
+    refs = output("docker", "ps", "-aq", "--filter", "ancestor=" + expected).split()
+    if refs and expected in output("docker", "container", "inspect", "-f", "{{.Image}}", *refs).split():
+        print("保留有容器引用的镜像", tag, file=sys.stderr)
+        return
+    run("docker", "image", "rm", "--no-prune", tag)
+
+
 class Deployment:
     def __init__(self, project):
         require(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project), "无效的 Compose 项目名")
@@ -212,7 +305,66 @@ class Deployment:
         """)
         print("已还原快照，切换期间的数据保留在", "/data/.demo-" + folder.name + "/failed", file=sys.stderr)
 
-    def update(self, check):
+    def cleanup(self, keep, preview=False, latest_batch=None):
+        require(keep >= 1, "请至少保留一个回退版本")
+        root = Path(".ardelva-updates")
+        if not root.exists():
+            return
+        require(not root.is_symlink() and root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077,
+                "请检查备份目录属主和权限")
+        data = mounts(self.before)["/data"][0]
+        require(not any(p.startswith("/data/.demo-") for p in mounts(self.before)), "快照目录中有额外挂载")
+        scan = ["docker", "exec", self.before["Id"], "node", "-e", SNAPSHOTS]
+        valid = set(json.loads(output(*scan)))
+        records = [read_backup(p, self.project, data) for p in root.iterdir() if p.name in valid]
+        chain = rollback_chain([r for r in records if r], self.old)
+        if latest_batch:
+            require(chain and chain[0].path == latest_batch, "未确认本次回退快照，保留全部历史")
+        if not chain:
+            print("没有可确认的升级历史，未清理。")
+            return
+        print("保留回退版本", ", ".join(r.old[:12] for r in chain[:keep]))
+        if len(chain) <= keep:
+            return
+        # Verify the complete chain before deleting anything, including the
+        # rollback image of the newest successful upgrade.
+        expected = self.before["Image"]
+        protected = {expected}
+        images = {}
+        for index, record in enumerate(chain):
+            require(image_id(record.image) == expected and
+                    record.metadata.get("new_id", expected) == expected, "升级镜像链不一致")
+            expected = image_id(record.rollback)
+            require(record.metadata.get("old_id", expected) == expected, "回退镜像已被替换")
+            if index < keep:
+                protected.add(expected)
+            images[record.old] = expected
+        if not latest_batch and not preview:
+            # Standalone cleanup may run long after the last verified copy.
+            run("docker", "exec", self.before["Id"], "node", "/app/verify-volume.mjs",
+                "/data/.demo-" + chain[0].path.name + "/node-v1")
+        for record in reversed(chain[keep:]):
+            expected = images[record.old]
+            require(expected not in protected, "历史镜像仍在保留范围内")
+            tags = [record.rollback]
+            demo = f"ardelva-demo:{self.project}-{record.old}"
+            if record.metadata.get("old_ref") == demo or (not record.metadata and
+                    output("docker", "image", "ls", "-q", "--filter", "reference=" + demo)):
+                require(image_id(demo) == expected, "旧应用标签与回退镜像不符")
+                tags.append(demo)
+            print("预览清理" if preview else "清理", record.path, *tags, flush=True)
+            if preview:
+                continue
+            require(read_backup(record.path, self.project, data) == record, "备份记录已变化")
+            run(*scan, record.path.name)
+            for tag in tags:
+                remove_tag(tag, expected)
+            for f in record.path.iterdir():
+                f.unlink()
+            record.path.rmdir()
+
+    def update(self, check, keep=1):
+        require(keep >= 1, "请至少保留一个回退版本")
         target = latest()
         print(f"{self.project}  {self.old} → {target}", flush=True)
         if self.old == target:
@@ -274,13 +426,28 @@ class Deployment:
             print("原应用已恢复。", file=sys.stderr)
             raise
         print("升级成功", target, "回退镜像", base, "卷内快照", "/data/.demo-" + folder.name)
+        # Retention is outside the rollback block. A cleanup failure must
+        # never undo a healthy deployment.
+        try:
+            atomic_write(folder / "success.json", json.dumps({
+                "old_id": self.before["Image"], "old_ref": self.ref, "new_id": new_id,
+                "data": mounts(self.before)["/data"][0], "files": [p.name for p in config],
+                "versions": (folder / "versions.txt").read_text(),
+            }).encode())
+            Deployment(self.project).cleanup(keep, latest_batch=folder)
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
+            print("升级已完成，历史清理未完成，请核对备份。", err, file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", help="现有 Compose 项目名，在对应部署目录执行")
     parser.add_argument("--check", action="store_true", help="仅预检")
+    parser.add_argument("--keep", type=int, default=1, help="保留的回退版本数量，默认 1，至少 1")
+    parser.add_argument("--cleanup-only", action="store_true", help="仅清理历史，可与 --check 一起预览")
     args = parser.parse_args()
+    if args.keep < 1:
+        parser.error("--keep 至少为 1")
     os.umask(0o077)
     os.environ.pop("ARDELVA_IMAGE", None)
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
@@ -289,7 +456,11 @@ def main():
     lock = os.open(".", os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        Deployment(args.project).update(args.check)
+        deployment = Deployment(args.project)
+        if args.cleanup_only:
+            deployment.cleanup(args.keep, preview=args.check)
+        else:
+            deployment.update(args.check, args.keep)
     finally:
         os.close(lock)
 
@@ -297,5 +468,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as err:
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
         sys.exit(f"更新停止，错误信息为 {err}")
