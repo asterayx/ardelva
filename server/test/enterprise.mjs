@@ -282,6 +282,10 @@ try{
     {op:"select",providerID:"STAFF"}, ...serviceOps
   ],secrets:{"provider.STAFF":"staff-inference","service.EMBED":"staff-embed","service.RERANK":"staff-rerank"}});
   const personalRead=async()=>{
+    // A full rebuild above invalidated all vectors. Until an authorized
+    // vector exists, the reader deliberately skips query embedding.
+    const status=await waitForIndex();
+    assert.ok(status.ready>0 && !status.failed,JSON.stringify(status));
     const path="/conversations/"+crypto.randomUUID().toUpperCase();
     trace=[];
     lookups=[{query:"研发"},{query:"研发",readId:doc.id},{query:"研发",readId:adjacent.id}];
@@ -297,8 +301,10 @@ try{
     assert.equal(trace.length,4);
     const results=trace.slice(1).map(r=>r.messages.at(-1).content);
     assert.doesNotMatch(results.join(""),/SECRET-SIBLING/);
-    assert.ok(modelCalls.some(([url,key])=>url.endsWith("/embeddings") && key==="Bearer team-embedding"));
-    assert.ok(modelCalls.some(([url,key])=>url.endsWith("/rerank") && key==="Bearer team-rerank"));
+    assert.ok(modelCalls.some(([url,key,raw])=>url.endsWith("/embeddings") &&
+      key==="Bearer team-embedding" && JSON.parse(raw).input.includes("研发")));
+    assert.ok(modelCalls.some(([url,key,raw])=>url.endsWith("/rerank") &&
+      key==="Bearer team-rerank" && JSON.parse(raw).query==="研发"));
     const personalRetrieval=modelCalls.filter(([,key])=>key==="Bearer staff-rerank" || key==="Bearer staff-embed");
     for (const [,key,raw] of personalRetrieval) {
       const body=JSON.parse(raw);
