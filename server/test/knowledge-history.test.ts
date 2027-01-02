@@ -211,3 +211,39 @@ test("tool retries stop after two redundant queries and only the final answer is
   assert.throws(()=>checkedToolText("<think>not closed"));
   assert.equal(checkedToolText("2000 年的 count(*) 为 15"),"2000 年的 count(*) 为 15");
 });
+
+import {answerSources} from "../src/org/answerSources";
+test("shortlist carries only visible citations and never narrows the revocation set",()=>{
+  const refs=Array.from({length:12},(_,i)=>({id:"d"+i,title:"note"+i,rev:1,space:"a",room:"A",part:0}));
+  const old={...context,sources:refs,turns:[
+    {question:"first",answer:"a",round:1,citations:["d0","d1"]},
+    {question:"next",answer:"b",round:2,citations:["d2"]}]};
+  const visible=answerSources("刚才第一轮的两个结论改成清单","",refs.slice(4),new Set(["d11"]),old);
+  assert.equal(visible.length,6);
+  assert.deepEqual(visible.slice(0,3).map(s=>s.id),["d11","d0","d1"]);
+  assert.ok(!visible.some(s=>s.id==="d3"));
+  assert.deepEqual(answerSources("新问题","",[],new Set(),old),[]);
+  const deps=historyDependencies([{...turn("h"),state:"complete",dependencies:refs,
+    result:{answer:"a",partial:false,methods:[],sources:visible}}]);
+  assert.equal(deps[0]?.length,12);
+});
+
+import {cases as spaceCases,grade} from "./mrag-eval/space-acceptance.mjs";
+test("space regression has 24 original turns, a fresh streaming retry, and proof checks",()=>{
+  const groups=new Map(spaceCases.map(c=>[c.id,c]));
+  assert.equal(groups.size,10);
+  const turns=spaceCases.flatMap(c=>c.turns);
+  assert.equal(turns.length,24);
+  for(const t of turns){
+    assert.ok(t.question.trim() && t.checks.length);
+    assert.ok(grade(t,{answer:""}).length);
+  }
+  const d=groups.get("D"),i=groups.get("I");
+  assert.ok(!d.stream && i.stream);
+  assert.equal(d.turns[0].question,i.turns[0].question);
+  const result={answer:"France 14,330 328,191.8000 Germany 17,624 417,988.5610",
+    methods:["分析表"],sources:[{snapshot:{revision:"v"},title:"T01/Transactions"}]};
+  assert.deepEqual(grade(i.turns[0],result),[]);
+  assert.ok(grade(i.turns[0],{...result,sources:[]}).length);
+  assert.ok(grade(i.turns[0],{...result,answer:result.answer.replace("5610","5600")}).length);
+});

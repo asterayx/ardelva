@@ -11,6 +11,6 @@ export type KnowledgeTurn = {
 };
 export type KnowledgeContext = {
   scope: string; sources: KnowledgeAnswer["sources"];
-  turns: {round: number; question: string; answer: string}[];
+  turns: {round: number; question: string; answer: string; citations?:string[]}[];
 };
 

@@ -1,3 +1,4 @@
+import { answerSources } from "./org/answerSources";
 import { spaceReadTool, type SpaceEvidence, type EvidencePassage } from "./org/spaceAssistant";
 import { exportCopy } from "./apps/sharing";
 import { searchLeads } from "./apps/search";
@@ -1110,6 +1111,9 @@ export class UserAgent extends DurableObject<Env> {
         }
         // Hidden history and directory dependencies are checked separately from citations.
         const citations = currentRefs();
+        const opened=new Set<string>();
+        const display=(text="")=>direct || payload.mode==="history" ? citations :
+          answerSources(query.text,text,citations,opened,prior);
         const readTool=knowledge && !direct && payload.mode!=="history" ?
           spaceReadTool(orgId,ask[1],!!this.env.ANALYTICS&&!this.demoVisitor,async args=>{
             await verify();
@@ -1127,19 +1131,20 @@ export class UserAgent extends DurableObject<Env> {
                 JSON.stringify(old.snapshot)!==JSON.stringify(ref.snapshot)))
                 throw new AssistError("知识或权限已更改，请重新提问",409);
               if(!old)sources.push(ref);
+              if(!extra.listing && (ref.snapshot || args.readId===ref.id))opened.add(ref.id);
               if(!extra.listing && !citations.some(s=>s.id===ref.id))citations.push(ref);
             }
             payload.methods=[...new Set([...(payload.methods??[]),...(extra.methods??[])])];
             payload.partial ||= extra.partial;
             await verify();
-            emit?.({phase:"generating",sources:citations});
+            emit?.({phase:"generating",sources:display()});
             return extra;
           }):undefined;
         if (emit) {
           // 企业知识问答：开始生成前再核对一次权限，先把来源（只有标题和位置，不含正文）发给界面，
           // 用户可以边等答案边打开原文。最后的 meta 里是同一份来源。
           if (knowledge) await verify();
-          emit(knowledge ? {phase:"generating",sources:citations} : {phase:"generating"});
+          emit(knowledge ? {phase:"generating",sources:display()} : {phase:"generating"});
           stream=checkedAnswer(signal,verify,delta=>emit({delta}));
         }
         const writing = synthesis && payload.mode==="writing" ? await new Response(body).json<{
@@ -1168,7 +1173,7 @@ export class UserAgent extends DurableObject<Env> {
           user: JSON.stringify(knowledge ? {
             tables,partial:payload.partial,sources:payload.sources?.map(({id,room,title,rev,text})=>({id,room,title,rev,text})),
             history:payload.mode==="history"
-              ? prior?.turns.map(({round,question})=>({round,question})) : prior?.turns,
+              ? prior?.turns.map(({round,question})=>({round,question})) : prior?.turns.map(({round,question,answer})=>({round,question,answer})),
             question:payload.question,
           } : payload),
         }, e=>{if("delta" in e)stream?.push(e.delta);},stream?.signal??signal));
@@ -1178,12 +1183,13 @@ export class UserAgent extends DurableObject<Env> {
           else await verify();
           if (daily) return Response.json({answer,model:provider.model});
           const previous=historyTurn!.id;
-          const turns=[...(prior?.turns??[]),{round:(prior?.turns.at(-1)?.round??0)+1,question:payload.question,answer:answer.slice(0,4000)}];
+          const visible=display(answer);
+          const turns=[...(prior?.turns??[]),{round:(prior?.turns.at(-1)?.round??0)+1,question:payload.question,answer:answer.slice(0,4000),citations:visible.map(s=>s.id)}];
           const context = sources.length<=80 ? {scope:scopeKey,sources,turns:turns.slice(-12)} : undefined;
-          const result = {answer,previous:context ? previous : undefined,sources:citations,methods:payload.methods ?? [],partial:!!payload.partial};
+          const result = {answer,previous:context ? previous : undefined,sources:visible,methods:payload.methods ?? [],partial:!!payload.partial};
           historyTurn!.state="complete";
           historyTurn!.result=result;
-          if(sources.length!==citations.length)historyTurn!.dependencies=sources;
+          if(sources.length!==visible.length)historyTurn!.dependencies=sources;
           history!.finish(previous,historyTurn!,context);
           return Response.json({...result,turn:{id:historyTurn!.id,session:historyTurn!.session,created:historyTurn!.created}},{headers:{"Cache-Control":"private, no-store"}});
         }
