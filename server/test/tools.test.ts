@@ -177,6 +177,70 @@ test("search_web：HTTP 错误提取 message", async () => {
   await assert.rejects(tool(serverTools(cfg), "search_web").run!({ query: "x" }, ctx(cfg)), /HTTP 429：额度用完/);
 });
 
+test("search_web：Keenable 有 Key / 免 Key、路径规范化与策略支持", async () => {
+  const { serverDefaults } = await import("../src/serverDefaults");
+  const { orgAllows } = await import("../src/org/libraryPolicy");
+  const { inferKind } = await import("../src/apilog");
+
+  routes.set("/v1/search", (_req, res) => {
+    json(res, {
+      query: "quantization",
+      mode: "pro",
+      results: [
+        { title: "Paper 1", url: "https://arxiv.org/abs/2611.00286", snippet: "<b>Post-training</b> &amp; outliers", published_at: "2026-10-30T00:00:00Z" },
+        { title: "Paper 2", url: "https://arxiv.org/abs/2610.40345", snippet: "Second snippet" },
+      ],
+    });
+  });
+  routes.set("/v1/search/public", (_req, res) => {
+    json(res, {
+      query: "public query",
+      mode: "pro",
+      results: [{ title: "Public Hit", url: "https://example.com/public", snippet: "Keyless snippet" }],
+    });
+  });
+  routes.set("/keenable-err/v1/search/public", (_req, res) => {
+    json(res, { error: "Invalid parameter", message: "\"query\" is required" }, 400);
+  });
+
+  // 有 Key（同时验证末尾带 /v1 不会拼成 /v1/v1/search）
+  const keyedCfg = configWith({ services: [svc("k1", "keenable", "Keenable", base + "/v1")] });
+  const keyedTool = tool(serverTools(keyedCfg), "search_web");
+  const outKeyed = await keyedTool.run!({ query: "quantization", count: 1 }, ctx(keyedCfg, { "service.k1": "keen_secret" }));
+  assert.equal(outKeyed.text, "[Keenable] 1. [Paper 1](https://arxiv.org/abs/2611.00286)\nPost-training & outliers");
+  const reqKeyed = lastTo("/v1/search");
+  assert.equal(reqKeyed.method, "POST");
+  assert.equal(reqKeyed.headers["x-api-key"], "keen_secret");
+  assert.equal(reqKeyed.headers["x-keenable-title"], undefined);
+  assert.deepEqual(JSON.parse(reqKeyed.body), { query: "quantization", max_results: 1, snippet_max_length: 800 });
+
+  // 免 Key：走 /v1/search/public 并带 X-Keenable-Title
+  const pubCfg = configWith({ services: [svc("k2", "keenable", "Keenable", base)] });
+  const pubTool = tool(serverTools(pubCfg), "search_web");
+  const outPub = await pubTool.run!({ query: "public query", count: 3 }, ctx(pubCfg));
+  assert.equal(outPub.text, "[Keenable] 1. [Public Hit](https://example.com/public)\nKeyless snippet");
+  const reqPub = lastTo("/v1/search/public");
+  assert.equal(reqPub.method, "POST");
+  assert.equal(reqPub.headers["x-api-key"], undefined);
+  assert.equal(reqPub.headers["x-keenable-title"], "Ardelva");
+  assert.deepEqual(JSON.parse(reqPub.body), { query: "public query", max_results: 3, snippet_max_length: 800 });
+
+  // 错误消息提取
+  const errCfg = configWith({ services: [svc("k3", "keenable", "Keenable", base + "/keenable-err")] });
+  await assert.rejects(tool(serverTools(errCfg), "search_web").run!({ query: "x" }, ctx(errCfg)), /HTTP 400："query" is required/);
+
+  // 服务器默认项（免 Key 与有 Key 均可）、组织策略与 API 日志分类
+  const keylessPlan = serverDefaults({ SERVER_DEFAULTS: JSON.stringify({ search: { kind: "keenable" } }) });
+  assert.equal(keylessPlan?.services[0]?.kind, "keenable");
+  assert.equal(keylessPlan?.keys.search, undefined);
+  const keyedPlan = serverDefaults({ SERVER_DEFAULTS: JSON.stringify({ search: { kind: "keenable" } }), SERVER_SEARCH_API_KEY: "keen_srv" });
+  assert.equal(keyedPlan?.keys.search, "keen_srv");
+  assert.equal(orgAllows({}, "services", svc("k1", "keenable", "Keenable")), true);
+  assert.equal(inferKind("api.keenable.ai", "/v1/search"), "search");
+  assert.equal(inferKind("api.keenable.ai", "/v1/search/public"), "search");
+  assert.equal(inferKind("api.keenable.ai", "/v1/fetch"), "extract");
+});
+
 // MARK: 网页
 
 test("htmlToText", () => {
