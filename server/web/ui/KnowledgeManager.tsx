@@ -139,6 +139,11 @@ export function KnowledgeManager({ org }: { org: string }) {
       <button className="btn ghost sm" disabled={busy} onClick={() => void load()}><RefreshCw size={14}/>{t("刷新")}</button>
     </div>
     <p className="hint">{t("校验检查已装版本的离线文件，未安装时检查可用版本。NASA 与 Azure 单独授权和维护。")}</p>
+    {job && <p role="status" className={job.state === "failed" ? "error-text" : "hint"}>
+      {formatTime(job.started)} · {label(job.action)} {job.packs.join(", ")} · {running ? t("处理中…") :
+        job.state === "done" ? t("已完成") : failure(job.reason)}
+    </p>}
+    {error && <p role="alert" className="error-text">{error}</p>}
     {!data && !error && <p role="status">{t("正在载入…")}</p>}
     {data?.credential && <KnowledgeCredentials value={data.credential} path={path} locked={locked}
       setBusy={setBusy} reload={load}/>}
@@ -178,12 +183,7 @@ export function KnowledgeManager({ org }: { org: string }) {
           </div>)}
         </>}
       </details>
-      {job && <p role="status" className={job.state === "failed" ? "error-text" : "hint"}>
-        {formatTime(job.started)} · {label(job.action)} {job.packs.join(", ")} · {running ? t("处理中…") :
-          job.state === "done" ? t("已完成") : failure(job.reason)}
-      </p>}
     </>}
-    {error && <p role="alert" className="error-text">{error}</p>}
     {packs.map(({ pack, items, allowed }) => {
       const installed = items.filter(s => s.current).length;
       const checked = ids.includes(pack);

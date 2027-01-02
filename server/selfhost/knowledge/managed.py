@@ -208,6 +208,10 @@ def stage_archives(root, targets, repository):
             if not available(name) and available("knowledge.tar.gz"):
                 name = "knowledge.tar.gz"
             pending.setdefault(name, set()).add(folder)
+    # A verified full archive already covers every pending folder.
+    # Extract it once, even when some individual packs are also cached.
+    if "knowledge.tar.gz" in pending:
+        pending = {"knowledge.tar.gz": set().union(*pending.values())}
     for name, folders in pending.items():
         if not available(name):
             if not repository:
