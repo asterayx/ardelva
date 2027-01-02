@@ -35,7 +35,7 @@ export function orgAllows(env: Policy, collection: string, item: object, managed
     case "openaiTranscription": case "openaiEmbedding": case "rerankAPI":
       return internal(env, base);
     case "appleSpeech": case "parallelSearch": case "parallelExtract":
-    case "tavily": case "brave": case "serper": case "exa": case "searxng":
+    case "keenable": case "tavily": case "brave": case "serper": case "exa": case "searxng":
     case "localExtract": case "jinaReader": case "firecrawl": case "tavilyExtract":
     case "appleMaps": case "amap": case "googleMaps":
     case "livekit": return true;

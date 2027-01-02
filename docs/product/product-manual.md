@@ -116,7 +116,7 @@
 
 | 类别 | 能力 |
 |---|---|
-| 搜索与网页 | 网页搜索（Tavily、Brave、Serper、Exa、SearXNG、Parallel 等，零配置有免费默认）；网页读取（HTML 转 Markdown、网页 PDF 解析、扫描页 OCR、分页读取） |
+| 搜索与网页 | 网页搜索（Keenable、Tavily、Brave、Serper、Exa、SearXNG、Parallel 等，零配置有免费默认）；网页读取（HTML 转 Markdown、网页 PDF 解析、扫描页 OCR、分页读取） |
 | 地图 | 高德或 Google 地图地点搜索、地理编码；Apple 地图在手机上执行 |
 | HTTP 与集成 | 任意 HTTP 请求（非 GET 需确认）；自定义 HTTP API 工具（模板 + 密钥替换）；**远程 MCP**（Streamable HTTP） |
 | 文件 | 读取附件（PDF/PPTX 按页、DOCX 按节、XLSX 按表和行列，扫描件 OCR）；生成 Word、Excel、PowerPoint、PDF、Markdown、HTML、CSV |

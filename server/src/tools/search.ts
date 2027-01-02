@@ -1,5 +1,5 @@
 import { parallelResults } from "./parallel";
-// search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
+// search_web：Parallel / Keenable / Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
 import { hasDefaultSearch, usesDefaultSearch } from "../defaults";
 import { withApiLabel } from "../apilog";
@@ -45,6 +45,14 @@ export async function webSearch(cfg: ServiceConfig, key: string, query: string, 
 
   // 官方接口地址固定；baseURL 填了 http(s) 地址时当作代理/自建地址使用（iOS 端忽略）
   switch (cfg.kind) {
+    case "keenable": {
+      const base = baseOf(cfg, "https://api.keenable.ai").replace(/\/v1$/i, "");
+      url = base + (key ? "/v1/search" : "/v1/search/public");
+      post({ query, max_results: n, snippet_max_length: 800 });
+      if (key) headers.set("X-API-Key", key);
+      else headers.set("X-Keenable-Title", "Ardelva");
+      break;
+    }
     case "tavily":
       url = baseOf(cfg, "https://api.tavily.com") + "/search";
       post({ query, max_results: n, include_answer: true });
@@ -101,6 +109,8 @@ export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: 
       title: str(x[title]), url: str(x[url]), snippet: htmlToText(str(x[snippet])),
     }));
   switch (kind) {
+    case "keenable":
+      return { hits: hits(obj.results, "snippet") };
     case "tavily":
       return { answer: str(obj.answer) || undefined, hits: hits(obj.results, "content") };
     case "brave":

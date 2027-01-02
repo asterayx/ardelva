@@ -385,6 +385,7 @@ export const settings: Record<string, string> = {
   "OpenAI 兼容转写接口": "OpenAI-compatible transcription API",
   "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等，录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。": "Services compatible with POST {Base URL}/audio/transcriptions: OpenAI, Groq, SiliconFlow, self-hosted Whisper, etc. Audio is uploaded after recording. Set the language to zh, en, etc., or leave blank to detect automatically. If the API key is blank, the key of the model provider with the same URL is used.",
   "录完后上传识别。语言填 zh、en 等，留空自动检测。": "Audio is uploaded after recording. Set the language to zh, en, etc., or leave blank to detect automatically.",
+  "专为 AI 代理设计的独立索引网页搜索，会返回正文片段。密钥可选。": "Independent-index web search built for AI agents, returning page snippets. API key optional.",
   "专为 AI 设计的搜索，会附带答案摘要。": "Search built for AI, includes an answer summary.",
   "独立索引的搜索引擎，有免费额度。": "Search engine with its own index and a free tier.",
   "Serper（Google 结果）": "Serper (Google results)",

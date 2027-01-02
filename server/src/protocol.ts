@@ -34,7 +34,7 @@ export interface Provider {
 export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts" | "rtc";
 export type ServiceKind =
   | "appleSpeech" | "openaiTranscription" | "deepgram"
-  | "parallelSearch" | "tavily" | "brave" | "serper" | "exa" | "searxng"
+  | "parallelSearch" | "keenable" | "tavily" | "brave" | "serper" | "exa" | "searxng"
   | "parallelExtract" | "localExtract" | "jinaReader" | "firecrawl" | "tavilyExtract"
   | "appleMaps" | "amap" | "googleMaps"
   | "openaiEmbedding" | "rerankAPI"
@@ -67,7 +67,7 @@ export interface ServiceConfig {
 
 export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   appleSpeech: "speech", openaiTranscription: "speech", deepgram: "speech",
-  parallelSearch: "search", tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
+  parallelSearch: "search", keenable: "search", tavily: "search", brave: "search", serper: "search", exa: "search", searxng: "search",
   parallelExtract: "extract", localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank",
