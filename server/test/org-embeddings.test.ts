@@ -1,7 +1,7 @@
 import test, {type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import { TEAM_DOCUMENT_VECTORS } from "../src/rag/budget";
-import { KnowledgeIndex } from "../src/org/knowledgeIndex";
+import { KnowledgeIndex, liveSpaceSearchStats } from "../src/org/knowledgeIndex";
 import { candidates } from "../src/org/knowledge";
 import { EmbeddingClient } from "../src/memory/retrieval";
 import { fakeSql } from "./memory-helpers";
@@ -226,3 +226,34 @@ test("组织库额度用尽时仅关键词可用，释放后重建补算",async 
   assert.equal(index.status().ready,1);
   assert.equal(calls.flat().length,1);
 });
+
+test("spaceStatus 按空间与权限裁剪索引就绪度与段落数", async t => {
+  const { index, sql, save } = harness(t);
+  sql.exec("INSERT INTO spaces VALUES('b','B',0)");
+  save("pub", "公开文档内容");
+  save("secret", "受限文档内容");
+  sql.exec("INSERT INTO space_items VALUES('other','b','note',1,'其他空间',0,'{}',1)");
+  sql.exec("INSERT INTO space_versions VALUES('other',1,'跨空间文档')");
+  await index.run();
+  const full = index.spaceStatus("a", [], true);
+  assert.equal(full.indexed, true);
+  assert.equal(full.vectorModel, true);
+  assert.equal(full.rerank, true);
+  assert.equal(full.eligible, 2);
+  assert.equal(full.ready, 2);
+  assert.equal(full.pending, 0);
+  assert.equal(full.failed, 0);
+  assert.equal(full.passages, 2);
+  const restricted = index.spaceStatus("a", ["secret"], false);
+  assert.equal(restricted.eligible, 1);
+  assert.equal(restricted.ready, 1);
+  assert.equal(restricted.passages, 1);
+  assert.equal(restricted.rerank, false);
+  const live = liveSpaceSearchStats(sql, "a", ["secret"], true);
+  assert.equal(live.indexed, false);
+  assert.equal(live.vectorModel, false);
+  assert.equal(live.rerank, true);
+  assert.equal(live.eligible, 1);
+  assert.equal(live.lexical, 1);
+});
+

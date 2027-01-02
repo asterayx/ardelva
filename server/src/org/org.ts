@@ -27,7 +27,7 @@ import {
 import { normalizeLiveKitUrls, resolveDeploymentRtcConfig, type ResolvedRtcConfig } from "../rtc/adapter";
 import { createRtcAdapter } from "../rtc/livekit";
 import { activeService as retrievalService } from "../memory/retrieval";
-import { KnowledgeIndex, indexGeneration, signatureFor } from "./knowledgeIndex";
+import { KnowledgeIndex, indexGeneration, liveSpaceSearchStats, signatureFor } from "./knowledgeIndex";
 import { ShardCoordinator } from "./shardCoordinator";
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
 import { BrandLogos } from "../brandlogo";
@@ -1958,7 +1958,7 @@ export class Org extends DurableObject<Env> {
         const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start"),
              overview:this.id===KNOWLEDGE_ID && url.searchParams.get("overview")==="1",
-             batch:url.searchParams.get("batch")==="1" && this.kv("knowledge.space")===seg[1]}
+             batch:url.searchParams.get("batch")==="1" && (this.id===KNOWLEDGE_ID || this.kv("knowledge.space")===seg[1])}
           : m === "GET" && seg.length === 2 && url.searchParams.get("sizes") === "1"
           ? { sizes: true }
           : m === "GET" && seg[2] === "detail" && url.searchParams.has("commentsBefore")
@@ -2066,6 +2066,17 @@ export class Org extends DurableObject<Env> {
         if (m === "GET" && seg.length===4 && seg[2] === "detail" && result && typeof result==="object") {
           const speech = activeService(this.asUserConfig(this.config()), "speech");
           return spaceJSON({...result, canDictate:!viewer && !readOnlyKnowledge && ((this.policies().teamPersonalApi==="on" && req.headers.has("x-personal-speech")) || speech?.kind==="openaiTranscription" || speech?.kind==="deepgram")});
+        }
+        const searchMode = url.searchParams.get("search");
+        const unchanged = !!(result && typeof result === "object" && (result as { unchanged?: boolean }).unchanged);
+        const wantSearch = args.overview === true || searchMode === "1" || (searchMode === "changed" && !unchanged);
+        if (m === "GET" && seg.length === 2 && args.page === true && !(Number(args.start) > 0) && wantSearch && result && typeof result === "object" && "items" in result) {
+          const rerank = !!retrievalService(this.asUserConfig(this.config()), "rerank");
+          const denied = this.spaces.hidden(actor, admin && !viewer && !readOnlyKnowledge, seg[1]);
+          const search = this.index
+            ? this.index.spaceStatus(seg[1], denied, rerank)
+            : liveSpaceSearchStats(this.sql, seg[1], denied, rerank);
+          return spaceJSON({ ...result, search });
         }
         if (result instanceof FileUpload)
           return spaceJSON(await this.spaceFiles.upload(result, file =>
