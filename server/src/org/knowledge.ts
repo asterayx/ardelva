@@ -329,8 +329,12 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
   const lexicalRanks=new Map(docs.map((_,i)=>i).filter(i=>scores[i]>0)
     .sort((a,b)=>scores[b]-scores[a]).map((i,j)=>[i,j+1]));
   const semanticRanks=new Map([...semantic].sort((a,b)=>b[1]-a[1]).map(([k],j)=>[k,j+1]));
-  const ordered=docs.map((d,i)=>({d,vector:semantic.get(key(d))??0,exact:exactHits(codes,texts[i]),
-    score:rrf(lexicalRanks.get(i),semanticRanks.get(key(d)))}))
+  const ordered=docs.map((d,i)=>{
+    const present=new Set(codes.length?identifiers(texts[i]):[]);
+    const matches=codes.filter(code=>present.has(code));
+    return {d,matches,vector:semantic.get(key(d))??0,exact:matches.length,
+      score:rrf(lexicalRanks.get(i),semanticRanks.get(key(d)))};
+  })
     .sort((a,b)=>b.exact-a.exact||b.score-a.score);
   let best=ordered.slice(0,16);
   if(rerank && best.length>1) {
@@ -338,13 +342,22 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       // A translated question may have no lexical overlap at all with the
       // answer. Cover the first ten strong vector hits within the existing
       // budget. Preserve exact IDs and fall back to original RRF on outage.
-      // A repeated brand or version can look like an ID and consume every
-      // slot. For a mixed question with a saturated single identifier, keep
-      // at least six literal hits, but let relevance decide the final order.
-      const saturated=codes.length===1 && question.trim()!==codes[0] &&
-        best.length===16 && best.every(x=>x.exact>0);
-      const priority=(x:typeof ordered[number])=>saturated?0:x.exact;
-      const pool=rerankPool(ordered,16,new Map(ordered.map(x=>[x,priority(x)])),10);
+      // Discount a common brand/version independently of other codes in
+      // the question. Repeated titles in one long document are not evidence
+      // of saturation. Bare, numeric and structured IDs keep their priority.
+      const common=new Set<string>();
+      if(codes.length && best.length===16 && new Set(best.map(x=>x.d.id)).size>=8){
+        for(const code of best[0].matches){
+          if(question.trim()!==code && /^[A-Za-z0-9]+$/.test(code) && /[A-Za-z]/.test(code)
+            && best.every(x=>x.matches.includes(code)))common.add(code);
+        }
+      }
+      const priorities=new Map(ordered.map(x=>[x,x.matches.filter(code=>!common.has(code)).length]));
+      const priority=(x:typeof ordered[number])=>priorities.get(x)!;
+      // Reconsider rare matches even if their original RRF rank was >16.
+      // Keep the original list intact for fallback on a reranker outage.
+      const candidates=common.size?[...ordered].sort((a,b)=>priority(b)-priority(a)):ordered;
+      const pool=rerankPool(candidates,16,priorities,10);
       let ranks=await early;
       verify(docs);
       check(!revoked,"知识或权限已更改，请重新提问",409);

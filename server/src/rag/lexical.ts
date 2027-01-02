@@ -37,7 +37,7 @@ export function rerankPool<T extends { vector: number }>(
   const pool = ordered.slice(0, size);
   if (ordered.length <= size) return pool;
   const semantic = new Set(ordered.filter(h => h.vector > 0.2)
-    .sort((a,b) => b.vector - a.vector).slice(0, Math.min(size, quota)));
+    .sort((a,b) => b.vector - a.vector).slice(0, Math.max(0, Math.min(size, quota))));
   const selected = new Set(pool);
   let slot = pool.length - 1;
   for (const h of semantic) {
