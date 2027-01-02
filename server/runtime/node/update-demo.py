@@ -66,7 +66,10 @@ def build(old, target, tag):
         require(output(*git, "rev-parse", "HEAD") == target, "demo 已变化，请重试")
         require(subprocess.call([*git, "merge-base", "--is-ancestor", old, target]) == 0,
                 "当前版本不在 demo 历史中，拒绝降级或覆盖分叉版本")
-        run(*git, "checkout", "--quiet", target, "--", "server")
+        # Checking out a pathspec in a partial clone fetches each missing blob
+        # separately. A sparse branch checkout batches the server files.
+        run(*git, "sparse-checkout", "set", "--cone", "server")
+        run(*git, "checkout", "--quiet", "demo")
         server = Path(tmp) / "server"
         run("docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
             "--mount", f"type=bind,src={server},dst=/src", "-w", "/src", "-e", "HOME=/tmp",
