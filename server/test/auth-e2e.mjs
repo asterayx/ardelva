@@ -188,6 +188,15 @@ async function main() {
     }
     assert.equal((await (await fetch(BASE + "/api/health")).json()).login, "oidc");
     log("worker up");
+    // 令牌端点重定向不能转发授权码、PKCE 校验值或客户端密钥。
+    redirectToken = true;
+    try {
+      const denied = new Browser();
+      assert.equal((await denied.login("/auth/login")).status, 400);
+      assert.ok(!denied.jar.ardelva_session);
+      assert.equal(followedTokenRedirect, false);
+    } finally { redirectToken = false; }
+
     if(demo){
       currentUser={...currentUser,sub:"old-owner"};
       return await (await import("./demo-sso.mjs")).testDemo(BASE,LEGACY,user=>{currentUser=user;},async (client="ios") => {
@@ -215,15 +224,6 @@ async function main() {
     assert.equal(me.userId, "lt-alice01");
     assert.equal(me.email, "alice@example.com");
     log("web login ok", me.userId);
-
-    // 令牌端点重定向不能转发授权码、PKCE 校验值或客户端密钥。
-    redirectToken = true;
-    try {
-      const denied = new Browser();
-      assert.equal((await denied.login("/auth/login")).status, 400);
-      assert.ok(!denied.jar.ardelva_session);
-      assert.equal(followedTokenRedirect, false);
-    } finally { redirectToken = false; }
 
     // 开放重定向被拦住
     for (const target of ["//other.example", "/\\other.example", "/a/..//other.example", "/\t/other.example"]) {
