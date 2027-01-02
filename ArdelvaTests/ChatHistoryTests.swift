@@ -76,6 +76,30 @@ final class ChatHistoryTests: XCTestCase {
         XCTAssertTrue(ChatViewport(height: 1200, visibleHeight: 500, bottom: 1000).resized(from: bottom))
     }
 
+    func testShortConversationDoesNotScrollToBottom() {
+        var history = ChatHistory()
+        let messages = rows(2)
+        // 尚未完成首次布局时不主动滚到底部
+        XCTAssertFalse(history.shouldScrollToBottom(in: nil))
+        // 新窗口里折叠思考/工具调用不足一屏：既不因几何变化滚，也不因新消息 id 变化滚
+        let short = ChatViewport(height: 220, visibleHeight: 720, bottom: 720)
+        XCTAssertFalse(short.overflows)
+        XCTAssertFalse(history.update(short, from: nil, messages: messages))
+        XCTAssertFalse(history.shouldScrollToBottom(in: short))
+        let exact = ChatViewport(height: 720, visibleHeight: 720, bottom: 720)
+        XCTAssertFalse(exact.overflows)
+        XCTAssertFalse(history.update(exact, from: short, messages: messages))
+        XCTAssertFalse(history.shouldScrollToBottom(in: exact))
+        // 内容超过一屏后开始跟随到底部
+        let tall = ChatViewport(height: 900, visibleHeight: 720, bottom: 720)
+        XCTAssertTrue(tall.overflows)
+        XCTAssertTrue(history.update(tall, from: exact, messages: messages))
+        XCTAssertTrue(history.shouldScrollToBottom(in: tall))
+        // 用户向上翻阅后暂停跟随
+        history.pause(in: messages)
+        XCTAssertFalse(history.shouldScrollToBottom(in: tall))
+    }
+
     /// #9：只有不带修饰键、输入法没在选词时的回车才发送
     func testReturnKeyAction() {
         XCTAssertEqual(ChatReturnKey.action(shift: false, option: false, command: false, control: false, composing: false), .send)
