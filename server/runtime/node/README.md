@@ -152,7 +152,7 @@ docker compose up -d --pull never --wait
 
 原生分析回归使用 `TEAM_HOST=vps npm run test:analytics`。设 `ANALYTICS_BROWSER=1` 包含 Chromium 验证，`TEAM_HOST=vps npm run test:analytics-load` 另测 120 万行。直接在宿主机运行需 Python 3.11+、SQLite 3.37+。构建应用镜像后，可设置 ARDELVA_IMAGE 并执行 `node runtime/node/test/analytics-container.mjs` 验证导入、发布、备份和独立卷恢复。该专项只启动 app，使用临时项目和回环端口，可附加 RETAIL_ZIP 和 RETAIL_REFERENCE 验证 UCI 数据。完整安装包和工具容器仍由发行流程验证。
 
-只有创建 vps-v主版本.次版本.修订号 形式的数字版本标签才会启动 vps-release.yml。两种架构分别验证原生 API、镜像、离线安装、重装和恢复，产物在 Actions 中下载。交付前确认整个工作流通过。常规 CI 和 CF 部署保持原有入口。
+使用 demo 分支的同一提交构建两端。vps-release.yml 在相关 PR 上测试，只在创建 vps-v主版本.次版本.修订号 形式的数字版本标签时上传离线包。两种架构分别验证原生 API、镜像、离线安装、重装和恢复，产物在 Actions 中下载。交付前确认整个工作流通过。常规 CI 和 CF 部署保持原有入口。
 
 ### 服务器默认服务
 

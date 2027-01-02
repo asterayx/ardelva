@@ -2,10 +2,14 @@
 
 设计基线为 `demo@87bb3ef9`。本文按客户独立安装设计，范围包括现有 Cloudflare Workers 和新增的 Linux VPS 上 Node.js + Docker。已实现单机新装版，见 [VPS 安装、备份与恢复](../../server/runtime/node/README.md)。以下工作量、性能目标和风险是最初的设计评估，不能当作已经完成的性能验证或正式发布记录。
 
-## 首版实现与发布边界
+## 统一主线与发布边界
+
+从 `demo` 的同一个提交构建两种运行时。迁移以 `c92c8479` 为基线，移入 `09fb4adb` 中的 Node 实现，保留演示站的知识库阅读更新。历史 `vps` 分支保留用于回退。无需迁移现有用户数据或在 Worker 中配置 VPS 凭据。
+
+登录后的 `/api/me` 返回 `runtime` 和当前账号的 `capabilities`，沿用原有 `serverAdmin` 字段兼容旧客户端。只传能力标记，不传 Socket 地址或网关凭据。可选的服务管理界面按需加载。管理接口独立校验会话和账号，知识库操作还要检查组织权限。离线缓存不授予管理权限。
 
 - 现有 CF Worker 入口仍导出原对象类。两端直接使用相同的网关和业务类，构建时仅替换 `platform/objects`、`platform/network` 两个模块。Node 24 使用本机 SQLite、文件系统和 WebSocket，镜像不需要 workerd 或 Docker socket。
-- `server.yml` 和 `demo.yml` 不调用 VPS 作业。只有创建形如 `vps-v1.2.3` 的新标签才触发 [vps-release.yml](../../.github/workflows/vps-release.yml)，在 amd64 和 arm64 原生 runner 上分别构建、测试和生成离线包。该流程不需要 CF 凭据，不会推送镜像。原有 `selfhost.yml` 供旧 workerd 版手动回归。
+- `server.yml` 和 `demo.yml` 不调用 VPS 作业。公共路径和运行时 PR 通过 [vps-release.yml](../../.github/workflows/vps-release.yml)，在 amd64 和 arm64 原生 runner 上分别构建、测试和试装离线包。仅创建形如 `vps-v1.2.3` 的新标签时上传安装包。该流程不需要 CF 凭据，不会推送镜像。原有 `selfhost.yml` 供旧 workerd 版手动回归。
 - 已实现单写锁、对象地址持久化、SQLite 嵌套事务、重启后闹钟恢复、附件替换、密钥核对和停机备份。备份包含明文配置，须由用户加密保管。进程内 waitUntil 不保证跨崩溃重放。参见[单机基准测试及瓶颈分析](../../server/runtime/node/bench/README.md)。
 - Node 默认采用应用和常驻工具双容器，按会话分配 Linux UID，串行切换私有工作区。仅动态沙箱扩展的 broker 挂载 Docker socket。CF 仍使用原有 Sandbox Durable Object。
 - 不包含存量数据迁移、多副本或商业服务。下面的镜像签名、故障补扫、监控和长期压测属于后续发布加固。
