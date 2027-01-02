@@ -22,8 +22,40 @@ import { AuthorizedTable,TeamEngine } from "./teamEngine";
 // 空间数据只在所属 Org 内访问。调用前已检查当前组织成员身份，写入和空间授权在同一事务中完成。
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
-import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item } from "./spaceTypes";
+import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item, type SpaceOverview } from "./spaceTypes";
 import { backfillTextSearchStatus, buildTextQuery, initTextSearch, sqlSubstringSuperset, syncSpaceItemTextSearch, textSearchTable } from "../rag/textSearch";
+import catalog from "./knowledgeCatalog.json";
+
+const catalogByFolder = new Map(catalog.categories.map((c) => [(c.id + ". " + c.name).toLowerCase(), c]));
+const sourceCategory = new Map(catalog.sources.map((s) => [s.id, s.category]));
+
+const topicCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+function summarizeMarkdown(text: string, max = 180): string {
+  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const parts: string[] = [];
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) { if (parts.length) break; continue; }
+    if (/^(#{1,6}\s|[-*_]{3,}$|\||```|>\s*\[!|-\s*\[\[)/.test(line)) continue;
+    const clean = line
+      .replace(/^[-*+]\s+/, "")
+      .replace(/^\d+\.\s+/, "")
+      .replace(/^>\s*/, "")
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+      .replace(/\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/[*_~]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) continue;
+    parts.push(clean);
+    if (parts.join(" ").length >= max) break;
+  }
+  const joined = parts.join(" ").trim();
+  return joined.length > max ? joined.slice(0, max - 1).trimEnd() + "…" : joined;
+}
 
 type SpaceRow = { id: string; name: string; owner: string; archived: number; version: number };
 type ItemRow = {
@@ -1008,15 +1040,90 @@ export class Spaces {
       const paged = b.page === true;
       const start = Math.max(0, Math.trunc(Number(b.start) || 0));
       if(op==="index")return {...folderIndex(db,space,denied,start),itemCursor};
-      // The curated landing page only needs visible totals and eight recent documents.
+      // The curated landing page only needs visible totals, top-level topics, root summary and recent items.
       // Do not read bodies for attachment grouping, or expose deleted/restricted items in totals.
       const visible = `space=? AND deleted=0 AND title NOT GLOB '模板/*' AND title NOT GLOB '技能/*'
         AND id NOT IN (SELECT value FROM json_each(?))`;
       const visibility = [space, JSON.stringify(denied)];
-      const overview = paged && b.overview === true ? db.exec<{notes:number;tables:number;files:number}>(
-        `SELECT count(*) FILTER (WHERE kind NOT IN ('file','table')) AS notes,
-          count(*) FILTER (WHERE kind='table') AS tables, count(*) FILTER (WHERE kind='file') AS files
-          FROM space_items WHERE ${visible}`, ...visibility).one() : undefined;
+      let overview: SpaceOverview | undefined;
+      if (paged && b.overview === true) {
+        const since30d = now - 30 * 86400_000;
+        const counts = db.exec<{ notes: number; tables: number; files: number; recent30d: number; updated: number | null }>(
+          `SELECT count(*) FILTER (WHERE kind NOT IN ('file','table')) AS notes,
+            count(*) FILTER (WHERE kind='table') AS tables, count(*) FILTER (WHERE kind='file') AS files,
+            count(*) FILTER (WHERE modified>=?) AS recent30d, max(modified) AS updated
+            FROM space_items WHERE ${visible}`,
+          since30d, ...visibility,
+        ).one();
+        const topicRows = db.exec<{ name: string; count: number; updated: number; readmeId: string | null }>(
+          `SELECT substr(title, 1, instr(title, '/') - 1) AS name,
+            count(*) AS count, max(modified) AS updated,
+            min(CASE WHEN lower(substr(title, instr(title, '/') + 1)) = 'readme.md' THEN id END) AS readmeId
+            FROM space_items WHERE ${visible} AND instr(title, '/') > 0
+            GROUP BY name`,
+          ...visibility,
+        ).toArray();
+        const installedByCategory = new Map<string, number>();
+        if (db.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_assets'").toArray().length) {
+          for (const row of db.exec<{ source: string }>(
+            `SELECT DISTINCT a.source FROM knowledge_assets a
+              JOIN knowledge_releases r ON r.source=a.source AND r.enabled=1
+              JOIN space_items i ON i.id=a.item AND i.rev=a.rev AND i.space=? AND i.deleted=0
+              WHERE a.active=1 AND i.id NOT IN (SELECT value FROM json_each(?))`,
+            ...visibility,
+          ).toArray()) {
+            const cat = sourceCategory.get(row.source);
+            if (cat) installedByCategory.set(cat, (installedByCategory.get(cat) ?? 0) + 1);
+          }
+        }
+        const topics = topicRows
+          .sort((a, b) => topicCollator.compare(a.name, b.name))
+          .map((row) => {
+            const cat = catalogByFolder.get(row.name.toLowerCase());
+            const sources = cat ? installedByCategory.get(cat.id) ?? 0 : 0;
+            return {
+              name: row.name,
+              ...(cat ? { zh: cat.zh, example: cat.prompts[0] } : {}),
+              ...(sources > 0 ? { sources } : {}),
+              count: row.count,
+              updated: row.updated,
+              ...(row.readmeId ? { readmeId: row.readmeId } : {}),
+            };
+          });
+        const homeCandidates = db.exec<{ id: string; title: string; rev: number }>(
+          `SELECT id, title, rev FROM space_items WHERE ${visible} AND kind='note'
+            AND (coalesce(json_extract(extra,'$.home'),0)=1 OR lower(title)='readme.md'
+              OR title=? || ' 使用指南' OR lower(title)=lower(? || '.md'))
+            ORDER BY CASE
+              WHEN coalesce(json_extract(extra,'$.home'),0)=1 THEN 0
+              WHEN lower(title)='readme.md' THEN 1
+              WHEN title=? || ' 使用指南' THEN 2
+              ELSE 3 END, modified DESC LIMIT 4`,
+          ...visibility, s.name, s.name, s.name,
+        ).toArray();
+        let home: SpaceOverview["home"];
+        for (const candidate of homeCandidates) {
+          const row = db.exec<{ text: string }>("SELECT text FROM space_versions WHERE item=? AND rev=?", candidate.id, candidate.rev).toArray()[0];
+          const summary = row?.text ? summarizeMarkdown(row.text) : "";
+          if (summary) {
+            home = { id: candidate.id, title: candidate.title, summary };
+            break;
+          }
+        }
+        if (!home && homeCandidates[0]) {
+          home = { id: homeCandidates[0].id, title: homeCandidates[0].title, summary: "" };
+        }
+        const recentItems = db.exec<ItemRow>(
+          `SELECT ${itemCols} FROM space_items WHERE ${visible}
+            AND coalesce(json_extract(extra,'$.home'),0)=0
+            AND lower(title)<>'readme.md'
+            AND lower(title) NOT LIKE '%/readme.md'
+            AND lower(title)<>lower(? || '.md')
+            ORDER BY modified DESC, id LIMIT 6`,
+          ...visibility, s.name,
+        ).toArray().map(meta);
+        overview = { ...counts, topics, ...(home ? { home } : {}), recentItems };
+      }
       const limit = b.batch === true ? 1000 : 100;
       const unchanged = !overview && paged && start === 0 && b.since === itemCursor;
       const items = overview ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE ${visible}

@@ -170,6 +170,37 @@ export interface SpaceData extends Space {
   pending: Member[];
   notices: { seq: number; author: string; item: string; created: number; seen: number; action: string }[];
 }
+export interface SpaceTopic {
+  name: string;
+  zh?: string;
+  example?: string;
+  sources?: number;
+  count: number;
+  updated: number;
+  readmeId?: string;
+}
+export interface SpaceSearchStats {
+  eligible: number;
+  ready: number;
+  pending: number;
+  failed: number;
+  lexical: number;
+  passages: number;
+  vectorModel: boolean;
+  rerank: boolean;
+  indexed: boolean;
+  running?: boolean;
+}
+export interface SpaceOverview {
+  notes: number;
+  tables: number;
+  files: number;
+  recent30d: number;
+  updated: number | null;
+  topics: SpaceTopic[];
+  home?: { id: string; title: string; summary: string };
+  recentItems: Item[];
+}
 export interface Activity {
   target: string;
   column?: string;
