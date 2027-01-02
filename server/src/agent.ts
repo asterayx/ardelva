@@ -66,7 +66,7 @@ import {
 } from "./push";
 import { completeText, LLMError } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
-import { runStats, summarySince } from "./runStats";
+import { runStats, statsFrom, STATS_FROM_KEY, summarySince } from "./runStats";
 import { statsPeriod } from "./calendar/time";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, isTestSession, type Profile } from "./sessions";
@@ -1763,7 +1763,7 @@ export class UserAgent extends DurableObject<Env> {
     const { dates, since } = statsPeriod(n, tz);
     const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
     const byDay = new Map(dates.map((d) => [d, { date: d, runs: 0, totalMs: 0 }]));
-    const calls = this.apiLog.list({ since, kind: "sandbox", limit: 10000 })
+    const calls = this.apiLog.list({ since: Math.max(since, statsFrom(this.store)), kind: "sandbox", limit: 10000 })
       .filter((c) => byDay.has(keyOf(c.ts)));
     let totalMs = 0, maxMs = 0, errors = 0, cold = 0, coldMs = 0;
     for (const c of calls) {
@@ -3218,11 +3218,17 @@ export class UserAgent extends DurableObject<Env> {
       return l ? json(l) : fail("运行记录不存在", 404);
     }
 
-    if (path === "/stats" && m === "GET") return json(runStats(this.store, Number(url.searchParams.get("days")) || 7, this.timeZone()));
+    if (path === "/stats" && m === "GET") return json(runStats(this.store, Number(url.searchParams.get("days")) || 7, this.timeZone(), statsFrom(this.store)));
+    // 从现在重新统计（方便观察一段时间内的情况）；{ clear: true } 恢复成统计全部。记录本身不动
+    if (path === "/stats/reset" && m === "POST") {
+      const b = await req.json<{ clear?: boolean }>().catch(() => ({} as { clear?: boolean }));
+      if (b?.clear) this.store.deleteKV(STATS_FROM_KEY); else this.store.setKV(STATS_FROM_KEY, String(Date.now()));
+      return json({ from: statsFrom(this.store) });
+    }
     if (path === "/sandbox-stats" && m === "GET") return json(this.sandboxStats(Number(url.searchParams.get("days")) || 7));
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
-      const since = summarySince(url.searchParams, this.timeZone());
+      const since = summarySince(url.searchParams, this.timeZone(), statsFrom(this.store));
       const items = this.apiLog.summary(since);
       return json(url.searchParams.has("period") ? { since, items } : items);
     }
