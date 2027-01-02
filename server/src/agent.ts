@@ -1240,7 +1240,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private isServerAdmin(sid: string) {
-    return sid === "legacy" && !!this.env.SERVER_ADMIN && !this.demoVisitor && this.canProbeDefaults();
+    return sid === "legacy" && !!this.env.SERVER_ADMIN && this.deploymentAdmin();
   }
 
   // Called by the single-writer VPS host after committing a deployment change.
@@ -1252,9 +1252,17 @@ export class UserAgent extends DurableObject<Env> {
     this.configChanged();
   }
 
-  private canProbeDefaults() {
-    return !!this.plan && !!this.userId && !restricted(this.store.overlay()) &&
+  // Organization policies constrain personal credentials, never instance administration.
+  private deploymentAdmin() {
+    return !this.demoVisitor && !!this.userId &&
       (this.env.SERVER_DEFAULT_ADMINS ?? "").split(",").some(id=>id.trim()===this.userId);
+  }
+
+  // Static OIDC deployments have no server control plane. Only the explicit
+  // deployment allowlist may manage defaults, never a test/demo session.
+  private defaultsAdmin(sid: string) {
+    if (this.env.SERVER_ADMIN) return this.isServerAdmin(sid);
+    return this.env.DEMO_SSO !== "on" && this.deploymentAdmin() && !isTestSession(sid);
   }
 
   /// 密钥只能写：给出的键覆盖，空字符串删除
@@ -1835,6 +1843,17 @@ export class UserAgent extends DurableObject<Env> {
         if (this.sessions.isExpired(sid)) this.revokeSession(sid);
         return fail("登录已失效，请重新登录", 401);
       }
+      // Do not let anonymous requests or invalid sessions occupy VPS queue slots.
+      if (this.env.ADMIT_QUESTION && req.method==="POST" &&
+          /^\/api\/o\/[^/]+\/spaces\/[^/]+\/knowledge\/[^/]+\/?$/.test(url.pathname)) {
+        if (!await this.env.ADMIT_QUESTION(req.signal))
+          return Response.json({error:"知识问答繁忙，请稍后重试"},{status:503,headers:{"Retry-After":"1"}});
+        req.signal.throwIfAborted();
+        // A session or account can be revoked while queued.
+        if (sid!=="legacy" && !await this.sessions.verify(sid,req.headers.get("x-session-secret")??""))
+          return fail("登录已失效，请重新登录",401);
+        if (this.env.SERVER_ADMIN?.blocked(this.userId,sid==="legacy")) return fail("无权限",403);
+      }
       verified = true;
       this.confirmAccount();
       maintain();
@@ -2388,12 +2407,19 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   /// GET /api/config 的返回：配置（含组织管理的只读条目）、版本号、已保存的密钥名、组织信息
-  private configState() {
+  private configState(sid: string) {
+    const admin = this.defaultsAdmin(sid);
     const o = this.store.overlay();
     return {
       localAI: restricted(o) ? undefined : localAI(this.env),
-      deployment: !this.plan || restricted(o) ? undefined :
-        {locked:this.plan.locked,freeSearch:this.plan.free,canTest:this.canProbeDefaults(),canEdit:!!this.env.DEFAULT_CONTROL && this.canProbeDefaults()},
+      deployment: !this.plan || (restricted(o) && !admin) ? undefined :
+        {locked:this.plan.locked,freeSearch:this.plan.free,canTest:admin,canEdit:!!this.env.DEFAULT_CONTROL && admin,
+          // The personal view omits defaults under managed-only policies.
+          // Return only display fields, never the deployment plan or keys.
+          summary:this.env.DEFAULT_CONTROL && admin ? Object.fromEntries([
+            ...(this.plan.provider?[["chat",{name:this.plan.provider.name}]]:[]),
+            ...this.plan.services.map(s=>[serviceCategory[s.kind],{name:s.name,kind:s.kind}])
+          ]) : undefined},
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
       orgImportable: restricted(o) ? [] : (["providers","services","mcpServers"] as const).flatMap(coll =>
         this.store.personalConfig()[coll].filter(item => !("serverDefault" in item && item.serverDefault) && orgAllows(this.env,coll,item,managedServices(this.env))).map(item=>coll+":"+item.id)),
@@ -2432,7 +2458,7 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       const pushReady = anyPushConfigured(this.pushConfig());
-      const access = capabilities(this.env, runtime, this.isServerAdmin(sid));
+      const access = capabilities(this.env, runtime, this.isServerAdmin(sid), this.defaultsAdmin(sid));
       return json({ userId: this.userId, runtime, capabilities: access,
         ...(access.serverAdmin ? {serverAdmin:true} : {}),
         ...(this.localLibrary?{personalStorage:"local"}:this.env.PERSONAL_STORAGE==="sync"?{personalStorage:"sync"}:{}), sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null, pushConfigured: pushReady });
@@ -2803,7 +2829,7 @@ export class UserAgent extends DurableObject<Env> {
         {headers:{"cache-control":"private, no-store"}});
     }
     if (path === "/config") {
-      if (m === "GET") return json(this.configState());
+      if (m === "GET") return json(this.configState(sid));
       if (m === "PUT") {
         // 旧版 iOS：整份覆盖。新客户端用 POST /config/ops
         const body = await req.json<{ config?: UserConfig; secrets?: Record<string, string> }>();
@@ -2880,12 +2906,12 @@ export class UserAgent extends DurableObject<Env> {
       } catch { return fail("服务测试失败",502); }
     }
     if (path.startsWith("/config/defaults/")) {
-      if (!this.env.DEFAULT_CONTROL || !this.canProbeDefaults() || this.demoVisitor || isTestSession(sid))
+      if (!this.env.DEFAULT_CONTROL || !this.defaultsAdmin(sid))
         return fail("无权限",403);
       return this.env.DEFAULT_CONTROL(req,path.slice("/config/defaults/".length));
     }
     if (path.startsWith("/config/test-default/") && m === "POST") {
-      if (!this.plan || !this.canProbeDefaults()) return fail("无权限",403);
+      if (!this.plan || !this.defaultsAdmin(sid)) return fail("无权限",403);
       return probeDefault(this.plan, path.slice("/config/test-default/".length), req);
     }
     if (path === "/config/local-models" && m === "GET") {
@@ -2922,7 +2948,7 @@ export class UserAgent extends DurableObject<Env> {
       await this.saveSecrets(body.secrets);
       const rev = this.configChanged();
       // 以保存后的为准：预置的搜索 MCP 被删除或改了地址时，setConfig 已经纠正回来
-      return json({ ...this.configState(), rev });
+      return json({ ...this.configState(sid), rev });
     }
 
     if (path === "/conversation-search" && m === "POST") {
@@ -3460,6 +3486,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private acceptSocket(req: Request, sid: string): Response {
+    if(this.env.SERVER_ADMIN?.blocked(this.userId,sid==="legacy"))return fail("无权限",403);
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = socketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";

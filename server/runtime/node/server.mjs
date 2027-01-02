@@ -21,6 +21,7 @@ import { Directory } from "../../src/org/directory.ts";
 import { OrgHub } from "../../src/im/hub.ts";
 import { ImRoom } from "../../src/im/room.ts";
 import { analyticsBinding } from "../../selfhost/analytics/binding.mjs";
+import { knowledgeQueue } from "./knowledge-queue.mjs";
 import { createHost } from "./host.mjs";
 import { accepted, forward } from "./objects.mjs";
 import { installNetwork } from "./network.mjs";
@@ -113,6 +114,7 @@ if (plan && env.AUTH_TOKENS && env.SERVER_DEFAULT_ADMINS && env.DEMO_SSO!=="on")
   env.SERVER_ADMIN = await createServerAdmin(env,host.defaults);
 if (plan) env.DEFAULT_CONTROL = await defaultControl(env,host.defaults);
 const ws = new WebSocketServer({noServer:true,maxPayload:8*1024*1024});
+env.ADMIT_QUESTION=knowledgeQueue();
 async function route(req,signal) {
   let url,path;
   try {
@@ -160,6 +162,7 @@ async function route(req,signal) {
 // gateway as the web request. Never relax the Node outbound network guard.
 const managerModule = analytics ? await import(new URL("./knowledge/manager.mjs", import.meta.url)) : null;
 let manage;
+const activeRequests=new Set();
 const server = http.createServer(async(req,res)=>{
   const managerPath = managerModule && /^\/api\/o\/(o-[a-z0-9]{20})\/knowledge\/manager$/.exec(req.url);
   if (managerPath && !Object.keys(req.headers).some(k => k.startsWith("mf-"))) {
@@ -171,7 +174,8 @@ const server = http.createServer(async(req,res)=>{
     return manage(req, res, managerPath[1]);
   }
   const abort = new AbortController();
-  res.once("close",()=>{if (!res.writableFinished) abort.abort();});
+  activeRequests.add(abort);
+  res.once("close",()=>{activeRequests.delete(abort);if (!res.writableFinished) abort.abort();});
   try {
     const result = await route(req,abort.signal);
     res.statusCode=result.status;
@@ -216,7 +220,17 @@ async function shutdown() {
   analytics?.stop();
   setTimeout(()=>process.exit(1),25000).unref();
   for(const socket of ws.clients) socket.close(1001,"Shutting down");
-  await new Promise(done=>server.close(done));
+  const drained=new Promise(done=>server.close(done));
+  server.closeIdleConnections();
+  // Give short writes time to complete. Interrupt long-lived responses
+  // before the hard stop so host.close can checkpoint the databases.
+  const drain=setTimeout(()=>{
+    for(const request of activeRequests)request.abort();
+    server.closeAllConnections();
+    for(const socket of ws.clients)socket.terminate();
+  },5000).unref();
+  await drained;
+  clearTimeout(drain);
   await host.close();
   process.exit(0);
 }

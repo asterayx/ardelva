@@ -171,10 +171,23 @@ const inRowOrder = `FROM team_passages p CROSS JOIN space_items i ON i.id=p.id A
 export type SemanticProvider=(args:{query:Float32Array;rooms:string[];denied:string[];signature:string;
   signal:AbortSignal;generation:number})=>Promise<{hits:{rowid:number;score:number}[];exact:boolean}|null>;
 
+// The Node storage adapter binds the database path. The worker sees only
+// vectors and IDs and returns row references for the usual Org ACL recheck.
+type LocalVectors=(args:Parameters<SemanticProvider>[0] & {stamp:string;source:string})=>ReturnType<SemanticProvider>;
+const localSource=`SELECT p.rowid,i.id,i.space,
+      CASE WHEN p.signature=? THEN p.vector END vector
+      FROM team_passages p CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev
+      CROSS JOIN spaces s ON s.id=i.space
+      WHERE p.rowid % ? = ? AND p.dense=1 AND s.archived=0 AND ${eligible} AND ${automatic} ORDER BY p.rowid`;
+
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
     read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
     complete:boolean, signal:AbortSignal, vectorLimit=8192, provider?:SemanticProvider) {
-  const generation=provider?indexGeneration(db):0;
+  // A complete small scope already fits in the local scan. Avoid building an
+  // organization-wide index for it. Explicit shard providers remain intact.
+  const local=!complete && !provider ? (db as SqlStorage & {localVectors?:LocalVectors}).localVectors : undefined;
+  // Advance expired fact boundaries before consulting either snapshot cache.
+  const generation=provider || local ? indexGeneration(db) : 0;
   let approximate=false;
   let revoked=false;
   const verify=(batch:Passage[])=>{
@@ -213,7 +226,7 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       const scanLimit=Number.isSafeInteger(vectorLimit) && vectorLimit>0 ? Math.min(500000,vectorLimit) : 8192;
       // A bounded presence probe avoids an O(corpus) scan just to report
       // missing vectors. The actual authorized scan checks every visited row.
-      const metadata=provider?scopeMetadata(db,scope):undefined;
+      const metadata=provider || local ?scopeMetadata(db,scope):undefined;
       const cached=metadata?.availability;
       const availability=cached?.signature===signature&&cached.complete===complete?cached.status:db.exec<Availability>(`SELECT max(ok) ready,min(ok)=0 missing
         FROM (SELECT p.signature IS ? AND p.vector IS NOT NULL ok
@@ -253,11 +266,23 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
         // A completed shard request may only contribute references. Reauthorize
         // every reference in the current Org before hydrating any source text.
         let provided=false;
-        if(provider) {
+        if(provider || local) {
           verify(docs);
           revoked=true; // A rejected authorization or RPC must never become a successful degraded response.
-          const batch=await provider({query:q,rooms:[...rooms],denied:[...denied],signature,signal,generation});
+          const args={query:q,rooms:[...rooms],denied:[...denied],signature,signal,generation};
+          const stamp=local ? metadataStamp(db) : undefined;
+          let batch=provider ? await provider(args) : local && stamp ? await local({...args,stamp,source:localSource}) : null;
           verify(docs);
+          // Check in the same synchronous turn as hydration. A new snapshot
+          // can reuse rowids, so discard even still-authorized stale scores.
+          if(local && batch && metadataStamp(db)!==stamp){
+            const count=db.exec<{n:number}>(`SELECT count(*) n FROM json_each(?) r
+              CROSS JOIN team_passages p ON p.rowid=json_extract(r.value,'$.rowid')
+              CROSS JOIN space_items i ON i.id=p.id AND i.rev=p.rev CROSS JOIN spaces s ON s.id=i.space
+              WHERE ${sharedScope}`,JSON.stringify(batch.hits),...scope).one();
+            check(count.n===batch.hits.length,"分区候选已失效",409);
+            batch=null;
+          }
           revoked=false;
           if(batch!==null){
             revoked=true; // malformed or unauthorized data must not be treated as provider downtime
@@ -277,7 +302,10 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
             for(const row of rows) accept(row,row.score);
           }
         }
-        if(provided) {
+        // A busy or rebuilding local pool must not fan out into synchronous
+        // 8192-row scans. Score only the authorized lexical shortlist.
+        if(local && !provided) partial=true;
+        if(provided || local) {
           // Lexical hits need scores even when they missed semantic TopK.
           const refs=docs.filter(d=>!semantic.has(key(d))).map(({id,part})=>[id,part]);
           for(const row of db.exec<Row>(`SELECT p.id,p.part,p.vector FROM json_each(?) r
@@ -356,7 +384,7 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       const priority=(x:typeof ordered[number])=>priorities.get(x)!;
       // Reconsider rare matches even if their original RRF rank was >16.
       // Keep the original list intact for fallback on a reranker outage.
-      const candidates=common.size?[...ordered].sort((a,b)=>priority(b)-priority(a)):ordered;
+      const candidates=common.size?[...ordered].sort((a,b)=>priority(b)-priority(a)||b.score-a.score):ordered;
       const pool=rerankPool(candidates,16,priorities,10);
       let ranks=await early;
       verify(docs);

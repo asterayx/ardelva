@@ -205,7 +205,7 @@ export async function createServerAdmin(env:Env,db:Catalog) {
     get revision(){return settings.revision;},
     get label(){return settings.enabled ? settings.login?.label : undefined;},
     blocked(id:string,legacy:boolean){
-      return settings.blocked.includes(id) || (legacy && !settings.tokensEnabled && !admins.includes(id));
+      return settings.blocked.includes(id) || (legacy && ((!settings.tokensEnabled && !admins.includes(id)) || settings.tokens.some(token=>token.id===id&&!token.digest)));
     },
     allowed(id:string){
       return settings.enabled && !settings.blocked.includes(id) && (!!settings.login?.register || db.users(id).length>0);

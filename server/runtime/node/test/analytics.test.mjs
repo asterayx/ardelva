@@ -17,8 +17,11 @@ test("VPS backup verifier follows the native catalog and fails closed on missing
     { encoding: "utf8", stdio: "pipe" }).trim();
   const verify = () => execFileSync(process.execPath, ["dist/vps/verify-volume.mjs", state], { encoding: "utf8", stdio: "pipe" }).trim();
   const catalog = new DatabaseSync(join(state, "catalog.db"));
-  catalog.exec("CREATE TABLE objects(id TEXT,kind TEXT)");
+  catalog.exec("CREATE TABLE objects(id TEXT,kind TEXT); CREATE TABLE blobs(file TEXT,size INTEGER)");
   catalog.prepare("INSERT INTO objects VALUES(?, 'ORG')").run(key);
+  catalog.prepare("INSERT INTO blobs VALUES(?,5)").run("1".repeat(48));
+  assert.throws(verify,/Missing or truncated attachment/);
+  catalog.exec("DELETE FROM blobs");
   catalog.close();
   assert.throws(verify, /unable to open database/);
   const db = new DatabaseSync(path);

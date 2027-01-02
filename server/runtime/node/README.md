@@ -195,6 +195,8 @@ LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":
 
 ### 服务器管理和双登录
 
+纯 OIDC 旧部署（没有 AUTH_TOKENS）可以用 SERVER_DEFAULT_ADMINS 中列出的准确用户 ID 登录，进入「设置 → 服务器管理 → 默认模型与服务」测试和保存服务。该权限不授予身份认证、用户管理或监控权限。启用服务器管理的双登录部署仍须使用安装管理员令牌编辑，不会将同名 SSO 会话提升为服务器管理员。组织对个人 API 的限制不改变部署管理员权限。
+
 新装 VPS 使用安装管理员令牌访问 `/settings#server`。已有部署需要在环境中保留 AUTH_TOKENS、SERVER_DEFAULT_ADMINS 和 SERVER_DEFAULTS。令牌对应的管理员 ID 必须在安装白名单中。未启用网页管理的旧安装继续使用原有登录配置。
 
 1. 在「身份认证」选择 Logto、Google、Microsoft Entra ID、Authentik、Keycloak 或自定义 OIDC。每个部署同时使用一个签发者。Google 已预填地址，Entra ID 请使用具体租户的 v2.0 签发者。填写实际的 HTTPS Issuer URL 和登录按钮名称，点击「测试连接」验证发现文档。
@@ -209,9 +211,10 @@ LOCAL_CHAT_MODELS=[{"id":"chat-a","name":"Chat A","aliases":["legacy-a"]},{"id":
 
 在实例的 `private/ardelva.env` 中按需设置。保存后重启应用以重新读取配置。
 
+- `VPS_VECTOR_CACHE_MB` 为组织向量缓存预算（MiB）。默认按进程内存上限与物理内存中的较小值计算，先预留 512 MiB，再取剩余量的四分之一，最高 640 MiB。例如，2 GiB 实例默认分配 384 MiB。可显式配置 0–4096 的整数，0 关闭并使用原有的 SQLite 限量扫描。此预算不含应用、线程和 SQLite 自身开销，请预留额外内存。
 - `ALARM_CONCURRENCY` 为同时处理的对象闹钟数，默认 8，范围 1–32。单个对象仍串行处理。
 - `ALARM_INTERVAL_MS` 为扫描到期闹钟的间隔，默认 200 毫秒，范围 50–1000。缩短间隔会增加空闲时的数据库查询。越界配置会阻止启动。
-- `INFERENCE_GATEWAY_URL` 仅为 `SERVER_DEFAULTS` 已声明且省略 `baseURL` 的 chat、embedding、rerank、speech 提供共同的 API 基址。显式地址优先。各角色的密钥仍单独配置，内网网关仍需加入 `ALLOW_PRIVATE_HOSTS`。
+- `INFERENCE_GATEWAY_URL` 仅为 `SERVER_DEFAULTS` 已声明且省略 `baseURL` 的 chat、embedding、rerank、speech 提供共同的 API 基址。固定端点的 Deepgram 和显式地址优先。各角色的密钥仍单独配置，内网网关仍需加入 `ALLOW_PRIVATE_HOSTS`。
 - 不配置 `TELEMETRY_SOCKET` 时，`/telemetry/` 返回 404。启用时只读挂载专用采集目录到容器，并允许应用用户连接该 Unix 套接字。不要挂载 Docker 套接字。页面和历史数据逐次检查 Ardelva 管理员身份。采集器独立运行，缺失时历史接口返回 503，不影响应用其他功能。
 
 示例（采集器目录挂载到 `/metrics`）
@@ -225,3 +228,18 @@ TELEMETRY_LAYOUT=[{"title":"推理","health":["llm.up"],"metrics":[{"key":"llm.q
 ```
 
 采集器通过套接字接受 HTTP GET `/history?900`，时间范围可为 900、3600、21600、86400 或 604800 秒。按时间升序返回 application/json，例如 `[[1710000000,{"llm.up":1,"llm.queue":0,"llm.rate":25}]]`。每行包含 Unix 秒数和指标对象，键仅含字母、数字、下划线、句点、冒号和连字符，值为有限数或 null。最多 4096 行、4 MiB，8 秒超时。不要在指标中放入敏感信息，所有返回的指标均可被管理员读取。未设置布局时自动展示最新样本的前 100 项。布局中的 health 指标均大于 0 时显示在线，min/max 设置告警阈值，status 为 true 时按在线状态展示。
+
+
+### 组织向量检索
+
+在源码的 `server/` 目录执行 `npm run vps:build` 后，可用 `node runtime/node/bench/vector.mjs 3` 单独测三分片向量服务，或用 `node runtime/node/bench/http.mjs` 测打包后的 HTTP 接口。请使用独立测试机，临时目录至少留 2 GiB。后者会在临时卷创建 200 个测试账号和 142,778 条合成向量，用本机模拟推理服务完成问答，并模拟索引写入。输出包括请求耗时、部分检索次数和健康检查耗时，不衡量模型回答质量。
+
+候选阶段已覆盖全部段落的小型查询范围直接在本地扫描。其他查询按 SQLite 行号分给 1–3 个只读工作线程，缓存向量、文档和空间标识。线程按请求过滤可读空间和排除项，把行号交给组织重新检查权限、版本和正文。相同请求仅在组织、索引版本、模型签名和权限范围一致时共享在途计算。相同权限范围与索引的不同查询可按到达顺序合并，每批最多 8 条，分别计算分数。批量计算使用 Node 内置 WebAssembly SIMD，每个线程另用约 1.6 MiB 工作内存。构建阶段从 vector-kernel.wat 编译，无需在部署机安装编译器。缓存不保存用户问题或答案，空闲两分钟后释放线程。
+
+空间知识问答先校验令牌或会话，再进入等待队列，放行时重新核对账号和会话。Node 事件循环每轮放行一个新请求，让健康检查、消息和其他连接也能获得处理时间。已放行的模型请求仍可并发。单进程最多暂存 256 个等待进入的问答请求，超出时返回 HTTP 503 和 Retry-After。
+
+多个组织共享预算。每个分片最多保留 32 个组织的索引，按最近使用顺序淘汰。模型、语料或权限版本变化时重建对应组织的缓存。任一分片超出预算就释放该版本的全部分片，后续查询只对词法候选进行向量打分，并标记部分检索。此时回复会标记部分检索，显示“向量”仍可能只代表给词法候选打分，跨语言问题尤其容易漏召回。
+
+用 `docker compose logs app` 检查 `Vector partition above 80%` 和 `Vector partition over budget`。每行按向量维数 × 4 + 192 字节估算，还要考虑分片偏斜、尾块和索引增长。约 14.3 万条 1,024 维向量已使用约 584 MiB。确认进程内存限制、宿主机余量和其他服务负载后，可在 `private/ardelva.env` 设置 `VPS_VECTOR_CACHE_MB=1024`，重新创建 app 容器并验证检索完整性。不要把缓存预算当作进程 RSS 上限。
+
+同时最多接受 256 个不同的在途任务。按到达顺序处理，只有队列中相邻且索引和权限范围完全相同的查询才会合并，每批最多 8 条。不同部门的权限交替到达时可能逐条计算。队列已满、任务超时、索引持续更新或线程不可用时，只对已授权的词法候选打分并标记部分检索，避免在主线程排队扫库。取消请求只影响该调用者，最后一位调用者取消后任务随即释放名额。无需迁移数据库，关闭缓存并重启即可恢复原路径。

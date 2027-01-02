@@ -3,6 +3,9 @@ set -euo pipefail
 : "${ARDELVA_IMAGE:?set the matching release application image}"
 tag=${ARDELVA_IMAGE#ardelva-vps:}
 [[ "$ARDELVA_IMAGE" == "ardelva-vps:$tag" && "$tag" =~ ^[a-zA-Z0-9_.-]+$ ]]
+for part in broker sandbox; do
+  [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "ardelva-$part:$tag")" == "linux/${tag##*-}" ]]
+done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/ardelva" dist/release

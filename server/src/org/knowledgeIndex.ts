@@ -347,8 +347,13 @@ function initGeneration(db:SqlStorage){
     if(!existing.has(table))continue;
     for(const op of ["INSERT","UPDATE","DELETE"]){
       const name=`team_epoch_${table}_${op}`;
-      if(inline)db.exec("DROP TRIGGER IF EXISTS "+name);
-      db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${op} ON ${table} BEGIN
+      // Profile sync does not affect the index. Retain invalidation for
+      // identity, tenure, role and membership changes, including upgrades.
+      const membership=table==="members" && op==="UPDATE";
+      const event=membership ? "UPDATE OF user_id,role,status,joined,member_epoch" : op;
+      if(inline || (membership && db.exec("SELECT 1 FROM sqlite_schema WHERE name=? AND sql NOT LIKE '%UPDATE OF %'",name).toArray().length))
+        db.exec("DROP TRIGGER IF EXISTS "+name);
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON ${table} BEGIN
         UPDATE team_generation SET version=version+1${table==="space_items"?",deadline=0":""} WHERE singleton=1;
       END;`);
     }

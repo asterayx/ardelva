@@ -401,7 +401,11 @@ try {
   const wsCarol = carol.connectOrgWs(orgId);
   await Promise.all([wsAlice1.ready, wsAlice2.ready, wsBob.ready, wsCarol.ready]);
   await waitFor("alice hello_ack", () => wsAlice1.events.find(e => e.type === "hello_ack"));
-  const ack = wsAlice1.events.find(e => e.type === "hello_ack");
+  // The first hello can precede Bob's upgrade. Request a snapshot after
+  // every socket has opened, then assert presence on that response.
+  const startSnapshot=wsAlice1.events.length;
+  wsAlice1.ws.send(JSON.stringify({type:"hello"}));
+  const ack = await waitFor("presence after all upgrades",()=>wsAlice1.events.slice(startSnapshot).find(e => e.type === "hello_ack"));
   assert.ok(ack.onlineUserIds.includes(alice.userId) && ack.onlineUserIds.includes(bob.userId));
 
   const dm1 = await alice.ok("POST", `/o/${orgId}/im/channels`, { kind: "dm", peerUserId: bob.userId });

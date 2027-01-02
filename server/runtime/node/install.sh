@@ -129,7 +129,7 @@ if (( only )); then
 fi
 
 image=$(cat image.txt)
-if [[ -e compose.override.yaml ]]; then
+if [[ -f compose.override.yaml ]] && grep -Eq 'ardelva-broker:|^[[:space:]]*SANDBOX_IMAGE:' compose.override.yaml; then
   echo "升级前请停用旧版沙箱，升级后再启用同版扩展" >&2; exit 1
 fi
 [[ "$image" =~ ^ardelva-vps:[a-zA-Z0-9_.-]+-(amd64|arm64)$ ]]
@@ -140,6 +140,7 @@ fi
 port=${ARDELVA_PORT:-8787}
 if [[ -f .env && -z ${ARDELVA_PORT:-} ]]; then
   port=$(sed -n 's/^ARDELVA_PORT=//p' .env)
+  port=${port:-8787}
 fi
 [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
 mkdir -p private
@@ -200,6 +201,7 @@ if [[ ! -e "$config" ]]; then
   if [[ -n "$restore" ]]; then
     if ! tar -xzOf "$restore" state.tar | docker compose run --rm -T --no-deps --pull never \
       --entrypoint sh app /app/restore-volume.sh; then
+      unlink "$config"
       echo "恢复失败。请检查备份，在新的空项目中重试。" >&2
       exit 1
     fi
@@ -218,10 +220,18 @@ else
     sed '/^[[:space:]]*ANALYTICAL_TABLES[[:space:]]*=/d' "$config" > "$temp"
     printf '\nANALYTICAL_TABLES=on\n' >> "$temp"
     chmod 444 "$temp"
-    mv "$temp" "$config"
+    mv -f "$temp" "$config"
   fi
 fi
-printf 'ARDELVA_IMAGE=%s\nARDELVA_TOOLS_IMAGE=%s\nARDELVA_PORT=%s\n' "$image" "$tools" "$port" > .env
+# Keep the project/volume, custom Compose files, socket and all unrelated keys.
+[[ ! -L .env ]] || { echo "请在实际安装目录更新 .env，不能替换符号链接" >&2; exit 1; }
+next=$(mktemp .env.XXXXXXXX)
+if [[ -e .env ]]; then
+  sed -E '/^[[:space:]]*(export[[:space:]]+)?(ARDELVA_IMAGE|ARDELVA_TOOLS_IMAGE|ARDELVA_PORT)[[:space:]]*=/d' .env > "$next"
+fi
+if [[ -s "$next" && -n "$(tail -c 1 "$next")" ]]; then printf '\n' >> "$next"; fi
+printf 'ARDELVA_IMAGE=%s\nARDELVA_TOOLS_IMAGE=%s\nARDELVA_PORT=%s\n' "$image" "$tools" "$port" >> "$next"
+mv -f "$next" .env
 docker compose up -d --pull never --force-recreate --wait --wait-timeout 90
 echo "已启动，监听 127.0.0.1:$port"
 if [[ -n "$token" ]]; then

@@ -1,13 +1,14 @@
+import kernel from "./vector-kernel.mjs";
 import { build } from "esbuild";
 import { resolve } from "node:path";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 // Never include stale code or assets from an earlier release.
 rmSync("dist/vps", { recursive: true, force: true });
 
 // Keep the two platform ports explicit. No require hooks or global Web API patches.
 const { metafile } = await build({
-  entryPoints: ["runtime/node/server.mjs"], bundle: true, platform: "node",
+  entryPoints: ["runtime/node/server.mjs","runtime/node/vector-search.mjs"], bundle: true, platform: "node",
   target: "node24", format: "esm", splitting: true, outdir: "dist/vps",
   outExtension: { ".js": ".mjs" }, metafile: true, minify: true,
   banner: { js: 'import {createRequire as makeRequire} from "node:module";const require=makeRequire(import.meta.url);' },
@@ -31,7 +32,9 @@ for (const file of Object.keys(metafile.inputs)) {
     throw Error("Unexpected Worker dependency: " + file);
 }
 
-for (const file of ["restore-volume.sh","verify-volume.mjs","dashboard.html","knowledge-usage.mjs"])
+writeFileSync("dist/vps/vector-kernel.mjs",
+  'export default Buffer.from("'+Buffer.from(kernel).toString("base64")+'","base64");\n');
+for (const file of ["restore-volume.sh","verify-volume.mjs","dashboard.html","knowledge-usage.mjs","vector-worker.mjs"])
   copyFileSync("runtime/node/"+file, "dist/vps/"+file);
 
 // Ship only the private query worker and offline operator scripts. The web

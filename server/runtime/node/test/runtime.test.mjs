@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, readdirSync, renameSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { knowledgeQueue } from "../knowledge-queue.mjs";
 import { createHost } from "../host.mjs";
 import { database, storage, bucket } from "../storage.mjs";
 
@@ -12,6 +13,21 @@ function temp(t) {
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   return root;
 }
+
+test("Knowledge requests yield between admissions, reject overflow and free disconnected slots",async()=>{
+  const admit=knowledgeQueue(2),active=new AbortController(),closed=new AbortController();
+  const order=[];
+  const first=admit(active.signal).then(ok=>{assert.ok(ok);order.push("first");});
+  const cancelled=admit(closed.signal);
+  assert.equal(await admit(active.signal),false);
+  closed.abort();
+  await assert.rejects(cancelled,{name:"AbortError"});
+  assert.throws(()=>admit(closed.signal),{name:"AbortError"});
+  const last=admit(active.signal).then(ok=>{assert.ok(ok);order.push("last");});
+  setImmediate(()=>order.push("other I/O"));
+  await Promise.all([first,last]);
+  assert.deepEqual(order,["first","other I/O","last"]);
+});
 
 test("SQLite bindings, result counts, BLOBs, nested savepoints and rollback", t=>{
   const db = database(":memory:");
@@ -58,6 +74,32 @@ test("attachments use opaque filenames, recover metadata and survive failed repl
   await restored.delete([key]);
   assert.equal(await files.get(key),null);
   assert.deepEqual(readdirSync(dir),[]);
+});
+
+test("in-flight attachment reads keep their generation across replace and delete",async t=>{
+  const dir=temp(t),db=database(":memory:");
+  t.after(()=>db.close());
+  const files=bucket(db,dir);
+  for(const value of ["old","a".repeat(400000)]){
+    await files.put("k",value);
+    const before=await files.get("k");
+    await files.put("k","new");
+    const after=await files.get("k");
+    await files.delete("k");
+    assert.equal(await before.text(),value);
+    assert.equal(await after.text(),"new");
+    assert.equal(await files.get("k"),null);
+  }
+});
+
+test("unexpected future volume format fails closed",async t=>{
+  const root=temp(t);
+  const host=createHost(root,{MASTER_KEY:"test-key"},{});
+  await host.close();
+  const db=database(join(root,"node-v1/catalog.db"));
+  db.exec("UPDATE settings SET v='2' WHERE k='format'");
+  db.close();
+  assert.throws(()=>createHost(root,{MASTER_KEY:"test-key"},{}),/Unsupported data format/);
 });
 
 const fresh = ()=>({MASTER_KEY:"test-key"});

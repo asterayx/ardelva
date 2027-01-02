@@ -49,12 +49,13 @@ const GROUP_STARTS = new Set<string>(["calendar", "assistant"]);
 
 const ServerPanel = lazy(() => import("./ServerPanel").then(m => ({default:m.ServerPanel})));
 
-export type SettingsAccess = Pick<NonNullable<Me["capabilities"]>, "serverAdmin" | "telemetry">;
+export type SettingsAccess = Pick<NonNullable<Me["capabilities"]>, "serverAdmin" | "telemetry" | "editDefaults">;
 type SettingsProps = { access?: SettingsAccess; adminOrg?: string; menu: ReactNode; onLogout: () => void };
 
 export function SettingsPage({ menu, onLogout, adminOrg, access }: SettingsProps) {
   const admin = access?.serverAdmin === true;
-  const tabs=allTabs.filter(([id])=>id!=="server"||admin);
+  const manageServices = admin || access?.editDefaults === true;
+  const tabs=allTabs.filter(([id])=>id!=="server"||manageServices);
   const rawHash = useLocationProperty(() => location.hash.replace(/^#(settings-)?/, "") ||
     (new URLSearchParams(location.search).has("google") ? "calendar" : "appearance"));
   const hash = rawHash === "shares" ? "sharing" : rawHash;
@@ -67,7 +68,7 @@ export function SettingsPage({ menu, onLogout, adminOrg, access }: SettingsProps
 
   function content(id: typeof active) {
     switch (id) {
-      case "server": return admin && active===id ? <Suspense fallback={null}><ServerPanel telemetry={access?.telemetry}/></Suspense> : null;
+      case "server": return manageServices && active===id ? <Suspense fallback={null}><ServerPanel defaultsOnly={!admin} telemetry={access?.telemetry}/></Suspense> : null;
       case "appearance": return <AppearanceSection />;
       case "account": return active === id ? <AccountSection onLogout={onLogout} /> : null;
       case "org": return <>

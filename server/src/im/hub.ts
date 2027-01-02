@@ -515,7 +515,7 @@ export class OrgHub extends DurableObject<Env> {
     if (!userId) return fail("未登录", 401);
 
     const access = await this.verifyOrgMember(orgId, userId);
-    if (!access.active) return fail("你已不是该组织成员", 403);
+    if (!access.active || this.env.SERVER_ADMIN?.blocked(userId,sessionId==="legacy")) return fail("你已不是该组织成员", 403);
     this.rememberOrg(orgId);
 
     const wasOnline = this.ctx.getWebSockets(`u:${userId}`).length > 0;

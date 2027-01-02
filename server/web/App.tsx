@@ -205,7 +205,8 @@ export function App() {
 
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
-    const health = API.health().then((h) => {setMode(h.login);setSsoLabel(h.ssoLabel);setDemoLogin(!!h.demoSSO)}).catch(() => undefined);
+    let cancelled=false;
+    const health = API.health().then((h) => {if(cancelled)return;setMode(h.login);setSsoLabel(h.ssoLabel);setDemoLogin(!!h.demoSSO)}).catch(() => undefined);
     let resetting = false;
     const reset = () => {
       if (resetting) return;
@@ -222,9 +223,13 @@ export function App() {
     window.addEventListener("pageshow", resume);
     const token = auth.token;
     setOfflineError(null);
-    (token ? auth.exchange(token) : API.me()).then(me => !auth.token ? signedIn(me) : reset()).catch(async e => {
+    (token ? auth.exchange(token) : API.me()).then(me => {
+      if(!cancelled && !resetting) { if(!auth.token)signedIn(me);else reset(); }
+    }).catch(async e => {
+      if(cancelled || resetting)return;
       if (token && e instanceof APIError && e.status === 401 && token === auth.token) auth.clear();
       if(location.hostname==="demo.ardelva.com")await health;
+      if(cancelled || resetting)return;
       const isAuthOut = e instanceof APIError && (e.status === 401 || e.status === 403 || e.status === 409);
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
       if (isAuthOut) {
@@ -246,11 +251,29 @@ export function App() {
     };
     unauthorized.addEventListener("401", off);
     return () => {
+      cancelled=true;
       unwatch();
       window.removeEventListener("pageshow", resume);
       unauthorized.removeEventListener("401", off);
     };
   }, [authAttempt]);
+
+  // Offline profiles intentionally carry no deployment permissions.
+  useEffect(()=>{
+    if(state!=="in")return;
+    let version=0;
+    const reconnect=()=>{
+      const id=signedInUser.current, request=++version;
+      if(!id || auth.changed())return;
+      API.me().then(me=>{
+        if(request!==version || auth.changed() || signedInUser.current!==id)return;
+        if(me.userId!==id){location.reload();return;}
+        setAccess(me.capabilities ?? (me.serverAdmin?{serverAdmin:true,telemetry:false}:undefined));
+      }).catch(()=>{if(request===version)setAccess(undefined);});
+    };
+    window.addEventListener("online",reconnect);
+    return ()=>{version++;window.removeEventListener("online",reconnect);};
+  },[state]);
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示，并预热离线壳缓存
   useEffect(() => {

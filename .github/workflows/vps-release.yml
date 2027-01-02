@@ -5,6 +5,13 @@ on:
     branches: [demo]
     paths:
       - 'server/src/**'
+      - 'server/core/**'
+      - 'server/public/**'
+      - 'server/test/**'
+      - 'server/index.html'
+      - 'server/selfhost/analytics/**'
+      - 'server/selfhost/knowledge/**'
+      - 'server/tsconfig*.json'
       - 'server/web/**'
       - 'server/runtime/**'
       - 'server/sandbox/**'
@@ -12,6 +19,10 @@ on:
       - '.github/workflows/vps-release.yml'
   push:
     tags: ['vps-v[0-9]+.[0-9]+.[0-9]+']
+
+concurrency:
+  group: vps-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -62,6 +73,9 @@ jobs:
             test -x "$CHROMIUM_PATH"
           fi
           VERIFY_SANDBOX_LIMITS=1 node runtime/node/test/container.mjs
+      - name: Verify analytics snapshots and browser
+        if: matrix.arch == 'amd64'
+        run: ANALYTICS_BROWSER=1 CHROMIUM_PATH="$(command -v google-chrome)" node runtime/node/test/analytics-container.mjs
       - name: Verify opt-in dynamic Compose mode
         run: TEST_SANDBOX=1 node runtime/node/test/container.mjs
       - run: bash runtime/node/package.sh

@@ -14,6 +14,9 @@ const resident=process.env.SANDBOX_RESIDENT==="1"?await import("./resident.mjs")
 if (!resident && !/^ardelva-sandbox:[a-zA-Z0-9_.-]+$/.test(image)) throw Error("Invalid sandbox image");
 const MiB=1024*1024, idle=600_000, limit=resident?32:4, maxFile=128*MiB;
 const boxes=new Map();
+const project=process.env.SANDBOX_PROJECT;
+if(project && !/^[a-z0-9][a-z0-9_-]*$/.test(project))throw Error("Invalid sandbox project");
+const ownerLabel=project && "ardelva.project="+project;
 const validId=id=>typeof id==="string" && /^[a-zA-Z0-9-]{1,64}$/.test(id);
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 function checkPath(path) {
@@ -67,7 +70,7 @@ async function remove(box) {
 async function start(box) {
   if(resident) return resident.create(box);
   const r=await cli(["run","--pull=never","--rm","-d","--name",box.name,
-    "--label","ardelva.worker=1","--user=65534:65534","--network=none","--read-only",
+    "--label","ardelva.worker=1",...(ownerLabel?["--label",ownerLabel]:[]),"--user=65534:65534","--network=none","--read-only",
     "--cap-drop=ALL","--security-opt=no-new-privileges","--log-driver=none",
     "--env=MPLCONFIGDIR=/tmp/mpl","--cpus=1","--memory=1536m","--memory-swap=1536m","--pids-limit=160",
     "--ulimit","nofile=1024:1024","--ulimit","nproc=256:256","--ulimit","core=0:0",
@@ -108,7 +111,7 @@ async function runCommand(box,op,args,input) {
   },timeout*1000);
   try {
     const r=resident?await resident.command(box,["run"],input,65536,(timeout+1)*1000,collect)
-      :await cli(["exec","-i",box.name,"python3","-u","-"],input,65536,(timeout+30)*1000);
+      :await cli(["exec","-i",box.name,"python3","-I","-u","-"],input,65536,(timeout+30)*1000);
     if(!resident&&(task.timedOut||task.cancelled)) await remove(box);
     if(r.code===null) fail(504,"worker did not respond");
     return {exitCode:task.timedOut?124:task.cancelled?137:r.code,timedOut:!!task.timedOut,
@@ -189,6 +192,16 @@ const gc=setInterval(()=>{
     remove(b).catch(()=>console.error("Retrying expired worker cleanup"));
 },10000);
 if(resident) await resident.init(collect);
+else if(ownerLabel){
+  // One broker per Compose project. Never remove another project's workers.
+  const stale=await cli(["ps","-aq","--no-trunc","--filter","label=ardelva.worker=1","--filter","label="+ownerLabel]);
+  if(stale.code!==0)throw Error("Worker inventory failed");
+  for(const id of stale.out.data.toString().trim().split(/\s+/).filter(Boolean)){
+    if(!/^[a-f0-9]{64}$/.test(id))throw Error("Invalid worker ID");
+    const r=await cli(["rm","-f",id]);
+    if(r.code!==0 && !r.err.data.toString().includes("No such container"))throw Error("Worker cleanup failed");
+  }
+}
 try {unlinkSync(socket);} catch(e){if(e.code!=="ENOENT") throw e;}
 server.listen(socket,()=>{
   if(resident) chownSync(socket,0,1000);

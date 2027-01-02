@@ -97,6 +97,9 @@ try {
   compose("up","-d","--pull","never");
   await ready();
   await version();
+  // Exercise the actual split bundle, worker URL and SQLite runtime in
+  // the read-only image. The fixture is local to this process, under tmpfs.
+  compose("exec","-T","app","node","--input-type=module","-e",readFileSync(new URL("./vector-bundle.mjs",import.meta.url),"utf8"));
   const huge = Buffer.alloc(1024*1024+1);
   for (const body of [huge, new Blob([huge]).stream()]) {
     const res = await request("/api/notes/file",{method:"PUT",body,duplex:"half"});

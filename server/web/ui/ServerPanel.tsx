@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -29,8 +29,9 @@ function Defaults() {
   return <>
     <p className="hint">{t("测试只使用当前草稿。保存后所有使用此默认项的账号立即生效。")}</p>
     <div className="list">{roles.map(role=>{
-      const item=role==="chat" ? state.config.providers.find(p=>p.serverDefault) :
-        state.config.services.find(s=>s.serverDefault && serviceCategory[s.kind]===role);
+      const item=state.deployment?.summary ? state.deployment.summary[role] :
+        role==="chat" ? state.config.providers.find(p=>p.serverDefault) :
+          state.config.services.find(s=>s.serverDefault && serviceCategory[s.kind]===role);
       const free=role==="search"&&state.deployment?.freeSearch;
       const device=item && "kind" in item && item.kind==="appleTTS";
       return <div className="row" key={role}>
@@ -163,16 +164,33 @@ function Users({data,commit,busy}:{data:State;commit:Command;busy:boolean}){
   </>;
 }
 
-export function ServerPanel({telemetry}:{telemetry?:boolean}){
+export function ServerPanel({telemetry,defaultsOnly}:{telemetry?:boolean;defaultsOnly?:boolean}){
+  if(defaultsOnly) return <section className="section">
+    <div className="section-head"><h2>{t("默认模型与服务")}</h2></div>
+    <Defaults/>
+  </section>;
+  return <Management telemetry={telemetry}/>;
+}
+
+function Management({telemetry}:{telemetry?:boolean}){
   const [data,setData]=useState<State>();
   const [error,fail]=useState("");
   const [busy,setBusy]=useState(false);
   const [token,setToken]=useState("");
   const [index,select]=useState(0);
-  const refresh=()=>{fail("");api<State>("GET","/server").then(setData,e=>fail(errorText(e)));};
-  useEffect(refresh,[]);
+  const pending=useRef<AbortController | null>(null);
+  const refresh=()=>{
+    pending.current?.abort();
+    const controller=pending.current=new AbortController();
+    fail("");
+    api<State>("GET","/server",undefined,{signal:controller.signal}).then(
+      value=>{if(!controller.signal.aborted)setData(value);},
+      e=>{if(!controller.signal.aborted)fail(errorText(e));});
+  };
+  useEffect(()=>{refresh();return ()=>pending.current?.abort();},[]);
   const commit:Command=async(action,body)=>{
     if(!data||busy)return;
+    pending.current?.abort();
     setBusy(true);fail("");
     try {
       const {token,...next}=await api<State&{token?:string}>("POST","/server/"+action,{...body,version:data.version});

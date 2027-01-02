@@ -388,3 +388,10 @@ test('production reuses only a full verification of the same tree, from the rele
  assert.match(workflow,/deploy:\n    needs: \[scope, test\]/);
  assert.ok(workflow.includes('bash scripts/release-head.sh master'));
 });
+
+test('Node-only changes do not deploy the Cloudflare site',()=>{
+  const files=['server/runtime/node/host.mjs','.github/workflows/vps-release.yml'];
+  assert.equal(checkScope(files),'policy');
+  assert.deepEqual(releaseScope(files),{mode:'none',publish:false});
+  assert.deepEqual(releaseScope([...files,'server/src/agent.ts']),{mode:'full',publish:true});
+});
