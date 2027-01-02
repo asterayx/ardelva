@@ -123,3 +123,91 @@ test("snapshot history requires a live role and revision proof independent of te
   assert.deepEqual(visibleTurns(db,refs,["a"],["t"],()=>true),[false]);
   assert.deepEqual(visibleTurns(db,refs,["b"],[],()=>true),[false]);
 });
+
+import { analyticsPlan } from "../src/org/analyticsPlan";
+test("aggregate shorthand preserves dimensions, row count, decimals and negative rows",async()=>{
+  const filters=[{column:"region",op:"in",value:["east","west"]}];
+  const query={groupBy:["region"],metrics:["count","sum:amount","count_distinct:invoice"],filters};
+  const expected={tableId:"table",query:{groupBy:[{columnId:"region"}],kind:"aggregate",filters,
+    metrics:[{fn:"count",id:"count1"},{fn:"sum",id:"sum2",columnId:"amount"},
+      {fn:"count_distinct",id:"count_distinct3",columnId:"invoice"}]}};
+  assert.deepEqual(analyticsPlan({tableId:"table",query}),expected);
+  assert.deepEqual(analyticsPlan(expected),expected);
+  assert.deepEqual(analyticsPlan({tableId:"table",query:{...query,metrics:["COUNT(*)","SUM(amount)","count_distinct(invoice)"]}}),expected);
+  const received:unknown[]=[];
+  const tool=spaceReadTool("org","a",true,async body=>{
+    received.push(body.analytics);return {sources:[],data:{rows:[{sum2:"-1.2345"}]}};
+  });
+  assert.match(await tool.read({query:"收入",analytics:JSON.stringify({tableId:"table",query})}),/-1.2345/);
+  assert.deepEqual(received,[expected]);
+  for(const invalid of [{limit:21},{groupBy:["country"]},{metrics:["sum"]},{metrics:["count"],columns:["x"]},
+    {filters:[{column:"a",op:"in",value:"x"}]},{metrics:[{id:"n",fn:"count"},{id:"n",fn:"count"}]}]){
+    assert.equal(typeof analyticsPlan({tableId:"table",query:invalid}),"string");
+    await tool.read({query:"bad",analytics:{tableId:"table",query:invalid}});
+  }
+  assert.equal(received.length,1);
+  assert.match(await tool.read({query:"x",analytics:{space:"other",tableId:"table",query}}),/仅可查询当前空间/);
+  assert.equal(received.length,1);
+});
+
+import {readLoop,checkedToolText} from "../src/llm/readLoop";
+import type {Provider} from "../src/types";
+test("an incomplete tool plan is not an answer and structured queries need no extra keywords",async()=>{
+  const sent:string[]=[];
+  let calls=0,reads=0;
+  const tool=spaceReadTool("o","s",true,async args=>{
+    assert.deepEqual(args.analytics,{list:true});
+    reads++;
+    return {sources:[],data:{tables:[]}};
+  });
+  const invalid=spaceReadTool("o","s",true,async()=>assert.fail());
+  assert.match(await invalid.read({query:""}),/检索内容/);
+  assert.match(await invalid.read({analytics:{list:true,space:"other"}}),/当前空间/);
+  assert.equal(invalid.stalled?.(),true);
+  const result=await readLoop({complete:async opts=>{
+    calls++;
+    if(calls===2)assert.equal(opts.toolChoice,undefined);
+    return {text:calls===1?"I need to include a non-empty query.":"ok",reasoning:"",
+      toolCalls:calls===2?[{id:"call",name:tool.name,arguments:'{"analytics":{"list":true}}'}]:[]};
+  }},{format:"openai"} as Provider,{system:"",messages:[],tools:[],onDelta:d=>sent.push(d.text)},tool);
+  assert.deepEqual([calls,reads,result.text,sent],[3,1,"ok",["ok"]]);
+});
+
+test("a runaway terminal draft gets one checked retry without additional tool reads",async()=>{
+  for(const recover of [true,false]){
+    let calls=0,checks=0;
+    const sent:string[]=[];
+    const task=readLoop({complete:async opts=>{
+      await opts.beforeSend?.();
+      calls++;
+      assert.equal(opts.messages.length,0);
+      assert.equal(opts.toolChoice,calls===2?"none":undefined);
+      const text=recover && calls===2?"verified":"draft"+". ".repeat(12000);
+      opts.onDelta?.({kind:"text",text});
+      return {text,reasoning:"",toolCalls:[]};
+    }},{format:"openai"} as Provider,{system:"",messages:[],tools:[],beforeSend:async()=>{checks++;},
+      onDelta:d=>sent.push(d.text)},spaceReadTool("o","s",true,async()=>assert.fail()));
+    if(recover)assert.equal((await task).text,"verified");
+    else await assert.rejects(task,/有效回答/);
+    assert.deepEqual([calls,checks,sent],[2,2,recover?["verified"]:[]]);
+  }
+});
+
+test("tool retries stop after two redundant queries and only the final answer is published",async()=>{
+  let attempts=0, queries=0;
+  const sent:string[]=[];
+  const tool=spaceReadTool("org","room",true,async()=>{queries++;return {sources:[],data:{rows:[]}}});
+  const result=await readLoop({complete:async opts=>{
+    attempts++;
+    opts.onDelta?.({kind:"text",text:"draft"});
+    assert.equal(opts.toolChoice,attempts===4?"none":undefined);
+    return {text:attempts===4?"<think>draft</think>answer":"draft",reasoning:"",
+      toolCalls:attempts===4?[]:[{id:"call"+attempts,name:tool.name,
+        arguments:JSON.stringify({query:"new wording "+attempts,analytics:'{"list":true}'})}]};
+  }},{format:"openai"} as Provider,{system:"",messages:[],tools:[],onDelta:d=>sent.push(d.text)},tool);
+  assert.deepEqual([attempts,queries,result.text],[4,1,"answer"]);
+  assert.deepEqual(sent,["answer"]);
+  assert.throws(()=>checkedToolText("I need to retry the tool call. ".repeat(100)));
+  assert.throws(()=>checkedToolText("<think>not closed"));
+  assert.equal(checkedToolText("2000 年的 count(*) 为 15"),"2000 年的 count(*) 为 15");
+});
