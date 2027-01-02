@@ -311,6 +311,10 @@ try {
   const citations = events.find(e => e.meta).meta.sources;
   assert.deepEqual(citations, events.find(e => e.phase === "generating").sources);
   assert.deepEqual(citations.map(s => s.title.split("/").at(-1)), ["索引-001.md","0002.md","0003.md"]);
+  const full = await askCi("岳飞的《满江红》全文");
+  assert.match(full.answer, /\*\*1\. 《满江红》 · 岳飞\*\*\n\n怒发冲冠，下句。/);
+  assert.match(full.answer, /\*\*2\. 《满江红》 · 岳飞\*\*\n\n遥望中原，下句。/);
+  assert.doesNotMatch(full.answer, /原序|ci\.song|\.md/);
   const incomplete = await askCi("李清照有多少首词？");
   assert.equal(incomplete.partial, true);
   assert.match(incomplete.answer, /不能据此确定总数/);

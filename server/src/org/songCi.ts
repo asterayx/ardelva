@@ -18,7 +18,7 @@ export function songCiCatalog(db:SqlStorage, space:string|null, rooms:string[], 
   if (!space || !rooms.includes(space)) return;
   const request = ciQuestion(text);
   if (!request) return;
-  const {author, countOnly} = request;
+  const {author, countOnly, tune} = request;
   const needle = "- " + author + "　";
   const hidden = JSON.stringify(denied);
   const indexes = db.exec<Page>(documents + ` AND a.path GLOB '诗词曲赋/全宋詞/索引-*.md'
@@ -37,21 +37,30 @@ export function songCiCatalog(db:SqlStorage, space:string|null, rooms:string[], 
   const groups: string[] = [];
   for (const {path, ...volume} of volumes) {
     const works: string[] = [];
-    for (const entry of volume.text.split(/^## /m).slice(1)) {
+    let foundAuthor = false;
+    for (const entry of volume.text.split("\n\n---\n",1)[0].split(/^## /m).slice(1)) {
       const item = /^([^\n]+)\n\n全宋詞 · 宋 · ([^\n]+?) · 原序 \d+ · ci\.song\.\d+\.json\n\n([^\n]+)/.exec(entry);
       if (!item) { partial = true; continue; }
       if (item[2] !== author) continue;
+      foundAuthor = true;
+      if (tune) {
+        if (item[1] !== tune) continue;
+        const body = entry.slice(item[0].length-item[3].length).trim().replace(/[<>&*_\x60\[\]\\]/g,"");
+        works.push("**" + ++total + ". 《" + tune + "》 · " + author + "**\n\n" + body);
+        continue;
+      }
       const opening = item[3].split(/[，。、？！；]/, 1)[0].trim();
       works.push(++total + ". 《" + plain(item[1]) + "》 · " + plain(opening));
     }
-    if (!works.length) { partial = true; continue; }
+    if (!foundAuthor) partial = true;
     const heading = "第 " + Number(path.slice(-7,-3)) + " 册";
-    volume.text = countOnly ? heading + " · " + works.length + " 条" : heading + "\n\n" + works.join("\n");
-    groups.push(volume.text);
+    volume.text = tune ? works.join("\n\n") : countOnly ? heading + " · " + works.length + " 条" : heading + "\n\n" + works.join("\n");
+    if (volume.text) groups.push(volume.text);
     sources.push(volume);
   }
-  index.text = "《全宋詞》" + (partial ? "目前可核对到" : "收录") + "署名“" + author + "”的词作 **" + total
-    + " 条**。" + (partial ? "部分分册未能核对，不能据此确定总数。" : "按本版署名逐条统计，可能含异署或重出。");
+  if (tune && !total) return;
+  index.text = "《全宋詞》中署名“" + author + "”的" + (tune ? "《" + tune + "》" : "词作")
+    + (partial ? "，已核对 **" : "共 **") + total + " 条**。" + (partial ? "部分分册未能核对，不能据此确定总数。" : "");
   const answer = countOnly ? index.text : [index.text, ...groups].join("\n\n");
   return {answer, sources, methods:["作者索引"], partial};
 }

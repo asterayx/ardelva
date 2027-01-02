@@ -19,6 +19,19 @@ const message = (id: string, role: "user" | "assistant", text: string, createdAt
 const METHODS: Record<string, string> = { 全文: "全文检索", 向量: "向量检索", 向量不可用: "向量检索不可用" };
 const methodLabel = (m: string) => t(METHODS[m] ?? m);
 
+// Older answers and streaming models may use a single soft break after a
+// bold heading. Markdown joins those lines, putting the first verse in the title.
+function readingText(text:string, sources?:KnowledgeSource[]) {
+  if (!sources?.some(s=>s.title.startsWith("09. Chinese Literature/P09/诗词曲赋/"))) return text;
+  return text.replace(/^(\*\*[^*\n]{0,72}《[^》\n]{1,50}》)(?:[ （(]*原序\s*\d+[，,]\s*ci\.song\.\d+\.json[）)]?)?((?:【[^】\n]{1,8}】)*\*\*(?:【[^】\n]{1,8}】)*)[ \t]*\n?(?=[^\s])/gm, "$1$2\n\n");
+}
+
+function sourceName(source:KnowledgeSource) {
+  const match = /^09\. Chinese Literature\/P09\/诗词曲赋\/([^/]+)\/(索引-)?(\d+)\.md$/.exec(source.title);
+  if (!match) return source.room + " / " + source.title;
+  return "《" + match[1] + "》" + (match[2] ? t("作者索引") + " " + Number(match[3]) : t("第 {n} 册", {n:Number(match[3])}));
+}
+
 export function KnowledgeAsk({base,room,rooms,open,welcome}: {
   welcome: ReactNode;
   base: string; room: Space; rooms: Space[]; open: (id: string,item?: string) => void;
@@ -130,17 +143,17 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
     try {
       const result = turn.result!;
       const saved = await api<{id:string}>("POST",endpoint+"/create",{kind:"note",title:turn.question.slice(0,200),
-        text:result.answer+"\n\n"+result.sources.map(source=>source.title+" v"+source.rev).join("\n")});
+        text:readingText(result.answer,result.sources)+"\n\n"+result.sources.map(source=>source.title+" v"+source.rev).join("\n")});
       setPublishing(undefined);open(room.id,saved.id);
     } catch(e) {setError(errorText(e));}
     finally {setBusy(false);}
   }
   const messages = turns.flatMap(turn=>[
     message(turn.id+"-question","user",turn.question,turn.created),
-    message(turn.id,"assistant",turn.result?.answer ?? t("本轮未完成，可重新提问"),turn.created,!turn.result),
+    message(turn.id,"assistant",readingText(turn.result?.answer ?? t("本轮未完成，可重新提问"),turn.result?.sources),turn.created,!turn.result),
   ]);
   if(draft)messages.push(message("pending-question","user",draft.question,Date.now()),
-    message("pending-answer","assistant",draft.answer||(generating?t("正在生成回答…"):t("查找资料中…")),Date.now()));
+    message("pending-answer","assistant",readingText(draft.answer,draft.sources)||(generating?t("正在生成回答…"):t("查找资料中…")),Date.now()));
   const title = turns[0]?.question ?? t("AI 助理");
   const recent = sessions.slice(0, 3).map(id=>archive.filter(turn=>turn.session===id).at(-1)!);
   return <div className={"knowledge-workspace"+(source?" with-source":"")}><AgentFrame embedded title={<>
@@ -180,18 +193,18 @@ export function KnowledgeAsk({base,room,rooms,open,welcome}: {
           if(unique.length===1)showSource(unique[0]);else setError(t("请从下方引用中打开文档"));
         }}}>{content}</MarkdownHost.Provider>}
         renderAfter={m=>{
-          if(m.id==="pending-answer")return draft?.sources?.length ? <div className="ent-sources">
-            <div className="team-line">{draft.sources.map(source=><button className="btn sm" key={source.space+source.id}
-              onClick={()=>showSource(source)}>{source.room} / {source.title} · v{source.rev}</button>)}</div>
-          </div> : null;
-          const turn=turns.find(turn=>turn.id===m.id),result=turn?.result;if(!turn||!result)return null;return <div className="ent-sources">
-          <p className="hint">{[...result.methods.map(methodLabel),...(result.partial?[t("检索不完整，部分资料待索引或服务不可用")]:[])].join(" · ")}</p>
-          <div className="team-line">{result.sources.map(source=><button className="btn sm" key={source.space+source.id}
-            onClick={()=>showSource(source)}>{source.room} / {source.title} · v{source.rev}</button>)}
-            {result.sources.length>0&&result.sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&
-              <button className="btn sm" disabled={busy} onClick={()=>setPublishing(turn)}>{t("保存为当前空间文档")}</button>}
-          </div>
-        </div>;}}/>}
+          const turn=turns.find(turn=>turn.id===m.id),result=turn?.result;
+          const sources=m.id==="pending-answer" ? draft?.sources : result?.sources;
+          if(!sources || (!result && !sources.length))return null;
+          return <details className="ent-sources">
+            <summary>{sources.length ? t("查看来源（{n}）",{n:sources.length}) : t("检索详情")}</summary>
+            {result&&<p className="hint">{[...result.methods.map(methodLabel),...(result.partial?[t("仅覆盖部分资料")]:[])].join(" · ")}</p>}
+            <div className="team-line">{sources.map(source=><button className="btn sm" key={source.space+source.id}
+              title={source.title} onClick={()=>showSource(source)}>{sourceName(source)} · v{source.rev}</button>)}
+              {turn&&result&&sources.length>0&&sources.every(source=>source.space===room.id)&&["owner","admin","editor"].includes(room.role)&&
+                <button className="btn sm" disabled={busy} onClick={()=>setPublishing(turn)}>{t("保存为当前空间文档")}</button>}
+            </div>
+          </details>;}}/>}
     {error&&<p role="alert" className="error-text">{error}</p>}
     <Composer key={session??"new"} textOnly maxLength={500} running={busy} disabled={busy||loading||(scope==="custom"&&!selected.length)}
       onSend={send} onStop={()=>active.current?.abort()} autoFocus={false} placeholder={t("问助理，查找企业知识库中的资料…")}
