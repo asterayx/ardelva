@@ -4,7 +4,7 @@ import { eligible, materialize, signatureFor, automatic, indexGeneration, metada
 import { activeService, EmbeddingClient, KeywordScorer, RerankClient, VectorMath } from "../memory/retrieval";
 import type { UserConfig } from "../types";
 import { backfillPostings, matchTerm } from "../rag/postings";
-import { identifiers, exactHits, terms, rrf } from "../rag/lexical";
+import { identifiers, exactHits, terms, rrf, rerankPool } from "../rag/lexical";
 import { check } from "./spaceError";
 
 export type Passage = {space:string; room:string; id:string; rev:number; title:string; part:number; text:string};
@@ -329,21 +329,32 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
   const lexicalRanks=new Map(docs.map((_,i)=>i).filter(i=>scores[i]>0)
     .sort((a,b)=>scores[b]-scores[a]).map((i,j)=>[i,j+1]));
   const semanticRanks=new Map([...semantic].sort((a,b)=>b[1]-a[1]).map(([k],j)=>[k,j+1]));
-  let best=docs.map((d,i)=>({d,exact:exactHits(codes,texts[i]),
+  const ordered=docs.map((d,i)=>({d,vector:semantic.get(key(d))??0,exact:exactHits(codes,texts[i]),
     score:rrf(lexicalRanks.get(i),semanticRanks.get(key(d)))}))
-    .sort((a,b)=>b.exact-a.exact||b.score-a.score).slice(0,16);
+    .sort((a,b)=>b.exact-a.exact||b.score-a.score);
+  let best=ordered.slice(0,16);
   if(rerank && best.length>1) {
     try{
+      // A translated question may have no lexical overlap at all with the
+      // answer. Cover the first ten strong vector hits within the existing
+      // budget. Preserve exact IDs and fall back to original RRF on outage.
+      // A repeated brand or version can look like an ID and consume every
+      // slot. For a mixed question with a saturated single identifier, keep
+      // at least six literal hits, but let relevance decide the final order.
+      const saturated=codes.length===1 && question.trim()!==codes[0] &&
+        best.length===16 && best.every(x=>x.exact>0);
+      const priority=(x:typeof ordered[number])=>saturated?0:x.exact;
+      const pool=rerankPool(ordered,16,new Map(ordered.map(x=>[x,priority(x)])),10);
       let ranks=await early;
       verify(docs);
       check(!revoked,"知识或权限已更改，请重新提问",409);
       if(ranks===null)throw Error("重排服务不可用");
-      if(!ranks || best.some(({d})=>!ranks?.has(key(d))))ranks=await scorePassages(best.map(x=>x.d));
+      if(!ranks || pool.some(({d})=>!ranks?.has(key(d))))ranks=await scorePassages(pool.map(x=>x.d));
       const relevance=ranks;
-      best.sort((a,b)=>b.exact-a.exact||relevance.get(key(b.d))!-relevance.get(key(a.d))!);
+      best=pool.sort((a,b)=>priority(b)-priority(a)||relevance.get(key(b.d))!-relevance.get(key(a.d))!);
       if (calibratedRerank(rerank)) {
         if(!partial)best=best.slice(0,evidenceLimit(question,best.map(({d})=>({id:d.id,title:d.title,score:relevance.get(key(d))!}))));
-        best=best.filter(({d,exact})=>relevantEnough(question,d.title,relevance.get(key(d))!,exact));
+        best=best.filter(x=>relevantEnough(question,x.d.title,relevance.get(key(x.d))!,priority(x)));
       }
       methods.push("重排");
     }catch(error){if(revoked)throw error;verify(docs);partial=true;methods.push("重排不可用")}

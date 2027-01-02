@@ -142,3 +142,43 @@ test("Approval date survives reconfiguration, revoked or expired facts never rea
   assert.equal(calls,1);
   assert.equal(candidates(db,["a"],"定价").docs[0].id,"fact");
 });
+
+test("Translated answers reach the team reranker without displacing exact identifiers or changing fallback",async t=>{
+  const {db,seed,cfg,model}=fixture();
+  const question="采购配置 供应商 收货";
+  for(let i=0;i<24;i++)seed("d"+i,question+" Brand42");
+  for(let i=0;i<12;i++)seed("v"+i,"Buying Settings #"+i+"!");
+  seed("exact","编号 AX-987");
+  seed("private","Private document");
+  db.exec("UPDATE team_passages SET signature=?,vector=?",signatureFor(model),Float32Array.of(.25,.968).buffer);
+  for(let i=0;i<12;i++){
+    const x=.99-i*.02;
+    db.exec("UPDATE team_passages SET vector=? WHERE id=?",Float32Array.of(x,Math.sqrt(1-x*x)).buffer,"v"+i);
+  }
+  db.exec("UPDATE team_passages SET vector=? WHERE id='private'",Float32Array.of(1,0).buffer);
+  t.mock.method(EmbeddingClient.prototype,"embedOne",async()=>Float32Array.of(1,0));
+  let sent:string[]=[],offline=false;
+  t.mock.method(RerankClient.prototype,"rerank",async(_q:string,docs:string[])=>{
+    sent=docs;
+    if(offline)throw Error("offline");
+    return docs.map((text,index)=>({index,score:text.includes("#9!")?1:.8}));
+  });
+  const run=async(q:string)=>{
+    const batch=candidates(db,["a"],q,["private"]);
+    return rankPassages(db,batch.docs,q,cfg,async()=>"",()=>{},["a"],["private"],false,new AbortController().signal);
+  };
+  const result=await run(question);
+  assert.equal(sent.length,16);
+  assert.ok(sent.every(s=>!s.includes("Private document")));
+  for(let i=0;i<10;i++)assert.ok(sent.some(s=>s.includes("#"+i+"!")));
+  assert.equal(result.sources[0].id,"v9");
+  assert.equal((await run(question+" AX-987")).sources[0].id,"exact");
+  assert.equal((await run(question+" Brand42")).sources[0].id,"v9");
+  assert.ok(sent.filter(s=>s.includes("Brand42")).length>=6);
+  assert.ok((await run("Brand42")).sources.every(d=>d.text.includes("Brand42")));
+  offline=true;
+  const failed=await run(question);
+  assert.ok(failed.partial && failed.methods.includes("重排不可用"));
+  cfg.services=[model];
+  assert.deepEqual(failed.sources,(await run(question)).sources);
+});
