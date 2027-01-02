@@ -163,6 +163,8 @@
 .ent-wait::before {width:7px;height:7px}
 .ent-preview>.md:not(:last-child) {margin-bottom:.85em}
 .ent-sources {overflow-wrap:anywhere;padding:0 6px}
+.ent-sources summary {cursor:pointer;width:fit-content;color:var(--ink-3);font-size:var(--fs-xs);padding:6px 0}
+.ent-sources summary:hover,.ent-sources[open] summary {color:var(--accent)}
 .ent-sources .hint {margin:10px 0;font-size:var(--fs-xs)}
 .ent-ask .team-line details {min-width:0;max-width:100%;overflow-wrap:anywhere}
 

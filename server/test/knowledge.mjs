@@ -276,6 +276,53 @@ try {
   }
   assert.ok(calls.length >= 6 && calls.every(([, key]) => key === "Bearer " + secret));
   assert.equal((await get("owner", o + "/usage")).total.runs, 2);
+  // Use R4's byline and concordance format. A mention is not a byline, and
+  // works sharing a tune must survive both ranking and model output limits.
+  const ci = "诗词曲赋/全宋詞/";
+  const ref = n => "[[09. Chinese Literature/P09/" + ci + "000" + n + ".md|" + n + "]]";
+  const work = (author, opening, n) => "## 满江红\n\n全宋詞 · 宋 · " + author +
+    " · 原序 " + n + " · ci.song.0.json\n\n" + opening + "，下句。\n\n";
+  const poems = [
+    note(ci + "索引-001.md", "- 岳飞　" + ref(1) + "\n- 苏轼　" + ref(2) + "、" + ref(3) +
+      "\n- 李清照　" + ref(3) + "、" + ref(4)),
+    note(ci + "0001.md", work("岳飞", "怒发冲冠", 1) + work("岳飞", "遥望中原", 2)),
+    note(ci + "0002.md", work("他人", "提及苏轼", 3) + work("苏轼", "甲篇", 4)),
+    note(ci + "0003.md", work("苏轼", "乙篇", 5) + work("李清照", "丙篇", 6)),
+  ];
+  const ciRoot = k + "/P09";
+  const {hash:ciPart} = await post("owner", ciRoot + "/part", {part:0, payload:JSON.stringify(poems)});
+  const ciVersion = hash(ciPart);
+  await post("owner", ciRoot + "/publish", {parts:[ciPart], version:ciVersion, previous:null, enabled:0});
+  const askCi = text => post("a", q, {text, scope:"current"});
+  const yue = await askCi("把岳飞的所有词都列出来");
+  assert.deepEqual(yue.methods, ["作者索引"]);
+  assert.equal(yue.partial, false);
+  assert.match(yue.answer, /满江红》 · 怒发冲冠[\s\S]+满江红》 · 遥望中原/);
+  const stream = await fetch(dev.base + "/api" + q, {
+    method:"POST", headers:{authorization:"Bearer a", accept:"application/x-ndjson", "content-type":"application/json"},
+    body:JSON.stringify({text:"把苏轼的词列出来", scope:"current", previous:yue.previous}),
+  });
+  assert.equal(stream.status, 200);
+  const events = (await stream.text()).trim().split("\n").map(s => JSON.parse(s));
+  const su = events.at(-1);
+  assert.ok(su.done);
+  assert.equal(su.text, events.map(e => e.delta || "").join(""));
+  assert.match(su.text, /甲篇[\s\S]+乙篇/);
+  assert.doesNotMatch(su.text, /提及苏轼|岳飞|丙篇/);
+  const citations = events.find(e => e.meta).meta.sources;
+  assert.deepEqual(citations, events.find(e => e.phase === "generating").sources);
+  assert.deepEqual(citations.map(s => s.title.split("/").at(-1)), ["索引-001.md","0002.md","0003.md"]);
+  const full = await askCi("岳飞的《满江红》全文");
+  assert.match(full.answer, /\*\*1\. 《满江红》 · 岳飞\*\*\n\n怒发冲冠，下句。/);
+  assert.match(full.answer, /\*\*2\. 《满江红》 · 岳飞\*\*\n\n遥望中原，下句。/);
+  assert.doesNotMatch(full.answer, /原序|ci\.song|\.md/);
+  const incomplete = await askCi("李清照有多少首词？");
+  assert.equal(incomplete.partial, true);
+  assert.match(incomplete.answer, /不能据此确定总数/);
+  assert.doesNotMatch(incomplete.answer, /丙篇/);
+  assert.equal((await askCi("赏析岳飞的词")).answer, "授权资料");
+  await post("owner", ciRoot + "/disable", {version:ciVersion,previous:ciVersion,enabled:1});
+  assert.equal((await askCi("把岳飞的所有词都列出来")).answer, "授权资料");
   const stale = packs.find(p => p.pack === "03");
   await post("owner", manager, {action:"uninstall", selection:[stale]}, 409);
   const fresh = (await get("owner", manager)).packs.find(p => p.pack === "03");
