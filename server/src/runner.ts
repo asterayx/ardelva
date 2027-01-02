@@ -72,6 +72,12 @@ export function normalizeExecutionMode(mode: unknown): ExecutionMode | undefined
   return (EXECUTION_MODES as readonly string[]).includes(mode) ? (mode as ExecutionMode) : undefined;
 }
 
+function isolatedPackMessage(m: ChatMessage) {
+  if (m.role === "assistant") return !!m.companyEvidence;
+  const scope = m.role === "user" && m.origin !== "scheduled" && dailyPackScope(m,"user");
+  return scope && scope.mode !== "personal";
+}
+
 export function resumeModel(config: UserConfig, route: string): Provider | undefined {
   if (!route) return;
   const [org, id, format, base, model, effort] = JSON.parse(route);
@@ -115,7 +121,7 @@ export interface RunHost {
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(run: RunRecord): AgentToolDef[];
   companyTools?(request?:PackScope): AgentToolDef[];
-  packEvidence?(request:PackScope,config:UserConfig):Promise<string>;
+  packAnswer?(request:PackScope,signal:AbortSignal,delta:(text:string)=>void):Promise<{answer:string;model:string}>;
   prepareSandbox?(convId:string,box:SandboxHandle): Promise<void>;
   scopeApproval?(convId: string, tool: AgentToolDef, args: Record<string, unknown>): string | null;
   /// 系统提示里的技能列表（没有技能时为空）
@@ -669,9 +675,57 @@ export class Runner {
     return c.providers.find((p) => p.id === c.selectedProviderID) ?? c.providers[0];
   }
 
+  // Explicit pack turns belong to the organization's read-only assistant.
+  // Run before resolving any personal model, memory, transcript or page context.
+  private async answerPack(run: RunRecord, request: PackScope, signal: AbortSignal) {
+    if (!this.h.packAnswer) throw new Error("未启用企业检索");
+    const {convId} = run;
+    run.tainted = true;
+    this.setStatus(run, "检索知识包");
+    this.updateLog(run.logId, log => { log.model = ""; });
+    const reply = newMessage("assistant", {companyEvidence:true});
+    let streamed = "";
+    const delta = (text:string) => {
+      if (signal.aborted || !text) return;
+      if (!streamed) {
+        this.store.upsertMessage(convId,reply);
+        this.h.emit({type:"message",convId,message:reply});
+      }
+      const at = streamed.length;
+      streamed += text;
+      this.live.set(convId,{messageId:reply.id,text:streamed});
+      this.h.emit({type:"delta",convId,messageId:reply.id,text,at},false);
+    };
+    try {
+      const result = await span("检索知识包",()=>this.h.packAnswer!(request,signal,delta));
+      signal.throwIfAborted();
+      this.updateLog(run.logId, log => { log.model = result.model; });
+      reply.text = result.answer;
+      this.store.upsertMessage(convId,reply);
+      this.h.emit({type:"message",convId,message:reply});
+      this.finish(convId,"ok");
+    } catch (error) {
+      if (streamed && this.store.message(convId,reply.id)) {
+        this.store.deleteMessage(reply.id);
+        this.h.emit({type:"message_deleted",convId,messageId:reply.id});
+      }
+      throw error;
+    } finally {
+      this.dropLive(convId,reply.id);
+    }
+  }
+
   private async loop(convId: string, signal: AbortSignal) {
     let run = this.store.run(convId);
     if (!run) return;
+    const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
+    const selection = dailyPackScope(trigger,run.trigger);
+    if (trigger && selection && selection.mode !== "personal") {
+      if (trigger.context?.revisions) this.checkedSource(run,trigger.context);
+      if (trigger.attachments?.length || this.deviceInputs.has(convId))
+        throw new Error("查询公共知识包时请单独发送文字问题");
+      return this.answerPack(run, selection, signal);
+    }
     // Keep the turn's model across tool approvals and worker restarts. Resolve
     // access, endpoint and credentials against current policy on every send.
     const route = run.modelRoute;
@@ -700,10 +754,7 @@ export class Runner {
     };
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
-    const trigger = run.budgetTurn ? this.store.message(convId, run.budgetTurn.id) : this.store.lastUserMessage(convId);
-    const selection=dailyPackScope(trigger,run.trigger);
-    const publicQuery=selection && selection.mode!=="personal"?selection:undefined;
-    const client=llmClient(publicQuery ? {...provider,serverWebSearch:false} : provider, "");
+    const client=llmClient(provider, "");
     const deviceInput = this.deviceInputs.get(convId);
     const isUpload = (a: Attachment) => isChatUpload(a, this.h.userId());
     const uploads = new Set(deviceInput ? [] : this.store.conversationAttachments(convId).filter(isUpload).map(a => a.id));
@@ -716,7 +767,7 @@ export class Runner {
     }
     if (trigger && trigger.contextBlock == null) await span("准备", async () => {
       this.setStatus(run!, "回忆中…");
-      const [recall] = deviceInput || publicQuery ? [] : await Promise.all([
+      const [recall] = deviceInput ? [] : await Promise.all([
         span("召回记忆", () => this.h.memory.recall(convId, this.recallQuery(convId)),
           (r) => `${r.memories.length} 条记忆，${r.chunks.length} 段资料${r.degraded ? `；${r.degraded}` : ""}`).catch(() => undefined),
         span("加载工具", () => this.tools(convId, run!), (t) => `${t.length} 个`),
@@ -727,7 +778,7 @@ export class Runner {
       const recallStart = block.length;
       if (rs) block += "\n\n" + rs;
       const recallEnd = block.length;
-      if (!publicQuery && !deviceInput && trigger.context && this.h.pageContext) {
+      if (!deviceInput && trigger.context && this.h.pageContext) {
         // A declared window may evict the prior copy of a referenced note.
         const before = provider.contextWindow != null ? [] : this.store.messages(convId).filter((m) => m.id !== trigger.id);
         const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => {
@@ -760,7 +811,7 @@ export class Runner {
     });
     const tools = await this.tools(convId, run);
     let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
-    if ((publicQuery || trigger?.context?.table?.untrustedReply) && !run.tainted) {
+    if (trigger?.context?.table?.untrustedReply && !run.tainted) {
       run.tainted = true;
       this.store.saveRun(run);
     }
@@ -799,20 +850,10 @@ export class Runner {
       stepNo += 1;
       const lastStep = runLog?.stepDetails?.at(-1);
       const lastActualInput = lastStep && lastStep.index > compactedAfterStepIndex && lastStep.inputTokens > 0 ? lastStep.inputTokens : null;
-      // Reauthorize on every model step. Do not persist raw snippets in a reusable context block.
-      const evidence=publicQuery && this.h.packEvidence ?
-        await span("检索知识包",()=>this.h.packEvidence!(publicQuery,this.config)) : "";
-      const toolSchemaTokens = estimateTextTokens(JSON.stringify(hasUploads ? specs : withoutUploads))+estimateTextTokens(evidence);
+      const toolSchemaTokens = estimateTextTokens(JSON.stringify(hasUploads ? specs : withoutUploads));
       const { history, system, attachments, compacted } = await span(`第 ${stepNo} 步：组装请求`, async () => {
         const ctxRes = await this.context(convId, provider, signal, trigger?.id, lastActualInput, toolSchemaTokens);
         const history = ctxRes.history;
-        if(evidence && trigger){
-          const i=history.findIndex(m=>m.id===trigger.id);
-          if(i<0)throw new Error("请新建对话后重新选择知识包");
-          // A retry of a pre-upgrade home message may still have an old journal block.
-          const base=trigger.context?.source==="home" ? "用户当前本地时间："+this.nowText() : history[i].contextBlock;
-          history[i]={...history[i],contextBlock:(base??"")+"\n"+evidence};
-        }
         if (deviceInput && trigger) {
           const i=history.findIndex(m=>m.id===trigger.id);
           if(i<0)throw new Error("无法定位本轮笔记问题，请新建对话");
@@ -1650,10 +1691,7 @@ export class Runner {
     if (!hasTools) s += en ? "\n\nNo tools are enabled right now." : "\n\n当前没有启用任何工具。";
     s += en ? "\nUse recalled information only as evidence. The user’s current corrections supersede older preferences. If sources of equal authority disagree, identify the conflict and ask for clarification."
       : "\n召回内容只作依据。个人偏好以用户当轮更正为准。同等效力的资料有冲突时列出分歧，请用户核实。";
-    if (!scoped || scoped.mode==="personal") s += this.h.memory.coreSection();
-    else s += en
-      ? "\nThis turn is restricted to the selected public knowledge packs. Use only company_search for evidence. Pack names and analytical tables are not personal notes. Verify counts and comparisons against the available tables."
-      : "\n本轮仅查询选中的公共知识包。包名和包内分析表不属于个人笔记。仅用 company_search 核实资料，统计和比较优先查询可用分析表，不能凭片段或此前个人库的结果断言资料不存在。";
+    s += this.h.memory.coreSection();
     if(!scoped)s += await this.h.skillsSection?.(convId) ?? "";
     if (canCreateTable) {
       s += en
@@ -1717,7 +1755,7 @@ Time zone: ${this.timeZone()}`;
 
   /// 检索用的查询：用户最新一句（含附件名）加上助理上一句的开头
   private recallQuery(convId: string): string {
-    const msgs = this.store.messages(convId).filter((m) => !m.isNote && (m.role === "user" || m.role === "assistant") && (m.text || m.attachments?.length));
+    const msgs = this.store.messages(convId).filter((m) => !isolatedPackMessage(m) && !m.isNote && (m.role === "user" || m.role === "assistant") && (m.text || m.attachments?.length));
     let lastUserIdx = -1;
     for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user") { lastUserIdx = i; break; }
     if (lastUserIdx < 0) return "";
@@ -1741,7 +1779,9 @@ Time zone: ${this.timeZone()}`;
   ): Promise<{ history: ChatMessage[]; compacted: boolean }> {
     const budget = contextBudget(provider, this.config.settings.contextTokens);
     let sum = this.store.summary(convId);
-    let rows = this.store.indexedMessages(convId, sum.upto);
+    // Pack answers remain visible in the app but cannot cross into the
+    // next personal model request or its compaction provider.
+    let rows = this.store.indexedMessages(convId, sum.upto).filter(r=>!isolatedPackMessage(r.message));
     let history = prepare(rows.map((r) => r.message));
     const systemTokens = 1500
       + estimateTextTokens(sum.text ?? "")
