@@ -13,6 +13,8 @@ type State = {
   version:string; enabled:boolean; tokensEnabled:boolean; callback:string; hasKey:boolean;
   provider:Provider; users:{id:string;admin:boolean;name?:string;email?:string;source:string;blocked:boolean;revoked:boolean}[];
   status:{node:string;seconds:number;active:number};
+  google:{source:string;client:string;callback:string};
+  apns:{source:string;keyId:string;teamId:string;topic:string;voipTopic:string};
 };
 type Command=(action:string,body?:object)=>Promise<void>;
 const methods=["Logto","Google","Microsoft Entra ID","Authentik","Keycloak","OIDC"];
@@ -164,6 +166,60 @@ function Users({data,commit,busy}:{data:State;commit:Command;busy:boolean}){
   </>;
 }
 
+function Source({source}:{source:string}){
+  return <div className="row-meta">{source==="web"?t("已在此页面保存"):source==="file"?t("来自服务器环境文件"):t("未配置")}</div>;
+}
+
+function Connections({data,commit,busy}:{data:State;commit:Command;busy:boolean}){
+  const [client,setClient]=useState(data.google.client);
+  const [secret,setSecret]=useState("");
+  const [push,setPush]=useState(data.apns);
+  const [key,setKey]=useState("");
+  const [error,fail]=useState("");
+  const {ask,node}=useConfirm();
+  const keepSecret=data.google.source==="web"&&client===data.google.client;
+  const keepKey=data.apns.source==="web";
+  const id=/^[A-Z0-9]{10}$/;
+  return <>
+    <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}>
+      <div className="row">
+        <div className="row-main"><div className="row-title">{t("Gmail 和 Google 日历")}</div><Source source={data.google.source}/></div>
+        {data.google.source==="web"&&<button className="btn sm" onClick={async()=>{
+          if(await ask(t("移除此页面保存的 Google 应用？"),{body:t("服务器环境文件中有配置时会恢复使用。")}))await commit("google",{remove:true});
+        }}>{t("移除")}</button>}
+      </div>
+      <p className="hint">{t("在 Google Cloud 创建「Web 应用」类型的 OAuth 客户端，启用 Gmail API 和 Google Calendar API，并登记下方回调地址。")}</p>
+      <div className="row">
+        <div className="row-main"><div className="row-title">{t("回调地址")}</div>
+          <div className="hint mono" style={{overflowWrap:"anywhere"}}>{data.google.callback}</div></div>
+        <button className="btn sm" onClick={()=>void navigator.clipboard.writeText(data.google.callback).then(()=>toast(t("已复制")),e=>fail(errorText(e)))}><Copy size={14}/>{t("复制")}</button>
+      </div>
+      <label className="field"><span>Client ID</span><input className="input" autoComplete="off" value={client} onChange={e=>setClient(e.target.value.trim())}/></label>
+      <label className="field"><span>Client Secret</span><input className="input" autoComplete="new-password" type="password" value={secret} placeholder={keepSecret?t("已保存，留空则不修改"):""} onChange={e=>setSecret(e.target.value)}/>
+        <span className="hint">{t("更换 Google 应用后，已连接的账号需要重新连接。")}</span></label>
+      <button className="btn primary sm" disabled={!client||(!secret&&!keepSecret)} onClick={()=>void commit("google",{client,secret})}><Check size={14}/>{t("保存")}</button>
+
+      <div className="row" style={{marginTop:24}}>
+        <div className="row-main"><div className="row-title">{t("iPhone 推送通知（APNs）")}</div><Source source={data.apns.source}/></div>
+        {data.apns.source==="web"&&<button className="btn sm" onClick={async()=>{
+          if(await ask(t("移除此页面保存的 APNs 配置？"),{body:t("服务器环境文件中有配置时会恢复使用。")}))await commit("apns",{remove:true});
+        }}>{t("移除")}</button>}
+      </div>
+      <p className="hint">{t("密钥必须来自给 App 签名的 Apple 开发者团队，Bundle ID 与 App 一致。")}</p>
+      <label className="field"><span>Key ID</span><input className="input mono" autoComplete="off" maxLength={10} value={push.keyId} onChange={e=>setPush({...push,keyId:e.target.value.trim().toUpperCase()})}/></label>
+      <label className="field"><span>Team ID</span><input className="input mono" autoComplete="off" maxLength={10} value={push.teamId} onChange={e=>setPush({...push,teamId:e.target.value.trim().toUpperCase()})}/></label>
+      <label className="field"><span>Bundle ID</span><input className="input mono" autoComplete="off" placeholder="com.example.app" value={push.topic} onChange={e=>setPush({...push,topic:e.target.value.trim()})}/></label>
+      <label className="field"><span>{t("来电推送 Topic（可选）")}</span><input className="input mono" autoComplete="off" placeholder={(push.topic||"com.example.app")+".voip"} value={push.voipTopic} onChange={e=>setPush({...push,voipTopic:e.target.value.trim()})}/></label>
+      <label className="field"><span>{t("APNs 密钥（.p8 文件内容）")}</span>
+        <textarea className="textarea mono" rows={5} autoComplete="off" spellCheck={false} value={key} placeholder={keepKey?t("已保存，留空则不修改"):"-----BEGIN PRIVATE KEY-----"} onChange={e=>setKey(e.target.value)}/></label>
+      <button className="btn primary sm" disabled={!id.test(push.keyId)||!id.test(push.teamId)||!push.topic||(!key.trim()&&!keepKey)}
+        onClick={()=>void commit("apns",{keyId:push.keyId,teamId:push.teamId,topic:push.topic,voipTopic:push.voipTopic,key})}><Check size={14}/>{t("保存")}</button>
+    </fieldset>
+    {error&&<p role="alert" className="error-text">{error}</p>}
+    {node}
+  </>;
+}
+
 export function ServerPanel({telemetry,defaultsOnly}:{telemetry?:boolean;defaultsOnly?:boolean}){
   if(defaultsOnly) return <section className="section">
     <div className="section-head"><h2>{t("默认模型与服务")}</h2></div>
@@ -201,7 +257,7 @@ function Management({telemetry}:{telemetry?:boolean}){
     <div className="section-head"><h2>{t("服务器管理")}</h2>
       {telemetry && <a href="/telemetry/" target="_blank" rel="noopener noreferrer">{t("实时监控")}</a>}
       <button className="icon-btn" title={t("刷新")} aria-label={t("刷新")} disabled={busy} onClick={refresh}><RefreshCw size={16}/></button></div>
-    <div className="tabs" style={{flexWrap:"wrap"}}>{[t("默认模型与服务"),t("身份认证"),t("用户与权限"),t("系统状态")].map((label,i)=>
+    <div className="tabs" style={{flexWrap:"wrap"}}>{[t("默认模型与服务"),t("身份认证"),t("用户与权限"),t("系统状态"),t("连接与推送")].map((label,i)=>
       <button key={label} className={index===i?"on":""} aria-pressed={index===i} onClick={()=>{if(i!==index){select(i);setToken("");}}}>{label}</button>)}</div>
     {error&&<p role="alert" className="error-text">{error}</p>}
     {data && <>
@@ -213,6 +269,7 @@ function Management({telemetry}:{telemetry?:boolean}){
           <button className="btn sm" onClick={()=>setToken("")}>{t("关闭")}</button></div>}
         <Users key={data.version} data={data} commit={commit} busy={busy}/>
       </>}
+      {index===4&&<Connections key={data.version} data={data} commit={commit} busy={busy}/>}
       {index===3&&<div className="list">
         {[[t("运行环境"),"Node.js "+data.status.node+" · SQLite"],[t("运行时间"),t("{n} 秒",{n:data.status.seconds})],
           [t("账号数量"),data.users.length],["SSO",data.enabled?data.provider.label:t("未启用")],

@@ -89,6 +89,8 @@ GOOGLE_CLIENT_SECRET=…
 
 然后 `systemctl restart ardelva`（见 [server/selfhost/README.md](../server/selfhost/README.md)）。
 
+**VPS 单机安装包**：安装管理员在网页「设置 → 服务器管理 → 连接与推送」填写 Client ID 和 Client Secret，保存后立即生效。也可以写在安装目录的 `private/ardelva.env`，再重建 app 容器（见 [server/runtime/node/README.md](../server/runtime/node/README.md)）。
+
 ## 第 6 步：在 Workspace 管理控制台放行
 
 用超级管理员登录 <https://admin.google.com>：
