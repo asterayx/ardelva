@@ -16,6 +16,8 @@ try {
     await p.addInitScript(()=>{
       const original=window.fetch;
       window.fetch=(url,init)=>{
+        if(window.holdHistory && String(url).includes("/knowledge-history"))
+          return new Promise(resolve=>{window.resumeHistory=()=>resolve(original(url,init));});
         if(!String(url).includes("/knowledge/"))return original(url,init);
         return Promise.resolve(new Response(new ReadableStream({start(controller){
           window.feed=event=>{
@@ -68,6 +70,8 @@ try {
       await button("停止").waitFor();
       // 来源在开始生成时先到：答案还没写完就能看到、能点开
       await feed({phase:"generating",sources:[{space:room.id,room:"测试空间",id:"d1",rev:2,title:"预算说明",part:0}]});
+      assert.equal(await ask.getByRole("button",{name:/预算说明/}).count(),0);
+      await ask.getByText("查看来源（1）",{exact:true}).click();
       await ask.getByRole("button",{name:"测试空间 / 预算说明 · v2",exact:true}).waitFor();
       await feed({delta:"未完成的草稿"});
       await box.getByText("未完成的草稿").waitFor();
@@ -78,6 +82,31 @@ try {
       assert.equal(await input.inputValue(),"再问一次");
       assert.equal(await ask.locator(".ent-sources").count(),0);
     }
+    await input.fill("请读一首词");
+    await button("发送").click();
+    await button("停止").waitFor();
+    const sources=[{space:room.id,room:"测试空间",id:"d2",rev:1,part:0,
+      title:"09. Chinese Literature/P09/诗词曲赋/全宋詞/0107.md"}];
+    const text="**10. 宋·黄人杰《满江红》（原序826，ci.song.20000.json）【⑥】**\n老子生朝，萧然坐离骚窟宅。  \n更莫诧、才雄屈宋。";
+    await feed({phase:"generating",sources});
+    await feed({delta:text});
+    await ask.getByText("查看来源（1）",{exact:true}).waitFor();
+    assert.equal((await ask.innerText()).includes("0107.md"),false);
+    await feed({meta:{sources,methods:["全文","向量","重排"],partial:true,turn:{id:"two",session:"s2",created:2}}});
+    await p.evaluate(()=>{window.holdHistory=true;});
+    await feed({done:true,text});
+    await p.waitForFunction(()=>!!window.resumeHistory);
+    await ask.locator(".ent-sources .hint").waitFor({state:"attached"});
+    assert.equal(await ask.locator(".ent-sources").count(),1);
+    assert.equal(await ask.getByText(/老子生朝/).count(),1);
+    const visible=await ask.innerText();
+    assert.doesNotMatch(visible,/全文检索|仅覆盖部分资料|检索不完整|\.md|\.json/);
+    assert.match(visible,/满江红》【⑥】\s*\n\s*老子生朝/);
+    await ask.getByText("查看来源（1）",{exact:true}).click();
+    await button("《全宋詞》第 107 册 · v1").waitFor();
+    await ask.getByText("全文检索 · 向量检索 · 重排 · 仅覆盖部分资料",{exact:true}).waitFor();
+    await p.evaluate(()=>window.resumeHistory());
+    await p.waitForFunction(()=>!document.querySelector(".agent-main textarea").disabled);
     assert.deepEqual(errors,[]);
     await p.close();
     console.log(width,"stream, reading, completion, stop and disconnect OK");
